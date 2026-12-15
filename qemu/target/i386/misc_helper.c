@@ -408,6 +408,10 @@ void helper_wrmsr(CPUX86State *env)
     uint64_t val;
 
     cpu_svm_check_intercept_param(env, SVM_EXIT_MSR, 1, GETPC());
+    // Sogen: a register of the x2APIC that a VMX host virtualizes.
+    if (vmx_x2apic_msr(env, true, GETPC())) {
+        return;
+    }
 
     switch (msr_access_hooks(env, UC_X86_INS_WRMSR, GETPC())) {
     case UC_X86_MSR_ACCESS_DONE:
@@ -592,6 +596,10 @@ void helper_rdmsr(CPUX86State *env)
     uint64_t val;
 
     cpu_svm_check_intercept_param(env, SVM_EXIT_MSR, 0, GETPC());
+    // Sogen: a register of the x2APIC that a VMX host virtualizes.
+    if (vmx_x2apic_msr(env, false, GETPC())) {
+        return;
+    }
 
     switch (msr_access_hooks(env, UC_X86_INS_RDMSR, GETPC())) {
     case UC_X86_MSR_ACCESS_DONE:

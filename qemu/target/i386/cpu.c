@@ -5017,6 +5017,15 @@ int x86_cpu_pending_interrupt(CPUState *cs, int interrupt_request)
         return CPU_INTERRUPT_SIPI;
     }
 
+    // Sogen: what the processor does of its own between two instructions of
+    // a VMX guest, whatever the guest holds back: its preemption timer has
+    // counted down, the monitor trap flag is set, or the guest has written
+    // the task priority of its virtual APIC.
+    if ((interrupt_request & CPU_INTERRUPT_VIRQ) && env->vmx.guest &&
+        vmx_request_pending(env)) {
+        return CPU_INTERRUPT_VIRQ;
+    }
+
     if (env->hflags2 & HF2_GIF_MASK) {
         if ((interrupt_request & CPU_INTERRUPT_SMI) &&
             !(env->hflags & HF_SMM_MASK)) {

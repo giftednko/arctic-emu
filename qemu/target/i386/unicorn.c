@@ -2174,6 +2174,14 @@ static int x86_guest_mode(struct uc_struct *uc)
     return UC_X86_GUEST_NONE;
 }
 
+static bool x86_timer_deadline(struct uc_struct *uc, uint64_t *time_stamp)
+{
+    CPUX86State *env = uc->cpu->env_ptr;
+
+    *time_stamp = env->vmx.timer_deadline;
+    return env->vmx.guest && env->vmx.timer_armed;
+}
+
 // Sogen: a context has the registers of what runs, and VMX operation is the
 // processor's: after a context is put back the processor is in its guest, or
 // not, as it was before.
@@ -2205,6 +2213,7 @@ void uc_init(struct uc_struct *uc)
 {
     uc->context_restore = x86_context_restore;
     uc->x86_processor_state = x86_processor_state;
+    uc->x86_timer_deadline = x86_timer_deadline;
     uc->x86_interrupt_priority = -1;
     uc->x86_set_interrupt_request = x86_set_interrupt_request;
     uc->x86_raise_nmi = x86_raise_nmi;

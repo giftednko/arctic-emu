@@ -479,6 +479,12 @@ struct uc_struct {
     uc_cb_x86_translate_t x86_translate;
     void *x86_physical_data;
     size_t (*x86_processor_state)(struct uc_struct *uc, void *save, const void *load);
+
+    // Sogen: the embedder's clock, and what the processor counts by it
+    // (uc_x86_time_stamp, uc_x86_timer_deadline).
+    uc_cb_x86_time_stamp_t x86_time_stamp;
+    void *x86_time_stamp_data;
+    bool (*x86_timer_deadline)(struct uc_struct *uc, uint64_t *time_stamp);
 };
 
 // Metadata stub for the variable-size cpu context used with uc_context_*()

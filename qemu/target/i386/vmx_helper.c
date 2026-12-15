@@ -36,7 +36,12 @@
 #define F_ENTRY_MSR_LOAD 0x200A
 #define F_TSC_OFFSET 0x2010
 #define F_VIRTUAL_APIC 0x2012
+#define F_APIC_ACCESS 0x2014
+#define F_VM_FUNCTIONS 0x2018
 #define F_EPT_POINTER 0x201A
+#define F_EPTP_LIST 0x2024
+#define F_VMREAD_BITMAP 0x2026
+#define F_VMWRITE_BITMAP 0x2028
 #define F_PIN_CONTROLS 0x4000
 #define F_PROC_CONTROLS 0x4002
 #define F_EXCEPTION_BITMAP 0x4004
@@ -91,6 +96,7 @@
 #define F_GUEST_TR_ACCESS 0x4822
 #define F_GUEST_INTERRUPTIBILITY 0x4824
 #define F_GUEST_ACTIVITY 0x4826
+#define F_PREEMPTION_TIMER 0x482E
 #define F_GUEST_SYSENTER_CS 0x482A
 #define F_GUEST_CR0 0x6800
 #define F_GUEST_CR3 0x6802
@@ -136,8 +142,11 @@
 #define PIN_EXTERNAL_INTERRUPT (1U << 0)
 #define PIN_NMI (1U << 3)
 #define PIN_VIRTUAL_NMI (1U << 5)
+#define PIN_PREEMPTION_TIMER (1U << 6)
 #define PIN_FIXED 0x00000016U
-#define PIN_ALLOWED (PIN_FIXED | PIN_EXTERNAL_INTERRUPT | PIN_NMI | PIN_VIRTUAL_NMI)
+#define PIN_ALLOWED                                                            \
+    (PIN_FIXED | PIN_EXTERNAL_INTERRUPT | PIN_NMI | PIN_VIRTUAL_NMI |           \
+     PIN_PREEMPTION_TIMER)
 
 /* Processor-based controls */
 #define PROC_INTERRUPT_WINDOW (1U << 2)
@@ -156,6 +165,7 @@
 #define PROC_MOV_DR (1U << 23)
 #define PROC_IO_ALWAYS (1U << 24)
 #define PROC_IO_BITMAPS (1U << 25)
+#define PROC_MONITOR_TRAP (1U << 27)
 #define PROC_MSR_BITMAPS (1U << 28)
 #define PROC_MONITOR (1U << 29)
 #define PROC_PAUSE (1U << 30)
@@ -167,26 +177,55 @@
      PROC_INVLPG | PROC_MWAIT | PROC_RDPMC | PROC_RDTSC | PROC_CR3_LOAD |       \
      PROC_CR3_STORE | PROC_CR8_LOAD | PROC_CR8_STORE | PROC_TPR_SHADOW |        \
      PROC_NMI_WINDOW | PROC_MOV_DR | PROC_IO_ALWAYS | PROC_IO_BITMAPS |         \
-     PROC_MSR_BITMAPS | PROC_MONITOR | PROC_PAUSE | PROC_SECONDARY)
+     PROC_MONITOR_TRAP | PROC_MSR_BITMAPS | PROC_MONITOR | PROC_PAUSE |         \
+     PROC_SECONDARY)
 
+#define PROC2_APIC_ACCESSES (1U << 0)
 #define PROC2_EPT (1U << 1)
 #define PROC2_DESCRIPTOR_TABLES (1U << 2)
 #define PROC2_RDTSCP (1U << 3)
+#define PROC2_X2APIC (1U << 4)
 #define PROC2_VPID (1U << 5)
 #define PROC2_WBINVD (1U << 6)
+#define PROC2_UNRESTRICTED (1U << 7)
 #define PROC2_RDRAND (1U << 11)
+#define PROC2_VM_FUNCTIONS (1U << 13)
+#define PROC2_SHADOW_VMCS (1U << 14)
 #define PROC2_RDSEED (1U << 16)
 #define PROC2_ALLOWED                                                          \
     (PROC2_EPT | PROC2_DESCRIPTOR_TABLES | PROC2_RDTSCP | PROC2_VPID |          \
-     PROC2_WBINVD)
+     PROC2_WBINVD | PROC2_VM_FUNCTIONS | PROC2_SHADOW_VMCS | PROC2_X2APIC)
+/* What needs the machine's own paging under the guest. */
+#define PROC2_PAGED (PROC2_APIC_ACCESSES | PROC2_UNRESTRICTED)
+
+/* The one function a guest can be given: another root of its extended page
+   tables, out of a list of 512. */
+#define FUNCTION_EPTP_SWITCHING 1ULL
+#define EPTP_LIST_ENTRIES 512U
+
+/* The pointer to the extended page tables asks for their accessed and dirty
+   flags in bit 6; the flags are bits 8 and 9 of an entry. */
+#define EPTP_FLAGS (1ULL << 6)
+#define EPTP_RESERVED 0xF80ULL
+#define EPT_ACCESSED (1ULL << 8)
+#define EPT_DIRTY (1ULL << 9)
+
+/* The VMX-preemption timer counts down once for every 32 the time stamp
+   counter counts (bits 4:0 of IA32_VMX_MISC). */
+#define PREEMPTION_TIMER_RATE 5
+
+/* Bit 31 of a structure's revision says that it is a shadow. */
+#define VMCS_SHADOW 0x80000000U
 
 /* What holds events back from the guest (its interruptibility state) */
 #define BLOCKING_BY_STI (1U << 0)
 #define BLOCKING_BY_MOV_SS (1U << 1)
 #define BLOCKING_BY_NMI (1U << 3)
 
-/* The task priority in the page of the virtual APIC */
+/* The task priority in the page of the virtual APIC, and as a register of
+   the x2APIC */
 #define VIRTUAL_TPR 0x80
+#define MSR_X2APIC_TPR 0x808U
 
 /* VM-exit controls */
 #define EXIT_SAVE_DEBUG (1U << 2)
@@ -196,11 +235,13 @@
 #define EXIT_LOAD_PAT (1U << 19)
 #define EXIT_SAVE_EFER (1U << 20)
 #define EXIT_LOAD_EFER (1U << 21)
+#define EXIT_SAVE_PREEMPTION_TIMER (1U << 22)
 #define EXIT_CLEAR_BNDCFGS (1U << 23)
 #define EXIT_FIXED 0x00036DFFU
 #define EXIT_ALLOWED                                                           \
     (EXIT_FIXED | EXIT_HOST_LONG_MODE | EXIT_ACKNOWLEDGE | EXIT_SAVE_PAT |      \
-     EXIT_LOAD_PAT | EXIT_SAVE_EFER | EXIT_LOAD_EFER)
+     EXIT_LOAD_PAT | EXIT_SAVE_EFER | EXIT_LOAD_EFER |                          \
+     EXIT_SAVE_PREEMPTION_TIMER)
 
 /* VM-entry controls */
 #define ENTRY_GUEST_LONG_MODE (1U << 9)
@@ -240,19 +281,23 @@
 #define REASON_ENTRY_GUEST_STATE 33
 #define REASON_ENTRY_MSR_LOAD 34
 #define REASON_MWAIT 36
+#define REASON_MONITOR_TRAP 37
 #define REASON_MONITOR 39
 #define REASON_PAUSE 40
 #define REASON_TPR_BELOW_THRESHOLD 43
+#define REASON_APIC_ACCESS 44
 #define REASON_GDTR_IDTR 46
 #define REASON_LDTR_TR 47
 #define REASON_EPT_VIOLATION 48
 #define REASON_EPT_MISCONFIGURATION 49
 #define REASON_INVEPT 50
 #define REASON_RDTSCP 51
+#define REASON_PREEMPTION_TIMER 52
 #define REASON_INVVPID 53
 #define REASON_WBINVD 54
 #define REASON_XSETBV 55
 #define REASON_RDRAND 57
+#define REASON_VMFUNC 59
 #define REASON_RDSEED 61
 
 /* VM-instruction errors */
@@ -329,10 +374,10 @@ static int vmcs_offset(uint32_t field)
     return VMCS_FIELDS + group * VMCS_GROUP_SIZE + index * 8 + ((field & 1) ? 4 : 0);
 }
 
-static uint64_t vmcs_get(CPUX86State *env, uint32_t field)
+static uint64_t vmcs_get_at(CPUX86State *env, hwaddr structure, uint32_t field)
 {
     CPUState *cs = env_cpu(env);
-    hwaddr address = env->vmx.vmcs + vmcs_offset(field);
+    hwaddr address = structure + vmcs_offset(field);
 
     switch ((field >> 13) & 3) {
     case 0:
@@ -346,10 +391,15 @@ static uint64_t vmcs_get(CPUX86State *env, uint32_t field)
     }
 }
 
-static void vmcs_set(CPUX86State *env, uint32_t field, uint64_t value)
+static uint64_t vmcs_get(CPUX86State *env, uint32_t field)
+{
+    return vmcs_get_at(env, env->vmx.vmcs, field);
+}
+
+static void vmcs_set_at(CPUX86State *env, hwaddr structure, uint32_t field, uint64_t value)
 {
     CPUState *cs = env_cpu(env);
-    hwaddr address = env->vmx.vmcs + vmcs_offset(field);
+    hwaddr address = structure + vmcs_offset(field);
 
     switch ((field >> 13) & 3) {
     case 0:
@@ -371,6 +421,11 @@ static void vmcs_set(CPUX86State *env, uint32_t field, uint64_t value)
     }
 }
 
+static void vmcs_set(CPUX86State *env, uint32_t field, uint64_t value)
+{
+    vmcs_set_at(env, env->vmx.vmcs, field, value);
+}
+
 /* --- The capability registers --------------------------------------------- */
 
 /*
@@ -385,7 +440,7 @@ static bool has_mpx(CPUX86State *env)
 
 static uint32_t proc2_allowed(CPUX86State *env)
 {
-    return PROC2_ALLOWED | ((env->features[FEAT_1_ECX] & CPUID_EXT_RDRAND) ? PROC2_RDRAND : 0) |
+    return PROC2_ALLOWED | (vmx_flat(env) ? 0 : PROC2_PAGED) | ((env->features[FEAT_1_ECX] & CPUID_EXT_RDRAND) ? PROC2_RDRAND : 0) |
            ((env->features[FEAT_7_0_EBX] & CPUID_7_0_EBX_RDSEED) ? PROC2_RDSEED : 0);
 }
 
@@ -428,8 +483,11 @@ bool vmx_read_capability(CPUX86State *env, uint32_t index, uint64_t *value)
     case 0x490:
         *value = ENTRY_FIXED | ((uint64_t)entry_allowed(env) << 32);
         return true;
-    case 0x485: /* miscellaneous: four CR3 targets */
-        *value = 4ULL << 16;
+    case 0x485: /* miscellaneous: the rate of the preemption timer, and four
+                   CR3 targets */
+        /* Bit 5: an exit leaves the guest's mode in the entry control for it,
+           as a processor does that can run a guest without paging. */
+        *value = PREEMPTION_TIMER_RATE | (vmx_flat(env) ? 0 : (1ULL << 5)) | (4ULL << 16);
         return true;
     case 0x486:
         *value = CR0_REQUIRED;
@@ -450,12 +508,13 @@ bool vmx_read_capability(CPUX86State *env, uint32_t index, uint64_t *value)
         *value = (uint64_t)proc2_allowed(env) << 32;
         return true;
     case 0x48C: /* EPT and VPID: walks of four levels, write-back tables, pages
-                   of 2 MiB and 1 GiB, INVEPT and INVVPID of every kind */
-        *value = (1ULL << 6) | (1ULL << 14) | (1ULL << 16) | (1ULL << 17) | (1ULL << 20) | (1ULL << 25) |
-                 (1ULL << 26) | (1ULL << 32) | (0xFULL << 40);
+                   of 2 MiB and 1 GiB, accessed and dirty flags, INVEPT and
+                   INVVPID of every kind */
+        *value = (1ULL << 6) | (1ULL << 14) | (1ULL << 16) | (1ULL << 17) | (1ULL << 20) | (1ULL << 21) |
+                 (1ULL << 25) | (1ULL << 26) | (1ULL << 32) | (0xFULL << 40);
         return true;
     case 0x491:
-        *value = 0;
+        *value = FUNCTION_EPTP_SWITCHING;
         return true;
     default:
         return false;
@@ -651,12 +710,46 @@ static bool vmx_nmi_blocked(CPUX86State *env)
     return (env->vmx.pin & PIN_VIRTUAL_NMI) ? env->vmx.virtual_nmi_blocked : (env->hflags2 & HF2_NMI_MASK) != 0;
 }
 
+/*
+ * The VMX-preemption timer counts the time stamp counter, which is the
+ * embedder's clock where it has said so (uc_x86_time_stamp).
+ */
+static uint64_t vmx_time_stamp(CPUX86State *env)
+{
+    struct uc_struct *uc = env->uc;
+    uint64_t now = 0;
+
+    if (!uc->x86_time_stamp) {
+        return cpu_get_tsc(env);
+    }
+    JIT_CALLBACK_GUARD_VAR(now, uc->x86_time_stamp(uc, uc->x86_time_stamp_data));
+    return now;
+}
+
+static bool vmx_timer_expired(CPUX86State *env)
+{
+    return env->vmx.timer_armed && vmx_time_stamp(env) >= env->vmx.timer_deadline;
+}
+
+static uint32_t vmx_timer_left(CPUX86State *env)
+{
+    uint64_t now = vmx_time_stamp(env);
+
+    return now >= env->vmx.timer_deadline ? 0 : (uint32_t)((env->vmx.timer_deadline - now) >> PREEMPTION_TIMER_RATE);
+}
+
 static void vmx_leave_guest(CPUX86State *env)
 {
     env->hflags &= ~(HF_GUEST_MASK | HF_INHIBIT_IRQ_MASK);
     env->hflags2 &= ~HF2_NPT_MASK;
     env->vmx.guest = false;
     env->vmx.ept = false;
+    env->vmx.timer_armed = false;
+    env->vmx.tpr_written = false;
+    env->vmx.tpr_entered = false;
+    env->vmx.apic_step = false;
+    env->vmx.monitor_trap = false;
+    env->vmx.monitor_step = false;
     env->vmx.tsc_offset = 0;
     env->tsc_offset = 0;
     env_cpu(env)->interrupt_request &= ~CPU_INTERRUPT_VIRQ;
@@ -739,6 +832,13 @@ void do_vmx_vmexit(CPUX86State *env, uint32_t reason)
     uint32_t kind;
     int i;
 
+    if (!vmx_flat(env)) {
+        uint32_t entry_controls = (uint32_t)vmcs_get(env, F_ENTRY_CONTROLS);
+
+        vmcs_set(env, F_ENTRY_CONTROLS,
+                 (env->hflags & HF_LMA_MASK) ? (entry_controls | ENTRY_GUEST_LONG_MODE)
+                                             : (entry_controls & ~ENTRY_GUEST_LONG_MODE));
+    }
     vmcs_set(env, F_GUEST_CR0, vmx_shown_cr0(env));
     vmcs_set(env, F_GUEST_CR3, env->cr[3]);
     vmcs_set(env, F_GUEST_CR4, env->cr[4]);
@@ -771,6 +871,9 @@ void do_vmx_vmexit(CPUX86State *env, uint32_t reason)
     }
     if (has_mpx(env)) {
         vmcs_set(env, F_GUEST_BNDCFGS, env->msr_bndcfgs);
+    }
+    if (env->vmx.timer_armed && (controls & EXIT_SAVE_PREEMPTION_TIMER)) {
+        vmcs_set(env, F_PREEMPTION_TIMER, reason == REASON_PREEMPTION_TIMER ? 0 : vmx_timer_left(env));
     }
 
     /* An interrupt of the machine that the host wants handed over with the
@@ -845,6 +948,9 @@ void vmx_apply_processor_state(CPUX86State *env)
         env->hflags |= HF_GUEST_MASK;
         env->hflags2 = env->vmx.ept ? (env->hflags2 | HF2_NPT_MASK) : (env->hflags2 & ~HF2_NPT_MASK);
         env->tsc_offset = env->vmx.tsc_offset;
+        if (env->vmx.timer_armed || env->vmx.monitor_trap || env->vmx.tpr_written || env->vmx.tpr_entered) {
+            env_cpu(env)->interrupt_request |= CPU_INTERRUPT_VIRQ;
+        }
     } else {
         env->hflags &= ~HF_GUEST_MASK;
         env->hflags2 &= ~HF2_NPT_MASK;
@@ -977,6 +1083,60 @@ void vmx_iret(CPUX86State *env)
     }
 }
 
+/* The task priority the guest has put into the page of its virtual APIC: a
+   priority below the host's threshold leaves the guest, behind the
+   instruction that wrote it (Intel SDM 3C 29.1.2). */
+static void vmx_virtualize_tpr(CPUX86State *env, bool written)
+{
+    CPUState *cs = env_cpu(env);
+    uint32_t priority = x86_ldl_phys(cs, env->vmx.virtual_apic + VIRTUAL_TPR) & 0xFF;
+
+    if (written) {
+        x86_stl_phys(cs, env->vmx.virtual_apic + VIRTUAL_TPR, priority);
+    }
+    if ((priority >> 4) < env->vmx.tpr_threshold) {
+        vmx_leave(env, REASON_TPR_BELOW_THRESHOLD, 0, 0);
+    }
+}
+
+bool vmx_request_pending(CPUX86State *env)
+{
+    return env->vmx.tpr_written || env->vmx.tpr_entered || env->vmx.monitor_trap || vmx_timer_expired(env);
+}
+
+/*
+ * Between two instructions of the guest: what the processor does of its own
+ * there, and what its host waits for. The monitor trap flag gives the guest
+ * one instruction, and none where the entry handed it an event.
+ */
+static void vmx_serve_request(CPUX86State *env)
+{
+    if (env->vmx.tpr_written || env->vmx.tpr_entered) {
+        bool written = env->vmx.tpr_written;
+
+        env->vmx.tpr_written = false;
+        env->vmx.tpr_entered = false;
+        env->vmx.apic_step = false;
+        vmx_virtualize_tpr(env, written);
+    }
+    if (env->vmx.monitor_trap && !env->vmx.monitor_step) {
+        vmx_leave(env, REASON_MONITOR_TRAP, 0, 0);
+    }
+    if (env->vmx.monitor_step) {
+        env->vmx.monitor_step = false;
+        env_cpu(env)->cflags_next_tb = 1 | curr_cflags();
+    }
+    if (vmx_timer_expired(env)) {
+        vmx_leave(env, REASON_PREEMPTION_TIMER, 0, 0);
+    }
+    if (vmx_window_open(env, true)) {
+        vmx_leave(env, REASON_NMI_WINDOW, 0, 0);
+    }
+    if (vmx_window_open(env, false)) {
+        vmx_leave(env, REASON_INTERRUPT_WINDOW, 0, 0);
+    }
+}
+
 void vmx_check_intercept(CPUX86State *env, uint32_t type, uint64_t param, uintptr_t retaddr)
 {
     uint32_t proc = env->vmx.proc;
@@ -1021,7 +1181,8 @@ void vmx_check_intercept(CPUX86State *env, uint32_t type, uint64_t param, uintpt
         }
         break;
     case SVM_EXIT_VINTR:
-        vmx_leave(env, vmx_window_open(env, true) ? REASON_NMI_WINDOW : REASON_INTERRUPT_WINDOW, 0, 0);
+        vmx_serve_request(env);
+        break;
     /* The operand is in what the translator has left of it. */
     case SVM_EXIT_GDTR_READ:
     case SVM_EXIT_IDTR_READ:
@@ -1270,18 +1431,34 @@ bool vmx_clts(CPUX86State *env, uintptr_t retaddr)
  * right to read, write and execute in its low three bits; where no entry
  * gives the right that is wanted, the guest is left with an EPT violation.
  */
+static bool ept_pointer_fits(uint64_t pointer)
+{
+    return (pointer & 7) == 6 && ((pointer >> 3) & 7) == 3 && !(pointer & EPTP_RESERVED) && !(pointer >> 40);
+}
+
+static void vmx_use_ept(CPUX86State *env, uint64_t pointer)
+{
+    env->vmx.ept_root = pointer & 0x000FFFFFFFFFF000ULL;
+    env->vmx.ept_flags = (pointer & EPTP_FLAGS) != 0;
+}
+
 static hwaddr vmx_ept_translate(CPUState *cs, hwaddr gphys, MMUAccessType access_type, int *prot)
 {
     X86CPU *cpu = X86_CPU(cs);
     CPUX86State *env = &cpu->env;
     hwaddr table = env->vmx.ept_root;
+    hwaddr places[4];
+    uint64_t entries[4];
+    int used = 0;
     uint64_t rights = 7;
     uint64_t entry = 0;
     uint64_t wanted = access_type == MMU_DATA_STORE ? 2 : access_type == MMU_INST_FETCH ? 4 : 1;
     int level;
 
     for (level = 3; level >= 0; --level) {
-        entry = x86_ldq_phys(cs, table + ((gphys >> (12 + 9 * level)) & 0x1FF) * 8);
+        places[used] = table + ((gphys >> (12 + 9 * level)) & 0x1FF) * 8;
+        entry = x86_ldq_phys(cs, places[used]);
+        entries[used++] = entry;
         if (!(entry & 7)) {
             rights = 0;
             break;
@@ -1305,6 +1482,28 @@ static hwaddr vmx_ept_translate(CPUState *cs, hwaddr gphys, MMUAccessType access
         /* The linear address is there, and bit 8 says the access was to what
            it names and not to the guest's page tables on the way. */
         vmx_vmexit(env, REASON_EPT_VIOLATION, wanted | ((rights & 7) << 3) | 0x80 | (prot ? 0x100 : 0), env->retaddr);
+    }
+
+    /* The flags are set by a translation that is made: accessed in every
+       entry on the way, dirty in the last one by a write. A page that is
+       not dirty is not remembered as one that can be written, so that the
+       first write comes here (Intel SDM 3C 28.3.5). */
+    if (env->vmx.ept_flags) {
+        int i;
+
+        if (wanted == 2) {
+            entry |= EPT_DIRTY;
+        }
+        for (i = 0; i < used; ++i) {
+            uint64_t with_flags = entries[i] | EPT_ACCESSED | (i == used - 1 ? (entry & EPT_DIRTY) : 0);
+
+            if (with_flags != entries[i]) {
+                x86_stq_phys(cs, places[i], with_flags);
+            }
+        }
+        if (prot && !(entry & EPT_DIRTY)) {
+            *prot &= ~PAGE_WRITE;
+        }
     }
 
     if (prot) {
@@ -1357,6 +1556,78 @@ hwaddr vmx_ept_address(CPUState *cs, hwaddr gphys, MMUAccessType access_type, in
     JIT_CALLBACK_GUARD_VAR(known, uc->x86_translate(uc, host_physical, false, &linear, uc->x86_physical_data));
     /* A frame that is nowhere in the engine: an address nothing is mapped at. */
     return known ? (linear & 0x0000FFFFFFFFFFFFULL) : 0x000F000000000000ULL;
+}
+
+/*
+ * An access of the guest that comes to the page its host has named for the
+ * APIC. It leaves the guest, with the place in the page and the kind of the
+ * access - but for the task priority where the host shadows it, which is read
+ * and written in the page of the virtual APIC (Intel SDM 3C 29.4). What a
+ * write of the priority does to the guest is done behind the instruction, so
+ * the instruction is run again as a block of its own. Nothing of the page is
+ * remembered: every access to it comes here.
+ */
+hwaddr vmx_apic_access(CPUState *cs, hwaddr paddr, int size, MMUAccessType access_type, int *prot, int *page_size)
+{
+    X86CPU *cpu = X86_CPU(cs);
+    CPUX86State *env = &cpu->env;
+    uint32_t offset = (uint32_t)(paddr & 0xFFF);
+    bool write = access_type == MMU_DATA_STORE;
+    bool priority;
+
+    if (!(env->vmx.proc2 & PROC2_APIC_ACCESSES) || ((paddr ^ env->vmx.apic_access) & ~(hwaddr)0xFFF)) {
+        return paddr;
+    }
+    priority = (env->vmx.proc & PROC_TPR_SHADOW) && access_type != MMU_INST_FETCH && (offset & ~0xFU) == VIRTUAL_TPR &&
+               (offset & 0xF) + (uint32_t)size <= 4;
+    if (!priority || (write && !env->retaddr)) {
+        vmx_vmexit(env, REASON_APIC_ACCESS, offset | ((write ? 1U : access_type == MMU_INST_FETCH ? 2U : 0U) << 12),
+                   env->retaddr);
+    }
+    if (write && !(env->vmx.apic_step && env->eip == env->vmx.apic_step_eip)) {
+        cpu_restore_state(cs, env->retaddr, true);
+        env->vmx.apic_step = true;
+        env->vmx.apic_step_eip = env->eip;
+        cs->cflags_next_tb = 1 | curr_cflags();
+        cpu_loop_exit_noexc(cs);
+    }
+    if (write) {
+        env->vmx.tpr_written = true;
+        cs->interrupt_request |= CPU_INTERRUPT_VIRQ;
+    }
+    *page_size = 1;
+    *prot = write ? (PAGE_READ | PAGE_WRITE) : PAGE_READ;
+    return env->vmx.virtual_apic | offset;
+}
+
+/*
+ * RDMSR and WRMSR of the x2APIC's task priority by a guest whose host
+ * virtualizes the x2APIC: the register is the one in the page of the virtual
+ * APIC (Intel SDM 3C 29.5). What comes back is whether the instruction was
+ * that.
+ */
+bool vmx_x2apic_msr(CPUX86State *env, bool write, uintptr_t retaddr)
+{
+    CPUState *cs = env_cpu(env);
+    uint32_t value = (uint32_t)env->regs[R_EAX];
+
+    if (!env->vmx.guest || !(env->vmx.proc2 & PROC2_X2APIC) || (uint32_t)env->regs[R_ECX] != MSR_X2APIC_TPR) {
+        return false;
+    }
+    if (!write) {
+        env->regs[R_EAX] = x86_ldl_phys(cs, env->vmx.virtual_apic + VIRTUAL_TPR);
+        env->regs[R_EDX] = 0;
+        return true;
+    }
+    if ((uint32_t)env->regs[R_EDX] || (value & ~0xFFU)) {
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, retaddr);
+    }
+    x86_stl_phys(cs, env->vmx.virtual_apic + VIRTUAL_TPR, value);
+    if ((value >> 4) < env->vmx.tpr_threshold) {
+        env->eip += env->vmx.insn_length;
+        vmx_leave(env, REASON_TPR_BELOW_THRESHOLD, 0, 0);
+    }
+    return true;
 }
 
 /* --- The instructions ----------------------------------------------------- */
@@ -1484,13 +1755,40 @@ void helper_vmptrst(CPUX86State *env, target_ulong address)
 
 /* VMREAD: the field's value goes to memory (bit 0 of form) or to a register,
    as 64 bits (bit 1) or as 32. */
+/*
+ * The structure a VMREAD or VMWRITE is for. The host's is the current one. A
+ * guest whose host shadows the structure reads and writes the one the link of
+ * the current structure names, but for the fields its host keeps to itself in
+ * the two bitmaps; any other guest is left.
+ */
+static hwaddr vmx_field_structure(CPUX86State *env, target_ulong field, bool write, uintptr_t retaddr)
+{
+    CPUState *cs = env_cpu(env);
+
+    if (!env->vmx.on) {
+        raise_exception_ra(env, EXCP06_ILLOP, retaddr);
+    }
+    if (env->vmx.guest) {
+        hwaddr map = write ? env->vmx.vmwrite_bitmap : env->vmx.vmread_bitmap;
+
+        if (!(env->vmx.proc2 & PROC2_SHADOW_VMCS) || (field >> 15) ||
+            (x86_ldub_phys(cs, map + (field >> 3)) & (1U << (field & 7)))) {
+            vmx_vmexit(env, write ? REASON_VMWRITE : REASON_VMREAD, 0, retaddr);
+        }
+    }
+    if ((env->hflags & HF_CPL_MASK) != 0) {
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, retaddr);
+    }
+    return env->vmx.guest ? env->vmx.shadow : env->vmx.vmcs;
+}
+
 void helper_vmread(CPUX86State *env, target_ulong field, int reg, target_ulong address, int form)
 {
     uintptr_t retaddr = GETPC();
+    hwaddr structure = vmx_field_structure(env, field, false, retaddr);
     uint64_t value;
 
-    vmx_instruction(env, REASON_VMREAD, retaddr);
-    if (env->vmx.vmcs == VMCS_NONE) {
+    if (structure == VMCS_NONE) {
         vmx_flags(env, CC_C);
         return;
     }
@@ -1499,7 +1797,7 @@ void helper_vmread(CPUX86State *env, target_ulong field, int reg, target_ulong a
         return;
     }
 
-    value = vmcs_get(env, (uint32_t)field);
+    value = vmcs_get_at(env, structure, (uint32_t)field);
     if (!(form & 2)) {
         value = (uint32_t)value;
     }
@@ -1515,8 +1813,9 @@ void helper_vmread(CPUX86State *env, target_ulong field, int reg, target_ulong a
 
 void helper_vmwrite(CPUX86State *env, target_ulong field, target_ulong value)
 {
-    vmx_instruction(env, REASON_VMWRITE, GETPC());
-    if (env->vmx.vmcs == VMCS_NONE) {
+    hwaddr structure = vmx_field_structure(env, field, true, GETPC());
+
+    if (structure == VMCS_NONE) {
         vmx_flags(env, CC_C);
         return;
     }
@@ -1528,7 +1827,7 @@ void helper_vmwrite(CPUX86State *env, target_ulong field, target_ulong value)
         vmx_fail(env, ERROR_FIELD_READ_ONLY);
         return;
     }
-    vmcs_set(env, (uint32_t)field, value);
+    vmcs_set_at(env, structure, (uint32_t)field, value);
     vmx_succeed(env);
 }
 
@@ -1546,6 +1845,34 @@ void helper_vmcall(CPUX86State *env)
         raise_exception_err_ra(env, EXCP0D_GPF, 0, retaddr);
     }
     vmx_fail(env, ERROR_VMCALL_IN_ROOT);
+}
+
+/*
+ * VMFUNC: a function the host has given its guest, which runs without leaving
+ * the guest. The one there is takes another root of the extended page tables
+ * out of the host's list, by its number in ECX (Intel SDM 3C 25.5.6).
+ */
+void helper_vmfunc(CPUX86State *env)
+{
+    CPUState *cs = env_cpu(env);
+    uintptr_t retaddr = GETPC();
+    uint32_t function = (uint32_t)env->regs[R_EAX];
+    uint32_t number = (uint32_t)env->regs[R_ECX];
+    uint64_t pointer;
+
+    if (!env->vmx.guest || !(env->vmx.proc2 & PROC2_VM_FUNCTIONS) || function > 63) {
+        raise_exception_ra(env, EXCP06_ILLOP, retaddr);
+    }
+    if (!(env->vmx.functions & (1ULL << function)) || number >= EPTP_LIST_ENTRIES) {
+        vmx_vmexit(env, REASON_VMFUNC, 0, retaddr);
+    }
+    pointer = x86_ldq_phys(cs, env->vmx.eptp_list + number * 8);
+    if (!ept_pointer_fits(pointer)) {
+        vmx_vmexit(env, REASON_VMFUNC, 0, retaddr);
+    }
+    vmcs_set(env, F_EPT_POINTER, pointer);
+    vmx_use_ept(env, pointer);
+    tlb_flush(cs);
 }
 
 /* INVEPT and INVVPID: what they throw away of the translations the processor
@@ -1586,8 +1913,10 @@ static bool controls_fit(uint32_t value, uint32_t fixed, uint32_t allowed)
 
 /* The page of the virtual APIC and the threshold a host gives with the
    shadow of the task priority: the threshold is a priority class, and not
-   above the one the page has. */
-static bool tpr_shadow_fits(CPUX86State *env)
+   above the one the page has. A host that names a page for the APIC may
+   set it above, and gets the processor back before the guest's first
+   instruction then (Intel SDM 3C 26.2.1.1 and 26.7.7). */
+static bool tpr_shadow_fits(CPUX86State *env, uint32_t proc2)
 {
     uint64_t page = vmcs_get(env, F_VIRTUAL_APIC);
     uint32_t threshold = (uint32_t)vmcs_get(env, F_TPR_THRESHOLD);
@@ -1595,7 +1924,34 @@ static bool tpr_shadow_fits(CPUX86State *env)
     if (!region_address(page) || (threshold & ~0xFU)) {
         return false;
     }
-    return threshold <= ((x86_ldl_phys(env_cpu(env), page + VIRTUAL_TPR) >> 4) & 0xF);
+    return (proc2 & PROC2_APIC_ACCESSES) || threshold <= ((x86_ldl_phys(env_cpu(env), page + VIRTUAL_TPR) >> 4) & 0xF);
+}
+
+/* The link of a structure is to nothing, or to a structure that is a shadow
+   exactly when the host shadows (Intel SDM 3C 26.3.1.5). */
+static bool link_fits(CPUX86State *env, uint32_t proc2)
+{
+    uint64_t link = vmcs_get(env, F_VMCS_LINK);
+    uint32_t revision;
+
+    if (link == VMCS_NONE) {
+        return true;
+    }
+    if (!region_address(link)) {
+        return false;
+    }
+    revision = x86_ldl_phys(env_cpu(env), link);
+    return (revision & ~VMCS_SHADOW) == VMCS_REVISION && !(revision & VMCS_SHADOW) == !(proc2 & PROC2_SHADOW_VMCS);
+}
+
+static bool functions_fit(CPUX86State *env, uint32_t proc2)
+{
+    uint64_t functions = vmcs_get(env, F_VM_FUNCTIONS);
+
+    if (functions & ~FUNCTION_EPTP_SWITCHING) {
+        return false;
+    }
+    return !functions || ((proc2 & PROC2_EPT) && region_address(vmcs_get(env, F_EPTP_LIST)));
 }
 
 static bool canonical(uint64_t address)
@@ -1609,14 +1965,16 @@ void helper_vmentry(CPUX86State *env, int resume, int next_eip_addend)
     CPUState *cs = env_cpu(env);
     uintptr_t retaddr = GETPC();
     uint32_t pin, proc, proc2, exit_controls, entry_controls, launched, interruption, interruptibility;
-    uint64_t guest_cr0, guest_cr4, guest_efer, pointer;
+    uint64_t guest_cr0, guest_cr4, guest_efer, pointer, cr0_required;
     bool long_mode;
     int i;
 
     vmx_instruction(env, resume ? REASON_VMRESUME : REASON_VMLAUNCH, retaddr);
     /* Where the host goes on when the entry is refused. */
     env->eip += next_eip_addend;
-    if (env->vmx.vmcs == VMCS_NONE) {
+    /* A shadow is read and written by a guest, and no guest is entered from
+       it. */
+    if (env->vmx.vmcs == VMCS_NONE || (x86_ldl_phys(cs, env->vmx.vmcs) & VMCS_SHADOW)) {
         vmx_flags(env, CC_C);
         return;
     }
@@ -1649,12 +2007,19 @@ void helper_vmentry(CPUX86State *env, int resume, int next_eip_addend)
         ((proc & PROC_MSR_BITMAPS) && !region_address(vmcs_get(env, F_MSR_BITMAP))) ||
         ((proc & PROC_IO_BITMAPS) &&
          (!region_address(vmcs_get(env, F_IO_BITMAP_A)) || !region_address(vmcs_get(env, F_IO_BITMAP_B)))) ||
-        ((proc2 & PROC2_EPT) && ((pointer & 7) != 6 || ((pointer >> 3) & 7) != 3 || (pointer >> 40))) ||
+        ((proc2 & PROC2_EPT) && !ept_pointer_fits(pointer)) ||
+        ((proc2 & PROC2_VM_FUNCTIONS) && !functions_fit(env, proc2)) ||
+        ((proc2 & PROC2_UNRESTRICTED) && !(proc2 & PROC2_EPT)) ||
+        ((proc2 & PROC2_APIC_ACCESSES) && !region_address(vmcs_get(env, F_APIC_ACCESS))) ||
+        ((proc2 & PROC2_X2APIC) && (!(proc & PROC_TPR_SHADOW) || (proc2 & PROC2_APIC_ACCESSES))) ||
+        ((proc2 & PROC2_SHADOW_VMCS) &&
+         (!region_address(vmcs_get(env, F_VMREAD_BITMAP)) || !region_address(vmcs_get(env, F_VMWRITE_BITMAP)))) ||
+        ((exit_controls & EXIT_SAVE_PREEMPTION_TIMER) && !(pin & PIN_PREEMPTION_TIMER)) ||
         ((proc2 & PROC2_VPID) && !vmcs_get(env, F_VPID)) ||
         /* Virtual NMIs are for a host that takes the NMIs, and their window
            for one that has them. */
         ((pin & PIN_VIRTUAL_NMI) && !(pin & PIN_NMI)) || ((proc & PROC_NMI_WINDOW) && !(pin & PIN_VIRTUAL_NMI)) ||
-        ((proc & PROC_TPR_SHADOW) && !tpr_shadow_fits(env))) {
+        ((proc & PROC_TPR_SHADOW) && !tpr_shadow_fits(env, proc2))) {
         vmx_fail(env, ERROR_ENTRY_CONTROLS);
         return;
     }
@@ -1679,10 +2044,15 @@ void helper_vmentry(CPUX86State *env, int resume, int next_eip_addend)
     guest_efer = (entry_controls & ENTRY_LOAD_EFER) ? vmcs_get(env, F_GUEST_EFER) : env->efer;
     interruption = (uint32_t)vmcs_get(env, F_ENTRY_INTR_INFO);
     interruptibility = (uint32_t)vmcs_get(env, F_GUEST_INTERRUPTIBILITY);
-    if ((guest_cr0 & CR0_REQUIRED) != CR0_REQUIRED || !(guest_cr4 & CR4_REQUIRED) || (guest_cr4 & ~CR4_POSSIBLE) ||
-        (long_mode && !(guest_cr4 & CR4_PAE_MASK)) ||
+    /* An unrestricted guest may be without paging, and then without
+       protection as well: in real mode (Intel SDM 3C 26.3.1.1). */
+    cr0_required = (proc2 & PROC2_UNRESTRICTED) ? (CR0_REQUIRED & ~(uint64_t)(CR0_PE_MASK | CR0_PG_MASK)) : CR0_REQUIRED;
+    if ((guest_cr0 & cr0_required) != cr0_required || ((guest_cr0 & CR0_PG_MASK) && !(guest_cr0 & CR0_PE_MASK)) ||
+        !(guest_cr4 & CR4_REQUIRED) || (guest_cr4 & ~CR4_POSSIBLE) ||
+        (long_mode && (!(guest_cr4 & CR4_PAE_MASK) || !(guest_cr0 & CR0_PG_MASK))) ||
         ((entry_controls & ENTRY_LOAD_EFER) &&
-         (!!(guest_efer & MSR_EFER_LMA) != long_mode || !!(guest_efer & MSR_EFER_LME) != long_mode)) ||
+         (!!(guest_efer & MSR_EFER_LMA) != long_mode ||
+          ((guest_cr0 & CR0_PG_MASK) && !!(guest_efer & MSR_EFER_LME) != long_mode))) ||
         !(vmcs_get(env, F_GUEST_RFLAGS) & 2) || (long_mode && !canonical(vmcs_get(env, F_GUEST_RIP))) ||
         /* The bounds configuration has an address and no bit between that and
            its two low ones. */
@@ -1693,9 +2063,9 @@ void helper_vmentry(CPUX86State *env, int resume, int next_eip_addend)
         ((interruption & 0x80000700U) == 0x80000200U &&
          ((interruptibility & BLOCKING_BY_MOV_SS) ||
           ((pin & PIN_VIRTUAL_NMI) && (interruptibility & BLOCKING_BY_NMI)))) ||
-        vmcs_get(env, F_VMCS_LINK) != ~(uint64_t)0) {
+        !link_fits(env, proc2)) {
         vmcs_set(env, F_EXIT_REASON, 0x80000000U | REASON_ENTRY_GUEST_STATE);
-        vmcs_set(env, F_EXIT_QUALIFICATION, vmcs_get(env, F_VMCS_LINK) != ~(uint64_t)0 ? 4 : 0);
+        vmcs_set(env, F_EXIT_QUALIFICATION, link_fits(env, proc2) ? 0 : 4);
         vmx_load_host_state(env);
         return;
     }
@@ -1726,6 +2096,15 @@ void helper_vmentry(CPUX86State *env, int resume, int next_eip_addend)
     env->vmx.io_bitmap_b = vmcs_get(env, F_IO_BITMAP_B);
     env->vmx.virtual_apic = vmcs_get(env, F_VIRTUAL_APIC);
     env->vmx.tpr_threshold = (uint32_t)vmcs_get(env, F_TPR_THRESHOLD);
+    env->vmx.shadow = (proc2 & PROC2_SHADOW_VMCS) ? vmcs_get(env, F_VMCS_LINK) : VMCS_NONE;
+    env->vmx.vmread_bitmap = vmcs_get(env, F_VMREAD_BITMAP);
+    env->vmx.vmwrite_bitmap = vmcs_get(env, F_VMWRITE_BITMAP);
+    env->vmx.functions = (proc2 & PROC2_VM_FUNCTIONS) ? vmcs_get(env, F_VM_FUNCTIONS) : 0;
+    env->vmx.eptp_list = vmcs_get(env, F_EPTP_LIST);
+    env->vmx.apic_access = vmcs_get(env, F_APIC_ACCESS);
+    env->vmx.tpr_entered = (proc & PROC_TPR_SHADOW) && (proc2 & PROC2_APIC_ACCESSES);
+    env->vmx.monitor_trap = (proc & PROC_MONITOR_TRAP) != 0;
+    env->vmx.monitor_step = env->vmx.monitor_trap && !(interruption & 0x80000000U);
     env->vmx.exit_insn_info = 0;
     env->vmx.exit_intr_info = 0;
     env->vmx.exit_intr_error = 0;
@@ -1738,13 +2117,17 @@ void helper_vmentry(CPUX86State *env, int resume, int next_eip_addend)
     env->hflags &= ~HF_INHIBIT_IRQ_MASK;
     if (proc2 & PROC2_EPT) {
         env->vmx.ept = true;
-        env->vmx.ept_root = pointer & 0x000FFFFFFFFFF000ULL;
+        vmx_use_ept(env, pointer);
         env->hflags2 |= HF2_NPT_MASK;
     }
 
+    /* Without a register of its own the guest's mode is the entry control's,
+       and the enable bit follows it where the guest has paging (Intel SDM
+       3C 26.3.2.1). */
     if (!(entry_controls & ENTRY_LOAD_EFER)) {
-        guest_efer = long_mode ? (guest_efer | MSR_EFER_LMA | MSR_EFER_LME)
-                               : (guest_efer & ~(uint64_t)(MSR_EFER_LMA | MSR_EFER_LME));
+        uint64_t mode = MSR_EFER_LMA | ((guest_cr0 & CR0_PG_MASK) ? MSR_EFER_LME : 0);
+
+        guest_efer = long_mode ? (guest_efer | mode) : (guest_efer & ~mode);
     }
     cpu_x86_update_cr0(env, vmx_kept_cr0(env, guest_cr0));
     cpu_x86_update_cr4(env, (uint32_t)guest_cr4);
@@ -1794,8 +2177,15 @@ void helper_vmentry(CPUX86State *env, int resume, int next_eip_addend)
     env->vmx.left_guest = false;
     env->hflags |= HF_GUEST_MASK;
 
-    /* The host waits for the guest to let interrupts in, or NMIs. */
-    if (proc & (PROC_INTERRUPT_WINDOW | PROC_NMI_WINDOW)) {
+    /* The host waits for the guest to let interrupts in, or NMIs, or for its
+       timer. */
+    if (pin & PIN_PREEMPTION_TIMER) {
+        env->vmx.timer_armed = true;
+        env->vmx.timer_deadline =
+            vmx_time_stamp(env) + ((uint64_t)(uint32_t)vmcs_get(env, F_PREEMPTION_TIMER) << PREEMPTION_TIMER_RATE);
+    }
+    if ((proc & (PROC_INTERRUPT_WINDOW | PROC_NMI_WINDOW | PROC_MONITOR_TRAP)) || (pin & PIN_PREEMPTION_TIMER) ||
+        env->vmx.tpr_entered) {
         cs->interrupt_request |= CPU_INTERRUPT_VIRQ;
     }
 

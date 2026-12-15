@@ -681,6 +681,10 @@ do_check_protect_pse36:
     pte &= PG_ADDRESS_MASK & ~(page_size - 1);
     page_offset = addr & (page_size - 1);
     paddr = get_hphys(cs, pte + page_offset, is_write1, &prot);
+    // Sogen: the page a VMX host has named for its guest's APIC.
+    if (env->vmx.guest) {
+        paddr = vmx_apic_access(cs, paddr, size, is_write1, &prot, &page_size);
+    }
 
     /* Even if 4MB pages, we map only one 4KB page in the cache to
        avoid filling it too fast */

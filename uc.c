@@ -1960,6 +1960,34 @@ uc_err uc_x86_processor_state(uc_engine *uc, void *save, const void *load,
 }
 
 UNICORN_EXPORT
+uc_err uc_x86_time_stamp(uc_engine *uc, uc_cb_x86_time_stamp_t read,
+                         void *user_data)
+{
+    UC_INIT(uc);
+
+    if (!uc->x86_timer_deadline) {
+        return UC_ERR_ARCH;
+    }
+
+    uc->x86_time_stamp = read;
+    uc->x86_time_stamp_data = user_data;
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_timer_deadline(uc_engine *uc, bool *armed, uint64_t *time_stamp)
+{
+    UC_INIT(uc);
+
+    if (!uc->x86_timer_deadline) {
+        return UC_ERR_ARCH;
+    }
+
+    *armed = uc->x86_timer_deadline(uc, time_stamp);
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
 uc_err uc_x86_guest_mode(uc_engine *uc, int *mode)
 {
     UC_INIT(uc);

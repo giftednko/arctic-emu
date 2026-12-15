@@ -113,6 +113,10 @@ typedef int (*uc_cb_insn_msr_t)(struct uc_struct *uc, void *user_data);
 // any more (see uc_x86_interrupt_line).
 typedef int (*uc_cb_x86_interrupt_ack_t)(struct uc_struct *uc, void *user_data);
 
+// Sogen: the embedder's clock, as the time stamp counter of the processor
+// (uc_x86_time_stamp).
+typedef uint64_t (*uc_cb_x86_time_stamp_t)(struct uc_struct *uc, void *user_data);
+
 // Sogen: whether the processor runs the guest of a hypervisor
 // (uc_x86_guest_mode).
 typedef enum uc_x86_guest {

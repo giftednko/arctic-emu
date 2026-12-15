@@ -1405,6 +1405,11 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
     case CPU_INTERRUPT_VIRQ:
         /* FIXME: this should respect TPR */
         cpu_svm_check_intercept_param(env, SVM_EXIT_VINTR, 0, 0);
+        // Sogen: a VMX guest that is not left goes on, and what its host
+        // waits for stays asked for.
+        if (env->vmx.guest) {
+            break;
+        }
         intno = x86_ldl_phys(cs, env->vm_vmcb
                              + offsetof(struct vmcb, control.int_vector));
         //qemu_log_mask(CPU_LOG_TB_IN_ASM,

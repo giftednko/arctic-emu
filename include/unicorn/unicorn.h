@@ -1405,6 +1405,31 @@ UNICORN_EXPORT
 uc_err uc_x86_guest_mode(uc_engine *uc, int *mode);
 
 /*
+ Sogen: for an embedder that keeps the machine's time itself and answers RDTSC
+ from a hook. What the processor counts by the time stamp counter - the
+ VMX-preemption timer of a guest - reads the counter through @read.
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_time_stamp(uc_engine *uc, uc_cb_x86_time_stamp_t read,
+                         void *user_data);
+
+/*
+ Sogen: the time stamp at which the processor has to be looked at again
+ because something of its own has counted down - the VMX-preemption timer of
+ the guest it runs. An embedder that runs the processor in slices of its own
+ clock ends a slice there.
+
+ @armed: receives whether there is such a time.
+ @time_stamp: receives it.
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_timer_deadline(uc_engine *uc, bool *armed, uint64_t *time_stamp);
+
+/*
  Sogen: for an embedder that runs an x86 processor in long mode without paging
  and keeps the machine's physical memory and page tables itself. What a
  hypervisor names by its physical address - a control structure, a bitmap, the

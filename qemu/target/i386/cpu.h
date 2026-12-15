@@ -1570,10 +1570,36 @@ typedef struct CPUX86State {
         uint32_t tpr_threshold;
         /* Whether the guest's virtual NMIs are held back. */
         bool virtual_nmi_blocked;
+        /* The VMX-preemption timer of the guest: the time stamp at which
+           it has counted down. */
+        bool timer_armed;
+        uint64_t timer_deadline;
+        /* The structure a guest reads and writes where its host shadows
+           one, and the fields the host keeps to itself. */
+        uint64_t shadow;
+        uint64_t vmread_bitmap;
+        uint64_t vmwrite_bitmap;
+        /* The page the host has named for the guest's APIC. A write of
+           the task priority there is finished behind its instruction,
+           which runs as a block of its own for that. */
+        uint64_t apic_access;
+        bool tpr_written;
+        bool tpr_entered;
+        bool apic_step;
+        uint64_t apic_step_eip;
+        /* The monitor trap flag: the guest is left behind one instruction,
+           which it still has to run while monitor_step is set. */
+        bool monitor_trap;
+        bool monitor_step;
+        /* The functions the guest has been given (VMFUNC). */
+        uint64_t functions;
+        uint64_t eptp_list;
         uint64_t tsc_offset;
         /* The root of the extended page tables. nested_cr3 is SVM's and in
            the context. */
         uint64_t ept_root;
+        /* Whether those tables have accessed and dirty flags. */
+        bool ept_flags;
         uint64_t fault_address;
         uint64_t exit_qualification;
         uint64_t exit_guest_physical;
@@ -2193,6 +2219,10 @@ target_ulong vmx_lmsw(CPUX86State *env, target_ulong value, uintptr_t retaddr);
 bool vmx_clts(CPUX86State *env, uintptr_t retaddr);
 bool vmx_write_tpr(CPUX86State *env, target_ulong value);
 bool vmx_window_open(CPUX86State *env, bool nmi);
+bool vmx_request_pending(CPUX86State *env);
+hwaddr vmx_apic_access(CPUState *cs, hwaddr paddr, int size,
+                       MMUAccessType access_type, int *prot, int *page_size);
+bool vmx_x2apic_msr(CPUX86State *env, bool write, uintptr_t retaddr);
 void vmx_iret(CPUX86State *env);
 hwaddr vmx_ept_address(CPUState *cs, hwaddr gphys,
                        MMUAccessType access_type, int *prot);

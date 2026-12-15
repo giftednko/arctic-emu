@@ -8322,6 +8322,20 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             set_cc_op(s, CC_OP_EFLAGS);
             break;
 
+        case 0xd4: /* VMFUNC */
+            // Sogen: a function a VMX host has given its guest, which may
+            // change what the guest's memory is (vmx_helper.c).
+            if (!(s->cpuid_ext_features & CPUID_EXT_VMX) ||
+                (s->prefix & (PREFIX_LOCK | PREFIX_DATA | PREFIX_REPZ | PREFIX_REPNZ))) {
+                goto illegal_op;
+            }
+            gen_update_cc_op(s);
+            gen_jmp_im(s, pc_start - s->cs_base);
+            gen_helper_vmfunc(tcg_ctx, tcg_ctx->cpu_env);
+            gen_jmp_im(s, s->pc - s->cs_base);
+            gen_eob(s);
+            break;
+
         case 0xd0: /* xgetbv */
             if ((s->cpuid_ext_features & CPUID_EXT_XSAVE) == 0
                 || (s->prefix & (PREFIX_LOCK | PREFIX_DATA
