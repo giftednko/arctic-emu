@@ -46,7 +46,7 @@ namespace sogen
                 }
             }
 
-            NTSTATUS io_control(windows_emulator&, const io_device_context& context) override
+            NTSTATUS io_control(windows_emulator& win_emu, const io_device_context& context) override
             {
                 if (this->closed_ || this->cleaned_)
                 {
@@ -61,7 +61,7 @@ namespace sogen
                 request.input_length = context.input_buffer_length;
                 request.output_buffer = context.output_buffer;
                 request.output_length = context.output_buffer_length;
-                request.event = context.event.bits;
+                request.event = win_emu.process.event_handle_of(context.event).bits;
                 request.apc_routine = context.apc_routine;
                 request.apc_context = context.apc_context;
                 request.io_status_block = context.io_status_block.value();
@@ -175,7 +175,7 @@ namespace sogen
             {
                 throw std::runtime_error("Endpoint process exit lost a live thread");
             }
-            emu.process.terminate_thread(*thread, status);
+            emu.process.terminate_thread(emu, *thread, status);
         }
 
         std::vector<handle> files;

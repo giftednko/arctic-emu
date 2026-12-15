@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:simple_icons/simple_icons.dart';
@@ -8,18 +8,21 @@ import 'package:simple_icons/simple_icons.dart';
 import '../ads.dart';
 import '../emulation_root.dart';
 import '../game_library.dart';
-import '../gog/gog_account.dart';
-import '../gog/gog_cdn.dart';
-import '../gog/gog_installer.dart';
-import '../gog/gog_library.dart';
 import '../session.dart';
+import '../root_update.dart';
 import '../settings.dart';
+import '../store/cover_cache.dart';
+import '../store/owned_games.dart';
+import '../store/store_accounts.dart';
+import '../store/store_http.dart';
+import '../store/store_installer.dart';
 import '../support.dart';
 import '../theme.dart';
+import '../widgets/game_row.dart';
 import '../widgets/sogen_widgets.dart';
 import 'game_editor_page.dart';
 import 'game_page.dart';
-import 'gog_tab.dart';
+import 'library_tab.dart';
 import 'settings_tab.dart';
 
 class HomePage extends StatefulWidget {
@@ -29,32 +32,55 @@ class HomePage extends StatefulWidget {
     required this.library,
     required this.settings,
     required this.ads,
-    required this.gog,
-    required this.gogContent,
+    required this.accounts,
+    required this.owned,
     required this.installer,
+    required this.covers,
   });
 
   final EmulationRoot root;
   final GameLibrary library;
   final AppSettings settings;
   final Ads ads;
-  final GogAccount gog;
-  final GogContent gogContent;
-  final GogInstaller installer;
+  final StoreAccounts accounts;
+  final OwnedGames owned;
+  final StoreInstaller installer;
+  final CoverCache covers;
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
 class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 5, vsync: this)..addListener(_onTabChanged);
+  late final TabController _tabs = TabController(length: _tabIcons.length, vsync: this)..addListener(_onTabChanged);
   bool _installing = false;
+
+  /// While the root's version is being checked, a game started now could have the root replaced under it.
+  bool _checkingRoot = true;
   double? _progress;
   String? _error;
 
   final Map<String, GameSession> _saving = {};
 
   void _onTabChanged() => setState(() {});
+
+  @override
+  void initState() {
+    super.initState();
+    _updateOutdatedRoot();
+  }
+
+  /// A root built for other emulator code can break games, so a newer published one replaces it right away.
+  Future<void> _updateOutdatedRoot() async {
+    final published = await widget.root.findUpdate();
+    if (!mounted) {
+      return;
+    }
+    setState(() => _checkingRoot = false);
+    if (published != null && !_installing && _saving.isEmpty) {
+      await _installRoot(update: published);
+    }
+  }
 
   @override
   void dispose() {
@@ -65,7 +91,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     super.dispose();
   }
 
-  Future<void> _installRoot() async {
+  /// An update downloads only the files the installed root lacks; an install downloads all of it.
+  Future<void> _installRoot({PublishedRoot? update}) async {
     setState(() {
       _installing = true;
       _progress = 0;
@@ -73,7 +100,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     });
 
     try {
-      await widget.root.install(onProgress: (progress) => setState(() => _progress = progress));
+      void onProgress(double? progress) => setState(() => _progress = progress);
+      await (update == null
+          ? widget.root.install(onProgress: onProgress)
+          : widget.root.update(update, onProgress: onProgress));
     } on Exception catch (e) {
       _error = e.toString();
     } finally {
@@ -89,6 +119,41 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       await widget.library.add(game);
     }
     await widget.library.releaseUnusedFolders();
+  }
+
+  Future<void> _signIn() async {
+    final provider = await showModalBottomSheet<StoreProvider>(
+      context: context,
+      backgroundColor: SogenColors.card,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final provider in widget.accounts.providers)
+              ListTile(
+                leading: Icon(_storeIcons[provider.store] ?? LucideIcons.store),
+                title: Text('Sign in to ${provider.name}'),
+                subtitle: Text(
+                  provider.signInDescription,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: SogenColors.neutral400),
+                ),
+                onTap: () => Navigator.of(context).pop(provider),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (provider == null) {
+      return;
+    }
+
+    try {
+      await widget.accounts.signIn(provider);
+    } on StoreException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
   }
 
   /// The download shows its progress on the Installed tab.
@@ -111,6 +176,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   }
 
   Future<void> _play(Game game, {GameSession? session}) async {
+    final owner = game.source == null ? null : widget.accounts.ownerOf(game.source!);
+    final steamOwner = owner != null && owner.provider.store == 'steam' && owner.isSignedIn ? owner : null;
     final suspended = await Navigator.of(context).push<GameSession>(
       MaterialPageRoute(
         builder: (_) => GamePage(
@@ -118,6 +185,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           emulationRoot: widget.root.path,
           ads: widget.ads,
           onSettingsChanged: (settings) => _storeSettings(game, settings),
+          steamId: int.tryParse(steamOwner?.userId ?? '') ?? 0,
+          steamOwnershipTicket: steamOwner?.connection.ownershipTicket,
           session: session,
         ),
       ),
@@ -154,35 +223,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     await widget.library.releaseUnusedFolders();
   }
 
-  void _showGameMenu(Game game) {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: SogenColors.card,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(LucideIcons.pencil),
-              title: const Text('Edit'),
-              onTap: () {
-                Navigator.of(context).pop();
-                _edit(game);
-              },
-            ),
-            ListTile(
-              leading: const Icon(LucideIcons.trash2),
-              title: const Text('Remove'),
-              onTap: () {
-                Navigator.of(context).pop();
-                _confirmRemove(game);
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  GameCommands get _commands => GameCommands(
+    play: _play,
+    edit: _edit,
+    remove: _confirmRemove,
+    isBusy: (game) => _saving.containsKey(game.id),
+    canPlay: !_installing && !_checkingRoot,
+  );
 
   Future<void> _confirmRemove(Game game) async {
     final remove = await showDialog<bool>(
@@ -212,15 +259,23 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     final installed = widget.root.isInstalled;
 
     return Scaffold(
-      floatingActionButton: _tabs.index == 0 && installed
-          ? FloatingActionButton(
-              tooltip: 'Add game',
-              backgroundColor: SogenColors.neutral100,
-              foregroundColor: SogenColors.neutral900,
-              onPressed: _addGame,
-              child: const Icon(LucideIcons.plus),
-            )
-          : null,
+      floatingActionButton: switch (_tabs.index) {
+        0 when installed => FloatingActionButton(
+          tooltip: 'Add game',
+          backgroundColor: SogenColors.neutral100,
+          foregroundColor: SogenColors.neutral900,
+          onPressed: _addGame,
+          child: const Icon(LucideIcons.plus),
+        ),
+        1 => FloatingActionButton(
+          tooltip: 'Sign in',
+          backgroundColor: SogenColors.neutral100,
+          foregroundColor: SogenColors.neutral900,
+          onPressed: _signIn,
+          child: const Icon(LucideIcons.logIn),
+        ),
+        _ => null,
+      },
       bottomNavigationBar: DecoratedBox(
         decoration: const BoxDecoration(
           color: SogenColors.background,
@@ -256,18 +311,19 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 controller: _tabs,
                 children: [
                   _buildInstalled(installed),
-                  GogTab(
-                    account: widget.gog,
-                    content: widget.gogContent,
+                  LibraryTab(
+                    accounts: widget.accounts,
+                    owned: widget.owned,
                     installer: widget.installer,
                     library: widget.library,
                     canInstall: installed && !_installing,
+                    covers: widget.covers,
+                    commands: _commands,
+                    onSignIn: _signIn,
                   ),
-                  const CenteredMessage(icon: LucideIcons.hourglass, text: 'Steam support is coming soon.'),
-                  const CenteredMessage(icon: LucideIcons.hourglass, text: 'Epic Games support is coming soon.'),
                   SettingsTab(
                     settings: widget.settings,
-                    gog: widget.gog,
+                    accounts: widget.accounts,
                     onRedownloadRoot: installed && !_installing ? _redownloadRoot : null,
                   ),
                 ],
@@ -279,9 +335,52 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     );
   }
 
+  /// Installed games say where they come from: their store, or their executable when they were added by hand.
+  Widget _installedRow(Game game, int index) {
+    final theme = Theme.of(context);
+    final icon = widget.library.iconOf(game);
+    final saving = _saving.containsKey(game.id);
+    return GameRow(
+      art: GameArt(source: icon == null ? null : LocalArt(icon), color: placeholderColor(index)),
+      title: game.name,
+      subtitle: switch (_sourceLabel(game.source)) {
+        _ when saving => Text(
+          'Suspending…',
+          maxLines: 1,
+          style: theme.textTheme.bodySmall?.copyWith(color: SogenColors.neutral400),
+        ),
+        final store? => Text(
+          store,
+          maxLines: 1,
+          style: theme.textTheme.bodySmall?.copyWith(color: SogenColors.neutral400),
+        ),
+        null => Text(
+          game.executable,
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.ellipsis,
+          style: monospace(fontSize: 12, color: SogenColors.neutral400),
+        ),
+      },
+      onTap: _commands.tap(game),
+      onLongPress: _commands.menu(game),
+      dimmed: saving,
+      trailing: _commands.actions(game),
+    );
+  }
+
+  /// The account a downloaded game belongs to, or its store when Sogen no longer knows the account.
+  String? _sourceLabel(GameSource? source) {
+    if (source == null) {
+      return null;
+    }
+    return widget.accounts.ownerOf(source)?.label ??
+        widget.accounts.providers.where((provider) => provider.store == source.store).firstOrNull?.name;
+  }
+
   Widget _buildInstalled(bool installed) {
     return ListenableBuilder(
-      listenable: Listenable.merge([widget.library, widget.settings]),
+      listenable: Listenable.merge([widget.library, widget.settings, widget.accounts]),
       builder: (context, _) {
         final games = widget.library.games;
 
@@ -323,15 +422,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                   sliver: SliverList.separated(
                     itemCount: games.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 12),
-                    itemBuilder: (context, index) => _GameCard(
-                      game: games[index],
-                      icon: widget.library.iconOf(games[index]),
-                      accent: SogenColors.accents[index % SogenColors.accents.length],
-                      enabled: !_installing,
-                      saving: _saving.containsKey(games[index].id),
-                      onPlay: () => _play(games[index]),
-                      onMenu: () => _showGameMenu(games[index]),
-                    ),
+                    itemBuilder: (context, index) => _installedRow(games[index], index),
                   ),
                 ),
             ],
@@ -458,85 +549,6 @@ class _SupportNotice extends StatelessWidget {
   }
 }
 
-class _GameCard extends StatelessWidget {
-  const _GameCard({
-    required this.game,
-    required this.icon,
-    required this.accent,
-    required this.enabled,
-    required this.saving,
-    required this.onPlay,
-    required this.onMenu,
-  });
-
-  final Game game;
-  final File? icon;
-  final Color accent;
-  final bool enabled;
-  final bool saving;
-  final VoidCallback onPlay;
-  final VoidCallback onMenu;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    final card = Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: enabled && !saving ? onPlay : null,
-        onLongPress: saving ? null : onMenu,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              if (icon case final icon?)
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: Image.file(
-                    icon,
-                    width: 48,
-                    height: 48,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => IconTile(icon: LucideIcons.gamepad2, color: accent),
-                  ),
-                )
-              else
-                IconTile(icon: LucideIcons.gamepad2, color: accent),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(game.name, style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 4),
-                    if (saving)
-                      Text('Suspending…', style: theme.textTheme.bodySmall?.copyWith(color: SogenColors.neutral400))
-                    else if (game.source?.store == GogLibrary.store)
-                      Text('GOG', style: theme.textTheme.bodySmall?.copyWith(color: SogenColors.neutral400))
-                    else
-                      Text(
-                        game.executable,
-                        overflow: TextOverflow.ellipsis,
-                        style: monospace(fontSize: 12, color: SogenColors.neutral400),
-                      ),
-                  ],
-                ),
-              ),
-              if (saving)
-                const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
-              else
-                const Icon(LucideIcons.play, color: SogenColors.neutral300),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    return saving ? Opacity(opacity: 0.6, child: card) : card;
-  }
-}
-
 class _EmptyLibrary extends StatelessWidget {
   const _EmptyLibrary();
 
@@ -566,13 +578,12 @@ class _EmptyLibrary extends StatelessWidget {
   }
 }
 
-/// How each tab's icon looks once its tab is active. Steam's and Epic's brand colors are black, which would vanish on
-/// the dark tab bar, so they use the light blue of Steam's client and white.
+const _storeIcons = {'gog': SimpleIcons.gogdotcom, 'steam': SimpleIcons.steam, 'epic': SimpleIcons.epicgames};
+
+/// How each tab's icon looks once its tab is active.
 const _tabIcons = [
   (label: 'Installed', icon: _TabIcon.sogen()),
-  (label: 'GOG', icon: _TabIcon(SimpleIcons.gogdotcom, Color(0xFFB65FD0))),
-  (label: 'Steam', icon: _TabIcon(SimpleIcons.steam, Color(0xFF66C0F4))),
-  (label: 'Epic', icon: _TabIcon(SimpleIcons.epicgames, Colors.white)),
+  (label: 'Library', icon: _TabIcon(LucideIcons.library, Color(0xFF66C0F4))),
   (label: 'Settings', icon: _TabIcon(LucideIcons.settings, SogenColors.neutral100)),
 ];
 

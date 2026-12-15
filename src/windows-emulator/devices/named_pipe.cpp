@@ -62,12 +62,9 @@ namespace sogen
             return pipe_name;
         }
 
-        std::optional<std::chrono::steady_clock::time_point> wait_deadline(windows_emulator& win_emu,
-                                                                           const file_pipe_wait_for_buffer& header,
-                                                                           const LARGE_INTEGER default_timeout)
+        std::optional<std::chrono::steady_clock::time_point> wait_deadline(windows_emulator& win_emu, const LARGE_INTEGER timeout)
         {
             constexpr auto infinite = std::chrono::steady_clock::time_point::min();
-            const auto timeout = header.timeout_specified ? header.timeout : default_timeout;
             const auto deadline = utils::convert_delay_interval_to_time_point(win_emu.clock(), timeout);
             if (deadline == infinite)
             {
@@ -171,9 +168,9 @@ namespace sogen
         }
         context.io_status_block.write({.Status = status, .Information = result.transferred});
         write_io_status(context, status);
-        if (auto* event = win_emu.process.events.get(context.event))
+        if (auto* event = win_emu.process.get_object_as<sogen::event>(context.event))
         {
-            event->signaled = true;
+            win_emu.signal_event(*event);
         }
         // Windows queues no APC and posts no completion packet for an overlapped request that fails immediately; only its
         // caller learns of the failure.
@@ -185,13 +182,13 @@ namespace sogen
 
         if (context.apc_routine)
         {
-            if (auto* thread = win_emu.process.threads.get(operation.issuing_thread))
+            if (auto* thread = win_emu.process.get_object_as<emulator_thread>(operation.issuing_thread))
             {
-                thread->pending_apcs.push_back({.apc_routine = context.apc_routine,
-                                                .apc_argument1 = context.apc_context,
-                                                .apc_argument2 = context.wow64_io_status_block ? context.wow64_io_status_block.value()
-                                                                                               : context.io_status_block.value(),
-                                                .apc_argument3 = 0});
+                thread->queue_user_apc({.apc_routine = context.apc_routine,
+                                        .apc_argument1 = context.apc_context,
+                                        .apc_argument2 = context.wow64_io_status_block ? context.wow64_io_status_block.value()
+                                                                                       : context.io_status_block.value(),
+                                        .apc_argument3 = 0});
             }
         }
         else if (was_pending || !NT_SUCCESS(status) || !(context.completion_notification_flags & 1))
@@ -222,14 +219,34 @@ namespace sogen
         {
             return STATUS_NOT_SUPPORTED;
         }
-        if ((context.event.bits && !win_emu.process.events.get(context.event)) ||
-            (context.completion_port.bits && !win_emu.process.io_completions.get(context.completion_port)))
+        if (context.event)
         {
-            return STATUS_INVALID_HANDLE;
+            if (context.event.object_type() != handle_types::event)
+            {
+                return STATUS_OBJECT_TYPE_MISMATCH;
+            }
+
+            if (!win_emu.process.get_object_as<sogen::event>(context.event))
+            {
+                return STATUS_INVALID_HANDLE;
+            }
         }
-        if (auto* event = win_emu.process.events.get(context.event))
+
+        if (context.completion_port)
         {
-            event->signaled = false;
+            if (context.completion_port.object_type() != handle_types::io_completion)
+            {
+                return STATUS_OBJECT_TYPE_MISMATCH;
+            }
+
+            if (!win_emu.process.get_object_as<sogen::io_completion>(context.completion_port))
+            {
+                return STATUS_INVALID_HANDLE;
+            }
+        }
+        if (auto* event = win_emu.process.get_object_as<sogen::event>(context.event))
+        {
+            event->set_signaled(false);
         }
         std::unique_ptr<utils::host_pipe_operation> operation;
         if (reading)
@@ -321,7 +338,10 @@ namespace sogen
         {
             return STATUS_OBJECT_NAME_NOT_FOUND;
         }
-        awaited = {.name = std::move(*awaited_name), .deadline = wait_deadline(win_emu, *header, instances.any->default_timeout)};
+        const auto timeout = header->timeout_specified ? header->timeout : instances.any->default_timeout;
+        awaited = {.name = std::move(*awaited_name),
+                   .deadline = wait_deadline(win_emu, timeout),
+                   .deadline_absolute = utils::is_absolute_due_time(timeout)};
         return STATUS_PENDING;
     }
 
@@ -372,27 +392,18 @@ namespace sogen
         context.issuing_thread_id = context.thread().id;
         pending_operation pending{.context = context,
                                   .operation = std::move(operation),
-                                  .issuing_thread = win_emu.process.threads.find_handle(&context.thread()),
                                   .kind = kind,
                                   .awaited = std::move(awaited),
                                   .decided_status = decided_status};
-        std::array<handle, 3> retained_references{};
-        const std::array<handle*, 3> references{&pending.context.event, &pending.context.completion_port, &pending.issuing_thread};
-        for (size_t i = 0; i < references.size(); ++i)
+        const auto issuing_thread = win_emu.process.threads.internal_handle(context.thread());
+        if (!io_completion_wait::retain_reference(win_emu.process, context.event, pending.context.event) ||
+            !io_completion_wait::retain_reference(win_emu.process, context.completion_port, pending.context.completion_port) ||
+            !io_completion_wait::retain_reference(win_emu.process, context.vcpu->active_thread, issuing_thread, pending.issuing_thread))
         {
-            if (!io_completion_wait::retain_handle_reference(win_emu.process, context.vcpu->active_thread, *references[i],
-                                                             retained_references[i]))
-            {
-                for (auto& retained : retained_references)
-                {
-                    io_completion_wait::release_handle_reference(win_emu.process, retained);
-                }
-                return STATUS_INVALID_HANDLE;
-            }
-        }
-        for (size_t i = 0; i < references.size(); ++i)
-        {
-            *references[i] = retained_references[i];
+            io_completion_wait::release_reference(win_emu.process, pending.context.event);
+            io_completion_wait::release_reference(win_emu.process, pending.context.completion_port);
+            io_completion_wait::release_reference(win_emu.process, pending.issuing_thread);
+            return STATUS_INVALID_HANDLE;
         }
         bool queued{};
         const auto cleanup = utils::finally([&] {
@@ -413,9 +424,9 @@ namespace sogen
         pending.context.vcpu = nullptr;
         context.io_status_block.write({.Status = STATUS_PENDING, .Information = 0});
         write_io_status(context, STATUS_PENDING);
-        if (auto* event = win_emu.process.events.get(context.event))
+        if (auto* event = win_emu.process.get_object_as<sogen::event>(context.event))
         {
-            event->signaled = false;
+            event->set_signaled(false);
         }
         this->pending_.push_back(std::move(pending));
         queued = true;
@@ -429,9 +440,9 @@ namespace sogen
 
     void named_pipe::release_operation(process_context& process, pending_operation& operation)
     {
-        io_completion_wait::release_handle_reference(process, operation.context.event);
-        io_completion_wait::release_handle_reference(process, operation.context.completion_port);
-        io_completion_wait::release_handle_reference(process, operation.issuing_thread);
+        io_completion_wait::release_reference(process, operation.context.event);
+        io_completion_wait::release_reference(process, operation.context.completion_port);
+        io_completion_wait::release_reference(process, operation.issuing_thread);
     }
 
     named_pipe::operation_result named_pipe::poll(windows_emulator& win_emu, const pending_operation& operation) const
@@ -474,6 +485,14 @@ namespace sogen
             this->complete(win_emu, *it, result, true);
             release_operation(win_emu.process, *it);
             it = this->pending_.erase(it);
+        }
+    }
+
+    void named_pipe::move_absolute_deadlines(const std::chrono::steady_clock::duration system_time_ahead)
+    {
+        for (auto& pending : this->pending_)
+        {
+            utils::follow_system_time(pending.awaited.deadline, pending.awaited.deadline_absolute, system_time_ahead);
         }
     }
 
@@ -567,6 +586,7 @@ namespace sogen
             buffer.write(pending.kind);
             buffer.write(pending.awaited.name);
             buffer.write_optional(pending.awaited.deadline);
+            buffer.write(pending.awaited.deadline_absolute);
             buffer.write(pending.decided_status);
         }
     }
@@ -601,6 +621,7 @@ namespace sogen
             buffer.read(pending.kind);
             buffer.read(pending.awaited.name);
             buffer.read_optional(pending.awaited.deadline);
+            buffer.read(pending.awaited.deadline_absolute);
             buffer.read(pending.decided_status);
             this->pending_.push_back(std::move(pending));
         }

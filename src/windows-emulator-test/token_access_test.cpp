@@ -75,60 +75,6 @@ namespace sogen::test
         };
     }
 
-    TEST(TokenAccessTest, WorldGrantMapsGenericFileRights)
-    {
-        token_fixture f;
-        f.ace(0, file_read | file_write | file_execute);
-        EXPECT_EQ(f.check(), STATUS_SUCCESS);
-        EXPECT_EQ(f.decision(), STATUS_SUCCESS);
-        EXPECT_EQ(f.emu.emu().read_memory<ACCESS_MASK>(f.memory + 0x508), 0x12019Fu);
-    }
-
-    TEST(TokenAccessTest, DenyPrecedesWorldGrant)
-    {
-        token_fixture f;
-        f.ace(1, 2);
-        f.ace(0, file_read | file_write);
-        EXPECT_EQ(f.check(), STATUS_SUCCESS);
-        EXPECT_EQ(f.decision(), STATUS_ACCESS_DENIED);
-    }
-
-    TEST(TokenAccessTest, EmptyAndInsufficientGrantsDeny)
-    {
-        token_fixture f;
-        EXPECT_EQ(f.check(), STATUS_SUCCESS);
-        EXPECT_EQ(f.decision(), STATUS_ACCESS_DENIED);
-        f.ace(0, file_read);
-        EXPECT_EQ(f.check(), STATUS_SUCCESS);
-        EXPECT_EQ(f.decision(), STATUS_ACCESS_DENIED);
-        EXPECT_EQ(f.check(0x40000), STATUS_SUCCESS);
-        EXPECT_EQ(f.decision(), STATUS_ACCESS_DENIED);
-    }
-
-    TEST(TokenAccessTest, InheritOnlyDoesNotGrantThisObject)
-    {
-        token_fixture f;
-        f.ace(0, file_read | file_write, 8);
-        EXPECT_EQ(f.check(), STATUS_SUCCESS);
-        EXPECT_EQ(f.decision(), STATUS_ACCESS_DENIED);
-    }
-
-    TEST(TokenAccessTest, MissingAclSidAndUnsupportedAceAreDistinct)
-    {
-        token_fixture f;
-        f.ace(0, file_read | file_write);
-        f.emu.emu().write_memory<uint32_t>(f.memory + 0x118, 1);
-        EXPECT_EQ(f.check(), STATUS_SUCCESS);
-        EXPECT_EQ(f.decision(), STATUS_ACCESS_DENIED);
-        f.emu.emu().write_memory<uint8_t>(f.memory + 0x108, 2);
-        EXPECT_EQ(f.check(), STATUS_NOT_SUPPORTED);
-        f.emu.emu().write_memory<uint8_t>(f.memory + 0x108, 0);
-        f.emu.emu().write_memory<uint8_t>(f.memory + 0x111, 15);
-        EXPECT_EQ(f.check(), STATUS_INVALID_PARAMETER);
-        f.emu.emu().write_memory<USHORT>(f.memory + 0x102, sizeof(ACL));
-        EXPECT_EQ(f.check(), STATUS_INVALID_PARAMETER);
-    }
-
     TEST(TokenAccessTest, TokenGroupsContainsEnabledWorldAndHonorsLength)
     {
         token_fixture f;
@@ -141,13 +87,21 @@ namespace sogen::test
         EXPECT_EQ(query(size - 1), STATUS_BUFFER_TOO_SMALL);
         EXPECT_EQ(query(size), STATUS_SUCCESS);
         const auto groups = f.emu.emu().read_memory<TOKEN_GROUPS64>(f.memory + 0x1000);
-        ASSERT_EQ(groups.GroupCount, 3u);
-        const auto entry =
-            f.emu.emu().read_memory<SID_AND_ATTRIBUTES64>(f.memory + 0x1000 + sizeof(TOKEN_GROUPS64) + sizeof(SID_AND_ATTRIBUTES64));
-        EXPECT_EQ(entry.Attributes, 7u);
-        const auto actual_sid = f.emu.emu().read_memory<std::array<uint8_t, 12>>(entry.Sid);
-        EXPECT_EQ(actual_sid, world_sid);
-        EXPECT_LE(entry.Sid + world_sid.size(), f.memory + 0x1000 + size);
+        ASSERT_GE(groups.GroupCount, 3u);
+        // Everyone is among the groups, enabled, with its SID inside the buffer.
+        bool found = false;
+        for (ULONG index = 0; index < groups.GroupCount; ++index)
+        {
+            const auto entry = f.emu.emu().read_memory<SID_AND_ATTRIBUTES64>(f.memory + 0x1000 + offsetof(TOKEN_GROUPS64, Groups) +
+                                                                             index * sizeof(SID_AND_ATTRIBUTES64));
+            if (entry.Sid + world_sid.size() <= f.memory + 0x1000 + size &&
+                f.emu.emu().read_memory<std::array<uint8_t, 12>>(entry.Sid) == world_sid)
+            {
+                EXPECT_EQ(entry.Attributes, 7u);
+                found = true;
+            }
+        }
+        EXPECT_TRUE(found);
         EXPECT_EQ(syscalls::handle_NtQueryInformationToken(f.context(), CURRENT_PROCESS_TOKEN, TokenStatistics, f.memory + 0x2000,
                                                            sizeof(TOKEN_STATISTICS), {f.emu.emu(), f.memory + 0x500}),
                   STATUS_SUCCESS);

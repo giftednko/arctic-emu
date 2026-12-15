@@ -324,7 +324,9 @@ namespace sogen
             {
                 using context = kernel::io_completion_context_layout;
                 const auto block = k.allocate(context::size);
-                k.write<uint64_t>(block + context::port, k.handle_object(opened->completion_association->completion_port.bits));
+                const auto port = opened->completion_association->completion_port;
+                k.write<uint64_t>(block + context::port,
+                                  k.handle_object(k.win_emu.process.io_completions.internal_handle(port.index).bits));
                 k.write<uint64_t>(block + context::key, opened->completion_association->key);
                 k.write<uint64_t>(object + file_layout::completion_context, block);
             }
@@ -884,7 +886,7 @@ namespace sogen
         this->file_objects.erase(entry);
         if (record.kernel_handle)
         {
-            byte_range_locks::forget_handle(this->win_emu.process, make_handle(record.kernel_handle));
+            byte_range_locks::forget_handle(this->win_emu.process, this->win_emu.process.reference_of(make_handle(record.kernel_handle)));
             this->win_emu.process.files.erase(record.kernel_handle);
         }
         if (!this->win_emu.process.waiting_file_locks.empty())
@@ -1340,7 +1342,7 @@ namespace sogen
                         start = static_cast<uint64_t>(
                             std::max<int64_t>(at_end ? request.opened->handle.size() : request.opened->handle.tell(), 0));
                     }
-                    const byte_range_locks::owner who{.file = make_handle(request.handle),
+                    const byte_range_locks::owner who{.file = k.win_emu.process.reference_of(make_handle(request.handle)),
                                                       .process = lock_process(k, requestor_process(k, request.irp)),
                                                       .key = k.read<uint32_t>(request.parameters + parameter_key)};
                     const byte_range_locks::range where{.offset = start, .length = length};
@@ -1599,7 +1601,7 @@ namespace sogen
 
                 const auto minor = k.read<uint8_t>(request.stack + io_stack_location_layout::minor_function);
                 const auto flags = k.read<uint8_t>(request.stack + io_stack_location_layout::flags);
-                const byte_range_locks::owner who{.file = make_handle(request.handle),
+                const byte_range_locks::owner who{.file = k.win_emu.process.reference_of(make_handle(request.handle)),
                                                   .process = lock_process(k, requestor_process(k, request.irp)),
                                                   .key = k.read<uint32_t>(request.parameters + parameter_key)};
                 const auto path = request.opened->handle.path().u16string();
@@ -1914,8 +1916,9 @@ namespace sogen
                     return refuse_fast_lock(k, status_block);
                 }
 
-                const byte_range_locks::owner who{
-                    .file = make_handle(view->handle), .process = lock_process(k, c.arg(3)), .key = static_cast<uint32_t>(c.arg(4))};
+                const byte_range_locks::owner who{.file = k.win_emu.process.reference_of(make_handle(view->handle)),
+                                                  .process = lock_process(k, c.arg(3)),
+                                                  .key = static_cast<uint32_t>(c.arg(4))};
                 const byte_range_locks::range where{.offset = k.read<uint64_t>(c.arg(1)), .length = k.read<uint64_t>(c.arg(2))};
                 const auto result = static_cast<ntstatus>(byte_range_locks::lock(c.win_emu.process, view->opened->handle.path().u16string(),
                                                                                  who, where, static_cast<uint8_t>(c.arg(6)) != 0));
@@ -1943,8 +1946,9 @@ namespace sogen
                     return refuse_fast_lock(k, status_block);
                 }
 
-                const byte_range_locks::owner who{
-                    .file = make_handle(view->handle), .process = lock_process(k, c.arg(3)), .key = static_cast<uint32_t>(c.arg(4))};
+                const byte_range_locks::owner who{.file = k.win_emu.process.reference_of(make_handle(view->handle)),
+                                                  .process = lock_process(k, c.arg(3)),
+                                                  .key = static_cast<uint32_t>(c.arg(4))};
                 const byte_range_locks::range where{.offset = k.read<uint64_t>(c.arg(1)), .length = k.read<uint64_t>(c.arg(2))};
                 const auto result = byte_range_locks::unlock(c.win_emu.process, view->opened->handle.path().u16string(), who, where);
                 k.write<int32_t>(status_block, static_cast<ntstatus>(result));
@@ -1969,7 +1973,7 @@ namespace sogen
                     return refuse_fast_lock(k, status_block);
                 }
 
-                const byte_range_locks::owner who{.file = make_handle(view->handle),
+                const byte_range_locks::owner who{.file = k.win_emu.process.reference_of(make_handle(view->handle)),
                                                   .process = lock_process(k, c.arg(1)),
                                                   .key = WithKey ? static_cast<uint32_t>(c.arg(2)) : 0};
                 const auto result = byte_range_locks::unlock_all(c.win_emu.process, view->opened->handle.path().u16string(), who, WithKey);

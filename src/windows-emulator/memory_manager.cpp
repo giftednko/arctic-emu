@@ -152,6 +152,13 @@ namespace sogen
             effective |= memory_permission::exec;
         }
 
+        // x86 paging cannot express execute-only pages: Windows reports PAGE_EXECUTE for them, but the code stays
+        // readable, and some images have sections without IMAGE_SCN_MEM_READ.
+        if (this->execute_implies_read_ && (effective & memory_permission::exec) != memory_permission::none)
+        {
+            effective |= memory_permission::read;
+        }
+
         return effective;
     }
 
@@ -163,6 +170,22 @@ namespace sogen
         }
 
         this->dep_enabled_ = enabled;
+        this->reapply_memory_protections();
+    }
+
+    void memory_manager::set_execute_implies_read(const bool enabled)
+    {
+        if (this->execute_implies_read_ == enabled)
+        {
+            return;
+        }
+
+        this->execute_implies_read_ = enabled;
+        this->reapply_memory_protections();
+    }
+
+    void memory_manager::reapply_memory_protections()
+    {
         for (const auto& reserved : this->reserved_regions_ | std::views::values)
         {
             if (reserved.kind == memory_region_kind::mmio)
@@ -676,6 +699,28 @@ namespace sogen
         return this->memory_->host_memory_can_stay_in_place();
     }
 
+    // Sticky, because the layout of stacks created while it held stays as it is: a backend whose watchpoints come
+    // back after a debugger detaches must not get new stacks with guard pages that could be lost again.
+    bool memory_manager::supports_page_granular_protection() const
+    {
+        if (!this->page_granular_protection_lost_ && !this->memory_->supports_page_granular_protection())
+        {
+            this->page_granular_protection_lost_ = true;
+        }
+
+        return !this->page_granular_protection_lost_;
+    }
+
+    bool memory_manager::supports_restartable_faults() const
+    {
+        return this->memory_->supports_restartable_faults();
+    }
+
+    bool memory_manager::supports_guarded_stack_growth() const
+    {
+        return this->supports_page_granular_protection() && this->supports_restartable_faults();
+    }
+
     bool memory_manager::can_alias_host_memory_anywhere() const
     {
         return this->memory_->supports_host_memory_mapping() && !this->memory_->host_memory_mapping_requires_identity();
@@ -726,6 +771,11 @@ namespace sogen
     uint64_t memory_manager::host_placement_address(const uint64_t address) const
     {
         return this->memory_->host_placement_address(address);
+    }
+
+    void memory_manager::release_placed_host_range(const uint64_t address, const uint64_t size)
+    {
+        this->memory_->release_placed_host_range(address, size);
     }
 
     void memory_manager::reserve_host_memory_ranges()
@@ -1487,6 +1537,7 @@ namespace sogen
         this->working_set_watch_enabled_ = false;
         this->nonresident_pages_.clear();
         this->consume_working_set_changes();
+        this->memory_->release_guest_address_range(0, MAX_ALLOCATION_END_EXCL);
     }
 
     namespace

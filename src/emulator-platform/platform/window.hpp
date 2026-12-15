@@ -31,6 +31,12 @@ namespace sogen
         LONG cx;
         LONG cy;
     } SIZE;
+
+    struct STYLESTRUCT
+    {
+        DWORD styleOld;
+        DWORD styleNew;
+    };
 #endif
 
     using wparam = pointer;
@@ -98,6 +104,40 @@ namespace sogen
         DWORD yHotspot;
         hbitmap hbmMask;
         hbitmap hbmColor;
+    };
+
+    struct EMU_CURSORDATA
+    {
+        pointer lpName;
+        pointer lpModName;
+        uint16_t rt;
+        uint16_t reserved_12[3];
+        DWORD flags;
+        int16_t xHotspot;
+        int16_t yHotspot;
+        hbitmap hbmMask;
+        hbitmap hbmColor;
+        uint8_t reserved_30[0x20];
+        DWORD bpp;
+        DWORD cx;
+        DWORD cy;
+    };
+
+    static_assert(offsetof(EMU_CURSORDATA, rt) == 0x10);
+    static_assert(offsetof(EMU_CURSORDATA, flags) == 0x18);
+    static_assert(offsetof(EMU_CURSORDATA, xHotspot) == 0x1C);
+    static_assert(offsetof(EMU_CURSORDATA, hbmMask) == 0x20);
+    static_assert(offsetof(EMU_CURSORDATA, hbmColor) == 0x28);
+    static_assert(offsetof(EMU_CURSORDATA, bpp) == 0x50);
+    static_assert(offsetof(EMU_CURSORDATA, cy) == 0x58);
+
+    struct EMU_CURSORFIND
+    {
+        hicon hcur;
+        DWORD rt;
+        DWORD cx;
+        DWORD cy;
+        DWORD bpp;
     };
 
     struct EMU_CURSORINFO
@@ -187,6 +227,111 @@ namespace sogen
 
     static_assert(sizeof(EMU_NONCLIENTMETRICS) == 0x1F8);
 
+    struct EMU_ICONMETRICS
+    {
+        UINT cbSize;
+        LONG iHorzSpacing;
+        LONG iVertSpacing;
+        LONG iTitleWrap;
+        EMU_LOGFONTW lfFont;
+    };
+
+    static_assert(sizeof(EMU_ICONMETRICS) == 0x6C);
+
+    struct EMU_ANIMATIONINFO
+    {
+        UINT cbSize;
+        LONG iMinAnimate;
+    };
+
+    static_assert(sizeof(EMU_ANIMATIONINFO) == 8);
+
+    struct EMU_HIGHCONTRAST
+    {
+        UINT cbSize;
+        DWORD dwFlags;
+        pointer lpszDefaultScheme;
+    };
+
+    static_assert(sizeof(EMU_HIGHCONTRAST) == 16);
+
+    struct EMU_FILTERKEYS
+    {
+        UINT cbSize;
+        DWORD dwFlags;
+        DWORD iWaitMSec;
+        DWORD iDelayMSec;
+        DWORD iRepeatMSec;
+        DWORD iBounceMSec;
+    };
+
+    static_assert(sizeof(EMU_FILTERKEYS) == 24);
+
+    struct EMU_TOGGLEKEYS
+    {
+        UINT cbSize;
+        DWORD dwFlags;
+    };
+
+    static_assert(sizeof(EMU_TOGGLEKEYS) == 8);
+
+    struct EMU_STICKYKEYS
+    {
+        UINT cbSize;
+        DWORD dwFlags;
+    };
+
+    static_assert(sizeof(EMU_STICKYKEYS) == 8);
+
+    struct EMU_MOUSEKEYS
+    {
+        UINT cbSize;
+        DWORD dwFlags;
+        DWORD iMaxSpeed;
+        DWORD iTimeToMaxSpeed;
+        DWORD iCtrlSpeed;
+        DWORD dwReserved1;
+        DWORD dwReserved2;
+    };
+
+    static_assert(sizeof(EMU_MOUSEKEYS) == 28);
+
+    struct EMU_ACCESSTIMEOUT
+    {
+        UINT cbSize;
+        DWORD dwFlags;
+        DWORD iTimeOutMSec;
+    };
+
+    static_assert(sizeof(EMU_ACCESSTIMEOUT) == 12);
+
+    struct EMU_SOUNDSENTRY
+    {
+        UINT cbSize;
+        DWORD dwFlags;
+        DWORD iFSTextEffect;
+        DWORD iFSTextEffectMSec;
+        DWORD iFSTextEffectColorBits;
+        DWORD iFSGrafEffect;
+        DWORD iFSGrafEffectMSec;
+        DWORD iFSGrafEffectColor;
+        DWORD iWindowsEffect;
+        DWORD iWindowsEffectMSec;
+        pointer lpszWindowsEffectDLL;
+        DWORD iWindowsEffectOrdinal;
+    };
+
+    static_assert(sizeof(EMU_SOUNDSENTRY) == 56);
+
+    struct EMU_AUDIODESCRIPTION
+    {
+        UINT cbSize;
+        BOOL Enabled;
+        DWORD Locale;
+    };
+
+    static_assert(sizeof(EMU_AUDIODESCRIPTION) == 12);
+
     struct EMU_MENUITEMINFO
     {
         UINT cbSize;
@@ -213,6 +358,13 @@ namespace sogen
         RECT rcNormalPosition;
     };
 
+    struct EMU_TITLEBARINFO
+    {
+        DWORD cbSize;
+        RECT rcTitleBar;
+        DWORD rgstate[6];
+    };
+
 #define EMU_HWND_MESSAGE ((hwnd) - 3)
 
 #define SWP_NOCLIENTSIZE 0x0800
@@ -221,6 +373,9 @@ namespace sogen
 #ifndef OS_WINDOWS
 #define MAXINTATOM                  0xC000
 
+#define CS_PARENTDC                 0x0080
+
+#define WS_OVERLAPPED               0x00000000L
 #define WS_POPUP                    0x80000000L
 #define WS_CHILD                    0x40000000L
 #define WS_VISIBLE                  0x10000000L
@@ -230,6 +385,8 @@ namespace sogen
 #define WS_CLIPCHILDREN             0x02000000L
 #define WS_MAXIMIZE                 0x01000000L
 #define WS_CAPTION                  0x00C00000L
+#define WS_VSCROLL                  0x00200000L
+#define WS_HSCROLL                  0x00100000L
 #define WS_BORDER                   0x00800000L
 #define WS_DLGFRAME                 0x00400000L
 #define WS_SYSMENU                  0x00080000L
@@ -237,9 +394,13 @@ namespace sogen
 #define WS_MINIMIZEBOX              0x00020000L
 #define WS_MAXIMIZEBOX              0x00010000L
 
+#define WS_EX_DLGMODALFRAME         0x00000001L
 #define WS_EX_NOPARENTNOTIFY        0x00000004L
 #define WS_EX_TRANSPARENT           0x00000020L
 #define WS_EX_TOOLWINDOW            0x00000080L
+#define WS_EX_WINDOWEDGE            0x00000100L
+#define WS_EX_STATICEDGE            0x00020000L
+#define WS_EX_CONTEXTHELP           0x00000400L
 #define WS_EX_LAYERED               0x00080000L
 #define WS_EX_CLIENTEDGE            0x00000200L
 #define WS_EX_NOACTIVATE            0x08000000L
@@ -257,12 +418,20 @@ namespace sogen
 #define SWP_HIDEWINDOW              0x0080
 #define SWP_NOSENDCHANGING          0x0400
 
+#define SW_HIDE                     0
 #define SW_SHOWNORMAL               1
 #define SW_SHOWMINIMIZED            2
 #define SW_SHOWMAXIMIZED            3
 #define SW_SHOWNOACTIVATE           4
+#define SW_SHOW                     5
+#define SW_MINIMIZE                 6
 #define SW_SHOWMINNOACTIVE          7
 #define SW_SHOWNA                   8
+#define SW_RESTORE                  9
+#define SW_SHOWDEFAULT              10
+#define SW_FORCEMINIMIZE            11
+
+#define CS_SAVEBITS                 0x0800
 
 #define WM_CREATE                   0x0001
 #define WM_DESTROY                  0x0002
@@ -281,7 +450,9 @@ namespace sogen
 #define WM_CLOSE                    0x0010
 #define WM_ERASEBKGND               0x0014
 #define WM_NCHITTEST                0x0084
+#define WM_CHILDACTIVATE            0x0022
 #define WM_GETMINMAXINFO            0x0024
+#define WM_ICONERASEBKGND           0x0027
 #define WM_KEYDOWN                  0x0100
 #define WM_KEYUP                    0x0101
 #define WM_CHAR                     0x0102
@@ -309,10 +480,17 @@ namespace sogen
 #define WM_MOUSEHWHEEL              0x020E
 #define WM_COMMAND                  0x0111
 #define WM_TIMER                    0x0113
+#define WM_RENDERFORMAT             0x0305
+#define WM_RENDERALLFORMATS         0x0306
+#define WM_DESTROYCLIPBOARD         0x0307
+#define WM_DRAWCLIPBOARD            0x0308
 #define WM_HOTKEY                   0x0312
+#define WM_CLIPBOARDUPDATE          0x031D
 #define WM_DWMNCRENDERINGCHANGED    0x031F
 #define WM_WINDOWPOSCHANGING        0x0046
 #define WM_WINDOWPOSCHANGED         0x0047
+#define WM_STYLECHANGING            0x007C
+#define WM_STYLECHANGED             0x007D
 #define WM_NCCREATE                 0x0081
 #define WM_NCDESTROY                0x0082
 #define WM_NCCALCSIZE               0x0083
@@ -353,6 +531,7 @@ namespace sogen
 
 #define RIDEV_REMOVE                0x00000001
 #define RIDEV_EXCLUDE               0x00000010
+#define RIDEV_EXMODEMASK            0x000000F0
 #define RIDEV_INPUTSINK             0x00000100
 
 #define MOUSE_MOVE_RELATIVE         0x0000
@@ -892,17 +1071,10 @@ namespace sogen
         LUID adapterId;
         UINT32 sourceId;
 
-        uint8_t padding_0014[836 - 20];
-
-        UINT32 VendorID;
-        UINT32 DeviceID;
-        UINT32 SubSysID0;
-        UINT32 SubSysID1;
-        UINT32 RevisionID;
-        UINT32 WddmVersion;
-        char16_t AdapterDesc[128];
-
-        uint8_t padding_045C[1644 - 1116];
+        EMU_DISPLAY_INFO_DEVICE_BLOCK DisplayAdapter;
+        uint8_t padding_0338[0x340 - 0x338];
+        EMU_DISPLAY_INFO_DEVICE_BLOCK RenderAdapter;
+        uint8_t padding_0664[1644 - 0x664];
 
         INT32 DisplayLeft;
         INT32 DisplayTop;
@@ -925,8 +1097,8 @@ namespace sogen
     static_assert(sizeof(EMU_GET_DISPLAY_INFO_EX) == 2056);
     static_assert(offsetof(EMU_GET_DISPLAY_INFO_EX, adapterId) == 8);
     static_assert(offsetof(EMU_GET_DISPLAY_INFO_EX, sourceId) == 16);
-    static_assert(offsetof(EMU_GET_DISPLAY_INFO_EX, VendorID) == 836);
-    static_assert(offsetof(EMU_GET_DISPLAY_INFO_EX, AdapterDesc) == 860);
+    static_assert(offsetof(EMU_GET_DISPLAY_INFO_EX, DisplayAdapter) == 20);
+    static_assert(offsetof(EMU_GET_DISPLAY_INFO_EX, RenderAdapter) == 832);
     static_assert(offsetof(EMU_GET_DISPLAY_INFO_EX, DisplayLeft) == 1644);
     static_assert(offsetof(EMU_GET_DISPLAY_INFO_EX, DeviceName) == 1660);
     static_assert(offsetof(EMU_GET_DISPLAY_INFO_EX, FailurePoint) == 2024);

@@ -16,14 +16,14 @@ namespace sogen::test
         context.io_status_block = {emu.emu(), memory};
         event completion{};
         completion.type = SynchronizationEvent;
-        context.event = emu.process.events.store(std::move(completion));
+        context.event = emu.process.reference_of(emu.process.events.store(std::move(completion)));
         auto device = create_device(u"CNG", {});
 
         ASSERT_EQ(device->execute_ioctl(emu, context), STATUS_SUCCESS);
         EXPECT_EQ(emu.emu().read_memory<uint32_t>(memory + 4094), 0x04030201u);
         EXPECT_EQ(context.io_status_block.read().Information, 4u);
         EXPECT_EQ(context.io_status_block.read().Status, STATUS_SUCCESS);
-        EXPECT_TRUE(emu.process.events.get(context.event)->signaled);
+        EXPECT_TRUE(emu.process.get_object_as<event>(context.event)->is_signaled());
         EXPECT_EQ(emu.process.cng_entropy_offset, 4u);
         context.output_buffer_length = 2;
         ASSERT_EQ(device->execute_ioctl(emu, context), STATUS_SUCCESS);

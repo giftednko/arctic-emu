@@ -49,6 +49,22 @@ namespace sogen
         memory_region_kind kind{memory_region_kind::free};
     };
 
+    // Field by field: the padding after the permissions holds whatever its memory held, and snapshots of one state must be
+    // equal.
+    inline void serialize(utils::buffer_serializer& buffer, const basic_memory_region<nt_memory_permission>& region)
+    {
+        buffer.write(region.start);
+        buffer.write<uint64_t>(region.length);
+        buffer.write(region.permissions);
+    }
+
+    inline void deserialize(utils::buffer_deserializer& buffer, basic_memory_region<nt_memory_permission>& region)
+    {
+        buffer.read(region.start);
+        region.length = static_cast<size_t>(buffer.read<uint64_t>());
+        buffer.read(region.permissions);
+    }
+
     using mmio_read_callback = std::function<void(uint64_t addr, void* data, size_t size)>;
     using mmio_write_callback = std::function<void(uint64_t addr, const void* data, size_t size)>;
 
@@ -79,6 +95,11 @@ namespace sogen
         }
 
         // Whether kernel memory can be mapped: this is the kernel's manager, and the backend has a kernel half.
+        bool is_kernel_space() const
+        {
+            return this->kernel_space_;
+        }
+
         bool supports_kernel_space() const
         {
             return this->kernel_space_ && this->memory_->supports_kernel_address_space();
@@ -247,11 +268,16 @@ namespace sogen
         bool allocate_placed_host_memory_at(uint64_t address, size_t size, nt_memory_permission permissions,
                                             const std::function<bool(void* host_address)>& place);
         uint64_t host_placement_address(uint64_t address) const override;
+        void release_placed_host_range(uint64_t address, uint64_t size) override;
 
         // Backend coherency hooks for host-aliased memory (see memory_interface). Device emulation such as
         // the GPU bridge uses these to make guest writes visible to the host GPU on backends (e.g. KVM) that
         // alias host memory into the guest non-coherently.
         bool host_memory_aliasing_is_coherent() const override;
+        bool supports_page_granular_protection() const override;
+        bool supports_restartable_faults() const override;
+        // Whether a guard page below a thread stack can grow the stack: it has to fault, and the access has to run again.
+        bool supports_guarded_stack_growth() const;
         void flush_host_memory_cache(const void* host_pointer, size_t size) override;
         bool track_access(uint64_t address, size_t size) override;
         void take_written_ranges(uint64_t address, size_t size,
@@ -350,6 +376,7 @@ namespace sogen
         memory_stats compute_memory_stats() const;
 
         void set_dep_enabled(bool enabled);
+        void set_execute_implies_read(bool enabled);
 
         bool is_dep_enabled() const
         {
@@ -374,6 +401,7 @@ namespace sogen
 
         std::map<uint64_t, secured_region> secured_regions_{};
         std::atomic<std::uint64_t> layout_version_{0};
+        mutable std::atomic_bool page_granular_protection_lost_{false};
         std::uint64_t default_allocation_address_{0x100000000ULL};
         bool dep_enabled_{true};
         bool working_set_watch_enabled_{};
@@ -418,6 +446,7 @@ namespace sogen
         void restrict_watched_pages(uint64_t address, size_t size, std::optional<memory_permission> permissions = std::nullopt);
         std::vector<working_set_change> working_set_changes_{};
         uint64_t lost_working_set_changes_{};
+        bool execute_implies_read_{false};
         std::vector<uint64_t> host_reserved_addresses_{};
 
         void map_mmio(uint64_t address, size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb) final;
@@ -429,6 +458,7 @@ namespace sogen
         void update_layout_version();
         bool commit_memory(uint64_t address, size_t size, nt_memory_permission permissions, bool allow_image_section);
         memory_permission get_effective_permissions(nt_memory_permission permissions) const;
+        void reapply_memory_protections();
 
         // allocate_memory(address, ...) without the host-range rescan the public overload performs
         // first; reserve_host_memory_ranges calls this to avoid recursing back into itself.

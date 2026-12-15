@@ -92,13 +92,13 @@ namespace sogen::test
     {
         fixture test{0x12000f};
         event completion{};
-        test.context.event = test.emu.process.events.store(std::move(completion));
+        test.context.event = test.emu.process.reference_of(test.emu.process.events.store(std::move(completion)));
         ASSERT_EQ(test.issue(), STATUS_SUCCESS);
         EXPECT_EQ(test.emu.emu().read_memory<uint32_t>(test.memory + 0x2000), 0xa5a50201u);
         EXPECT_EQ(test.emu.emu().read_memory<uint8_t>(test.memory + 0x3000), 7u);
         EXPECT_EQ(test.context.io_status_block.read().Information, 104u);
         EXPECT_EQ(test.context.io_status_block.read().Status, STATUS_SUCCESS);
-        EXPECT_TRUE(test.emu.process.events.get(test.context.event)->signaled);
+        EXPECT_TRUE(test.emu.process.get_object_as<event>(test.context.event)->is_signaled());
     }
 
     TEST(NsiSnapshotTest, EnumerationSizesAndCopiesOnlyCapacity)
@@ -195,15 +195,15 @@ namespace sogen::test
         entry.columns[3] = {31, 32};
         validate_nsi_snapshot(test.emu.process.nsi_snapshot);
         event completion{};
-        test.context.event = test.emu.process.events.store(std::move(completion));
+        test.context.event = test.emu.process.reference_of(test.emu.process.events.store(std::move(completion)));
         for (const auto type : {0u, 1u, 2u})
         {
             test.select(type, 1, 0);
-            test.emu.process.events.get(test.context.event)->signaled = false;
+            test.emu.process.get_object_as<event>(test.context.event)->set_signaled(false);
             ASSERT_EQ(test.issue(), STATUS_SUCCESS);
             EXPECT_EQ(test.emu.emu().read_memory<uint32_t>(test.memory + 0x2000), 0xa5a5a500u | entry.columns[type + 1][0]);
             EXPECT_EQ(test.context.io_status_block.read().Information, 80u);
-            EXPECT_TRUE(test.emu.process.events.get(test.context.event)->signaled);
+            EXPECT_TRUE(test.emu.process.get_object_as<event>(test.context.event)->is_signaled());
         }
         test.select(0, 1, 1);
         ASSERT_EQ(test.issue(), STATUS_SUCCESS);

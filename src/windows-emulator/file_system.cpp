@@ -344,6 +344,58 @@ namespace sogen
         return resolved->provider->stat(resolved->relative);
     }
 
+    std::optional<file_identity> file_system::get_file_identity(const windows_path& path, i_file& file) const
+    {
+        const auto resolved = this->resolve(path);
+        if (!resolved)
+        {
+            return std::nullopt;
+        }
+
+        const auto number = resolved->provider->get_file_number(resolved->relative, file);
+        if (!number)
+        {
+            return std::nullopt;
+        }
+
+        return file_identity{.mount = resolved->mount_point.u16string(), .number = *number};
+    }
+
+    std::optional<windows_path> file_system::find_by_file_id(const char drive, const uint64_t file_id) const
+    {
+        const auto drive_letter = utils::string::char_to_lower(drive);
+
+        std::optional<windows_path> best{};
+        for (const auto& [mount_point, entry] : this->mounts_)
+        {
+            if (mount_point.get_drive() != drive_letter)
+            {
+                continue;
+            }
+
+            const auto relative = entry.provider->find_path_by_file_id(file_id);
+            if (!relative)
+            {
+                continue;
+            }
+
+            auto candidate = mount_point / *relative;
+            const auto resolved = this->resolve(candidate);
+            if (!resolved || resolved->provider != entry.provider.get())
+            {
+                continue;
+            }
+
+            if (!best || candidate.depth() < best->depth() ||
+                (candidate.depth() == best->depth() && candidate.u16string() < best->u16string()))
+            {
+                best = std::move(candidate);
+            }
+        }
+
+        return best;
+    }
+
     std::vector<directory_entry> file_system::list_directory(const windows_path& path) const
     {
         std::vector<directory_entry> entries{};
@@ -400,6 +452,29 @@ namespace sogen
         }
 
         return entries;
+    }
+
+    std::vector<std::u16string> file_system::list_directory_names(const windows_path& path) const
+    {
+        std::vector<std::u16string> names{};
+        if (const auto resolved = this->resolve(path))
+        {
+            names = resolved->provider->list_names(resolved->relative);
+        }
+
+        const auto normalized = path.lexically_normal();
+        for (const auto& [mount_point, entry] : this->mounts_)
+        {
+            if (mount_point.depth() == 0 || mount_point.parent() != normalized || !entry.provider->stat({}))
+            {
+                continue;
+            }
+
+            auto name = mount_point.leaf();
+            std::erase_if(names, [&](const std::u16string& existing) { return utils::string::to_lower(existing) == name; });
+            names.push_back(std::move(name));
+        }
+        return names;
     }
 
     bool file_system::is_writable(const windows_path& path) const
@@ -558,16 +633,79 @@ namespace sogen
         return resolved->provider->remove(resolved->relative);
     }
 
-    bool file_system::read_file(const windows_path& path, std::vector<std::byte>* data) const
+    std::shared_ptr<file_state> file_system::open_file_state(const windows_path& path)
     {
-        const auto input = this->open_read(path);
-        if (!input.file)
+        auto& slot = this->open_files_[path.lexically_normal()];
+
+        auto state = slot.lock();
+        if (!state)
+        {
+            state = std::make_shared<file_state>();
+            slot = state;
+        }
+
+        return state;
+    }
+
+    bool file_system::is_delete_pending(const windows_path& path) const
+    {
+        // Windows fails every open, create and query below a delete-pending directory, even of a missing child.
+        for (auto current = path.lexically_normal();; current = current.parent())
+        {
+            const auto entry = this->open_files_.find(current);
+            if (entry != this->open_files_.end())
+            {
+                const auto state = entry->second.lock();
+                if (state && state->delete_pending)
+                {
+                    return true;
+                }
+            }
+
+            if (current.depth() == 0)
+            {
+                return false;
+            }
+        }
+    }
+
+    bool file_system::close_file_state(const windows_path& path, const std::shared_ptr<file_state>& state, const uint64_t posix_owner)
+    {
+        if (!state)
         {
             return false;
         }
 
-        const auto size = input.file->size();
-        if (size < 0 || !input.file->seek(0, SEEK_SET))
+        const auto last_handle = state.use_count() == 1;
+        const auto unlink = state->delete_pending && (last_handle || (posix_owner != 0 && state->posix_owner == posix_owner));
+
+        if (unlink)
+        {
+            state->cancel_delete();
+        }
+
+        if (last_handle || unlink)
+        {
+            const auto entry = this->open_files_.find(path);
+            if (entry != this->open_files_.end() && (entry->second.expired() || entry->second.lock() == state))
+            {
+                this->open_files_.erase(entry);
+            }
+        }
+
+        return unlink;
+    }
+
+    bool file_system::read_file(const windows_path& path, std::vector<std::byte>* data) const
+    {
+        const auto input = this->open_read(path);
+        return input.file && read_file(*input.file, data);
+    }
+
+    bool file_system::read_file(i_file& file, std::vector<std::byte>* data)
+    {
+        const auto size = file.size();
+        if (size < 0 || !file.seek(0, SEEK_SET))
         {
             return false;
         }
@@ -577,7 +715,7 @@ namespace sogen
         size_t offset = 0;
         while (offset < data->size())
         {
-            const auto read = input.file->read(std::span{*data}.subspan(offset));
+            const auto read = file.read(std::span{*data}.subspan(offset));
             if (read == 0)
             {
                 return false;
@@ -600,20 +738,15 @@ namespace sogen
         return data;
     }
 
-    std::filesystem::path file_system::translate(const windows_path& path) const
+    std::optional<std::filesystem::path> file_system::translate(const windows_path& path) const
     {
         if (!path.is_absolute())
         {
-            throw std::runtime_error("Only absolute paths can be translated: " + path.string());
+            return std::nullopt;
         }
 
         const auto resolved = this->resolve(path);
-        if (!resolved)
-        {
-            return {};
-        }
-
-        return resolved->provider->get_host_path(resolved->relative).value_or(std::filesystem::path{});
+        return resolved ? resolved->provider->get_host_path(resolved->relative) : std::nullopt;
     }
 
 } // namespace sogen

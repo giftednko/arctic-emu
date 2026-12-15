@@ -95,7 +95,7 @@ namespace sogen::test
         EXPECT_EQ(context.MxCsr, 0x3f80u);
         EXPECT_EQ(context.FltSave.MxCsr, 0x5f80u);
         EXPECT_EQ(context.Xmm0.Low, 0xaabbccddu);
-        cpu_context::restore(emu.vcpu(0).x64_cpu(), context);
+        cpu_context::restore(emu.vcpu(0).x64_cpu(), context, false);
         expect_vectors(emu.vcpu(0).x64_cpu());
         EXPECT_EQ(emu.vcpu(0).x64_cpu().reg<uint32_t>(x86_register::mxcsr), 0x1f80u);
     }

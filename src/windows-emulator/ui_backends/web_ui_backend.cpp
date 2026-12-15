@@ -143,6 +143,26 @@ namespace sogen
             // clang-format on
         }
 
+        void post_ui_relationship_message(const hwnd window, const hwnd parent, const hwnd owner, const bool top_level)
+        {
+            if (!has_web_ui_bridge())
+            {
+                return;
+            }
+            // clang-format off
+            EM_ASM({
+                postMessage({
+                    type: 'sogen_ui',
+                    command: 'set_relationship',
+                    hwnd: Number($0 >>> 0),
+                    parent: Number($1 >>> 0),
+                    owner: Number($2 >>> 0),
+                    top_level: Boolean($3),
+                });
+            }, static_cast<uint32_t>(window), static_cast<uint32_t>(parent), static_cast<uint32_t>(owner), top_level ? 1 : 0);
+            // clang-format on
+        }
+
         void post_ui_create_window(const ui_window_desc& desc)
         {
             if (!has_web_ui_bridge())
@@ -238,6 +258,8 @@ namespace sogen
         class web_ui_backend final : public ui_backend
         {
           public:
+            using ui_backend::present_surface;
+
             web_ui_backend()
             {
                 g_web_ui_bridge_available = initialize_web_ui_bridge() != 0;
@@ -298,7 +320,12 @@ namespace sogen
                 post_ui_rect_message("set_rect", window, rect);
             }
 
-            void set_window_visible(const hwnd window, const bool visible) override
+            void set_window_relationship(const hwnd window, const hwnd parent, const hwnd owner, const bool top_level) override
+            {
+                post_ui_relationship_message(window, parent, owner, top_level);
+            }
+
+            void set_window_visible(const hwnd window, const bool visible, const bool /*activate*/) override
             {
                 post_ui_visibility_message("set_visible", window, visible);
             }
@@ -325,9 +352,13 @@ namespace sogen
                 }
             }
 
-            void present_surface(const hwnd window, const ui_surface_desc& surface) override
+            void present_surface(const hwnd window, const ui_present_request& request) override
             {
-                post_ui_present_surface(window, surface);
+                post_ui_present_surface(window, request.surface);
+                if (request.completion)
+                {
+                    request.completion();
+                }
             }
 
           private:

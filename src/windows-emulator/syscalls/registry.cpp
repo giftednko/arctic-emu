@@ -209,6 +209,11 @@ namespace sogen
         NTSTATUS handle_NtOpenKey(const syscall_context& c, const emulator_object<handle> key_handle, const ACCESS_MASK requested_access,
                                   const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes)
         {
+            if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
+            {
+                return status;
+            }
+
             auto desired_access = requested_access;
             if (c.win_emu.registry.profile_mode())
             {
@@ -229,9 +234,11 @@ namespace sogen
             auto key = read_unicode_string(c.emu, attributes.ObjectName);
             const bool same_key_reopen = attributes.RootDirectory && key.empty();
 
+            const registry_key* parent_handle = nullptr;
+            std::u16string relative_key{};
             if (attributes.RootDirectory)
             {
-                const auto* parent_handle = c.proc.registry_keys.get(attributes.RootDirectory);
+                parent_handle = c.proc.registry_keys.get(attributes.RootDirectory);
                 if (const auto status = validate_key(c, parent_handle); status != STATUS_SUCCESS)
                 {
                     return status;
@@ -243,6 +250,7 @@ namespace sogen
 
                 const auto parent_path =
                     parent_handle->path.get().empty() ? parent_handle->hive.get() : parent_handle->hive.get() / parent_handle->path.get();
+                relative_key = key;
                 const std::filesystem::path full_path = same_key_reopen ? parent_path : parent_path / key;
                 key = full_path.u16string();
             }
@@ -257,7 +265,8 @@ namespace sogen
                 }
                 key.pop_back();
             }
-            auto entry = c.win_emu.registry.get_key({key});
+            const bool from_parent = parent_handle && !same_key_reopen && !c.win_emu.registry.profile_mode();
+            auto entry = from_parent ? c.win_emu.registry.get_sub_key(*parent_handle, relative_key) : c.win_emu.registry.get_key({key});
             if (!entry.has_value())
             {
                 if (c.win_emu.registry.profile_mode())
@@ -336,6 +345,11 @@ namespace sogen
         NTSTATUS handle_NtOpenKeyEx(const syscall_context& c, const emulator_object<handle> key_handle, const ACCESS_MASK desired_access,
                                     const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes, ULONG open_options)
         {
+            if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
+            {
+                return status;
+            }
+
             if (c.win_emu.registry.profile_mode() && open_options != 0)
             {
                 throw std::runtime_error("Registry profile open options are unqualified");
@@ -346,6 +360,13 @@ namespace sogen
         NTSTATUS handle_NtQueryKey(const syscall_context& c, const handle key_handle, const KEY_INFORMATION_CLASS key_information_class,
                                    const uint64_t key_information, const ULONG length, const emulator_object<ULONG> result_length)
         {
+            // Windows refuses an out-of-range key or value query class with STATUS_INVALID_PARAMETER, before the handle.
+            if (static_cast<uint32_t>(key_information_class) >= MaxKeyInfoClass)
+            {
+                c.win_emu.log.error("Unsupported NtQueryKey info class: 0x%X\n", static_cast<uint32_t>(key_information_class));
+                return STATUS_INVALID_PARAMETER;
+            }
+
             const auto* key = c.proc.registry_keys.get(key_handle);
             if (!key)
             {
@@ -406,16 +427,12 @@ namespace sogen
                             std::max(max_sub_key_name_length, static_cast<ULONG>(u8_to_u16(*name).size() * sizeof(char16_t)));
                     }
                 }
-                for (size_t index = 0; index < c.win_emu.registry.get_value_count(*key); ++index)
-                {
-                    const auto value = c.win_emu.registry.get_value(*key, index);
-                    if (value)
-                    {
-                        max_value_name_length =
-                            std::max(max_value_name_length, static_cast<ULONG>(u8_to_u16(value->name).size() * sizeof(char16_t)));
-                        max_value_data_length = std::max(max_value_data_length, static_cast<ULONG>(value->data.size()));
-                    }
-                }
+                c.win_emu.registry.for_each_value(*key, [&](const registry_value& value) {
+                    max_value_name_length =
+                        std::max(max_value_name_length, static_cast<ULONG>(u8_to_u16(value.name).size() * sizeof(char16_t)));
+                    max_value_data_length = std::max(max_value_data_length, static_cast<ULONG>(value.data.size()));
+                    return true;
+                });
                 return std::tuple{max_sub_key_name_length, max_value_name_length, max_value_data_length};
             };
 
@@ -579,6 +596,12 @@ namespace sogen
                                         const KEY_VALUE_INFORMATION_CLASS key_value_information_class, const uint64_t key_value_information,
                                         const ULONG length, const emulator_object<ULONG> result_length)
         {
+            if (static_cast<uint32_t>(key_value_information_class) >= MaxKeyValueInfoClass)
+            {
+                c.win_emu.log.error("Unsupported NtQueryValueKey info class: 0x%X\n", static_cast<uint32_t>(key_value_information_class));
+                return STATUS_INVALID_PARAMETER;
+            }
+
             const auto* key = c.proc.registry_keys.get(key_handle);
             if (const auto status = validate_key(c, key); status != STATUS_SUCCESS)
             {
@@ -703,6 +726,11 @@ namespace sogen
                                     const ULONG title_index, const emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> class_name,
                                     const ULONG create_options, const emulator_object<ULONG> disposition)
         {
+            if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
+            {
+                return status;
+            }
+
             if (c.win_emu.registry.profile_mode() && (title_index != 0 || create_options != 0))
             {
                 throw std::runtime_error("Registry profile create options are unqualified");
@@ -883,28 +911,28 @@ namespace sogen
             {
                 return STATUS_KEY_DELETED;
             }
-            // A captured profile qualifies the same values before either write, so the comparison adds no failure.
-            auto reports_change = registry_notification::has_watchers(c);
-            if (reports_change)
-            {
-                const auto previous = c.win_emu.registry.get_value(*key, name);
-                reports_change = !previous || previous->type != type || !std::ranges::equal(previous->data, data_buffer);
-            }
 
             if (c.win_emu.registry.profile_mode())
             {
+                // A captured profile qualifies the same values before either write, so the comparison adds no failure.
+                auto reports_change = registry_notification::has_watchers(c);
+                if (reports_change)
+                {
+                    const auto previous = c.win_emu.registry.get_value(*key, name);
+                    reports_change = !previous || previous->type != type || !std::ranges::equal(previous->data, data_buffer);
+                }
+
                 const auto time = utils::convert_to_ksystem_time(c.win_emu.clock().system_now());
                 const uint64_t timestamp = (uint64_t{static_cast<DWORD>(time.High1Time)} << 32) | time.LowPart;
                 c.win_emu.registry.set_profile_value(*key, std::move(name), type, data_buffer, timestamp);
+                if (reports_change)
+                {
+                    registry_notification::report_value_change(c, *key);
+                }
             }
             else
             {
-                c.win_emu.registry.set_value(*key, std::move(name), type, data_buffer);
-            }
-
-            if (reports_change)
-            {
-                registry_notification::report_value_change(c, *key);
+                registry_notification::set_value(c, *key, std::move(name), type, data_buffer);
             }
 
             return STATUS_SUCCESS;
@@ -1042,7 +1070,7 @@ namespace sogen
                 const registry_notify_request request{
                     .thread_id = c.thread().id,
                     .thread_ended_waits = c.thread().ended_waits,
-                    .event = asynchronous ? event : handle{},
+                    .event = asynchronous ? c.proc.reference_of(event) : object_reference{},
                     .apc_routine = asynchronous ? apc_routine : 0,
                     .apc_context = asynchronous ? apc_context : 0,
                     .io_status_block = thread_agnostic ? 0 : io_status_block,
@@ -1104,6 +1132,12 @@ namespace sogen
                                             const KEY_SET_INFORMATION_CLASS key_information_class, const uint64_t key_information,
                                             const ULONG length)
         {
+            if (static_cast<uint32_t>(key_information_class) >= MaxKeySetInfoClass)
+            {
+                c.win_emu.log.error("Unsupported NtSetInformationKey info class: 0x%X\n", static_cast<uint32_t>(key_information_class));
+                return STATUS_INVALID_INFO_CLASS;
+            }
+
             auto* key = c.proc.registry_keys.get(key_handle);
             if (!key)
             {
@@ -1134,6 +1168,12 @@ namespace sogen
                                        const KEY_INFORMATION_CLASS key_information_class, const uint64_t key_information,
                                        const ULONG length, const emulator_object<ULONG> result_length)
         {
+            if (static_cast<uint32_t>(key_information_class) >= MaxKeyInfoClass)
+            {
+                c.win_emu.log.error("Unsupported NtEnumerateKey info class: 0x%X\n", static_cast<uint32_t>(key_information_class));
+                return STATUS_INVALID_PARAMETER;
+            }
+
             const auto* key = c.proc.registry_keys.get(key_handle);
             if (const auto status = validate_key(c, key); status != STATUS_SUCCESS)
             {
@@ -1207,7 +1247,7 @@ namespace sogen
 
             if (key_information_class == KeyNodeInformation)
             {
-                const auto sub_key = c.win_emu.registry.get_key(utils::path_key{key->hive.get() / key->path.get() / subkey_name_u16});
+                const auto sub_key = c.win_emu.registry.get_sub_key(*key, subkey_name_u16);
                 const auto class_name = sub_key ? c.win_emu.registry.get_class_name(*sub_key) : std::vector<std::byte>{};
                 return write_key_node_information(c, key_information, length, result_length, subkey_name_u16, class_name);
             }
@@ -1221,6 +1261,13 @@ namespace sogen
                                             const uint64_t key_value_information, const ULONG length,
                                             const emulator_object<ULONG> result_length)
         {
+            if (static_cast<uint32_t>(key_value_information_class) >= MaxKeyValueInfoClass)
+            {
+                c.win_emu.log.error("Unsupported NtEnumerateValueKey info class: 0x%X\n",
+                                    static_cast<uint32_t>(key_value_information_class));
+                return STATUS_INVALID_PARAMETER;
+            }
+
             const auto* key = c.proc.registry_keys.get(key_handle);
             if (const auto status = validate_key(c, key); status != STATUS_SUCCESS)
             {

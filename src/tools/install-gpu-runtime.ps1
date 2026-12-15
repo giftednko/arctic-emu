@@ -12,6 +12,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# GitHub's API and release CDN answer with HTTP errors such as 504 for minutes at a time, while other jobs of the same
+# run get through; keep retrying for up to an hour before failing the job.
+foreach ($cmdlet in 'Invoke-WebRequest', 'Invoke-RestMethod') {
+    $PSDefaultParameterValues["${cmdlet}:MaximumRetryCount"] = 60
+    $PSDefaultParameterValues["${cmdlet}:RetryIntervalSec"] = 60
+}
+
 $system32 = Join-Path $WindowsDir 'system32'
 $syswow64 = Join-Path $WindowsDir 'syswow64'
 

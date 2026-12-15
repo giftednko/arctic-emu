@@ -59,6 +59,13 @@ namespace sogen
         uint8_t constant_alpha{255};
     };
 
+    struct ui_present_request
+    {
+        ui_surface_desc surface{};
+        std::optional<bool> vsync{};
+        std::function<void()> completion{};
+    };
+
     struct ui_extent
     {
         uint32_t width{};
@@ -128,11 +135,17 @@ namespace sogen
         {
         }
 
+        // SetParent moved the window. A window that is now top-level shows in a host window of its own, kept with its owner;
+        // otherwise it is drawn as part of its parent.
+        virtual void set_window_relationship(const hwnd /*window*/, const hwnd /*parent*/, const hwnd /*owner*/, const bool /*top_level*/)
+        {
+        }
+
         virtual void set_window_rect(const hwnd /*window*/, const RECT& /*rect*/)
         {
         }
 
-        virtual void set_window_visible(const hwnd /*window*/, const bool /*visible*/)
+        virtual void set_window_visible(const hwnd /*window*/, const bool /*visible*/, const bool /*activate*/ = true)
         {
         }
 
@@ -148,8 +161,17 @@ namespace sogen
         {
         }
 
-        virtual void present_surface(const hwnd /*window*/, const ui_surface_desc& /*surface*/)
+        void present_surface(const hwnd window, const ui_surface_desc& surface)
         {
+            this->present_surface(window, ui_present_request{.surface = surface});
+        }
+
+        virtual void present_surface(const hwnd /*window*/, const ui_present_request& request)
+        {
+            if (request.completion)
+            {
+                request.completion();
+            }
         }
 
         // These two wait for the UI thread, which takes the emulator's kernel lock to deliver input. Callers must not
@@ -192,9 +214,15 @@ namespace sogen
         {
         }
 
+        // Apply a standard IDC_* cursor on the next UI pump. SDL reset and destruction require that thread.
+        virtual void set_system_cursor(const uint32_t /*idc*/)
+        {
+        }
+
         // Confine the host cursor to a guest ClipCursor rectangle (emulated screen coordinates), or release it.
         // With relative set, the host reports raw motion instead, which a hidden cursor needs: mouse-look keeps
-        // receiving deltas at the edge of the clip rectangle, as raw input does on Windows.
+        // receiving deltas at the edge of the clip rectangle, as raw input does on Windows. Relative without a
+        // rectangle captures the cursor in the window.
         virtual void set_cursor_clip(const hwnd /*window*/, const std::optional<ui_rect>& /*screen_rect*/, const bool /*relative*/)
         {
         }

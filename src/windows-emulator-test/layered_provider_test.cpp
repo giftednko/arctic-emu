@@ -1,13 +1,7 @@
-#include <gtest/gtest.h>
+#include "std_include.hpp"
 
-#include <emulator_utils.hpp>
-#include <file_system.hpp>
 #include <filesystem/host_directory_provider.hpp>
 #include <filesystem/layered_provider.hpp>
-#include <utils/finally.hpp>
-
-#include <fstream>
-#include <random>
 
 namespace sogen::test
 {
@@ -51,6 +45,10 @@ namespace sogen::test
             {
                 names.insert(entry.name);
             }
+
+            const auto listed_names = provider.list_names(directory);
+            EXPECT_EQ(names, (std::set<std::u16string>{listed_names.begin(), listed_names.end()}));
+            EXPECT_EQ(names.size(), listed_names.size());
 
             return names;
         }

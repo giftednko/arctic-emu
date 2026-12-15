@@ -941,7 +941,7 @@ namespace sogen::kernel
 
             if (c.win_emu.debugger().is_attached())
             {
-                cpu_context::restore(c.cpu, context);
+                cpu_context::restore(c.cpu, context, false);
                 if (report_exception_to_debugger(c.win_emu, c.vcpu, record, true))
                 {
                     return 0;
@@ -1109,8 +1109,7 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto mdl = c.arg(0);
             const auto address = k.read<uint64_t>(mdl + mdl_layout::mapped_system_va);
-            const auto length =
-                uint64_t{k.read<uint32_t>(mdl + mdl_layout::byte_offset)} + k.read<uint32_t>(mdl + mdl_layout::byte_count);
+            const auto length = uint64_t{k.read<uint32_t>(mdl + mdl_layout::byte_offset)} + k.read<uint32_t>(mdl + mdl_layout::byte_count);
             const auto protection = try_map_nt_to_emulator_protection(static_cast<uint32_t>(c.arg(1)));
             if (!address || !length || !protection)
             {
@@ -1206,8 +1205,7 @@ namespace sogen::kernel
             const auto return_size = c.arg(6);
 
             const auto is_emulated_process = [&](const uint64_t process) {
-                return process != 0 &&
-                       k.read<uint64_t>(process + eprocess_layout::unique_process_id) == c.win_emu.process.process_id;
+                return process != 0 && k.read<uint64_t>(process + eprocess_layout::unique_process_id) == c.win_emu.process.process_id;
             };
 
             if (return_size)
@@ -2508,7 +2506,7 @@ namespace sogen::kernel
         {
             auto& thread = c.vcpu.thread();
             c.kernel.frames.erase(thread.id);
-            c.win_emu.process.terminate_thread(thread, static_cast<NTSTATUS>(c.arg(0)));
+            c.win_emu.process.terminate_thread(c.win_emu, thread, static_cast<NTSTATUS>(c.arg(0)));
             c.kernel.refresh_cid_table();
             c.win_emu.yield_thread(c.vcpu);
             c.deferred = true;

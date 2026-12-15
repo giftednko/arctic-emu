@@ -1,5 +1,6 @@
+#include "std_include.hpp"
+
 #include "rpc_test_utils.hpp"
-#include <syscall_utils.hpp>
 
 namespace sogen::syscalls
 {
@@ -330,6 +331,15 @@ namespace sogen::test
 
     TEST_F(AlpcSectionTest, SendReadsWow64ViewAttributesAtWow64SecurityOffset)
     {
+        try
+        {
+            this->emu->x64_emu().notify_process_bitness(true);
+        }
+        catch (const std::runtime_error& error)
+        {
+            GTEST_SKIP() << error.what();
+        }
+
         this->emu->process.is_wow64_process = true;
         ASSERT_EQ(STATUS_SUCCESS, this->create_section(0x10000));
         view_attributes view{};

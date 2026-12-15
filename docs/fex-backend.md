@@ -31,8 +31,8 @@ inside this process, treating guest virtual addresses as host virtual addresses 
   [`FEX-Emu/FEX`'s own `docs/ProgrammingConcerns.md`](https://github.com/FEX-Emu/FEX/blob/main/docs/ProgrammingConcerns.md)
   and `docs/allocator_usage.md`, which state this plainly from FEX's own side.
 - This backend's own address-space protections (`host_reserved` region tracking in
-  `windows-emulator/memory_manager.cpp` and the Apple-only FEXCore internal arena) are mitigations,
-  not a sandbox: they keep ordinary guest
+  `windows-emulator/memory_manager.cpp`, the Apple-only FEXCore internal arena, and the guest arena
+  described below) are mitigations, not a sandbox: they keep ordinary guest
   allocations from *landing on* addresses this backend or the host process needs, reducing collision
   risk. They do not and cannot stop a guest from computing an arbitrary pointer into any other valid
   host-mapped memory — there is no hard fault boundary for that, by design.
@@ -44,10 +44,16 @@ inside this process, treating guest virtual addresses as host virtual addresses 
   Arctic' memory manager. On Apple, the backend separately installs FEXCore allocator hooks that
   steer FEXCore's own anonymous internal mappings into a dedicated 4GiB host-reserved arena, keeping
   them out of guest allocation ranges. This is still only a collision mitigation, not isolation.
+- Above 4GB, guest memory comes from a 256GB arena reserved at a fixed address: 64GB on Linux, 1TB on
+  macOS, which keeps [64GB, 448GB) for itself. Guest addresses therefore no longer follow the host's
+  ASLR, so runs are reproducible and a saved process can be restored in a new one. Images load inside
+  the arena, so an image without relocations cannot load at its preferred base. Only one emulator can
+  exist per process.
 - A WoW64 process's low 4GiB is backed by a separate 4GiB host window, and FEX rebases every guest
   access below 4GiB into it, since the host may already use that range (Android's ART heap) or cannot
   map it at all (Darwin's `__PAGEZERO`). Host memory aliased below 4GiB is mapped a second time inside
-  the window instead of appearing at its own address.
+  the window instead of appearing at its own address. The window is reserved when the first WoW64
+  process starts.
 
 ## Architecture
 
@@ -59,12 +65,21 @@ inside this process, treating guest virtual addresses as host virtual addresses 
 - Guest `syscall` instructions route back to Arctic through a `FEXCore::HLE::SyscallHandler`, which
   invokes the registered syscall instruction-hook — the same mechanism the Windows emulation layer
   uses for every backend.
-- The fine-grained `hook_memory_read/write/execution/range_execution` and `hook_basic_block` hooks
-  are accepted for API compatibility but never fire, exactly like the KVM backend: guest code runs
-  natively, so there is no per-access/per-instruction instrumentation point short of single-stepping.
+- Execution hooks and instruction budgets (`start(count)`) use a callback the fork adds to FEX: code
+  compiled inside a registered range calls the syscall handler before each instruction. The handler
+  runs the hooks, counts the budget, and can leave the block to stop or to follow a changed `rip`.
+  Adding or removing a range drops the translated code there. With instruction precision on, the
+  whole address space is covered, which costs a host call per guest instruction. In the hypervisor
+  mode each host call is a VM exit, about 90 times slower, so the analyzer leaves precision off for
+  `--backend hvf` unless `--inst-precision` is given.
+- `cpuid`, `rdtsc` and `rdtscp` hooks make FEX translate those instructions to a `#UD` trap; the backend
+  runs the hooks, or the native instruction when none skips it. A `#UD` from any other instruction
+  goes to the `invalid` instruction hooks and then to the interrupt hooks.
+- `hook_memory_read/write` and `hook_basic_block` are accepted for API compatibility but never fire.
 - `deps/FEX` is pinned to a personal fork (`github.com/JackTYM/FEX`), not upstream FEX-Emu directly —
-  carries a 10-submodule removal (376MB trim) and a couple of small Darwin-portability/opdispatch
-  patches; see the fork's own commit history for the exact list. **Pinning to a fork means these
+  carries a 10-submodule removal (376MB trim), Darwin-portability patches, and the embedder hooks
+  described above (instruction callbacks, `cpuid`/`rdtsc` trapping, the WoW64 guest rebase switch);
+  see the fork's own commit history for the exact list. **Pinning to a fork means these
   patches don't automatically track upstream FEX-Emu security fixes** — periodically rebasing onto a
   newer upstream release is a maintenance cost worth weighing.
 
@@ -75,6 +90,11 @@ build or run at all): from an ARM64 Clang host (Apple Silicon macOS or ARM64 Lin
 `cmake --preset=release` picks this backend up automatically once `deps/FEX` is checked out (see the
 root `CMakeLists.txt` gate). Run with `EMULATOR_FEX=1`. Android currently requires a 4KB host page.
 
+For iOS, configure with `cmake --preset=ios-simulator-arm64` (Simulator) or `cmake --preset=ios-arm64`
+(device). iOS allows no shared libraries outside the app bundle, so FEXCore is linked statically there.
+Only building and linking is covered: FEXCore has no executable-memory mechanism for iOS devices, so
+the backend cannot run JIT code on a device.
+
 ## Known limitations
 
 - **A read-modify-write to a `PAGE_NOACCESS` page is reported to the guest as a read.** Faults are
@@ -83,6 +103,14 @@ root `CMakeLists.txt` gate). Run with `EMULATOR_FEX=1`. Android currently requir
   no-access page raises `STATUS_ACCESS_VIOLATION` with `ExceptionInformation[0]` = 0, where Windows
   reports a write. Stores, including stores to read-only memory, are write faults. When no ESR
   describing a data abort is available, the `STLR`-only `decode_arm64_store` is still the fallback.
+- **On Linux, drivers that import only anonymous host pointers refuse the GPU bridge's imports.**
+  Guest memory is a shared mapping of a memfd. `allocate_imported_memory` in `gpu_bridge.cpp` hands
+  such pages to `vkAllocateMemory` through `VkImportMemoryHostPointerInfoEXT`
+  (`vulkan_host::import_host_memory`), and amdgpu's userptr import, which libdrm requests
+  with `AMDGPU_GEM_USERPTR_ANONONLY`, rejects file-backed pages with `EPERM`. The bridge then falls
+  back to driver-allocated memory, which for a 32-bit guest or a snapshot is not placed where the
+  guest needs it. This is unverified on hardware, and whether Mesa's RADV takes that path is not
+  confirmed.
 - **`sync_host_page_apple`'s permission union can strip `PROT_EXEC` or over-grant write access near
   PE section boundaries.** Guest permissions are tracked per-4KB shadow slot but applied per-16KB
   Apple host page (four slots share one host page); when slots sharing a host page disagree, the
@@ -123,24 +151,28 @@ builds 1 to 64 vCPUs (one processor group), each with its own FEXCore thread, GD
 stack, and on macOS its JIT write-protect retry slots and armed watchpoints; the backend selection
 always asks for one. Syscalls are served by the vCPU running on the calling thread, translated code
 is invalidated in every vCPU's FEXCore thread, and on macOS a memory call that changes the
-no-access pages stops the other vCPUs once so they arm the new watchpoints.
+no-access pages stops the other vCPUs once so they arm the new watchpoints. A snapshot keeps vCPU 0's
+registers and the thread it runs; the threads on the other vCPUs are saved with the process and handed out
+again after a restore, so a thread may come back on another vCPU.
 `supports_multiple_vcpus()` can only become true once these gaps are closed:
 
-- **Snapshots are refused.** `serialize_state`/`deserialize_state` throw "Multi-vCPU snapshots are
-  not supported yet", as in WHP.
-- **A host copy can widen protection for the whole process.** A host read or write of guest memory
-  that lacks the permission it needs changes the host protection while it copies, so another vCPU's
-  guest access to that memory during the copy does not fault.
-- **Linux tracked memory has a flush window.** The cache flush that brings a stale tracked chunk up to
-  date needs the chunk readable, so another vCPU can read its old cache lines between the protection
-  change and the flush.
-- **Misaligned `LDAR`/`STLR` emulated for host code can tear.** The fallback in
-  `handle_misaligned_atomic_fault` keeps the half-barrier ordering but copies the value with plain
-  loads and stores, which another vCPU can observe torn.
-- **The backed `KUSER_SHARED_DATA` refresh races guest readers.** Inside a WoW64 process's low window
-  the page is backed by host memory that every vCPU refreshes before it enters the guest and after a
-  syscall, while other vCPUs' guest code may be reading it. The copy does not follow the kernel's
-  `KSYSTEM_TIME` write order.
+- **A snapshot can be restored into more vCPUs than it was saved with.** The snapshot does not
+  record the vCPU count and the GDT allocation covers only the saved vCPUs, so
+  `refresh_execution_context` points a vCPU past it at memory beyond that allocation, and a WoW64
+  thread writes its FS descriptor there.
+- **On Linux, a host copy to memory the guest maps from a driver can widen protection for the whole
+  process.** Guest memory is backed by one memfd, so a host read or write of guest memory that lacks
+  the permission it needs copies through a private alias of the same pages and never changes the guest's
+  protection, as on macOS. Memory a driver provides through host memory mapping is not part of that
+  backing and has no second view: a copy to or from it that needs more access changes the host
+  protection while it copies, so another vCPU's guest access during the copy does not fault.
+
+A misaligned `LDAR`/`STLR` that faults goes to FEXCore's `HandleUnalignedAccess`, which backpatches
+translated code and emulates host code with naturally aligned atomics. Neither keeps an access that
+crosses a 16-byte boundary whole, so another vCPU can observe it torn even where x86 keeps it whole
+inside one cache line: FEAT_LSE2 makes an unaligned access single-copy atomic only within an aligned
+16-byte block, and ARM64 has no wider single-copy-atomic access to cacheable memory. Without
+FEAT_LSE2, as on many Android cores, an unaligned access is not single-copy atomic at all.
 
 ## Fixes found during bring-up and review
 
@@ -169,8 +201,5 @@ no-access pages stops the other vCPUs once so they arm the new watchpoints.
 - **Missing GPR sub-register widths.** `classify_gpr` had no cases for `r8b`-`r15b`/`r8w`-`r15w`/
   `r8d`-`r15d` (only the full 64-bit and the original 8 registers at every width) — silently
   zero-filled on read, silently dropped on write. Common in real x86-64 code (e.g. `mov r9d, eax`).
-- **`setup_gdt` discarded an allocation failure.** The GDT then sat at a fixed address, and on Apple low
-  addresses and a range of typical host allocations are unusable/collision-prone (see the address-space
-  model above), so a collision there was real, not theoretical, and failed silently instead of raising a
-  diagnosable error. The GDT is now allocated through the memory manager, which confirms the address
-  against the host.
+- **`setup_gdt` discarded an allocation failure.** The GDT used to sit at a fixed address, where a
+  collision with a host allocation failed silently. It is now allocated like any other guest memory.

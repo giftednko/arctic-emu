@@ -3,6 +3,8 @@
 #include "../emulated_display_adapter.hpp"
 #include "spirv_clip_distance.hpp"
 #include "vulkan_format_block.hpp"
+#include "vulkan_bc_emulation.hpp"
+#include "vulkan_object_table.hpp"
 #include "snapshot_shaders.hpp"
 
 #include <address_utils.hpp>
@@ -13,11 +15,13 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstring>
 #include <deque>
 #include <tuple>
 #include <map>
+#include <set>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -254,45 +258,246 @@ namespace sogen
 
     namespace
     {
-        template <typename T>
-        class object_table : public std::unordered_map<uint64_t, T>
+        // A vkWaitSemaphores resolved to the driver's handles, so it can run on any thread while they live.
+        struct native_semaphore_wait
+        {
+            PFN_vkWaitSemaphores wait_semaphores{};
+            VkDevice device{};
+            VkSemaphoreWaitFlags flags{};
+            std::vector<VkSemaphore> semaphores{};
+            std::vector<uint64_t> values{};
+
+            VkResult wait(const uint64_t timeout) const
+            {
+                VkSemaphoreWaitInfo info{};
+                info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+                info.flags = this->flags;
+                info.semaphoreCount = static_cast<uint32_t>(this->semaphores.size());
+                info.pSemaphores = this->semaphores.data();
+                info.pValues = this->values.data();
+                return this->wait_semaphores(this->device, &info, timeout);
+            }
+        };
+
+        struct async_semaphore_wait
+        {
+            uint64_t device_id{};
+            std::vector<uint64_t> semaphore_ids{};
+            native_semaphore_wait native{};
+            uint64_t timeout{UINT64_MAX};
+            std::function<void()> on_done{};
+            std::shared_ptr<std::atomic<int32_t>> result = std::make_shared<std::atomic<int32_t>>(vulkan_host::semaphore_wait_pending);
+            std::atomic_bool ended{};
+        };
+
+        // Runs one async_semaphore_wait at a time on a thread of its own. It waits in the driver in bounded slices, so
+        // that ending a wait whose objects are being destroyed takes at most one.
+        class semaphore_waiter
         {
           public:
-            explicit object_table(std::unordered_set<uint64_t>* const* references)
-                : references_(references)
+            semaphore_waiter()
+                : thread_([this] { this->run(); })
             {
             }
 
-            auto find(const uint64_t id)
+            semaphore_waiter(const semaphore_waiter&) = delete;
+            semaphore_waiter& operator=(const semaphore_waiter&) = delete;
+
+            ~semaphore_waiter()
             {
-                this->note(id);
-                return std::unordered_map<uint64_t, T>::find(id);
+                {
+                    const std::scoped_lock lock{this->mutex_};
+                    this->exiting_ = true;
+                    if (this->job_)
+                    {
+                        this->job_->ended = true;
+                    }
+                }
+
+                this->changed_.notify_all();
+                this->thread_.join();
             }
 
-            auto find(const uint64_t id) const
+            bool idle()
             {
-                this->note(id);
-                return std::unordered_map<uint64_t, T>::find(id);
+                const std::scoped_lock lock{this->mutex_};
+                return !this->job_;
+            }
+
+            void start(std::unique_ptr<async_semaphore_wait> job)
+            {
+                {
+                    const std::scoped_lock lock{this->mutex_};
+                    this->job_ = std::move(job);
+                }
+
+                this->changed_.notify_all();
+            }
+
+            // Returns once the driver no longer waits for a matching wait in flight, which then reports
+            // VK_ERROR_INITIALIZATION_FAILED.
+            template <typename Predicate>
+            void end_if(const Predicate& matches)
+            {
+                std::unique_lock lock{this->mutex_};
+                if (this->job_ && matches(*this->job_))
+                {
+                    this->job_->ended = true;
+                    this->changed_.wait(lock, [this] { return !this->job_; });
+                }
             }
 
           private:
-            std::unordered_set<uint64_t>* const* references_{};
+            static constexpr uint64_t slice_ns = 10'000'000;
 
-            void note(const uint64_t id) const
+            std::mutex mutex_{};
+            std::condition_variable changed_{};
+            std::unique_ptr<async_semaphore_wait> job_{};
+            bool exiting_{};
+            std::thread thread_{};
+
+            void run()
             {
-                if (*this->references_)
+                std::unique_lock lock{this->mutex_};
+                while (true)
                 {
-                    (*this->references_)->insert(id);
+                    this->changed_.wait(lock, [this] { return this->job_ || this->exiting_; });
+                    if (!this->job_)
+                    {
+                        return;
+                    }
+
+                    auto& job = *this->job_;
+                    lock.unlock();
+
+                    VkResult result{};
+                    auto remaining = job.timeout;
+                    do
+                    {
+                        const auto slice_start = std::chrono::steady_clock::now();
+                        result = job.native.wait(std::min(slice_ns, remaining));
+                        if (remaining != UINT64_MAX)
+                        {
+                            const auto elapsed =
+                                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - slice_start);
+                            remaining -= std::min(remaining, static_cast<uint64_t>(elapsed.count()));
+                        }
+                    } while (result == VK_TIMEOUT && !job.ended && remaining != 0);
+
+                    job.result->store(result == VK_TIMEOUT && job.ended ? VK_ERROR_INITIALIZATION_FAILED : result,
+                                      std::memory_order_release);
+                    const auto on_done = std::move(job.on_done);
+
+                    lock.lock();
+                    this->job_.reset();
+                    this->changed_.notify_all();
+                    lock.unlock();
+
+                    if (on_done)
+                    {
+                        on_done();
+                    }
+                    lock.lock();
                 }
             }
+        };
+
+        // A host surface may not take what a guest made for Windows asks for, such as Zink's B8G8R8A8 swapchains on
+        // Android. The guest then renders into these images, and each present copies one into an image of the native
+        // swapchain.
+        struct swapchain_proxy
+        {
+            std::vector<VkImage> images{};
+            std::vector<VkDeviceMemory> memories{};
+
+            struct copy_commands
+            {
+                VkCommandPool pool{};
+                std::vector<VkCommandBuffer> buffers{};
+            };
+
+            // Per queue family the guest presents from, created at its first present there.
+            std::map<uint32_t, copy_commands> copies{};
+            // Signaled once the copy out of the image is done, which the guest acquiring it again waits for. Only a copy
+            // that was submitted signals it.
+            std::vector<VkFence> copied{};
+            std::vector<bool> copy_submitted{};
+            // Per proxy image rather than per native one, since the copy waiting for it is fenced like the proxy image.
+            std::vector<VkSemaphore> native_acquired{};
+            // Per native image, waited for by its present.
+            std::vector<VkSemaphore> native_ready{};
+            std::vector<VkImage> native_images{};
+            uint32_t next_image{};
+            // Presents from different queues acquire native images without the kernel lock, while the swapchain
+            // needs external synchronization.
+            std::shared_ptr<std::mutex> native_access = std::make_shared<std::mutex>();
+            // A present that failed after acquiring a native image leaves it acquired and its semaphore pending, so the
+            // guest has to re-create the swapchain.
+            bool lost{};
+            bool copyable{};
+        };
+
+        VkImageSubresourceRange to_vk_range(const vulkan_host::subresource_range& range)
+        {
+            VkImageSubresourceRange out{};
+            out.aspectMask = range.aspect_mask;
+            out.baseMipLevel = range.base_mip_level;
+            out.levelCount = range.level_count;
+            out.baseArrayLayer = range.base_array_layer;
+            out.layerCount = range.layer_count;
+            return out;
+        }
+
+        class mutable_descriptor_type_info
+        {
+          public:
+            explicit mutable_descriptor_type_info(const std::span<const vulkan_host::mutable_descriptor_type_list> lists)
+            {
+                this->types_.reserve(lists.size());
+                this->lists_.reserve(lists.size());
+                for (const vulkan_host::mutable_descriptor_type_list& list : lists)
+                {
+                    auto& types = this->types_.emplace_back();
+                    types.reserve(list.size());
+                    for (const uint32_t type : list)
+                    {
+                        types.push_back(static_cast<VkDescriptorType>(type));
+                    }
+                    this->lists_.push_back({.descriptorTypeCount = static_cast<uint32_t>(types.size()),
+                                            .pDescriptorTypes = types.empty() ? nullptr : types.data()});
+                }
+                this->info_.mutableDescriptorTypeListCount = static_cast<uint32_t>(this->lists_.size());
+                this->info_.pMutableDescriptorTypeLists = this->lists_.empty() ? nullptr : this->lists_.data();
+            }
+
+            mutable_descriptor_type_info(const mutable_descriptor_type_info&) = delete;
+            mutable_descriptor_type_info& operator=(const mutable_descriptor_type_info&) = delete;
+            mutable_descriptor_type_info(mutable_descriptor_type_info&&) = delete;
+            mutable_descriptor_type_info& operator=(mutable_descriptor_type_info&&) = delete;
+            ~mutable_descriptor_type_info() = default;
+
+            const void* prepend_to(const void* next)
+            {
+                if (this->lists_.empty())
+                {
+                    return next;
+                }
+                this->info_.pNext = next;
+                return &this->info_;
+            }
+
+          private:
+            std::vector<std::vector<VkDescriptorType>> types_{};
+            std::vector<VkMutableDescriptorTypeListEXT> lists_{};
+            VkMutableDescriptorTypeCreateInfoEXT info_{.sType = VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT,
+                                                       .pNext = nullptr,
+                                                       .mutableDescriptorTypeListCount = 0,
+                                                       .pMutableDescriptorTypeLists = nullptr};
         };
     }
 
     struct vulkan_host::impl
     {
-        // The command buffer whose recorded command is running, which notes every object looked up.
-        std::unordered_set<uint64_t>* recording_references{};
-
         bool loaded{};
         library_handle loader{};
         PFN_vkGetInstanceProcAddr get_instance_proc_addr{};
@@ -336,7 +541,58 @@ namespace sogen
             VkPhysicalDevice handle{};
             uint64_t instance_id{};
             std::optional<bool> portability{};
+            std::optional<bool> bc_emulation{};
         };
+
+        static std::vector<VkQueueFamilyProperties> get_queue_families(const instance_data& instance, const VkPhysicalDevice device)
+        {
+            uint32_t count = 0;
+            if (!instance.get_queue_family_properties)
+            {
+                return {};
+            }
+            instance.get_queue_family_properties(device, &count, nullptr);
+            std::vector<VkQueueFamilyProperties> families(count);
+            instance.get_queue_family_properties(device, &count, families.data());
+            return families;
+        }
+
+        // BC formats are decoded on devices without textureCompressionBC, by a shader that addresses its buffers by device
+        // address, which needs Vulkan 1.2. Uploads run the decode in the guest's command buffer, so every queue that can
+        // copy has to be able to dispatch too.
+        static bool can_emulate_bc(const instance_data& instance, physical_device_data& device)
+        {
+            if (!device.bc_emulation)
+            {
+                bool emulate = false;
+                if (instance.get_physical_device_features2 && instance.get_physical_device_properties)
+                {
+                    const auto families = get_queue_families(instance, device.handle);
+                    const bool copies_without_compute = std::ranges::any_of(families, [](const VkQueueFamilyProperties& family) {
+                        return (family.queueFlags & VK_QUEUE_COMPUTE_BIT) == 0 &&
+                               (family.queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_TRANSFER_BIT)) != 0;
+                    });
+
+                    VkPhysicalDeviceProperties properties{};
+                    instance.get_physical_device_properties(device.handle, &properties);
+
+                    VkPhysicalDeviceBufferDeviceAddressFeatures address{};
+                    address.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
+                    VkPhysicalDeviceFeatures2 features{};
+                    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                    features.pNext = &address;
+                    instance.get_physical_device_features2(device.handle, &features);
+
+                    // SOGEN_FORCE_BC_EMULATION decodes BC formats on devices that have them, to test the decoding there. Uploads
+                    // recorded for a queue that cannot dispatch then fail.
+                    const bool forced = std::getenv("SOGEN_FORCE_BC_EMULATION") != nullptr;
+                    emulate = properties.apiVersion >= VK_API_VERSION_1_2 && address.bufferDeviceAddress &&
+                              (forced || (!features.features.textureCompressionBC && !copies_without_compute));
+                }
+                device.bc_emulation = emulate;
+            }
+            return *device.bc_emulation;
+        }
 
         static bool has_device_extension(const instance_data& instance, VkPhysicalDevice device, const std::string_view name)
         {
@@ -434,15 +690,25 @@ namespace sogen
             device_create_params create{};
             std::vector<VkFence> abandoned_drain_fences{};
             bool maintenance5_enabled{};
-            // Held shared by presents running without the caller's locks, so destroying the device waits for them.
+            // Held shared by presents and pipeline compiles running without the caller's locks, so destroying the device waits
+            // for them.
             std::shared_ptr<std::shared_mutex> presents = std::make_shared<std::shared_mutex>();
             uint64_t instance_id{};
             VkPhysicalDevice physical_device{}; // the device this was created from (for memory queries)
             guest_memory_types memory_types{};
             uint32_t queue_family_index{}; // the single family this device was created with
+            // Every family the device has queues of, which the bridge's own buffers are shared between.
+            std::vector<uint32_t> queue_families{};
+            // The capabilities of every family of the physical device, by index.
+            std::vector<VkQueueFlags> queue_family_flags{};
             // The driver lacks these features although the guest was told otherwise; shaders are rewritten.
             bool strip_clip_distance{};
             bool strip_cull_distance{};
+            // The driver lacks BC textures, which are decoded into an uncompressed format instead (see bc_image).
+            bool bc_emulation{};
+            VkShaderModule bc_module{};
+            VkPipelineLayout bc_layout{};
+            VkPipeline bc_pipeline{};
             PFN_vkDestroyDevice destroy_device{};
             PFN_vkGetDeviceQueue get_device_queue{};
             PFN_vkQueueWaitIdle queue_wait_idle{};
@@ -500,9 +766,19 @@ namespace sogen
             PFN_vkCreateImage create_image{};
             PFN_vkDestroyImage destroy_image{};
             PFN_vkGetImageMemoryRequirements get_image_memory_requirements{};
+            PFN_vkGetDeviceImageMemoryRequirements get_device_image_memory_requirements{};
+            PFN_vkGetDeviceBufferMemoryRequirements get_device_buffer_memory_requirements{};
             PFN_vkGetImageSubresourceLayout get_image_subresource_layout{};
             PFN_vkBindImageMemory bind_image_memory{};
             PFN_vkCmdPipelineBarrier cmd_pipeline_barrier{};
+            PFN_vkCmdSetEvent cmd_set_event{};
+            PFN_vkCmdResetEvent cmd_reset_event{};
+            PFN_vkCmdWaitEvents cmd_wait_events{};
+            // Null unless the guest enabled synchronization2.
+            PFN_vkCmdPipelineBarrier2 cmd_pipeline_barrier2{};
+            PFN_vkCmdSetEvent2 cmd_set_event2{};
+            PFN_vkCmdResetEvent2 cmd_reset_event2{};
+            PFN_vkCmdWaitEvents2 cmd_wait_events2{};
             PFN_vkCmdClearColorImage cmd_clear_color_image{};
             PFN_vkCmdClearAttachments cmd_clear_attachments{};
             PFN_vkCmdClearDepthStencilImage cmd_clear_depth_stencil_image{};
@@ -677,41 +953,6 @@ namespace sogen
             }
         };
 
-        // A host surface may not take what a guest made for Windows asks for, such as Zink's B8G8R8A8 swapchains on
-        // Android. The guest then renders into these images, and each present copies one into an image of the native
-        // swapchain.
-        struct swapchain_proxy
-        {
-            std::vector<VkImage> images{};
-            std::vector<VkDeviceMemory> memories{};
-
-            struct copy_commands
-            {
-                VkCommandPool pool{};
-                std::vector<VkCommandBuffer> buffers{};
-            };
-
-            // Per queue family the guest presents from, created at its first present there.
-            std::map<uint32_t, copy_commands> copies{};
-            // Signaled once the copy out of the image is done, which the guest acquiring it again waits for. Only a copy
-            // that was submitted signals it.
-            std::vector<VkFence> copied{};
-            std::vector<bool> copy_submitted{};
-            // Per proxy image rather than per native one, since the copy waiting for it is fenced like the proxy image.
-            std::vector<VkSemaphore> native_acquired{};
-            // Per native image, waited for by its present.
-            std::vector<VkSemaphore> native_ready{};
-            std::vector<VkImage> native_images{};
-            uint32_t next_image{};
-            // Presents from different queues acquire native images without the kernel lock, while the swapchain
-            // needs external synchronization.
-            std::shared_ptr<std::mutex> native_access = std::make_shared<std::mutex>();
-            // A present that failed after acquiring a native image leaves it acquired and its semaphore pending, so the
-            // guest has to re-create the swapchain.
-            bool lost{};
-            bool copyable{};
-        };
-
         struct swapchain_data
         {
             VkSwapchainKHR handle{};
@@ -728,8 +969,8 @@ namespace sogen
             std::optional<swapchain_proxy> proxy{};
         };
 
-        object_table<instance_data> instances{&this->recording_references};
-        object_table<physical_device_data> physical_devices{&this->recording_references};
+        vulkan_object_table<instance_data> instances{};
+        vulkan_object_table<physical_device_data> physical_devices{};
         std::unordered_map<VkPhysicalDevice, uint64_t> physical_device_ids;
 
         struct queue_data
@@ -764,6 +1005,16 @@ namespace sogen
             uint64_t secondary{};
         };
 
+        struct owned_device_buffer;
+
+        struct push_constant_write
+        {
+            uint64_t layout{};
+            uint32_t stages{};
+            uint32_t offset{};
+            std::vector<std::byte> data{};
+        };
+
         struct command_buffer_data
         {
             VkCommandBuffer handle{};
@@ -783,6 +1034,12 @@ namespace sogen
             std::vector<std::pair<uint64_t, uint32_t>> restored_query_reads{};
             // A command buffer the guest may submit while it is still pending cannot be reset to record it again.
             bool simultaneous_use{};
+            // The guest's compute pipeline and push constants, which decoding BC images in between rebinds and replays.
+            uint64_t compute_pipeline{};
+            std::vector<push_constant_write> push_constants{};
+            // Where BC blocks are decoded before they are copied into the image. Every decode in the command buffer
+            // reuses the largest one; smaller ones stay until the next recording, since earlier commands use them.
+            std::vector<std::shared_ptr<owned_device_buffer>> bc_scratch{};
             // Every object the recorded commands looked up. Ids are never reused, so one that no longer exists, or whose
             // memory no longer does, was destroyed after being recorded and invalidated the command buffer.
             std::unordered_set<uint64_t> references{};
@@ -1282,6 +1539,10 @@ namespace sogen
             uint64_t memory_id{};
             uint64_t memory_offset{};
             uint64_t size{};
+            // Whether imported host memory can back the buffer, and whether it was re-created for that.
+            bool host_import{};
+            bool created_for_import{};
+            VkMemoryRequirements requirements{};
         };
 
         struct image_create_params
@@ -1299,6 +1560,100 @@ namespace sogen
             uint32_t flags{};
         };
 
+        // A buffer the bridge allocated for itself on the host device, released with its last owner.
+        struct owned_device_buffer
+        {
+            VkDevice device{};
+            PFN_vkDestroyBuffer destroy_buffer{};
+            PFN_vkFreeMemory free_memory{};
+            VkBuffer handle{};
+            VkDeviceMemory memory{};
+            uint32_t memory_type{};
+            VkDeviceSize allocation_size{};
+            VkDeviceSize size{};
+            VkDeviceAddress address{};
+
+            owned_device_buffer() = default;
+            owned_device_buffer(const owned_device_buffer&) = delete;
+            owned_device_buffer& operator=(const owned_device_buffer&) = delete;
+            owned_device_buffer(owned_device_buffer&&) = delete;
+            owned_device_buffer& operator=(owned_device_buffer&&) = delete;
+
+            ~owned_device_buffer()
+            {
+                if (this->handle)
+                {
+                    this->destroy_buffer(this->device, this->handle, nullptr);
+                }
+                if (this->memory)
+                {
+                    this->free_memory(this->device, this->memory, nullptr);
+                }
+            }
+        };
+
+        // What a new recording starts without. Only the largest scratch buffer is kept, for reuse.
+        static void forget_recording(command_buffer_data& command_buffer)
+        {
+            command_buffer.recorded.clear();
+            command_buffer.recorded_results.clear();
+            command_buffer.references.clear();
+            command_buffer.layout_transitions.clear();
+            command_buffer.query_resets.clear();
+            command_buffer.query_reset_positions.clear();
+            command_buffer.restored_query_reads.clear();
+            command_buffer.compute_pipeline = 0;
+            command_buffer.push_constants.clear();
+            if (command_buffer.bc_scratch.size() > 1)
+            {
+                const auto largest =
+                    std::ranges::max_element(command_buffer.bc_scratch, {}, [](const auto& scratch) { return scratch->size; });
+                auto kept = std::move(*largest);
+                command_buffer.bc_scratch.clear();
+                command_buffer.bc_scratch.push_back(std::move(kept));
+            }
+        }
+
+        // What an emulated BC image can do: the guest samples it and copies to and from it, and the bridge copies decoded
+        // texels into it.
+        static constexpr VkFormatFeatureFlags bc_emulated_features =
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+            VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT;
+        static constexpr VkImageUsageFlags bc_emulated_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
+        // A fully bound shadow cannot follow sparse, aliased or protected images, and views in an uncompressed format would
+        // see decoded texels, not blocks.
+        static bool is_bc_emulation_supported(const uint32_t tiling, const uint32_t usage, const uint32_t flags)
+        {
+            constexpr VkImageUsageFlags supported_usage = VK_IMAGE_USAGE_SAMPLED_BIT | bc_emulated_usage;
+            constexpr VkImageCreateFlags supported_flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+            return tiling == VK_IMAGE_TILING_OPTIMAL && (usage & ~supported_usage) == 0 && (flags & ~supported_flags) == 0;
+        }
+
+        // The push constants of snapshot_shaders/bc_decode.comp.glsl.
+        struct bc_decode_parameters
+        {
+            std::array<uint32_t, 2> source{};
+            std::array<uint32_t, 2> decoded{};
+            uint32_t blocks_x{};
+            uint32_t blocks_y{};
+            uint32_t slices{};
+            uint32_t source_row_bytes{};
+            uint32_t source_slice_bytes{};
+            uint32_t decoded_row_words{};
+            uint32_t decoded_slice_words{};
+            uint32_t kind{};
+        };
+
+        // A BC image on a device without BC textures: the host image has the uncompressed substitute format, and the
+        // compressed contents the guest wrote are kept in the shadow, since they cannot be read back from the image.
+        struct bc_image
+        {
+            bc_emulated_format format{};
+            bc_shadow_layout layout;
+            std::shared_ptr<owned_device_buffer> shadow{};
+        };
+
         struct image_data
         {
             VkImage handle{};
@@ -1310,6 +1665,10 @@ namespace sogen
             uint64_t memory_offset{};
             // Whether the image was created with the transfer usage snapshots copy it with.
             bool copyable{};
+            // Whether imported host memory can back the image, and whether it was re-created for that.
+            bool host_import{};
+            bool created_for_import{};
+            VkMemoryRequirements requirements{};
             // The layout of each aspect, mip level and array layer as of the last submission, in the order of
             // subresource_index. Vulkan cannot report it.
             std::vector<uint32_t> layouts{};
@@ -1325,6 +1684,7 @@ namespace sogen
             // A swapchain proxy image is never presented itself, and only presentable images may be in
             // VK_IMAGE_LAYOUT_PRESENT_SRC_KHR. It is in VK_IMAGE_LAYOUT_GENERAL whenever the guest believes it is in that layout.
             bool swapchain_proxy{};
+            std::shared_ptr<const bc_image> bc{};
 
             VkImageLayout host_layout(const uint32_t layout) const
             {
@@ -1399,47 +1759,58 @@ namespace sogen
         {
             uint32_t flags{};
             std::vector<descriptor_binding> bindings{};
+            std::vector<mutable_descriptor_type_list> mutable_types{};
 
             void serialize(utils::buffer_serializer& buffer) const
             {
                 buffer.write(this->flags);
                 buffer.write_vector(this->bindings);
+                buffer.write_vector(this->mutable_types);
             }
 
             void deserialize(utils::buffer_deserializer& buffer)
             {
                 buffer.read(this->flags);
                 buffer.read_vector(this->bindings);
+                buffer.read_vector(this->mutable_types);
             }
         };
 
         struct pipeline_layout_params
         {
+            uint32_t flags{};
             uint32_t push_constant_stages{};
             uint32_t push_constant_size{};
+            // A set an independent-sets layout leaves out has id 0 and no parameters.
             std::vector<uint64_t> set_layouts{};
             std::vector<std::shared_ptr<const set_layout_params>> set_layout_creates{};
 
             void serialize(utils::buffer_serializer& buffer) const
             {
+                buffer.write(this->flags);
                 buffer.write(this->push_constant_stages);
                 buffer.write(this->push_constant_size);
                 buffer.write_vector(this->set_layouts);
                 for (const auto& params : this->set_layout_creates)
                 {
-                    buffer.write(*params);
+                    if (params)
+                    {
+                        buffer.write(*params);
+                    }
                 }
             }
 
             void deserialize(utils::buffer_deserializer& buffer)
             {
+                buffer.read(this->flags);
                 buffer.read(this->push_constant_stages);
                 buffer.read(this->push_constant_size);
                 buffer.read_vector(this->set_layouts);
                 this->set_layout_creates.clear();
-                for (size_t i = 0; i < this->set_layouts.size(); ++i)
+                for (const uint64_t set_layout : this->set_layouts)
                 {
-                    this->set_layout_creates.push_back(std::make_shared<const set_layout_params>(buffer.read<set_layout_params>()));
+                    this->set_layout_creates.push_back(
+                        set_layout != 0 ? std::make_shared<const set_layout_params>(buffer.read<set_layout_params>()) : nullptr);
                 }
             }
         };
@@ -1515,6 +1886,27 @@ namespace sogen
             }
         };
 
+        struct pipeline_stage_params
+        {
+            uint32_t stage{};
+            shader_stage_params shader{};
+            specialization_params spec{};
+
+            void serialize(utils::buffer_serializer& buffer) const
+            {
+                buffer.write(this->stage);
+                buffer.write(this->shader);
+                buffer.write(this->spec);
+            }
+
+            void deserialize(utils::buffer_deserializer& buffer)
+            {
+                buffer.read(this->stage);
+                buffer.read(this->shader);
+                buffer.read(this->spec);
+            }
+        };
+
         struct pipeline_params
         {
             bool compute{};
@@ -1524,16 +1916,20 @@ namespace sogen
             uint32_t subpass{};
             uint64_t pipeline_layout{};
             std::shared_ptr<const pipeline_layout_params> layout_create{};
-            // The compute stage for compute pipelines.
-            shader_stage_params vertex{};
-            shader_stage_params fragment{};
-            uint32_t flags{};
+            // A compute pipeline has just its compute stage.
+            std::vector<pipeline_stage_params> stages{};
+            tessellation_state tessellation{};
+            uint64_t flags{};
+            uint32_t library_parts{};
+            std::vector<uint64_t> libraries{};
+            // Kept for a library destroyed after it was linked.
+            std::vector<std::shared_ptr<const pipeline_params>> library_creates{};
             uint32_t width{};
             uint32_t height{};
             std::vector<vertex_binding> bindings{};
             std::vector<vertex_attribute> attributes{};
             std::vector<vertex_divisor> divisors{};
-            depth_state depth{};
+            depth_stencil_state depth_stencil{};
             std::vector<uint32_t> color_formats{};
             uint32_t depth_format{};
             uint32_t stencil_format{};
@@ -1543,8 +1939,6 @@ namespace sogen
             uint32_t rasterization_stream{};
             uint32_t rasterization_stream_flags{};
             std::vector<uint32_t> dynamic_states{};
-            specialization_params vs_spec{};
-            specialization_params fs_spec{};
             std::vector<color_blend_attachment> blend_attachments{};
 
             void serialize(utils::buffer_serializer& buffer) const
@@ -1555,16 +1949,26 @@ namespace sogen
                 buffer.write(this->render_pass_create);
                 buffer.write(this->subpass);
                 buffer.write(this->pipeline_layout);
-                buffer.write(*this->layout_create);
-                buffer.write(this->vertex);
-                buffer.write(this->fragment);
+                buffer.write(this->layout_create != nullptr);
+                if (this->layout_create)
+                {
+                    buffer.write(*this->layout_create);
+                }
+                buffer.write_vector(this->stages);
+                buffer.write(this->tessellation);
                 buffer.write(this->flags);
+                buffer.write(this->library_parts);
+                buffer.write_vector(this->libraries);
+                for (const auto& library : this->library_creates)
+                {
+                    buffer.write(*library);
+                }
                 buffer.write(this->width);
                 buffer.write(this->height);
                 buffer.write_vector(this->bindings);
                 buffer.write_vector(this->attributes);
                 buffer.write_vector(this->divisors);
-                buffer.write(this->depth);
+                buffer.write(this->depth_stencil);
                 buffer.write_vector(this->color_formats);
                 buffer.write(this->depth_format);
                 buffer.write(this->stencil_format);
@@ -1574,8 +1978,6 @@ namespace sogen
                 buffer.write(this->rasterization_stream);
                 buffer.write(this->rasterization_stream_flags);
                 buffer.write_vector(this->dynamic_states);
-                buffer.write(this->vs_spec);
-                buffer.write(this->fs_spec);
                 buffer.write_vector(this->blend_attachments);
             }
 
@@ -1587,16 +1989,24 @@ namespace sogen
                 buffer.read(this->render_pass_create);
                 buffer.read(this->subpass);
                 buffer.read(this->pipeline_layout);
-                this->layout_create = std::make_shared<const pipeline_layout_params>(buffer.read<pipeline_layout_params>());
-                buffer.read(this->vertex);
-                buffer.read(this->fragment);
+                this->layout_create =
+                    buffer.read<bool>() ? std::make_shared<const pipeline_layout_params>(buffer.read<pipeline_layout_params>()) : nullptr;
+                buffer.read_vector(this->stages);
+                buffer.read(this->tessellation);
                 buffer.read(this->flags);
+                buffer.read(this->library_parts);
+                buffer.read_vector(this->libraries);
+                this->library_creates.clear();
+                for (size_t i = 0; i < this->libraries.size(); ++i)
+                {
+                    this->library_creates.push_back(std::make_shared<const pipeline_params>(buffer.read<pipeline_params>()));
+                }
                 buffer.read(this->width);
                 buffer.read(this->height);
                 buffer.read_vector(this->bindings);
                 buffer.read_vector(this->attributes);
                 buffer.read_vector(this->divisors);
-                buffer.read(this->depth);
+                buffer.read(this->depth_stencil);
                 buffer.read_vector(this->color_formats);
                 buffer.read(this->depth_format);
                 buffer.read(this->stencil_format);
@@ -1606,8 +2016,6 @@ namespace sogen
                 buffer.read(this->rasterization_stream);
                 buffer.read(this->rasterization_stream_flags);
                 buffer.read_vector(this->dynamic_states);
-                buffer.read(this->vs_spec);
-                buffer.read(this->fs_spec);
                 buffer.read_vector(this->blend_attachments);
             }
         };
@@ -1631,6 +2039,7 @@ namespace sogen
             uint32_t format{};
             uint64_t offset{};
             uint64_t range{};
+            uint64_t usage{};
         };
 
         struct framebuffer_params
@@ -1693,6 +2102,8 @@ namespace sogen
             uint32_t flags{};
             uint32_t max_inline_uniform_block_bindings{};
             std::vector<descriptor_pool_size> sizes{};
+            // Parallel to sizes; a size past its end has no mutable types.
+            std::vector<mutable_descriptor_type_list> mutable_types{};
 
             void serialize(utils::buffer_serializer& buffer) const
             {
@@ -1700,6 +2111,7 @@ namespace sogen
                 buffer.write(this->flags);
                 buffer.write(this->max_inline_uniform_block_bindings);
                 buffer.write_vector(this->sizes);
+                buffer.write_vector(this->mutable_types);
             }
 
             void deserialize(utils::buffer_deserializer& buffer)
@@ -1708,6 +2120,7 @@ namespace sogen
                 buffer.read(this->flags);
                 buffer.read(this->max_inline_uniform_block_bindings);
                 buffer.read_vector(this->sizes);
+                buffer.read_vector(this->mutable_types);
             }
         };
 
@@ -1779,6 +2192,17 @@ namespace sogen
             return params;
         }
 
+        bool restorable(const pipeline_params& create) const
+        {
+            const auto stage_restorable = [this](const pipeline_stage_params& stage) {
+                return stage.shader.code != nullptr || this->shader_modules.contains(stage.shader.module);
+            };
+            const auto library_restorable = [this](const std::shared_ptr<const pipeline_params>& library) {
+                return this->restorable(*library);
+            };
+            return std::ranges::all_of(create.stages, stage_restorable) && std::ranges::all_of(create.library_creates, library_restorable);
+        }
+
         struct sampler_data
         {
             VkSampler handle{};
@@ -1786,8 +2210,8 @@ namespace sogen
             sampler_desc create{};
         };
 
-        object_table<device_data> devices{&this->recording_references};
-        object_table<queue_data> queues{&this->recording_references};
+        vulkan_object_table<device_data> devices{};
+        vulkan_object_table<queue_data> queues{};
         // Vulkan requires host access to a queue to be externally synchronized. Several queue ids can name the same
         // native queue, so the locks are keyed by it.
         std::unordered_map<VkQueue, std::shared_ptr<std::mutex>> queue_locks;
@@ -1802,14 +2226,65 @@ namespace sogen
             return lock;
         }
 
-        object_table<command_pool_data> command_pools{&this->recording_references};
-        object_table<command_buffer_data> command_buffers{&this->recording_references};
-        object_table<fence_data> fences{&this->recording_references};
-        object_table<event_data> events{&this->recording_references};
-        object_table<semaphore_data> semaphores{&this->recording_references};
-        object_table<memory_data> memories{&this->recording_references};
-        object_table<buffer_data> buffers{&this->recording_references};
-        object_table<image_data> images{&this->recording_references};
+        vulkan_object_table<command_pool_data> command_pools{};
+        vulkan_object_table<command_buffer_data> command_buffers{};
+        vulkan_object_table<fence_data> fences{};
+        vulkan_object_table<event_data> events{};
+        vulkan_object_table<semaphore_data> semaphores{};
+
+        // ponytail: one thread per wait in flight at once, kept for later waits; a pool cap if guests ever park many.
+        std::vector<std::unique_ptr<semaphore_waiter>> semaphore_waiters{};
+
+        std::optional<native_semaphore_wait> resolve_semaphore_wait(const uint64_t device, const uint32_t flags,
+                                                                    const gpu_bridge::wait_semaphore_entry* entries, const uint32_t count)
+        {
+            const auto dev = this->devices.find(device);
+            if (dev == this->devices.end() || !dev->second.wait_semaphores)
+            {
+                return std::nullopt;
+            }
+
+            native_semaphore_wait wait{.wait_semaphores = dev->second.wait_semaphores, .device = dev->second.handle, .flags = flags};
+            wait.semaphores.reserve(count);
+            wait.values.reserve(count);
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const auto it = this->semaphores.find(entries[i].semaphore);
+                if (it == this->semaphores.end() || it->second.device_id != device)
+                {
+                    return std::nullopt;
+                }
+                wait.semaphores.push_back(it->second.handle);
+                wait.values.push_back(entries[i].value);
+            }
+            return wait;
+        }
+
+        semaphore_waiter& idle_semaphore_waiter()
+        {
+            for (const auto& waiter : this->semaphore_waiters)
+            {
+                if (waiter->idle())
+                {
+                    return *waiter;
+                }
+            }
+
+            return *this->semaphore_waiters.emplace_back(std::make_unique<semaphore_waiter>());
+        }
+
+        template <typename Predicate>
+        void end_semaphore_waits(const Predicate& matches)
+        {
+            for (const auto& waiter : this->semaphore_waiters)
+            {
+                waiter->end_if(matches);
+            }
+        }
+
+        vulkan_object_table<memory_data> memories{};
+        vulkan_object_table<buffer_data> buffers{};
+        vulkan_object_table<image_data> images{};
 
         // Takes the semaphore the acquire signals and signals it again once the image is in its saved layout. An acquire
         // with only a fence is waited for first, since the image is only available to the device then.
@@ -1910,9 +2385,9 @@ namespace sogen
             return true;
         }
 
-        object_table<sampler_data> samplers{&this->recording_references};
-        object_table<surface_data> surfaces{&this->recording_references};
-        object_table<swapchain_data> swapchains{&this->recording_references};
+        vulkan_object_table<sampler_data> samplers{};
+        vulkan_object_table<surface_data> surfaces{};
+        vulkan_object_table<swapchain_data> swapchains{};
 
         // Graphics-pipeline objects. All non-dispatchable, device-owned, so one shape suffices.
         struct shader_module_data
@@ -2054,13 +2529,328 @@ namespace sogen
             VkDescriptorPool handle{};
             uint64_t device_id{};
             descriptor_pool_params create{};
+            // Host pools made like this one for sets the guest allocated by its own count after this one refused them
+            // (allocate_descriptor_sets_as); reset and destroyed with it.
+            std::vector<VkDescriptorPool> overflow{};
+            // How many of them are in use since the last reset: allocations go to the last one, or to this pool while none
+            // is, so a pool that refused is not asked again.
+            size_t overflow_in_use{};
+            // The ids of the sets allocated from this pool and not freed yet, so a reset or a destroy drops just these.
+            std::vector<uint64_t> sets{};
+            // Host sets the pool's last resets kept for its next deferred allocations, by layout and variable descriptor
+            // count; they still take room in the host pools.
+            std::map<std::pair<uint64_t, uint32_t>, std::vector<VkDescriptorSet>> kept_sets{};
+            size_t kept_set_count{};
+            // False once vkAllocateDescriptorSets' own call allocated from the pool: the guest takes the driver's answer as
+            // the pool's count, so its resets free its host sets from then on.
+            bool deferred_only{true};
         };
+
+        // An overflow pool made like the guest's that holds at least these sets: each descriptor type and maxSets raised to
+        // what they take, so a fresh one has room for them. A mutable descriptor only takes room from a pool entry whose
+        // type list contains its own, and Vulkan forbids entries whose lists partly overlap, so all mutable entries
+        // collapse into one listing every type of the guest's entries and the layouts.
+        static descriptor_pool_params overflow_pool_params(const descriptor_pool_params& guest,
+                                                           std::span<const set_layout_params* const> layouts)
+        {
+            auto params = guest;
+            params.max_sets = std::max(params.max_sets, static_cast<uint32_t>(layouts.size()));
+
+            std::map<uint32_t, uint32_t> needed{};
+            std::set<uint32_t> mutable_types{};
+            uint32_t inline_uniform_blocks = 0;
+            for (const auto* layout : layouts)
+            {
+                if (!layout)
+                {
+                    continue;
+                }
+
+                for (size_t i = 0; i < layout->bindings.size(); ++i)
+                {
+                    const vulkan_host::descriptor_binding& binding = layout->bindings[i];
+                    needed[binding.descriptor_type] += binding.descriptor_count;
+                    inline_uniform_blocks += binding.descriptor_type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK ? 1 : 0;
+                    if (binding.descriptor_type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT && i < layout->mutable_types.size())
+                    {
+                        mutable_types.insert(layout->mutable_types[i].begin(), layout->mutable_types[i].end());
+                    }
+                }
+            }
+
+            std::vector<vulkan_host::descriptor_pool_size> sizes{};
+            uint32_t mutable_count = 0;
+            for (size_t i = 0; i < guest.sizes.size(); ++i)
+            {
+                const auto& size = guest.sizes[i];
+                if (size.descriptor_type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT)
+                {
+                    mutable_count += size.descriptor_count;
+                    if (i < guest.mutable_types.size())
+                    {
+                        mutable_types.insert(guest.mutable_types[i].begin(), guest.mutable_types[i].end());
+                    }
+                }
+                else
+                {
+                    sizes.push_back(size);
+                }
+            }
+
+            for (const auto& [type, count] : needed)
+            {
+                if (type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT)
+                {
+                    continue;
+                }
+
+                const auto size = std::ranges::find(sizes, type, &vulkan_host::descriptor_pool_size::descriptor_type);
+                if (size != sizes.end())
+                {
+                    size->descriptor_count = std::max(size->descriptor_count, count);
+                }
+                else if (count != 0)
+                {
+                    sizes.push_back({.descriptor_type = type, .descriptor_count = count});
+                }
+            }
+
+            params.mutable_types.clear();
+            mutable_count = std::max(mutable_count, needed[VK_DESCRIPTOR_TYPE_MUTABLE_EXT]);
+            if (mutable_count != 0)
+            {
+                params.mutable_types.resize(sizes.size());
+                params.mutable_types.emplace_back(mutable_types.begin(), mutable_types.end());
+                sizes.push_back({.descriptor_type = VK_DESCRIPTOR_TYPE_MUTABLE_EXT, .descriptor_count = mutable_count});
+            }
+
+            params.sizes = std::move(sizes);
+            params.max_inline_uniform_block_bindings = std::max(params.max_inline_uniform_block_bindings, inline_uniform_blocks);
+            return params;
+        }
+
+        // A dependency in Vulkan's types, owning everything the VkDependencyInfo it builds points to.
+        struct native_dependency
+        {
+            uint32_t flags{};
+            std::vector<VkMemoryBarrier2> memory_barriers{};
+            std::vector<VkBufferMemoryBarrier2> buffer_barriers{};
+            std::vector<VkImageMemoryBarrier2> image_barriers{};
+
+            VkDependencyInfo info() const
+            {
+                return {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                        .pNext = nullptr,
+                        .dependencyFlags = this->flags,
+                        .memoryBarrierCount = static_cast<uint32_t>(this->memory_barriers.size()),
+                        .pMemoryBarriers = this->memory_barriers.data(),
+                        .bufferMemoryBarrierCount = static_cast<uint32_t>(this->buffer_barriers.size()),
+                        .pBufferMemoryBarriers = this->buffer_barriers.data(),
+                        .imageMemoryBarrierCount = static_cast<uint32_t>(this->image_barriers.size()),
+                        .pImageMemoryBarriers = this->image_barriers.data()};
+            }
+        };
+
+        // Without synchronization2 the guest can only have used the legacy flags, which are the same values in the legacy
+        // types.
+        struct legacy_barriers
+        {
+            std::vector<VkMemoryBarrier> memory_barriers{};
+            std::vector<VkBufferMemoryBarrier> buffer_barriers{};
+            std::vector<VkImageMemoryBarrier> image_barriers{};
+        };
+
+        static VkMemoryBarrier to_legacy(const VkMemoryBarrier2& barrier)
+        {
+            return {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                    .pNext = nullptr,
+                    .srcAccessMask = static_cast<VkAccessFlags>(barrier.srcAccessMask),
+                    .dstAccessMask = static_cast<VkAccessFlags>(barrier.dstAccessMask)};
+        }
+
+        static VkBufferMemoryBarrier to_legacy(const VkBufferMemoryBarrier2& barrier)
+        {
+            return {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                    .pNext = nullptr,
+                    .srcAccessMask = static_cast<VkAccessFlags>(barrier.srcAccessMask),
+                    .dstAccessMask = static_cast<VkAccessFlags>(barrier.dstAccessMask),
+                    .srcQueueFamilyIndex = barrier.srcQueueFamilyIndex,
+                    .dstQueueFamilyIndex = barrier.dstQueueFamilyIndex,
+                    .buffer = barrier.buffer,
+                    .offset = barrier.offset,
+                    .size = barrier.size};
+        }
+
+        static VkImageMemoryBarrier to_legacy(const VkImageMemoryBarrier2& barrier)
+        {
+            return {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    .pNext = nullptr,
+                    .srcAccessMask = static_cast<VkAccessFlags>(barrier.srcAccessMask),
+                    .dstAccessMask = static_cast<VkAccessFlags>(barrier.dstAccessMask),
+                    .oldLayout = barrier.oldLayout,
+                    .newLayout = barrier.newLayout,
+                    .srcQueueFamilyIndex = barrier.srcQueueFamilyIndex,
+                    .dstQueueFamilyIndex = barrier.dstQueueFamilyIndex,
+                    .image = barrier.image,
+                    .subresourceRange = barrier.subresourceRange};
+        }
+
+        static legacy_barriers to_legacy(const native_dependency& dependency)
+        {
+            legacy_barriers legacy{};
+            std::ranges::transform(dependency.memory_barriers, std::back_inserter(legacy.memory_barriers),
+                                   [](const VkMemoryBarrier2& b) { return to_legacy(b); });
+            std::ranges::transform(dependency.buffer_barriers, std::back_inserter(legacy.buffer_barriers),
+                                   [](const VkBufferMemoryBarrier2& b) { return to_legacy(b); });
+            std::ranges::transform(dependency.image_barriers, std::back_inserter(legacy.image_barriers),
+                                   [](const VkImageMemoryBarrier2& b) { return to_legacy(b); });
+            return legacy;
+        }
+
+        // Each barrier keeps its own stages, so each becomes a call of its own.
+        static void record_legacy_barriers(const device_data& device, const VkCommandBuffer command_buffer,
+                                           const native_dependency& dependency)
+        {
+            const auto legacy = to_legacy(dependency);
+            const auto record = [&](const auto& barrier, const VkMemoryBarrier* memory, const VkBufferMemoryBarrier* buffer,
+                                    const VkImageMemoryBarrier* image) {
+                device.cmd_pipeline_barrier(command_buffer, static_cast<VkPipelineStageFlags>(barrier.srcStageMask),
+                                            static_cast<VkPipelineStageFlags>(barrier.dstStageMask), dependency.flags, memory ? 1 : 0,
+                                            memory, buffer ? 1 : 0, buffer, image ? 1 : 0, image);
+            };
+            for (size_t i = 0; i < legacy.memory_barriers.size(); ++i)
+            {
+                record(dependency.memory_barriers[i], &legacy.memory_barriers[i], nullptr, nullptr);
+            }
+            for (size_t i = 0; i < legacy.buffer_barriers.size(); ++i)
+            {
+                record(dependency.buffer_barriers[i], nullptr, &legacy.buffer_barriers[i], nullptr);
+            }
+            for (size_t i = 0; i < legacy.image_barriers.size(); ++i)
+            {
+                record(dependency.image_barriers[i], nullptr, nullptr, &legacy.image_barriers[i]);
+            }
+        }
+
+        std::optional<native_dependency> to_native(const uint64_t device_id, const vulkan_host::dependency_info& dependency)
+        {
+            native_dependency native{.flags = dependency.flags};
+            native.memory_barriers.reserve(dependency.memory_barriers.size());
+            for (const vulkan_host::barrier_masks& masks : dependency.memory_barriers)
+            {
+                native.memory_barriers.push_back({.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                                                  .pNext = nullptr,
+                                                  .srcStageMask = masks.src_stage_mask,
+                                                  .srcAccessMask = masks.src_access_mask,
+                                                  .dstStageMask = masks.dst_stage_mask,
+                                                  .dstAccessMask = masks.dst_access_mask});
+            }
+
+            native.buffer_barriers.reserve(dependency.buffer_barriers.size());
+            for (const vulkan_host::buffer_barrier& barrier : dependency.buffer_barriers)
+            {
+                const auto buffer = this->buffers.find(barrier.buffer);
+                if (buffer == this->buffers.end() || buffer->second.device_id != device_id)
+                {
+                    return std::nullopt;
+                }
+                native.buffer_barriers.push_back({.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
+                                                  .pNext = nullptr,
+                                                  .srcStageMask = barrier.masks.src_stage_mask,
+                                                  .srcAccessMask = barrier.masks.src_access_mask,
+                                                  .dstStageMask = barrier.masks.dst_stage_mask,
+                                                  .dstAccessMask = barrier.masks.dst_access_mask,
+                                                  .srcQueueFamilyIndex = barrier.src_queue_family_index,
+                                                  .dstQueueFamilyIndex = barrier.dst_queue_family_index,
+                                                  .buffer = buffer->second.handle,
+                                                  .offset = barrier.offset,
+                                                  .size = barrier.size});
+            }
+
+            native.image_barriers.reserve(dependency.image_barriers.size());
+            for (const vulkan_host::image_barrier& barrier : dependency.image_barriers)
+            {
+                const auto image = this->images.find(barrier.image);
+                if (image == this->images.end() || image->second.device_id != device_id)
+                {
+                    return std::nullopt;
+                }
+                native.image_barriers.push_back({.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                                 .pNext = nullptr,
+                                                 .srcStageMask = barrier.masks.src_stage_mask,
+                                                 .srcAccessMask = barrier.masks.src_access_mask,
+                                                 .dstStageMask = barrier.masks.dst_stage_mask,
+                                                 .dstAccessMask = barrier.masks.dst_access_mask,
+                                                 .oldLayout = image->second.host_layout(barrier.old_layout),
+                                                 .newLayout = image->second.host_layout(barrier.new_layout),
+                                                 .srcQueueFamilyIndex = barrier.src_queue_family_index,
+                                                 .dstQueueFamilyIndex = barrier.dst_queue_family_index,
+                                                 .image = image->second.handle,
+                                                 .subresourceRange = to_vk_range(barrier.range)});
+            }
+            return native;
+        }
+
+        // The layout transitions a dependency executes. A vkCmdSetEvent2 dependency only describes the scope the event
+        // releases; its transitions happen at the wait.
+        void track_layout_transitions(command_buffer_data& command_buffer, const vulkan_host::dependency_info& dependency)
+        {
+            for (const vulkan_host::image_barrier& barrier : dependency.image_barriers)
+            {
+                const auto& range = barrier.range;
+                command_buffer.layout_transitions.push_back(layout_transition{
+                    .image = barrier.image,
+                    .aspect_mask = range.aspect_mask,
+                    .base_mip_level = range.base_mip_level,
+                    .level_count = range.level_count,
+                    .base_array_layer = range.base_array_layer,
+                    .layer_count = range.layer_count,
+                    .new_layout = static_cast<uint32_t>(this->images.at(barrier.image).host_layout(barrier.new_layout)),
+                    .transfers_ownership = barrier.src_queue_family_index != barrier.dst_queue_family_index &&
+                                           barrier.src_queue_family_index != VK_QUEUE_FAMILY_IGNORED,
+                    .source_family = barrier.src_queue_family_index,
+                    .destination_family = barrier.dst_queue_family_index,
+                });
+            }
+        }
+
+        static VkResult create_host_descriptor_pool(const device_data& device, const descriptor_pool_params& create, VkDescriptorPool& pool)
+        {
+            std::vector<VkDescriptorPoolSize> vk_sizes;
+            vk_sizes.reserve(create.sizes.size());
+            for (const descriptor_pool_size& s : create.sizes)
+            {
+                vk_sizes.push_back({.type = static_cast<VkDescriptorType>(s.descriptor_type), .descriptorCount = s.descriptor_count});
+            }
+
+            VkDescriptorPoolCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            info.flags = create.flags;
+            info.maxSets = create.max_sets;
+            info.poolSizeCount = static_cast<uint32_t>(vk_sizes.size());
+            info.pPoolSizes = vk_sizes.empty() ? nullptr : vk_sizes.data();
+
+            VkDescriptorPoolInlineUniformBlockCreateInfo inline_uniform_blocks{};
+            if (create.max_inline_uniform_block_bindings != 0)
+            {
+                inline_uniform_blocks.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO;
+                inline_uniform_blocks.maxInlineUniformBlockBindings = create.max_inline_uniform_block_bindings;
+                info.pNext = &inline_uniform_blocks;
+            }
+
+            mutable_descriptor_type_info mutable_types(create.mutable_types);
+            info.pNext = mutable_types.prepend_to(info.pNext);
+
+            return device.create_descriptor_pool(device.handle, &info, nullptr, &pool);
+        }
 
         struct descriptor_set_data
         {
             VkDescriptorSet handle{};
             uint64_t device_id{};
             uint64_t pool_id{};
+            // Where its id sits in its pool's list of sets, so a free takes it out without a search.
+            size_t pool_index{};
             uint64_t layout_id{};
             std::shared_ptr<const set_layout_params> layout_create{};
             std::optional<uint32_t> variable_descriptor_count{};
@@ -2069,18 +2859,18 @@ namespace sogen
             std::unordered_map<uint32_t, std::vector<std::byte>> inline_blocks{};
         };
 
-        object_table<shader_module_data> shader_modules{&this->recording_references};
-        object_table<image_view_data> image_views{&this->recording_references};
-        object_table<buffer_view_data> buffer_views{&this->recording_references};
-        object_table<query_pool_data> query_pools{&this->recording_references};
-        object_table<render_pass_data> render_passes{&this->recording_references};
-        object_table<framebuffer_data> framebuffers{&this->recording_references};
-        object_table<pipeline_layout_data> pipeline_layouts{&this->recording_references};
-        object_table<pipeline_data> pipelines{&this->recording_references};
-        object_table<pipeline_cache_data> pipeline_caches{&this->recording_references};
-        object_table<descriptor_set_layout_data> descriptor_set_layouts{&this->recording_references};
-        object_table<descriptor_pool_data> descriptor_pools{&this->recording_references};
-        object_table<descriptor_set_data> descriptor_sets{&this->recording_references};
+        vulkan_object_table<shader_module_data> shader_modules{};
+        vulkan_object_table<image_view_data> image_views{};
+        vulkan_object_table<buffer_view_data> buffer_views{};
+        vulkan_object_table<query_pool_data> query_pools{};
+        vulkan_object_table<render_pass_data> render_passes{};
+        vulkan_object_table<framebuffer_data> framebuffers{};
+        vulkan_object_table<pipeline_layout_data> pipeline_layouts{};
+        vulkan_object_table<pipeline_data> pipelines{};
+        vulkan_object_table<pipeline_cache_data> pipeline_caches{};
+        vulkan_object_table<descriptor_set_layout_data> descriptor_set_layouts{};
+        vulkan_object_table<descriptor_pool_data> descriptor_pools{};
+        vulkan_object_table<descriptor_set_data> descriptor_sets{};
         uint64_t next_id{1};
         bool conserve_guest_address_space{};
 
@@ -2199,6 +2989,111 @@ namespace sogen
             return this->next_id++;
         }
 
+        // vkAllocateDescriptorSets with one set per layout id. With `overflow`, sets the host pool refuses come from extra
+        // host pools made like it: the guest has already handed those sets out by its own count of the pool.
+        int32_t allocate_host_descriptor_sets(const uint64_t device, const uint64_t pool, std::span<const uint64_t> set_layouts,
+                                              std::span<const uint32_t> variable_descriptor_counts, const bool overflow,
+                                              std::vector<VkDescriptorSet>& sets)
+        {
+            const auto dev = this->devices.find(device);
+            const auto pool_it = this->descriptor_pools.find(pool);
+            if (dev == this->devices.end() || pool_it == this->descriptor_pools.end() || pool_it->second.device_id != device ||
+                !dev->second.allocate_descriptor_sets ||
+                (!variable_descriptor_counts.empty() && variable_descriptor_counts.size() != set_layouts.size()))
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+
+            std::vector<VkDescriptorSetLayout> vk_layouts;
+            vk_layouts.reserve(set_layouts.size());
+            for (const uint64_t id : set_layouts)
+            {
+                const auto sl = this->descriptor_set_layouts.find(id);
+                if (sl == this->descriptor_set_layouts.end() || sl->second.device_id != device)
+                {
+                    return VK_ERROR_INITIALIZATION_FAILED;
+                }
+                vk_layouts.push_back(sl->second.handle);
+            }
+
+            VkDescriptorSetAllocateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            info.descriptorPool = pool_it->second.handle;
+            info.descriptorSetCount = static_cast<uint32_t>(vk_layouts.size());
+            info.pSetLayouts = vk_layouts.empty() ? nullptr : vk_layouts.data();
+
+            VkDescriptorSetVariableDescriptorCountAllocateInfo variable_counts{};
+            if (!variable_descriptor_counts.empty())
+            {
+                variable_counts.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO;
+                variable_counts.descriptorSetCount = static_cast<uint32_t>(variable_descriptor_counts.size());
+                variable_counts.pDescriptorCounts = variable_descriptor_counts.data();
+                info.pNext = &variable_counts;
+            }
+
+            auto& data = pool_it->second;
+            if (overflow && data.overflow_in_use != 0)
+            {
+                info.descriptorPool = data.overflow[data.overflow_in_use - 1];
+            }
+
+            sets.assign(vk_layouts.size(), VK_NULL_HANDLE);
+            VkResult result = dev->second.allocate_descriptor_sets(dev->second.handle, &info, sets.data());
+
+            // What the pool in use refuses goes to the next overflow pool, and a new one is made with room for these sets.
+            while (overflow && (result == VK_ERROR_OUT_OF_POOL_MEMORY || result == VK_ERROR_FRAGMENTED_POOL))
+            {
+                const bool fresh = data.overflow_in_use == data.overflow.size();
+                if (fresh)
+                {
+                    // Only a new pool needs the layouts' bindings, so they are looked up here and not on every allocation.
+                    std::vector<const set_layout_params*> layout_params;
+                    layout_params.reserve(set_layouts.size());
+                    for (const uint64_t id : set_layouts)
+                    {
+                        layout_params.push_back(this->descriptor_set_layouts.at(id).create.get());
+                    }
+
+                    VkDescriptorPool extra{};
+                    if (create_host_descriptor_pool(dev->second, overflow_pool_params(data.create, layout_params), extra) != VK_SUCCESS)
+                    {
+                        break;
+                    }
+                    data.overflow.push_back(extra);
+                }
+
+                info.descriptorPool = data.overflow[data.overflow_in_use++];
+                result = dev->second.allocate_descriptor_sets(dev->second.handle, &info, sets.data());
+                if (fresh)
+                {
+                    break; // a pool made with room for these sets that still refuses them would refuse any other
+                }
+            }
+
+            return result;
+        }
+
+        // Keeps freshly allocated sets under the ids the guest knows them by, listed with their pool.
+        void keep_descriptor_sets(const uint64_t device, const uint64_t pool, std::span<const uint64_t> set_layouts,
+                                  std::span<const uint32_t> variable_descriptor_counts, std::span<const VkDescriptorSet> sets,
+                                  std::span<const uint64_t> ids)
+        {
+            auto& listed = this->descriptor_pools.at(pool).sets;
+            const auto first_index = listed.size();
+            listed.insert(listed.end(), ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(sets.size()));
+            for (size_t i = 0; i < sets.size(); ++i)
+            {
+                descriptor_set_data data{.handle = sets[i], .device_id = device, .pool_id = pool, .pool_index = first_index + i};
+                data.layout_id = set_layouts[i];
+                data.layout_create = this->descriptor_set_layouts.at(set_layouts[i]).create;
+                if (!variable_descriptor_counts.empty())
+                {
+                    data.variable_descriptor_count = variable_descriptor_counts[i];
+                }
+                this->descriptor_sets.emplace(ids[i], std::move(data));
+            }
+        }
+
         guest_memory_types get_guest_memory_types(const instance_data& instance, const VkPhysicalDevice physical_device) const
         {
             guest_memory_types types{};
@@ -2255,6 +3150,393 @@ namespace sogen
 
         // Picks the first memory type set in `type_bits` that has all `required` property flags, using
         // the memory properties of the device's physical device. Returns UINT32_MAX if none qualifies.
+        // A device-local buffer the decode shader reads or writes by address. Null when the device is out of memory.
+        std::shared_ptr<owned_device_buffer> create_device_address_buffer(const device_data& dev, const VkDeviceSize size)
+        {
+            auto buffer = std::make_shared<owned_device_buffer>();
+            buffer->device = dev.handle;
+            buffer->destroy_buffer = dev.destroy_buffer;
+            buffer->free_memory = dev.free_memory;
+            buffer->size = size;
+
+            VkBufferCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            info.size = size;
+            info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+            // The guest's queues and snapshots use the buffer without the ownership transfers an exclusive buffer would need.
+            if (dev.queue_families.size() > 1)
+            {
+                info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+                info.queueFamilyIndexCount = static_cast<uint32_t>(dev.queue_families.size());
+                info.pQueueFamilyIndices = dev.queue_families.data();
+            }
+            else
+            {
+                info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            }
+            if (dev.create_buffer(dev.handle, &info, nullptr, &buffer->handle) != VK_SUCCESS)
+            {
+                return nullptr;
+            }
+
+            VkMemoryRequirements requirements{};
+            dev.get_buffer_memory_requirements(dev.handle, buffer->handle, &requirements);
+            uint32_t type = this->find_memory_type(dev, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (type == UINT32_MAX)
+            {
+                type = this->find_memory_type(dev, requirements.memoryTypeBits, 0);
+            }
+
+            VkMemoryAllocateFlagsInfo flags{};
+            flags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+            flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+            VkMemoryAllocateInfo allocate{};
+            allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            allocate.pNext = &flags;
+            allocate.allocationSize = requirements.size;
+            allocate.memoryTypeIndex = type;
+            if (type == UINT32_MAX || dev.allocate_memory(dev.handle, &allocate, nullptr, &buffer->memory) != VK_SUCCESS ||
+                dev.bind_buffer_memory(dev.handle, buffer->handle, buffer->memory, 0) != VK_SUCCESS)
+            {
+                return nullptr;
+            }
+            buffer->memory_type = type;
+            buffer->allocation_size = requirements.size;
+
+            VkBufferDeviceAddressInfo address{};
+            address.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+            address.buffer = buffer->handle;
+            buffer->address = dev.get_buffer_device_address(dev.handle, &address);
+            return buffer;
+        }
+
+        static bool ensure_bc_pipeline(device_data& dev)
+        {
+            if (dev.bc_pipeline)
+            {
+                return true;
+            }
+
+            VkShaderModuleCreateInfo module_info{};
+            module_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+            module_info.codeSize = sizeof(snapshot_shaders::bc_decode);
+            module_info.pCode = snapshot_shaders::bc_decode.data();
+            if (!dev.bc_module && dev.create_shader_module(dev.handle, &module_info, nullptr, &dev.bc_module) != VK_SUCCESS)
+            {
+                return false;
+            }
+
+            const VkPushConstantRange range{.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = sizeof(bc_decode_parameters)};
+            VkPipelineLayoutCreateInfo layout_info{};
+            layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            layout_info.pushConstantRangeCount = 1;
+            layout_info.pPushConstantRanges = &range;
+            if (!dev.bc_layout && dev.create_pipeline_layout(dev.handle, &layout_info, nullptr, &dev.bc_layout) != VK_SUCCESS)
+            {
+                return false;
+            }
+
+            const VkComputePipelineCreateInfo pipeline_info{
+                .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = 0,
+                .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                          .pNext = nullptr,
+                          .flags = 0,
+                          .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                          .module = dev.bc_module,
+                          .pName = "main",
+                          .pSpecializationInfo = nullptr},
+                .layout = dev.bc_layout,
+                .basePipelineHandle = VK_NULL_HANDLE,
+                .basePipelineIndex = -1,
+            };
+            return dev.create_compute_pipelines(dev.handle, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &dev.bc_pipeline) == VK_SUCCESS;
+        }
+
+        static void bc_barrier(const device_data& dev, const VkCommandBuffer command_buffer, const VkPipelineStageFlags src_stages,
+                               const VkAccessFlags src_access, const VkPipelineStageFlags dst_stages, const VkAccessFlags dst_access)
+        {
+            VkMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask = src_access;
+            barrier.dstAccessMask = dst_access;
+            dev.cmd_pipeline_barrier(command_buffer, src_stages, dst_stages, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+        }
+
+        // A write that a later one with the same layout and stages covers no longer matters for replaying them.
+        static void record_push_constants(command_buffer_data& command_buffer, const uint64_t layout, const uint32_t stages,
+                                          const uint32_t offset, const uint32_t size, const void* data)
+        {
+            std::erase_if(command_buffer.push_constants, [&](const push_constant_write& write) {
+                return write.layout == layout && write.stages == stages && write.offset >= offset &&
+                       write.offset + write.data.size() <= static_cast<uint64_t>(offset) + size;
+            });
+
+            const auto* bytes = static_cast<const std::byte*>(data);
+            command_buffer.push_constants.push_back(
+                {.layout = layout, .stages = stages, .offset = offset, .data = std::vector<std::byte>(bytes, bytes + size)});
+        }
+
+        static bc_image_region to_bc_region(const vulkan_host::buffer_image_copy_region& region)
+        {
+            return {.mip = region.mip_level,
+                    .base_layer = region.base_array_layer,
+                    .layer_count = region.layer_count ? region.layer_count : 1,
+                    .x = region.image_offset_x,
+                    .y = region.image_offset_y,
+                    .z = region.image_offset_z,
+                    .width = region.width,
+                    .height = region.height,
+                    .depth = region.depth ? region.depth : 1};
+        }
+
+        static bc_buffer_region to_bc_buffer(const vulkan_host::buffer_image_copy_region& region)
+        {
+            return {.offset = region.buffer_offset, .row_length = region.buffer_row_length, .image_height = region.buffer_image_height};
+        }
+
+        static std::vector<VkBufferCopy> to_buffer_copies(const bc_copy_plan& plan, const bool to_shadow)
+        {
+            std::vector<VkBufferCopy> copies;
+            copies.reserve(plan.rows.size());
+            for (const auto& row : plan.rows)
+            {
+                copies.push_back({.srcOffset = to_shadow ? row.buffer_offset : row.shadow_offset,
+                                  .dstOffset = to_shadow ? row.shadow_offset : row.buffer_offset,
+                                  .size = row.size});
+            }
+            return copies;
+        }
+
+        // A decode of the blocks a copy plan covers: the shader's parameters, apart from where the texels go, and the layout
+        // of the decoded texels, rows of whole blocks one slice after another.
+        struct bc_decode_job
+        {
+            bc_decode_parameters parameters{};
+            uint32_t row_texels{};
+            uint32_t rows{};
+            VkDeviceSize scratch_bytes{};
+            uint32_t groups_x{};
+            uint32_t groups_y{};
+        };
+
+        static bc_decode_job make_bc_decode_job(const bc_image& bc, const bc_copy_plan& plan)
+        {
+            constexpr uint32_t block = 4;
+            constexpr uint32_t group = 8;
+            const uint32_t row_words = plan.blocks_x * bc.format.texel_bytes;
+            const VkDeviceAddress source = bc.shadow->address + plan.shadow_offset;
+
+            bc_decode_job job{};
+            job.row_texels = plan.blocks_x * block;
+            job.rows = plan.blocks_y * block;
+            job.scratch_bytes = static_cast<VkDeviceSize>(job.row_texels) * job.rows * bc.format.texel_bytes * plan.slices;
+            job.groups_x = (plan.blocks_x + group - 1) / group;
+            job.groups_y = (plan.blocks_y + group - 1) / group;
+            job.parameters = {
+                .source = {static_cast<uint32_t>(source), static_cast<uint32_t>(source >> 32)},
+                .blocks_x = plan.blocks_x,
+                .blocks_y = plan.blocks_y,
+                .slices = plan.slices,
+                .source_row_bytes = static_cast<uint32_t>(plan.shadow_row_bytes),
+                .source_slice_bytes = static_cast<uint32_t>(plan.shadow_slice_bytes),
+                .decoded_row_words = row_words,
+                .decoded_slice_words = row_words * job.rows,
+                .kind = static_cast<uint32_t>(bc.format.kind),
+            };
+            return job;
+        }
+
+        static void set_decoded_address(bc_decode_job& job, const VkDeviceAddress address)
+        {
+            job.parameters.decoded = {static_cast<uint32_t>(address), static_cast<uint32_t>(address >> 32)};
+        }
+
+        owned_device_buffer* bc_scratch(const device_data& dev, command_buffer_data& command_buffer, const VkDeviceSize size)
+        {
+            if (command_buffer.bc_scratch.empty() || command_buffer.bc_scratch.back()->size < size)
+            {
+                auto scratch = this->create_device_address_buffer(dev, size);
+                if (!scratch)
+                {
+                    return nullptr;
+                }
+                command_buffer.bc_scratch.push_back(std::move(scratch));
+            }
+            return command_buffer.bc_scratch.back().get();
+        }
+
+        // Binding a pipeline leaves the descriptor sets bound, so the guest's compute pipeline and its push constants are all
+        // the decode replaces. Push constants are replayed for every stage, since drivers may keep them in one block.
+        void restore_guest_compute_state(const device_data& dev, const command_buffer_data& command_buffer) const
+        {
+            if (const auto pipeline = this->pipelines.find(command_buffer.compute_pipeline); pipeline != this->pipelines.end())
+            {
+                dev.cmd_bind_pipeline(command_buffer.handle, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->second.handle);
+            }
+
+            for (const auto& write : command_buffer.push_constants)
+            {
+                if (const auto layout = this->pipeline_layouts.find(write.layout); layout != this->pipeline_layouts.end())
+                {
+                    dev.cmd_push_constants(command_buffer.handle, layout->second.handle, write.stages, write.offset,
+                                           static_cast<uint32_t>(write.data.size()), write.data.data());
+                }
+            }
+        }
+
+        // The blocks go into the shadow, the decode shader turns them into texels in scratch, and those are copied into the
+        // image. Everything but the decode is a transfer command.
+        bool can_dispatch(const device_data& dev, const command_buffer_data& command_buffer) const
+        {
+            const auto pool = this->command_pools.find(command_buffer.pool_id);
+            return pool != this->command_pools.end() && pool->second.queue_family_index < dev.queue_family_flags.size() &&
+                   (dev.queue_family_flags[pool->second.queue_family_index] & VK_QUEUE_COMPUTE_BIT) != 0;
+        }
+
+        // Decodes the blocks of a region from the shadow into the image: the decode shader turns them into texels in scratch,
+        // and those are copied into the image.
+        VkResult record_bc_decode(device_data& dev, command_buffer_data& command_buffer, const image_data& image,
+                                  const VkImageLayout layout, const bc_image_region& region, const bc_copy_plan& plan)
+        {
+            const auto& bc = *image.bc;
+            if (!this->can_dispatch(dev, command_buffer))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+            if (!ensure_bc_pipeline(dev))
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+
+            auto job = make_bc_decode_job(bc, plan);
+            const auto* scratch = this->bc_scratch(dev, command_buffer, job.scratch_bytes);
+            if (!scratch)
+            {
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            set_decoded_address(job, scratch->address);
+
+            const VkCommandBuffer handle = command_buffer.handle;
+            bc_barrier(dev, handle, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                       VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+            dev.cmd_bind_pipeline(handle, VK_PIPELINE_BIND_POINT_COMPUTE, dev.bc_pipeline);
+            dev.cmd_push_constants(handle, dev.bc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(job.parameters), &job.parameters);
+            dev.cmd_dispatch(handle, job.groups_x, job.groups_y, plan.slices);
+            bc_barrier(dev, handle, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                       VK_ACCESS_TRANSFER_READ_BIT);
+
+            VkBufferImageCopy copy{};
+            copy.bufferRowLength = job.row_texels;
+            copy.bufferImageHeight = job.rows;
+            copy.imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                     .mipLevel = region.mip,
+                                     .baseArrayLayer = region.base_layer,
+                                     .layerCount = region.depth > 1 ? 1 : plan.slices};
+            copy.imageOffset = {.x = region.x, .y = region.y, .z = region.z};
+            copy.imageExtent = {.width = region.width, .height = region.height, .depth = region.depth};
+            dev.cmd_copy_buffer_to_image(handle, scratch->handle, image.handle, layout, 1, &copy);
+
+            this->restore_guest_compute_state(dev, command_buffer);
+            return VK_SUCCESS;
+        }
+
+        // The blocks go into the shadow first, since the image cannot give them back once they are decoded.
+        VkResult record_bc_upload(device_data& dev, command_buffer_data& command_buffer, const VkBuffer source, const image_data& image,
+                                  const VkImageLayout layout, const vulkan_host::buffer_image_copy_region& region)
+        {
+            const auto& bc = *image.bc;
+            const auto plan = plan_bc_copy(bc.layout, bc.format, to_bc_buffer(region), to_bc_region(region));
+            if (!plan)
+            {
+                return VK_ERROR_FORMAT_NOT_SUPPORTED;
+            }
+            if (!this->can_dispatch(dev, command_buffer))
+            {
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+
+            const auto copies = to_buffer_copies(*plan, true);
+            bc_barrier(dev, command_buffer.handle, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                       VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                       VK_ACCESS_TRANSFER_WRITE_BIT);
+            dev.cmd_copy_buffer(command_buffer.handle, source, bc.shadow->handle, static_cast<uint32_t>(copies.size()), copies.data());
+            return this->record_bc_decode(dev, command_buffer, image, layout, to_bc_region(region), *plan);
+        }
+
+        // The image holds decoded texels, so the blocks come from the shadow.
+        static VkResult record_bc_readback(const device_data& dev, const command_buffer_data& command_buffer, const image_data& image,
+                                           const VkBuffer destination, const vulkan_host::buffer_image_copy_region& region)
+        {
+            const auto& bc = *image.bc;
+            const auto plan = plan_bc_copy(bc.layout, bc.format, to_bc_buffer(region), to_bc_region(region));
+            if (!plan)
+            {
+                return VK_ERROR_FORMAT_NOT_SUPPORTED;
+            }
+
+            const auto copies = to_buffer_copies(*plan, false);
+            bc_barrier(dev, command_buffer.handle, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            dev.cmd_copy_buffer(command_buffer.handle, bc.shadow->handle, destination, static_cast<uint32_t>(copies.size()), copies.data());
+            return VK_SUCCESS;
+        }
+
+        static bc_image_region to_bc_region(const vulkan_host::image_copy_region& region, const bool source)
+        {
+            return {.mip = source ? region.src_mip_level : region.dst_mip_level,
+                    .base_layer = source ? region.src_base_array_layer : region.dst_base_array_layer,
+                    .layer_count = std::max(1u, source ? region.src_layer_count : region.dst_layer_count),
+                    .x = source ? region.src_offset_x : region.dst_offset_x,
+                    .y = source ? region.src_offset_y : region.dst_offset_y,
+                    .z = source ? region.src_offset_z : region.dst_offset_z,
+                    .width = region.width,
+                    .height = region.height,
+                    .depth = region.depth ? region.depth : 1};
+        }
+
+        // Copies the blocks between the shadows of two emulated images, and gives the plan for the destination. Copies
+        // between an emulated image and any other are not supported.
+        static std::optional<bc_copy_plan> record_bc_shadow_copy(const device_data& dev, const command_buffer_data& command_buffer,
+                                                                 const image_data& src, const image_data& dst,
+                                                                 const vulkan_host::image_copy_region& region)
+        {
+            if (!src.bc || !dst.bc || src.bc->format.block_bytes != dst.bc->format.block_bytes)
+            {
+                return std::nullopt;
+            }
+
+            const auto src_plan = plan_bc_copy(src.bc->layout, src.bc->format, {}, to_bc_region(region, true));
+            auto dst_plan = plan_bc_copy(dst.bc->layout, dst.bc->format, {}, to_bc_region(region, false));
+            if (!src_plan || !dst_plan || src_plan->slices != dst_plan->slices)
+            {
+                return std::nullopt;
+            }
+
+            std::vector<VkBufferCopy> copies;
+            const uint64_t row_size = static_cast<uint64_t>(src_plan->blocks_x) * src.bc->format.block_bytes;
+            for (uint32_t slice = 0; slice < src_plan->slices; ++slice)
+            {
+                for (uint32_t row = 0; row < src_plan->blocks_y; ++row)
+                {
+                    copies.push_back(
+                        {.srcOffset = src_plan->shadow_offset + (slice * src_plan->shadow_slice_bytes) + (row * src_plan->shadow_row_bytes),
+                         .dstOffset = dst_plan->shadow_offset + (slice * dst_plan->shadow_slice_bytes) + (row * dst_plan->shadow_row_bytes),
+                         .size = row_size});
+                }
+            }
+
+            bc_barrier(dev, command_buffer.handle, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                       VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                       VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+            dev.cmd_copy_buffer(command_buffer.handle, src.bc->shadow->handle, dst.bc->shadow->handle, static_cast<uint32_t>(copies.size()),
+                                copies.data());
+            return dst_plan;
+        }
+
         uint32_t find_memory_type(const device_data& dev, uint32_t type_bits, VkMemoryPropertyFlags required)
         {
             const auto instance = this->instances.find(dev.instance_id);
@@ -2429,6 +3711,234 @@ namespace sogen
             return image.extent.width <= limits.maxExtent.width && image.extent.height <= limits.maxExtent.height &&
                    image.extent.depth <= limits.maxExtent.depth && image.mipLevels <= limits.maxMipLevels &&
                    image.arrayLayers <= limits.maxArrayLayers && (limits.sampleCounts & image.samples) != 0;
+        }
+
+        // The create-info a guest image is made with: the guest's parameters, with a BC format the device cannot sample
+        // swapped for its decoded substitute, plus transfer usage where the format allows it (the bridge copies images).
+        // copyable says whether the image can be copied and host_import whether imported host memory can back it. A BC
+        // image the emulation cannot serve fails with VK_ERROR_FORMAT_NOT_SUPPORTED.
+        VkResult fill_image_create_info(const device_data& dev, const image_create_params& params, VkImageCreateInfo& info, bool& copyable,
+                                        bool& host_import)
+        {
+            const auto sample_count = params.samples != 0 ? params.samples : static_cast<uint32_t>(VK_SAMPLE_COUNT_1_BIT);
+            info = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = params.flags,
+                .imageType = static_cast<VkImageType>(params.image_type),
+                .format = static_cast<VkFormat>(params.format),
+                .extent = {.width = params.width, .height = params.height, .depth = params.depth ? params.depth : 1},
+                .mipLevels = params.mip_levels ? params.mip_levels : 1,
+                .arrayLayers = params.array_layers ? params.array_layers : 1,
+                .samples = static_cast<VkSampleCountFlagBits>(sample_count),
+                .tiling = static_cast<VkImageTiling>(params.tiling),
+                .usage = params.usage,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .queueFamilyIndexCount = 0,
+                .pQueueFamilyIndices = nullptr,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            };
+
+            if (const auto emulated = dev.bc_emulation ? get_bc_emulated_format(params.format) : std::nullopt)
+            {
+                if (!is_bc_emulation_supported(params.tiling, params.usage, params.flags) || info.samples != VK_SAMPLE_COUNT_1_BIT)
+                {
+                    return VK_ERROR_FORMAT_NOT_SUPPORTED;
+                }
+                info.format = static_cast<VkFormat>(emulated->substitute);
+                info.usage |= bc_emulated_usage;
+            }
+
+            // Multisampled images are read by sampling them and written by rendering to them.
+            const VkImageUsageFlags transfer_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                                     (info.samples > VK_SAMPLE_COUNT_1_BIT ? VK_IMAGE_USAGE_SAMPLED_BIT : 0);
+            constexpr VkImageUsageFlags attachment_usage =
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+            copyable = (info.usage & transfer_usage) == transfer_usage;
+            if (!copyable)
+            {
+                auto with_transfer = info;
+                with_transfer.usage |= transfer_usage;
+                if (this->image_usage_supported(dev, with_transfer) &&
+                    this->image_supports_host_import(dev, with_transfer) == this->image_supports_host_import(dev, info))
+                {
+                    info.usage = with_transfer.usage;
+                    copyable = true;
+                }
+            }
+
+            if (info.samples > VK_SAMPLE_COUNT_1_BIT && (info.usage & attachment_usage) == 0)
+            {
+                copyable = false;
+            }
+
+            host_import = this->image_supports_host_import(dev, info);
+            return VK_SUCCESS;
+        }
+
+        // Images and buffers that imported host memory can back are created without the host-allocation handle type:
+        // drivers may offer resources with it only importable system memory (AMD does), keeping them out of VRAM. Binding
+        // imported memory re-creates the still unbound resource with the handle type, so the requirements cover both
+        // forms: the larger size and alignment, and the plain form's memory types except host-visible ones in a heap that
+        // imports go to which the imported form cannot use.
+        VkMemoryRequirements merge_import_requirements(const device_data& dev, VkMemoryRequirements plain,
+                                                       const VkMemoryRequirements& imported)
+        {
+            VkPhysicalDeviceMemoryProperties properties{};
+            if (!this->query_memory_properties(dev, properties))
+            {
+                return imported;
+            }
+
+            uint32_t import_heaps = 0;
+            for (uint32_t i = 0; i < properties.memoryTypeCount; ++i)
+            {
+                if ((imported.memoryTypeBits & (1u << i)) != 0)
+                {
+                    import_heaps |= 1u << properties.memoryTypes[i].heapIndex;
+                }
+            }
+
+            for (uint32_t i = 0; i < properties.memoryTypeCount; ++i)
+            {
+                const auto& type = properties.memoryTypes[i];
+                if ((type.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 && (import_heaps & (1u << type.heapIndex)) != 0 &&
+                    (imported.memoryTypeBits & (1u << i)) == 0)
+                {
+                    plain.memoryTypeBits &= ~(1u << i);
+                }
+            }
+
+            plain.size = std::max(plain.size, imported.size);
+            plain.alignment = std::max(plain.alignment, imported.alignment);
+            return plain;
+        }
+
+        static VkMemoryRequirements device_image_requirements(const device_data& dev, const VkImageCreateInfo& info)
+        {
+            VkMemoryRequirements requirements{};
+            if (dev.get_device_image_memory_requirements)
+            {
+                const VkDeviceImageMemoryRequirements query{
+                    .sType = VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, .pNext = nullptr, .pCreateInfo = &info, .planeAspect = {}};
+                VkMemoryRequirements2 result{};
+                result.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2;
+                dev.get_device_image_memory_requirements(dev.handle, &query, &result);
+                return result.memoryRequirements;
+            }
+
+            VkImage image{};
+            if (dev.create_image(dev.handle, &info, nullptr, &image) == VK_SUCCESS)
+            {
+                dev.get_image_memory_requirements(dev.handle, image, &requirements);
+                dev.destroy_image(dev.handle, image, nullptr);
+            }
+            return requirements;
+        }
+
+        VkMemoryRequirements image_requirements(const device_data& dev, const VkImageCreateInfo& info, const VkMemoryRequirements& plain,
+                                                const bool host_import)
+        {
+            if (!host_import)
+            {
+                return plain;
+            }
+
+            const VkExternalMemoryImageCreateInfo external_info{.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+                                                                .pNext = nullptr,
+                                                                .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
+            auto imported = info;
+            imported.pNext = &external_info;
+            return this->merge_import_requirements(dev, plain, device_image_requirements(dev, imported));
+        }
+
+        VkResult recreate_image_for_import(const device_data& dev, image_data& image)
+        {
+            // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization)
+            VkImageCreateInfo info{};
+            bool copyable = false;
+            bool host_import = false;
+            if (const VkResult filled = this->fill_image_create_info(dev, image.create, info, copyable, host_import); filled != VK_SUCCESS)
+            {
+                return filled;
+            }
+            const VkExternalMemoryImageCreateInfo external_info{.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+                                                                .pNext = nullptr,
+                                                                .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
+            info.pNext = &external_info;
+
+            VkImage imported{};
+            if (const VkResult result = dev.create_image(dev.handle, &info, nullptr, &imported); result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            dev.destroy_image(dev.handle, image.handle, nullptr);
+            image.handle = imported;
+            image.created_for_import = true;
+            return VK_SUCCESS;
+        }
+
+        static VkMemoryRequirements device_buffer_requirements(const device_data& dev, const VkBufferCreateInfo& info)
+        {
+            VkMemoryRequirements requirements{};
+            if (dev.get_device_buffer_memory_requirements)
+            {
+                const VkDeviceBufferMemoryRequirements query{
+                    .sType = VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS, .pNext = nullptr, .pCreateInfo = &info};
+                VkMemoryRequirements2 result{};
+                result.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2;
+                dev.get_device_buffer_memory_requirements(dev.handle, &query, &result);
+                return result.memoryRequirements;
+            }
+
+            VkBuffer buffer{};
+            if (dev.create_buffer(dev.handle, &info, nullptr, &buffer) == VK_SUCCESS)
+            {
+                dev.get_buffer_memory_requirements(dev.handle, buffer, &requirements);
+                dev.destroy_buffer(dev.handle, buffer, nullptr);
+            }
+            return requirements;
+        }
+
+        VkMemoryRequirements buffer_requirements(const device_data& dev, const VkBufferCreateInfo& info, const VkMemoryRequirements& plain,
+                                                 const bool host_import)
+        {
+            if (!host_import)
+            {
+                return plain;
+            }
+
+            const VkExternalMemoryBufferCreateInfo external_info{.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+                                                                 .pNext = nullptr,
+                                                                 .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
+            auto imported = info;
+            imported.pNext = &external_info;
+            return this->merge_import_requirements(dev, plain, device_buffer_requirements(dev, imported));
+        }
+
+        static VkResult recreate_buffer_for_import(const device_data& dev, buffer_data& buffer)
+        {
+            const VkExternalMemoryBufferCreateInfo external_info{.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+                                                                 .pNext = nullptr,
+                                                                 .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
+            VkBufferCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            info.pNext = &external_info;
+            info.size = buffer.size;
+            info.usage = buffer.usage;
+            info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+            VkBuffer imported{};
+            if (const VkResult result = dev.create_buffer(dev.handle, &info, nullptr, &imported); result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            dev.destroy_buffer(dev.handle, buffer.handle, nullptr);
+            buffer.handle = imported;
+            buffer.created_for_import = true;
+            return VK_SUCCESS;
         }
 
         template <typename Map, typename Pred>
@@ -2945,6 +4455,7 @@ namespace sogen
 
             const auto presents = it->second.presents;
             const std::unique_lock presents_done(*presents);
+            this->end_semaphore_waits([&](const async_semaphore_wait& wait) { return wait.device_id == device_id; });
 
             // Descriptor pools (which free their sets) before descriptor set layouts those sets used.
             for (auto& [id, pool] : this->descriptor_pools)
@@ -2952,6 +4463,10 @@ namespace sogen
                 if (pool.device_id == device_id && pool.handle && it->second.destroy_descriptor_pool)
                 {
                     it->second.destroy_descriptor_pool(it->second.handle, pool.handle, nullptr);
+                    for (const VkDescriptorPool extra : pool.overflow)
+                    {
+                        it->second.destroy_descriptor_pool(it->second.handle, extra, nullptr);
+                    }
                 }
             }
             for (auto& [id, layout] : this->descriptor_set_layouts)
@@ -3143,6 +4658,20 @@ namespace sogen
                 }
             }
             this->erase_owned(this->queues, [&](const queue_data& d) { return d.device_id == device_id; });
+
+            auto& device = it->second;
+            if (device.bc_pipeline)
+            {
+                device.destroy_pipeline(device.handle, device.bc_pipeline, nullptr);
+            }
+            if (device.bc_layout)
+            {
+                device.destroy_pipeline_layout(device.handle, device.bc_layout, nullptr);
+            }
+            if (device.bc_module)
+            {
+                device.destroy_shader_module(device.handle, device.bc_module, nullptr);
+            }
 
             if (it->second.handle && it->second.destroy_device)
             {
@@ -3628,11 +5157,21 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
+        const auto emulated = get_bc_emulated_format(format);
+        const bool emulate = emulated && impl::can_emulate_bc(instance->second, pd->second);
+
         VkFormatProperties properties{};
-        instance->second.get_physical_device_format_properties(pd->second.handle, static_cast<VkFormat>(format), &properties);
+        instance->second.get_physical_device_format_properties(pd->second.handle,
+                                                               static_cast<VkFormat>(emulate ? emulated->substitute : format), &properties);
         out_linear = properties.linearTilingFeatures;
         out_optimal = properties.optimalTilingFeatures;
         out_buffer = properties.bufferFeatures;
+        if (emulate)
+        {
+            out_linear = 0;
+            out_optimal &= impl::bc_emulated_features;
+            out_buffer = 0;
+        }
         return VK_SUCCESS;
     }
 
@@ -3654,10 +5193,17 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
+        const auto emulated = get_bc_emulated_format(format);
+        const bool emulate = emulated && impl::can_emulate_bc(instance->second, pd->second);
+        if (emulate && !impl::is_bc_emulation_supported(tiling, usage, flags))
+        {
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        }
+
         VkImageFormatProperties properties{};
         const VkResult result = instance->second.get_physical_device_image_format_properties(
-            pd->second.handle, static_cast<VkFormat>(format), static_cast<VkImageType>(type), static_cast<VkImageTiling>(tiling), usage,
-            flags, &properties);
+            pd->second.handle, static_cast<VkFormat>(emulate ? emulated->substitute : format), static_cast<VkImageType>(type),
+            static_cast<VkImageTiling>(tiling), emulate ? usage | impl::bc_emulated_usage : usage, flags, &properties);
         if (result != VK_SUCCESS)
         {
             return result;
@@ -3665,7 +5211,8 @@ namespace sogen
 
         out.max_mip_levels = properties.maxMipLevels;
         out.max_array_layers = properties.maxArrayLayers;
-        out.sample_counts = properties.sampleCounts;
+        // Blocks reach an image through buffer copies, which multisampled images do not take.
+        out.sample_counts = emulate ? static_cast<uint32_t>(VK_SAMPLE_COUNT_1_BIT) : properties.sampleCounts;
         out.max_extent_width = properties.maxExtent.width;
         out.max_extent_height = properties.maxExtent.height;
         out.max_extent_depth = properties.maxExtent.depth;
@@ -4301,6 +5848,30 @@ namespace sogen
         return VK_SUCCESS;
     }
 
+    namespace
+    {
+        // A feature structure may appear only once in the chain, so a guest structure that has the feature gets it set.
+        bool enable_chained_buffer_device_address(std::vector<std::vector<std::byte>>& chained)
+        {
+            bool enabled = false;
+            for (auto& buffer : chained)
+            {
+                auto* base = reinterpret_cast<VkBaseOutStructure*>(buffer.data());
+                if (base->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
+                {
+                    reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(base)->bufferDeviceAddress = VK_TRUE;
+                    enabled = true;
+                }
+                else if (base->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES)
+                {
+                    reinterpret_cast<VkPhysicalDeviceBufferDeviceAddressFeatures*>(base)->bufferDeviceAddress = VK_TRUE;
+                    enabled = true;
+                }
+            }
+            return enabled;
+        }
+    }
+
     int32_t vulkan_host::create_device(uint64_t physical_device, const void* queue_entries, size_t queue_entry_count,
                                        const void* extension_blob, size_t extension_blob_size, uint32_t extension_count,
                                        const void* feature_blob, size_t feature_blob_size, uint32_t feature_struct_count,
@@ -4578,6 +6149,18 @@ namespace sogen
             }
         }
 
+        // Decoding BC images addresses the bridge's own buffers by device address. It is enabled on the host device only;
+        // the guest does not depend on it.
+        const bool bc_emulation = impl::can_emulate_bc(instance->second, pd->second);
+        VkPhysicalDeviceBufferDeviceAddressFeatures address_features{};
+        address_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
+        if (bc_emulation && !enable_chained_buffer_device_address(chained))
+        {
+            address_features.bufferDeviceAddress = VK_TRUE;
+            feature_tail->pNext = reinterpret_cast<VkBaseOutStructure*>(&address_features);
+            feature_tail = reinterpret_cast<VkBaseOutStructure*>(&address_features);
+        }
+
         VkDeviceCreateInfo create_info{};
         create_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
         create_info.queueCreateInfoCount = static_cast<uint32_t>(queue_infos.size());
@@ -4586,7 +6169,7 @@ namespace sogen
         create_info.ppEnabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
         // Enabled features ride the pNext chain (VkPhysicalDeviceFeatures2 + the chained structs); a
         // chain present means pEnabledFeatures must stay null.
-        if (has_feature_chain || placed_map_alignment != 0 || present_fences)
+        if (has_feature_chain || placed_map_alignment != 0 || present_fences || bc_emulation)
         {
             create_info.pNext = &features2;
         }
@@ -4620,10 +6203,31 @@ namespace sogen
                    reinterpret_cast<const VkPhysicalDeviceMaintenance5FeaturesKHR*>(base)->maintenance5 == VK_TRUE;
         });
         data.maintenance5_enabled = maintenance5_extension_enabled && maintenance5_feature_enabled;
+        const bool synchronization2_enabled = std::ranges::any_of(chained, [](const std::vector<std::byte>& buffer) {
+            const auto* base = reinterpret_cast<const VkBaseInStructure*>(buffer.data());
+            if (base->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
+            {
+                return reinterpret_cast<const VkPhysicalDeviceVulkan13Features*>(base)->synchronization2 == VK_TRUE;
+            }
+            return base->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES &&
+                   reinterpret_cast<const VkPhysicalDeviceSynchronization2Features*>(base)->synchronization2 == VK_TRUE;
+        });
         data.instance_id = pd->second.instance_id;
         data.physical_device = pd->second.handle;
         data.queue_family_index = primary_family;
         data.present_fences = present_fences;
+        data.bc_emulation = bc_emulation;
+        for (const auto& family : impl::get_queue_families(instance->second, pd->second.handle))
+        {
+            data.queue_family_flags.push_back(family.queueFlags);
+        }
+        for (const auto& queue_info : queue_infos)
+        {
+            if (std::ranges::find(data.queue_families, queue_info.queueFamilyIndex) == data.queue_families.end())
+            {
+                data.queue_families.push_back(queue_info.queueFamilyIndex);
+            }
+        }
 
         if (spoof_missing_features && instance->second.get_physical_device_features2)
         {
@@ -4709,9 +6313,37 @@ namespace sogen
             data.destroy_image = reinterpret_cast<PFN_vkDestroyImage>(resolve("vkDestroyImage"));
             data.get_image_memory_requirements =
                 reinterpret_cast<PFN_vkGetImageMemoryRequirements>(resolve("vkGetImageMemoryRequirements"));
+            data.get_device_image_memory_requirements =
+                reinterpret_cast<PFN_vkGetDeviceImageMemoryRequirements>(resolve("vkGetDeviceImageMemoryRequirements"));
+            if (!data.get_device_image_memory_requirements)
+            {
+                data.get_device_image_memory_requirements =
+                    reinterpret_cast<PFN_vkGetDeviceImageMemoryRequirements>(resolve("vkGetDeviceImageMemoryRequirementsKHR"));
+            }
+            data.get_device_buffer_memory_requirements =
+                reinterpret_cast<PFN_vkGetDeviceBufferMemoryRequirements>(resolve("vkGetDeviceBufferMemoryRequirements"));
+            if (!data.get_device_buffer_memory_requirements)
+            {
+                data.get_device_buffer_memory_requirements =
+                    reinterpret_cast<PFN_vkGetDeviceBufferMemoryRequirements>(resolve("vkGetDeviceBufferMemoryRequirementsKHR"));
+            }
             data.get_image_subresource_layout = reinterpret_cast<PFN_vkGetImageSubresourceLayout>(resolve("vkGetImageSubresourceLayout"));
             data.bind_image_memory = reinterpret_cast<PFN_vkBindImageMemory>(resolve("vkBindImageMemory"));
             data.cmd_pipeline_barrier = reinterpret_cast<PFN_vkCmdPipelineBarrier>(resolve("vkCmdPipelineBarrier"));
+            data.cmd_set_event = reinterpret_cast<PFN_vkCmdSetEvent>(resolve("vkCmdSetEvent"));
+            data.cmd_reset_event = reinterpret_cast<PFN_vkCmdResetEvent>(resolve("vkCmdResetEvent"));
+            data.cmd_wait_events = reinterpret_cast<PFN_vkCmdWaitEvents>(resolve("vkCmdWaitEvents"));
+            if (synchronization2_enabled)
+            {
+                const auto resolve_core_or_khr = [&](const std::string& name) {
+                    const auto function = resolve(name.c_str());
+                    return function ? function : resolve((name + "KHR").c_str());
+                };
+                data.cmd_pipeline_barrier2 = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(resolve_core_or_khr("vkCmdPipelineBarrier2"));
+                data.cmd_set_event2 = reinterpret_cast<PFN_vkCmdSetEvent2>(resolve_core_or_khr("vkCmdSetEvent2"));
+                data.cmd_reset_event2 = reinterpret_cast<PFN_vkCmdResetEvent2>(resolve_core_or_khr("vkCmdResetEvent2"));
+                data.cmd_wait_events2 = reinterpret_cast<PFN_vkCmdWaitEvents2>(resolve_core_or_khr("vkCmdWaitEvents2"));
+            }
             data.cmd_clear_color_image = reinterpret_cast<PFN_vkCmdClearColorImage>(resolve("vkCmdClearColorImage"));
             data.cmd_clear_attachments = reinterpret_cast<PFN_vkCmdClearAttachments>(resolve("vkCmdClearAttachments"));
             data.cmd_clear_depth_stencil_image = reinterpret_cast<PFN_vkCmdClearDepthStencilImage>(resolve("vkCmdClearDepthStencilImage"));
@@ -5069,13 +6701,7 @@ namespace sogen
         if (result == VK_SUCCESS)
         {
             cb->second.simultaneous_use = (flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT) != 0;
-            cb->second.recorded.clear();
-            cb->second.recorded_results.clear();
-            cb->second.references.clear();
-            cb->second.layout_transitions.clear();
-            cb->second.query_resets.clear();
-            cb->second.query_reset_positions.clear();
-            cb->second.restored_query_reads.clear();
+            impl::forget_recording(cb->second);
         }
         return result;
     }
@@ -5160,13 +6786,7 @@ namespace sogen
             {
                 if (command_buffer.pool_id == pool)
                 {
-                    command_buffer.recorded.clear();
-                    command_buffer.recorded_results.clear();
-                    command_buffer.references.clear();
-                    command_buffer.layout_transitions.clear();
-                    command_buffer.query_resets.clear();
-                    command_buffer.query_reset_positions.clear();
-                    command_buffer.restored_query_reads.clear();
+                    impl::forget_recording(command_buffer);
                 }
             }
         }
@@ -5175,8 +6795,12 @@ namespace sogen
 
     void vulkan_host::capture_references(const uint64_t command_buffer)
     {
-        const auto cb = this->impl_->command_buffers.find(command_buffer);
-        this->impl_->recording_references = cb == this->impl_->command_buffers.end() ? nullptr : &cb->second.references;
+        // Looking the command buffer up would note it in the recording that ends here.
+        vulkan_recording_references = nullptr;
+        if (const auto cb = this->impl_->command_buffers.find(command_buffer); cb != this->impl_->command_buffers.end())
+        {
+            vulkan_recording_references = &cb->second.references;
+        }
     }
 
     std::vector<std::byte> vulkan_host::recorded_commands(const uint64_t command_buffer) const
@@ -5230,13 +6854,7 @@ namespace sogen
         const VkResult result = dev->second.reset_command_buffer(cb->second.handle, flags);
         if (result == VK_SUCCESS)
         {
-            cb->second.recorded.clear();
-            cb->second.recorded_results.clear();
-            cb->second.references.clear();
-            cb->second.layout_transitions.clear();
-            cb->second.query_resets.clear();
-            cb->second.query_reset_positions.clear();
-            cb->second.restored_query_reads.clear();
+            impl::forget_recording(cb->second);
         }
         return result;
     }
@@ -5411,35 +7029,36 @@ namespace sogen
 
     int32_t vulkan_host::wait_semaphores(uint64_t device, uint32_t flags, const void* entries, uint32_t count, uint64_t timeout)
     {
-        const auto dev = this->impl_->devices.find(device);
-        if (dev == this->impl_->devices.end() || !dev->second.wait_semaphores)
+        const auto wait =
+            this->impl_->resolve_semaphore_wait(device, flags, static_cast<const gpu_bridge::wait_semaphore_entry*>(entries), count);
+        return wait ? wait->wait(timeout) : VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    std::shared_ptr<const std::atomic<int32_t>> vulkan_host::wait_semaphores_async(uint64_t device, uint32_t flags, const void* entries,
+                                                                                   uint32_t count, uint64_t timeout,
+                                                                                   std::function<void()> on_done)
+    {
+        const auto* records = static_cast<const gpu_bridge::wait_semaphore_entry*>(entries);
+        auto native = this->impl_->resolve_semaphore_wait(device, flags, records, count);
+        if (!native)
         {
-            return VK_ERROR_INITIALIZATION_FAILED;
+            return std::make_shared<std::atomic<int32_t>>(VK_ERROR_INITIALIZATION_FAILED);
         }
 
-        const auto* records = static_cast<const gpu_bridge::wait_semaphore_entry*>(entries);
-        std::vector<VkSemaphore> handles;
-        std::vector<uint64_t> values;
-        handles.reserve(count);
-        values.reserve(count);
+        auto job = std::make_unique<async_semaphore_wait>();
+        job->device_id = device;
+        job->semaphore_ids.reserve(count);
         for (uint32_t i = 0; i < count; ++i)
         {
-            const auto it = this->impl_->semaphores.find(records[i].semaphore);
-            if (it == this->impl_->semaphores.end() || it->second.device_id != device)
-            {
-                return VK_ERROR_INITIALIZATION_FAILED;
-            }
-            handles.push_back(it->second.handle);
-            values.push_back(records[i].value);
+            job->semaphore_ids.push_back(records[i].semaphore);
         }
+        job->native = std::move(*native);
+        job->timeout = timeout;
+        job->on_done = std::move(on_done);
 
-        VkSemaphoreWaitInfo info{};
-        info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-        info.flags = flags;
-        info.semaphoreCount = count;
-        info.pSemaphores = handles.data();
-        info.pValues = values.data();
-        return dev->second.wait_semaphores(dev->second.handle, &info, timeout);
+        auto result = job->result;
+        this->impl_->idle_semaphore_waiter().start(std::move(job));
+        return result;
     }
 
     uint64_t vulkan_host::get_buffer_device_address(uint64_t device, uint64_t buffer)
@@ -5465,6 +7084,9 @@ namespace sogen
         {
             return;
         }
+
+        this->impl_->end_semaphore_waits(
+            [&](const async_semaphore_wait& wait) { return std::ranges::find(wait.semaphore_ids, semaphore) != wait.semaphore_ids.end(); });
 
         if (dev != this->impl_->devices.end() && it->second.handle && dev->second.destroy_semaphore)
         {
@@ -5556,11 +7178,12 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
-        // GPU-side event ops (vkCmdSetEvent2/ResetEvent2/WaitEvents2) are not recorded through the bridge,
-        // so the real VkEvent is never signalled by the GPU. DXVK only uses these events to poll for the
-        // completion of work the bridge has already executed by the time the guest gets here, so report the
-        // event as set. (If precise GPU event ordering is ever needed, record the cmd ops instead.)
-        return VK_EVENT_SET;
+        const auto dev = this->impl_->devices.find(it->second.device_id);
+        if (dev == this->impl_->devices.end() || !dev->second.get_event_status)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        return dev->second.get_event_status(dev->second.handle, it->second.handle);
     }
 
     int32_t vulkan_host::set_event(uint64_t device, uint64_t event)
@@ -6013,15 +7636,6 @@ namespace sogen
         info.usage = usage;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-        // Memory the bridge imports may only back resources created for its handle type.
-        VkExternalMemoryBufferCreateInfo external_info{};
-        if (this->impl_->buffer_supports_host_import(dev->second, info.flags, usage))
-        {
-            external_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
-            external_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-            info.pNext = &external_info;
-        }
-
         VkBuffer buffer{};
         const VkResult result = dev->second.create_buffer(dev->second.handle, &info, nullptr, &buffer);
         if (result != VK_SUCCESS)
@@ -6029,8 +7643,17 @@ namespace sogen
             return result;
         }
 
+        impl::buffer_data data{.handle = buffer,
+                               .device_id = device,
+                               .usage = usage,
+                               .size = size,
+                               .host_import = this->impl_->buffer_supports_host_import(dev->second, info.flags, usage)};
+        VkMemoryRequirements plain{};
+        dev->second.get_buffer_memory_requirements(dev->second.handle, buffer, &plain);
+        data.requirements = this->impl_->buffer_requirements(dev->second, info, plain, data.host_import);
+
         const uint64_t id = this->impl_->allocate_id();
-        this->impl_->buffers.emplace(id, impl::buffer_data{.handle = buffer, .device_id = device, .usage = usage, .size = size});
+        this->impl_->buffers.emplace(id, data);
         out_buffer = id;
         return VK_SUCCESS;
     }
@@ -6067,9 +7690,7 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
-        VkMemoryRequirements requirements{};
-        dev->second.get_buffer_memory_requirements(dev->second.handle, buf->second.handle, &requirements);
-
+        const auto& requirements = buf->second.requirements;
         out_size = requirements.size;
         out_alignment = requirements.alignment;
         out_memory_type_bits = dev->second.memory_types.to_guest_bits(requirements.memoryTypeBits);
@@ -6085,6 +7706,14 @@ namespace sogen
             buf->second.device_id != device || mem->second.device_id != device || !dev->second.bind_buffer_memory)
         {
             return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        if (mem->second.imported && buf->second.host_import && !buf->second.created_for_import)
+        {
+            if (const VkResult result = impl::recreate_buffer_for_import(dev->second, buf->second); result != VK_SUCCESS)
+            {
+                return result;
+            }
         }
 
         buf->second.memory_id = memory;
@@ -6290,6 +7919,18 @@ namespace sogen
     {
         const auto dev = this->impl_->devices.find(device);
         return dev == this->impl_->devices.end() ? 0 : dev->second.host_import_alignment;
+    }
+
+    bool vulkan_host::image_takes_host_import(uint64_t device, uint64_t image) const
+    {
+        const auto it = this->impl_->images.find(image);
+        return it != this->impl_->images.end() && it->second.device_id == device && it->second.host_import;
+    }
+
+    bool vulkan_host::buffer_takes_host_import(uint64_t device, uint64_t buffer) const
+    {
+        const auto it = this->impl_->buffers.find(buffer);
+        return it != this->impl_->buffers.end() && it->second.device_id == device && it->second.host_import;
     }
 
     bool vulkan_host::is_host_visible_memory_type(uint64_t device, uint32_t memory_type_index) const
@@ -6547,52 +8188,28 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
+        const impl::image_create_params params{.format = format,
+                                               .width = width,
+                                               .height = height,
+                                               .depth = depth,
+                                               .mip_levels = mip_levels,
+                                               .array_layers = array_layers,
+                                               .samples = samples,
+                                               .usage = usage,
+                                               .tiling = tiling,
+                                               .image_type = image_type,
+                                               .flags = flags};
         // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization)
         VkImageCreateInfo info{};
-        info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        info.flags = flags;
-        info.imageType = static_cast<VkImageType>(image_type);
-        info.format = static_cast<VkFormat>(format);
-        info.extent = {.width = width, .height = height, .depth = depth ? depth : 1};
-        info.mipLevels = mip_levels ? mip_levels : 1;
-        info.arrayLayers = array_layers ? array_layers : 1;
-        const auto sample_count = samples != 0 ? samples : static_cast<uint32_t>(VK_SAMPLE_COUNT_1_BIT);
-        info.samples = static_cast<VkSampleCountFlagBits>(sample_count);
-        info.tiling = static_cast<VkImageTiling>(tiling);
-        info.usage = usage;
-        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-        // Multisampled images are read by sampling them and written by rendering to them.
-        const VkImageUsageFlags transfer_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                                 (info.samples > VK_SAMPLE_COUNT_1_BIT ? VK_IMAGE_USAGE_SAMPLED_BIT : 0);
-        constexpr VkImageUsageFlags attachment_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-        bool copyable = (info.usage & transfer_usage) == transfer_usage;
-        if (!copyable)
+        bool copyable = false;
+        bool host_import = false;
+        if (const VkResult filled = this->impl_->fill_image_create_info(dev->second, params, info, copyable, host_import);
+            filled != VK_SUCCESS)
         {
-            auto with_transfer = info;
-            with_transfer.usage |= transfer_usage;
-            if (this->impl_->image_usage_supported(dev->second, with_transfer) &&
-                this->impl_->image_supports_host_import(dev->second, with_transfer) ==
-                    this->impl_->image_supports_host_import(dev->second, info))
-            {
-                info.usage = with_transfer.usage;
-                copyable = true;
-            }
+            return filled;
         }
 
-        if (info.samples > VK_SAMPLE_COUNT_1_BIT && (info.usage & attachment_usage) == 0)
-        {
-            copyable = false;
-        }
-
-        VkExternalMemoryImageCreateInfo external_info{};
-        if (this->impl_->image_supports_host_import(dev->second, info))
-        {
-            external_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
-            external_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-            info.pNext = &external_info;
-        }
+        const auto emulated = dev->second.bc_emulation ? get_bc_emulated_format(format) : std::nullopt;
 
         VkImage image{};
         const VkResult result = dev->second.create_image(dev->second.handle, &info, nullptr, &image);
@@ -6601,8 +8218,32 @@ namespace sogen
             return result;
         }
 
+        std::shared_ptr<const impl::bc_image> bc{};
+        if (emulated)
+        {
+            const bc_shadow_layout layout(*emulated, width, height, info.extent.depth, info.mipLevels, info.arrayLayers);
+            auto shadow = this->impl_->create_device_address_buffer(dev->second, layout.size());
+            if (!shadow)
+            {
+                dev->second.destroy_image(dev->second.handle, image, nullptr);
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            bc = std::make_shared<const impl::bc_image>(impl::bc_image{.format = *emulated, .layout = layout, .shadow = std::move(shadow)});
+        }
+
         const uint64_t id = this->impl_->allocate_id();
-        impl::image_data data{.handle = image, .device_id = device, .samples = samples ? samples : 1, .copyable = copyable};
+        impl::image_data data{
+            .handle = image, .device_id = device, .samples = samples ? samples : 1, .copyable = copyable, .host_import = host_import};
+        data.bc = std::move(bc);
+
+        // A disjoint image has no whole-image requirements to query (VUID-vkGetImageMemoryRequirements-image-01588), so
+        // none are recorded and a later query takes the path of images the bridge did not make.
+        if ((info.flags & VK_IMAGE_CREATE_DISJOINT_BIT) == 0)
+        {
+            VkMemoryRequirements plain{};
+            dev->second.get_image_memory_requirements(dev->second.handle, image, &plain);
+            data.requirements = this->impl_->image_requirements(dev->second, info, plain, host_import);
+        }
         data.create = impl::image_create_params{
             .format = format,
             .width = width,
@@ -6654,9 +8295,73 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
-        VkMemoryRequirements requirements{};
-        dev->second.get_image_memory_requirements(dev->second.handle, img->second.handle, &requirements);
+        // Images the bridge did not make itself, such as swapchain images, have none recorded.
+        VkMemoryRequirements requirements = img->second.requirements;
+        if (requirements.memoryTypeBits == 0)
+        {
+            dev->second.get_image_memory_requirements(dev->second.handle, img->second.handle, &requirements);
+        }
 
+        out_size = requirements.size;
+        out_alignment = requirements.alignment;
+        out_memory_type_bits = dev->second.memory_types.to_guest_bits(requirements.memoryTypeBits);
+        return VK_SUCCESS;
+    }
+
+    int32_t vulkan_host::get_device_image_memory_requirements(uint64_t device, uint32_t format, uint32_t width, uint32_t height,
+                                                              uint32_t usage, uint32_t tiling, uint32_t samples, uint32_t image_type,
+                                                              uint32_t depth, uint32_t mip_levels, uint32_t array_layers, uint32_t flags,
+                                                              uint64_t& out_size, uint64_t& out_alignment, uint32_t& out_memory_type_bits)
+    {
+        out_size = 0;
+        out_alignment = 0;
+        out_memory_type_bits = 0;
+
+        const auto dev = this->impl_->devices.find(device);
+        if (dev == this->impl_->devices.end())
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        if (!dev->second.get_device_image_memory_requirements)
+        {
+            // Neither Vulkan 1.3 nor VK_KHR_maintenance4: measure a throwaway image instead.
+            uint64_t image = 0;
+            const int32_t result = this->create_image(device, format, width, height, usage, tiling, samples, image_type, depth, mip_levels,
+                                                      array_layers, flags, image);
+            if (result != VK_SUCCESS)
+            {
+                return result;
+            }
+
+            const int32_t query = this->get_image_memory_requirements(device, image, out_size, out_alignment, out_memory_type_bits);
+            this->destroy_image(device, image);
+            return query;
+        }
+
+        const impl::image_create_params params{.format = format,
+                                               .width = width,
+                                               .height = height,
+                                               .depth = depth,
+                                               .mip_levels = mip_levels,
+                                               .array_layers = array_layers,
+                                               .samples = samples,
+                                               .usage = usage,
+                                               .tiling = tiling,
+                                               .image_type = image_type,
+                                               .flags = flags};
+        // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization)
+        VkImageCreateInfo info{};
+        bool copyable = false;
+        bool host_import = false;
+        if (const VkResult filled = this->impl_->fill_image_create_info(dev->second, params, info, copyable, host_import);
+            filled != VK_SUCCESS)
+        {
+            return filled;
+        }
+
+        const auto requirements =
+            this->impl_->image_requirements(dev->second, info, impl::device_image_requirements(dev->second, info), host_import);
         out_size = requirements.size;
         out_alignment = requirements.alignment;
         out_memory_type_bits = dev->second.memory_types.to_guest_bits(requirements.memoryTypeBits);
@@ -6708,6 +8413,14 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
+        if (mem->second.imported && img->second.host_import && !img->second.created_for_import)
+        {
+            if (const VkResult result = this->impl_->recreate_image_for_import(dev->second, img->second); result != VK_SUCCESS)
+            {
+                return result;
+            }
+        }
+
         const VkResult result = dev->second.bind_image_memory(dev->second.handle, img->second.handle, mem->second.handle, offset);
         if (result == VK_SUCCESS)
         {
@@ -6719,17 +8432,6 @@ namespace sogen
 
     namespace
     {
-        VkImageSubresourceRange to_vk_range(const vulkan_host::subresource_range& range)
-        {
-            VkImageSubresourceRange out{};
-            out.aspectMask = range.aspect_mask;
-            out.baseMipLevel = range.base_mip_level;
-            out.levelCount = range.level_count;
-            out.baseArrayLayer = range.base_array_layer;
-            out.layerCount = range.layer_count;
-            return out;
-        }
-
         VkImageLayout translate_layout(uint32_t layout)
         {
             return static_cast<VkImageLayout>(layout);
@@ -6868,49 +8570,169 @@ namespace sogen
         }
     }
 
-    int32_t vulkan_host::cmd_pipeline_barrier(uint64_t command_buffer, uint64_t image, uint32_t src_stage_mask, uint32_t dst_stage_mask,
-                                              uint32_t src_access_mask, uint32_t dst_access_mask, uint32_t old_layout, uint32_t new_layout,
-                                              uint32_t src_queue_family_index, uint32_t dst_queue_family_index,
-                                              const subresource_range& range)
+    int32_t vulkan_host::cmd_pipeline_barrier(uint64_t command_buffer, const dependency_info& dependency)
     {
         const auto cb = this->impl_->command_buffers.find(command_buffer);
-        const auto img = this->impl_->images.find(image);
-        if (cb == this->impl_->command_buffers.end() || img == this->impl_->images.end() || img->second.device_id != cb->second.device_id)
+        if (cb == this->impl_->command_buffers.end())
         {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
         const auto dev = this->impl_->devices.find(cb->second.device_id);
-        if (dev == this->impl_->devices.end() || !dev->second.cmd_pipeline_barrier)
+        if (dev == this->impl_->devices.end() || (!dev->second.cmd_pipeline_barrier2 && !dev->second.cmd_pipeline_barrier))
         {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
-        VkImageMemoryBarrier barrier{};
-        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        barrier.srcAccessMask = src_access_mask;
-        barrier.dstAccessMask = dst_access_mask;
-        barrier.oldLayout = img->second.host_layout(old_layout);
-        barrier.newLayout = img->second.host_layout(new_layout);
-        barrier.srcQueueFamilyIndex = src_queue_family_index;
-        barrier.dstQueueFamilyIndex = dst_queue_family_index;
-        barrier.image = img->second.handle;
-        barrier.subresourceRange = to_vk_range(range);
+        const auto native = this->impl_->to_native(cb->second.device_id, dependency);
+        if (!native)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
 
-        dev->second.cmd_pipeline_barrier(cb->second.handle, src_stage_mask, dst_stage_mask, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        if (dev->second.cmd_pipeline_barrier2)
+        {
+            const VkDependencyInfo info = native->info();
+            dev->second.cmd_pipeline_barrier2(cb->second.handle, &info);
+        }
+        else
+        {
+            impl::record_legacy_barriers(dev->second, cb->second.handle, *native);
+        }
 
-        cb->second.layout_transitions.push_back(impl::layout_transition{
-            .image = image,
-            .aspect_mask = range.aspect_mask,
-            .base_mip_level = range.base_mip_level,
-            .level_count = range.level_count,
-            .base_array_layer = range.base_array_layer,
-            .layer_count = range.layer_count,
-            .new_layout = static_cast<uint32_t>(barrier.newLayout),
-            .transfers_ownership = src_queue_family_index != dst_queue_family_index && src_queue_family_index != VK_QUEUE_FAMILY_IGNORED,
-            .source_family = src_queue_family_index,
-            .destination_family = dst_queue_family_index,
-        });
+        this->impl_->track_layout_transitions(cb->second, dependency);
+        return VK_SUCCESS;
+    }
+
+    int32_t vulkan_host::cmd_set_event(uint64_t command_buffer, uint64_t event, const dependency_info* dependency,
+                                       uint64_t legacy_stage_mask)
+    {
+        const auto cb = this->impl_->command_buffers.find(command_buffer);
+        const auto ev = this->impl_->events.find(event);
+        if (cb == this->impl_->command_buffers.end() || ev == this->impl_->events.end() || ev->second.device_id != cb->second.device_id)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        const auto dev = this->impl_->devices.find(cb->second.device_id);
+        if (dev == this->impl_->devices.end())
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        if (!dependency)
+        {
+            if (!dev->second.cmd_set_event)
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            dev->second.cmd_set_event(cb->second.handle, ev->second.handle, static_cast<VkPipelineStageFlags>(legacy_stage_mask));
+            return VK_SUCCESS;
+        }
+
+        const auto native = this->impl_->to_native(cb->second.device_id, *dependency);
+        if (!native || !dev->second.cmd_set_event2)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        const VkDependencyInfo info = native->info();
+        dev->second.cmd_set_event2(cb->second.handle, ev->second.handle, &info);
+        return VK_SUCCESS;
+    }
+
+    int32_t vulkan_host::cmd_reset_event(uint64_t command_buffer, uint64_t event, uint64_t stage_mask, bool legacy)
+    {
+        const auto cb = this->impl_->command_buffers.find(command_buffer);
+        const auto ev = this->impl_->events.find(event);
+        if (cb == this->impl_->command_buffers.end() || ev == this->impl_->events.end() || ev->second.device_id != cb->second.device_id)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        const auto dev = this->impl_->devices.find(cb->second.device_id);
+        if (dev == this->impl_->devices.end())
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        if (legacy)
+        {
+            if (!dev->second.cmd_reset_event)
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            dev->second.cmd_reset_event(cb->second.handle, ev->second.handle, static_cast<VkPipelineStageFlags>(stage_mask));
+            return VK_SUCCESS;
+        }
+
+        if (!dev->second.cmd_reset_event2)
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        dev->second.cmd_reset_event2(cb->second.handle, ev->second.handle, stage_mask);
+        return VK_SUCCESS;
+    }
+
+    int32_t vulkan_host::cmd_wait_events(uint64_t command_buffer, std::span<const uint64_t> events,
+                                         std::span<const dependency_info> dependencies, bool legacy, uint64_t legacy_src_stage_mask,
+                                         uint64_t legacy_dst_stage_mask)
+    {
+        const auto cb = this->impl_->command_buffers.find(command_buffer);
+        if (cb == this->impl_->command_buffers.end() || dependencies.size() != (legacy ? 1 : events.size()))
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        const auto dev = this->impl_->devices.find(cb->second.device_id);
+        if (dev == this->impl_->devices.end() || (legacy ? !dev->second.cmd_wait_events : !dev->second.cmd_wait_events2))
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        std::vector<VkEvent> event_handles{};
+        event_handles.reserve(events.size());
+        for (const uint64_t event : events)
+        {
+            const auto ev = this->impl_->events.find(event);
+            if (ev == this->impl_->events.end() || ev->second.device_id != cb->second.device_id)
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            event_handles.push_back(ev->second.handle);
+        }
+
+        std::vector<impl::native_dependency> natives{};
+        natives.reserve(dependencies.size());
+        for (const dependency_info& dependency : dependencies)
+        {
+            auto native = this->impl_->to_native(cb->second.device_id, dependency);
+            if (!native)
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            natives.push_back(std::move(*native));
+        }
+
+        if (legacy)
+        {
+            const auto barriers = impl::to_legacy(natives.front());
+            dev->second.cmd_wait_events(cb->second.handle, static_cast<uint32_t>(event_handles.size()), event_handles.data(),
+                                        static_cast<VkPipelineStageFlags>(legacy_src_stage_mask),
+                                        static_cast<VkPipelineStageFlags>(legacy_dst_stage_mask),
+                                        static_cast<uint32_t>(barriers.memory_barriers.size()), barriers.memory_barriers.data(),
+                                        static_cast<uint32_t>(barriers.buffer_barriers.size()), barriers.buffer_barriers.data(),
+                                        static_cast<uint32_t>(barriers.image_barriers.size()), barriers.image_barriers.data());
+        }
+        else
+        {
+            std::vector<VkDependencyInfo> infos{};
+            infos.reserve(natives.size());
+            std::ranges::transform(natives, std::back_inserter(infos), [](const impl::native_dependency& native) { return native.info(); });
+            dev->second.cmd_wait_events2(cb->second.handle, static_cast<uint32_t>(event_handles.size()), event_handles.data(),
+                                         infos.data());
+        }
+
+        for (const dependency_info& dependency : dependencies)
+        {
+            this->impl_->track_layout_transitions(cb->second, dependency);
+        }
         return VK_SUCCESS;
     }
 
@@ -7014,6 +8836,11 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
+        if (img->second.bc)
+        {
+            return impl::record_bc_readback(dev->second, cb->second, img->second, buf->second.handle, r);
+        }
+
         VkBufferImageCopy region{};
         region.bufferOffset = r.buffer_offset;
         region.bufferRowLength = r.buffer_row_length;
@@ -7103,6 +8930,12 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
+        if (img->second.bc)
+        {
+            return this->impl_->record_bc_upload(dev->second, cb->second, buf->second.handle, img->second, translate_layout(image_layout),
+                                                 r);
+        }
+
         VkBufferImageCopy region{};
         region.bufferOffset = r.buffer_offset;
         region.bufferRowLength = r.buffer_row_length;
@@ -7135,6 +8968,23 @@ namespace sogen
         if (dev == this->impl_->devices.end() || !dev->second.cmd_copy_image)
         {
             return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        if (src->second.bc || dst->second.bc)
+        {
+            const auto dst_plan = impl::record_bc_shadow_copy(dev->second, cb->second, src->second, dst->second, r);
+            if (!dst_plan)
+            {
+                return VK_ERROR_FORMAT_NOT_SUPPORTED;
+            }
+
+            // Compatible BC formats can decode the same blocks differently, such as BC1 with and without alpha, so the
+            // destination's texels come from decoding its blocks.
+            if (src->second.bc->format.kind != dst->second.bc->format.kind)
+            {
+                return this->impl_->record_bc_decode(dev->second, cb->second, dst->second, translate_layout(dst_layout),
+                                                     impl::to_bc_region(r, false), *dst_plan);
+            }
         }
 
         VkImageCopy region{};
@@ -7171,6 +9021,11 @@ namespace sogen
         if (dev == this->impl_->devices.end() || !dev->second.cmd_blit_image)
         {
             return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        if (dst->second.bc)
+        {
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
 
         VkImageBlit region{};
@@ -8171,11 +10026,24 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
+        uint32_t host_format = format;
+        // The image's texels were decoded as the image's format, which a mutable view in a format that decodes differently,
+        // such as BC4 SNORM of a BC4 UNORM image, would misread.
+        if (img->second.bc)
+        {
+            const auto emulated = get_bc_emulated_format(format);
+            if (!emulated || emulated->kind != img->second.bc->format.kind)
+            {
+                return VK_ERROR_FORMAT_NOT_SUPPORTED;
+            }
+            host_format = emulated->substitute;
+        }
+
         VkImageViewCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         info.image = img->second.handle;
         info.viewType = static_cast<VkImageViewType>(view_type);
-        info.format = static_cast<VkFormat>(format);
+        info.format = static_cast<VkFormat>(host_format);
         info.components = {.r = static_cast<VkComponentSwizzle>(swizzle_r),
                            .g = static_cast<VkComponentSwizzle>(swizzle_g),
                            .b = static_cast<VkComponentSwizzle>(swizzle_b),
@@ -8225,7 +10093,7 @@ namespace sogen
     }
 
     int32_t vulkan_host::create_buffer_view(uint64_t device, uint64_t buffer, uint32_t format, uint64_t offset, uint64_t range,
-                                            uint64_t& out_view)
+                                            uint64_t usage, uint64_t& out_view)
     {
         out_view = 0;
         const auto dev = this->impl_->devices.find(device);
@@ -8243,6 +10111,14 @@ namespace sogen
         info.offset = offset;
         info.range = range ? range : VK_WHOLE_SIZE;
 
+        VkBufferUsageFlags2CreateInfoKHR usage_info{};
+        if (usage != 0)
+        {
+            usage_info.sType = VK_STRUCTURE_TYPE_BUFFER_USAGE_FLAGS_2_CREATE_INFO_KHR;
+            usage_info.usage = usage;
+            info.pNext = &usage_info;
+        }
+
         VkBufferView view{};
         const VkResult result = dev->second.create_buffer_view(dev->second.handle, &info, nullptr, &view);
         if (result != VK_SUCCESS)
@@ -8252,8 +10128,9 @@ namespace sogen
 
         const uint64_t id = this->impl_->allocate_id();
         this->impl_->buffer_views.emplace(
-            id, impl::buffer_view_data{
-                    .handle = view, .device_id = device, .create = {.buffer = buffer, .format = format, .offset = offset, .range = range}});
+            id, impl::buffer_view_data{.handle = view,
+                                       .device_id = device,
+                                       .create = {.buffer = buffer, .format = format, .offset = offset, .range = range, .usage = usage}});
         out_view = id;
         return VK_SUCCESS;
     }
@@ -9055,7 +10932,7 @@ namespace sogen
         this->impl_->framebuffers.erase(it);
     }
 
-    int32_t vulkan_host::create_pipeline_layout(uint64_t device, uint32_t push_constant_stages, uint32_t push_constant_size,
+    int32_t vulkan_host::create_pipeline_layout(uint64_t device, uint32_t flags, uint32_t push_constant_stages, uint32_t push_constant_size,
                                                 std::span<const uint64_t> set_layouts, uint64_t& out_layout)
     {
         out_layout = 0;
@@ -9074,6 +10951,11 @@ namespace sogen
         vk_set_layouts.reserve(set_layouts.size());
         for (const uint64_t id : set_layouts)
         {
+            if (id == 0)
+            {
+                vk_set_layouts.push_back(VK_NULL_HANDLE);
+                continue;
+            }
             const auto sl = this->impl_->descriptor_set_layouts.find(id);
             if (sl == this->impl_->descriptor_set_layouts.end() || sl->second.device_id != device)
             {
@@ -9084,6 +10966,7 @@ namespace sogen
 
         VkPipelineLayoutCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        info.flags = static_cast<VkPipelineLayoutCreateFlags>(flags);
         info.setLayoutCount = static_cast<uint32_t>(vk_set_layouts.size());
         info.pSetLayouts = vk_set_layouts.empty() ? nullptr : vk_set_layouts.data();
         if (push_constant_size > 0)
@@ -9101,12 +10984,13 @@ namespace sogen
 
         const uint64_t id = this->impl_->allocate_id();
         auto create = std::make_shared<impl::pipeline_layout_params>();
+        create->flags = flags;
         create->push_constant_stages = push_constant_stages;
         create->push_constant_size = push_constant_size;
         create->set_layouts.assign(set_layouts.begin(), set_layouts.end());
         for (const uint64_t set_layout : set_layouts)
         {
-            create->set_layout_creates.push_back(this->impl_->descriptor_set_layouts.at(set_layout).create);
+            create->set_layout_creates.push_back(set_layout != 0 ? this->impl_->descriptor_set_layouts.at(set_layout).create : nullptr);
         }
 
         this->impl_->pipeline_layouts.emplace(
@@ -9131,7 +11015,7 @@ namespace sogen
     }
 
     int32_t vulkan_host::create_descriptor_set_layout(uint64_t device, uint32_t flags, std::span<const descriptor_binding> bindings,
-                                                      uint64_t& out_layout)
+                                                      std::span<const mutable_descriptor_type_list> mutable_types, uint64_t& out_layout)
     {
         out_layout = 0;
         const auto dev = this->impl_->devices.find(device);
@@ -9160,10 +11044,12 @@ namespace sogen
         binding_flags.bindingCount = static_cast<uint32_t>(vk_binding_flags.size());
         binding_flags.pBindingFlags = vk_binding_flags.data();
 
+        mutable_descriptor_type_info mutable_type_info(mutable_types);
+
         VkDescriptorSetLayoutCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        info.pNext =
-            std::ranges::any_of(vk_binding_flags, [](const VkDescriptorBindingFlags f) { return f != 0; }) ? &binding_flags : nullptr;
+        info.pNext = mutable_type_info.prepend_to(
+            std::ranges::any_of(vk_binding_flags, [](const VkDescriptorBindingFlags f) { return f != 0; }) ? &binding_flags : nullptr);
         info.flags = flags;
         info.bindingCount = static_cast<uint32_t>(vk_bindings.size());
         info.pBindings = vk_bindings.empty() ? nullptr : vk_bindings.data();
@@ -9180,13 +11066,16 @@ namespace sogen
             id, impl::descriptor_set_layout_data{.handle = layout,
                                                  .device_id = device,
                                                  .create = std::make_shared<const impl::set_layout_params>(impl::set_layout_params{
-                                                     .flags = flags, .bindings = {bindings.begin(), bindings.end()}})});
+                                                     .flags = flags,
+                                                     .bindings = {bindings.begin(), bindings.end()},
+                                                     .mutable_types = {mutable_types.begin(), mutable_types.end()}})});
         out_layout = id;
         return VK_SUCCESS;
     }
 
     int32_t vulkan_host::get_descriptor_set_layout_support(uint64_t device, uint32_t flags, std::span<const descriptor_binding> bindings,
-                                                           uint32_t& supported, uint32_t& max_variable_descriptor_count)
+                                                           std::span<const mutable_descriptor_type_list> mutable_types, uint32_t& supported,
+                                                           uint32_t& max_variable_descriptor_count)
     {
         supported = VK_FALSE;
         max_variable_descriptor_count = 0;
@@ -9217,10 +11106,12 @@ namespace sogen
         binding_flags.bindingCount = static_cast<uint32_t>(vk_binding_flags.size());
         binding_flags.pBindingFlags = vk_binding_flags.data();
 
+        mutable_descriptor_type_info mutable_type_info(mutable_types);
+
         VkDescriptorSetLayoutCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        info.pNext =
-            std::ranges::any_of(vk_binding_flags, [](const VkDescriptorBindingFlags f) { return f != 0; }) ? &binding_flags : nullptr;
+        info.pNext = mutable_type_info.prepend_to(
+            std::ranges::any_of(vk_binding_flags, [](const VkDescriptorBindingFlags f) { return f != 0; }) ? &binding_flags : nullptr);
         info.flags = flags;
         info.bindingCount = static_cast<uint32_t>(vk_bindings.size());
         info.pBindings = vk_bindings.empty() ? nullptr : vk_bindings.data();
@@ -9253,7 +11144,7 @@ namespace sogen
 
     int32_t vulkan_host::create_descriptor_pool(uint64_t device, uint32_t max_sets, uint32_t flags,
                                                 uint32_t max_inline_uniform_block_bindings, std::span<const descriptor_pool_size> sizes,
-                                                uint64_t& out_pool)
+                                                std::span<const mutable_descriptor_type_list> mutable_types, uint64_t& out_pool)
     {
         out_pool = 0;
         const auto dev = this->impl_->devices.find(device);
@@ -9262,43 +11153,21 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
-        std::vector<VkDescriptorPoolSize> vk_sizes;
-        vk_sizes.reserve(sizes.size());
-        for (const descriptor_pool_size& s : sizes)
-        {
-            vk_sizes.push_back({.type = static_cast<VkDescriptorType>(s.descriptor_type), .descriptorCount = s.descriptor_count});
-        }
-
-        VkDescriptorPoolCreateInfo info{};
-        info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        info.flags = flags;
-        info.maxSets = max_sets;
-        info.poolSizeCount = static_cast<uint32_t>(vk_sizes.size());
-        info.pPoolSizes = vk_sizes.empty() ? nullptr : vk_sizes.data();
-
-        VkDescriptorPoolInlineUniformBlockCreateInfo inline_uniform_blocks{};
-        if (max_inline_uniform_block_bindings != 0)
-        {
-            inline_uniform_blocks.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO;
-            inline_uniform_blocks.maxInlineUniformBlockBindings = max_inline_uniform_block_bindings;
-            info.pNext = &inline_uniform_blocks;
-        }
-
+        impl::descriptor_pool_params create{.max_sets = max_sets,
+                                            .flags = flags,
+                                            .max_inline_uniform_block_bindings = max_inline_uniform_block_bindings,
+                                            .sizes = {sizes.begin(), sizes.end()},
+                                            .mutable_types = {mutable_types.begin(), mutable_types.end()}};
         VkDescriptorPool pool{};
-        const VkResult result = dev->second.create_descriptor_pool(dev->second.handle, &info, nullptr, &pool);
+        const VkResult result = impl::create_host_descriptor_pool(dev->second, create, pool);
         if (result != VK_SUCCESS)
         {
             return result;
         }
 
         const uint64_t id = this->impl_->allocate_id();
-        this->impl_->descriptor_pools.emplace(
-            id, impl::descriptor_pool_data{.handle = pool,
-                                           .device_id = device,
-                                           .create = {.max_sets = max_sets,
-                                                      .flags = flags,
-                                                      .max_inline_uniform_block_bindings = max_inline_uniform_block_bindings,
-                                                      .sizes = {sizes.begin(), sizes.end()}}});
+        this->impl_->descriptor_pools.emplace(id,
+                                              impl::descriptor_pool_data{.handle = pool, .device_id = device, .create = std::move(create)});
         out_pool = id;
         return VK_SUCCESS;
     }
@@ -9313,12 +11182,52 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
-        const int32_t result =
-            dev->second.reset_descriptor_pool(dev->second.handle, it->second.handle, static_cast<VkDescriptorPoolResetFlags>(flags));
+        // A pool only deferred allocations used keeps its host sets for its next ones instead of the driver's reset: the guest
+        // counts such a pool's sets itself, so a set it gets back is one the pool had room for. Kept sets of layouts the guest
+        // stopped asking for would pile up, so past twice maxSets the driver's reset frees them all.
+        auto& data = it->second;
+        if ((data.create.flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT) == 0 && data.deferred_only)
+        {
+            for (const uint64_t id : data.sets)
+            {
+                const auto set = this->impl_->descriptor_sets.find(id);
+                if (set == this->impl_->descriptor_sets.end())
+                {
+                    continue;
+                }
+
+                data.kept_sets[{set->second.layout_id, set->second.variable_descriptor_count.value_or(0)}].push_back(set->second.handle);
+                ++data.kept_set_count;
+                this->impl_->descriptor_sets.erase(set);
+            }
+
+            data.sets.clear();
+            if (data.kept_set_count <= 2 * static_cast<size_t>(data.create.max_sets))
+            {
+                return VK_SUCCESS;
+            }
+        }
+
+        int32_t result = dev->second.reset_descriptor_pool(dev->second.handle, data.handle, static_cast<VkDescriptorPoolResetFlags>(flags));
+        for (const VkDescriptorPool extra : data.overflow)
+        {
+            if (result == VK_SUCCESS)
+            {
+                result = dev->second.reset_descriptor_pool(dev->second.handle, extra, static_cast<VkDescriptorPoolResetFlags>(flags));
+            }
+        }
         if (result == VK_SUCCESS)
         {
-            // The reset implicitly frees every set allocated from this pool; drop their ids.
-            this->impl_->erase_owned(this->impl_->descriptor_sets, [&](const impl::descriptor_set_data& d) { return d.pool_id == pool; });
+            // The reset frees every set allocated from this pool and its overflow pools, kept ones too; drop their ids.
+            for (const uint64_t id : data.sets)
+            {
+                this->impl_->descriptor_sets.erase(id);
+            }
+
+            data.sets.clear();
+            data.kept_sets.clear();
+            data.kept_set_count = 0;
+            data.overflow_in_use = 0;
         }
         return result;
     }
@@ -9334,9 +11243,16 @@ namespace sogen
         if (dev != this->impl_->devices.end() && it->second.handle && dev->second.destroy_descriptor_pool)
         {
             dev->second.destroy_descriptor_pool(dev->second.handle, it->second.handle, nullptr);
+            for (const VkDescriptorPool extra : it->second.overflow)
+            {
+                dev->second.destroy_descriptor_pool(dev->second.handle, extra, nullptr);
+            }
         }
-        // Sets allocated from this pool are freed implicitly; drop their ids.
-        this->impl_->erase_owned(this->impl_->descriptor_sets, [&](const impl::descriptor_set_data& d) { return d.pool_id == pool; });
+        // Sets allocated from this pool are freed implicitly, kept ones too; drop their ids.
+        for (const uint64_t id : it->second.sets)
+        {
+            this->impl_->descriptor_sets.erase(id);
+        }
         this->impl_->descriptor_pools.erase(it);
     }
 
@@ -9345,66 +11261,123 @@ namespace sogen
                                                   uint32_t& out_count)
     {
         out_count = 0;
-        const auto dev = this->impl_->devices.find(device);
         const auto pool_it = this->impl_->descriptor_pools.find(pool);
-        if (dev == this->impl_->devices.end() || pool_it == this->impl_->descriptor_pools.end() || pool_it->second.device_id != device ||
-            !dev->second.allocate_descriptor_sets ||
-            (!variable_descriptor_counts.empty() && variable_descriptor_counts.size() != set_layouts.size()))
+        if (pool_it != this->impl_->descriptor_pools.end())
         {
-            return VK_ERROR_INITIALIZATION_FAILED;
+            pool_it->second.deferred_only = false;
         }
 
-        std::vector<VkDescriptorSetLayout> vk_layouts;
-        vk_layouts.reserve(set_layouts.size());
-        for (const uint64_t id : set_layouts)
+        std::vector<VkDescriptorSet> sets;
+        int32_t result = this->impl_->allocate_host_descriptor_sets(device, pool, set_layouts, variable_descriptor_counts, false, sets);
+
+        // Sets the pool's last reset kept still take room in its host pool: what that refuses while it keeps some, and the
+        // guest's own count of the pool allows, comes from an overflow pool.
+        if ((result == VK_ERROR_OUT_OF_POOL_MEMORY || result == VK_ERROR_FRAGMENTED_POOL) &&
+            pool_it != this->impl_->descriptor_pools.end() && pool_it->second.kept_set_count != 0 &&
+            pool_it->second.sets.size() + set_layouts.size() <= pool_it->second.create.max_sets)
         {
-            const auto sl = this->impl_->descriptor_set_layouts.find(id);
-            if (sl == this->impl_->descriptor_set_layouts.end() || sl->second.device_id != device)
-            {
-                return VK_ERROR_INITIALIZATION_FAILED;
-            }
-            vk_layouts.push_back(sl->second.handle);
+            result = this->impl_->allocate_host_descriptor_sets(device, pool, set_layouts, variable_descriptor_counts, true, sets);
         }
 
-        VkDescriptorSetAllocateInfo info{};
-        info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        info.descriptorPool = pool_it->second.handle;
-        info.descriptorSetCount = static_cast<uint32_t>(vk_layouts.size());
-        info.pSetLayouts = vk_layouts.empty() ? nullptr : vk_layouts.data();
-
-        VkDescriptorSetVariableDescriptorCountAllocateInfo variable_counts{};
-        if (!variable_descriptor_counts.empty())
-        {
-            variable_counts.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO;
-            variable_counts.descriptorSetCount = static_cast<uint32_t>(variable_descriptor_counts.size());
-            variable_counts.pDescriptorCounts = variable_descriptor_counts.data();
-            info.pNext = &variable_counts;
-        }
-
-        std::vector<VkDescriptorSet> sets(vk_layouts.size());
-        const VkResult result = dev->second.allocate_descriptor_sets(dev->second.handle, &info, sets.data());
         if (result != VK_SUCCESS)
         {
             return result;
         }
 
-        out_count = static_cast<uint32_t>(sets.size());
-        for (size_t i = 0; i < sets.size(); ++i)
+        std::vector<uint64_t> ids(sets.size());
+        for (size_t i = 0; i < ids.size(); ++i)
         {
-            const uint64_t id = this->impl_->allocate_id();
-            impl::descriptor_set_data data{.handle = sets[i], .device_id = device, .pool_id = pool};
-            data.layout_id = set_layouts[i];
-            data.layout_create = this->impl_->descriptor_set_layouts.at(set_layouts[i]).create;
-            if (!variable_descriptor_counts.empty())
-            {
-                data.variable_descriptor_count = variable_descriptor_counts[i];
-            }
-            this->impl_->descriptor_sets.emplace(id, std::move(data));
+            ids[i] = this->impl_->allocate_id();
             if (i < out_sets.size())
             {
-                out_sets[i] = id;
+                out_sets[i] = ids[i];
             }
         }
+
+        this->impl_->keep_descriptor_sets(device, pool, set_layouts, variable_descriptor_counts, sets, ids);
+        out_count = static_cast<uint32_t>(sets.size());
+        return VK_SUCCESS;
+    }
+
+    int32_t vulkan_host::allocate_descriptor_sets_as(uint64_t device, uint64_t pool, std::span<const uint64_t> set_layouts,
+                                                     std::span<const uint32_t> variable_descriptor_counts, std::span<const uint64_t> ids)
+    {
+        if (ids.size() != set_layouts.size() || std::ranges::any_of(ids, [&](const uint64_t id) {
+                return id == 0 || this->impl_->descriptor_sets.find(id) != this->impl_->descriptor_sets.end();
+            }))
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        const auto pool_it = this->impl_->descriptor_pools.find(pool);
+        if (pool_it == this->impl_->descriptor_pools.end() || pool_it->second.device_id != device ||
+            (!variable_descriptor_counts.empty() && variable_descriptor_counts.size() != set_layouts.size()))
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        // Sets the pool's last reset kept for the same layout and count stand in for new ones, and the driver allocates the
+        // rest. A kept set of a layout the guest has destroyed since is never handed out: it could not be updated.
+        auto& data = pool_it->second;
+        const auto kept_key = [&](const size_t i) {
+            return std::pair<uint64_t, uint32_t>{set_layouts[i], variable_descriptor_counts.empty() ? 0 : variable_descriptor_counts[i]};
+        };
+
+        std::vector<VkDescriptorSet> sets(set_layouts.size(), VK_NULL_HANDLE);
+        std::vector<size_t> missing{};
+        std::vector<uint64_t> missing_layouts{};
+        std::vector<uint32_t> missing_counts{};
+        for (size_t i = 0; i < set_layouts.size(); ++i)
+        {
+            const auto kept = data.kept_sets.find(kept_key(i));
+            const auto layout = this->impl_->descriptor_set_layouts.find(set_layouts[i]);
+            if (kept == data.kept_sets.end() || kept->second.empty() || layout == this->impl_->descriptor_set_layouts.end() ||
+                layout->second.device_id != device)
+            {
+                missing.push_back(i);
+                missing_layouts.push_back(set_layouts[i]);
+                if (!variable_descriptor_counts.empty())
+                {
+                    missing_counts.push_back(variable_descriptor_counts[i]);
+                }
+                continue;
+            }
+
+            sets[i] = kept->second.back();
+            kept->second.pop_back();
+            --data.kept_set_count;
+        }
+
+        if (!missing.empty())
+        {
+            // Only a pool that cannot free single sets spills into overflow pools, as the guest frees a set through the pool
+            // it came from. The shim defers only such pools' allocations; a snapshot restore of a freeable pool's sets gets
+            // what the driver gives, as a synchronous allocation does.
+            const bool overflow = (data.create.flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT) == 0;
+            std::vector<VkDescriptorSet> fresh;
+            const int32_t result =
+                this->impl_->allocate_host_descriptor_sets(device, pool, missing_layouts, missing_counts, overflow, fresh);
+            if (result != VK_SUCCESS)
+            {
+                // The kept sets taken for this call wait for the next one.
+                for (size_t i = 0; i < sets.size(); ++i)
+                {
+                    if (sets[i] != VK_NULL_HANDLE)
+                    {
+                        data.kept_sets[kept_key(i)].push_back(sets[i]);
+                        ++data.kept_set_count;
+                    }
+                }
+                return result;
+            }
+
+            for (size_t n = 0; n < missing.size(); ++n)
+            {
+                sets[missing[n]] = fresh[n];
+            }
+        }
+
+        this->impl_->keep_descriptor_sets(device, pool, set_layouts, variable_descriptor_counts, sets, ids);
         return VK_SUCCESS;
     }
 
@@ -9434,9 +11407,21 @@ namespace sogen
                                                                  static_cast<uint32_t>(handles.size()), handles.data());
         if (result == VK_SUCCESS)
         {
+            // A freed set's place in its pool's list takes the list's last id, so a free costs the same whatever the pool holds.
+            auto& listed = pool_it->second.sets;
             for (const uint64_t id : sets)
             {
-                this->impl_->descriptor_sets.erase(id);
+                const auto set = this->impl_->descriptor_sets.find(id);
+                if (set == this->impl_->descriptor_sets.end())
+                {
+                    continue; // named twice in the call
+                }
+
+                const auto index = set->second.pool_index;
+                listed.at(index) = listed.back();
+                this->impl_->descriptor_sets.at(listed[index]).pool_index = index;
+                listed.pop_back();
+                this->impl_->descriptor_sets.erase(set);
             }
         }
         return result;
@@ -9712,25 +11697,49 @@ namespace sogen
                                                  sources.empty() ? nullptr : sources.data());
     }
 
-    int32_t vulkan_host::create_graphics_pipeline(uint64_t device, uint64_t pipeline_cache, uint64_t render_pass, uint32_t subpass,
-                                                  uint64_t pipeline_layout, const shader_stage_source& vertex_shader,
-                                                  const shader_stage_source& fragment_shader, uint32_t flags, uint32_t width,
-                                                  uint32_t height, std::span<const vertex_binding> bindings,
-                                                  std::span<const vertex_attribute> attributes, std::span<const vertex_divisor> divisors,
-                                                  const depth_state& depth, std::span<const uint32_t> color_formats, uint32_t depth_format,
-                                                  uint32_t stencil_format, uint32_t rasterization_samples, uint32_t primitive_topology,
-                                                  uint32_t primitive_restart_enable, uint32_t rasterization_stream,
-                                                  uint32_t rasterization_stream_flags, std::span<const uint32_t> dynamic_states,
-                                                  const specialization& vs_spec, const specialization& fs_spec,
-                                                  std::span<const color_blend_attachment> blend_attachments_in, uint64_t& out_pipeline)
+    int32_t vulkan_host::create_graphics_pipeline(const graphics_pipeline_desc& desc,
+                                                  const std::function<int32_t(const std::function<int32_t()>&)>& run_unlocked,
+                                                  uint64_t& out_pipeline)
     {
         out_pipeline = 0;
+        const auto device = desc.device;
         const auto dev = this->impl_->devices.find(device);
-        const auto layout = this->impl_->pipeline_layouts.find(pipeline_layout);
-        if (dev == this->impl_->devices.end() || layout == this->impl_->pipeline_layouts.end() || layout->second.device_id != device ||
-            !dev->second.create_graphics_pipelines)
+        if (dev == this->impl_->devices.end() || !dev->second.create_graphics_pipelines)
         {
             return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        const bool vertex_input_part = (desc.library_parts & VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT) != 0;
+        const bool pre_rasterization_part = (desc.library_parts & VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT) != 0;
+        const bool fragment_shader_part = (desc.library_parts & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT) != 0;
+        const bool fragment_output_part = (desc.library_parts & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT) != 0;
+        const bool library_related = (desc.flags & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR) != 0 || !desc.libraries.empty();
+
+        // Only the shader parts need a layout; a library of the interface parts and a link of libraries may have none.
+        VkPipelineLayout layout_handle = VK_NULL_HANDLE;
+        std::shared_ptr<const impl::pipeline_layout_params> layout_create{};
+        if (desc.pipeline_layout != 0 || pre_rasterization_part || fragment_shader_part)
+        {
+            const auto layout = this->impl_->pipeline_layouts.find(desc.pipeline_layout);
+            if (layout == this->impl_->pipeline_layouts.end() || layout->second.device_id != device)
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            layout_handle = layout->second.handle;
+            layout_create = layout->second.create;
+        }
+
+        std::vector<VkPipeline> library_handles{};
+        std::vector<std::shared_ptr<const impl::pipeline_params>> library_creates{};
+        for (const uint64_t library : desc.libraries)
+        {
+            const auto entry = this->impl_->pipelines.find(library);
+            if (entry == this->impl_->pipelines.end() || entry->second.device_id != device)
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            library_handles.push_back(entry->second.handle);
+            library_creates.push_back(std::make_shared<const impl::pipeline_params>(entry->second.create));
         }
 
         const auto resolve_stage = [&](const shader_stage_source& source, VkShaderModule& module) {
@@ -9754,19 +11763,61 @@ namespace sogen
             return true;
         };
 
-        VkShaderModule vertex_module = VK_NULL_HANDLE;
-        VkShaderModule fragment_module = VK_NULL_HANDLE;
-        // Depth-only passes (depth prepass, shadows) have no fragment stage.
-        const bool has_fragment_stage = fragment_shader.module != 0 || !fragment_shader.identifier.empty();
-        if (!resolve_stage(vertex_shader, vertex_module) || (has_fragment_stage && !resolve_stage(fragment_shader, fragment_module)))
+        const auto stage_part = [](const uint32_t stage) -> uint32_t {
+            switch (stage)
+            {
+            case VK_SHADER_STAGE_VERTEX_BIT:
+            case VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT:
+            case VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT:
+            case VK_SHADER_STAGE_GEOMETRY_BIT:
+                return VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
+            case VK_SHADER_STAGE_FRAGMENT_BIT:
+                return VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT;
+            default:
+                return 0;
+            }
+        };
+
+        const auto valid_spec = [](const specialization& spec) {
+            return std::ranges::all_of(spec.entries, [&spec](const spec_entry& e) {
+                return e.offset <= spec.data.size() && e.size <= spec.data.size() - e.offset;
+            });
+        };
+
+        // As in Vulkan, a stage of a part the pipeline does not define itself is ignored.
+        std::vector<const pipeline_stage*> defined_stages{};
+        std::vector<VkShaderModule> stage_modules{};
+        uint32_t given_stages = 0;
+        for (const pipeline_stage& stage : desc.stages)
+        {
+            const uint32_t part = stage_part(stage.stage);
+            if (part == 0 || (given_stages & stage.stage) != 0 || !valid_spec(stage.spec))
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            given_stages |= stage.stage;
+            if ((desc.library_parts & part) == 0)
+            {
+                continue;
+            }
+
+            VkShaderModule module{};
+            if (!resolve_stage(stage.source, module))
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+            defined_stages.push_back(&stage);
+            stage_modules.push_back(module);
+        }
+        if (pre_rasterization_part && (given_stages & VK_SHADER_STAGE_VERTEX_BIT) == 0)
         {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
         VkPipelineCache cache_handle = VK_NULL_HANDLE;
-        if (pipeline_cache != 0)
+        if (desc.pipeline_cache != 0)
         {
-            const auto cache = this->impl_->pipeline_caches.find(pipeline_cache);
+            const auto cache = this->impl_->pipeline_caches.find(desc.pipeline_cache);
             if (cache == this->impl_->pipeline_caches.end() || cache->second.device_id != device)
             {
                 return VK_ERROR_INITIALIZATION_FAILED;
@@ -9777,112 +11828,82 @@ namespace sogen
         // render_pass == 0 means the pipeline targets dynamic rendering (DXVK 2.x): there is no render-pass
         // object; the attachment formats come in via VkPipelineRenderingCreateInfo and viewport/scissor are
         // dynamic. Otherwise resolve the render pass and bake a static viewport as before.
-        const bool dynamic_rendering = (render_pass == 0);
+        const bool dynamic_rendering = (desc.render_pass == 0);
         VkRenderPass rp_handle = VK_NULL_HANDLE;
-        auto color_count = static_cast<uint32_t>(color_formats.size());
+        auto color_count = static_cast<uint32_t>(desc.color_formats.size());
         if (!dynamic_rendering)
         {
-            const auto rp = this->impl_->render_passes.find(render_pass);
+            const auto rp = this->impl_->render_passes.find(desc.render_pass);
             if (rp == this->impl_->render_passes.end() || rp->second.device_id != device ||
-                subpass >= rp->second.create.description.subpasses.size())
+                desc.subpass >= rp->second.create.description.subpasses.size())
             {
                 return VK_ERROR_INITIALIZATION_FAILED;
             }
             rp_handle = rp->second.handle;
-            color_count = rp->second.create.description.subpasses[subpass].color_count;
+            color_count = rp->second.create.description.subpasses[desc.subpass].color_count;
         }
 
-        // Rebuild a VkSpecializationInfo per stage from the forwarded entries/data. The map-entry vectors and
-        // the two info structs must outlive the vkCreateGraphicsPipelines call below.
-        std::array<std::vector<VkSpecializationMapEntry>, 2> spec_map_entries;
-        std::array<VkSpecializationInfo, 2> spec_infos{};
-
-        const auto valid_spec = [](const specialization& spec) {
-            for (const auto& e : spec.entries)
-            {
-                if (e.offset > spec.data.size() || e.size > spec.data.size() - e.offset)
-                {
-                    return false;
-                }
-            }
-            return true;
-        };
-
-        if (!valid_spec(vs_spec) || !valid_spec(fs_spec))
-        {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-
-        const auto build_spec = [&](const specialization& spec, size_t idx) -> const VkSpecializationInfo* {
-            if (spec.entries.empty() || spec.data.empty())
-            {
-                return nullptr;
-            }
-            auto& entries = spec_map_entries[idx];
-            entries.reserve(spec.entries.size());
-            for (const spec_entry& e : spec.entries)
-            {
-                entries.push_back({.constantID = e.constant_id, .offset = e.offset, .size = e.size});
-            }
-            spec_infos[idx].mapEntryCount = static_cast<uint32_t>(entries.size());
-            spec_infos[idx].pMapEntries = entries.data();
-            spec_infos[idx].dataSize = spec.data.size();
-            spec_infos[idx].pData = spec.data.data();
-            return &spec_infos[idx];
-        };
-
-        const specialization fs_effective = fs_spec;
-
-        std::array<VkPipelineShaderStageModuleIdentifierCreateInfoEXT, 2> stage_identifiers{};
-        const auto initialize_identifier = [&](size_t index, const shader_stage_source& source) -> const void* {
-            if (source.identifier.empty())
-            {
-                return nullptr;
-            }
-            auto& identifier = stage_identifiers[index];
-            identifier.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_MODULE_IDENTIFIER_CREATE_INFO_EXT;
-            identifier.identifierSize = static_cast<uint32_t>(source.identifier.size());
-            identifier.pIdentifier = source.identifier.data();
-            return &identifier;
-        };
-
+        std::vector<std::vector<VkSpecializationMapEntry>> spec_map_entries(defined_stages.size());
+        std::vector<VkSpecializationInfo> spec_infos(defined_stages.size());
+        std::vector<VkPipelineShaderStageModuleIdentifierCreateInfoEXT> stage_identifiers(defined_stages.size());
         // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization)
-        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
-        stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        stages[0].pNext = initialize_identifier(0, vertex_shader);
-        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-        stages[0].module = vertex_module;
-        stages[0].pName = "main";
-        stages[0].pSpecializationInfo = build_spec(vs_spec, 0);
-        stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        stages[1].pNext = initialize_identifier(1, fragment_shader);
-        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = fragment_module;
-        stages[1].pName = "main";
-        stages[1].pSpecializationInfo = build_spec(fs_effective, 1);
+        std::vector<VkPipelineShaderStageCreateInfo> stages(defined_stages.size());
+        for (size_t i = 0; i < defined_stages.size(); ++i)
+        {
+            const pipeline_stage& source = *defined_stages[i];
+            VkPipelineShaderStageCreateInfo& stage = stages[i];
+            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stage.stage = static_cast<VkShaderStageFlagBits>(source.stage);
+            stage.module = stage_modules[i];
+            stage.pName = "main";
+
+            if (!source.source.identifier.empty())
+            {
+                auto& identifier = stage_identifiers[i];
+                identifier.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_MODULE_IDENTIFIER_CREATE_INFO_EXT;
+                identifier.identifierSize = static_cast<uint32_t>(source.source.identifier.size());
+                identifier.pIdentifier = source.source.identifier.data();
+                stage.pNext = &identifier;
+            }
+
+            if (!source.spec.entries.empty() && !source.spec.data.empty())
+            {
+                auto& entries = spec_map_entries[i];
+                entries.reserve(source.spec.entries.size());
+                for (const spec_entry& e : source.spec.entries)
+                {
+                    entries.push_back({.constantID = e.constant_id, .offset = e.offset, .size = e.size});
+                }
+                spec_infos[i] = {.mapEntryCount = static_cast<uint32_t>(entries.size()),
+                                 .pMapEntries = entries.data(),
+                                 .dataSize = source.spec.data.size(),
+                                 .pData = source.spec.data.data()};
+                stage.pSpecializationInfo = &spec_infos[i];
+            }
+        }
 
         std::vector<VkVertexInputBindingDescription> vk_bindings;
-        vk_bindings.reserve(bindings.size());
-        for (const vertex_binding& b : bindings)
+        vk_bindings.reserve(desc.bindings.size());
+        for (const vertex_binding& b : desc.bindings)
         {
             vk_bindings.push_back({.binding = b.binding, .stride = b.stride, .inputRate = static_cast<VkVertexInputRate>(b.input_rate)});
         }
 
         std::vector<VkVertexInputAttributeDescription> vk_attributes;
-        vk_attributes.reserve(attributes.size());
-        for (const vertex_attribute& a : attributes)
+        vk_attributes.reserve(desc.attributes.size());
+        for (const vertex_attribute& a : desc.attributes)
         {
             vk_attributes.push_back(
                 {.location = a.location, .binding = a.binding, .format = static_cast<VkFormat>(a.format), .offset = a.offset});
         }
 
         std::vector<VkVertexInputBindingDivisorDescription> vk_divisors;
-        vk_divisors.reserve(divisors.size());
-        for (const vertex_divisor& divisor : divisors)
+        vk_divisors.reserve(desc.divisors.size());
+        for (const vertex_divisor& divisor : desc.divisors)
         {
             const auto binding =
-                std::ranges::find_if(bindings, [&](const vertex_binding& candidate) { return candidate.binding == divisor.binding; });
-            if (binding == bindings.end() || binding->input_rate != VK_VERTEX_INPUT_RATE_INSTANCE ||
+                std::ranges::find_if(desc.bindings, [&](const vertex_binding& candidate) { return candidate.binding == divisor.binding; });
+            if (binding == desc.bindings.end() || binding->input_rate != VK_VERTEX_INPUT_RATE_INSTANCE ||
                 std::ranges::find_if(vk_divisors, [&](const VkVertexInputBindingDivisorDescription& candidate) {
                     return candidate.binding == divisor.binding;
                 }) != vk_divisors.end())
@@ -9910,24 +11931,25 @@ namespace sogen
 
         VkPipelineInputAssemblyStateCreateInfo input_assembly{};
         input_assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-        input_assembly.topology = static_cast<VkPrimitiveTopology>(primitive_topology);
-        input_assembly.primitiveRestartEnable = primitive_restart_enable ? VK_TRUE : VK_FALSE;
+        input_assembly.topology = static_cast<VkPrimitiveTopology>(desc.primitive_topology);
+        input_assembly.primitiveRestartEnable = desc.primitive_restart_enable ? VK_TRUE : VK_FALSE;
 
         VkViewport viewport{};
-        viewport.width = static_cast<float>(width);
-        viewport.height = static_cast<float>(height);
+        viewport.width = static_cast<float>(desc.width);
+        viewport.height = static_cast<float>(desc.height);
         viewport.maxDepth = 1.0f;
         VkRect2D scissor{};
-        scissor.extent = {.width = width, .height = height};
+        scissor.extent = {.width = desc.width, .height = desc.height};
 
         // Dynamic rendering pipelines use dynamic viewport/scissor (the static width/height is meaningless,
         // DXVK sets them per-draw); a render-pass pipeline keeps the baked viewport from width/height.
         VkPipelineViewportStateCreateInfo viewport_state{};
         viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
         const bool viewport_with_count =
-            std::ranges::find(dynamic_states, static_cast<uint32_t>(VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT)) != dynamic_states.end();
+            std::ranges::find(desc.dynamic_states, static_cast<uint32_t>(VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT)) !=
+            desc.dynamic_states.end();
         const bool scissor_with_count =
-            std::ranges::find(dynamic_states, static_cast<uint32_t>(VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT)) != dynamic_states.end();
+            std::ranges::find(desc.dynamic_states, static_cast<uint32_t>(VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT)) != desc.dynamic_states.end();
         viewport_state.viewportCount = viewport_with_count ? 0 : 1;
         viewport_state.pViewports = dynamic_rendering ? nullptr : &viewport;
         viewport_state.scissorCount = scissor_with_count ? 0 : 1;
@@ -9937,8 +11959,8 @@ namespace sogen
         // topology, depth/stencil etc. dynamic and sets them at draw time; if the pipeline doesn't declare
         // them dynamic the baked defaults (e.g. a 0 vertex stride) win and produce degenerate geometry.
         std::vector<VkDynamicState> dynamic_state_list;
-        dynamic_state_list.reserve(dynamic_states.size() + 2);
-        for (const uint32_t s : dynamic_states)
+        dynamic_state_list.reserve(desc.dynamic_states.size() + 2);
+        for (const uint32_t s : desc.dynamic_states)
         {
             dynamic_state_list.push_back(static_cast<VkDynamicState>(s));
         }
@@ -9953,16 +11975,17 @@ namespace sogen
         dynamic_state.pDynamicStates = dynamic_state_list.data();
 
         VkPipelineRasterizationStateStreamCreateInfoEXT rasterization_stream_info{};
-        if (rasterization_stream != UINT32_MAX)
+        if (desc.rasterization_stream != UINT32_MAX)
         {
             rasterization_stream_info.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_STREAM_CREATE_INFO_EXT;
-            rasterization_stream_info.flags = static_cast<VkPipelineRasterizationStateStreamCreateFlagsEXT>(rasterization_stream_flags);
-            rasterization_stream_info.rasterizationStream = rasterization_stream;
+            rasterization_stream_info.flags =
+                static_cast<VkPipelineRasterizationStateStreamCreateFlagsEXT>(desc.rasterization_stream_flags);
+            rasterization_stream_info.rasterizationStream = desc.rasterization_stream;
         }
 
         VkPipelineRasterizationStateCreateInfo rasterization{};
         rasterization.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-        rasterization.pNext = rasterization_stream != UINT32_MAX ? &rasterization_stream_info : nullptr;
+        rasterization.pNext = desc.rasterization_stream != UINT32_MAX ? &rasterization_stream_info : nullptr;
         rasterization.polygonMode = VK_POLYGON_MODE_FILL;
         rasterization.cullMode = VK_CULL_MODE_NONE;
         rasterization.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
@@ -9974,16 +11997,16 @@ namespace sogen
         // The pipeline's sample count must match the render target it is used with; DXVK renders the menu
         // into a multisampled backbuffer, so a hardcoded 1x here would mismatch and drop every fragment.
         multisample.rasterizationSamples =
-            rasterization_samples ? static_cast<VkSampleCountFlagBits>(rasterization_samples) : VK_SAMPLE_COUNT_1_BIT;
+            desc.rasterization_samples ? static_cast<VkSampleCountFlagBits>(desc.rasterization_samples) : VK_SAMPLE_COUNT_1_BIT;
         VkPipelineColorBlendAttachmentState blend_template{};
         blend_template.colorWriteMask =
             VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         std::vector<VkPipelineColorBlendAttachmentState> blend_attachments(color_count, blend_template);
         // Honor the per-attachment blend state DXVK baked into the pipeline. Falls back to the opaque default
         // for any attachment the guest did not describe.
-        for (uint32_t i = 0; i < color_count && i < blend_attachments_in.size(); ++i)
+        for (uint32_t i = 0; i < color_count && i < desc.blend_attachments.size(); ++i)
         {
-            const color_blend_attachment& src = blend_attachments_in[i];
+            const color_blend_attachment& src = desc.blend_attachments[i];
             VkPipelineColorBlendAttachmentState& dst = blend_attachments[i];
             dst.blendEnable = src.blend_enable ? VK_TRUE : VK_FALSE;
             dst.srcColorBlendFactor = static_cast<VkBlendFactor>(src.src_color_blend_factor);
@@ -10002,89 +12025,172 @@ namespace sogen
 
         VkPipelineDepthStencilStateCreateInfo depth_stencil{};
         depth_stencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-        depth_stencil.depthTestEnable = depth.test_enable ? VK_TRUE : VK_FALSE;
-        depth_stencil.depthWriteEnable = depth.write_enable ? VK_TRUE : VK_FALSE;
-        depth_stencil.depthCompareOp = static_cast<VkCompareOp>(depth.compare_op);
+        const auto to_vk_stencil_op_state = [](const stencil_op_state& state) {
+            return VkStencilOpState{.failOp = static_cast<VkStencilOp>(state.fail_op),
+                                    .passOp = static_cast<VkStencilOp>(state.pass_op),
+                                    .depthFailOp = static_cast<VkStencilOp>(state.depth_fail_op),
+                                    .compareOp = static_cast<VkCompareOp>(state.compare_op),
+                                    .compareMask = state.compare_mask,
+                                    .writeMask = state.write_mask,
+                                    .reference = state.reference};
+        };
+        const depth_stencil_state& ds = desc.depth_stencil;
+        depth_stencil.flags = static_cast<VkPipelineDepthStencilStateCreateFlags>(ds.flags);
+        depth_stencil.depthTestEnable = ds.depth_test_enable ? VK_TRUE : VK_FALSE;
+        depth_stencil.depthWriteEnable = ds.depth_write_enable ? VK_TRUE : VK_FALSE;
+        depth_stencil.depthCompareOp = static_cast<VkCompareOp>(ds.depth_compare_op);
+        depth_stencil.depthBoundsTestEnable = ds.depth_bounds_test_enable ? VK_TRUE : VK_FALSE;
+        depth_stencil.stencilTestEnable = ds.stencil_test_enable ? VK_TRUE : VK_FALSE;
+        depth_stencil.front = to_vk_stencil_op_state(ds.front);
+        depth_stencil.back = to_vk_stencil_op_state(ds.back);
+        depth_stencil.minDepthBounds = ds.min_depth_bounds;
+        depth_stencil.maxDepthBounds = ds.max_depth_bounds;
+
+        VkPipelineTessellationDomainOriginStateCreateInfo domain_origin{};
+        domain_origin.sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO;
+        domain_origin.domainOrigin = static_cast<VkTessellationDomainOrigin>(desc.tessellation.domain_origin);
+
+        VkPipelineTessellationStateCreateInfo tessellation{};
+        tessellation.sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO;
+        tessellation.pNext = desc.tessellation.domain_origin_present ? &domain_origin : nullptr;
+        tessellation.flags = static_cast<VkPipelineTessellationStateCreateFlags>(desc.tessellation.flags);
+        tessellation.patchControlPoints = desc.tessellation.patch_control_points;
+
+        const auto* next = static_cast<const void*>(nullptr);
+        const auto chain = [&next](auto& structure) {
+            structure.pNext = next;
+            next = &structure;
+        };
+
         std::vector<VkFormat> vk_color_formats;
         VkPipelineRenderingCreateInfo rendering_info{};
         if (dynamic_rendering)
         {
-            vk_color_formats.reserve(color_formats.size());
-            for (const uint32_t format : color_formats)
+            vk_color_formats.reserve(desc.color_formats.size());
+            for (const uint32_t format : desc.color_formats)
             {
                 vk_color_formats.push_back(static_cast<VkFormat>(format));
             }
             rendering_info.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
             rendering_info.colorAttachmentCount = static_cast<uint32_t>(vk_color_formats.size());
             rendering_info.pColorAttachmentFormats = vk_color_formats.empty() ? nullptr : vk_color_formats.data();
-            rendering_info.depthAttachmentFormat = static_cast<VkFormat>(depth_format);
-            rendering_info.stencilAttachmentFormat = static_cast<VkFormat>(stencil_format);
+            rendering_info.depthAttachmentFormat = static_cast<VkFormat>(desc.depth_format);
+            rendering_info.stencilAttachmentFormat = static_cast<VkFormat>(desc.stencil_format);
+            chain(rendering_info);
+        }
+
+        VkGraphicsPipelineLibraryCreateInfoEXT library_parts_info{};
+        if (library_related && desc.library_parts != 0)
+        {
+            library_parts_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT;
+            library_parts_info.flags = desc.library_parts;
+            chain(library_parts_info);
+        }
+
+        VkPipelineLibraryCreateInfoKHR library_info{};
+        if (!library_handles.empty())
+        {
+            library_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR;
+            library_info.libraryCount = static_cast<uint32_t>(library_handles.size());
+            library_info.pLibraries = library_handles.data();
+            chain(library_info);
+        }
+
+        // Flags beyond the legacy 32 bits exist only as VkPipelineCreateFlags2.
+        VkPipelineCreateFlags2CreateInfoKHR flags2_info{};
+        if ((desc.flags >> 32) != 0)
+        {
+            flags2_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR;
+            flags2_info.flags = desc.flags;
+            chain(flags2_info);
         }
 
         VkGraphicsPipelineCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-        info.flags = static_cast<VkPipelineCreateFlags>(flags);
-        info.pNext = dynamic_rendering ? &rendering_info : nullptr;
-        info.stageCount = has_fragment_stage ? 2 : 1;
-        info.pStages = stages.data();
-        info.pVertexInputState = &vertex_input;
-        info.pInputAssemblyState = &input_assembly;
-        info.pViewportState = &viewport_state;
-        info.pRasterizationState = &rasterization;
-        info.pMultisampleState = &multisample;
-        info.pColorBlendState = &color_blend;
-        info.pDepthStencilState = depth.test_enable ? &depth_stencil : nullptr;
+        info.flags = (desc.flags >> 32) != 0 ? 0 : static_cast<VkPipelineCreateFlags>(desc.flags);
+        info.pNext = next;
+        info.stageCount = static_cast<uint32_t>(stages.size());
+        info.pStages = stages.empty() ? nullptr : stages.data();
+        info.pVertexInputState = vertex_input_part ? &vertex_input : nullptr;
+        info.pInputAssemblyState = vertex_input_part ? &input_assembly : nullptr;
+        info.pViewportState = pre_rasterization_part ? &viewport_state : nullptr;
+        info.pRasterizationState = pre_rasterization_part ? &rasterization : nullptr;
+        info.pTessellationState = pre_rasterization_part && desc.tessellation.present ? &tessellation : nullptr;
+        info.pMultisampleState = fragment_shader_part || fragment_output_part ? &multisample : nullptr;
+        info.pColorBlendState = fragment_output_part ? &color_blend : nullptr;
+        info.pDepthStencilState = fragment_shader_part && ds.present ? &depth_stencil : nullptr;
         info.pDynamicState = dynamic_rendering ? &dynamic_state : nullptr;
-        info.layout = layout->second.handle;
+        info.layout = layout_handle;
         info.renderPass = rp_handle;
-        info.subpass = subpass;
+        info.subpass = desc.subpass;
 
+        impl::pipeline_params create{};
+        create.pipeline_cache = desc.pipeline_cache;
+        create.render_pass = desc.render_pass;
+        if (const auto rp = this->impl_->render_passes.find(desc.render_pass); rp != this->impl_->render_passes.end())
+        {
+            create.render_pass_create = rp->second.create;
+        }
+        create.subpass = desc.subpass;
+        create.pipeline_layout = desc.pipeline_layout;
+        create.layout_create = std::move(layout_create);
+        for (const pipeline_stage& stage : desc.stages)
+        {
+            create.stages.push_back({.stage = stage.stage,
+                                     .shader = this->impl_->stage_params(stage.source),
+                                     .spec = {.entries = {stage.spec.entries.begin(), stage.spec.entries.end()},
+                                              .data = {stage.spec.data.begin(), stage.spec.data.end()}}});
+        }
+        create.tessellation = desc.tessellation;
+        create.flags = desc.flags;
+        create.library_parts = desc.library_parts;
+        create.libraries.assign(desc.libraries.begin(), desc.libraries.end());
+        create.library_creates = std::move(library_creates);
+        create.width = desc.width;
+        create.height = desc.height;
+        create.bindings.assign(desc.bindings.begin(), desc.bindings.end());
+        create.attributes.assign(desc.attributes.begin(), desc.attributes.end());
+        create.divisors.assign(desc.divisors.begin(), desc.divisors.end());
+        create.depth_stencil = desc.depth_stencil;
+        create.color_formats.assign(desc.color_formats.begin(), desc.color_formats.end());
+        create.depth_format = desc.depth_format;
+        create.stencil_format = desc.stencil_format;
+        create.rasterization_samples = desc.rasterization_samples;
+        create.primitive_topology = desc.primitive_topology;
+        create.primitive_restart_enable = desc.primitive_restart_enable;
+        create.rasterization_stream = desc.rasterization_stream;
+        create.rasterization_stream_flags = desc.rasterization_stream_flags;
+        create.dynamic_states.assign(desc.dynamic_states.begin(), desc.dynamic_states.end());
+        create.blend_attachments.assign(desc.blend_attachments.begin(), desc.blend_attachments.end());
+
+        // Compiling takes long enough to stall every other vCPU if it held the caller's locks. The device lock is released
+        // before run_unlocked returns, since its caller may then wait for a lock that a thread destroying the device holds.
+        const auto native_create = dev->second.create_graphics_pipelines;
+        auto* const native_device = dev->second.handle;
+        std::shared_lock device_in_use(*dev->second.presents);
         VkPipeline pipeline{};
-        const VkResult result = dev->second.create_graphics_pipelines(dev->second.handle, cache_handle, 1, &info, nullptr, &pipeline);
+        const int32_t result = run_unlocked([&] {
+            const VkResult created = native_create(native_device, cache_handle, 1, &info, nullptr, &pipeline);
+            device_in_use.unlock();
+            return static_cast<int32_t>(created);
+        });
         if (result != VK_SUCCESS)
         {
             return result;
         }
+        if (!this->impl_->devices.contains(device))
+        {
+            return VK_ERROR_DEVICE_LOST;
+        }
 
         const uint64_t id = this->impl_->allocate_id();
-        impl::pipeline_params create{};
-        create.pipeline_cache = pipeline_cache;
-        create.render_pass = render_pass;
-        if (const auto rp = this->impl_->render_passes.find(render_pass); rp != this->impl_->render_passes.end())
-        {
-            create.render_pass_create = rp->second.create;
-        }
-        create.subpass = subpass;
-        create.pipeline_layout = pipeline_layout;
-        create.layout_create = layout->second.create;
-        create.vertex = this->impl_->stage_params(vertex_shader);
-        create.fragment = this->impl_->stage_params(fragment_shader);
-        create.flags = flags;
-        create.width = width;
-        create.height = height;
-        create.bindings.assign(bindings.begin(), bindings.end());
-        create.attributes.assign(attributes.begin(), attributes.end());
-        create.divisors.assign(divisors.begin(), divisors.end());
-        create.depth = depth;
-        create.color_formats.assign(color_formats.begin(), color_formats.end());
-        create.depth_format = depth_format;
-        create.stencil_format = stencil_format;
-        create.rasterization_samples = rasterization_samples;
-        create.primitive_topology = primitive_topology;
-        create.primitive_restart_enable = primitive_restart_enable;
-        create.rasterization_stream = rasterization_stream;
-        create.rasterization_stream_flags = rasterization_stream_flags;
-        create.dynamic_states.assign(dynamic_states.begin(), dynamic_states.end());
-        create.vs_spec = {.entries = {vs_spec.entries.begin(), vs_spec.entries.end()}, .data = {vs_spec.data.begin(), vs_spec.data.end()}};
-        create.fs_spec = {.entries = {fs_spec.entries.begin(), fs_spec.entries.end()}, .data = {fs_spec.data.begin(), fs_spec.data.end()}};
-        create.blend_attachments.assign(blend_attachments_in.begin(), blend_attachments_in.end());
         this->impl_->pipelines.emplace(id, impl::pipeline_data{.handle = pipeline, .device_id = device, .create = std::move(create)});
         out_pipeline = id;
         return VK_SUCCESS;
     }
 
     int32_t vulkan_host::create_compute_pipeline(uint64_t device, uint64_t pipeline_cache, uint64_t pipeline_layout,
-                                                 const shader_stage_source& shader, uint32_t flags, uint64_t& out_pipeline)
+                                                 const shader_stage_source& shader, uint64_t flags, uint64_t& out_pipeline)
     {
         out_pipeline = 0;
 
@@ -10133,10 +12239,17 @@ namespace sogen
             cache_handle = cache->second.handle;
         }
 
+        // Flags beyond the legacy 32 bits exist only as VkPipelineCreateFlags2.
+        VkPipelineCreateFlags2CreateInfoKHR flags2_info{};
+        flags2_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR;
+        flags2_info.flags = flags;
+        const bool needs_flags2 = (flags >> 32) != 0;
+
         // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization)
         VkComputePipelineCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-        info.flags = static_cast<VkPipelineCreateFlags>(flags);
+        info.pNext = needs_flags2 ? &flags2_info : nullptr;
+        info.flags = needs_flags2 ? 0 : static_cast<VkPipelineCreateFlags>(flags);
         info.layout = layout->second.handle;
         info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         info.stage.pNext = has_identifier ? &identifier : nullptr;
@@ -10157,7 +12270,7 @@ namespace sogen
         create.pipeline_cache = pipeline_cache;
         create.pipeline_layout = pipeline_layout;
         create.layout_create = layout->second.create;
-        create.vertex = this->impl_->stage_params(shader);
+        create.stages = {{.stage = VK_SHADER_STAGE_COMPUTE_BIT, .shader = this->impl_->stage_params(shader)}};
         create.flags = flags;
         this->impl_->pipelines.emplace(id, impl::pipeline_data{.handle = pipeline, .device_id = device, .create = std::move(create)});
         out_pipeline = id;
@@ -10326,6 +12439,10 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dev->second.cmd_bind_pipeline(cb->second.handle, static_cast<VkPipelineBindPoint>(bind_point), pipe->second.handle);
+        if (bind_point == VK_PIPELINE_BIND_POINT_COMPUTE)
+        {
+            cb->second.compute_pipeline = pipeline;
+        }
         return VK_SUCCESS;
     }
 
@@ -10857,6 +12974,10 @@ namespace sogen
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dev->second.cmd_push_constants(cb->second.handle, layout->second.handle, stage_flags, offset, size, data);
+        if (dev->second.bc_emulation)
+        {
+            impl::record_push_constants(cb->second, pipeline_layout, stage_flags, offset, size, data);
+        }
         return VK_SUCCESS;
     }
 
@@ -11278,6 +13399,65 @@ namespace sogen
             snapshot_transfer& operator=(const snapshot_transfer&) = delete;
             snapshot_transfer(snapshot_transfer&&) = delete;
             snapshot_transfer& operator=(snapshot_transfer&&) = delete;
+
+            // Decodes blocks already in a shadow into one subresource, which goes from undefined to layout.
+            template <typename Parameters>
+            void decode_blocks(const VkImage image, const uint32_t mip, const uint32_t layer, const VkExtent3D extent,
+                               const VkImageLayout layout, const VkPipeline pipeline, const VkPipelineLayout pipeline_layout,
+                               const Parameters& parameters, const uint32_t groups_x, const uint32_t groups_y, const uint32_t slices,
+                               const VkBuffer scratch, const uint32_t row_texels, const uint32_t rows)
+            {
+                const auto& device = this->device_;
+                this->submit([&](const VkCommandBuffer command_buffer) {
+                    VkMemoryBarrier memory{};
+                    memory.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                    memory.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+                    memory.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+
+                    VkImageMemoryBarrier to_transfer{};
+                    to_transfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                    to_transfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    to_transfer.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                    to_transfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                    to_transfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    to_transfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    to_transfer.image = image;
+                    to_transfer.subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                                    .baseMipLevel = mip,
+                                                    .levelCount = 1,
+                                                    .baseArrayLayer = layer,
+                                                    .layerCount = 1};
+                    device.cmd_pipeline_barrier(command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &memory, 0,
+                                                nullptr, 1, &to_transfer);
+
+                    device.cmd_bind_pipeline(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+                    device.cmd_push_constants(command_buffer, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters),
+                                              &parameters);
+                    device.cmd_dispatch(command_buffer, groups_x, groups_y, slices);
+
+                    memory.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                    memory.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                    device.cmd_pipeline_barrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                                                &memory, 0, nullptr, 0, nullptr);
+
+                    VkBufferImageCopy copy{};
+                    copy.bufferRowLength = row_texels;
+                    copy.bufferImageHeight = rows;
+                    copy.imageSubresource = {
+                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = mip, .baseArrayLayer = layer, .layerCount = 1};
+                    copy.imageExtent = extent;
+                    device.cmd_copy_buffer_to_image(command_buffer, scratch, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+
+                    VkImageMemoryBarrier to_layout = to_transfer;
+                    to_layout.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    to_layout.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+                    to_layout.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                    to_layout.newLayout = layout;
+                    device.cmd_pipeline_barrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,
+                                                nullptr, 0, nullptr, 1, &to_layout);
+                });
+            }
 
             // False if the memory's type cannot back transfer buffers, so that only its images can be saved.
             bool copy(const VkDeviceMemory memory, const uint32_t memory_type_index, const std::span<std::byte> contents,
@@ -12534,6 +14714,46 @@ namespace sogen
                 throw std::runtime_error("Vulkan image " + std::to_string(id) + " is being handed between queue families");
             }
 
+            // The blocks of an emulated BC image are in its shadow, saved in the layout a copy of the image would have.
+            if (image.bc)
+            {
+                std::vector<std::byte> shadow{};
+                for (uint32_t mip = 0; mip < create.mip_levels; ++mip)
+                {
+                    for (uint32_t layer = 0; layer < create.array_layers; ++layer)
+                    {
+                        const auto index = image.subresource_index(0, mip, layer);
+                        const auto layout = static_cast<VkImageLayout>(image.layouts[index]);
+                        if (layout == VK_IMAGE_LAYOUT_UNDEFINED || layout == VK_IMAGE_LAYOUT_PREINITIALIZED || image.memory_id == 0)
+                        {
+                            continue;
+                        }
+
+                        const auto& stored = *image.bc->shadow;
+                        if (shadow.empty())
+                        {
+                            shadow.resize(static_cast<size_t>(stored.allocation_size));
+                            if (!transfer_for(image.device_id, image.owners[index]).copy(stored.memory, stored.memory_type, shadow, false))
+                            {
+                                throw std::runtime_error("Snapshots cannot save the contents of Vulkan image " + std::to_string(id) +
+                                                         " yet");
+                            }
+                        }
+
+                        const auto begin = static_cast<ptrdiff_t>(image.bc->layout.offset(mip, layer, 0, 0, 0));
+                        const auto size = static_cast<ptrdiff_t>(image.bc->layout.subresource_bytes(mip));
+                        buffer.write(true);
+                        buffer.write(static_cast<uint32_t>(VK_IMAGE_ASPECT_COLOR_BIT));
+                        buffer.write(mip);
+                        buffer.write(layer);
+                        buffer.write_vector(std::vector<std::byte>(shadow.begin() + begin, shadow.begin() + begin + size));
+                    }
+                }
+
+                buffer.write(false);
+                continue;
+            }
+
             const auto aspects = get_vulkan_format_aspects(create.format);
             uint32_t aspect = 0;
             for (uint32_t bit = 1; bit <= VK_IMAGE_ASPECT_STENCIL_BIT; bit <<= 1)
@@ -12820,16 +15040,7 @@ namespace sogen
         buffer.write(static_cast<uint64_t>(impl.pipelines.size()));
         for (const auto& [id, pipeline] : impl.pipelines)
         {
-            const auto restorable = [&](const impl::shader_stage_params& stage) {
-                return stage.code != nullptr || impl.shader_modules.contains(stage.module);
-            };
-
-            const auto absent = [](const impl::shader_stage_params& stage) {
-                return stage.module == 0 && stage.identifier.empty() && stage.code == nullptr;
-            };
-
-            if (!restorable(pipeline.create.vertex) ||
-                (!pipeline.create.compute && !absent(pipeline.create.fragment) && !restorable(pipeline.create.fragment)))
+            if (!impl.restorable(pipeline.create))
             {
                 throw std::runtime_error("Vulkan pipeline " + std::to_string(id) + " was created from shader code the bridge never saw");
             }
@@ -12999,7 +15210,7 @@ namespace sogen
             }
 
             uint64_t layout{};
-            if (this->create_descriptor_set_layout(device, create.flags, create.bindings, layout) != VK_SUCCESS)
+            if (this->create_descriptor_set_layout(device, create.flags, create.bindings, create.mutable_types, layout) != VK_SUCCESS)
             {
                 throw std::runtime_error("Re-creating a destroyed Vulkan descriptor set layout failed");
             }
@@ -13012,7 +15223,8 @@ namespace sogen
             ids.reserve(create.set_layouts.size());
             for (size_t i = 0; i < create.set_layouts.size(); ++i)
             {
-                ids.push_back(ensure_set_layout(device, create.set_layouts[i], *create.set_layout_creates[i]));
+                const auto& set_layout_create = create.set_layout_creates[i];
+                ids.push_back(set_layout_create ? ensure_set_layout(device, create.set_layouts[i], *set_layout_create) : 0);
             }
             return ids;
         };
@@ -13024,8 +15236,8 @@ namespace sogen
             }
 
             uint64_t layout{};
-            if (this->create_pipeline_layout(device, create.push_constant_stages, create.push_constant_size, set_layout_ids(device, create),
-                                             layout) != VK_SUCCESS)
+            if (this->create_pipeline_layout(device, create.flags, create.push_constant_stages, create.push_constant_size,
+                                             set_layout_ids(device, create), layout) != VK_SUCCESS)
             {
                 throw std::runtime_error("Re-creating a destroyed Vulkan pipeline layout failed");
             }
@@ -13290,6 +15502,67 @@ namespace sogen
                 throw std::runtime_error("Vulkan image " + std::to_string(id) + " can no longer be copied on this GPU");
             }
 
+            // An emulated BC image gets its blocks back into the shadow, from which each saved subresource is decoded.
+            if (restored.bc && !saved.empty())
+            {
+                auto& device_data = impl.devices.at(device);
+                const auto& bc = *restored.bc;
+                const auto& stored = *bc.shadow;
+                const auto failed = [&] {
+                    return std::runtime_error("Restoring the contents of Vulkan image " + std::to_string(id) + " failed");
+                };
+
+                std::vector<std::byte> shadow(static_cast<size_t>(stored.allocation_size));
+                for (const auto& entry : saved)
+                {
+                    if (entry.mip >= create.mip_levels || entry.layer >= create.array_layers ||
+                        entry.contents.size() != bc.layout.subresource_bytes(entry.mip))
+                    {
+                        throw failed();
+                    }
+                    std::ranges::copy(entry.contents,
+                                      shadow.begin() + static_cast<ptrdiff_t>(bc.layout.offset(entry.mip, entry.layer, 0, 0, 0)));
+                }
+
+                const auto first_index = restored.subresource_index(0, saved.front().mip, saved.front().layer);
+                if (!transfer_for(device, owners[first_index]).copy(stored.memory, stored.memory_type, shadow, true) ||
+                    !impl::ensure_bc_pipeline(device_data))
+                {
+                    throw failed();
+                }
+
+                for (const auto& entry : saved)
+                {
+                    const VkExtent3D extent{.width = std::max(1U, create.width >> entry.mip),
+                                            .height = std::max(1U, create.height >> entry.mip),
+                                            .depth = std::max(1U, create.depth >> entry.mip)};
+                    const auto plan = plan_bc_copy(bc.layout, bc.format, {},
+                                                   {.mip = entry.mip,
+                                                    .base_layer = entry.layer,
+                                                    .layer_count = 1,
+                                                    .width = extent.width,
+                                                    .height = extent.height,
+                                                    .depth = extent.depth});
+                    auto job = plan ? impl::make_bc_decode_job(bc, *plan) : impl::bc_decode_job{};
+                    const auto scratch = plan ? impl.create_device_address_buffer(device_data, job.scratch_bytes) : nullptr;
+                    if (!scratch)
+                    {
+                        throw failed();
+                    }
+                    impl::set_decoded_address(job, scratch->address);
+
+                    const auto index = restored.subresource_index(0, entry.mip, entry.layer);
+                    transfer_for(device, owners[index])
+                        .decode_blocks(restored.handle, entry.mip, entry.layer, extent, static_cast<VkImageLayout>(layouts[index]),
+                                       device_data.bc_pipeline, device_data.bc_layout, job.parameters, job.groups_x, job.groups_y,
+                                       plan->slices, scratch->handle, job.row_texels, job.rows);
+                }
+
+                restored.layouts = std::move(layouts);
+                restored.owners = std::move(owners);
+                continue;
+            }
+
             const auto aspects = get_vulkan_format_aspects(create.format);
             for (auto& entry : saved)
             {
@@ -13531,7 +15804,7 @@ namespace sogen
 
             uint64_t layout{};
             impl.forced_ids = {id};
-            const auto result = this->create_descriptor_set_layout(device, create.flags, create.bindings, layout);
+            const auto result = this->create_descriptor_set_layout(device, create.flags, create.bindings, create.mutable_types, layout);
             expect_restored(result, layout, id, "descriptor set layout");
         }
 
@@ -13544,8 +15817,8 @@ namespace sogen
             const auto set_layouts = set_layout_ids(device, create);
             uint64_t layout{};
             impl.forced_ids = {id};
-            const auto result =
-                this->create_pipeline_layout(device, create.push_constant_stages, create.push_constant_size, set_layouts, layout);
+            const auto result = this->create_pipeline_layout(device, create.flags, create.push_constant_stages, create.push_constant_size,
+                                                             set_layouts, layout);
             expect_restored(result, layout, id, "pipeline layout");
         }
 
@@ -13574,35 +15847,95 @@ namespace sogen
             expect_restored(result, cache, id, "pipeline cache");
         }
 
+        const auto pass_through = [](const std::function<int32_t()>& create) { return create(); };
+        std::function<uint64_t(uint64_t, uint64_t, const impl::pipeline_params&)> ensure_graphics_pipeline{};
+        const auto create_graphics_pipeline = [&](const uint64_t device, const impl::pipeline_params& create,
+                                                  const std::optional<uint64_t> forced_id, uint64_t& pipeline) {
+            std::vector<uint64_t> libraries{};
+            libraries.reserve(create.libraries.size());
+            for (size_t i = 0; i < create.libraries.size(); ++i)
+            {
+                libraries.push_back(ensure_graphics_pipeline(device, create.libraries[i], *create.library_creates[i]));
+            }
+
+            std::vector<pipeline_stage> stages{};
+            stages.reserve(create.stages.size());
+            for (const impl::pipeline_stage_params& stage : create.stages)
+            {
+                stages.push_back({.stage = stage.stage,
+                                  .source = stage_source(device, stage.shader),
+                                  .spec = {.entries = stage.spec.entries, .data = stage.spec.data}});
+            }
+
+            const graphics_pipeline_desc desc{
+                .device = device,
+                .pipeline_cache = impl.pipeline_caches.contains(create.pipeline_cache) ? create.pipeline_cache : 0,
+                .render_pass = ensure_render_pass(device, create.render_pass, create.render_pass_create),
+                .subpass = create.subpass,
+                .pipeline_layout = create.layout_create ? ensure_pipeline_layout(device, create.pipeline_layout, *create.layout_create) : 0,
+                .stages = stages,
+                .tessellation = create.tessellation,
+                .flags = create.flags,
+                .library_parts = create.library_parts,
+                .libraries = libraries,
+                .width = create.width,
+                .height = create.height,
+                .bindings = create.bindings,
+                .attributes = create.attributes,
+                .divisors = create.divisors,
+                .depth_stencil = create.depth_stencil,
+                .color_formats = create.color_formats,
+                .depth_format = create.depth_format,
+                .stencil_format = create.stencil_format,
+                .rasterization_samples = create.rasterization_samples,
+                .primitive_topology = create.primitive_topology,
+                .primitive_restart_enable = create.primitive_restart_enable,
+                .rasterization_stream = create.rasterization_stream,
+                .rasterization_stream_flags = create.rasterization_stream_flags,
+                .dynamic_states = create.dynamic_states,
+                .blend_attachments = create.blend_attachments,
+            };
+            if (forced_id)
+            {
+                impl.forced_ids = {*forced_id};
+            }
+            return this->create_graphics_pipeline(desc, pass_through, pipeline);
+        };
+
+        ensure_graphics_pipeline = [&](const uint64_t device, const uint64_t id, const impl::pipeline_params& create) {
+            if (impl.pipelines.contains(id))
+            {
+                return id;
+            }
+
+            uint64_t pipeline{};
+            if (create_graphics_pipeline(device, create, std::nullopt, pipeline) != VK_SUCCESS)
+            {
+                throw std::runtime_error("Re-creating a destroyed Vulkan pipeline library failed");
+            }
+            temporaries.emplace_back([this, device, pipeline] { this->destroy_pipeline(device, pipeline); });
+            return pipeline;
+        };
+
         for (auto count = buffer.read<uint64_t>(); count > 0; --count)
         {
             const auto id = buffer.read<uint64_t>();
             const auto device = buffer.read<uint64_t>();
             const auto create = buffer.read<impl::pipeline_params>();
 
-            const auto cache = impl.pipeline_caches.contains(create.pipeline_cache) ? create.pipeline_cache : 0;
-            const auto layout = ensure_pipeline_layout(device, create.pipeline_layout, *create.layout_create);
-            const auto vertex = stage_source(device, create.vertex);
-
             uint64_t pipeline{};
             int32_t result{};
             if (create.compute)
             {
+                const auto cache = impl.pipeline_caches.contains(create.pipeline_cache) ? create.pipeline_cache : 0;
+                const auto layout = ensure_pipeline_layout(device, create.pipeline_layout, *create.layout_create);
+                const auto shader = stage_source(device, create.stages.front().shader);
                 impl.forced_ids = {id};
-                result = this->create_compute_pipeline(device, cache, layout, vertex, create.flags, pipeline);
+                result = this->create_compute_pipeline(device, cache, layout, shader, create.flags, pipeline);
             }
             else
             {
-                const auto render_pass = ensure_render_pass(device, create.render_pass, create.render_pass_create);
-                const auto fragment = stage_source(device, create.fragment);
-                impl.forced_ids = {id};
-                result = this->create_graphics_pipeline(
-                    device, cache, render_pass, create.subpass, layout, vertex, fragment, create.flags, create.width, create.height,
-                    create.bindings, create.attributes, create.divisors, create.depth, create.color_formats, create.depth_format,
-                    create.stencil_format, create.rasterization_samples, create.primitive_topology, create.primitive_restart_enable,
-                    create.rasterization_stream, create.rasterization_stream_flags, create.dynamic_states,
-                    specialization{.entries = create.vs_spec.entries, .data = create.vs_spec.data},
-                    specialization{.entries = create.fs_spec.entries, .data = create.fs_spec.data}, create.blend_attachments, pipeline);
+                result = create_graphics_pipeline(device, create, id, pipeline);
             }
             expect_restored(result, pipeline, id, "pipeline");
         }
@@ -13640,7 +15973,8 @@ namespace sogen
 
             uint64_t view{};
             impl.forced_ids = {id};
-            const auto result = this->create_buffer_view(device, create.buffer, create.format, create.offset, create.range, view);
+            const auto result =
+                this->create_buffer_view(device, create.buffer, create.format, create.offset, create.range, create.usage, view);
             expect_restored(result, view, id, "buffer view");
         }
 
@@ -13670,8 +16004,8 @@ namespace sogen
 
             uint64_t pool{};
             impl.forced_ids = {id};
-            const auto result = this->create_descriptor_pool(device, create.max_sets, create.flags,
-                                                             create.max_inline_uniform_block_bindings, create.sizes, pool);
+            const auto result = this->create_descriptor_pool(
+                device, create.max_sets, create.flags, create.max_inline_uniform_block_bindings, create.sizes, create.mutable_types, pool);
             expect_restored(result, pool, id, "descriptor pool");
         }
 
@@ -13701,13 +16035,10 @@ namespace sogen
 
             const std::array layouts{ensure_set_layout(device, layout_id, layout_create)};
             const std::array counts{variable_count};
-            std::array<uint64_t, 1> sets{};
-            uint32_t allocated = 0;
-            impl.forced_ids = {id};
-            const auto result = this->allocate_descriptor_sets(
-                device, pool, layouts, has_variable_count ? std::span<const uint32_t>{counts} : std::span<const uint32_t>{}, sets,
-                allocated);
-            expect_restored(result, allocated == 1 ? sets[0] : 0, id, "descriptor set");
+            const std::array ids{id};
+            const auto result = this->allocate_descriptor_sets_as(
+                device, pool, layouts, has_variable_count ? std::span<const uint32_t>{counts} : std::span<const uint32_t>{}, ids);
+            expect_restored(result, result == VK_SUCCESS ? id : 0, id, "descriptor set");
 
             auto& restored = impl.descriptor_sets.at(id);
             restored.layout_id = layout_id;

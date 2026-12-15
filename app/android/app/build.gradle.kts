@@ -100,7 +100,9 @@ androidComponents {
 android {
     namespace = "dev.sogen.app"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    // The NDK the native libraries in jniLibs are built with, so that CI installs only one. It has to be r29 or later:
+    // FEXCore uses std::atomic_ref, which the libc++ of r28 lacks.
+    ndkVersion = "29.0.14206865"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -185,6 +187,11 @@ flutter {
 }
 
 dependencies {
+    // Steam compresses depot chunks with zstd and, in older depots, LZMA.
+    implementation("com.github.luben:zstd-jni:1.5.7-3@aar")
+    implementation("org.tukaani:xz:1.10")
+    // The AAR only carries Android libraries; unit tests on the JVM need the desktop ones of the plain jar.
+    testImplementation("com.github.luben:zstd-jni:1.5.7-3")
     testImplementation("junit:junit:4.13.2")
     // Android's org.json only exists on devices; unit tests on the JVM need the real implementation.
     testImplementation("org.json:json:20240303")

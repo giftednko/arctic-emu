@@ -61,6 +61,40 @@ namespace sogen
 
             return {std::move(path), false};
         }
+
+        // lexically_relative names a hive's own root ".", which no sub key of the hive matches.
+        utils::path_key path_below_hive(const utils::path_key& key, const utils::path_key& hive)
+        {
+            return key == hive ? utils::path_key{} : utils::path_key{key.get().lexically_relative(hive.get())};
+        }
+
+        // path_key splits a key path at '/' as well as '\'.
+        std::optional<std::vector<std::u16string_view>> split_plain_key_path(const std::u16string_view path)
+        {
+            if (path.empty() || path.find(u':') != std::u16string_view::npos)
+            {
+                return std::nullopt;
+            }
+
+            std::vector<std::u16string_view> parts{};
+            for (size_t start = 0;;)
+            {
+                const auto end = std::min(path.find_first_of(u"\\/", start), path.size());
+                const auto part = path.substr(start, end - start);
+                if (part.empty() || part == u"." || part == u"..")
+                {
+                    return std::nullopt;
+                }
+
+                parts.push_back(part);
+                if (end == path.size())
+                {
+                    return parts;
+                }
+
+                start = end + 1;
+            }
+        }
     }
 
     registry_manager::registry_manager() = default;
@@ -589,9 +623,14 @@ namespace sogen
         this->path_mapping_[key] = value;
     }
 
-    utils::path_key registry_manager::get_full_key_path(const registry_key& key)
+    const utils::path_key& registry_manager::get_full_key_path(const registry_key& key)
     {
-        return key.path.get().empty() ? key.hive : utils::path_key{key.hive.get() / key.path.get()};
+        if (!key.full_path)
+        {
+            key.full_path = key.path.get().empty() ? key.hive : utils::path_key{key.hive.get() / key.path.get()};
+        }
+
+        return *key.full_path;
     }
 
     uint64_t registry_manager::get_generation(const utils::path_key& full_path) const
@@ -667,7 +706,7 @@ namespace sogen
 
         registry_key reg_key{};
         reg_key.hive = iterator->first.get();
-        reg_key.path = normal_key.get().lexically_relative(reg_key.hive.get());
+        reg_key.path = path_below_hive(normal_key, reg_key.hive);
         reg_key.generation = this->get_generation(registry_manager::get_full_key_path(reg_key));
 
         if (!this->key_exists(reg_key))
@@ -676,6 +715,50 @@ namespace sogen
         }
 
         return {std::move(reg_key)};
+    }
+
+    std::optional<registry_key> registry_manager::get_sub_key(const registry_key& parent, const std::u16string_view relative_path)
+    {
+        auto full_path = this->get_unmapped_sub_key_path(parent, relative_path);
+        if (!full_path)
+        {
+            return this->get_key(utils::path_key{parent.hive.get() / parent.path.get() / relative_path});
+        }
+
+        registry_key reg_key{};
+        reg_key.hive = parent.hive;
+        reg_key.path = utils::path_key{parent.path.get() / relative_path};
+        reg_key.generation = this->get_generation(*full_path);
+        reg_key.full_path = std::move(full_path);
+
+        if (!this->key_exists(reg_key))
+        {
+            return std::nullopt;
+        }
+
+        return {std::move(reg_key)};
+    }
+
+    std::optional<utils::path_key> registry_manager::get_unmapped_sub_key_path(const registry_key& parent,
+                                                                               const std::u16string_view relative_path) const
+    {
+        const auto parts = split_plain_key_path(relative_path);
+        if (!parts || !this->hives_.contains(parent.hive))
+        {
+            return std::nullopt;
+        }
+
+        auto full_path = registry_manager::get_full_key_path(parent);
+        for (const auto part : *parts)
+        {
+            full_path = utils::path_key{full_path.get() / part};
+            if (this->path_mapping_.contains(full_path))
+            {
+                return std::nullopt;
+            }
+        }
+
+        return full_path;
     }
 
     bool registry_manager::key_exists(const registry_key& key)
@@ -690,7 +773,7 @@ namespace sogen
             return !key.is_deleted();
         }
 
-        const auto full_path = registry_manager::get_full_key_path(key);
+        const auto& full_path = registry_manager::get_full_key_path(key);
         if (key.generation != this->get_generation(full_path) || this->is_deleted_hive_key(full_path))
         {
             return false;
@@ -912,7 +995,7 @@ namespace sogen
 
         registry_key reg_key{};
         reg_key.hive = iterator->first.get();
-        reg_key.path = normal_key.get().lexically_relative(reg_key.hive.get());
+        reg_key.path = path_below_hive(normal_key, reg_key.hive);
         reg_key.generation = this->get_generation(registry_manager::get_full_key_path(reg_key));
 
         auto display_path_string = key.u16string();
@@ -1068,46 +1151,89 @@ namespace sogen
         const auto* bucket = overlay_entry == this->overlay_values_.end() ? nullptr : &overlay_entry->second;
         const auto backing_key = this->get_hive_key(key);
 
-        auto overlay_index = index;
+        auto remaining = index;
+        auto skip_hive_values = false;
         if (backing_key)
         {
-            const auto backing_count = backing_key->key.get_value_count(backing_key->file);
             const auto has_deleted_values =
                 bucket && std::ranges::any_of(bucket->values, [](const auto& entry) { return entry.second.deleted; });
 
             if (!has_deleted_values)
             {
+                const auto backing_count = backing_key->key.get_value_count(backing_key->file);
                 if (index < backing_count)
                 {
                     const auto* entry = backing_key->key.get_value(backing_key->file, index);
                     return entry ? this->get_value(key, entry->name) : std::nullopt;
                 }
 
-                overlay_index = index - backing_count;
+                remaining = index - backing_count;
+                skip_hive_values = true;
             }
-            else
+        }
+
+        std::optional<registry_value> result{};
+        walk_values(bucket, backing_key, skip_hive_values, [&](const registry_value& value) {
+            if (remaining > 0)
             {
-                for (size_t backing_index = 0; backing_index < backing_count; ++backing_index)
+                --remaining;
+                return true;
+            }
+
+            result = value;
+            return false;
+        });
+
+        return result;
+    }
+
+    void registry_manager::for_each_value(const registry_key& key, const value_visitor& visit)
+    {
+        const auto overlay_entry = this->overlay_values_.find(registry_manager::get_full_key_path(key));
+        const auto* bucket = overlay_entry == this->overlay_values_.end() ? nullptr : &overlay_entry->second;
+        walk_values(bucket, this->get_hive_key(key), false, visit);
+    }
+
+    bool registry_manager::walk_values(const overlay_bucket* bucket, const std::optional<exposed_hive_key>& backing_key,
+                                       const bool skip_hive_values, const value_visitor& visit)
+    {
+        if (backing_key && !skip_hive_values)
+        {
+            const auto backing_count = backing_key->key.get_value_count(backing_key->file);
+            for (size_t backing_index = 0; backing_index < backing_count; ++backing_index)
+            {
+                const auto* entry = backing_key->key.get_value(backing_key->file, backing_index);
+                if (!entry)
                 {
-                    const auto* entry = backing_key->key.get_value(backing_key->file, backing_index);
-                    auto value = entry ? this->get_value(key, entry->name) : std::nullopt;
-                    if (!value)
+                    continue;
+                }
+
+                if (bucket)
+                {
+                    if (const auto overlay_value = bucket->values.find(entry->name); overlay_value != bucket->values.end())
                     {
+                        if (!overlay_value->second.deleted && !visit(registry_value{
+                                                                  .type = overlay_value->second.type,
+                                                                  .name = overlay_value->first,
+                                                                  .data = overlay_value->second.data,
+                                                              }))
+                        {
+                            return false;
+                        }
                         continue;
                     }
+                }
 
-                    if (overlay_index == 0)
-                    {
-                        return value;
-                    }
-                    --overlay_index;
+                if (!visit(registry_value{.type = entry->type, .name = entry->name, .data = entry->data}))
+                {
+                    return false;
                 }
             }
         }
 
         if (!bucket)
         {
-            return std::nullopt;
+            return true;
         }
 
         for (const auto& [name, value] : bucket->values)
@@ -1117,18 +1243,13 @@ namespace sogen
                 continue;
             }
 
-            if (overlay_index == 0)
+            if (!visit(registry_value{.type = value.type, .name = name, .data = value.data}))
             {
-                return registry_value{
-                    .type = value.type,
-                    .name = name,
-                    .data = value.data,
-                };
+                return false;
             }
-            --overlay_index;
         }
 
-        return std::nullopt;
+        return true;
     }
 
     size_t registry_manager::get_value_count(const registry_key& key)
@@ -1309,15 +1430,19 @@ namespace sogen
         {
             throw std::runtime_error("Registry profile mutation/serialization is unsupported");
         }
-        buffer.read_map(this->overlay_values_);
-        buffer.read_map(this->key_generations_);
-
-        this->discarded_keys_.clear();
+        // Nothing of the state is replaced before all of it was read.
+        auto values = buffer.read_map<decltype(this->overlay_values_)>();
+        auto generations = buffer.read_map<decltype(this->key_generations_)>();
+        decltype(this->discarded_keys_) discarded_keys{};
         const auto discarded = buffer.read<uint64_t>();
         for (uint64_t i = 0; i < discarded; ++i)
         {
-            this->discarded_keys_.insert(std::filesystem::path{buffer.read_string<char16_t>()}.native());
+            discarded_keys.insert(std::filesystem::path{buffer.read_string<char16_t>()}.native());
         }
+
+        this->overlay_values_ = std::move(values);
+        this->key_generations_ = std::move(generations);
+        this->discarded_keys_ = std::move(discarded_keys);
     }
 
     registry_manager::hive_map::iterator registry_manager::find_hive(const utils::path_key& key)
@@ -1395,13 +1520,14 @@ namespace sogen
             return std::nullopt;
         }
 
-        const auto iterator = this->hives_.find(key.hive);
-        if (iterator == this->hives_.end())
+        if (!key.backing_key)
         {
-            return std::nullopt;
+            const auto iterator = this->hives_.find(key.hive);
+            auto* hive = iterator == this->hives_.end() ? nullptr : iterator->second.get();
+            key.backing_key = std::pair{hive, hive ? hive->get_sub_key(key.path.get()) : nullptr};
         }
 
-        auto* hive_key = iterator->second->get_sub_key(key.path.get());
+        const auto [hive, hive_key] = *key.backing_key;
         if (!hive_key)
         {
             return std::nullopt;
@@ -1409,7 +1535,7 @@ namespace sogen
 
         return exposed_hive_key{
             .key = *hive_key,
-            .file = iterator->second->get_file(),
+            .file = hive->get_file(),
         };
     }
 

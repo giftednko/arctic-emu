@@ -26,8 +26,9 @@ namespace sogen::test
                 ASSERT_TRUE(emu.activate_thread(emu.vcpu(0), emu.process.threads.get(handle)->id));
             }
             EXPECT_EQ(emu.vcpu(0).x64_cpu().reg(x86_register::rflags) & 0x3202u, 0x202u);
+            // The context a new thread starts from holds IF only (KiInitializeContextThread); bit 1 is the processor's.
             const auto startup = emu.emu().read_memory<CONTEXT64>(emu.vcpu(0).x64_cpu().reg(x86_register::rcx));
-            EXPECT_EQ(startup.EFlags & 0x3202u, 0x202u);
+            EXPECT_EQ(startup.EFlags & 0x3202u, 0x200u);
             EXPECT_EQ(emu.vcpu(0).active_thread->executed_instructions, 0u);
         }
     }
@@ -102,7 +103,8 @@ namespace sogen::test
         ASSERT_EQ(syscalls::handle_NtGetContextThread(c, target_handle, {emu.emu(), memory}), STATUS_SUCCESS);
         const auto observed = emu.emu().read_memory<CONTEXT64>(memory);
         EXPECT_EQ(observed.Rax, 0x123456789ABCu);
-        EXPECT_EQ(observed.EFlags, 0x202u);
+        // What the kernel keeps of the flags a context sets: the ones a program may set, and IF.
+        EXPECT_EQ(observed.EFlags, 0x200u);
         EXPECT_EQ(observed.Rip, request.Rip);
         EXPECT_EQ(observed.Rsp, request.Rsp);
         EXPECT_EQ(emu.vcpu(0).x64_cpu().save_registers(), caller_before);

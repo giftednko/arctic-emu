@@ -11,7 +11,11 @@ endif()
 
 file(GLOB_RECURSE SRC_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
 
-nanobind_add_module(sogen NB_SUPPRESS_WARNINGS ${SRC_FILES})
+if(SKBUILD)
+  nanobind_add_module(sogen NB_SUPPRESS_WARNINGS BACKEND_MODULE nanobind_backend ${SRC_FILES})
+else()
+  nanobind_add_module(sogen NB_SUPPRESS_WARNINGS ${SRC_FILES})
+endif()
 # The target keeps upstream's name; the module Python imports is arctic.
 set_target_properties(sogen PROPERTIES OUTPUT_NAME arctic)
 
@@ -44,11 +48,20 @@ elseif(UNIX AND NOT APPLE)
   endif()
 endif()
 
+# stubgen appends the module name to OUTPUT_PATH for recursive extension-module stubs,
+# so OUTPUT_PATH sogen would put them in sogen/sogen.
 nanobind_add_stub(
   sogen_stub
   MODULE arctic
-  OUTPUT arctic.pyi
+  RECURSIVE
+  OUTPUT_PATH stubs
+  OUTPUT
+    stubs/arctic/__init__.pyi
+    stubs/arctic/arm64.pyi
+    stubs/arctic/linux.pyi
+    stubs/arctic/windows.pyi
   MARKER_FILE py.typed
+  PATTERN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/stub-patterns.nb"
   PYTHON_PATH $<TARGET_FILE_DIR:sogen>
   DEPENDS sogen
 )
@@ -60,7 +73,9 @@ else()
 endif()
 
 install(TARGETS sogen LIBRARY DESTINATION "${SOGEN_PYTHON_INSTALL_DESTINATION}" RUNTIME DESTINATION "${SOGEN_PYTHON_INSTALL_DESTINATION}")
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/arctic.pyi" "${CMAKE_CURRENT_BINARY_DIR}/py.typed" DESTINATION "${SOGEN_PYTHON_INSTALL_DESTINATION}")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/py.typed" DESTINATION "${SOGEN_PYTHON_INSTALL_DESTINATION}/arctic")
+# The stub directory has no __init__.py, so the extension module next to it still wins on import.
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/stubs/arctic" DESTINATION "${SOGEN_PYTHON_INSTALL_DESTINATION}" FILES_MATCHING PATTERN "*.pyi")
 
 # fexcore (see deps/CMakeLists.txt) is built by an ExternalProject and never becomes a normal
 # install()-able CMake target of its own; sogen only ever links it in as fex-emulator's transitive

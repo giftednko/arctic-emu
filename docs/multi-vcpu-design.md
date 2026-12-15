@@ -40,7 +40,7 @@ Status: in progress on branch `multi-vcpu`
       Remaining Phase 3 (non-blocking, latency/feature): cross-vCPU kicks for
       alert/APC/suspend/terminate targeting a *running* thread (currently take effect at the
       next ~20ms timer preemption — functionally correct); NtGet/SetContextThread force-save
-      for a running thread; stop-the-world snapshot quiesce (snapshots still N=1); and the
+      for a running thread; and the
       rare `--vcpus 8+` miss. Details of the earlier register/dispatch fixes below.
 - [~] Phase 3 (earlier fixes) — Fixed the register-routing bug that made every
       syscall on a non-zero vCPU touch vCPU 0's registers: `syscall_context::emu` (and the
@@ -99,7 +99,7 @@ Status: in progress on branch `multi-vcpu`
       delivered), pointing at a tighter map/unmap/protect race on a shared page, or a
       guest-level loader-lock / .mrdata race. Still Heisenbug-y (vanishes under hot-path
       logging); the env-gated post-mortem tracer (`SOGEN_TRACE_EXCEPTIONS=1`) is the tool.
-      Remaining Phase 3: that race; cross-vCPU kicks; stop-the-world for snapshots; guest
+      Remaining Phase 3: that race; cross-vCPU kicks; guest
       CPU count = vcpu_count. Remaining Phase 2 polish: ready_cv instead of sleep-poll;
       device pump on ticks; N=1 boot benchmark; clang-cl -Wthread-safety annotations.
 - [~] Phase 3 — cross-vCPU correctness (WHP: 64-bit + WoW64 32-bit run at N=1..8;
@@ -109,6 +109,9 @@ Status: in progress on branch `multi-vcpu`
       will surface more races.)
 - [x] Phase 4 — stress testing + contention profiling (see §9 Phase 4 for results)
 - [ ] Phase 5 — KVM parity, linux-emulator
+- [x] HVF ARM64 (Apple Silicon) drives N vCPUs, see §8a. Backend contract tests at N=2
+      pass 2000/2000 repeated runs; Windows-level ARM64 runs at N>1 still need an ARM64
+      emulation root to validate.
 
 Scope: WHP backend first, KVM second; windows-emulator first, linux-emulator second.
 Goal: run guest threads truly in parallel — one host thread drives one vCPU — instead of
@@ -428,7 +431,7 @@ target's vCPU as the kick:
 - `NtGetContextThread` / `NtSetContextThread` on a *running* thread: kick the target vCPU,
   wait (under BEL, via a condition) until the worker has saved the blob, then operate on
   `last_registers` — the mechanism that already exists for parked threads.
-- **Stop-the-world helper** (needed for snapshots, precise-breakpoint stepping, possibly
+- **Stop-the-world helper** (needed for precise-breakpoint stepping, possibly
   unmap): set a global pause flag, kick all vCPUs, wait until every worker has parked
   its thread, run the critical action, release.
 
@@ -454,10 +457,11 @@ target's vCPU as the kick:
   masks; `fake_env.number_of_processors` becomes an explicit override for anti-analysis
   experiments. `NtGetCurrentProcessorNumberEx` (`thread.cpp:916`) returns the index of
   the vCPU that took the syscall (`c.cpu.index()`). Affinity/priority remain no-ops.
-- **Serialization/snapshots** (decision: **restricted to N=1 in v1**):
-  `save_snapshot()`/`serialize()` at `vcpu_count > 1` is an error until the
-  stop-the-world quiesce lands in Phase 3. Per-thread register blobs already serialize;
-  the interrupt-thread atomics currently serialized (`windows_emulator.cpp:1315`) become
+- **Serialization/snapshots**: taken after `start()` returned, so every vCPU is stopped.
+  `prepare_serialization()` saves the thread each other vCPU runs into its thread object, and
+  the snapshot keeps one running thread, vCPU 0's. After a restore the scheduler hands the
+  threads out again, so the thread-to-vCPU assignment is not preserved. The
+  interrupt-thread atomics currently serialized (`windows_emulator.cpp:1315`) become
   per-vCPU state that resets on restore.
 - **gdb-stub / debugger** (`x86_64_gdb_stub_handler.hpp`, `debug_session.cpp`):
   incompatible with `vcpu_count > 1` — hard error when combined. Multi-vCPU debugging
@@ -609,6 +613,63 @@ Unicorn and icicle remain `supports_multiple_vcpus() == false`; at N=1 the unifi
 scheduler runs a single worker with the same yield points and an uncontended BEL —
 functionally equivalent to today's loop.
 
+## 8a. Hypervisor.framework ARM64 backend
+
+`src/backends/hvf-arm64-emulator/hvf_arm64_emulator.cpp` splits into the machine
+(`hvf_arm64_emulator`: VM, stage-1 tables, guest memory, hooks) and per-vCPU `hvf_vcpu`
+objects, like WHP's `whp_vcpu`.
+
+**Thread affinity.** Hypervisor.framework only lets the thread that created a vCPU run it
+or touch its registers. The scheduler recreates its worker threads on every `start()` and
+sets up vCPU 0 from the thread that constructs the emulator, so a vCPU cannot simply be
+created on its worker. At N>1 every vCPU owns a host thread (`vcpu_thread`, 8 MiB stack,
+since hook callbacks run the syscall layer on it) and every operation on the vCPU runs
+there. A run started from a worker blocks the worker until the vCPU thread returns, and
+callbacks see the vCPU on its own thread, so register access inside exits is direct.
+Register access to a running vCPU from another thread is a `logic_error` instead of a
+deadlock. At N=1 the vCPU stays on the constructing thread exactly as before.
+
+**Shared state.** `state_mutex_` (shared) guards pages, tables and hooks. Exits read under
+it; memory and hook changes (serialized by the BEL) write under it. Callbacks are copied
+out and invoked without it, so the lock order stays BEL, then `state_mutex_`, then a
+vCPU's `run_mutex_`.
+
+**TLB coherence.** All vCPUs share one set of stage-1 tables.
+
+- Descriptors are replaced with single-copy-atomic stores.
+- A change that takes access away (unmap, protection downgrade, re-protecting a hooked
+  page, a table detached from its parent) is published before the operation returns:
+  every vCPU in the guest is forced out with `hv_vcpus_exit` and waited for, and detached
+  tables and released pages are reused only afterwards. This matches what Windows does
+  before `NtFreeVirtualMemory` returns.
+- A translation generation is bumped whenever a valid descriptor changes. A vCPU enters
+  through `TLBI VMALLE1IS` only when its last flush is older; otherwise it enters through
+  a stub without the invalidation. The invalidation is broadcast because a vCPU's host
+  thread can migrate between cores. A cancel that lands inside the entry stub forgets
+  the flush, since the `TLBI` may not have run.
+- A change that only grants access is not forced on running vCPUs. A fault on a page
+  whose intended permissions allow the access is retried with a flush (at most 64 times
+  in a row at one instruction), the counterpart of WHP's `try_repair_spurious_fault`.
+
+**Hooked instructions.** An execution hook removes EL0 execute from its page; after the
+callbacks the instruction is single-stepped with the page executable. At N>1 the stepping
+vCPU first pauses its peers (forces running ones out, the others wait at their next
+entry), so no peer can run a hooked instruction without the hook. The page is executable
+only while the step is armed, and a pending step is disarmed whenever its run returns.
+
+**Measured** (Apple M5 Pro, 6 performance cores, `hv_vcpu_run` exits through an SVC
+loop):
+
+| | 1 vCPU | 2 | 4 | 8 |
+|---|---|---|---|---|
+| exit throughput (M exits/s) | 0.94 | 1.50 | 1.75 | 1.01 |
+| compute (1e9 iterations per vCPU, s) | 0.224 | 0.225 | 0.236 | 0.236 |
+
+Flushing only after table changes cut the N=1 exit round trip from 1.46 µs to 1.10 µs
+and removed the slowdown a page-walking vCPU suffered from exiting peers (2.5x to 3.3x
+before). Exit throughput stops scaling past 4 vCPUs mostly inside Hypervisor.framework's
+exit path; under Windows the BEL serializes syscall handling anyway.
+
 ---
 
 ## 9. Implementation phases
@@ -643,13 +704,11 @@ on scheduler ticks; `logger` mutex; atomic instruction counters. Exposed as a se
 (`--vcpus N`, default 1). N=1 goes through the same scheduler (one worker, uncontended
 BEL) — benchmark N=1 boot wall-time against main before merging. Startup validation:
 hard error when `vcpu_count > 1` is combined with an unsupported backend, gdb-stub,
-instruction precision, instruction budgets, relative-time mode, or snapshots (until
-Phase 3).
+instruction precision, instruction budgets, or relative-time mode.
 
 **Phase 3 — cross-vCPU correctness.**
 Kicks for alert/APC/suspend/terminate targeting running threads; force-save for
-`NtGet/SetContextThread`; stop-the-world helper; snapshot quiesce (lifts the N=1
-snapshot restriction); guest-visible CPU identity (KUSD count,
+`NtGet/SetContextThread`; stop-the-world helper; guest-visible CPU identity (KUSD count,
 `NtGetCurrentProcessorNumberEx`).
 
 **Phase 4 — validation + performance.** *(done)*
@@ -723,7 +782,7 @@ shared component at that point, not before).
   latent guest bugs that were masked by deterministic scheduling. Keep `--vcpus 1` as the
   deterministic-repro fallback.
 - **Determinism / snapshots.** Multi-vCPU runs are inherently non-reproducible;
-  snapshot/restore stays supported (quiesced) but replay-style debugging needs N=1.
+  snapshot/restore is supported (after the run stopped) but replay-style debugging needs N=1.
 - **WOW64.** Heaven's-gate transitions (`wow64_heaven_gate.hpp`) are per-thread register
   state inside the blob — no extra work expected, but the 32-bit paths must be in the
   Phase 4 stress matrix (open-iw5, t6mp are the practical testbeds).

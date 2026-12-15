@@ -41,6 +41,12 @@
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode"
             android:theme="@style/NormalTheme" />
 
+        <activity
+            android:name=".EpicSignInActivity"
+            android:exported="false"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:theme="@style/NormalTheme" />
+
         <service
             android:name=".download.DownloadService"
             android:exported="false"
@@ -50,6 +56,16 @@
             android:name=".runtime.SogenService"
             android:exported="false"
             android:process=":sogen" />
+
+        <service
+            android:name=".runtime.SogenChildService0"
+            android:exported="false"
+            android:process=":sogen_child0" />
+
+        <service
+            android:name=".runtime.SogenChildService1"
+            android:exported="false"
+            android:process=":sogen_child1" />
 
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"

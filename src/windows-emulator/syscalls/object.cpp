@@ -20,6 +20,19 @@ namespace sogen
 
         constexpr ULONG duplicate_close_source = 1;
         constexpr ULONG duplicate_same_access = 2;
+        constexpr ULONG duplicate_same_attributes = 4;
+
+        // ObDuplicateObject takes the source handle's attributes with DUPLICATE_SAME_ATTRIBUTES, and otherwise the
+        // requested ones, which carry the protection as well as the inherit flag.
+        handle_attributes duplicate_attributes(const handle_attributes source, const ULONG requested, const ULONG options)
+        {
+            if (options & duplicate_same_attributes)
+            {
+                return source;
+            }
+
+            return {.inherit = (requested & OBJ_INHERIT) != 0, .protect_from_close = (requested & OBJ_PROTECT_CLOSE) != 0};
+        }
 
         void resume_state_change_suspensions(const syscall_context& c, const thread_state_change& state)
         {
@@ -34,6 +47,7 @@ namespace sogen
                 thread.suspended -= resumed;
                 if (resumed != 0 && thread.suspended == 0)
                 {
+                    thread.resume_object_wait(c.win_emu);
                     c.win_emu.wake_idle_vcpu();
                 }
                 return;
@@ -56,11 +70,26 @@ namespace sogen
                 return STATUS_SUCCESS;
             }
 
+            if (value.is_system)
+            {
+                return STATUS_INVALID_HANDLE;
+            }
+
             auto* handle_store = c.proc.get_handle_store(h);
             const auto* object = handle_store ? handle_store->get_object(h) : nullptr;
-            if (object && object->protect_from_close)
+            if (object && handle_store->attributes_of(h).protect_from_close)
             {
                 return STATUS_HANDLE_NOT_CLOSABLE;
+            }
+
+            if (value.type == handle_types::composition_surface)
+            {
+                auto* surface = c.proc.composition_surfaces.get(h);
+                if (surface && surface->ref_count == 1)
+                {
+                    c.proc.release_object(surface->binding.present_limit_semaphore);
+                    surface->binding = {};
+                }
             }
 
             if (value.type == handle_types::thread_state_change)
@@ -86,7 +115,7 @@ namespace sogen
                 auto* registration = c.proc.pcw_registrations.get(h);
                 if (registration && registration->ref_count == 1)
                 {
-                    io_completion_wait::release_handle_reference(c.proc, registration->completion_port);
+                    io_completion_wait::release_reference(c.proc, registration->completion_port);
                 }
             }
 
@@ -104,21 +133,23 @@ namespace sogen
                 auto* factory = c.proc.worker_factories.get(h);
                 if (factory && factory->ref_count == 1)
                 {
-                    io_completion_wait::release_handle_reference(c.proc, factory->io_completion_handle);
+                    io_completion_wait::release_reference(c.proc, factory->io_completion);
                 }
             }
 
             if (value.type == handle_types::device)
             {
                 auto* device = c.proc.devices.get(h);
-                if (device && device->ref_count == 1)
+                if (device && device->ref_count == 1 && device->is_last_file_reference())
                 {
-                    const auto* pipe = device->is_last_file_reference() ? device->get_internal_device<named_pipe>() : nullptr;
-                    if (pipe)
+                    device->cleanup(c.win_emu, c.proc.reference_of(h));
+                    if (const auto* pipe = device->get_internal_device<named_pipe>())
                     {
-                        device->cancel_io(c.win_emu, 0);
                         pipe->complete_waits_if_last_server_end(c.win_emu);
                     }
+                }
+                if (device && device->ref_count == 1)
+                {
                     device->release_references(c.proc);
                 }
             }
@@ -130,19 +161,32 @@ namespace sogen
                 {
                     port->get_internal_port()->release_sections(c.win_emu);
                     port->release_completion_port(c.proc);
-                    const auto port_key = static_cast<uint32_t>(h.bits & 0xFFFFFFFF);
-                    if (const auto views = c.proc.pending_alpc_reply_views.find(port_key); views != c.proc.pending_alpc_reply_views.end())
+                    const auto port_reference = c.proc.ports.reference_of(h);
+                    if (port_reference)
                     {
-                        for (const auto& view : views->second)
+                        if (const auto views = c.proc.pending_alpc_reply_views.find(port_reference->index);
+                            views != c.proc.pending_alpc_reply_views.end())
                         {
-                            c.win_emu.memory.release_memory(view[0], static_cast<size_t>(view[1]));
+                            for (const auto& view : views->second)
+                            {
+                                c.win_emu.memory.release_memory(view[0], static_cast<size_t>(view[1]));
+                            }
+                            c.proc.pending_alpc_reply_views.erase(views);
                         }
-                        c.proc.pending_alpc_reply_views.erase(views);
                     }
                 }
             }
 
-            auto closes_file = false;
+            if (value.type == handle_types::job)
+            {
+                if (auto* job = c.proc.jobs.get(h); job && job->ref_count == 1)
+                {
+                    process_context::terminate_job_processes(c.win_emu, *job);
+                    io_completion_wait::release_reference(c.proc, job->completion_port);
+                }
+            }
+
+            std::optional<object_reference> closed_file{};
             if (value.type == handle_types::file)
             {
                 auto* file = c.proc.files.get(h);
@@ -150,8 +194,9 @@ namespace sogen
                 {
                     // Whoever closes the handle a thread waits for a lock through waits too, as the I/O manager has it
                     // for an open whose requests come one after another.
-                    const auto waits_through = [h](const waiting_file_lock& waiting) {
-                        return !waiting.irp && waiting.synchronous && waiting.lock.owner == h;
+                    const auto owner = c.proc.reference_of(h);
+                    const auto waits_through = [owner](const waiting_file_lock& waiting) {
+                        return !waiting.irp && waiting.synchronous && waiting.lock.owner == owner;
                     };
                     if (std::ranges::any_of(c.proc.waiting_file_locks, waits_through))
                     {
@@ -164,8 +209,14 @@ namespace sogen
                     }
 
                     release_completion_association(c.proc, file->completion_association);
-                    byte_range_locks::forget_handle(c.proc, h);
-                    closes_file = true;
+
+                    for (auto& watch : file->change_watches)
+                    {
+                        io_completion_wait::release_reference(c.proc, watch.event);
+                    }
+
+                    byte_range_locks::forget_handle(c.proc, owner);
+                    closed_file = owner;
                 }
             }
 
@@ -214,12 +265,13 @@ namespace sogen
                     c.thread().await_host_condition = std::move(driver_has_closed);
                     c.win_emu.yield_thread(c.vcpu);
                 }
-                if (closes_file)
+                if (closed_file)
                 {
                     // What the file system does when the last handle of an open goes: the requests that wait for more
                     // locks of the open end, and those that waited for what the open had locked may have it.
                     byte_range_locks::end(
-                        c.win_emu, [h](const waiting_file_lock& waiting) { return waiting.lock.owner == h; }, STATUS_RANGE_NOT_LOCKED);
+                        c.win_emu, [owner = *closed_file](const waiting_file_lock& waiting) { return waiting.lock.owner == owner; },
+                        STATUS_RANGE_NOT_LOCKED);
                     c.win_emu.drivers.file_closed(h.bits);
                     byte_range_locks::settle(c.win_emu);
                 }
@@ -248,17 +300,137 @@ namespace sogen
             return STATUS_INVALID_HANDLE;
         }
 
-        NTSTATUS handle_NtDuplicateObject(const syscall_context& c, const handle source_process_handle, const handle source_handle,
-                                          const handle target_process_handle, const emulator_object<handle> target_handle,
-                                          const ACCESS_MASK desired_access, const ULONG handle_attributes, const ULONG options)
+        // Fails when a section handle would gain access its source does not have.
+        bool apply_requested_access(process_shared_object& shared, const ACCESS_MASK desired_access, const ULONG options)
         {
-            if (!c.proc.is_current_process_handle(source_process_handle) || !c.proc.is_current_process_handle(target_process_handle))
+            if (shared.kind != process_shared_object_kind::section)
+            {
+                return true;
+            }
+
+            const auto requested = (options & duplicate_same_access) ? shared.access : section::map_generic_access(desired_access);
+            if ((requested & ~shared.access) != 0)
+            {
+                return false;
+            }
+
+            shared.access = requested;
+            return true;
+        }
+
+        // ObDuplicateObject opens the same section object again, with an access of its own that cannot exceed the source's.
+        // Returns nothing for a handle that is not a section.
+        std::optional<NTSTATUS> duplicate_section(const syscall_context& c, const handle source_handle,
+                                                  const emulator_object<handle> target_handle, const ACCESS_MASK desired_access,
+                                                  const ULONG handle_attributes, const ULONG options)
+        {
+            if (!c.proc.sections.get(source_handle))
+            {
+                return std::nullopt;
+            }
+
+            const auto source_access = c.proc.section_access(source_handle);
+            const auto requested = (options & duplicate_same_access) ? source_access : section::map_generic_access(desired_access);
+            if ((requested & ~source_access) != 0)
+            {
+                return STATUS_ACCESS_DENIED;
+            }
+
+            const auto duplicate = c.proc.sections.duplicate(source_handle);
+            if (!duplicate)
+            {
+                return STATUS_INVALID_HANDLE;
+            }
+
+            (void)c.proc.sections.set_attributes(
+                *duplicate, duplicate_attributes(c.proc.sections.attributes_of(source_handle), handle_attributes, options));
+            (void)c.proc.sections.set_granted_access(*duplicate, requested);
+            target_handle.write_if_valid(*duplicate);
+            return STATUS_SUCCESS;
+        }
+
+        // Only sections, events and mutants cross processes: their state lives in host shared memory the other process can open.
+        NTSTATUS duplicate_across_processes(const syscall_context& c, process_manager& processes_ref, const handle source_process_handle,
+                                            const handle source_handle, const handle target_process_handle,
+                                            const emulator_object<handle> target_handle, const ACCESS_MASK desired_access,
+                                            const ULONG handle_attributes, const ULONG options)
+        {
+            auto* processes = &processes_ref;
+
+            if (c.proc.is_current_process_handle(source_process_handle))
+            {
+                const auto* target = c.proc.processes.get(target_process_handle);
+                if (!target || !target->process)
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+
+                const auto resolved_source = c.proc.resolve_object_pseudo_handle(source_handle, c.vcpu.active_thread);
+                auto shared = c.proc.share_object(resolved_source, c.win_emu.memory.can_alias_host_memory_anywhere());
+                if (!shared)
+                {
+                    return STATUS_NOT_SUPPORTED;
+                }
+
+                if (!apply_requested_access(*shared, desired_access, options))
+                {
+                    return STATUS_ACCESS_DENIED;
+                }
+
+                const auto attributes = duplicate_attributes({.inherit = shared->inherit, .protect_from_close = shared->protect_from_close},
+                                                             handle_attributes, options);
+                shared->inherit = attributes.inherit;
+                shared->protect_from_close = attributes.protect_from_close;
+                const auto installed = processes->install_object(target->process, *shared);
+                if (installed.error != process_error::none)
+                {
+                    return map_process_error(installed.error);
+                }
+
+                target_handle.write_if_valid(handle{.bits = installed.handle});
+                return STATUS_SUCCESS;
+            }
+
+            const auto* source = c.proc.processes.get(source_process_handle);
+            if (!source || !source->process)
+            {
+                return STATUS_INVALID_HANDLE;
+            }
+
+            if (!c.proc.is_current_process_handle(target_process_handle))
             {
                 return STATUS_NOT_SUPPORTED;
             }
 
-            const auto resolved_source_handle = c.proc.resolve_object_pseudo_handle(source_handle, c.vcpu.active_thread);
+            auto exported = processes->export_object(source->process, source_handle.bits);
+            if (exported.error != process_error::none)
+            {
+                return map_process_error(exported.error);
+            }
 
+            if (!apply_requested_access(exported.object, desired_access, options))
+            {
+                return STATUS_ACCESS_DENIED;
+            }
+
+            const auto attributes = duplicate_attributes(
+                {.inherit = exported.object.inherit, .protect_from_close = exported.object.protect_from_close}, handle_attributes, options);
+            exported.object.inherit = attributes.inherit;
+            exported.object.protect_from_close = attributes.protect_from_close;
+            const auto installed = c.proc.install_shared_object(exported.object);
+            if (!installed)
+            {
+                return STATUS_INSUFFICIENT_RESOURCES;
+            }
+
+            target_handle.write_if_valid(*installed);
+            return STATUS_SUCCESS;
+        }
+
+        NTSTATUS duplicate_in_process(const syscall_context& c, const handle resolved_source_handle,
+                                      const emulator_object<handle> target_handle, const ACCESS_MASK desired_access,
+                                      const ULONG handle_attributes, const ULONG options)
+        {
             if (c.proc.primary_token &&
                 (resolved_source_handle.value.type == handle_types::token || resolved_source_handle == CURRENT_PROCESS_TOKEN ||
                  resolved_source_handle == CURRENT_THREAD_TOKEN || resolved_source_handle == CURRENT_THREAD_EFFECTIVE_TOKEN))
@@ -270,22 +442,23 @@ namespace sogen
 
             if (resolved_source_handle.value.is_pseudo)
             {
-                target_handle.write(resolved_source_handle);
+                target_handle.write_if_valid(resolved_source_handle);
                 return STATUS_SUCCESS;
             }
 
             auto* store = c.proc.get_handle_store(resolved_source_handle);
+            const auto attributes = duplicate_attributes(store ? store->attributes_of(resolved_source_handle) : sogen::handle_attributes{},
+                                                         handle_attributes, options);
+
             if (const auto* source = c.proc.devices.get(resolved_source_handle))
             {
                 if (source->get_internal_device<named_pipe>())
                 {
-                    auto duplicate = source->duplicate((options & duplicate_same_access) ? source->granted_access : desired_access,
-                                                       (handle_attributes & OBJ_INHERIT) != 0);
-                    target_handle.write(c.proc.devices.store(std::move(duplicate)));
-                    if (options & duplicate_close_source)
-                    {
-                        return handle_NtClose(c, resolved_source_handle);
-                    }
+                    auto duplicate =
+                        source->duplicate((options & duplicate_same_access) ? source->granted_access : desired_access, attributes.inherit);
+                    const auto new_handle = c.proc.devices.store(std::move(duplicate));
+                    (void)c.proc.devices.set_attributes(new_handle, attributes);
+                    target_handle.write_if_valid(new_handle);
                     return STATUS_SUCCESS;
                 }
             }
@@ -294,14 +467,95 @@ namespace sogen
                 return STATUS_NOT_SUPPORTED;
             }
 
+            if (const auto status = duplicate_section(c, resolved_source_handle, target_handle, desired_access, handle_attributes, options))
+            {
+                return *status;
+            }
+
             const auto new_handle = store->duplicate(resolved_source_handle);
             if (!new_handle)
             {
                 return STATUS_INVALID_HANDLE;
             }
 
-            target_handle.write(*new_handle);
+            (void)store->set_attributes(*new_handle, attributes);
+            target_handle.write_if_valid(*new_handle);
             return STATUS_SUCCESS;
+        }
+
+        // NtDuplicateObject references the source process first, and the target process only when TargetProcessHandle is
+        // not NULL: a NULL one duplicates nothing, which leaves ObDuplicateObject only the source close. A NULL
+        // TargetHandle is not that form, as Windows passes its own output slot and only skips copying the duplicate out.
+        NTSTATUS duplicate_object(const syscall_context& c, const handle source_process_handle, const handle source_handle,
+                                  const handle target_process_handle, const emulator_object<handle> target_handle,
+                                  const ACCESS_MASK desired_access, const ULONG handle_attributes, const ULONG options)
+        {
+            const auto local_source = c.proc.is_current_process_handle(source_process_handle);
+            if (!local_source)
+            {
+                const auto* source = c.proc.processes.get(source_process_handle);
+                if (!source || !source->process)
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+            }
+
+            if (target_process_handle.bits == 0)
+            {
+                return STATUS_SUCCESS;
+            }
+
+            if (local_source && c.proc.is_current_process_handle(target_process_handle))
+            {
+                return duplicate_in_process(c, c.proc.resolve_object_pseudo_handle(source_handle, c.vcpu.active_thread), target_handle,
+                                            desired_access, handle_attributes, options);
+            }
+
+            auto* processes = c.win_emu.processes();
+            if (!processes)
+            {
+                return STATUS_NOT_SUPPORTED;
+            }
+
+            return duplicate_across_processes(c, *processes, source_process_handle, source_handle, target_process_handle, target_handle,
+                                              desired_access, handle_attributes, options);
+        }
+
+        void close_duplicate_source(const syscall_context& c, const handle source_process_handle, const handle source_handle)
+        {
+            if (c.proc.is_current_process_handle(source_process_handle))
+            {
+                const auto resolved = c.proc.resolve_object_pseudo_handle(source_handle, c.vcpu.active_thread);
+                if (!resolved.value.is_system)
+                {
+                    std::ignore = handle_NtClose(c, resolved);
+                }
+                return;
+            }
+
+            auto* processes = c.win_emu.processes();
+            const auto* source = processes ? c.proc.processes.get(source_process_handle) : nullptr;
+            if (source && source->process)
+            {
+                std::ignore = processes->close_handle(source->process, source_handle.bits);
+            }
+        }
+
+        // ObDuplicateObject closes the source in its own process whatever the duplication returned, and ignores what the
+        // close itself reports, so a protected source no longer fails a duplication that succeeded.
+        NTSTATUS handle_NtDuplicateObject(const syscall_context& c, const handle source_process_handle, const handle source_handle,
+                                          const handle target_process_handle, const emulator_object<handle> target_handle,
+                                          const ACCESS_MASK desired_access, const ULONG handle_attributes, const ULONG options)
+        {
+            const auto status = duplicate_object(c, source_process_handle, source_handle, target_process_handle, target_handle,
+                                                 desired_access, handle_attributes, options);
+
+            if (options & duplicate_close_source)
+            {
+                close_duplicate_source(c, source_process_handle, source_handle);
+            }
+
+            return status;
         }
 
         std::u16string get_type_name(const handle_types::type type)
@@ -366,6 +620,12 @@ namespace sogen
                                       const OBJECT_INFORMATION_CLASS object_information_class, const emulator_pointer object_information,
                                       const ULONG object_information_length, const emulator_object<ULONG> return_length)
         {
+            if (static_cast<uint32_t>(object_information_class) >= MaxObjectInfoClass)
+            {
+                c.win_emu.log.error("Unsupported NtQueryObject info class: 0x%X\n", static_cast<uint32_t>(object_information_class));
+                return STATUS_INVALID_INFO_CLASS;
+            }
+
             const auto effective_handle = c.proc.resolve_object_pseudo_handle(handle, c.vcpu.active_thread);
 
             if (object_information_class == ObjectNameInformation)
@@ -529,7 +789,8 @@ namespace sogen
                     break;
                 }
                 case handle_types::process: {
-                    if (!c.proc.processes.get(effective_handle))
+                    if (effective_handle != STEAM_PROCESS_HANDLE && effective_handle != PARENT_PROCESS_HANDLE &&
+                        !c.proc.processes.get(effective_handle))
                     {
                         return STATUS_INVALID_HANDLE;
                     }
@@ -761,8 +1022,9 @@ namespace sogen
                     c.emu, object_information, object_information_length, return_length, [&](OBJECT_HANDLE_FLAG_INFORMATION& info) {
                         auto* store = c.proc.get_handle_store(effective_handle);
                         const auto* object = store ? store->get_object(effective_handle) : nullptr;
-                        info.Inherit = object && object->inherit;
-                        info.ProtectFromClose = object && object->protect_from_close;
+                        const auto attributes = store ? store->attributes_of(effective_handle) : handle_attributes{};
+                        info.Inherit = object && attributes.inherit;
+                        info.ProtectFromClose = object && attributes.protect_from_close;
                     });
             }
 
@@ -774,7 +1036,8 @@ namespace sogen
         template <typename Store>
         void collect_wait32_candidate(Store& store, const uint32_t id, std::optional<handle>& resolved, uint32_t& candidate_count)
         {
-            if (!store.get_by_index(id))
+            const auto candidate = store.handle_for_id(id);
+            if (candidate.bits == 0)
             {
                 return;
             }
@@ -782,7 +1045,7 @@ namespace sogen
             ++candidate_count;
             if (!resolved)
             {
-                resolved = store.make_handle(id);
+                resolved = candidate;
             }
         }
 
@@ -839,6 +1102,59 @@ namespace sogen
             return resolved;
         }
 
+        // ObWaitForMultipleObjects sorts a WaitAll's wait objects once every handle is referenced and fails if one is named
+        // twice, through one handle or two.
+        bool names_an_object_twice(const syscall_context& c, const std::vector<handle>& handles)
+        {
+            // A child process or thread can have several objects here (NtCreateUserProcess and the debug events each make
+            // one), so it is told apart by its process and thread ID; a handle without a store by its value.
+            enum class waited_on : uint8_t
+            {
+                object,
+                handle_value,
+                child_process,
+                child_thread,
+            };
+
+            std::vector<std::tuple<waited_on, uint64_t, uint64_t>> objects{};
+            objects.reserve(handles.size());
+            for (const auto h : handles)
+            {
+                const auto* process = h.value.type == handle_types::process ? c.proc.processes.get(h) : nullptr;
+                const auto* thread = h.value.type == handle_types::managed_thread ? c.proc.managed_threads.get(h) : nullptr;
+                if (process && process->process)
+                {
+                    objects.emplace_back(waited_on::child_process, process->process.value, 0);
+                }
+                else if (thread)
+                {
+                    objects.emplace_back(waited_on::child_thread, thread->process.value, thread->thread_id);
+                }
+                else
+                {
+                    auto* store = c.proc.get_handle_store(h);
+                    const auto* object = store ? store->get_object(h) : nullptr;
+                    objects.emplace_back(object ? waited_on::object : waited_on::handle_value,
+                                         object ? reinterpret_cast<uintptr_t>(object) : h.bits, 0);
+                }
+            }
+
+            std::ranges::sort(objects);
+            return std::ranges::adjacent_find(objects) != objects.end();
+        }
+
+        // The wait keeps the objects by identity, so closing or reusing a handle value it was entered with cannot detach it.
+        std::vector<object_reference> reference_wait_objects(const syscall_context& c, const std::vector<handle>& handles)
+        {
+            std::vector<object_reference> references{};
+            references.reserve(handles.size());
+            for (const auto h : handles)
+            {
+                references.push_back(c.proc.reference_of(h));
+            }
+            return references;
+        }
+
         NTSTATUS validate_wait_handle(const syscall_context& c, const handle h)
         {
             const auto validate_handle_in_store = [&](auto& store) -> NTSTATUS {
@@ -859,7 +1175,8 @@ namespace sogen
             }
             case handle_types::process:
                 // The synthetic Steam process never signals, so a liveness wait times out ("alive").
-                return (h == STEAM_PROCESS_HANDLE || c.proc.processes.get(h)) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
+                return (h == STEAM_PROCESS_HANDLE || h == PARENT_PROCESS_HANDLE || c.proc.processes.get(h)) ? STATUS_SUCCESS
+                                                                                                            : STATUS_INVALID_HANDLE;
 
             case handle_types::managed_thread:
                 return validate_handle_in_store(c.proc.managed_threads);
@@ -933,9 +1250,16 @@ namespace sogen
 
         NTSTATUS handle_NtCompareObjects(const syscall_context& c, const handle first, const handle second)
         {
-            const auto first_resolved = c.proc.resolve_object_pseudo_handle(first, c.vcpu.active_thread);
-            const auto second_resolved = c.proc.resolve_object_pseudo_handle(second, c.vcpu.active_thread);
-            return (first_resolved == second_resolved) ? STATUS_SUCCESS : STATUS_NOT_SAME_OBJECT;
+            // ObReferenceObjectByHandle on both and compare the objects: a duplicate or a second open of one object is the
+            // same object even though its handle value differs.
+            const auto first_reference = c.proc.reference_of(c.proc.resolve_object_pseudo_handle(first, c.vcpu.active_thread));
+            const auto second_reference = c.proc.reference_of(c.proc.resolve_object_pseudo_handle(second, c.vcpu.active_thread));
+            if (!first_reference || !second_reference)
+            {
+                return STATUS_INVALID_HANDLE;
+            }
+
+            return (first_reference == second_reference) ? STATUS_SUCCESS : STATUS_NOT_SAME_OBJECT;
         }
 
         DWORD handle_NtUserMsgWaitForMultipleObjectsEx(const syscall_context& c, const ULONG count, const emulator_object<handle> handles,
@@ -961,7 +1285,9 @@ namespace sogen
             t.await_objects = {};
             t.await_any = false;
             t.await_msg_mask = {};
+            t.await_msg_ready_status = {};
             t.await_time = {};
+            t.await_time_absolute = false; // the timeout is milliseconds, an interval
 
             std::vector<handle> wait_handles{};
             wait_handles.reserve(count);
@@ -982,7 +1308,7 @@ namespace sogen
                 wait_handles.push_back(h);
             }
 
-            t.await_objects = std::move(wait_handles);
+            t.await_objects = reference_wait_objects(c, wait_handles);
             t.await_any = !wait_all;
             if (wake_mask != 0)
             {
@@ -1060,12 +1386,20 @@ namespace sogen
                 wait_handles.push_back(h);
             }
 
-            t.await_objects = std::move(wait_handles);
+            if (wait_type == WaitAll && names_an_object_twice(c, wait_handles))
+            {
+                t.await_time = {};
+                return STATUS_INVALID_PARAMETER_MIX;
+            }
+
+            t.await_objects = reference_wait_objects(c, wait_handles);
             t.await_any = wait_type == WaitAny;
 
             if (timeout.value() && !t.await_time.has_value())
             {
-                t.await_time = utils::convert_delay_interval_to_time_point(c.win_emu.clock(), timeout.read());
+                const auto due = timeout.read();
+                t.await_time = utils::convert_delay_interval_to_time_point(c.win_emu.clock(), due);
+                t.await_time_absolute = utils::is_absolute_due_time(due);
             }
 
             return wait_or_yield(c, alertable);
@@ -1118,12 +1452,20 @@ namespace sogen
                 wait_handles.push_back(*h);
             }
 
-            t.await_objects = std::move(wait_handles);
+            if (wait_type == WaitAll && names_an_object_twice(c, wait_handles))
+            {
+                t.await_time = {};
+                return STATUS_INVALID_PARAMETER_MIX;
+            }
+
+            t.await_objects = reference_wait_objects(c, wait_handles);
             t.await_any = wait_type == WaitAny;
 
             if (timeout.value() && !t.await_time.has_value())
             {
-                t.await_time = utils::convert_delay_interval_to_time_point(c.win_emu.clock(), timeout.read());
+                const auto due = timeout.read();
+                t.await_time = utils::convert_delay_interval_to_time_point(c.win_emu.clock(), due);
+                t.await_time_absolute = utils::is_absolute_due_time(due);
             }
 
             return wait_or_yield(c, alertable);
@@ -1140,12 +1482,15 @@ namespace sogen
             }
 
             auto& t = c.thread();
-            t.await_objects = {resolved_handle};
-            t.await_any = false;
+            t.await_objects = {c.proc.reference_of(resolved_handle)};
+            // KeWaitForSingleObject waits with WaitAny, so KeSetEvent ends the wait right away.
+            t.await_any = true;
 
             if (timeout.value() && !t.await_time.has_value())
             {
-                t.await_time = utils::convert_delay_interval_to_time_point(c.win_emu.clock(), timeout.read());
+                const auto due = timeout.read();
+                t.await_time = utils::convert_delay_interval_to_time_point(c.win_emu.clock(), due);
+                t.await_time_absolute = utils::is_absolute_due_time(due);
             }
 
             return wait_or_yield(c, alertable);
@@ -1209,8 +1554,7 @@ namespace sogen
 
             const emulator_object<OBJECT_HANDLE_FLAG_INFORMATION> info{c.emu, object_information};
             const auto flags = info.read();
-            object->inherit = flags.Inherit != 0;
-            object->protect_from_close = flags.ProtectFromClose != 0;
+            store->set_attributes(effective_handle, {.inherit = flags.Inherit != 0, .protect_from_close = flags.ProtectFromClose != 0});
 
             return STATUS_SUCCESS;
         }

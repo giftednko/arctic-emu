@@ -35,6 +35,7 @@ namespace sogen
 
             sent_size recv(std::span<std::byte> data) override;
             sent_size recvfrom(address& source, std::span<std::byte> data) override;
+            sent_size peek(std::span<std::byte> data) override;
 
             const socket& get() const
             {
@@ -46,6 +47,7 @@ namespace sogen
 
             socket socket_{};
             bool loopback_only_{};
+            bool listening_{};
         };
     }
 

@@ -24,7 +24,7 @@ namespace sogen
 
             virtual std::unique_ptr<i_socket> create_socket(int af, int type, int protocol);
             virtual int poll_sockets(std::span<poll_entry> entries);
-            std::vector<address> get_local_addresses(int family) const;
+            virtual std::vector<address> get_local_addresses(int family);
             std::vector<size_t> sort_addresses(std::span<address> addresses) const;
 
             virtual bool uses_host_io() const

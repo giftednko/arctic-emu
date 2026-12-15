@@ -12,8 +12,8 @@ namespace sogen::syscalls
     NTSTATUS handle_NtSetInformationFile(const syscall_context&, handle, emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>>, uint64_t,
                                          ULONG, FILE_INFORMATION_CLASS);
     NTSTATUS handle_NtTerminateProcess(const syscall_context&, handle, NTSTATUS);
-    NTSTATUS handle_NtRaiseHardError(const syscall_context&, NTSTATUS, ULONG, emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>>,
-                                     uint64_t, HARDERROR_RESPONSE_OPTION, emulator_object<HARDERROR_RESPONSE>);
+    NTSTATUS handle_NtRaiseHardError(const syscall_context&, NTSTATUS, ULONG, ULONG, uint64_t, HARDERROR_RESPONSE_OPTION,
+                                     emulator_object<HARDERROR_RESPONSE>);
     NTSTATUS handle_NtRaiseException(const syscall_context&, emulator_object<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>>,
                                      emulator_object<CONTEXT64>, BOOLEAN);
 }
@@ -198,15 +198,21 @@ namespace sogen::test
         EXPECT_EQ(value->counter_name.front(), '{');
         f.emu.emu().write_memory<uint16_t>(f.memory + 0x800, u'!');
         EXPECT_EQ(value->counter_name.front(), '{');
-        EXPECT_TRUE(f.emu.process.io_completions.get(f.port)->queue.empty());
-        EXPECT_EQ(f.emu.process.io_completions.get(f.port)->ref_count, 3u);
+        // The port outlives its handle through the registration, so it is looked at as the object it is.
+        const auto port_reference = f.emu.process.reference_of(f.port);
+        const auto port = [&] { return f.emu.process.io_completions.get_by_index(port_reference.index); };
+        ASSERT_NE(port(), nullptr);
+        EXPECT_TRUE(port()->queue.empty());
+        EXPECT_EQ(port()->ref_count, 3u);
         EXPECT_EQ(syscalls::handle_NtClose(f.context(), f.file), STATUS_SUCCESS);
         EXPECT_EQ(syscalls::handle_NtClose(f.context(), f.port), STATUS_SUCCESS);
-        EXPECT_EQ(f.emu.process.io_completions.get(f.port)->ref_count, 1u);
-        ASSERT_TRUE(f.emu.process.pcw_registrations.duplicate(registration));
+        ASSERT_NE(port(), nullptr);
+        EXPECT_EQ(port()->ref_count, 1u);
+        const auto second = f.emu.process.pcw_registrations.duplicate(registration);
+        ASSERT_TRUE(second);
         EXPECT_EQ(syscalls::handle_NtClose(f.context(), registration), STATUS_SUCCESS);
         EXPECT_EQ(f.emu.process.io_completions.size(), 1u);
-        EXPECT_EQ(syscalls::handle_NtClose(f.context(), registration), STATUS_SUCCESS);
+        EXPECT_EQ(syscalls::handle_NtClose(f.context(), *second), STATUS_SUCCESS);
         EXPECT_EQ(f.emu.process.io_completions.size(), 0u);
         EXPECT_EQ(f.emu.process.pcw_registrations.size(), 0u);
         EXPECT_EQ(syscalls::handle_NtClose(f.context(), registration), STATUS_INVALID_HANDLE);
@@ -341,12 +347,13 @@ namespace sogen::test
     {
         endpoint_fixture f;
         ASSERT_EQ(f.open(), STATUS_SUCCESS);
-        ASSERT_TRUE(f.emu.process.devices.duplicate(f.opened_handle()).has_value());
+        const auto second = f.emu.process.devices.duplicate(f.opened_handle());
+        ASSERT_TRUE(second.has_value());
         EXPECT_EQ(f.close(), STATUS_SUCCESS);
         EXPECT_EQ(f.requests.size(), 1u);
         EXPECT_EQ(f.registration->active_files, 1u);
         f.cleanup_status = STATUS_ACCESS_DENIED;
-        EXPECT_EQ(f.close(), STATUS_SUCCESS);
+        EXPECT_EQ(syscalls::handle_NtClose(f.context(), *second), STATUS_SUCCESS);
         ASSERT_EQ(f.requests.size(), 3u);
         EXPECT_EQ(f.requests[1].operation, device_endpoint_operation::cleanup);
         EXPECT_EQ(f.requests[2].operation, device_endpoint_operation::close);
@@ -383,7 +390,7 @@ namespace sogen::test
         request.output_buffer = f.memory + 0x900;
         request.output_buffer_length = 53;
         request.io_status_block = {f.emu.emu(), f.memory + 0x100};
-        request.event = notification;
+        request.event = f.emu.process.reference_of(notification);
         auto* device = f.emu.process.devices.get(f.opened_handle());
         ASSERT_EQ(device->execute_ioctl(f.emu, request), STATUS_SUCCESS);
         ASSERT_EQ(f.requests.size(), 2u);
@@ -391,7 +398,7 @@ namespace sogen::test
         EXPECT_EQ(f.requests[1].output_buffer, request.output_buffer);
         EXPECT_EQ(f.requests[1].context, 17u);
         EXPECT_EQ(request.io_status_block.read().Information, 7u);
-        EXPECT_TRUE(f.emu.process.events.get(notification)->signaled);
+        EXPECT_TRUE(f.emu.process.events.get(notification)->is_signaled());
         EXPECT_EQ(f.close(), STATUS_SUCCESS);
     }
 
@@ -469,9 +476,9 @@ namespace sogen::test
             };
             if (hard_error)
             {
-                EXPECT_EQ(syscalls::handle_NtRaiseHardError(f.context(), STATUS_FAIL_FAST_EXCEPTION, 0, {f.emu.emu(), nullptr}, 0, OptionOk,
-                                                            {f.emu.emu(), nullptr}),
-                          STATUS_SUCCESS);
+                EXPECT_EQ(
+                    syscalls::handle_NtRaiseHardError(f.context(), STATUS_FAIL_FAST_EXCEPTION, 0, 0, 0, OptionOk, {f.emu.emu(), nullptr}),
+                    STATUS_SUCCESS);
             }
             else
             {

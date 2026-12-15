@@ -1,10 +1,6 @@
-#include "emulation_test_utils.hpp"
+#include "std_include.hpp"
 
 #include <registry/registry_file.hpp>
-#include <syscall_utils.hpp>
-
-#include <atomic>
-#include <fstream>
 
 namespace sogen::syscalls
 {
@@ -812,6 +808,48 @@ namespace sogen::test
         EXPECT_EQ(*name, "{child}");
     }
 
+    TEST_F(RegistryFileTest, OpensSubKeysOfAnOpenKeyAsTheirFullPathsDo)
+    {
+        ASSERT_TRUE(registry().create_key(uR"(\Registry\Machine\System\ControlSet001\Control\ComputerName\ComputerName)").has_value());
+        ASSERT_TRUE(registry().create_key(uR"(\Registry\Machine\Software\Classes\Wow6432Node\Vendor)").has_value());
+        registry().delete_key(get_key(profile_path));
+        ASSERT_TRUE(registry().create_key(std::filesystem::path{profile_path}).has_value());
+
+        struct sub_key_open
+        {
+            std::u16string_view parent;
+            std::u16string_view relative_path;
+            bool exists;
+        };
+
+        constexpr std::array opens{
+            sub_key_open{uR"(\Registry\Machine\System\ControlSet001)", uR"(CONTROL\productoptions)", true},
+            sub_key_open{uR"(\Registry\Machine\System\ControlSet001\Control)", uR"(ComputerName\ActiveComputerName)", true},
+            sub_key_open{uR"(\Registry\Machine\Software)", u"Wow6432Node/Classes/Vendor", true},
+            sub_key_open{uR"(\Registry\User)", u".Default", true},
+            sub_key_open{uR"(\Registry\Machine)", uR"(System\ControlSet001\Control)", true},
+            sub_key_open{uR"(\Registry\Machine\System\ControlSet001)", uR"(..\..\Software\Microsoft)", true},
+            sub_key_open{profile_list_path, u"Profile", true},
+            sub_key_open{profile_list_path, u"Missing", false},
+        };
+
+        for (const auto& open : opens)
+        {
+            SCOPED_TRACE(u16_to_u8(std::u16string{open.parent} + u" + " + std::u16string{open.relative_path}));
+            const auto by_parent = registry().get_sub_key(get_key(open.parent), open.relative_path);
+            const auto by_full_path = registry().get_key(utils::path_key{std::filesystem::path{open.parent} / open.relative_path});
+
+            ASSERT_EQ(by_full_path.has_value(), open.exists);
+            ASSERT_EQ(by_parent.has_value(), open.exists);
+            if (open.exists)
+            {
+                EXPECT_EQ(by_parent->hive, by_full_path->hive);
+                EXPECT_EQ(by_parent->path, by_full_path->path);
+                EXPECT_EQ(by_parent->generation, by_full_path->generation);
+            }
+        }
+    }
+
     TEST_F(RegistryFileTest, CreateKeyIsIdempotent)
     {
         const std::filesystem::path path{uR"(\Registry\Machine\Software\Vendor\Once)"};
@@ -823,6 +861,23 @@ namespace sogen::test
         const auto second = registry().create_key(path);
         ASSERT_TRUE(second.has_value());
         EXPECT_TRUE(registry().get_value(*second, "Keep").has_value());
+    }
+
+    TEST_F(RegistryFileTest, OpensHiveRootsByName)
+    {
+        for (const auto* name : {uR"(\Registry\Machine\System)", uR"(\REGISTRY\MACHINE\SYSTEM\)"})
+        {
+            const auto root = registry().get_key(utils::path_key{std::filesystem::path{name}});
+            ASSERT_TRUE(root.has_value()) << u16_to_u8(name);
+            EXPECT_TRUE(registry_manager::is_root_key(*root));
+            ASSERT_EQ(1u, registry().get_sub_key_count(*root));
+            EXPECT_EQ("ControlSet001", registry().get_sub_key_name(*root, 0).value_or(""));
+        }
+
+        const auto software = registry().create_key(uR"(\Registry\Machine\Software)");
+        ASSERT_TRUE(software.has_value());
+        ASSERT_EQ(1u, registry().get_sub_key_count(*software));
+        EXPECT_EQ("Microsoft", registry().get_sub_key_name(*software, 0).value_or(""));
     }
 
     TEST_F(RegistryFileTest, RejectsKeyOutsideAnyLoadedHive)
@@ -1064,6 +1119,18 @@ namespace sogen::test
         handle reopened{};
         EXPECT_EQ(STATUS_SUCCESS, this->open_key(uR"(\Registry\Machine\Software)", reopened));
         EXPECT_EQ(STATUS_SUCCESS, this->open_key(profile_list_path, reopened));
+    }
+
+    TEST_F(RegistrySyscallTest, HiveRootsOpenRelativeToTheMachineKey)
+    {
+        handle machine{};
+        ASSERT_EQ(STATUS_SUCCESS, this->open_key(uR"(\Registry\Machine)", machine));
+
+        handle software{};
+        ASSERT_EQ(STATUS_SUCCESS, this->open_key(u"SOFTWARE", software, machine));
+
+        handle microsoft{};
+        EXPECT_EQ(STATUS_SUCCESS, this->open_key(u"Microsoft", microsoft, software));
     }
 
     TEST_F(RegistrySyscallTest, DeletedKeyHandleTagsCanStillBeSetAndQueried)
@@ -1342,6 +1409,31 @@ namespace sogen::test
         ASSERT_EQ(STATUS_SUCCESS, this->query_information(profile_list, KeyFullInformation, 0x100, output, result_length));
         EXPECT_EQ(0u, read_header<KEY_FULL_INFORMATION>(output).SubKeys);
         EXPECT_EQ(profile_class_size, read_header<KEY_FULL_INFORMATION>(output).MaxClassLength);
+    }
+
+    TEST_F(RegistrySyscallTest, FullInformationReportsTheLongestValueNameAndDataAmongTheValuesTheKeyHas)
+    {
+        const auto path = uR"(\Registry\Machine\System\CurrentControlSet\Control\ProductOptions)";
+        const auto key = this->emu->registry.get_key(utils::path_key{path});
+        ASSERT_TRUE(key.has_value());
+
+        constexpr std::string_view overlay_only_name = "OverlayOnlyValueWithTheLongestName";
+        const auto replacement_size = big_data_segment_size + 0x1000;
+        ASSERT_TRUE(this->emu->registry.delete_value(*key, "ProductPolicy"));
+        this->emu->registry.set_value(*key, "Pair", REG_BINARY, std::vector<std::byte>(replacement_size));
+        this->emu->registry.set_value(*key, std::string{overlay_only_name}, REG_DWORD, std::vector<std::byte>(sizeof(DWORD)));
+
+        handle product_options{};
+        ASSERT_EQ(STATUS_SUCCESS, this->open_key(path, product_options));
+
+        std::vector<std::byte> output{};
+        ULONG result_length{};
+        ASSERT_EQ(STATUS_SUCCESS, this->query_information(product_options, KeyFullInformation, 0x100, output, result_length));
+
+        const auto info = read_header<KEY_FULL_INFORMATION>(output);
+        EXPECT_EQ(2u, info.Values);
+        EXPECT_EQ(overlay_only_name.size() * sizeof(char16_t), info.MaxValueNameLength);
+        EXPECT_EQ(replacement_size, info.MaxValueDataLength);
     }
 
     TEST_F(RegistrySyscallTest, NodeInformationPlacesTheClassAtTheNextUlongAfterTheNameC6C8)

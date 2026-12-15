@@ -10,7 +10,7 @@ Arctic is based on [Sogen](https://github.com/momo5502/sogen) by momo5502 and th
 
 Instead of reimplementing thousands of OS APIs, Arctic emulates binaries at CPU and syscall level and runs the **real system DLLs**, so behavior closely matches the real OS.
 
-Every instruction, memory access and API call can be hooked, inspected or rewritten, runs are fully deterministic, and the entire emulator state can be snapshotted and restored.
+Instructions, memory accesses, syscalls and API calls can be hooked, inspected or rewritten (the available hooks depend on the backend), runs can be made reproducible, and emulator state can be snapshotted and restored. Sogen is written in C++ and runs on the [CPU backend](#backends) that fits your use case, from full software emulation to hardware virtualization.
 
 Built in C++ and powered by the CPU backend of your choice:
 
@@ -23,21 +23,47 @@ Built in C++ and powered by the CPU backend of your choice:
 ## Key Features
 
 - **Real system DLLs**: runs the actual ntdll, kernel32 and user32, not reimplemented stubs
-- **Hook & rewrite**: intercept and change memory, instructions, syscalls and API calls
+- **Hook and rewrite**: intercept and change memory, instructions, syscalls and API calls
 - **Faithful Windows internals**: PE loading (relocations, TLS), Windows memory types, SEH, threading, the registry, filesystem and networking
 - **Kernel drivers**: load `.sys` drivers and talk to their devices through `CreateFile`, `DeviceIoControl`, `ReadFile` and `WriteFile`; they run in ring 0, in the kernel half of the address space, and find the kernel's structures where Windows has them ([docs/kernel-drivers.md](docs/kernel-drivers.md))
 - **Hard to detect**: the program runs in ring 3 on a machine that exists - one processor model, one board, one disk, one network adapter, described the same everywhere it is asked; `--stealth` adds a virtual clock and a populated system ([docs/stealth.md](docs/stealth.md))
 - **Snapshot & restore**: full state serialization, fast in-memory snapshots and minidump loading
 - **Runs everywhere**: Windows, Linux, macOS, Android, iOS and the browser, on x86-64 and arm64
-- **Deterministic**: every run is reproducible, down to the instruction
+- **Reproducible**: `--reproducible` stubs clocks and other sources of nondeterminism where the backend supports it
+- **Multiple backends**: choose between isolation, speed and analysis depth per use case, see [Backends](#backends)
 
 ## Debugging
 
 Debug with the tools you already know, like IDA Pro or GDB, over the GDB protocol. The debugger runs at the emulator level, outside the process, so it stays invisible to anti-debug checks.
 
-## Run Games in a Sandbox
+## GUI Apps and Games
 
 Native GUI apps run, with working windows, dialogs and controls. GPU paravirtualization enables 3D acceleration on your real GPU, while the Hyper-V backend runs the code natively on your CPU. Direct3D 8/9/10/11 titles run through [DXVK](https://github.com/doitsujin/dxvk), which translates Direct3D to Vulkan on top of the GPU bridge.
+
+## Backends
+
+Each backend trades off three properties:
+
+- **Security**: whether guest memory is isolated from the Arctic host process.
+- **Speed**: how guest code is executed.
+- **Analysis**: suitability for fine-grained instrumentation that the guest cannot observe. Hook availability alone does not imply transparency: hypervisor backends rely on traps and page protection that the guest can notice.
+
+| Backend | Description | Security | Speed | Analysis |
+| --- | --- | --- | --- | --- |
+| [Unicorn](https://github.com/unicorn-engine/unicorn) | CPU emulator built on QEMU's code translation. Available on all platforms. | 🟢 Software-isolated | 🔴 Emulated | 🟢 Fine-grained hooks |
+| [icicle](https://github.com/icicle-emu/icicle-emu) | Rust CPU emulator with a JIT, designed for fuzzing. Available on all platforms in Rust-enabled builds. | 🟢 Software-isolated | 🔴 JIT-emulated | 🟢 Fine-grained hooks |
+| [WHP](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/hypervisor-platform) (Hyper-V) | Windows Hypervisor Platform: runs guest code in a Hyper-V partition. Available on Windows. | 🟢 Hardware-isolated | 🟢 Native | 🔴 Selective hooks |
+| [KVM](docs/kvm-backend.md) | Linux kernel hypervisor: runs guest code in a virtual machine. Available on x86-64 Linux. | 🟢 Hardware-isolated | 🟢 Native | 🔴 Syscall and CPU traps |
+| [Hypervisor.framework](docs/hvf-backend.md) | Apple's hypervisor API: runs guest code in a virtual machine. Available on macOS. | 🟢 Hardware-isolated for native guests | 🟢 Native | 🔴 Selective execution hooks |
+| [Umi](docs/umi-backend.md) | Same-ISA binary translator: runs guest code natively inside the Arctic process. Available on x86-64 Windows and Linux in Rust-enabled builds. | 🔴 Shared address space | 🟢 Translated native code | 🟡 Execution and CPU hooks; more planned |
+| [FEX](docs/fex-backend.md) | Binary translator from x86 and x86-64 to ARM64, inside the Arctic process. Available on Apple Silicon and Android. | 🔴 Shared address space | 🟢 JIT-translated | 🟡 Execution and CPU hooks |
+| [seccomp](docs/seccomp-backend.md) | Runs ARM64 guest code directly in the Arctic process and traps syscalls with seccomp. Available on ARM64 Linux and Android. | 🔴 Shared address space | 🟢 Native | 🟡 Execution hooks |
+
+🟢 well suited · 🟡 limited · 🔴 not suited
+
+In short: use Unicorn or icicle for detailed analysis, WHP, KVM or Hypervisor.framework for hardware-isolated execution at native speed, and Umi, FEX or seccomp when speed matters and sharing the host address space is acceptable. Heavy instrumentation, such as a hook on every instruction, slows down any backend.
+
+Select a backend with `--backend <name>` in the analyzer or `backend=` in the Python bindings. Backends that share the host address space are not a sandbox: use an isolated backend for code you do not trust. The backend docs in [docs](docs) list the exact hook support and limitations of each one.  
 
 ## Python Bindings
 
@@ -88,7 +114,7 @@ cmake --preset=vs2022
 
 4\. Get an emulation root: download Sogen's [ready-made root](https://sogen.dev/root.zip), or create a registry dump by running [grab-registry.bat](src/tools/grab-registry.bat) as administrator and place it in the artifacts folder next to `arctic.exe`
 
-5\. Run the program of your choice:
+5\. Run a program:
 
 ```bash
 arctic.exe -e C:\path\to\root C:\example.exe
@@ -118,7 +144,7 @@ program can and cannot tell, and for the detection sample that measures it.
 
 Windows ARM64 executables run the same way, from an emulation root created with [create-root.bat](src/tools/create-root.bat) on a Windows ARM64 machine. They run on WHP on Windows ARM64, on Hypervisor.framework on Apple Silicon and on Unicorn elsewhere.
 
-`--backend` overrides environment-based selection. Outside Windows ARM64, where Unicorn's ARM64 backend is not built, `EMULATOR_UNICORN=1` runs ARM64 guests on Unicorn instead of the hypervisor.
+`--backend` overrides environment-based selection (see [Backends](#backends)). Outside Windows ARM64, where Unicorn's ARM64 backend is not built, `EMULATOR_UNICORN=1` runs ARM64 guests on Unicorn instead of the hypervisor.
 
 ## macOS Programs (Rudimentary)
 

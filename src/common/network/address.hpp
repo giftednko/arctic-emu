@@ -44,7 +44,6 @@ namespace sogen::network
     {
       public:
         address();
-        address(std::string_view addr, const std::optional<int>& family = std::nullopt);
         address(const std::string& addr, uint16_t port);
         address(const sockaddr_in& addr);
         address(const sockaddr_in6& addr);
@@ -57,6 +56,8 @@ namespace sogen::network
         address& operator=(address&&) noexcept = default;
 
         ~address() = default;
+
+        static address resolve_address(std::string_view addr, std::optional<int> family = std::nullopt);
 
         void set_ipv4(uint32_t ip);
         void set_ipv4(const in_addr& addr);
@@ -94,6 +95,9 @@ namespace sogen::network
         }
 
         static std::vector<address> resolve_multiple(const std::string& hostname);
+
+        // The unicast addresses of the given host family on the host's network interfaces that are up, without loopback.
+        static std::vector<address> get_local_addresses(int family);
 
       private:
         union

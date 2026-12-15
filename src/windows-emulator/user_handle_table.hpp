@@ -42,6 +42,8 @@ namespace sogen
                 srv.defaultFontWidthScale = 0;
                 srv.dpi96DialogBaseUnitWidth = 8;
                 srv.dpi96DialogBaseUnitHeight = 16;
+                // Nonzero, so a thread's still empty CLIENTINFO key caches never pass for current.
+                srv.keyStateGeneration = 1;
                 srv.asyncKeyStateGeneration = 1;
                 srv.systemDpi = 96;
                 srv.systemMetrics[0] = 1920;  // SM_CXSCREEN
@@ -57,6 +59,10 @@ namespace sogen
                 srv.systemMetrics[19] = 1;    // SM_MOUSEPRESENT
                 srv.systemMetrics[20] = 17;   // SM_CYVSCROLL
                 srv.systemMetrics[21] = 17;   // SM_CXHSCROLL
+                srv.systemMetrics[28] = 136;  // SM_CXMIN
+                srv.systemMetrics[29] = 39;   // SM_CYMIN
+                srv.systemMetrics[34] = 136;  // SM_CXMINTRACK
+                srv.systemMetrics[35] = 39;   // SM_CYMINTRACK
                 srv.systemMetrics[43] = 3;    // SM_CMOUSEBUTTONS
                 srv.systemMetrics[49] = 16;   // SM_CXSMICON
                 srv.systemMetrics[50] = 16;   // SM_CYSMICON
@@ -334,6 +340,8 @@ namespace sogen
                 return TYPE_MONITOR;
             case handle_types::type::accelerator_table:
                 return TYPE_ACCELTABLE;
+            case handle_types::type::cursor:
+                return TYPE_CURSOR;
             default:
                 throw std::runtime_error("Unhandled handle type!");
             }

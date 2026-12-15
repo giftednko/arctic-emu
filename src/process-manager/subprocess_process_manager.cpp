@@ -1,33 +1,20 @@
 #include "subprocess_process_manager.hpp"
-
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4244)
-#endif
-
-#include "process_protocol_generated.hxx"
-
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
+#include "process_protocol_utils.hpp"
 
 #include <network/address.hpp>
 #include <network/tcp_server_socket.hpp>
 #include <utils/host_pipe.hpp>
+#include <utils/finally.hpp>
 
 #ifdef poll
 #undef poll
 #endif
 
-#include <reproc++/drain.hpp>
-#include <reproc++/reproc.hpp>
-
-#include <array>
 #include <atomic>
+#include <condition_variable>
 #include <chrono>
 #include <cstdio>
 #include <optional>
-#include <random>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -44,126 +31,41 @@ namespace sogen
 {
     namespace
     {
-        constexpr uint32_t maximum_payload_size = 64U << 20;
-        constexpr auto response_timeout = std::chrono::seconds(5);
+        using namespace process_protocol; // NOLINT(google-build-using-namespace)
         constexpr auto exit_notification_timeout = std::chrono::milliseconds(250);
 
-        template <typename T>
-        bool send_message(network::tcp_client_socket& socket, T payload)
+        void encode_token(const process_token& token, uint64_t& identity, bool& has_privileges,
+                          std::vector<ProcessProtocol::TokenPrivilege>& privileges)
         {
-            ProcessProtocol::MessageT message{};
-            message.payload.Set(std::move(payload));
-
-            flatbuffers::FlatBufferBuilder builder{};
-            ProcessProtocol::FinishSizePrefixedMessageBuffer(builder, ProcessProtocol::Message::Pack(builder, &message));
-            if (builder.GetSize() > maximum_payload_size + sizeof(flatbuffers::uoffset_t))
+            identity = token.identity;
+            has_privileges = token.privileges.has_value();
+            privileges.clear();
+            if (!token.privileges)
             {
-                return false;
+                return;
             }
-            return socket.send(builder.GetBufferPointer(), builder.GetSize());
+
+            privileges.reserve(token.privileges->size());
+            for (const auto& privilege : *token.privileges)
+            {
+                privileges.emplace_back(privilege.luid, privilege.attributes);
+            }
         }
 
-        std::optional<std::string> receive_exact(network::tcp_client_socket& socket, const size_t size)
+        process_token decode_token(const uint64_t identity, const bool has_privileges,
+                                   const std::vector<ProcessProtocol::TokenPrivilege>& privileges)
         {
-            std::string data{};
-            data.reserve(size);
-            while (data.size() < size)
+            process_token token{.identity = identity};
+            if (has_privileges)
             {
-                auto part = socket.receive(size - data.size());
-                if (!part)
+                auto& decoded = token.privileges.emplace();
+                decoded.reserve(privileges.size());
+                for (const auto& privilege : privileges)
                 {
-                    return std::nullopt;
+                    decoded.push_back({.luid = privilege.luid(), .attributes = privilege.attributes()});
                 }
-                data.append(*part);
             }
-            return data;
-        }
-
-        std::optional<std::string> receive_exact_until(network::tcp_client_socket& socket, const size_t size,
-                                                       const std::chrono::steady_clock::time_point deadline)
-        {
-            std::string data{};
-            data.reserve(size);
-            while (data.size() < size)
-            {
-                if (std::chrono::steady_clock::now() >= deadline)
-                {
-                    return std::nullopt;
-                }
-                if (!socket.is_ready(true))
-                {
-                    socket.sleep(std::chrono::milliseconds(10), true);
-                    continue;
-                }
-
-                auto part = socket.receive(size - data.size());
-                if (!part)
-                {
-                    return std::nullopt;
-                }
-                data.append(*part);
-            }
-            return data;
-        }
-
-        std::optional<ProcessProtocol::MessageT> decode_message(std::string data)
-        {
-            flatbuffers::Verifier verifier{reinterpret_cast<const uint8_t*>(data.data()), data.size()};
-            if (!ProcessProtocol::VerifySizePrefixedMessageBuffer(verifier))
-            {
-                return std::nullopt;
-            }
-
-            ProcessProtocol::MessageT message{};
-            ProcessProtocol::GetSizePrefixedMessage(data.data())->UnPackTo(&message);
-            return message;
-        }
-
-        std::optional<ProcessProtocol::MessageT> receive_message(network::tcp_client_socket& socket)
-        {
-            auto size_data = receive_exact(socket, sizeof(flatbuffers::uoffset_t));
-            if (!size_data)
-            {
-                return std::nullopt;
-            }
-
-            const auto size = flatbuffers::ReadScalar<flatbuffers::uoffset_t>(size_data->data());
-            if (size > maximum_payload_size)
-            {
-                return std::nullopt;
-            }
-
-            auto data = receive_exact(socket, size);
-            if (!data)
-            {
-                return std::nullopt;
-            }
-            size_data->append(*data);
-            return decode_message(std::move(*size_data));
-        }
-
-        std::optional<ProcessProtocol::MessageT> receive_message_until(network::tcp_client_socket& socket,
-                                                                       const std::chrono::steady_clock::time_point deadline)
-        {
-            auto size_data = receive_exact_until(socket, sizeof(flatbuffers::uoffset_t), deadline);
-            if (!size_data)
-            {
-                return std::nullopt;
-            }
-
-            const auto size = flatbuffers::ReadScalar<flatbuffers::uoffset_t>(size_data->data());
-            if (size > maximum_payload_size)
-            {
-                return std::nullopt;
-            }
-
-            auto data = receive_exact_until(socket, size, deadline);
-            if (!data)
-            {
-                return std::nullopt;
-            }
-            size_data->append(*data);
-            return decode_message(std::move(*size_data));
+            return token;
         }
 
         ProcessProtocol::ProcessError encode_error(const process_error error)
@@ -204,6 +106,36 @@ namespace sogen
                     .error = decode_error(result.error)};
         }
 
+        std::unique_ptr<ProcessProtocol::SharedObjectT> encode_shared_object(const process_shared_object& object)
+        {
+            auto result = std::make_unique<ProcessProtocol::SharedObjectT>();
+            result->kind = static_cast<ProcessProtocol::SharedObjectKind>(object.kind);
+            result->guest_handle = object.guest_handle;
+            result->memory = object.memory;
+            result->size = object.size;
+            result->protection = object.protection;
+            result->attributes = object.attributes;
+            result->event_type = object.event_type;
+            result->access = object.access;
+            result->inherit = object.inherit;
+            result->protect_from_close = object.protect_from_close;
+            return result;
+        }
+
+        process_shared_object decode_shared_object(const ProcessProtocol::SharedObjectT& object)
+        {
+            return {.kind = static_cast<process_shared_object_kind>(object.kind),
+                    .guest_handle = object.guest_handle,
+                    .memory = object.memory,
+                    .size = object.size,
+                    .protection = object.protection,
+                    .attributes = object.attributes,
+                    .event_type = object.event_type,
+                    .access = object.access,
+                    .inherit = object.inherit,
+                    .protect_from_close = object.protect_from_close};
+        }
+
         ProcessProtocol::ProcessCreateRequestT encode_create_request(const process_create_request& request,
                                                                      std::vector<utils::host_pipe_transfer>& transfers)
         {
@@ -219,6 +151,10 @@ namespace sogen
             result.standard_output = request.standard_output;
             result.standard_error = request.standard_error;
             result.debugged = request.debugged;
+            result.parent_process_id = request.parent_process_id;
+            result.registry_state = request.registry_state;
+            result.session_port = request.session.port;
+            result.session_token = request.session.token;
             std::unordered_map<uint64_t, std::pair<uint16_t, std::string>> exported_files;
             for (const auto& pipe : request.inherited_pipes)
             {
@@ -244,6 +180,10 @@ namespace sogen
                 inherited->inherit = pipe.inherit;
                 result.inherited_pipes.push_back(std::move(inherited));
             }
+            for (const auto& object : request.inherited_objects)
+            {
+                result.inherited_objects.push_back(encode_shared_object(object));
+            }
             result.environment.reserve(request.environment.size());
             for (const auto& [name, value] : request.environment)
             {
@@ -268,6 +208,9 @@ namespace sogen
             result.standard_output = request.standard_output;
             result.standard_error = request.standard_error;
             result.debugged = request.debugged;
+            result.parent_process_id = request.parent_process_id;
+            result.registry_state = std::move(request.registry_state);
+            result.session = {.port = request.session_port, .token = std::move(request.session_token)};
             std::unordered_map<uint64_t, std::shared_ptr<utils::host_pipe>> imported_files;
             for (const auto& pipe : request.inherited_pipes)
             {
@@ -288,6 +231,10 @@ namespace sogen
                                                   .create_options = pipe->create_options,
                                                   .completion_notification_flags = pipe->completion_notification_flags,
                                                   .inherit = pipe->inherit});
+            }
+            for (const auto& object : request.inherited_objects)
+            {
+                result.inherited_objects.push_back(decode_shared_object(*object));
             }
             result.environment.reserve(request.environment.size());
             for (auto& variable : request.environment)
@@ -344,55 +291,24 @@ namespace sogen
             return result;
         }
 
-        std::string make_token()
-        {
-            std::random_device random{};
-            constexpr std::array digits{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
-            std::string token{};
-            token.reserve(32);
-            for (size_t i = 0; i < 4; ++i)
-            {
-                auto value = random();
-                for (size_t digit = 0; digit < 8; ++digit)
-                {
-                    token.push_back(digits[value & 0xF]);
-                    value >>= 4;
-                }
-            }
-            return token;
-        }
-
-        process_error map_process_error(const std::error_code& error)
-        {
-            if (error == std::errc::permission_denied)
-            {
-                return process_error::permission_denied;
-            }
-            if (error == std::errc::no_such_file_or_directory)
-            {
-                return process_error::unavailable;
-            }
-            if (error == std::errc::not_enough_memory || error == std::errc::resource_unavailable_try_again)
-            {
-                return process_error::resource_limit;
-            }
-            return process_error::internal_failure;
-        }
     }
 
-    struct subprocess_process_manager::process_entry
+    struct subprocess_process_manager::child_process
     {
-        reproc::process process{};
+        process_session* session{};
+        std::shared_ptr<session_process> status{};
+        std::unique_ptr<host_process> host{};
         network::tcp_client_socket control{};
         std::vector<utils::host_pipe_transfer> pipe_transfers{};
         std::thread output_thread{};
+        std::thread exit_thread{};
         mutable std::mutex control_mutex{};
         mutable std::mutex state_mutex{};
-        mutable std::optional<process_exit> exit{};
         std::optional<uint64_t> termination_code{};
+        std::condition_variable host_finished{};
         std::optional<int> host_exit_status{};
-        bool host_failure{};
-        std::atomic_bool kill_requested{};
+        bool host_exited{};
+        std::atomic_bool resumed{};
 
         std::optional<ProcessProtocol::MessageT> receive_response(const ProcessProtocol::MessagePayload expected,
                                                                   const std::chrono::steady_clock::time_point deadline)
@@ -404,20 +320,84 @@ namespace sogen
             }
             if (message->payload.type == ProcessProtocol::MessagePayload_ProcessExited)
             {
-                const std::scoped_lock lock(this->state_mutex);
-                this->exit = process_exit{.kind = process_exit_kind::exited, .code = message->payload.AsProcessExited()->exit_code};
+                const auto& exited = *message->payload.AsProcessExited();
+                this->session->mark_exit(this->status->identity().process_id,
+                                         {.kind = process_exit_kind::exited, .code = exited.exit_code, .cycles = exited.cycles});
             }
             return message->payload.type == expected ? std::move(message) : std::nullopt;
         }
 
-        ~process_entry()
+        void monitor_exit()
         {
-            this->kill_requested = true;
-            this->control.close();
+            std::unique_lock state(this->state_mutex);
+            while (!this->host_exited)
+            {
+                state.unlock();
+                if (std::unique_lock control_lock(this->control_mutex, std::try_to_lock);
+                    control_lock.owns_lock() && this->control.is_ready(true))
+                {
+                    (void)this->receive_response(ProcessProtocol::MessagePayload_ProcessExited,
+                                                 std::chrono::steady_clock::now() + exit_notification_timeout);
+                }
+                state.lock();
+                this->host_finished.wait_for(state, std::chrono::milliseconds(10), [this] { return this->host_exited; });
+            }
+            process_exit exit{.kind = process_exit_kind::runtime_failure,
+                              .code = this->host_exit_status ? static_cast<uint32_t>(*this->host_exit_status) : 1u};
+            if (this->termination_code)
+            {
+                exit = {.kind = process_exit_kind::terminated, .code = *this->termination_code};
+            }
+            state.unlock();
+            {
+                const std::scoped_lock control_lock(this->control_mutex);
+                (void)this->receive_response(ProcessProtocol::MessagePayload_ProcessExited,
+                                             std::chrono::steady_clock::now() + exit_notification_timeout);
+            }
+            this->session->mark_exit(this->status->identity().process_id, exit);
+        }
+
+        void kill() const
+        {
+            if (this->host)
+            {
+                this->host->kill();
+            }
+        }
+
+        ~child_process()
+        {
+            this->kill();
             if (this->output_thread.joinable())
             {
                 this->output_thread.join();
             }
+            if (this->exit_thread.joinable())
+            {
+                this->exit_thread.join();
+            }
+            this->control.close();
+        }
+    };
+
+    struct subprocess_process_manager::control_response
+    {
+        std::optional<ProcessProtocol::MessageT> message{};
+        process_error error{process_error::none};
+
+        explicit operator bool() const
+        {
+            return this->message.has_value();
+        }
+
+        ProcessProtocol::MessageT* operator->()
+        {
+            return &*this->message;
+        }
+
+        const ProcessProtocol::MessageT* operator->() const
+        {
+            return &*this->message;
         }
     };
 
@@ -618,6 +598,7 @@ namespace sogen
                 ProcessProtocol::ThreadInformationResponseT response{};
                 response.error = encode_error(result.error);
                 response.teb = result.teb;
+                response.exited = result.exited;
                 if (!this->send(response))
                 {
                     return false;
@@ -630,6 +611,73 @@ namespace sogen
                 ProcessProtocol::SuspendThreadResponseT response{};
                 response.error = encode_error(result.error);
                 response.previous_count = result.previous_count;
+                if (!this->send(response))
+                {
+                    return false;
+                }
+                break;
+            }
+            case ProcessProtocol::MessagePayload_InstallObjectRequest: {
+                const auto result = target.install_object(decode_shared_object(*message->payload.AsInstallObjectRequest()->object));
+                ProcessProtocol::InstallObjectResponseT response{};
+                response.error = encode_error(result.error);
+                response.handle = result.handle;
+                if (!this->send(response))
+                {
+                    return false;
+                }
+                break;
+            }
+            case ProcessProtocol::MessagePayload_ExportObjectRequest: {
+                const auto result = target.export_object(message->payload.AsExportObjectRequest()->handle);
+                ProcessProtocol::ExportObjectResponseT response{};
+                response.error = encode_error(result.error);
+                if (result.error == process_error::none)
+                {
+                    response.object = encode_shared_object(result.object);
+                }
+                if (!this->send(response))
+                {
+                    return false;
+                }
+                break;
+            }
+            case ProcessProtocol::MessagePayload_CloseHandleRequest: {
+                ProcessProtocol::ProcessErrorResponseT response{};
+                response.error = encode_error(target.close_handle(message->payload.AsCloseHandleRequest()->handle));
+                if (!this->send(response))
+                {
+                    return false;
+                }
+                break;
+            }
+            case ProcessProtocol::MessagePayload_SetThreadTokenRequest: {
+                const auto& request = *message->payload.AsSetThreadTokenRequest();
+                ProcessProtocol::ProcessErrorResponseT response{};
+                response.error = encode_error(
+                    target.set_thread_token(request.thread_id, decode_token(request.token, request.has_privileges, request.privileges)));
+                if (!this->send(response))
+                {
+                    return false;
+                }
+                break;
+            }
+            case ProcessProtocol::MessagePayload_ThreadTokenRequest: {
+                const auto result = target.get_thread_token(message->payload.AsThreadTokenRequest()->thread_id);
+                ProcessProtocol::ThreadTokenResponseT response{};
+                response.error = encode_error(result.error);
+                encode_token(result.token, response.token, response.has_privileges, response.privileges);
+                if (!this->send(response))
+                {
+                    return false;
+                }
+                break;
+            }
+            case ProcessProtocol::MessagePayload_CycleTimeRequest: {
+                const auto result = target.cycle_time();
+                ProcessProtocol::CycleTimeResponseT response{};
+                response.error = encode_error(result.error);
+                response.cycles = result.cycles;
                 if (!this->send(response))
                 {
                     return false;
@@ -658,10 +706,11 @@ namespace sogen
         return send_message(this->socket_, std::move(payload));
     }
 
-    bool managed_process_connection::notify_exit(const uint64_t exit_code)
+    bool managed_process_connection::notify_exit(const uint64_t exit_code, const uint64_t cycles)
     {
         ProcessProtocol::ProcessExitedT message{};
         message.exit_code = exit_code;
+        message.cycles = cycles;
         bool sent{};
         {
             const std::scoped_lock lock(this->send_mutex_);
@@ -698,11 +747,16 @@ namespace sogen
         return {std::move(socket), decode_create_request(std::move(*message->payload.AsProcessCreateRequest()))};
     }
 
-    subprocess_process_manager::subprocess_process_manager(std::filesystem::path executable, argument_factory arguments)
+    subprocess_process_manager::subprocess_process_manager(std::filesystem::path executable, argument_factory arguments,
+                                                           std::unique_ptr<host_process_launcher> launcher,
+                                                           process_session_endpoint session, std::chrono::milliseconds session_timeout,
+                                                           process_session::clock_source session_clock)
         : executable_(std::move(executable)),
-          arguments_(std::move(arguments))
+          arguments_(std::move(arguments)),
+          launcher_(std::move(launcher)),
+          session_(std::move(session), std::move(session_clock), session_timeout)
     {
-        if (this->executable_.empty() || !this->arguments_)
+        if (this->executable_.empty() || !this->arguments_ || !this->launcher_)
         {
             throw std::invalid_argument("An executable and argument factory are required");
         }
@@ -710,7 +764,11 @@ namespace sogen
 
     subprocess_process_manager::~subprocess_process_manager()
     {
-        std::vector<std::shared_ptr<process_entry>> processes{};
+        if (this->current_process_id_ && !this->current_process_exited_)
+        {
+            this->session_.mark_exit(this->current_process_id_, {.kind = process_exit_kind::runtime_failure, .code = 1});
+        }
+        std::vector<std::shared_ptr<child_process>> processes{};
         {
             const std::scoped_lock lock(this->mutex_);
             this->stopping_ = true;
@@ -718,18 +776,94 @@ namespace sogen
             for (const auto& [handle, process] : this->processes_)
             {
                 (void)handle;
-                processes.push_back(process);
+                if (const auto* child = std::get_if<std::shared_ptr<child_process>>(&process))
+                {
+                    processes.push_back(*child);
+                }
             }
         }
 
         for (const auto& process : processes)
         {
-            process->kill_requested = true;
+            process->kill();
         }
+    }
+
+    process_session_endpoint subprocess_process_manager::session_endpoint() const
+    {
+        return this->session_.endpoint();
+    }
+
+    void subprocess_process_manager::initialize_current_process(const process_identity& identity, const uint32_t initial_thread_id)
+    {
+        if (identity.process_id == 0)
+        {
+            throw std::invalid_argument("The current process must have a nonzero guest PID");
+        }
+        if (this->current_process_id_ == identity.process_id)
+        {
+            return;
+        }
+        if (this->session_.owns_registry())
+        {
+            const auto registered = this->session_.register_process(identity, initial_thread_id);
+            if (!registered)
+            {
+                throw std::runtime_error("Registering the guest process failed");
+            }
+        }
+        this->current_process_id_ = identity.process_id;
+        this->current_process_exited_ = false;
+    }
+
+    std::optional<guest_id_result> subprocess_process_manager::allocate_thread_id(const uint32_t requested_id)
+    {
+        return this->session_.allocate_thread_id(this->current_process_id_, requested_id);
+    }
+
+    void subprocess_process_manager::notify_current_process_exit(const uint64_t exit_code)
+    {
+        if (this->session_.mark_exit(this->current_process_id_, {.kind = process_exit_kind::exited, .code = exit_code}) ==
+            process_error::none)
+        {
+            this->current_process_exited_ = true;
+        }
+    }
+
+    process_open_result subprocess_process_manager::open_process(const uint32_t process_id)
+    {
+        const std::scoped_lock publication(this->publication_mutex_);
+        const auto result = this->session_.lookup(process_id);
+        if (!result)
+        {
+            return {.error = result.error};
+        }
+        const std::scoped_lock lock(this->mutex_);
+        for (const auto& [handle, reference] : this->processes_)
+        {
+            if (const auto* child = std::get_if<std::shared_ptr<child_process>>(&reference);
+                child && (*child)->status->identity().process_id == result.process->identity().process_id)
+            {
+                return {.process = {.handle = managed_process{handle}, .identity = result.process->identity()}};
+            }
+            if (const auto* opened = std::get_if<std::shared_ptr<session_process>>(&reference);
+                opened && (*opened)->identity().process_id == result.process->identity().process_id)
+            {
+                return {.process = {.handle = managed_process{handle}, .identity = result.process->identity()}};
+            }
+        }
+        if (this->stopping_ || this->next_process_ == 0)
+        {
+            return {.error = process_error::unavailable};
+        }
+        const managed_process handle{this->next_process_++};
+        this->processes_.emplace(handle.value, result.process);
+        return {.process = {.handle = handle, .identity = result.process->identity()}};
     }
 
     process_create_result subprocess_process_manager::create_process(process_create_request request)
     {
+        request.session = this->session_.endpoint();
         managed_process handle{};
         {
             const std::scoped_lock lock(this->mutex_);
@@ -769,83 +903,30 @@ namespace sogen
             command.push_back(std::move(argument));
         }
 
-        const auto entry = std::make_shared<process_entry>();
-        reproc::options options{};
-        options.redirect.in.type = reproc::redirect::parent;
-        options.redirect.out.type = reproc::redirect::pipe;
-        options.redirect.err.type = reproc::redirect::pipe;
-        const auto start_error = entry->process.start(command, options);
-        if (start_error)
+        auto reservation = this->session_.reserve_process();
+        if (!reservation)
         {
-            return {.error = map_process_error(start_error)};
+            return {.error = reservation.error};
         }
-
-        const auto [host_process_id, process_id_error] = entry->process.pid();
-        if (process_id_error || host_process_id <= 0)
+        request.process_id = reservation.process_id;
+        request.thread_id = reservation.thread_id;
+        auto discard_reservation = utils::finally([&] { (void)this->session_.discard_process(request.process_id); });
+        const auto entry = std::make_shared<child_process>();
+        auto launched = this->launcher_->launch(command);
+        if (!launched.process)
         {
-            std::ignore = entry->process.kill();
-            std::ignore = entry->process.wait(reproc::infinite);
-            return {.error = process_error::internal_failure};
+            return {.error = launched.error};
         }
-        request.process_id = static_cast<uint32_t>(host_process_id) * 2;
-        request.thread_id = request.process_id + 1;
-
+        entry->host = std::move(launched.process);
+        entry->session = &this->session_;
         entry->output_thread = std::thread([process = entry.get()] {
-            std::array<uint8_t, 4096> buffer{};
-            for (;;)
+            const auto status = process->host->run();
             {
-                if (process->kill_requested)
-                {
-                    const auto kill_error = process->process.kill();
-                    if (!kill_error)
-                    {
-                        process->kill_requested = false;
-                    }
-                    else
-                    {
-                        const std::scoped_lock lock(process->state_mutex);
-                        process->host_failure = true;
-                    }
-                }
-                const auto [events, poll_error] =
-                    process->process.poll(reproc::event::out | reproc::event::err | reproc::event::exit, reproc::milliseconds(50));
-                if (poll_error && poll_error != std::errc::timed_out)
-                {
-                    const std::scoped_lock lock(process->state_mutex);
-                    process->host_failure = true;
-                    break;
-                }
-
-                for (const auto& [event, stream, file] : {std::tuple{reproc::event::out, reproc::stream::out, stdout},
-                                                          std::tuple{reproc::event::err, reproc::stream::err, stderr}})
-                {
-                    if ((events & event) == 0)
-                    {
-                        continue;
-                    }
-                    const auto [size, read_error] = process->process.read(stream, buffer.data(), buffer.size());
-                    if (!read_error)
-                    {
-                        (void)fwrite(buffer.data(), 1, size, file);
-                        fflush(file);
-                    }
-                }
-
-                if ((events & reproc::event::exit) != 0)
-                {
-                    const auto [status, wait_error] = process->process.wait(reproc::infinite);
-                    const std::scoped_lock lock(process->state_mutex);
-                    if (wait_error)
-                    {
-                        process->host_failure = true;
-                    }
-                    else
-                    {
-                        process->host_exit_status = status;
-                    }
-                    break;
-                }
+                const std::scoped_lock lock(process->state_mutex);
+                process->host_exit_status = status;
+                process->host_exited = true;
             }
+            process->host_finished.notify_one();
         });
 
         constexpr auto connection_timeout = std::chrono::seconds(30);
@@ -880,46 +961,58 @@ namespace sogen
         }
         catch (const std::exception&)
         {
-            entry->kill_requested = true;
+            entry->kill();
             return {.error = process_error::communication_failure};
         }
         if (!sent)
         {
-            entry->kill_requested = true;
+            entry->kill();
             return {.error = process_error::communication_failure};
         }
 
         const auto started = receive_message_until(entry->control, deadline);
         if (!started || started->payload.type != ProcessProtocol::MessagePayload_ProcessStarted)
         {
-            entry->kill_requested = true;
+            entry->kill();
             return {.error = process_error::internal_failure};
+        }
+        const auto& process_started = *started->payload.AsProcessStarted();
+        const process_identity identity{.process_id = request.process_id,
+                                        .parent_process_id = request.parent_process_id,
+                                        .native_environment = process_started.native_environment,
+                                        .compatibility_environment = process_started.compatibility_environment,
+                                        .command_line = request.command_line};
+        const std::scoped_lock publication(this->publication_mutex_);
+        const auto registration = this->session_.publish_process(identity);
+        if (!registration)
+        {
+            entry->kill();
+            return {.error = registration.error};
         }
         {
             const std::scoped_lock lock(this->mutex_);
             if (this->stopping_)
             {
-                entry->kill_requested = true;
+                entry->kill();
                 return {.error = process_error::unavailable};
             }
+            entry->status = registration.process;
+            entry->exit_thread = std::thread([process = entry.get()] { process->monitor_exit(); });
             this->processes_.emplace(handle.value, entry);
+            discard_reservation.cancel();
         }
-        const auto& process_started = *started->payload.AsProcessStarted();
-        return {.process = handle,
-                .process_id = request.process_id,
+        return {.process = {.handle = handle, .identity = identity},
                 .thread_id = request.thread_id,
-                .native_environment = process_started.native_environment,
-                .compatibility_environment = process_started.compatibility_environment,
                 .native_parameters = process_started.native_parameters,
                 .compatibility_parameters = process_started.compatibility_parameters};
     }
 
     process_error subprocess_process_manager::resume_process(const managed_process process)
     {
-        const auto entry = this->find_process(process);
+        const auto [entry, lookup_error] = this->find_child(process);
         if (!entry)
         {
-            return process_error::invalid_process;
+            return lookup_error;
         }
         const std::scoped_lock lock(entry->control_mutex);
         if (!send_message(entry->control, ProcessProtocol::ResumeProcessRequestT{}))
@@ -932,17 +1025,63 @@ namespace sogen
         {
             return process_error::communication_failure;
         }
-        return decode_error(response->payload.AsResumeProcessResponse()->error);
+
+        const auto error = decode_error(response->payload.AsResumeProcessResponse()->error);
+        if (error == process_error::none)
+        {
+            entry->resumed = true;
+        }
+        return error;
+    }
+
+    void subprocess_process_manager::kill_processes()
+    {
+        const std::scoped_lock lock(this->mutex_);
+        for (const auto& [handle, process] : this->processes_)
+        {
+            (void)handle;
+            if (const auto* child = std::get_if<std::shared_ptr<child_process>>(&process))
+            {
+                (*child)->kill();
+            }
+        }
+    }
+
+    // A child that was never resumed cannot run without this process, so only resumed children are waited for; the
+    // destructor still ends the others.
+    void subprocess_process_manager::wait_for_processes()
+    {
+        std::vector<std::shared_ptr<child_process>> processes{};
+        {
+            const std::scoped_lock lock(this->mutex_);
+            this->stopping_ = true;
+            for (const auto& [handle, process] : this->processes_)
+            {
+                (void)handle;
+                if (const auto* child = std::get_if<std::shared_ptr<child_process>>(&process); child && (*child)->resumed)
+                {
+                    processes.push_back(*child);
+                }
+            }
+        }
+
+        for (const auto& process : processes)
+        {
+            if (process->output_thread.joinable())
+            {
+                process->output_thread.join();
+            }
+        }
     }
 
     process_memory_result subprocess_process_manager::allocate_memory(const managed_process process, const uint64_t address,
                                                                       const uint64_t size, const memory_permission permission,
                                                                       const bool reserve, const bool commit)
     {
-        const auto entry = this->find_process(process);
+        const auto [entry, error] = this->find_child(process);
         if (!entry)
         {
-            return {.error = process_error::invalid_process};
+            return {.error = error};
         }
         ProcessProtocol::AllocateMemoryRequestT request{};
         request.address = address;
@@ -967,10 +1106,10 @@ namespace sogen
     process_error subprocess_process_manager::free_memory(const managed_process process, const uint64_t address, const uint64_t size,
                                                           const bool release)
     {
-        const auto entry = this->find_process(process);
+        const auto [entry, error] = this->find_child(process);
         if (!entry)
         {
-            return process_error::invalid_process;
+            return error;
         }
         ProcessProtocol::FreeMemoryRequestT request{};
         request.address = address;
@@ -993,10 +1132,10 @@ namespace sogen
     process_memory_result subprocess_process_manager::protect_memory(const managed_process process, const uint64_t address,
                                                                      const uint64_t size, const memory_permission permission)
     {
-        const auto entry = this->find_process(process);
+        const auto [entry, error] = this->find_child(process);
         if (!entry)
         {
-            return {.error = process_error::invalid_process};
+            return {.error = error};
         }
         ProcessProtocol::ProtectMemoryRequestT request{};
         request.address = address;
@@ -1019,10 +1158,10 @@ namespace sogen
     process_memory_read_result subprocess_process_manager::read_memory(const managed_process process, const uint64_t address,
                                                                        const uint64_t size) const
     {
-        const auto entry = this->find_process(process);
+        const auto [entry, error] = this->find_child(process);
         if (!entry)
         {
-            return {.error = process_error::invalid_process};
+            return {.error = error};
         }
         ProcessProtocol::ReadMemoryRequestT request{};
         request.address = address;
@@ -1045,10 +1184,10 @@ namespace sogen
     process_memory_result subprocess_process_manager::write_memory(const managed_process process, const uint64_t address,
                                                                    const std::span<const uint8_t> data)
     {
-        const auto entry = this->find_process(process);
+        const auto [entry, error] = this->find_child(process);
         if (!entry || data.size() > maximum_payload_size)
         {
-            return {.error = entry ? process_error::resource_limit : process_error::invalid_process};
+            return {.error = entry ? process_error::resource_limit : error};
         }
         ProcessProtocol::WriteMemoryRequestT request{};
         request.address = address;
@@ -1068,26 +1207,26 @@ namespace sogen
     }
 
     template <typename Request>
-    std::optional<ProcessProtocol::MessageT> subprocess_process_manager::exchange(const managed_process process, Request request,
-                                                                                  const uint8_t response_type) const
+    subprocess_process_manager::control_response subprocess_process_manager::exchange(const managed_process process, Request request,
+                                                                                      const uint8_t response_type) const
     {
-        const auto entry = this->find_process(process);
+        const auto [entry, error] = this->find_child(process);
         if (!entry)
         {
-            return std::nullopt;
+            return {.error = error};
         }
         const auto expected = static_cast<ProcessProtocol::MessagePayload>(response_type);
         const std::scoped_lock lock(entry->control_mutex);
         if (!send_message(entry->control, std::move(request)))
         {
-            return std::nullopt;
+            return {.error = process_error::communication_failure};
         }
         auto response = entry->receive_response(expected, std::chrono::steady_clock::now() + response_timeout);
         if (!response || response->payload.type != expected)
         {
-            return std::nullopt;
+            return {.error = process_error::communication_failure};
         }
-        return response;
+        return {.message = std::move(response)};
     }
 
     process_debug_event_result subprocess_process_manager::next_debug_event(const managed_process process)
@@ -1095,7 +1234,7 @@ namespace sogen
         auto response = this->exchange(process, ProcessProtocol::DebugEventRequestT{}, ProcessProtocol::MessagePayload_DebugEventResponse);
         if (!response)
         {
-            return {.error = process_error::communication_failure};
+            return {.error = response.error};
         }
         auto& result = *response->payload.AsDebugEventResponse();
         process_debug_event_result decoded{.error = decode_error(result.error)};
@@ -1113,14 +1252,14 @@ namespace sogen
         request.thread_id = thread_id;
         request.status = status;
         const auto response = this->exchange(process, request, ProcessProtocol::MessagePayload_ProcessErrorResponse);
-        return response ? decode_error(response->payload.AsProcessErrorResponse()->error) : process_error::communication_failure;
+        return response ? decode_error(response->payload.AsProcessErrorResponse()->error) : response.error;
     }
 
     process_error subprocess_process_manager::detach_debugger(const managed_process process)
     {
         const auto response =
             this->exchange(process, ProcessProtocol::DebugDetachRequestT{}, ProcessProtocol::MessagePayload_ProcessErrorResponse);
-        return response ? decode_error(response->payload.AsProcessErrorResponse()->error) : process_error::communication_failure;
+        return response ? decode_error(response->payload.AsProcessErrorResponse()->error) : response.error;
     }
 
     process_thread_context_result subprocess_process_manager::get_thread_context(const managed_process process, const uint32_t thread_id,
@@ -1132,7 +1271,7 @@ namespace sogen
         auto response = this->exchange(process, request, ProcessProtocol::MessagePayload_ThreadContextResponse);
         if (!response)
         {
-            return {.error = process_error::communication_failure};
+            return {.error = response.error};
         }
         auto& result = *response->payload.AsThreadContextResponse();
         return {.context = std::move(result.context), .error = decode_error(result.error)};
@@ -1146,7 +1285,7 @@ namespace sogen
         request.wow64 = wow64;
         request.context.assign(context.begin(), context.end());
         const auto response = this->exchange(process, std::move(request), ProcessProtocol::MessagePayload_ProcessErrorResponse);
-        return response ? decode_error(response->payload.AsProcessErrorResponse()->error) : process_error::communication_failure;
+        return response ? decode_error(response->payload.AsProcessErrorResponse()->error) : response.error;
     }
 
     process_thread_information subprocess_process_manager::thread_information(const managed_process process, const uint32_t thread_id)
@@ -1156,10 +1295,10 @@ namespace sogen
         const auto response = this->exchange(process, request, ProcessProtocol::MessagePayload_ThreadInformationResponse);
         if (!response)
         {
-            return {.error = process_error::communication_failure};
+            return {.error = response.error};
         }
         const auto& result = *response->payload.AsThreadInformationResponse();
-        return {.teb = result.teb, .error = decode_error(result.error)};
+        return {.teb = result.teb, .exited = result.exited, .error = decode_error(result.error)};
     }
 
     process_suspend_result subprocess_process_manager::suspend_thread(const managed_process process, const uint32_t thread_id,
@@ -1171,10 +1310,103 @@ namespace sogen
         const auto response = this->exchange(process, request, ProcessProtocol::MessagePayload_SuspendThreadResponse);
         if (!response)
         {
-            return {.error = process_error::communication_failure};
+            return {.error = response.error};
         }
         const auto& result = *response->payload.AsSuspendThreadResponse();
         return {.previous_count = result.previous_count, .error = decode_error(result.error)};
+    }
+
+    process_object_install_result subprocess_process_manager::install_object(const managed_process process,
+                                                                             const process_shared_object& object)
+    {
+        ProcessProtocol::InstallObjectRequestT request{};
+        request.object = encode_shared_object(object);
+        const auto response = this->exchange(process, std::move(request), ProcessProtocol::MessagePayload_InstallObjectResponse);
+        if (!response)
+        {
+            return {.error = response.error};
+        }
+        const auto& result = *response->payload.AsInstallObjectResponse();
+        return {.handle = result.handle, .error = decode_error(result.error)};
+    }
+
+    process_object_export_result subprocess_process_manager::export_object(const managed_process process, const uint64_t handle)
+    {
+        ProcessProtocol::ExportObjectRequestT request{};
+        request.handle = handle;
+        const auto response = this->exchange(process, request, ProcessProtocol::MessagePayload_ExportObjectResponse);
+        if (!response)
+        {
+            return {.error = response.error};
+        }
+        const auto& result = *response->payload.AsExportObjectResponse();
+        if (result.error != ProcessProtocol::ProcessError_None || !result.object)
+        {
+            return {.error =
+                        result.error != ProcessProtocol::ProcessError_None ? decode_error(result.error) : process_error::internal_failure};
+        }
+        return {.object = decode_shared_object(*result.object)};
+    }
+
+    process_error subprocess_process_manager::close_handle(const managed_process process, const uint64_t handle)
+    {
+        ProcessProtocol::CloseHandleRequestT request{};
+        request.handle = handle;
+        const auto response = this->exchange(process, request, ProcessProtocol::MessagePayload_ProcessErrorResponse);
+        if (!response)
+        {
+            return response.error;
+        }
+        return decode_error(response->payload.AsProcessErrorResponse()->error);
+    }
+
+    process_error subprocess_process_manager::set_thread_token(const managed_process process, const uint32_t thread_id,
+                                                               const process_token& token)
+    {
+        ProcessProtocol::SetThreadTokenRequestT request{};
+        request.thread_id = thread_id;
+        encode_token(token, request.token, request.has_privileges, request.privileges);
+        const auto response = this->exchange(process, request, ProcessProtocol::MessagePayload_ProcessErrorResponse);
+        if (!response)
+        {
+            return response.error;
+        }
+        return decode_error(response->payload.AsProcessErrorResponse()->error);
+    }
+
+    process_thread_token_result subprocess_process_manager::get_thread_token(const managed_process process, const uint32_t thread_id)
+    {
+        ProcessProtocol::ThreadTokenRequestT request{};
+        request.thread_id = thread_id;
+        const auto response = this->exchange(process, request, ProcessProtocol::MessagePayload_ThreadTokenResponse);
+        if (!response)
+        {
+            return {.error = response.error};
+        }
+        const auto& result = *response->payload.AsThreadTokenResponse();
+        return {.token = decode_token(result.token, result.has_privileges, result.privileges), .error = decode_error(result.error)};
+    }
+
+    process_cycle_time_result subprocess_process_manager::cycle_time(const managed_process process) const
+    {
+        const auto exit = this->exit_status(process);
+        if (exit.error != process_error::none)
+        {
+            return {.error = exit.error};
+        }
+        if (exit.status)
+        {
+            return {.cycles = exit.status->cycles};
+        }
+
+        const auto response =
+            this->exchange(process, ProcessProtocol::CycleTimeRequestT{}, ProcessProtocol::MessagePayload_CycleTimeResponse);
+        if (!response)
+        {
+            return {.error = response.error};
+        }
+        const auto& result = *response->payload.AsCycleTimeResponse();
+        return {.cycles = result.cycles, .error = decode_error(result.error)};
     }
 
     process_memory_region subprocess_process_manager::query_memory(const managed_process process, const uint64_t address) const
@@ -1184,7 +1416,7 @@ namespace sogen
         auto response = this->exchange(process, request, ProcessProtocol::MessagePayload_QueryMemoryResponse);
         if (!response)
         {
-            return {.error = process_error::communication_failure};
+            return {.error = response.error};
         }
         auto& result = *response->payload.AsQueryMemoryResponse();
         return {.base_address = result.base_address,
@@ -1200,73 +1432,72 @@ namespace sogen
 
     process_error subprocess_process_manager::terminate_process(const managed_process process, const uint64_t exit_code)
     {
-        const auto entry = this->find_process(process);
+        const auto [entry, error] = this->find_child(process);
         if (!entry)
         {
-            return process_error::invalid_process;
+            return error;
         }
 
         {
             const std::scoped_lock lock(entry->state_mutex);
-            if (entry->exit)
+            if (entry->status->exit_status().status)
             {
                 return process_error::none;
             }
             entry->termination_code = exit_code;
         }
-        entry->kill_requested = true;
+        entry->kill();
         return process_error::none;
+    }
+
+    process_exit_status_result subprocess_process_manager::poll_exit_status(const managed_process process) const
+    {
+        const auto reference = this->find_process(process);
+        if (!reference)
+        {
+            return {.error = process_error::invalid_process};
+        }
+        if (const auto* opened = std::get_if<std::shared_ptr<session_process>>(&*reference))
+        {
+            return this->session_.poll_exit_status(*opened);
+        }
+        return this->session_.poll_exit_status(std::get<std::shared_ptr<child_process>>(*reference)->status);
     }
 
     process_exit_status_result subprocess_process_manager::exit_status(const managed_process process) const
     {
-        const auto entry = this->find_process(process);
-        if (!entry)
+        const auto reference = this->find_process(process);
+        if (!reference)
         {
             return {.error = process_error::invalid_process};
         }
-
-        bool host_exited{};
+        if (const auto* opened = std::get_if<std::shared_ptr<session_process>>(&*reference))
         {
-            const std::scoped_lock lock(entry->state_mutex);
-            if (entry->exit)
-            {
-                return {.status = entry->exit};
-            }
-            if (!entry->host_exit_status && !entry->host_failure)
-            {
-                return {};
-            }
-            host_exited = entry->host_exit_status.has_value();
+            return this->session_.exit_status(*opened);
         }
-
-        if (host_exited)
-        {
-            const std::scoped_lock lock(entry->control_mutex);
-            (void)entry->receive_response(ProcessProtocol::MessagePayload_ProcessExited,
-                                          std::chrono::steady_clock::now() + exit_notification_timeout);
-        }
-
-        const std::scoped_lock lock(entry->state_mutex);
-        if (entry->exit)
-        {
-            return {.status = entry->exit};
-        }
-        if (entry->termination_code)
-        {
-            entry->exit = process_exit{.kind = process_exit_kind::terminated, .code = *entry->termination_code};
-            return {.status = entry->exit};
-        }
-
-        entry->exit = process_exit{.kind = process_exit_kind::runtime_failure,
-                                   .code = entry->host_exit_status ? static_cast<uint32_t>(*entry->host_exit_status) : 1};
-        return {.status = entry->exit};
+        const auto& entry = std::get<std::shared_ptr<child_process>>(*reference);
+        return this->session_.exit_status(entry->status);
     }
 
-    std::shared_ptr<subprocess_process_manager::process_entry> subprocess_process_manager::find_process(const managed_process process) const
+    std::optional<subprocess_process_manager::process_reference> subprocess_process_manager::find_process(
+        const managed_process process) const
     {
         const std::scoped_lock lock(this->mutex_);
         const auto entry = this->processes_.find(process.value);
-        return entry == this->processes_.end() ? nullptr : entry->second;
+        return entry == this->processes_.end() ? std::nullopt : std::optional{entry->second};
+    }
+
+    subprocess_process_manager::child_process_result subprocess_process_manager::find_child(const managed_process process) const
+    {
+        const auto reference = this->find_process(process);
+        if (!reference)
+        {
+            return {.error = process_error::invalid_process};
+        }
+        if (const auto* child = std::get_if<std::shared_ptr<child_process>>(&*reference))
+        {
+            return {.process = *child};
+        }
+        return {.error = process_error::unavailable};
     }
 }

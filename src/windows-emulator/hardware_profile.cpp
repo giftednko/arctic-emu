@@ -1421,6 +1421,11 @@ namespace sogen::hardware_profile
                     return STATUS_ACCESS_DENIED;
                 }
 
+                if (context.io_control_code == ioctl_mountdev_query_device_name)
+                {
+                    return this->query_device_name(win_emu, context);
+                }
+
                 const auto reply = this->handle(win_emu, context);
                 if (reply.status != STATUS_SUCCESS)
                 {
@@ -1451,6 +1456,34 @@ namespace sogen::hardware_profile
             std::u16string name_{};
             // 0 for the disk.
             uint32_t partition_{};
+
+            // IOCTL_MOUNTDEV_QUERY_DEVICE_NAME: the length of the name, then the name. A buffer with room for the length and
+            // not for the name gets the length and STATUS_BUFFER_OVERFLOW; one with no room for the length and a character
+            // is refused.
+            NTSTATUS query_device_name(windows_emulator& win_emu, const io_device_context& context) const
+            {
+                const auto path = u"\\Device\\" + this->name_;
+                const auto name_length = static_cast<uint16_t>(path.size() * sizeof(char16_t));
+                if (!context.output_buffer || context.output_buffer_length < sizeof(name_length) + sizeof(char16_t))
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                win_emu.emu().write_memory(context.output_buffer, name_length);
+                const auto fits = context.output_buffer_length >= sizeof(name_length) + name_length;
+                if (fits)
+                {
+                    win_emu.emu().write_memory(context.output_buffer + sizeof(name_length), path.data(), name_length);
+                }
+
+                if (context.io_status_block)
+                {
+                    IO_STATUS_BLOCK<EmulatorTraits<Emu64>> block{};
+                    block.Information = sizeof(name_length) + (fits ? name_length : 0);
+                    context.io_status_block.write(block);
+                }
+                return fits ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW;
+            }
 
             bool is_volume() const
             {
@@ -1609,14 +1642,6 @@ namespace sogen::hardware_profile
 
                 case ioctl_volume_is_clustered:
                     return failure(STATUS_UNSUCCESSFUL);
-
-                case ioctl_mountdev_query_device_name: {
-                    const auto path = u"\\Device\\" + this->name_;
-                    std::vector<uint8_t> data(2 + path.size() * sizeof(char16_t));
-                    put_at<uint16_t>(data, 0, static_cast<uint16_t>(path.size() * sizeof(char16_t)));
-                    memcpy(data.data() + 2, path.data(), path.size() * sizeof(char16_t));
-                    return whole(std::move(data));
-                }
 
                 default:
                     break;

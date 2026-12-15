@@ -1,6 +1,7 @@
 #include "emulation_test_utils.hpp"
 
 #include <platform/ui_backend.hpp>
+#include <utils/finally.hpp>
 
 #include <fstream>
 
@@ -64,8 +65,17 @@ namespace sogen::test
                 }
             }
 
-            void present_surface(const hwnd window, const ui_surface_desc& surface) override
+            using ui_backend::present_surface;
+
+            void present_surface(const hwnd window, const ui_present_request& request) override
             {
+                const auto finished = utils::finally([&] {
+                    if (request.completion)
+                    {
+                        request.completion();
+                    }
+                });
+                const auto& surface = request.surface;
                 if (window != this->top_level || surface.format != ui_surface_format::bgra8 || !surface.pixels)
                 {
                     return;

@@ -1,5 +1,4 @@
-#include "emulation_test_utils.hpp"
-#include <syscall_utils.hpp>
+#include "std_include.hpp"
 
 namespace sogen::syscalls
 {
@@ -147,12 +146,26 @@ namespace sogen::test
         }
     }
 
+    TEST_F(ObjectNameInformationTest, SyntheticProcessHandlesHaveProcessType)
+    {
+        for (const auto h : {handle{PARENT_PROCESS_HANDLE}, handle{STEAM_PROCESS_HANDLE}})
+        {
+            ASSERT_EQ(STATUS_SUCCESS, syscalls::handle_NtQueryObject(this->context(), h, ObjectTypeInformation, this->information(), 0x100,
+                                                                     this->return_length()));
+            const auto info = this->emu->memory.read_memory<OBJECT_TYPE_INFORMATION>(this->information());
+            std::u16string name(info.TypeName.Length / sizeof(char16_t), u'\0');
+            this->emu->memory.read_memory(info.TypeName.Buffer, name.data(), info.TypeName.Length);
+            EXPECT_EQ(u"Process", name);
+        }
+    }
+
     TEST_F(ObjectNameInformationTest, UnnamedObjectsAnswerAnEmptyName)
     {
         auto& proc = this->emu->process;
-        for (const auto h : {proc.events.store(event{}), proc.mutants.store(mutant{}), proc.semaphores.store(semaphore{}),
-                             proc.timers.store(timer{}), proc.sections.store(section{}), proc.sections.store(file_section({})),
-                             CURRENT_PROCESS_TOKEN, DUMMY_IMPERSONATION_TOKEN, ANONYMOUS_IMPERSONATION_TOKEN})
+        for (const auto h :
+             {proc.events.store(event{}), proc.mutants.store(mutant{}), proc.semaphores.store(semaphore{}), proc.timers.store(timer{}),
+              proc.sections.store(section{}), proc.sections.store(file_section({})), CURRENT_PROCESS_TOKEN, DUMMY_IMPERSONATION_TOKEN,
+              ANONYMOUS_IMPERSONATION_TOKEN, handle{PARENT_PROCESS_HANDLE}, handle{STEAM_PROCESS_HANDLE}})
         {
             SCOPED_TRACE(h.bits);
             for (const ULONG length : {0x0u, 0x4u, 0xFu})
@@ -241,9 +254,9 @@ namespace sogen::test
         const auto closed_event = proc.events.store(event{});
         ASSERT_TRUE(proc.events.erase(closed_event));
 
-        for (const auto h :
-             {closed_event, proc.mutants.make_handle(99), proc.semaphores.make_handle(99), proc.timers.make_handle(99),
-              proc.sections.make_handle(99), make_pseudo_handle(0x7, handle_types::token), make_pseudo_handle(0x7, handle_types::symlink)})
+        for (const auto h : {closed_event, make_handle(99, handle_types::mutant, false), make_handle(99, handle_types::semaphore, false),
+                             make_handle(99, handle_types::timer, false), make_handle(99, handle_types::section, false),
+                             make_pseudo_handle(0x7, handle_types::token), make_pseudo_handle(0x7, handle_types::symlink)})
         {
             SCOPED_TRACE(h.bits);
             this->expect_invalid_handle(h, static_cast<ULONG>(poisoned_size));

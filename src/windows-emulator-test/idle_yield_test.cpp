@@ -119,7 +119,7 @@ namespace sogen::test
         const std::array<uint64_t, 4> sentinel{0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00};
         emu.emu().write_memory(output, sentinel);
         thread.await_io_completion = pending_io_completion_wait{
-            .io_completion_handle = port,
+            .io_completion = emu.process.reference_of(port),
             .key_context_ptr = output,
             .apc_context_ptr = output + 8,
             .io_status_block_ptr = output + 16,

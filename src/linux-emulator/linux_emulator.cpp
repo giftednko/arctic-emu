@@ -9,7 +9,7 @@ namespace sogen
 
     namespace
     {
-        constexpr std::string_view LINUX_EMULATOR_STATE_VERSION = "linux-emulator-state-v3";
+        constexpr std::string_view LINUX_EMULATOR_STATE_VERSION = "linux-emulator-state-v4";
 
         // GDT constants — same as Windows emulator
         constexpr uint64_t GDT_ADDR = 0x35000;
@@ -634,7 +634,18 @@ namespace sogen
         this->emu().hook_instruction(x86_hookable_instructions::syscall,
                                      [this](cpu_interface&, uint64_t) { return this->dispatcher.dispatch(*this); });
 
-        this->emu().hook_interrupt([this](cpu_interface&, const int raw_interrupt) {
+        // Linux reports #UD as ILL_ILLOPN at the faulting instruction (handle_invalid_op, arch/x86/kernel/traps.c).
+        const auto raise_invalid_opcode = [this] {
+            this->signals.force_fault_signal(*this, linux_signals::LINUX_SIGILL, this->emu().read_instruction_pointer(),
+                                             linux_signals::LINUX_ILL_ILLOPN, linux_signals::LINUX_X86_TRAP_UD);
+        };
+
+        this->emu().hook_instruction(x86_hookable_instructions::invalid, [raise_invalid_opcode](cpu_interface&, uint64_t) {
+            raise_invalid_opcode();
+            return instruction_hook_continuation::skip_instruction;
+        });
+
+        this->emu().hook_interrupt([this, raise_invalid_opcode](cpu_interface&, const int raw_interrupt) {
             const auto interrupt = raw_interrupt & interrupt_vector_mask;
             this->notify_interrupt_observers(interrupt);
             if (this->should_stop)
@@ -647,6 +658,10 @@ namespace sogen
                 const auto trap = resolve_int3_signal_location(this->memory, this->emu().read_instruction_pointer());
                 this->emu().reg(x86_register::rip, trap.resume_rip);
                 this->signals.deliver_signal(*this, linux_signals::LINUX_SIGTRAP, trap.fault_addr, linux_signals::LINUX_TRAP_BRKPT);
+            }
+            else if (interrupt == 6)
+            {
+                raise_invalid_opcode();
             }
         });
 

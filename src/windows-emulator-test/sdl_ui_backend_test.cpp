@@ -195,7 +195,8 @@ namespace sogen::test
         };
     }
 
-    TEST_F(SdlUiBackendTest, AWindowHasNoRendererUntilPixelsArePresentedIntoIt)
+    // A window the guest shows has its renderer from then on; one it has not shown gets it with the first pixels.
+    TEST_F(SdlUiBackendTest, AHiddenWindowHasNoRendererUntilPixelsArePresentedIntoIt)
     {
         this->open("dummy");
         if (!this->opened)
@@ -204,27 +205,17 @@ namespace sogen::test
         }
 
         constexpr hwnd handle = 0x10010;
-        this->backend->create_window(top_level_window(handle, true));
+        this->backend->create_window(top_level_window(handle, false));
         this->backend->pump_events();
 
         auto* window = host_window_besides({});
         ASSERT_NE(window, nullptr);
-        const auto id = SDL_GetWindowID(window);
         EXPECT_EQ(SDL_GetRenderer(window), nullptr);
-        EXPECT_EQ(SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN, 0U);
-
-        // A Vulkan surface cannot be made with this driver. The attempt leaves the window the window it is, and
-        // without a renderer.
-        EXPECT_EQ(this->backend->create_vulkan_surface(handle, 0), 0U);
-        window = host_window_besides({});
-        ASSERT_NE(window, nullptr);
-        EXPECT_EQ(SDL_GetWindowID(window), id);
-        EXPECT_EQ(SDL_GetRenderer(window), nullptr);
+        EXPECT_NE(SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN, 0U);
 
         this->present(handle);
         window = host_window_besides({});
         ASSERT_NE(window, nullptr);
-        EXPECT_EQ(SDL_GetWindowID(window), id);
         EXPECT_NE(SDL_GetRenderer(window), nullptr);
     }
 

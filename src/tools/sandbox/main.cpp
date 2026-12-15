@@ -1,7 +1,6 @@
 #include <windows_emulator.hpp>
 #include <subprocess_process_manager.hpp>
-#include <emulator_process_target.hpp>
-#include <inherited_pipes.hpp>
+#include <managed_process_start.hpp>
 #include <registry/registry_file.hpp>
 #include <filesystem/directory_mount.hpp>
 #include <filesystem/document_mount.hpp>
@@ -9,6 +8,7 @@
 #include <utils/finally.hpp>
 #include <utils/executable_path.hpp>
 #ifdef _WIN32
+#include <backend_selection.hpp>
 #include <whp_x86_64_emulator.hpp>
 #include <utils/win.hpp>
 #elif defined(__ANDROID__) || defined(__APPLE__)
@@ -85,9 +85,12 @@ namespace sogen::sandbox
             configuration += "registry=" + describe_path(settings.registry_directory) + "\n";
             configuration += "network=" + std::string{network::to_string(settings.network)} + "\n";
             configuration += std::string{"spoof-gpu-features="} + (settings.spoof_gpu_features ? "on" : "off") + "\n";
-            // Elevation is not part of the snapshot: the token queries and access checks read it from the current
-            // settings, so a snapshot has to refuse to resume under the other setting.
+            // Elevation and the child process policy are not part of the snapshot: the token queries, access checks and
+            // process creation read them from the current settings, so a snapshot has to refuse to resume under others.
             configuration += std::string{"elevated="} + (settings.elevated ? "on" : "off") + "\n";
+            configuration += std::string{"children="} + (settings.allow_child_processes ? "on" : "off") + "\n";
+            configuration +=
+                "max-display-mode=" + (settings.max_display_mode ? to_string(*settings.max_display_mode) : std::string{}) + "\n";
 
             for (const auto& mount : settings.mounts)
             {
@@ -143,8 +146,9 @@ namespace sogen::sandbox
                 const std::vector<document_mount>& document_mounts, const std::filesystem::path& emulation_root,
                 const std::filesystem::path& registry_directory, const std::vector<std::filesystem::path>& registry_files,
                 const std::vector<std::pair<std::string, std::string>>& environment, const network::network_mode network_mode,
-                const bool spoof_gpu_features, const bool elevated, const std::filesystem::path& snapshot_directory,
-                const std::filesystem::path& resume_file, managed_process_connection* managed_connection)
+                const bool steam_app_tickets, const bool spoof_gpu_features, const bool elevated, const bool enable_children,
+                const std::optional<display_mode>& max_display_mode, const std::filesystem::path& snapshot_directory,
+                const std::filesystem::path& resume_file, const std::string& backend_name, managed_process_connection* managed_connection)
         {
             application_settings app_settings{
                 .application = args.empty() ? std::u8string{} : std::u8string(args[0].begin(), args[0].end()),
@@ -156,26 +160,16 @@ namespace sogen::sandbox
             }
             if (managed_connection)
             {
-                const auto& request = managed_connection->request();
-                app_settings.argument0 = u8_to_u16(request.argument0);
-                app_settings.command_line = u8_to_u16(request.command_line);
-                app_settings.process_id = request.process_id;
-                app_settings.thread_id = request.thread_id;
-                if (!request.working_directory.empty())
-                {
-                    app_settings.working_directory = windows_path(u8_to_u16(request.working_directory));
-                }
-                for (const auto& [name, value] : request.environment)
-                {
-                    app_settings.environment.insert_or_assign(u8_to_u16(name), u8_to_u16(value));
-                }
+                apply_managed_request(app_settings, managed_connection->request());
             }
 
 #ifdef _WIN32
-            // One vCPU per host core; WHP supports at most 64 per partition. EMULATOR_VCPU_COUNT overrides. Snapshots only
-            // support a single vCPU so far.
+            // One vCPU per host core, but at most four: every syscall takes the kernel lock, so further vCPUs mostly wait for
+            // it (Skyrim runs at about 30 FPS with 12 vCPUs and 40 with 4). EMULATOR_VCPU_COUNT overrides, up to the 64 WHP
+            // supports per partition. Snapshots only support a single vCPU so far.
+            constexpr uint32_t max_default_vcpu_count = 4;
             const auto resumes = !resume_file.empty();
-            auto vcpu_count = resumes ? 1u : std::clamp(std::thread::hardware_concurrency(), 1u, 64u);
+            auto vcpu_count = resumes ? 1u : std::clamp(std::thread::hardware_concurrency(), 1u, max_default_vcpu_count);
             if (const char* env = std::getenv("EMULATOR_VCPU_COUNT"); env != nullptr && env[0] != '\0')
             {
                 vcpu_count = std::clamp(static_cast<uint32_t>(std::strtoul(env, nullptr, 10)), 1u, 64u);
@@ -190,12 +184,17 @@ namespace sogen::sandbox
             emulator_settings settings{
                 // The sandbox favours speed over exact timing: read the TSC and KUSER_SHARED_DATA natively instead of
                 // trapping every access (the analyzer keeps interception on).
+                // umi can count instructions, but precision would leave its translated code at every one.
+                .use_instruction_precision = backend_name != "umi",
                 .intercept_rdtsc = false,
                 .intercept_kusd = intercept_kusd,
                 .registry_directory = registry_directory.empty() ? get_current_binary_dir() / "registry" : registry_directory,
                 .network = network_mode,
+                .steam_app_tickets = steam_app_tickets,
                 .spoof_gpu_features = spoof_gpu_features,
                 .elevated = elevated,
+                .allow_child_processes = enable_children,
+                .max_display_mode = max_display_mode,
             };
 
             if (!emulation_root.empty())
@@ -211,57 +210,88 @@ namespace sogen::sandbox
             settings.root_layer = root_layer;
             settings.mounts = std::move(mounts);
 
-            subprocess_process_manager process_manager{utils::get_current_executable_path(), [&](const auto port, const auto& token) {
-                                                           std::vector<std::string> arguments{"--managed-process-port",
-                                                                                              std::to_string(port),
-                                                                                              "--managed-process-token",
-                                                                                              token,
-                                                                                              "--registry",
-                                                                                              settings.registry_directory.string()};
-                                                           arguments.emplace_back("--network");
-                                                           arguments.emplace_back(network::to_string(network_mode));
-                                                           if (spoof_gpu_features)
-                                                           {
-                                                               arguments.emplace_back("--spoof-gpu-features");
-                                                           }
-                                                           if (elevated)
-                                                           {
-                                                               arguments.emplace_back("--elevated");
-                                                           }
-                                                           if (!settings.emulation_root.empty())
-                                                           {
-                                                               arguments.emplace_back("--emulation");
-                                                               arguments.push_back(settings.emulation_root.string());
-                                                           }
-                                                           arguments.emplace_back("--root-mode");
-                                                           arguments.emplace_back(to_string(settings.root_mode));
-                                                           if (!settings.root_layer.empty())
-                                                           {
-                                                               arguments.emplace_back("--root-layer");
-                                                               arguments.push_back(settings.root_layer.string());
-                                                           }
-                                                           for (const auto& mount : settings.mounts)
-                                                           {
-                                                               arguments.emplace_back("--mount");
-                                                               arguments.push_back(render_mount_spec(mount));
-                                                           }
-                                                           for (const auto& mount : directory_mounts)
-                                                           {
-                                                               arguments.emplace_back("--directory-mount");
-                                                               std::ranges::move(mount.to_arguments(), std::back_inserter(arguments));
-                                                           }
-                                                           for (const auto& mount : document_mounts)
-                                                           {
-                                                               arguments.emplace_back("--document-mount");
-                                                               std::ranges::move(mount.to_arguments(), std::back_inserter(arguments));
-                                                           }
-                                                           for (const auto& file : registry_files)
-                                                           {
-                                                               arguments.emplace_back("--reg-file");
-                                                               arguments.push_back(file.string());
-                                                           }
-                                                           return arguments;
-                                                       }};
+            subprocess_process_manager process_manager{
+                utils::get_current_executable_path(),
+                [&](const auto port, const auto& token) {
+                    std::vector<std::string> arguments{"--managed-process-port",
+                                                       std::to_string(port),
+                                                       "--managed-process-token",
+                                                       token,
+                                                       "--registry",
+                                                       settings.registry_directory.string()};
+                    arguments.emplace_back("--network");
+                    arguments.emplace_back(network::to_string(network_mode));
+                    if (!backend_name.empty())
+                    {
+                        arguments.emplace_back("--backend");
+                        arguments.push_back(backend_name);
+                    }
+                    if (steam_app_tickets)
+                    {
+                        arguments.emplace_back("--steam-app-tickets");
+                    }
+                    if (spoof_gpu_features)
+                    {
+                        arguments.emplace_back("--spoof-gpu-features");
+                    }
+                    if (elevated)
+                    {
+                        arguments.emplace_back("--elevated");
+                    }
+                    if (enable_children)
+                    {
+                        arguments.emplace_back("--enable-children");
+                    }
+                    if (max_display_mode)
+                    {
+                        arguments.emplace_back("--max-display-mode");
+                        arguments.push_back(to_string(*max_display_mode));
+                    }
+                    if (!settings.emulation_root.empty())
+                    {
+                        arguments.emplace_back("--emulation");
+                        arguments.push_back(settings.emulation_root.string());
+                    }
+                    arguments.emplace_back("--root-mode");
+                    arguments.emplace_back(to_string(settings.root_mode));
+                    if (!settings.root_layer.empty())
+                    {
+                        arguments.emplace_back("--root-layer");
+                        arguments.push_back(settings.root_layer.string());
+                    }
+                    for (const auto& mount : settings.mounts)
+                    {
+                        arguments.emplace_back("--mount");
+                        arguments.push_back(render_mount_spec(mount));
+                    }
+                    for (const auto& mount : directory_mounts)
+                    {
+                        arguments.emplace_back("--directory-mount");
+                        std::ranges::move(mount.to_arguments(), std::back_inserter(arguments));
+                    }
+                    for (const auto& mount : document_mounts)
+                    {
+                        arguments.emplace_back("--document-mount");
+                        std::ranges::move(mount.to_arguments(), std::back_inserter(arguments));
+                    }
+                    for (const auto& file : registry_files)
+                    {
+                        arguments.emplace_back("--reg-file");
+                        arguments.push_back(file.string());
+                    }
+                    return arguments;
+                },
+                create_subprocess_launcher(), managed_connection ? managed_connection->request().session : process_session_endpoint{}};
+
+            // Declared before the emulator, so the guest's windows are gone while this process waits for its children. Any
+            // other way out leaves the children to the process manager's destructor.
+            bool guest_exited = false;
+            const auto children_guard = utils::finally([&] {
+                if (guest_exited)
+                {
+                    process_manager.wait_for_processes();
+                }
+            });
 
             emulator_callbacks callbacks{};
             callbacks.on_stdout = [](const std::string_view data) {
@@ -270,7 +300,8 @@ namespace sogen::sandbox
             };
 
 #ifdef _WIN32
-            auto emulator = whp::create_x86_64_emulator(vcpu_count);
+            auto emulator =
+                backend_name == "umi" ? create_x86_64_emulator(backend_type::umi, vcpu_count) : whp::create_x86_64_emulator(vcpu_count);
 #elif (defined(__ANDROID__) || defined(__APPLE__)) && defined(__aarch64__)
             auto emulator = create_x86_64_emulator(backend_type::fex);
 #elif defined(__ANDROID__)
@@ -306,17 +337,7 @@ namespace sogen::sandbox
             std::unique_ptr<emulator_process_target> managed_target{};
             if (managed_connection)
             {
-                win_emu.setup_process_if_necessary();
-                if (managed_connection->request().debugged)
-                {
-                    win_emu.attach_debugger();
-                }
-                install_inherited_pipes(win_emu, managed_connection->request(), managed_connection->take_inherited_pipes());
-                managed_target = std::make_unique<emulator_process_target>(win_emu);
-                if (!managed_connection->wait_for_resume(*managed_target))
-                {
-                    throw std::runtime_error("Acknowledging managed process startup failed");
-                }
+                managed_target = start_managed_process(win_emu, *managed_connection);
             }
             const auto managed_process_guard = utils::finally([&] {
                 if (managed_connection)
@@ -384,11 +405,13 @@ namespace sogen::sandbox
                 return 1;
             }
 
-            if (managed_connection && !managed_connection->notify_exit(static_cast<uint64_t>(static_cast<uint32_t>(*exit_status))))
+            if (managed_connection && !managed_connection->notify_exit(static_cast<uint64_t>(static_cast<uint32_t>(*exit_status)),
+                                                                       win_emu.process.get_accumulated_cycles()))
             {
                 throw std::runtime_error("Reporting managed process exit failed");
             }
 
+            guest_exited = true;
             return static_cast<int>(*exit_status);
         }
 
@@ -442,19 +465,38 @@ namespace sogen::sandbox
             app.add_option("--network", network_name, "Guest network access: offline (no host network) or live")
                 ->capture_default_str()
                 ->check(CLI::IsMember({"offline", "live"}));
+            bool steam_app_tickets{};
+            app.add_flag("--steam-app-tickets", steam_app_tickets,
+                         "Let the guest obtain encrypted app tickets from Steam. They authenticate your Steam account to the game's "
+                         "publisher, as DRM such as Denuvo needs. Requires --network live");
             bool spoof_gpu_features{};
             bool elevated = false;
             app.add_flag("--elevated", elevated,
                          "Run the guest with an elevated administrator token, as an installer or a service expects");
+            bool enable_children = false;
+            app.add_flag("--enable-children", enable_children,
+                         "Let the guest start child processes; without it creating one fails with STATUS_CHILD_PROCESS_BLOCKED, as "
+                         "under Windows' child process policy");
 
             app.add_flag("--spoof-gpu-features", spoof_gpu_features,
                          "Report Vulkan features DXVK requires even if the GPU lacks them (e.g. Mali)");
+            std::string max_display_mode_name{};
+            app.add_option("--max-display-mode", max_display_mode_name,
+                           "The largest display mode the guest sees, e.g. 1280x720. Games sized by the display then render fewer pixels")
+                ->type_name("WIDTHxHEIGHT")
+                ->check([](const std::string& value) {
+                    return parse_display_mode(value) ? std::string{} : "Not one of the display's modes: " + value; //
+                });
             std::filesystem::path snapshot_directory{"snapshots"};
             std::filesystem::path resume_file{};
             app.add_option("--snapshot-dir", snapshot_directory, "Where Ctrl+Alt+Shift+S saves the process")
                 ->capture_default_str()
                 ->type_name("DIR");
             app.add_option("--resume", resume_file, "Continue a saved process")->type_name("FILE");
+            std::string backend_name{};
+#ifdef _WIN32
+            app.add_option("--backend", backend_name, "CPU backend: whp (default) or umi")->check(CLI::IsMember({"whp", "umi"}));
+#endif
             app.add_option("--managed-process-port", managed_process_port)->group("");
             app.add_option("--managed-process-token", managed_process_token)->group("");
 
@@ -523,10 +565,17 @@ namespace sogen::sandbox
                         document_mount::from_arguments(std::span(document_mount_values).subspan(i, document_mount::argument_count)));
                 }
 
+                const auto network_mode = network::parse_network_mode(network_name);
+                if (steam_app_tickets && network_mode != network::network_mode::live)
+                {
+                    throw std::runtime_error("--steam-app-tickets requires --network live");
+                }
+
                 const std::vector<std::string_view> views{application.begin(), application.end()};
                 return run(views, parse_root_mode(root_mode).value(), root_layer, std::move(mounts), directory_mounts, document_mounts,
-                           emulation_root, registry_directory, registry_files, environment, network::parse_network_mode(network_name),
-                           spoof_gpu_features, elevated, snapshot_directory, resume_file, managed_process ? &*managed_process : nullptr);
+                           emulation_root, registry_directory, registry_files, environment, network_mode, steam_app_tickets,
+                           spoof_gpu_features, elevated, enable_children, parse_display_mode(max_display_mode_name), snapshot_directory,
+                           resume_file, backend_name, managed_process ? &*managed_process : nullptr);
             }
             catch (const std::exception& e)
             {

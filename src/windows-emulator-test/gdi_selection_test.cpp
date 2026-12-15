@@ -1,5 +1,4 @@
-#include "emulation_test_utils.hpp"
-#include <syscall_utils.hpp>
+#include "std_include.hpp"
 
 namespace sogen::syscalls
 {
@@ -50,7 +49,7 @@ namespace sogen::test
         constexpr uint64_t k_dc_attr_dc_pen_color = 0xCC;
         constexpr uint64_t k_dc_attr_current_position = 0xD8;
         constexpr uint32_t k_logpen_size = 16;
-        constexpr uint32_t k_logbrush_size = 12;
+        constexpr uint32_t k_logbrush_size = 16;
 
         // The expected values were captured on Windows 11 (build 26200) on a 4x4 32bpp memory DC filled with 0x777777;
         // the handle table entries in an x64 process, everything else in x64 and WoW64 processes alike. gdi32 selects a
@@ -115,8 +114,8 @@ namespace sogen::test
             uint32_t stock_object(const uint32_t index)
             {
                 const auto table = this->emu.process.peb64.read().GdiSharedHandleTable;
-                return static_cast<uint32_t>(
-                    this->emu.memory.read_memory<uint64_t>(table + offsetof(GDI_SHARED_MEMORY64, Objects) + (index * sizeof(uint64_t))));
+                return static_cast<uint32_t>(this->emu.memory.read_memory<uint64_t>(table + offsetof(GDI_SHARED_MEMORY64, StockObjects) +
+                                                                                    (index * sizeof(uint64_t))));
             }
 
             void select_like_gdi32(const uint64_t attr_offset, const uint32_t object)

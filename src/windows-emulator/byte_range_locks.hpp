@@ -9,8 +9,8 @@
 
 // The locks of the ranges of a file's bytes (NtLockFile, IRP_MJ_LOCK_CONTROL and the fast I/O routines for locks), with
 // the rules of the kernel's FsRtl, as Windows 11 24H2 applies them:
-// - A lock belongs to the open of the file it was asked through - a handle and its duplicates, which are one handle
-//   here - to the process that asked and to the key that came with the request.
+// - A lock belongs to the open of the file it was asked through - the object its handle and the duplicates of it
+//   name - to the process that asked and to the key that came with the request.
 // - An exclusive lock is refused where any lock overlaps, the owner's own included. A shared lock is refused where an
 //   exclusive lock of another owner overlaps; it may overlap the owner's own exclusive lock and any shared lock.
 // - A read is refused where an exclusive lock of another owner overlaps. A write is refused where any shared lock
@@ -36,12 +36,12 @@ namespace sogen
             uint64_t length{};
         };
 
-        // Who asks: the handle, the process and the key of the request. The program, which makes the system calls, is
+        // Who asks: the open, the process and the key of the request. The program, which makes the system calls, is
         // process 0; a request of the emulated kernel may be made for another process, which is then named by a
         // number of the kernel's own.
         struct owner
         {
-            handle file{};
+            object_reference file{};
             uint64_t process{};
             ULONG key{};
         };
@@ -52,12 +52,12 @@ namespace sogen
         bool can_lock(const process_context& process, const std::u16string& path, const owner& who, const range& where, bool exclusive);
         // STATUS_SUCCESS or STATUS_RANGE_NOT_LOCKED.
         NTSTATUS unlock(process_context& process, const std::u16string& path, const owner& who, const range& where);
-        // Takes away every lock the handle and the process have on the file, or those of them with the key.
+        // Takes away every lock the open and the process have on the file, or those of them with the key.
         // STATUS_RANGE_NOT_LOCKED for a file nobody has a lock on, and STATUS_SUCCESS for any other, whether or not a
         // lock went.
         NTSTATUS unlock_all(process_context& process, const std::u16string& path, const owner& who, bool with_key);
-        // Takes away the locks asked through a handle that is closed.
-        void forget_handle(process_context& process, handle file);
+        // Takes away the locks asked through an open whose last handle is closed.
+        void forget_handle(process_context& process, const object_reference& file);
 
         // The queue of the requests that wait. One is put at its end and given its number; those that can have their
         // lock now are taken out in the order they came, each with its lock; and those a caller picks are taken out

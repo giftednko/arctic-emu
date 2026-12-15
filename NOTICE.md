@@ -17,14 +17,15 @@ released under the same license; see [LICENSE](LICENSE).
 - 5 to 14 November 2026: more of the kernel for drivers, a host window, an emulated UEFI firmware with its machine
   (`src/uefi-emulator/`, `docs/uefi-firmware.md`) and processor virtualization (VMX and SVM), by giftednko.
 - 15 December 2026: published as Arctic Emu, by giftednko.
+- 15 December 2026: Sogen 08fe442e4 merged in, by giftednko.
 
 This repository begins with the state of 15 December 2026; its Git history records the changes from then on. To list
-the files that differ from the Sogen version merged last, f0b113017:
+the files that differ from the Sogen version merged last, 08fe442e4:
 
 ```bash
 git remote add upstream https://github.com/momo5502/sogen.git
 git fetch upstream
-git diff --stat f0b113017c3e864d4e5af92855049ed2da44717c HEAD
+git diff --stat 08fe442e48146f82938f9a195fac37ea11d07de6 HEAD
 ```
 
 ## Third-party code

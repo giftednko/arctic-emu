@@ -153,7 +153,7 @@ namespace sogen::test
         EXPECT_EQ(emu.drivers.condition_of(thread), (thread_condition{.state = 5, .wait_reason = 4, .wait_mode = 1, .alertable = true}));
 
         thread.apc_alertable = false;
-        thread.await_objects.push_back(created);
+        thread.await_objects.push_back(emu.process.reference_of(created));
         EXPECT_EQ(emu.drivers.condition_of(thread), (thread_condition{.state = 5, .wait_reason = 6, .wait_mode = 1}));
 
         thread.suspended = 1;
@@ -252,7 +252,9 @@ namespace sogen::test
             emulator_thread thread{emu.memory, emu.process, 0, 0, reserve, 0, 8, true};
             const auto teb = thread.teb64->read();
             EXPECT_EQ(teb.GuaranteedStackBytes, 0u);
-            EXPECT_EQ(teb.NtTib.StackBase - teb.NtTib.StackLimit, thread.stack_size);
+            // The limit is the end of what is committed, which is within the reservation.
+            EXPECT_GT(teb.NtTib.StackBase, teb.NtTib.StackLimit);
+            EXPECT_LE(teb.NtTib.StackBase - teb.NtTib.StackLimit, thread.stack_size);
             EXPECT_GE(thread.stack_size, reserve);
         }
     }

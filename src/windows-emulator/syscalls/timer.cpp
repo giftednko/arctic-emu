@@ -73,23 +73,16 @@ namespace sogen
             }
         }
 
-        // In 100 ns units: the coarsest and finest timer resolutions, and the resolution without this process' request.
+        // In 100 ns units: the coarsest and finest timer resolutions.
         constexpr ULONG coarsest_timer_resolution = 0x0002625a;
         constexpr ULONG finest_timer_resolution = 0x00001388;
-        constexpr ULONG default_timer_resolution = 0x00002710;
-
-        // A request can only make the timer finer, never coarser than it already is.
-        ULONG current_timer_resolution(const process_context& process)
-        {
-            return std::min(process.timer_resolution_request.value_or(default_timer_resolution), default_timer_resolution);
-        }
 
         NTSTATUS handle_NtQueryTimerResolution(const syscall_context& c, const emulator_object<ULONG> maximum_time,
                                                const emulator_object<ULONG> minimum_time, const emulator_object<ULONG> current_time)
         {
             maximum_time.write_if_valid(coarsest_timer_resolution);
             minimum_time.write_if_valid(finest_timer_resolution);
-            current_time.write_if_valid(current_timer_resolution(c.proc));
+            current_time.write_if_valid(c.proc.current_timer_resolution());
             return STATUS_SUCCESS;
         }
 
@@ -110,7 +103,7 @@ namespace sogen
                 status = STATUS_TIMER_RESOLUTION_NOT_SET;
             }
 
-            current_resolution.write_if_valid(current_timer_resolution(c.proc));
+            current_resolution.write_if_valid(c.proc.current_timer_resolution());
             return status;
         }
 
@@ -118,6 +111,11 @@ namespace sogen
                                       const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
                                       const ULONG timer_type)
         {
+            if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
+            {
+                return status;
+            }
+
             if (timer_type > 1)
             {
                 return STATUS_INVALID_PARAMETER_4;
@@ -139,8 +137,7 @@ namespace sogen
                 {
                     if (entry.second.name == name)
                     {
-                        ++entry.second.ref_count;
-                        timer_handle.write(c.proc.timers.make_handle(entry.first));
+                        timer_handle.write(c.proc.timers.open_by_index(entry.first, get_handle_attributes(object_attributes)));
                         return STATUS_OBJECT_NAME_EXISTS;
                     }
                 }
@@ -183,6 +180,11 @@ namespace sogen
         NTSTATUS handle_NtOpenTimer(const syscall_context& c, const emulator_object<handle> timer_handle, ACCESS_MASK /*desired_access*/,
                                     const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes)
         {
+            if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
+            {
+                return status;
+            }
+
             if (!timer_handle)
             {
                 return STATUS_ACCESS_VIOLATION;
@@ -212,8 +214,7 @@ namespace sogen
             {
                 if (entry.second.name == name)
                 {
-                    ++entry.second.ref_count;
-                    timer_handle.write(c.proc.timers.make_handle(entry.first));
+                    timer_handle.write(c.proc.timers.open_by_index(entry.first, get_handle_attributes(object_attributes)));
                     return STATUS_SUCCESS;
                 }
             }
@@ -241,6 +242,7 @@ namespace sogen
             const auto due = due_time.read();
             previous_state.write_if_valid(static_cast<BOOLEAN>(entry->is_signaled(c.win_emu.clock())));
             entry->due_time = timer_deadline(c.win_emu.clock(), due);
+            entry->absolute = utils::is_absolute_due_time(due);
             entry->period_nanoseconds = static_cast<int64_t>(period) * 1000000;
             entry->signaled = false;
             return STATUS_SUCCESS;
@@ -264,7 +266,9 @@ namespace sogen
             {
                 return STATUS_INVALID_PARAMETER_3;
             }
-            entry->due_time = timer_deadline(c.win_emu.clock(), due_time.read());
+            const auto due = due_time.read();
+            entry->due_time = timer_deadline(c.win_emu.clock(), due);
+            entry->absolute = utils::is_absolute_due_time(due);
             entry->period_nanoseconds = interval * 100;
             entry->signaled = false;
             return STATUS_SUCCESS;

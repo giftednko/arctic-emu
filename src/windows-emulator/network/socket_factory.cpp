@@ -25,7 +25,7 @@ namespace sogen
             return std::make_unique<socket_wrapper>(af, type, protocol, this->loopback_only_);
         }
 
-        std::vector<address> socket_factory::get_local_addresses(const int family) const
+        std::vector<address> socket_factory::get_local_addresses(const int family)
         {
             if (!this->uses_host_io())
             {

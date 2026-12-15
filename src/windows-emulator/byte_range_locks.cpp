@@ -141,7 +141,7 @@ namespace sogen::byte_range_locks
         return STATUS_SUCCESS;
     }
 
-    void forget_handle(process_context& process, const handle file)
+    void forget_handle(process_context& process, const object_reference& file)
     {
         for (auto entry = process.file_locks.begin(); entry != process.file_locks.end();)
         {
@@ -206,7 +206,7 @@ namespace sogen::byte_range_locks
         }
         if (auto* event = process.events.get(request.event))
         {
-            event->signaled = true;
+            win_emu.signal_event(*event);
         }
         if (request.apc_routine && thread && !thread->is_terminated())
         {
@@ -218,10 +218,11 @@ namespace sogen::byte_range_locks
                 .apc_argument3 = 0,
             });
         }
-        if (const auto* opened = process.files.get(request.lock.owner); opened && opened->completion_association && request.apc_context)
+        if (const auto* opened = process.files.get_by_index(request.lock.owner.index);
+            opened && opened->completion_association && request.apc_context)
         {
             io_device_context context{win_emu.memory};
-            context.event = make_handle(request.event);
+            context.event = process.reference_of(make_handle(request.event));
             context.apc_context = request.apc_context;
             context.io_status_block.set_address(request.io_status_block);
             context.completion_port = opened->completion_association->completion_port;

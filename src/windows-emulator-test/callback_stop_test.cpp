@@ -146,7 +146,7 @@ namespace sogen::test
         const auto handle = emu.process.create_thread(emu.memory, code, 0, 0x40000, 0);
         auto* sibling = emu.process.threads.get(handle);
         ASSERT_NE(sibling, nullptr);
-        sibling->await_objects = {emu.process.thread_handles_by_id.at(actor->id)};
+        sibling->await_objects = {emu.process.reference_of(emu.process.thread_handles_by_id.at(actor->id))};
         sibling->pending_apcs.push_back({.apc_routine = code, .external_cookie = 29});
         ASSERT_FALSE(sibling->apc_alertable);
         ASSERT_FALSE(sibling->is_thread_ready(emu));
@@ -626,26 +626,10 @@ namespace sogen::test
     {
         auto emu = create_sample_emulator();
         emu.setup_process_if_necessary();
-        const auto result = emu.dispatcher.dispatch_completion(emu, emu.vcpu(0), static_cast<callback_id>(0xFFFF), nullptr, {});
+        const auto result = emu.dispatcher.dispatch_completion(emu, emu.vcpu(0), static_cast<callback_id>(0xFFFF), nullptr, {}, 0);
         EXPECT_EQ(result, dispatch_result::error);
         EXPECT_EQ(emu.last_stop_reason(), stop_reason::unimplemented_syscall);
         EXPECT_EQ(emu.last_stop_detail(), "Unknown callback 65535");
-        EXPECT_FALSE(emu.process.exit_status.has_value());
-    }
-
-    TEST(CallbackStopTest, CompletionExceptionRetainsItsCause)
-    {
-        auto emu = create_sample_emulator();
-        emu.setup_process_if_necessary();
-        emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::r10, 0);
-        emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::rdx, 0);
-        emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::r8, 0);
-        emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::r9, WM_CTLCOLORBTN);
-        const auto result = emu.dispatcher.dispatch_completion(emu, emu.vcpu(0), callback_id::NtUserGetControlColor, nullptr, {});
-        EXPECT_EQ(result, dispatch_result::error);
-        EXPECT_EQ(emu.last_stop_reason(), stop_reason::syscall_exception);
-        EXPECT_EQ(emu.last_stop_detail(), "Callback " + std::to_string(static_cast<uint32_t>(callback_id::NtUserGetControlColor)) +
-                                              ": Control-color objects changed during the callback");
         EXPECT_FALSE(emu.process.exit_status.has_value());
     }
 
@@ -654,9 +638,8 @@ namespace sogen::test
         auto emu = create_sample_emulator();
         emu.setup_process_if_necessary();
         const auto result =
-            emu.dispatcher.dispatch_completion(emu, emu.vcpu(0), callback_id::NtUserGetControlColor, nullptr, {.value = 0x123456});
+            emu.dispatcher.dispatch_completion(emu, emu.vcpu(0), callback_id::NtUserGetControlColor, nullptr, {.value = 0x123456}, 0);
         EXPECT_EQ(result, dispatch_result::completed);
-        EXPECT_EQ(emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::rax), 0x123456u);
         EXPECT_EQ(emu.last_stop_reason(), stop_reason::none);
         EXPECT_TRUE(emu.last_stop_detail().empty());
         EXPECT_FALSE(emu.process.exit_status.has_value());

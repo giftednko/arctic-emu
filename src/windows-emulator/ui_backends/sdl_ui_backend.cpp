@@ -1,6 +1,7 @@
 #include "../std_include.hpp"
 #include "surface_alpha.hpp"
 #include "window_geometry.hpp"
+#include "../keyboard_layout.hpp"
 #include "../vulkan_handle_utils.hpp"
 #include <platform/ui_backend.hpp>
 
@@ -8,6 +9,7 @@
 #include <SDL3/SDL_vulkan.h>
 
 #include <future>
+#include <utils/finally.hpp>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -34,19 +36,6 @@ namespace sogen
             }
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
             SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
-        }
-
-        // Puts a window right behind another among the desktop's windows, without activating it.
-        void place_behind(SDL_Window* window, SDL_Window* other)
-        {
-            auto* hwnd =
-                static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
-            auto* after =
-                static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(other), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
-            if (hwnd && after)
-            {
-                SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
         }
 #endif
 
@@ -106,6 +95,25 @@ namespace sogen
                     flush(display);
                 }
             }
+        }
+
+        void show_window(SDL_Window* window, const bool activate)
+        {
+            if (activate)
+            {
+                SDL_ShowWindow(window);
+                return;
+            }
+
+            // TODO: SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN may not be honored on all platforms,
+            //       and hiding a host window may deactivate it even when not requested
+            //       (e.g., toggling WS_VISIBLE via SetWindowLong), causing spurious
+            //       WM_ACTIVATE/WM_KILLFOCUS messages in the guest.
+
+            constexpr auto* hint = SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN;
+            SDL_SetHintWithPriority(hint, "0", SDL_HINT_OVERRIDE);
+            SDL_ShowWindow(window);
+            SDL_ResetHint(hint);
         }
 
         std::string make_host_window_title(const std::u16string_view title)
@@ -676,6 +684,8 @@ namespace sogen
         class sdl_ui_backend final : public ui_backend
         {
           public:
+            using ui_backend::present_surface;
+
             struct window_state
             {
                 ui_window_desc desc{};
@@ -687,12 +697,12 @@ namespace sogen
                 ui_surface_format texture_format{ui_surface_format::bgra8};
                 bool has_surface{};
                 bool translucent{};
-                std::vector<uint32_t> blended_pixels{};
-                std::optional<std::pair<int, int>> placed_position{};
-                // Whether the guest has the window shown. The host window may be told otherwise from outside.
-                bool shown{};
-                // The guest presents the window through a Vulkan surface, so nothing else draws into it.
+                bool popup{};
                 bool vulkan_surface{};
+                std::vector<uint32_t> blended_pixels{};
+                ui_surface_desc popup_surface{};
+                std::vector<uint8_t> popup_pixels{};
+                std::optional<std::pair<int, int>> placed_position{};
             };
 
             struct pending_key_release
@@ -722,6 +732,9 @@ namespace sogen
 
             void reset() override
             {
+                ++this->cursor_generation_;
+                ++this->presentation_generation_;
+                this->clear_system_cursors();
                 for (auto& [guest, state] : this->windows_)
                 {
                     (void)guest;
@@ -807,7 +820,8 @@ namespace sogen
                     // A host window sits where its guest window's frame is, so a user move moves the guest window.
                     case SDL_EVENT_WINDOW_MOVED:
                         if (const auto guest = this->resolve_guest(event.window.windowID);
-                            guest != 0 && !this->consume_own_placement(guest, event.window.data1, event.window.data2))
+                            guest != 0 && !this->is_popup(guest) &&
+                            !this->consume_own_placement(guest, event.window.data1, event.window.data2))
                         {
                             const auto position = (static_cast<uint64_t>(static_cast<uint16_t>(event.window.data2)) << 16) |
                                                   static_cast<uint16_t>(event.window.data1);
@@ -844,9 +858,9 @@ namespace sogen
                             break;
                         }
 
-                        const auto modifiers = event.key.mod;
-                        if (event.key.key == SDLK_S && (modifiers & SDL_KMOD_CTRL) != 0 && (modifiers & SDL_KMOD_ALT) != 0 &&
-                            (modifiers & SDL_KMOD_SHIFT) != 0 && this->snapshot_request_sink_)
+                        const auto keymod = event.key.mod;
+                        if (event.key.key == SDLK_S && (keymod & SDL_KMOD_CTRL) != 0 && (keymod & SDL_KMOD_ALT) != 0 &&
+                            (keymod & SDL_KMOD_SHIFT) != 0 && this->snapshot_request_sink_)
                         {
                             if (!event.key.repeat)
                             {
@@ -890,8 +904,20 @@ namespace sogen
                         }
 
                         const uint32_t message = (is_alt || vk == VK_F10 || alt_context) ? WM_SYSKEYDOWN : WM_KEYDOWN;
-
                         this->post_event(guest, message, vk, scan);
+
+                        if (message == WM_KEYDOWN)
+                        {
+                            const key_modifiers modifiers{.shift = (event.key.mod & SDL_KMOD_SHIFT) != 0,
+                                                          .control = (event.key.mod & SDL_KMOD_CTRL) != 0,
+                                                          .alt = (event.key.mod & SDL_KMOD_ALT) != 0,
+                                                          .caps_lock = (event.key.mod & SDL_KMOD_CAPS) != 0};
+                            const auto character = key_character(static_cast<uint32_t>(vk), modifiers);
+                            if (character != 0 && (character < 0x20 || character == 0x7f))
+                            {
+                                this->post_event(guest, WM_CHAR, character, scan);
+                            }
+                        }
                         break;
                     }
 
@@ -1073,8 +1099,6 @@ namespace sogen
                         SDL_DestroyTexture(state->texture);
                         state->texture = nullptr;
                     }
-
-                    const auto had_renderer = state->renderer != nullptr;
                     if (state->renderer)
                     {
                         SDL_DestroyRenderer(state->renderer);
@@ -1082,14 +1106,9 @@ namespace sogen
 
                         // The renderer has already presented into the window. On Windows that binds the window to a
                         // DXGI flip-model swapchain, and it keeps showing that swapchain's last frame instead of
-                        // anything presented through a Vulkan surface. Present into a fresh window instead. A window
-                        // nothing was presented into has no renderer and stays the window it is.
-                        if (!this->recreate_host_window(*state, true))
+                        // anything presented through a Vulkan surface. Present into a fresh window instead.
+                        if (!this->recreate_host_window(*state))
                         {
-                            if (this->ensure_renderer(*state))
-                            {
-                                render_window(*state);
-                            }
                             return uint64_t{};
                         }
                     }
@@ -1097,13 +1116,10 @@ namespace sogen
                     VkSurfaceKHR surface{};
                     if (!SDL_Vulkan_CreateSurface(state->window, reinterpret_cast<VkInstance>(instance), nullptr, &surface))
                     {
-                        if (had_renderer && this->ensure_renderer(*state))
-                        {
-                            render_window(*state);
-                        }
+                        state->renderer = SDL_CreateRenderer(state->window, nullptr);
+                        render_window(*state);
                         return uint64_t{};
                     }
-
                     state->vulkan_surface = true;
                     return pack_vulkan_handle(surface);
                 });
@@ -1129,20 +1145,34 @@ namespace sogen
                     return;
                 }
 
-                auto flags = host_window_flags(desc);
+                if (is_promoted_child(desc))
+                {
+                    auto& state = this->windows_[desc.handle];
+                    state.desc = desc;
+                    this->create_popup_host(state);
+                    return;
+                }
+
+                const auto flags = host_window_flags(desc);
                 const auto width = std::max<int>(1, static_cast<int>(desc.rect.right - desc.rect.left) - desc.client_insets.left -
                                                         desc.client_insets.right);
                 const auto height = std::max<int>(1, static_cast<int>(desc.rect.bottom - desc.rect.top) - desc.client_insets.top -
                                                          desc.client_insets.bottom);
                 auto* window = create_host_window(desc, flags, width, height);
-                if (!window && (flags & SDL_WINDOW_VULKAN) != 0)
-                {
-                    flags &= ~SDL_WINDOW_VULKAN;
-                    window = create_host_window(desc, flags, width, height);
-                }
                 if (!window)
                 {
                     return;
+                }
+
+                SDL_Renderer* renderer{};
+                if ((flags & SDL_WINDOW_HIDDEN) == 0)
+                {
+                    renderer = SDL_CreateRenderer(window, nullptr);
+                    if (!renderer)
+                    {
+                        SDL_DestroyWindow(window);
+                        return;
+                    }
                 }
 
                 auto& state = this->windows_[desc.handle];
@@ -1150,33 +1180,16 @@ namespace sogen
 
                 state.desc = desc;
                 state.window = window;
-                state.shown = (flags & SDL_WINDOW_HIDDEN) == 0;
+                state.renderer = renderer;
                 this->guest_by_window_id_[SDL_GetWindowID(window)] = desc.handle;
+                render_window(state);
             }
 
-            // A window gets its renderer when pixels are first presented into it, and none once the guest presents it
-            // through a Vulkan surface. On Windows a renderer that has presented binds the window to a swap chain a
-            // Vulkan surface cannot take over, so a window that is only ever presented through Vulkan must not have had
-            // one.
-            bool ensure_renderer(window_state& state)
+            // A child window moved under the desktop window, like a combo box's drop-down list, is top-level but keeps
+            // WS_CHILD. It belongs to the window that opened it and never takes activation from it.
+            static bool is_promoted_child(const ui_window_desc& desc)
             {
-                if (state.renderer)
-                {
-                    return true;
-                }
-                if (!state.window || state.vulkan_surface)
-                {
-                    return false;
-                }
-
-                state.renderer = SDL_CreateRenderer(state.window, nullptr);
-                // Not every host has a renderer for a window that was made for Vulkan.
-                if (!state.renderer && (SDL_GetWindowFlags(state.window) & SDL_WINDOW_VULKAN) != 0 &&
-                    this->recreate_host_window(state, false))
-                {
-                    state.renderer = SDL_CreateRenderer(state.window, nullptr);
-                }
-                return state.renderer != nullptr;
+                return desc.top_level && (desc.style & WS_CHILD) != 0 && (desc.style & WS_POPUP) == 0;
             }
 
             // Only WS_EX_NOACTIVATE makes a window never activated. Menus and tooltips stay inactive through how they
@@ -1184,7 +1197,172 @@ namespace sogen
             // WS_EX_TOOLWINDOW is the usual way to keep a window that does need the keyboard off the taskbar.
             static bool is_never_activated(const ui_window_desc& desc)
             {
-                return (desc.ex_style & WS_EX_NOACTIVATE) != 0;
+                return (desc.ex_style & WS_EX_NOACTIVATE) != 0 || is_promoted_child(desc);
+            }
+
+            static int client_width(const ui_window_desc& desc)
+            {
+                return std::max<int>(1, static_cast<int>(desc.rect.right - desc.rect.left) - desc.client_insets.left -
+                                            desc.client_insets.right);
+            }
+
+            static int client_height(const ui_window_desc& desc)
+            {
+                return std::max<int>(1, static_cast<int>(desc.rect.bottom - desc.rect.top) - desc.client_insets.top -
+                                            desc.client_insets.bottom);
+            }
+
+            // SDL places a popup relative to its parent host window, which shows the owner's client area.
+            static std::pair<int, int> popup_offset(const ui_window_desc& popup, const ui_window_desc& owner)
+            {
+                return {popup.rect.left - (owner.rect.left + owner.client_insets.left),
+                        popup.rect.top - (owner.rect.top + owner.client_insets.top)};
+            }
+
+            window_state* popup_owner(const window_state& state)
+            {
+                auto* owner = this->resolve_window(this->get_top_level_ancestor(state.desc.owner));
+                return owner && owner->window && !owner->popup ? owner : nullptr;
+            }
+
+            // Without an owner on screen there is nothing to attach a popup to, so the window gets a plain borderless host at
+            // its screen position instead; it still never takes the keyboard or activation.
+            void create_unowned_host(window_state& state)
+            {
+                const Uint64 flags =
+                    SDL_WINDOW_BORDERLESS | SDL_WINDOW_UTILITY | SDL_WINDOW_NOT_FOCUSABLE | (state.desc.visible ? 0 : SDL_WINDOW_HIDDEN);
+                auto* window = create_host_window(state.desc, flags, client_width(state.desc), client_height(state.desc));
+                auto* renderer = window && state.desc.visible ? SDL_CreateRenderer(window, nullptr) : nullptr;
+                if (!window || (state.desc.visible && !renderer))
+                {
+                    if (window)
+                    {
+                        SDL_DestroyWindow(window);
+                    }
+                    return;
+                }
+
+                place_host_window(window, state.placed_position,
+                                  [&] { SDL_SetWindowPosition(window, state.desc.rect.left, state.desc.rect.top); });
+                state.window = window;
+                state.renderer = renderer;
+                this->guest_by_window_id_[SDL_GetWindowID(window)] = state.desc.handle;
+                render_window(state);
+            }
+
+            void create_popup_host(window_state& state)
+            {
+                auto* owner = this->popup_owner(state);
+                if (!owner)
+                {
+                    this->create_unowned_host(state);
+                    return;
+                }
+
+                const auto [x, y] = popup_offset(state.desc, owner->desc);
+                const Uint64 flags = SDL_WINDOW_POPUP_MENU | SDL_WINDOW_NOT_FOCUSABLE | (state.desc.visible ? 0 : SDL_WINDOW_HIDDEN);
+                auto* window = SDL_CreatePopupWindow(owner->window, x, y, client_width(state.desc), client_height(state.desc), flags);
+                if (!window)
+                {
+                    return;
+                }
+
+                auto* renderer = state.desc.visible ? SDL_CreateRenderer(window, nullptr) : nullptr;
+                if (state.desc.visible && !renderer)
+                {
+                    SDL_DestroyWindow(window);
+                    return;
+                }
+
+                state.window = window;
+                state.renderer = renderer;
+                state.popup = true;
+                this->guest_by_window_id_[SDL_GetWindowID(window)] = state.desc.handle;
+                render_window(state);
+            }
+
+            void destroy_host(window_state& state)
+            {
+                if (state.window)
+                {
+                    SDL_StopTextInput(state.window);
+                    this->guest_by_window_id_.erase(SDL_GetWindowID(state.window));
+                }
+                destroy_window_resources(state);
+                state.has_surface = false;
+                state.popup = false;
+            }
+
+            // SDL_DestroyWindow takes a window's popups and their renderers with it, so they have to go first and come back
+            // once the owner's host has been replaced.
+            std::vector<hwnd> release_owned_popups(const window_state& owner)
+            {
+                std::vector<hwnd> popups{};
+                for (auto& [handle, state] : this->windows_)
+                {
+                    if (state.popup && this->popup_owner(state) == &owner)
+                    {
+                        this->destroy_host(state);
+                        popups.push_back(handle);
+                    }
+                }
+                return popups;
+            }
+
+            // A popup's texture dies with its renderer, and nothing makes the guest paint it again, so it shows its last
+            // frame from a copy.
+            void restore_popups(const std::vector<hwnd>& popups)
+            {
+                for (const auto handle : popups)
+                {
+                    auto* state = this->resolve_window(handle);
+                    if (!state)
+                    {
+                        continue;
+                    }
+
+                    this->create_popup_host(*state);
+                    if (!state->popup_pixels.empty() && ensure_renderer(*state))
+                    {
+                        auto surface = state->popup_surface;
+                        surface.pixels = state->popup_pixels.data();
+                        update_surface_texture(*state, surface);
+                        render_window(*state);
+                    }
+                }
+            }
+
+            void set_window_relationship(const hwnd window, const hwnd parent, const hwnd owner, const bool top_level) override
+            {
+                this->queue_or_run([this, window, parent, owner, top_level] {
+                    auto* state = this->resolve_window(window);
+                    if (!state)
+                    {
+                        return;
+                    }
+
+                    const auto previous_root = this->get_top_level_ancestor(window);
+                    state->desc.parent = parent;
+                    state->desc.owner = owner;
+                    state->desc.top_level = top_level;
+
+                    if (!top_level && state->window)
+                    {
+                        this->destroy_host(*state);
+                        state->popup_surface = {};
+                        state->popup_pixels = {};
+                    }
+                    else if (is_promoted_child(state->desc) && !state->window)
+                    {
+                        this->create_popup_host(*state);
+                    }
+
+                    if (previous_root != window)
+                    {
+                        this->redraw_related(previous_root);
+                    }
+                    this->redraw_related(window);
+                });
             }
 
             static Uint64 host_window_flags(const ui_window_desc& desc)
@@ -1219,7 +1397,7 @@ namespace sogen
                 {
                     flags |= SDL_WINDOW_RESIZABLE;
                 }
-                return flags | SDL_WINDOW_VULKAN;
+                return flags;
             }
 
             // The host window is sized to the guest client area; we render no frame, so that keeps the present 1:1.
@@ -1229,13 +1407,35 @@ namespace sogen
                 return SDL_CreateWindow(title.c_str(), width, height, flags);
             }
 
+            // A guest window at the top of its screen would put the host title bar above the display, where it cannot be
+            // grabbed. The frame of a host window with a title bar is kept inside the display's usable area, a little below
+            // its top edge. A borderless one (a guest window without a full WS_CAPTION) has no title bar to keep reachable
+            // and stays where the guest put it.
+            static void set_host_window_position(SDL_Window* window, int x, int y)
+            {
+                constexpr int top_margin = 20;
+                const SDL_Point point{.x = x, .y = y};
+                SDL_Rect usable{};
+                int border_top{};
+                int border_left{};
+                if ((SDL_GetWindowFlags(window) & SDL_WINDOW_BORDERLESS) == 0 &&
+                    SDL_GetDisplayUsableBounds(SDL_GetDisplayForPoint(&point), &usable) &&
+                    SDL_GetWindowBordersSize(window, &border_top, &border_left, nullptr, nullptr))
+                {
+                    x = std::max(x, usable.x + border_left);
+                    y = std::max(y, usable.y + top_margin + border_top);
+                }
+
+                SDL_SetWindowPosition(window, x, y);
+            }
+
             static void finish_host_window(SDL_Window* window, const int x, const int y, const Uint64 flags)
             {
 #ifdef _WIN32
                 apply_application_icon(window);
 #endif
 
-                SDL_SetWindowPosition(window, x, y);
+                set_host_window_position(window, x, y);
                 SDL_StartTextInput(window);
                 if ((flags & SDL_WINDOW_HIDDEN) == 0)
                 {
@@ -1243,17 +1443,13 @@ namespace sogen
                 }
             }
 
-            // Puts a new host window in the place of a window's old one: where the old one is and as large, as opaque,
-            // and shown if the guest has its window shown - whatever the old host window was told from outside. It takes
-            // the keyboard only if the old one had it, and stands where the old one stood among the desktop's windows.
-            bool recreate_host_window(window_state& state, const bool for_vulkan)
+            bool recreate_host_window(window_state& state)
             {
                 auto* old_window = state.window;
-                auto flags = host_window_flags(state.desc) | SDL_WINDOW_HIDDEN;
-                if (!for_vulkan)
-                {
-                    flags &= ~SDL_WINDOW_VULKAN;
-                }
+                // SDL loads its Vulkan loader, and with it every installed Vulkan driver, for each window created with
+                // SDL_WINDOW_VULKAN while it holds none, so only the window a Vulkan surface goes onto asks for Vulkan.
+                auto flags = (host_window_flags(state.desc) & ~SDL_WINDOW_HIDDEN) | SDL_WINDOW_VULKAN;
+                flags |= SDL_GetWindowFlags(old_window) & SDL_WINDOW_HIDDEN;
 
                 int x{};
                 int y{};
@@ -1261,8 +1457,6 @@ namespace sogen
                 int height{};
                 SDL_GetWindowPosition(old_window, &x, &y);
                 SDL_GetWindowSize(old_window, &width, &height);
-                const auto opacity = SDL_GetWindowOpacity(old_window);
-                const auto focused = (SDL_GetWindowFlags(old_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
 
                 auto* window = create_host_window(state.desc, flags, width, height);
                 if (!window)
@@ -1271,31 +1465,15 @@ namespace sogen
                 }
 
                 place_host_window(window, state.placed_position, [&] { finish_host_window(window, x, y, flags); });
-                if (opacity >= 0.0f && opacity < 1.0f)
-                {
-                    SDL_SetWindowOpacity(window, opacity);
-                }
 
-                if (state.shown)
-                {
-#ifdef _WIN32
-                    place_behind(window, old_window);
-#endif
-                    SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, focused ? "1" : "0");
-                    place_host_window(window, state.placed_position, [&] { SDL_ShowWindow(window); });
-                    SDL_ResetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN);
-                    if (focused)
-                    {
-                        apply_x11_focus_fallback(window);
-                    }
-                }
-
+                const auto popups = this->release_owned_popups(state);
                 SDL_StopTextInput(old_window);
                 this->guest_by_window_id_.erase(SDL_GetWindowID(old_window));
                 SDL_DestroyWindow(old_window);
 
                 state.window = window;
                 this->guest_by_window_id_[SDL_GetWindowID(window)] = state.desc.handle;
+                this->restore_popups(popups);
                 this->apply_cursor_capture();
                 return true;
             }
@@ -1318,6 +1496,7 @@ namespace sogen
                         });
 
                         auto* focus_fallback = this->find_focus_fallback(it->second);
+                        const auto popups = this->release_owned_popups(it->second);
                         // Child (non-top-level) windows have no SDL window; only top-level windows do.
                         if (it->second.window)
                         {
@@ -1326,6 +1505,7 @@ namespace sogen
                         }
                         destroy_window_resources(it->second);
                         this->windows_.erase(it);
+                        this->restore_popups(popups);
                         if (focus_fallback)
                         {
                             apply_x11_focus_fallback(focus_fallback);
@@ -1340,11 +1520,20 @@ namespace sogen
                     if (auto* state = this->resolve_window(window))
                     {
                         state->desc.rect = rect;
-                        if (state->desc.top_level)
+                        if (state->popup)
+                        {
+                            if (const auto* owner = this->popup_owner(*state))
+                            {
+                                const auto [x, y] = popup_offset(state->desc, owner->desc);
+                                SDL_SetWindowPosition(state->window, x, y);
+                                SDL_SetWindowSize(state->window, client_width(state->desc), client_height(state->desc));
+                            }
+                        }
+                        else if (state->desc.top_level)
                         {
                             const auto& insets = state->desc.client_insets;
                             place_host_window(state->window, state->placed_position, [&] {
-                                SDL_SetWindowPosition(state->window, rect.left, rect.top);
+                                set_host_window_position(state->window, rect.left, rect.top);
                                 SDL_SetWindowSize(state->window, std::max<int>(1, (rect.right - rect.left) - insets.left - insets.right),
                                                   std::max<int>(1, (rect.bottom - rect.top) - insets.top - insets.bottom));
                             });
@@ -1355,23 +1544,40 @@ namespace sogen
                 });
             }
 
-            void set_window_visible(const hwnd window, const bool visible) override
+            void set_window_visible(const hwnd window, const bool visible, const bool activate) override
             {
-                this->queue_or_run([this, window, visible] {
+                this->queue_or_run([this, window, visible, activate] {
                     if (auto* state = this->resolve_window(window))
                     {
                         state->desc.visible = visible;
-                        state->shown = visible;
-                        if (state->desc.top_level)
+                        if (visible && !state->renderer && ensure_renderer(*state))
+                        {
+                            render_window(*state);
+                        }
+                        if (state->popup)
                         {
                             if (visible)
                             {
-                                place_host_window(state->window, state->placed_position, [&] { SDL_ShowWindow(state->window); });
-                                apply_x11_focus_fallback(state->window);
+                                show_window(state->window, activate);
                             }
                             else
                             {
-                                auto* focus_fallback = this->find_focus_fallback(*state);
+                                SDL_HideWindow(state->window);
+                            }
+                        }
+                        else if (state->desc.top_level)
+                        {
+                            if (visible)
+                            {
+                                place_host_window(state->window, state->placed_position, [&] { show_window(state->window, activate); });
+                                if (activate)
+                                {
+                                    apply_x11_focus_fallback(state->window);
+                                }
+                            }
+                            else
+                            {
+                                auto* focus_fallback = activate ? this->find_focus_fallback(*state) : nullptr;
                                 SDL_HideWindow(state->window);
                                 if (focus_fallback)
                                 {
@@ -1411,12 +1617,12 @@ namespace sogen
                 });
             }
 
-            void present_surface(const hwnd window, const ui_surface_desc& surface) override
+            void present_surface(const hwnd window, const ui_present_request& request) override
             {
                 // The queued command runs on the pump thread after this call returns, by which point the
                 // guest's pixel buffer may be gone, so take a private copy of it now.
                 std::vector<uint8_t> pixels;
-                auto copy = surface;
+                const auto& surface = request.surface;
                 if (surface.pixels && surface.stride > 0 && surface.height > 0)
                 {
                     const auto size = static_cast<size_t>(surface.stride) * static_cast<size_t>(surface.height);
@@ -1424,21 +1630,58 @@ namespace sogen
                     std::memcpy(pixels.data(), surface.pixels, size);
                 }
 
-                this->queue_or_run([this, window, copy, pixels = std::move(pixels)]() mutable {
-                    copy.pixels = pixels.empty() ? nullptr : pixels.data();
+                const auto generation = this->presentation_generation_.load();
+                this->queue_or_run([this, window, generation, pixels = std::move(pixels), request = ui_present_request{request}]() mutable {
+                    const auto complete = utils::finally([&] {
+                        if (request.completion)
+                        {
+                            request.completion();
+                        }
+                    });
+
+                    if (generation != this->presentation_generation_.load())
+                    {
+                        return;
+                    }
+
+                    request.surface.pixels = pixels.empty() ? nullptr : pixels.data();
 
                     // The render target is frequently a child window (e.g. a D3D/Vulkan swap-chain child),
-                    // which has no SDL renderer of its own. Composite its surface onto the top-level
+                    // which has no SDL window of its own. Composite its surface onto the top-level
                     // ancestor -- the window that actually owns the on-screen SDL window and renderer.
                     auto* state = this->resolve_window(window);
                     if (state && !state->window)
                     {
                         state = this->resolve_window(this->get_top_level_ancestor(window));
                     }
-                    if (state && this->ensure_renderer(*state))
+                    if (state && ensure_renderer(*state))
                     {
-                        update_surface_texture(*state, copy);
+                        int current_vsync{};
+                        bool restore_vsync = false;
+
+                        if (request.vsync && SDL_GetRenderVSync(state->renderer, &current_vsync) &&
+                            current_vsync != static_cast<int>(*request.vsync))
+                        {
+                            restore_vsync = SDL_SetRenderVSync(state->renderer, *request.vsync);
+                            if (!restore_vsync)
+                            {
+                                SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Cannot set presentation vsync: %s", SDL_GetError());
+                            }
+                        }
+
+                        update_surface_texture(*state, request.surface);
                         render_window(*state);
+
+                        if (restore_vsync && !SDL_SetRenderVSync(state->renderer, current_vsync))
+                        {
+                            SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Cannot restore renderer vsync: %s", SDL_GetError());
+                        }
+
+                        if (state->popup)
+                        {
+                            state->popup_surface = request.surface;
+                            state->popup_pixels = std::move(pixels);
+                        }
                     }
                 });
             }
@@ -1463,6 +1706,83 @@ namespace sogen
                 });
             }
 
+            void set_system_cursor(const uint32_t idc) override
+            {
+                const std::lock_guard lock(this->command_mutex_);
+                const auto generation = this->cursor_generation_.load();
+                this->commands_.emplace_back([this, idc, generation] {
+                    if (generation != this->cursor_generation_.load())
+                    {
+                        return;
+                    }
+                    if (!this->ensure_initialized())
+                    {
+                        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Cannot initialize video for system cursor: %s", SDL_GetError());
+                        return;
+                    }
+                    SDL_SystemCursor id{SDL_SYSTEM_CURSOR_DEFAULT};
+                    switch (idc)
+                    {
+                    case 32513:
+                        id = SDL_SYSTEM_CURSOR_TEXT;
+                        break;
+                    case 32514:
+                        id = SDL_SYSTEM_CURSOR_WAIT;
+                        break;
+                    case 32515:
+                        id = SDL_SYSTEM_CURSOR_CROSSHAIR;
+                        break;
+                    case 32642:
+                        id = SDL_SYSTEM_CURSOR_NWSE_RESIZE;
+                        break;
+                    case 32643:
+                        id = SDL_SYSTEM_CURSOR_NESW_RESIZE;
+                        break;
+                    case 32644:
+                        id = SDL_SYSTEM_CURSOR_EW_RESIZE;
+                        break;
+                    case 32645:
+                        id = SDL_SYSTEM_CURSOR_NS_RESIZE;
+                        break;
+                    case 32646:
+                        id = SDL_SYSTEM_CURSOR_MOVE;
+                        break;
+                    case 32648:
+                        id = SDL_SYSTEM_CURSOR_NOT_ALLOWED;
+                        break;
+                    case 32649:
+                        id = SDL_SYSTEM_CURSOR_POINTER;
+                        break;
+                    case 32650:
+                        id = SDL_SYSTEM_CURSOR_PROGRESS;
+                        break;
+                    default:
+                        break;
+                    }
+                    const auto [entry, inserted] = this->system_cursors_.try_emplace(id);
+                    if (inserted)
+                    {
+                        entry->second.reset(SDL_CreateSystemCursor(id));
+                        if (!entry->second)
+                        {
+                            SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Cannot create system cursor: %s", SDL_GetError());
+                        }
+                    }
+                    if (auto* cursor = entry->second.get(); cursor)
+                    {
+                        if (SDL_SetCursor(cursor))
+                        {
+                            return;
+                        }
+                        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Cannot select system cursor: %s", SDL_GetError());
+                    }
+                    if (auto* fallback = SDL_GetDefaultCursor())
+                    {
+                        SDL_SetCursor(fallback);
+                    }
+                });
+            }
+
             void set_cursor_visibility(const bool visible) override
             {
                 this->queue_or_run([visible] {
@@ -1479,6 +1799,28 @@ namespace sogen
             }
 
           private:
+            struct cursor_deleter
+            {
+                void operator()(SDL_Cursor* cursor) const
+                {
+                    SDL_DestroyCursor(cursor);
+                }
+            };
+
+            void clear_system_cursors()
+            {
+                if (this->system_cursors_.empty())
+                {
+                    return;
+                }
+                assert(this->ui_thread_known_ && this->ui_thread_id_ == std::this_thread::get_id());
+                if (auto* cursor = SDL_GetDefaultCursor())
+                {
+                    SDL_SetCursor(cursor);
+                }
+                this->system_cursors_.clear();
+            }
+
             // SDL windows are thread-affine. Operations from vCPU workers are queued to the UI thread;
             // the synchronous variant is reserved for Vulkan setup that must return a native handle.
             void queue_or_run(std::function<void()> task)
@@ -1647,6 +1989,12 @@ namespace sogen
                 return nullptr;
             }
 
+            bool is_popup(const hwnd window) const
+            {
+                const auto* state = this->resolve_window(window);
+                return state && state->popup;
+            }
+
             hwnd get_top_level_ancestor(hwnd window) const
             {
                 // Bound the walk so a malformed parent chain (stale handles, a cycle) can't loop forever.
@@ -1689,6 +2037,19 @@ namespace sogen
                 default:
                     return SDL_PIXELFORMAT_BGRA32;
                 }
+            }
+
+            // On Windows each SDL renderer is a Direct3D 11 device of its own, and every device loads and opens the GPU's
+            // user-mode driver, which takes tens of milliseconds. Most hidden guest windows are never shown or drawn into, so
+            // a host window gets its renderer when it first is. A window a Vulkan surface presents into never gets one again:
+            // it would bind that window to a DXGI swap chain (see create_vulkan_surface).
+            static bool ensure_renderer(window_state& state)
+            {
+                if (!state.renderer && state.window && !state.vulkan_surface)
+                {
+                    state.renderer = SDL_CreateRenderer(state.window, nullptr);
+                }
+                return state.renderer != nullptr;
             }
 
             static void destroy_window_resources(window_state& state)
@@ -1869,7 +2230,6 @@ namespace sogen
                         return;
                     }
                     this->active_window_ = window;
-                    this->post_event(window, WM_SETFOCUS, 0, 0);
                     this->post_event(window, WM_ACTIVATE, WA_ACTIVE, 0);
                 }
                 else
@@ -1880,7 +2240,6 @@ namespace sogen
                     }
                     this->active_window_ = 0;
                     this->post_event(window, WM_ACTIVATE, WA_INACTIVE, 0);
-                    this->post_event(window, WM_KILLFOCUS, 0, 0);
                 }
             }
 
@@ -2018,7 +2377,8 @@ namespace sogen
             void apply_cursor_capture()
             {
                 auto* state = this->resolve_window(this->get_top_level_ancestor(this->cursor_capture_.window));
-                auto* target = (state && state->window && this->cursor_capture_.screen_rect) ? state->window : nullptr;
+                const bool captured = this->cursor_capture_.screen_rect.has_value() || this->cursor_capture_.relative;
+                auto* target = (state && state->window && captured) ? state->window : nullptr;
 
                 if (auto* previous = SDL_GetWindowFromID(this->captured_window_id_); previous && previous != target)
                 {
@@ -2029,6 +2389,13 @@ namespace sogen
                 this->captured_window_id_ = target ? SDL_GetWindowID(target) : 0;
                 if (!target)
                 {
+                    return;
+                }
+
+                if (!this->cursor_capture_.screen_rect)
+                {
+                    SDL_SetWindowMouseRect(target, nullptr);
+                    SDL_SetWindowRelativeMouseMode(target, true);
                     return;
                 }
 
@@ -2045,6 +2412,9 @@ namespace sogen
                 SDL_SetWindowRelativeMouseMode(target, this->cursor_capture_.relative);
             }
 
+            std::map<SDL_SystemCursor, std::unique_ptr<SDL_Cursor, cursor_deleter>> system_cursors_{};
+            std::atomic<uint64_t> cursor_generation_{};
+            std::atomic<uint64_t> presentation_generation_{};
             std::array<bool, SDL_SCANCODE_COUNT> key_down_{};
             std::array<std::chrono::steady_clock::time_point, SDL_SCANCODE_COUNT> key_down_since_{};
             std::vector<pending_key_release> pending_key_releases_{};

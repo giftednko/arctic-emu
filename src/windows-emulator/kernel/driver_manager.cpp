@@ -984,7 +984,7 @@ namespace sogen
     void driver_manager::impl::leave_system_thread(vcpu_context& vcpu)
     {
         auto& thread = vcpu.thread();
-        this->win_emu.process.terminate_thread(thread, STATUS_SUCCESS);
+        this->win_emu.process.terminate_thread(this->win_emu, thread, STATUS_SUCCESS);
         this->refresh_cid_table();
         this->system_threads.erase(thread.id);
         this->win_emu.yield_thread(vcpu);
@@ -2122,7 +2122,7 @@ namespace sogen
                 // The file object may be gone by now: only while its handle is open is there somebody to wait for it.
                 const auto* container = k.win_emu.process.devices.get(context.source_handle);
                 const auto* opened = container ? container->get_internal_device<driver_device>() : nullptr;
-                if ((!context.event.bits || synchronous) && opened && opened->file_object() == file_object)
+                if ((!context.event || synchronous) && opened && opened->file_object() == file_object)
                 {
                     k.write<int32_t>(file_event, 1);
                     k.win_emu.wake_idle_vcpu();

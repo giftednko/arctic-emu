@@ -50,15 +50,23 @@ namespace sogen
         {
         }
 
+        bool does_work() const override
+        {
+            return true;
+        }
+
         void work(windows_emulator& win_emu) override;
         bool cancel_io(windows_emulator& win_emu, uint64_t io_status_block, std::optional<uint32_t> issuing_thread_id = {}) override;
         bool has_pending_io(uint32_t issuing_thread_id) const override;
         void release_references(process_context& process) override;
+        void move_absolute_deadlines(std::chrono::steady_clock::duration system_time_ahead) override;
         NTSTATUS start_io(windows_emulator& win_emu, io_device_context context, bool reading);
         void copy_configuration(const named_pipe& source);
         void complete_waits(windows_emulator& win_emu, const windows_path& pipe_path, NTSTATUS status);
         void complete_waits_if_last_server_end(windows_emulator& win_emu) const;
         void create_endpoints();
+        bool is_directory() const;
+        bool is_disconnected() const;
 
         NTSTATUS io_control(windows_emulator& win_emu, const io_device_context& c) override
         {
@@ -100,6 +108,7 @@ namespace sogen
         {
             std::u16string name;
             std::optional<std::chrono::steady_clock::time_point> deadline;
+            bool deadline_absolute;
 
             bool has_expired(utils::clock& clock) const
             {
@@ -111,7 +120,7 @@ namespace sogen
         {
             io_device_context context;
             std::unique_ptr<utils::host_pipe_operation> operation{};
-            handle issuing_thread{};
+            object_reference issuing_thread{};
             operation_kind kind{};
             awaited_pipe awaited{};
             NTSTATUS decided_status{};
@@ -128,10 +137,8 @@ namespace sogen
         NTSTATUS start_listen(windows_emulator& win_emu, io_device_context context);
         NTSTATUS start_wait(windows_emulator& win_emu, io_device_context context);
         NTSTATUS prepare_wait(windows_emulator& win_emu, const io_device_context& context, awaited_pipe& awaited) const;
-        bool is_directory() const;
         bool is_synchronous() const;
         NTSTATUS disconnect(windows_emulator& win_emu);
-        bool is_disconnected() const;
         void complete_pending_operations(windows_emulator& win_emu, NTSTATUS status);
         NTSTATUS enqueue_operation(windows_emulator& win_emu, io_device_context context,
                                    std::unique_ptr<utils::host_pipe_operation> operation, operation_kind kind, awaited_pipe awaited = {},
