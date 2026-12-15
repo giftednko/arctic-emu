@@ -6,6 +6,10 @@
 
 Arctic Emu - Arctic for short - runs Windows, Linux and [macOS](#macos-programs-rudimentary) programs without a real operating system: it lets you see and control everything they do. It can also load Windows kernel drivers next to the programs that talk to them, and run the EFI programs a PC runs before Windows in an emulated UEFI firmware ([docs/uefi-firmware.md](docs/uefi-firmware.md)).
 
+<p align="center">
+  <img src="docs/demo.gif" alt="Arctic running a boot program in its emulated UEFI firmware, then a kernel driver with the program that talks to it, then the detection checks under --stealth" width="838">
+</p>
+
 Arctic is based on [Sogen](https://github.com/momo5502/sogen) by momo5502 and the Sogen contributors. On top of Sogen it carries the custom Sogen build of [lauralex](https://github.com/lauralex), with recorded-input modes for the registry, networking, SSPI, CNG, activation contexts, file-system snapshots and captured tokens, and a high-level emulation of Windows kernel drivers modeled on Mandiant's Speakeasy. See [Credits and License](#credits-and-license).
 
 ## What Arctic adds to Sogen
