@@ -596,6 +596,13 @@ namespace sogen
                 return linear ? std::optional{linear} : std::nullopt;
             },
         });
+
+        // What the processor counts by its time stamp counter for a hypervisor - the VMX-preemption timer of a guest -
+        // counts by the clock RDTSC is answered from.
+        if (!this->win_emu.native_timestamp_counter_frequency())
+        {
+            this->win_emu.x64_emu().set_time_stamp_source([this] { return this->win_emu.clock().timestamp_counter(); });
+        }
     }
 
     std::array<std::byte, kernel::pfn_layout::size> driver_manager::impl::pfn_entry(const uint64_t frame)

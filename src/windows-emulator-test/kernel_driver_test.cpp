@@ -298,6 +298,8 @@ namespace sogen::test
                  "a write to a page the hypervisor protects in its extended page tables comes out with the page's physical address, "
                  "and goes through once the hypervisor lets it",
                  "a page the hypervisor puts another frame under reads as that frame, and as itself again once its own is back",
+                 "a page the hypervisor watches lets a write through for one instruction, with the monitor trap flag, and the next "
+                 "write comes out again",
                  "the hypervisor has served every exit of its guest",
                  "VMXOFF gives the processors back: the driver and the program run on them as before",
                  "the driver unloads",

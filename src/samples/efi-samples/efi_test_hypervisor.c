@@ -277,13 +277,20 @@ static VOID check_svm(VOID (*check)(BOOLEAN condition, const CHAR16* text), vola
 // The fields of the virtual machine control structure, by their encodings.
 enum
 {
+    VMCS_MSR_BITMAP = 0x2004,
     VMCS_VIRTUAL_APIC = 0x2012,
+    VMCS_APIC_ACCESS = 0x2014,
+    VMCS_VM_FUNCTIONS = 0x2018,
     VMCS_EPT_POINTER = 0x201A,
+    VMCS_EPTP_LIST = 0x2024,
+    VMCS_VMREAD_BITMAP = 0x2026,
+    VMCS_VMWRITE_BITMAP = 0x2028,
     VMCS_EXIT_MSR_STORE = 0x2006,
     VMCS_EXIT_MSR_LOAD = 0x2008,
     VMCS_ENTRY_MSR_LOAD = 0x200A,
     VMCS_GUEST_PHYSICAL = 0x2400,
     VMCS_LINK = 0x2800,
+    VMCS_GUEST_EFER = 0x2806,
     VMCS_GUEST_BOUNDS = 0x2812,
     VMCS_PIN = 0x4000,
     VMCS_PROCESSOR = 0x4002,
@@ -311,6 +318,7 @@ enum
     VMCS_GUEST_IDTR_LIMIT = 0x4812,
     VMCS_GUEST_ACCESS = 0x4814,
     VMCS_GUEST_INTERRUPTIBILITY = 0x4824,
+    VMCS_PREEMPTION_TIMER = 0x482E,
     VMCS_GUEST_CR0 = 0x6800,
     VMCS_GUEST_CR3 = 0x6802,
     VMCS_GUEST_CR4 = 0x6804,
@@ -341,14 +349,19 @@ enum
     REASON_CPUID = 10,
     REASON_HLT = 12,
     REASON_VMCALL = 18,
+    REASON_VMREAD = 23,
     REASON_CONTROL_REGISTER = 28,
     REASON_IO = 30,
     REASON_RDMSR = 31,
+    REASON_MONITOR_TRAP = 37,
     REASON_TPR_BELOW_THRESHOLD = 43,
+    REASON_APIC_ACCESS = 44,
     REASON_DESCRIPTOR_TABLE = 46,
     REASON_TASK_REGISTER = 47,
     REASON_EPT_VIOLATION = 48,
+    REASON_PREEMPTION_TIMER = 52,
     REASON_RDRAND = 57,
+    REASON_VM_FUNCTION = 59,
 };
 
 typedef struct
@@ -463,13 +476,14 @@ static VOID check_vmx(VOID (*check)(BOOLEAN condition, const CHAR16* text), vola
     const BOOLEAN allowed = present && (__readmsr(0x3A) & 5) == 5;
 
     EFI_PHYSICAL_ADDRESS pages = 0;
-    if (!allowed || boot->AllocatePages(AllocateAnyPages, EfiLoaderCode, 16, &pages) != EFI_SUCCESS)
+    if (!allowed || boot->AllocatePages(AllocateAnyPages, EfiLoaderCode, 32, &pages) != EFI_SUCCESS)
     {
         check(FALSE, L"the processor has VMX, its firmware has allowed it, and VMXON takes the processor into VMX operation");
         return;
     }
-    boot->SetMem((VOID*)pages, 16 * 0x1000, 0);
+    boot->SetMem((VOID*)pages, 32 * 0x1000, 0);
     UINT8* block = (UINT8*)pages;
+    UINT8* more = block + 0x10000;
     UINT8* code = block + 0x3000;
     UINT64* nested = (UINT64*)(block + 0x4000);
     UINT64* test_page = (UINT64*)(block + 0xB000);
@@ -549,7 +563,7 @@ static VOID check_vmx(VOID (*check)(BOOLEAN condition, const CHAR16* text), vola
     if (!on)
     {
         _lgdt(&firmware_descriptors);
-        boot->FreePages(pages, 16);
+        boot->FreePages(pages, 32);
         return;
     }
 
@@ -884,11 +898,266 @@ static VOID check_vmx(VOID (*check)(BOOLEAN condition, const CHAR16* text), vola
     check(out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && field(VMCS_GUEST_BOUNDS) == 0x5001 && __readmsr(0xD90) == 0,
           L"the bounds configuration register is loaded for the guest, saved when it is left, and cleared for the hypervisor");
 
+    // The accessed and dirty flags of the extended page tables, where the pointer to the tables asks for them: a
+    // read sets the accessed flag in every entry on the way, and a write the dirty flag in the last one.
+    // mov rax, [address]; vmcall; mov [address], rax; vmcall; hlt
+    static const UINT8 touches[] = {0x48, 0xA1, 0, 0, 0, 0, 0, 0, 0, 0,    0x0F, 0x01, 0xC1, 0x48,
+                                    0xA3, 0,    0, 0, 0, 0, 0, 0, 0, 0x0F, 0x01, 0xC1, 0xF4};
+    const UINT64 flags = 0x300;
+    const UINT64 was_read = 0x100;
+    UINT64* last = &small[(missing >> 12) & 511];
+    boot->CopyMem(guest, (VOID*)touches, sizeof(touches));
+    boot->CopyMem(guest + 2, (VOID*)&missing, sizeof(missing));
+    boot->CopyMem(guest + 15, (VOID*)&missing, sizeof(missing));
+    made = prepare_vmx_guest(&host, guest, 0, 0, 1U << 1, 0);
+    __vmx_vmwrite(VMCS_EPT_POINTER, (UINT64)top | (3 << 3) | 6 | (1 << 6));
+    state[1] = 0;
+    out = made && run(state) == 0;
+    const BOOLEAN accessed = out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && (*last & flags) == was_read &&
+                             (directories[missing >> 21] & was_read) != 0 && (pointers[missing >> 30] & was_read) != 0 &&
+                             (top[0] & was_read) != 0;
+    __vmx_vmwrite(VMCS_GUEST_RIP, field(VMCS_GUEST_RIP) + field(VMCS_EXIT_INSTRUCTION_LENGTH));
+    state[1] = 1;
+    out = run(state) == 0;
+    check(accessed && out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && (*last & flags) == flags,
+          L"with their accessed and dirty flags asked for, the extended page tables have the accessed flag in every entry a read "
+          L"went through, and the dirty flag in the last one after a write");
+
+    // A function the hypervisor gives its guest: the guest takes another root of its extended page tables out of
+    // the hypervisor's list without leaving, and reads the frame the page has there. A number the list does not
+    // have comes out.
+    UINT64* top_2 = (UINT64*)more;
+    UINT64* pointers_2 = (UINT64*)(more + 0x1000);
+    UINT64* directories_2 = (UINT64*)(more + 0x2000);
+    UINT64* small_2 = (UINT64*)(more + 0x3000);
+    UINT64* list = (UINT64*)(more + 0x4000);
+    UINT64* other_page = (UINT64*)(more + 0x5000);
+    const UINT64 gigabyte = missing >> 30;
+    top_2[0] = (UINT64)pointers_2 | everything;
+    for (UINT64 i = 0; i < 4; ++i)
+    {
+        pointers_2[i] = (i == gigabyte ? (UINT64)directories_2 : (UINT64)(directories + i * 512)) | everything;
+    }
+    boot->CopyMem(directories_2, directories + gigabyte * 512, 0x1000);
+    boot->CopyMem(small_2, small, 0x1000);
+    directories_2[(missing >> 21) & 511] = (UINT64)small_2 | everything;
+    small_2[(missing >> 12) & 511] = (UINT64)other_page | memory | everything;
+    list[0] = (UINT64)top | (3 << 3) | 6;
+    list[1] = (UINT64)top_2 | (3 << 3) | 6;
+    other_page[0] = 0x1122334455667788ULL;
+    // xor eax, eax; mov ecx, 1; vmfunc; mov rax, [address]; vmcall; xor eax, eax; mov ecx, 512; vmfunc; hlt
+    static const UINT8 switches[] = {0x31, 0xC0, 0xB9, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x01, 0xD4, 0x48, 0xA1, 0,    0,    0,    0,    0,
+                                     0,    0,    0,    0x0F, 0x01, 0xC1, 0x31, 0xC0, 0xB9, 0x00, 0x02, 0x00, 0x00, 0x0F, 0x01, 0xD4, 0xF4};
+    boot->CopyMem(guest, (VOID*)switches, sizeof(switches));
+    boot->CopyMem(guest + 12, (VOID*)&missing, sizeof(missing));
+    made = prepare_vmx_guest(&host, guest, 0, 0, (1U << 1) | (1U << 13), 0);
+    __vmx_vmwrite(VMCS_VM_FUNCTIONS, 1);
+    __vmx_vmwrite(VMCS_EPTP_LIST, (UINT64)list);
+    __vmx_vmwrite(VMCS_EPT_POINTER, list[0]);
+    state[1] = 0;
+    out = made && run(state) == 0;
+    const BOOLEAN switched =
+        out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && state[0] == 0x1122334455667788ULL && field(VMCS_EPT_POINTER) == list[1];
+    __vmx_vmwrite(VMCS_GUEST_RIP, field(VMCS_GUEST_RIP) + field(VMCS_EXIT_INSTRUCTION_LENGTH));
+    state[1] = 1;
+    out = run(state) == 0;
+    check(switched && out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VM_FUNCTION && field(VMCS_GUEST_RIP) == (UINT64)guest + 30 &&
+              field(VMCS_EXIT_INSTRUCTION_LENGTH) == 3,
+          L"VMFUNC of the guest takes another root of its extended page tables out of the hypervisor's list without leaving the "
+          L"guest, and a number the list does not have comes out");
+
+    // The VMX-preemption timer: the processor counts it down by the time stamp counter while the guest runs and
+    // comes back to the hypervisor when it is at zero - before the guest's first instruction where it starts
+    // there -, and an exit for something else keeps what was left of it.
+    const UINT32 rate = (UINT32)__readmsr(0x485) & 0x1F;
+    const UINT64 long_count = 0x10000000;
+    const UINT64 short_count = 20000;
+    boot->CopyMem(guest, (VOID*)calls, sizeof(calls));
+    made = prepare_vmx_guest(&host, guest, 1U << 6, 0, 0, 1U << 22);
+    __vmx_vmwrite(VMCS_PREEMPTION_TIMER, 0);
+    state[1] = 0;
+    out = made && run(state) == 0;
+    const BOOLEAN at_once = out && (UINT16)field(VMCS_EXIT_REASON) == REASON_PREEMPTION_TIMER && field(VMCS_GUEST_RIP) == (UINT64)guest;
+    __vmx_vmwrite(VMCS_PREEMPTION_TIMER, long_count);
+    state[1] = 1;
+    out = run(state) == 0;
+    const UINT64 left = field(VMCS_PREEMPTION_TIMER);
+    const BOOLEAN kept_count = out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && left != 0 && left <= long_count;
+    boot->CopyMem(guest, (VOID*)spins, sizeof(spins));
+    made = prepare_vmx_guest(&host, guest, 1U << 6, 0, 0, 1U << 22);
+    __vmx_vmwrite(VMCS_PREEMPTION_TIMER, short_count);
+    state[1] = 0;
+    const UINT64 started = __rdtsc();
+    out = made && run(state) == 0;
+    const UINT64 passed = __rdtsc() - started;
+    check(at_once && kept_count && out && (UINT16)field(VMCS_EXIT_REASON) == REASON_PREEMPTION_TIMER && field(VMCS_PREEMPTION_TIMER) == 0 &&
+              passed >= (short_count << rate),
+          L"the VMX-preemption timer takes the processor out of a guest that spins once the time stamp counter has counted it down, "
+          L"at once where it starts at zero, and an exit for something else keeps what was left of it");
+
+    // A shadow of the control structure: the guest reads and writes the fields of the structure the link names
+    // without leaving, the hypervisor's own structure stays as it is, and a field the hypervisor keeps to itself in
+    // its bitmap comes out. A link to a structure that is no shadow is no state the guest can be entered with, and
+    // no guest is entered from a shadow.
+    UINT8* shadow = more + 0x6000;
+    UINT8* read_map = more + 0x7000;
+    UINT8* write_map = more + 0x8000;
+    const UINT32 is_shadow = 0x80000000;
+    UINT64 shadow_address = (UINT64)shadow;
+    *(UINT32*)shadow = host.revision | is_shadow;
+    __vmx_vmclear(&shadow_address);
+    read_map[VMCS_GUEST_RFLAGS / 8] = (UINT8)(1 << (VMCS_GUEST_RFLAGS % 8));
+    // mov eax, 0x681C; mov rcx, 0x1122334455667788; vmwrite rax, rcx; vmread rdx, rax; mov rax, rdx; vmcall;
+    // mov eax, 0x6820; vmread rdx, rax; hlt
+    static const UINT8 shadows[] = {0xB8, 0x1C, 0x68, 0x00, 0x00, 0x48, 0xB9, 0x88, 0x77, 0x66, 0x55, 0x44,
+                                    0x33, 0x22, 0x11, 0x0F, 0x79, 0xC1, 0x0F, 0x78, 0xC2, 0x48, 0x89, 0xD0,
+                                    0x0F, 0x01, 0xC1, 0xB8, 0x20, 0x68, 0x00, 0x00, 0x0F, 0x78, 0xC2, 0xF4};
+    boot->CopyMem(guest, (VOID*)shadows, sizeof(shadows));
+    made = prepare_vmx_guest(&host, guest, 0, 0, 1U << 14, 0);
+    __vmx_vmwrite(VMCS_LINK, shadow_address);
+    __vmx_vmwrite(VMCS_VMREAD_BITMAP, (UINT64)read_map);
+    __vmx_vmwrite(VMCS_VMWRITE_BITMAP, (UINT64)write_map);
+    state[1] = 0;
+    out = made && run(state) == 0;
+    const BOOLEAN its_own = out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && state[0] == 0x1122334455667788ULL &&
+                            field(VMCS_GUEST_RSP) == (UINT64)host.stack;
+    __vmx_vmwrite(VMCS_GUEST_RIP, field(VMCS_GUEST_RIP) + field(VMCS_EXIT_INSTRUCTION_LENGTH));
+    state[1] = 1;
+    out = run(state) == 0;
+    const BOOLEAN withheld = out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMREAD && field(VMCS_GUEST_RIP) == (UINT64)guest + 32 &&
+                             field(VMCS_EXIT_INSTRUCTION_LENGTH) == 3;
+    __vmx_vmclear(&shadow_address);
+    *(UINT32*)shadow = host.revision;
+    out = run(state) == 0;
+    const BOOLEAN no_shadow = out && (UINT32)field(VMCS_EXIT_REASON) == 0x80000021 && field(VMCS_EXIT_QUALIFICATION) == 4;
+    *(UINT32*)shadow = host.revision | is_shadow;
+    const BOOLEAN read_back =
+        __vmx_vmptrld(&shadow_address) == 0 && field(VMCS_GUEST_RSP) == 0x1122334455667788ULL && __vmx_vmlaunch() == 2;
+    check(its_own && withheld && no_shadow && read_back,
+          L"where the hypervisor shadows the control structure its guest reads and writes the structure the link names without "
+          L"leaving, a field kept back in the bitmap comes out, and no guest is entered from a shadow or with a link to none");
+
+    // The monitor trap flag: the guest is left behind one instruction, whatever the instruction is.
+    // inc eax; inc eax; vmcall; hlt
+    static const UINT8 steps[] = {0xFF, 0xC0, 0xFF, 0xC0, 0x0F, 0x01, 0xC1, 0xF4};
+    const UINT32 monitor_trap = 1U << 27;
+    boot->CopyMem(guest, (VOID*)steps, sizeof(steps));
+    made = prepare_vmx_guest(&host, guest, 0, monitor_trap, 0, 0);
+    state[0] = 5;
+    state[1] = 0;
+    out = made && run(state) == 0;
+    const BOOLEAN stepped =
+        out && (UINT16)field(VMCS_EXIT_REASON) == REASON_MONITOR_TRAP && field(VMCS_GUEST_RIP) == (UINT64)guest + 2 && state[0] == 6;
+    __vmx_vmwrite(VMCS_PROCESSOR, field(VMCS_PROCESSOR) & ~(UINT64)monitor_trap);
+    state[1] = 1;
+    out = run(state) == 0;
+    check(stepped && out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && state[0] == 7,
+          L"with the monitor trap flag the guest is left behind one instruction, and without it runs on");
+
+    // An unrestricted guest: one that starts in real mode, without protection and without paging, as a machine
+    // does, with the extended page tables under it. It computes in 16 bits, and takes itself into protected mode
+    // without leaving. The exit leaves the guest's mode in the entry control for it.
+    // mov ax, 0x1234; mov bx, ax; add ax, bx; vmcall; mov eax, cr0; or al, 1; mov cr0, eax; vmcall; hlt
+    static const UINT8 real_mode[] = {0xB8, 0x34, 0x12, 0x89, 0xC3, 0x01, 0xD8, 0x0F, 0x01, 0xC1, 0x0F,
+                                      0x20, 0xC0, 0x0C, 0x01, 0x0F, 0x22, 0xC0, 0x0F, 0x01, 0xC1, 0xF4};
+    const UINT64 protection_and_paging = 0x80000001;
+    boot->CopyMem(guest, (VOID*)real_mode, sizeof(real_mode));
+    made = prepare_vmx_guest(&host, guest, 0, 0, (1U << 1) | (1U << 7), 0);
+    __vmx_vmwrite(VMCS_EPT_POINTER, (UINT64)top | (3 << 3) | 6);
+    __vmx_vmwrite(VMCS_ENTRY_CONTROLS, controls(1U << 15, host.true_controls ? 0x490 : 0x484));
+    __vmx_vmwrite(VMCS_GUEST_EFER, 0);
+    __vmx_vmwrite(VMCS_GUEST_CR0, 0x30);
+    __vmx_vmwrite(VMCS_GUEST_CR4, 0x2000);
+    __vmx_vmwrite(VMCS_GUEST_CR3, 0);
+    for (UINT64 i = 0; i < 6; ++i)
+    {
+        const BOOLEAN is_code = i == 1;
+        __vmx_vmwrite(VMCS_GUEST_SELECTOR + i * 2, 0);
+        __vmx_vmwrite(VMCS_GUEST_BASE + i * 2, is_code ? (UINT64)guest : 0);
+        __vmx_vmwrite(VMCS_GUEST_LIMIT + i * 2, 0xFFFF);
+        __vmx_vmwrite(VMCS_GUEST_ACCESS + i * 2, is_code ? 0x9B : 0x93);
+    }
+    __vmx_vmwrite(VMCS_GUEST_IDTR_BASE, 0);
+    __vmx_vmwrite(VMCS_GUEST_IDTR_LIMIT, 0x3FF);
+    __vmx_vmwrite(VMCS_GUEST_RIP, 0);
+    __vmx_vmwrite(VMCS_GUEST_RSP, 0);
+    state[0] = 0;
+    state[1] = 0;
+    out = made && run(state) == 0;
+    const BOOLEAN in_real_mode = out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && (UINT16)state[0] == 0x2468 &&
+                                 field(VMCS_GUEST_RIP) == 7 && (field(VMCS_GUEST_CR0) & protection_and_paging) == 0 &&
+                                 (field(VMCS_ENTRY_CONTROLS) & (1U << 9)) == 0;
+    __vmx_vmwrite(VMCS_GUEST_RIP, field(VMCS_GUEST_RIP) + field(VMCS_EXIT_INSTRUCTION_LENGTH));
+    state[1] = 1;
+    out = run(state) == 0;
+    check(in_real_mode && out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && field(VMCS_GUEST_RIP) == 18 &&
+              (field(VMCS_GUEST_CR0) & protection_and_paging) == 1,
+          L"an unrestricted guest starts in real mode over the extended page tables, computes in 16 bits, and takes itself into "
+          L"protected mode without leaving");
+
+    // The page the hypervisor names for its guest's APIC: the task priority there is the one in the page of the
+    // virtual APIC, read and written without leaving, and a priority below the threshold comes out behind the
+    // write. Any other register of the page comes out, with its place and the kind of the access.
+    volatile UINT32* apic_page = (volatile UINT32*)(more + 0x9000);
+    const UINT64 priority_register = (UINT64)apic_page + 0x80;
+    const UINT64 identity_register = (UINT64)apic_page + 0x20;
+    // mov eax, [priority]; vmcall; mov [priority], eax; mov eax, [identity]; hlt
+    static const UINT8 apic_registers[] = {0xA1, 0, 0, 0, 0, 0,    0, 0, 0, 0x0F, 0x01, 0xC1, 0xA3, 0, 0,   0,
+                                           0,    0, 0, 0, 0, 0xA1, 0, 0, 0, 0,    0,    0,    0,    0, 0xF4};
+    boot->CopyMem(guest, (VOID*)apic_registers, sizeof(apic_registers));
+    boot->CopyMem(guest + 1, (VOID*)&priority_register, sizeof(priority_register));
+    boot->CopyMem(guest + 13, (VOID*)&priority_register, sizeof(priority_register));
+    boot->CopyMem(guest + 22, (VOID*)&identity_register, sizeof(identity_register));
+    apic_page[0x80 / 4] = 0xAAAAAAAA;
+    virtual_apic[0x80 / 4] = 0x50;
+    made = prepare_vmx_guest(&host, guest, 0, 1U << 21, 1U << 0, 0);
+    __vmx_vmwrite(VMCS_APIC_ACCESS, (UINT64)apic_page);
+    __vmx_vmwrite(VMCS_VIRTUAL_APIC, (UINT64)virtual_apic);
+    __vmx_vmwrite(VMCS_TPR_THRESHOLD, 3);
+    state[1] = 0;
+    out = made && run(state) == 0;
+    const BOOLEAN from_shadow = out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && (UINT32)state[0] == 0x50;
+    __vmx_vmwrite(VMCS_GUEST_RIP, field(VMCS_GUEST_RIP) + field(VMCS_EXIT_INSTRUCTION_LENGTH));
+    state[0] = 0x20;
+    state[1] = 1;
+    out = run(state) == 0;
+    const BOOLEAN into_shadow = out && (UINT16)field(VMCS_EXIT_REASON) == REASON_TPR_BELOW_THRESHOLD &&
+                                field(VMCS_GUEST_RIP) == (UINT64)guest + 21 && virtual_apic[0x80 / 4] == 0x20 &&
+                                apic_page[0x80 / 4] == 0xAAAAAAAA;
+    __vmx_vmwrite(VMCS_TPR_THRESHOLD, 0);
+    out = run(state) == 0;
+    check(from_shadow && into_shadow && out && (UINT16)field(VMCS_EXIT_REASON) == REASON_APIC_ACCESS &&
+              field(VMCS_EXIT_QUALIFICATION) == 0x20 && field(VMCS_GUEST_RIP) == (UINT64)guest + 21,
+          L"in the page the hypervisor names for the guest's APIC the task priority is the virtual APIC's, read and written "
+          L"without leaving, and any other register comes out with its place in the page");
+
+    // The same priority as a register of the x2APIC, where the hypervisor virtualizes that one.
+    // mov ecx, 0x808; rdmsr; vmcall; mov ecx, 0x808; mov eax, 0x20; xor edx, edx; wrmsr; hlt
+    static const UINT8 x2apic_registers[] = {0xB9, 0x08, 0x08, 0x00, 0x00, 0x0F, 0x32, 0x0F, 0x01, 0xC1, 0xB9, 0x08, 0x08,
+                                             0x00, 0x00, 0xB8, 0x20, 0x00, 0x00, 0x00, 0x31, 0xD2, 0x0F, 0x30, 0xF4};
+    UINT8* register_map = more + 0xA000;
+    boot->CopyMem(guest, (VOID*)x2apic_registers, sizeof(x2apic_registers));
+    virtual_apic[0x80 / 4] = 0x50;
+    made = prepare_vmx_guest(&host, guest, 0, (1U << 21) | (1U << 28), 1U << 4, 0);
+    __vmx_vmwrite(VMCS_MSR_BITMAP, (UINT64)register_map);
+    __vmx_vmwrite(VMCS_VIRTUAL_APIC, (UINT64)virtual_apic);
+    __vmx_vmwrite(VMCS_TPR_THRESHOLD, 3);
+    state[1] = 0;
+    out = made && run(state) == 0;
+    const BOOLEAN as_register = out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && (UINT32)state[0] == 0x50;
+    __vmx_vmwrite(VMCS_GUEST_RIP, field(VMCS_GUEST_RIP) + field(VMCS_EXIT_INSTRUCTION_LENGTH));
+    state[1] = 1;
+    out = run(state) == 0;
+    check(as_register && out && (UINT16)field(VMCS_EXIT_REASON) == REASON_TPR_BELOW_THRESHOLD &&
+              field(VMCS_GUEST_RIP) == (UINT64)guest + 24 && virtual_apic[0x80 / 4] == 0x20 && __readcr8() == priority,
+          L"where the hypervisor virtualizes the x2APIC the guest reads and writes the task priority of its virtual APIC as a "
+          L"register, and the processor's own priority stays the hypervisor's");
+
     __vmx_off();
     __writecr4(__readcr4() & ~0x2000ULL);
     _lgdt(&firmware_descriptors);
     __lidt(&firmware_interrupts);
-    boot->FreePages(pages, 16);
+    boot->FreePages(pages, 32);
 }
 
 VOID check_hypervisor(VOID (*check)(BOOLEAN condition, const CHAR16* text), volatile UINTN* timer_interrupts, volatile UINTN* non_maskable)

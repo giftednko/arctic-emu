@@ -43,6 +43,12 @@ typedef struct _SOGEN_HYPERVISOR
     // frame is back.
     unsigned long long OtherValue;
     unsigned long long OwnValue;
+    // The page watched: each write is let through for the one instruction that makes it, with the monitor trap flag,
+    // and the right is taken back behind it. How many writes came out, how many times the right was taken back, and
+    // what the page holds in the end.
+    unsigned long long WatchedWrites;
+    unsigned long long WatchSteps;
+    unsigned long long WatchedValue;
 } SOGEN_HYPERVISOR;
 
 long sogen_hypervisor(unsigned long command, SOGEN_HYPERVISOR* result);

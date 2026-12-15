@@ -662,6 +662,12 @@ namespace sogen
             sooner(time_of_power_ticks(((power_ticks(this->machine_time()) >> 31) + 1) << 31));
         }
 
+        if (const auto deadline = this->emu.processor_deadline())
+        {
+            constexpr auto ticks = uefi::timestamp_ticks_per_nanosecond;
+            sooner((*deadline + ticks - 1) / ticks);
+        }
+
         const auto& timer = this->event_timer_block;
         if ((timer.configuration & hpet_enabled) != 0)
         {
@@ -680,7 +686,8 @@ namespace sogen
     bool uefi_emulator::impl::devices_are_awake() const
     {
         return this->exited_boot_services || this->apic.requested.any() || this->apic.timer_armed || this->apic.deadline != 0 ||
-               (this->event_timer_block.configuration & hpet_enabled) != 0 || (this->power.enable & uefi::power::timer_event) != 0;
+               (this->event_timer_block.configuration & hpet_enabled) != 0 || (this->power.enable & uefi::power::timer_event) != 0 ||
+               this->emu.processor_deadline().has_value();
     }
 
     size_t uefi_emulator::impl::next_slice() const
@@ -1177,6 +1184,7 @@ namespace sogen
         this->emu.hook_instruction(x86_hookable_instructions::wrmsr,
                                    [this](cpu_interface&, uint64_t) { return this->write_model_specific_register(); });
         this->emu.set_interrupt_acknowledge([this] { return this->acknowledge_interrupt(); });
+        this->emu.set_time_stamp_source([this] { return this->machine_time() * uefi::timestamp_ticks_per_nanosecond; });
         this->emu.set_ports({
             .read = [this](const uint16_t port, const size_t size) { return this->read_port(port, size); },
             .write = [this](const uint16_t port, const size_t size, const uint32_t value) { this->write_port(port, size, value); },

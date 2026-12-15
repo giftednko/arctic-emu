@@ -3189,6 +3189,9 @@ namespace
         ULONG64 page_value;
         ULONG64 other_value;
         ULONG64 own_value;
+        ULONG64 watched_writes;
+        ULONG64 watch_steps;
+        ULONG64 watched_value;
     };
 
     constexpr DWORD ioctl_hypervisor = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x825, METHOD_BUFFERED, FILE_ANY_ACCESS);
@@ -3283,6 +3286,9 @@ namespace
               "goes through once the hypervisor lets it");
         check(state.other_value == 0x5EC0DF4A3E0F0E11ULL && state.own_value == 0x0BADCAFE600DF00DULL,
               "a page the hypervisor puts another frame under reads as that frame, and as itself again once its own is back");
+        check(state.watched_writes >= 2 && state.watch_steps == state.watched_writes && state.watched_value == 0x2222222222222222ULL,
+              "a page the hypervisor watches lets a write through for one instruction, with the monitor trap flag, and the next "
+              "write comes out again");
         std::printf("exits %llu, for CPUID %llu, unexpected %llu\n", state.exits, state.cpuid_exits, state.unexpected);
         check(hypervisor(device, 0, state) && state.cpuid_exits >= 3 && state.unexpected == 0,
               "the hypervisor has served every exit of its guest");

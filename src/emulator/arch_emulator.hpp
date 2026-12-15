@@ -162,6 +162,19 @@ namespace sogen
         {
         }
 
+        // The machine's time as the processor's time stamp counter, for what the processor itself counts by it: the
+        // VMX-preemption timer of a hypervisor's guest.
+        virtual void set_time_stamp_source(const std::function<uint64_t()>& /*source*/)
+        {
+        }
+
+        // The time stamp at which a timer of the processor's own runs out. Whoever runs the processor in slices of the
+        // machine's time ends a slice there.
+        virtual std::optional<uint64_t> processor_deadline()
+        {
+            return std::nullopt;
+        }
+
         // The NMI pin: the processor takes the non-maskable interrupt when it would take one - not while it handles
         // another, and with a hypervisor as that has set its guest up.
         virtual void raise_non_maskable_interrupt()

@@ -140,6 +140,7 @@ enum
     REASON_VMXON = 27,
     REASON_RDMSR = 31,
     REASON_WRMSR = 32,
+    REASON_MONITOR_TRAP = 37,
     REASON_EPT_VIOLATION = 48,
     REASON_INVEPT = 50,
     REASON_INVVPID = 53,
@@ -147,8 +148,10 @@ enum
 };
 
 // What the guest asks of the hypervisor with VMCALL, in RCX.
-#define CALL_STOP  0x53746F70ULL
-#define CALL_FLUSH 0x466C7573ULL
+#define MONITOR_TRAP_FLAG (1U << 27)
+
+#define CALL_STOP         0x53746F70ULL
+#define CALL_FLUSH        0x466C7573ULL
 
 #pragma pack(push, 1)
 
@@ -213,6 +216,9 @@ static struct
     ULONG64 TablesPointer;
     ULONG Processors;
     UCHAR Launched[MAXIMUM_PROCESSORS];
+    UCHAR CanStep;
+    // Read by the exit handler in the middle of the writes it is set around.
+    volatile UCHAR Watching;
     SOGEN_HYPERVISOR State;
 } g;
 
@@ -342,17 +348,34 @@ static UCHAR on_exit(ULONG64* registers)
         if ((address & ~(PAGE - 1)) == physical(PAGE_PROTECTED))
         {
             ULONG64 descriptor[2] = {g.TablesPointer, 0};
-            g.State.ViolationPhysical = address;
-            g.State.ViolationLinear = field(FIELD_GUEST_LINEAR);
-            g.State.ViolationQualification = field(FIELD_EXIT_QUALIFICATION);
+            if (g.Watching)
+            {
+                __vmx_vmwrite(FIELD_PROCESSOR, field(FIELD_PROCESSOR) | MONITOR_TRAP_FLAG);
+                ++g.State.WatchedWrites;
+            }
+            else
+            {
+                g.State.ViolationPhysical = address;
+                g.State.ViolationLinear = field(FIELD_GUEST_LINEAR);
+                g.State.ViolationQualification = field(FIELD_EXIT_QUALIFICATION);
+                ++g.State.PageExits;
+            }
             ((ULONG64*)page(PAGE_EPT_TABLE))[(address >> 12) & 511] |= 2;
             ((void (*)(ULONG64, ULONG64*))(g.Code + CODE_FLUSH))(1, descriptor);
-            ++g.State.PageExits;
         }
         else if (g.State.Unexpected == 0)
         {
             g.State.Unexpected = (ULONG64)reason + 1;
         }
+        return 0;
+    }
+    case REASON_MONITOR_TRAP: {
+        // The instruction that was let through has run, or something else took its place: the right is taken back.
+        ULONG64 descriptor[2] = {g.TablesPointer, 0};
+        __vmx_vmwrite(FIELD_PROCESSOR, field(FIELD_PROCESSOR) & ~(ULONG64)MONITOR_TRAP_FLAG);
+        ((ULONG64*)page(PAGE_EPT_TABLE))[(physical(PAGE_PROTECTED) >> 12) & 511] &= ~2ULL;
+        ((void (*)(ULONG64, ULONG64*))(g.Code + CODE_FLUSH))(1, descriptor);
+        ++g.State.WatchSteps;
         return 0;
     }
     case REASON_XSETBV:
@@ -463,6 +486,7 @@ static void fill_structure(const ULONG processor)
     const BOOLEAN real = (__readmsr(0x480) >> 55) & 1;
     __vmx_vmwrite(FIELD_PIN, controls(0, real ? 0x48D : 0x481));
     __vmx_vmwrite(FIELD_PROCESSOR, controls((1U << 28) | (1U << 31), real ? 0x48E : 0x482));
+    g.CanStep = (controls(MONITOR_TRAP_FLAG, real ? 0x48E : 0x482) & MONITOR_TRAP_FLAG) != 0;
     __vmx_vmwrite(FIELD_PROCESSOR_2, controls((1U << 1) | (1U << 3) | (1U << 5), 0x48B));
     __vmx_vmwrite(FIELD_EXIT_CONTROLS, controls(1U << 9, real ? 0x48F : 0x483));
     __vmx_vmwrite(FIELD_ENTRY_CONTROLS, controls(1U << 9, real ? 0x490 : 0x484));
@@ -654,6 +678,20 @@ static void protect(void)
     *entry = own;
     ((ULONG64 (*)(ULONG64))call)(CALL_FLUSH);
     g.State.OwnValue = *target;
+
+    // The page watched: every write to it comes out, because the right to write is there for one instruction only.
+    if (g.CanStep)
+    {
+        g.Watching = 1;
+        *entry = own & ~2ULL;
+        ((ULONG64 (*)(ULONG64))call)(CALL_FLUSH);
+        *target = 0x1111111111111111ULL;
+        *target = 0x2222222222222222ULL;
+        g.Watching = 0;
+        *entry = own;
+        ((ULONG64 (*)(ULONG64))call)(CALL_FLUSH);
+        g.State.WatchedValue = *target;
+    }
 }
 
 static void stop(void)

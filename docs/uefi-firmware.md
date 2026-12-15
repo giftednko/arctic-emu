@@ -192,12 +192,37 @@ instruction information. There are also the areas of model specific registers to
 the time stamp counter, the event the hypervisor hands the guest with the entry, the exit for when the guest lets
 interrupts in again, what was being delivered to the guest when it had to be left - an `INT n` with the guest
 still at the instruction and with the instruction's length, so that the hypervisor can hand it in again -, and
-`INVEPT` and `INVVPID`. The
-capability registers (0x480 to 0x491) name this and no more. With SVM an exit during the delivery of an event
-names the event only where the hypervisor had handed it in. Not there, and not in them: a guest in real mode or
-without paging ("unrestricted guest"), what there is of the virtual APIC beyond the task priority, posted
-interrupts, the preemption timer, shadow control structures, VM functions, and accessed and dirty flags in the
-extended page tables.
+`INVEPT` and `INVVPID`.
+
+What a hypervisor does with its guest beyond that:
+
+- The extended page tables have accessed and dirty flags where the pointer to them asks for the flags. A
+  translation sets the accessed flag in every entry it went through, and a write the dirty flag in the last one; a
+  walk of the guest's own page tables is a write to them.
+- The VMX-preemption timer counts down once for every 32 the time stamp counter counts, takes the processor out of
+  the guest at zero - before the guest's first instruction where it starts there - and an exit for something else
+  can keep what was left of it. The counter is the machine's clock, which moves when a slice of the processor's run
+  ends: the exit comes with the first slice that ends behind the timer's time, and a slice ends there.
+- The monitor trap flag leaves the guest behind one instruction, or before the first instruction of the handler
+  where the entry handed the guest an event.
+- `VMFUNC` gives the guest the one function there is, another root of its extended page tables out of the
+  hypervisor's list of 512, without leaving; a function or a number the guest was not given comes out.
+- A shadow of the control structure: the guest's `VMREAD` and `VMWRITE` go to the structure the link of the current
+  one names, without leaving, but for the fields the hypervisor keeps to itself in its two bitmaps. A link has to
+  lead to a shadow exactly when the hypervisor shadows, and no guest is entered from a shadow.
+- An unrestricted guest may be without paging and without protection: it starts in real mode over the extended
+  page tables, as a machine does, and takes itself into protected mode without leaving. An exit leaves the guest's
+  mode in the entry control for it.
+- Of the virtual APIC beyond the shadow of the task priority: the page the hypervisor names for its guest's APIC,
+  where an access comes out with its place in the page and its kind - but for the task priority, which is read and
+  written in the page of the virtual APIC, a priority below the threshold coming out behind the write -, and the
+  same priority as a register of the x2APIC (`RDMSR` and `WRMSR` of 0x808).
+
+The capability registers (0x480 to 0x491) name this and no more. With SVM an exit during the delivery of an event
+names the event only where the hypervisor had handed it in. Not there, and not in them: the virtualization of the
+APIC's other registers, the delivery of virtual interrupts and posted interrupts; a guest that is entered halted,
+shut down or waiting for its start (the activity states); page modification logging, the virtualization exception,
+the exit for a loop of `PAUSE`, a scale for the time stamp counter and execute rights by the guest's mode.
 
 This is the firmware's machine, which has physical memory for a control structure to lie in. The Windows emulator
 has that memory through the page tables it keeps for drivers, and a hypervisor that is a driver runs there as well:
@@ -524,7 +549,7 @@ hypervisor as well, and holds the processor's virtualization to its manual. On t
 answers are about SVM: the enable bit, a guest whose `CPUID` comes out with the address behind it and that goes on
 with the hypervisor's answer to its `VMMCALL`, an intercepted exception, a nested page fault that is repaired, an
 `OUT` of the guest's kernel to a port of the hypervisor's map, and the timer's interrupt taking the processor out
-of a guest that spins. On the Intel processor nineteen more are about VMX: `VMXON` on a processor whose firmware has
+of a guest that spins. On the Intel processor 27 more are about VMX: `VMXON` on a processor whose firmware has
 allowed it; a control structure that keeps what is written to it and refuses a field it does not have; a guest
 entered with `VMLAUNCH` whose `CPUID` comes out with the length of the instruction; the guest going on after
 `VMRESUME` with the hypervisor's answer to its `VMCALL`; an exception from the exception bitmap; a violation of
@@ -536,13 +561,18 @@ hypervisor hands the guest with the entry, which the guest's handler gets; an `I
 faults, which comes out with the interrupt that was on its way and reaches the guest's handler when it is handed in
 again; a non-maskable interrupt going to the guest's handler, coming out where the hypervisor asked for it, and
 as a virtual one with its window; the shadow of the task priority; the exits for the descriptor tables and for
-`RDRAND`; and the bounds configuration register, loaded and saved. That makes 123 answers on the AMD processor and
-135 on the Intel processor.
+`RDRAND`; the bounds configuration register, loaded and saved; the accessed and dirty flags of the extended page
+tables after a read and after a write; another root of those tables taken with `VMFUNC`, and a number the list does
+not have coming out; the preemption timer at zero, counting down under a guest that spins, and kept by an exit for
+something else; a shadow of the control structure that the guest reads and writes, with a field kept back coming
+out; the monitor trap flag; a guest in real mode that computes in 16 bits and takes itself into protected mode; the
+task priority in the page named for the APIC, with another register of the page coming out; and the same priority
+as a register of the x2APIC. That makes 123 answers on the AMD processor and 143 on the Intel processor.
 
 `uefi-emulator-test` runs them: the first must pass every check with nothing noticed but the two images it loads,
 the one block it writes and the three interrupt vectors it takes, and for the second the firmware must have
 noticed each of the seven things, in the order they were done. One test runs the first program on either processor
-and expects its 135 and its 123 answers. More tests hold the firmware to what it says of a run: the entry points
+and expects its 143 and its 123 answers. More tests hold the firmware to what it says of a run: the entry points
 of the two copies of the child are watched and must be come to once each, in the order the copies are started; the
 sector of the disk that begins as a file of the host does must be that file's, the root directory's sector the
 root's, and the sectors in front of the partition and of its file system nobody's; and the display must show 1024

@@ -89,6 +89,20 @@ namespace sogen::unicorn
                 this->interrupt_acknowledge_ = callback;
             }
 
+            void set_time_stamp_source(const std::function<uint64_t()>& source) override
+            {
+                this->time_stamp_source_ = source;
+                uce(uc_x86_time_stamp(*this, source ? &unicorn_x86_64_emulator::read_time_stamp : nullptr, this));
+            }
+
+            std::optional<uint64_t> processor_deadline() override
+            {
+                bool armed{};
+                uint64_t time_stamp{};
+                uce(uc_x86_timer_deadline(*this, &armed, &time_stamp));
+                return armed ? std::optional{time_stamp} : std::nullopt;
+            }
+
             void raise_non_maskable_interrupt() override
             {
                 uce(uc_x86_nmi(*this));
@@ -329,6 +343,16 @@ namespace sogen::unicorn
             }
 
             std::function<int()> interrupt_acknowledge_{};
+
+            static uint64_t read_time_stamp(uc_engine*, void* user_data)
+            {
+                auto& self = *static_cast<unicorn_x86_64_emulator*>(user_data);
+                uint64_t time_stamp{};
+                self.run_hook_guarded([&] { time_stamp = self.time_stamp_source_(); });
+                return time_stamp;
+            }
+
+            std::function<uint64_t()> time_stamp_source_{};
 
             static void access_physical(uc_engine*, const uint64_t address, void* data, const size_t size, const bool write,
                                         void* user_data)
