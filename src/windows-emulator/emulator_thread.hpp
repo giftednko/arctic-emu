@@ -1,0 +1,860 @@
+#pragma once
+
+#include "handles.hpp"
+#include "emulator_utils.hpp"
+#include "memory_manager.hpp"
+
+#include <functional>
+
+#include "process_manager.hpp"
+#include <utils/moved_marker.hpp>
+#include <platform/arm64_context.hpp>
+
+namespace sogen
+{
+
+    struct completion_state;
+    struct process_context;
+    struct vcpu_context;
+    struct windows_arch_abi;
+
+    struct user_timer_key
+    {
+        sogen::hwnd hwnd{};
+        uint64_t timer_id{};
+
+        auto operator<=>(const user_timer_key&) const = default;
+    };
+
+    struct user_timer
+    {
+        std::u16string name{};
+        sogen::hwnd hwnd{};
+        uint64_t timer_id{};
+        uint64_t timer_proc{};
+        bool is_system{};
+        std::optional<std::chrono::steady_clock::time_point> due_time{};
+        std::chrono::steady_clock::duration interval{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->name);
+            buffer.write(this->hwnd);
+            buffer.write(this->timer_id);
+            buffer.write(this->timer_proc);
+            buffer.write(this->is_system);
+            buffer.write_optional(this->due_time);
+            buffer.write(this->interval);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->name);
+            buffer.read(this->hwnd);
+            buffer.read(this->timer_id);
+            buffer.read(this->timer_proc);
+            buffer.read(this->is_system);
+            buffer.read_optional(this->due_time);
+            buffer.read(this->interval);
+        }
+    };
+
+    struct user_thread_hook
+    {
+        uint64_t handle{};
+        uint64_t proc{};
+        bool ansi{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->handle);
+            buffer.write(this->proc);
+            buffer.write(this->ansi);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->handle);
+            buffer.read(this->proc);
+            buffer.read(this->ansi);
+        }
+    };
+
+    struct user_low_level_hook
+    {
+        uint64_t handle{};
+        int id{};
+        uint64_t proc{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->handle);
+            buffer.write(this->id);
+            buffer.write(this->proc);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->handle);
+            buffer.read(this->id);
+            buffer.read(this->proc);
+        }
+    };
+
+    struct instrumentation_return_context
+    {
+        uint64_t continuation{};
+        uint64_t rcx{};
+        uint64_t r10{};
+        uint64_t callback{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->continuation);
+            buffer.write(this->rcx);
+            buffer.write(this->r10);
+            buffer.write(this->callback);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->continuation);
+            buffer.read(this->rcx);
+            buffer.read(this->r10);
+            buffer.read(this->callback);
+        }
+    };
+
+    struct pending_apc
+    {
+        uint32_t flags{};
+        uint64_t apc_routine{};
+        uint64_t apc_argument1{};
+        uint64_t apc_argument2{};
+        uint64_t apc_argument3{};
+
+        // The external owner supplies the final call only at eligible delivery.
+        // A failed preparation is terminal until that owner restores its state.
+        uint64_t external_cookie{};
+        bool external_preparation_started{};
+
+        // For a WoW64 I/O completion APC: apc_argument2 is the caller's 32-bit I/O status block. The kernel writes
+        // it as it dispatches the completion APC, so whatever the caller left there while the request was pending
+        // is superseded; re-stamp it right before the APC runs.
+        bool restamp_io_status_block{false};
+        int32_t io_status{};
+        uint32_t io_information{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            if (this->external_cookie)
+            {
+                throw std::runtime_error("External APC owner snapshots are not supported");
+            }
+            buffer.write(this->flags);
+            buffer.write(this->apc_routine);
+            buffer.write(this->apc_argument1);
+            buffer.write(this->apc_argument2);
+            buffer.write(this->apc_argument3);
+            buffer.write(this->restamp_io_status_block);
+            buffer.write(this->io_status);
+            buffer.write(this->io_information);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->flags);
+            buffer.read(this->apc_routine);
+            buffer.read(this->apc_argument1);
+            buffer.read(this->apc_argument2);
+            buffer.read(this->apc_argument3);
+            buffer.read(this->restamp_io_status_block);
+            buffer.read(this->io_status);
+            buffer.read(this->io_information);
+        }
+    };
+
+    struct pending_msg
+    {
+        emulator_object<msg> message;
+        hwnd hwnd_filter{};
+        UINT filter_min{};
+        UINT filter_max{};
+
+        pending_msg(memory_interface& memory)
+            : message(memory)
+        {
+        }
+
+        pending_msg(emulator_object<msg> message, hwnd hwnd_filter, UINT filter_min, UINT filter_max)
+            : message(message),
+              hwnd_filter(hwnd_filter),
+              filter_min(filter_min),
+              filter_max(filter_max)
+        {
+        }
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->message);
+            buffer.write(this->hwnd_filter);
+            buffer.write(this->filter_min);
+            buffer.write(this->filter_max);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->message);
+            buffer.read(this->hwnd_filter);
+            buffer.read(this->filter_min);
+            buffer.read(this->filter_max);
+        }
+    };
+
+    enum class io_completion_wait_type : uint8_t
+    {
+        remove_single = 0,
+        remove_multiple = 1,
+    };
+
+    struct pending_io_completion_wait
+    {
+        handle io_completion_handle{};
+        io_completion_wait_type type{io_completion_wait_type::remove_single};
+        emulator_pointer key_context_ptr{};
+        emulator_pointer apc_context_ptr{};
+        emulator_pointer io_status_block_ptr{};
+        emulator_pointer completion_entries_ptr{};
+        emulator_pointer entries_removed_ptr{};
+        ULONG max_entries{};
+        std::optional<std::chrono::steady_clock::time_point> timeout{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(static_cast<uint8_t>(this->type));
+            buffer.write(this->io_completion_handle);
+            buffer.write(this->key_context_ptr);
+            buffer.write(this->apc_context_ptr);
+            buffer.write(this->io_status_block_ptr);
+            buffer.write(this->completion_entries_ptr);
+            buffer.write(this->entries_removed_ptr);
+            buffer.write(this->max_entries);
+            buffer.write_optional(this->timeout);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            const auto raw_type = buffer.read<uint8_t>();
+            this->type = static_cast<io_completion_wait_type>(raw_type);
+            buffer.read(this->io_completion_handle);
+            buffer.read(this->key_context_ptr);
+            buffer.read(this->apc_context_ptr);
+            buffer.read(this->io_status_block_ptr);
+            buffer.read(this->completion_entries_ptr);
+            buffer.read(this->entries_removed_ptr);
+            buffer.read(this->max_entries);
+            buffer.read_optional(this->timeout);
+        }
+    };
+
+    struct pending_debug_event_wait
+    {
+        handle debug_object{};
+        emulator_pointer state_change{};
+        std::optional<std::chrono::steady_clock::time_point> timeout{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->debug_object);
+            buffer.write(this->state_change);
+            buffer.write_optional(this->timeout);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->debug_object);
+            buffer.read(this->state_change);
+            buffer.read_optional(this->timeout);
+        }
+    };
+
+    enum class callback_id : uint32_t
+    {
+        Invalid = 0,
+        NtUserGetThreadState,
+        NtUserCreateWindowEx,
+        NtUserDestroyWindow,
+        NtUserShowWindow,
+        NtUserMessageCall,
+        NtUserUpdateWindow,
+        NtUserEnumDisplayMonitors,
+        NtUserSetWindowPos,
+        NtUserGetComboBoxInfo,
+        NtUserEndDeferWindowPosEx,
+        NtUserGetMessage,
+        NtUserPeekMessage,
+        NtUserWaitMessage,
+        NtUserMsgWaitForMultipleObjectsEx,
+        NtUserGetControlColor,
+    };
+
+    struct callback_frame
+    {
+        callback_id handler_id{};
+        uint64_t rip{};
+        uint64_t rbp{};
+        uint64_t rdi{};
+        uint64_t rsi{};
+        uint64_t rsp{};
+        uint64_t r10{};
+        uint64_t r11{};
+        uint64_t r12{};
+        uint64_t r13{};
+        uint64_t r14{};
+        uint64_t r15{};
+        uint64_t rax{};
+        uint64_t rbx{};
+        uint64_t rcx{};
+        uint64_t rdx{};
+        uint64_t r8{};
+        uint64_t r9{};
+        uint16_t cs{};
+        uint16_t ss{};
+        uint16_t ds{};
+        uint16_t es{};
+        uint16_t fs{};
+        uint16_t gs{};
+        std::optional<arm64_context> arm64_registers{};
+        std::unique_ptr<completion_state> state{};
+
+        callback_frame();
+        callback_frame(callback_id callback_id, std::unique_ptr<completion_state> completion_state);
+
+        callback_frame(const callback_frame&) = delete;
+        callback_frame& operator=(const callback_frame&) = delete;
+
+        callback_frame(callback_frame&& obj) noexcept;
+        callback_frame& operator=(callback_frame&& obj) noexcept;
+
+        ~callback_frame();
+
+        void save_registers(guest_cpu& cpu);
+        void restore_registers(guest_cpu& cpu) const;
+
+        void serialize(utils::buffer_serializer& buffer) const;
+        void deserialize(utils::buffer_deserializer& buffer);
+    };
+
+    class emulator_process : public ref_counted_object
+    {
+      public:
+        managed_process process{};
+        uint32_t id{};
+        bool is_wow64_process{};
+        uint64_t native_environment{};
+        uint64_t compatibility_environment{};
+
+      private:
+        void serialize_object(utils::buffer_serializer& buffer) const override
+        {
+            buffer.write(this->process.value);
+            buffer.write(this->id);
+            buffer.write(this->is_wow64_process);
+            buffer.write(this->native_environment);
+            buffer.write(this->compatibility_environment);
+        }
+
+        void deserialize_object(utils::buffer_deserializer& buffer) override
+        {
+            buffer.read(this->process.value);
+            buffer.read(this->id);
+            buffer.read(this->is_wow64_process);
+            buffer.read(this->native_environment);
+            buffer.read(this->compatibility_environment);
+        }
+    };
+
+    class managed_process_thread : public ref_counted_object
+    {
+      public:
+        managed_process process{};
+        uint32_t process_id{};
+        uint32_t thread_id{};
+        bool resume_observed{};
+
+      private:
+        void serialize_object(utils::buffer_serializer& buffer) const override
+        {
+            buffer.write(this->process.value);
+            buffer.write(this->process_id);
+            buffer.write(this->thread_id);
+            buffer.write(this->resume_observed);
+        }
+
+        void deserialize_object(utils::buffer_deserializer& buffer) override
+        {
+            buffer.read(this->process.value);
+            buffer.read(this->process_id);
+            buffer.read(this->thread_id);
+            buffer.read(this->resume_observed);
+        }
+    };
+
+    class emulator_thread : public ref_counted_object
+    {
+      public:
+        emulator_thread(memory_manager& memory)
+            : memory_ptr(&memory)
+        {
+        }
+
+        emulator_thread(utils::buffer_deserializer& buffer)
+            : emulator_thread(buffer.read<memory_manager_wrapper>().get())
+        {
+        }
+
+        emulator_thread(memory_manager& memory, const process_context& context, uint64_t start_address, uint64_t argument,
+                        uint64_t stack_size, uint32_t create_flags, uint32_t id, bool initial_thread);
+
+        emulator_thread(const emulator_thread&) = delete;
+        emulator_thread& operator=(const emulator_thread&) = delete;
+
+        emulator_thread(emulator_thread&& obj) noexcept = default;
+        emulator_thread& operator=(emulator_thread&& obj) noexcept = default;
+
+        ~emulator_thread() override
+        {
+            this->release();
+        }
+
+        utils::moved_marker marker{};
+
+        memory_manager* memory_ptr{};
+
+        uint64_t stack_base{};                    // Native 64-bit stack base
+        uint64_t stack_size{};                    // Native 64-bit stack size
+        std::optional<uint64_t> wow64_stack_base; // WOW64 32-bit stack base
+        std::optional<uint64_t> wow64_stack_size; // WOW64 32-bit stack size
+        uint64_t start_address{};
+        uint64_t argument{};
+        uint64_t executed_instructions{0};
+        uint64_t executed_blocks{0};
+        bool setup_done{false};
+
+        uint32_t id{};
+
+        uint64_t current_ip{0};
+        handle impersonation_token{};
+        uint64_t previous_ip{0};
+
+        std::u16string name{};
+        ULONG io_priority{2};
+
+        std::optional<NTSTATUS> exit_status{};
+        // Self-duplicates retain immutable primary-token identity after their handle closes.
+        std::optional<uint32_t> captured_impersonation_level{};
+        std::vector<handle> await_objects{};
+        bool await_any{false};
+        bool waiting_for_alert{false};
+        // Set while a vCPU moves this thread's registers in or out with the kernel lock released. The thread must not
+        // be scheduled, deleted or have its registers accessed until the transfer is done.
+        bool registers_in_transit{false};
+        // Counts syscalls on other vCPUs waiting in wait_for_thread_registers for this thread. The thread must not be
+        // loaded onto a vCPU or deleted while it is non-zero.
+        uint32_t pending_register_accesses{0};
+        // The vCPU that loaded this thread last. The thread is still loaded while it is that vCPU's active thread.
+        vcpu_context* last_vcpu{};
+        // The address of a syscall that was retriggered and runs again when the thread continues, so that it is
+        // reported once.
+        std::optional<uint64_t> retriggered_syscall_ip{};
+        bool alerted{false};
+        uint32_t create_flags{0};
+        uint32_t suspended{0};
+        std::optional<std::chrono::steady_clock::time_point> await_time{};
+        std::optional<pending_msg> await_msg{};
+        std::optional<DWORD> await_msg_mask{};
+        std::optional<pending_io_completion_wait> await_io_completion{};
+        std::optional<pending_debug_event_wait> await_debug_event{};
+        std::optional<emulator_pointer> await_file_io{};
+        uint64_t ended_waits{};
+
+        // When set, the thread is parked until this host-side predicate returns true. Used by the GPU
+        // bridge to wait on a Vulkan semaphore cooperatively (other guest threads run while the GPU works)
+        // instead of blocking the single VP. Polled by is_thread_ready and completed via
+        // mark_as_ready(STATUS_SUCCESS). Not serialized: the only user (GPU bridge) is not snapshotable.
+        std::function<bool()> await_host_condition{};
+
+        // A wait whose call is made again when it can end: a routine of the emulated kernel (KeWaitForSingleObject
+        // and its relatives), or a system call that waits for the lock of a file's range. The thread is parked until
+        // the predicate says the wait can end or await_time has passed; the call then runs again and gives the
+        // result itself, so nothing is written to the thread. Not serialized: a call that runs again after a
+        // snapshot waits again if it must.
+        std::function<bool()> await_rerun_condition{};
+
+        // A wait in NtLockFile through a synchronous open: the thread's request in the queue of those that wait
+        // (byte_range_locks), and how it ended once it has - with the lock, or cancelled. The call, which runs again
+        // then, gives that status. Not serialized, as await_rerun_condition, which parks the thread, is not.
+        std::optional<uint64_t> awaited_file_lock{};
+        std::optional<NTSTATUS> file_lock_outcome{};
+
+        // Set while the thread reads or writes a file for the file system of the emulated kernel, which has asked the
+        // file's locks itself, for whoever its request is made for: the system call it uses does not ask them again.
+        // Not serialized: a process with drivers cannot be saved.
+        bool file_locks_decided{};
+
+        // Supervisor-owned nonalertable wait; its owner is not serializable.
+        std::optional<uint64_t> external_wait_token{};
+
+        bool apc_alertable{false};
+        bool instrumentation_return_pending{false};
+        std::optional<instrumentation_return_context> unentered_instrumentation_return{};
+        // Original kernel pending state, owned by an external queue generation.
+        uint64_t kernel_apc_pending_cookie{0};
+        std::vector<pending_apc> pending_apcs{};
+
+        std::optional<NTSTATUS> pending_status{};
+
+        uint64_t win32k_thread_info{0};
+        uint64_t win32k_thread_state{0};
+        handle win32k_desktop{};
+        bool win32k_thread_setup_pending{false};
+        bool win32k_thread_setup_done{false};
+
+        std::optional<emulator_allocator> gs_segment;
+        std::optional<emulator_object<TEB64>> teb64;             // Native 64-bit TEB
+        std::optional<emulator_object<TEB32>> teb32;             // WOW64 32-bit TEB
+        std::optional<emulator_allocator> wow64_context_segment; // For WOW64 context (CONTEXT64) allocation
+        std::optional<emulator_object<WOW64_CPURESERVED>>
+            wow64_cpu_reserved; // Persistent WOW64 thread context for ThreadWow64Context queries
+        std::optional<emulator_object<USER_CLIENTTHREADINFO>> client_thread_info;
+        hwnd active_window{};
+        hwnd focus_window{};
+
+        std::vector<std::byte> last_registers{};
+
+        bool debugger_hide{false};
+
+        // The emulator runs every thread on the same virtual processor, or on whichever is free. The logical
+        // processor a thread is on is therefore a property of the thread: the one CPUID, RDTSCP, the limit of the
+        // 32-bit TEB segment and GetCurrentProcessorNumber report. It is always one the affinity mask allows.
+        uint32_t ideal_processor{};
+        uint64_t affinity_mask{1};
+        uint32_t current_processor{};
+
+        std::vector<callback_frame> callback_stack;
+        std::optional<uint64_t> callback_return_rax{};
+        std::optional<user_thread_hook> cbt_hook{};
+        std::optional<user_thread_hook> get_message_hook{};
+        std::vector<user_low_level_hook> low_level_hooks{};
+
+        std::optional<uint64_t> message_wait_return_register{};
+        std::optional<std::chrono::steady_clock::time_point> message_wait_deadline{};
+        std::vector<uint64_t> running_low_level_inputs{};
+
+        std::map<user_timer_key, user_timer> user_timers{};
+        uint64_t next_user_timer_id{1};
+        std::vector<msg> message_queue;
+        DWORD current_message_time{};
+        DWORD current_message_position{};
+        std::array<uint32_t, 32> message_queue_status_bit_counts{};
+        uint32_t message_queue_status_bits{};
+        uint32_t queue_status_changed_bits{};
+
+        void mark_as_ready(NTSTATUS status);
+        void remember_message_wait(cpu_interface& emu, const windows_arch_abi& abi);
+        void restart_message_wait(cpu_interface& emu, const windows_arch_abi& abi);
+        bool has_hooked_message(windows_emulator& win_emu);
+
+        bool is_await_time_over(utils::clock& clock) const
+        {
+            constexpr auto infinite = std::chrono::steady_clock::time_point::min();
+            return this->await_time.has_value() && this->await_time.value() != infinite && this->await_time.value() < clock.steady_now();
+        }
+
+        bool has_pending_alertable_apc() const
+        {
+            return this->apc_alertable && !this->pending_apcs.empty();
+        }
+
+        void record_current_message(const msg& message)
+        {
+            this->current_message_time = message.time;
+            const auto x = static_cast<uint16_t>(message.pt.x);
+            const auto y = static_cast<uint16_t>(message.pt.y);
+            this->current_message_position = static_cast<DWORD>(x) | (static_cast<DWORD>(y) << 16);
+        }
+
+        user_timer* find_user_timer(hwnd hwnd, uint64_t timer_id);
+        user_timer& create_user_timer(process_context& process, hwnd hwnd, uint64_t timer_id, uint64_t timer_proc,
+                                      std::chrono::milliseconds interval, std::chrono::steady_clock::time_point now,
+                                      bool is_system = false);
+        bool delete_user_timer(hwnd hwnd, uint64_t timer_id);
+        bool synthesize_due_user_timer(windows_emulator& win_emu, hwnd hwnd_filter = 0, UINT filter_min = 0, UINT filter_max = 0);
+
+        uint32_t get_message_queue_status(windows_emulator& win_emu);
+        std::optional<msg> peek_pending_message(windows_emulator& win_emu, hwnd hwnd_filter = 0, UINT filter_min = 0, UINT filter_max = 0,
+                                                bool remove = false);
+        void post_message(windows_emulator& win_emu, msg msg, bool try_coalesce = false);
+        void remove_window_messages(hwnd window);
+        void set_active_window(hwnd window);
+        void set_focus_window(hwnd window);
+        void forget_window(hwnd window);
+        void mark_queue_status_changed(uint32_t bits);
+        void clear_queue_status_changed(uint32_t bits);
+        void publish_client_thread_info() const;
+
+        bool is_terminated() const;
+
+        NTSTATUS queue_user_apc(const pending_apc& apc);
+
+        bool is_thread_ready(windows_emulator& win_emu);
+
+        void save(cpu_interface& emu)
+        {
+            this->last_registers = emu.save_registers();
+        }
+
+        void restore(cpu_interface& emu, const uint64_t gdt_base) const
+        {
+            this->load_registers(emu);
+            this->refresh_execution_context(emu, gdt_base);
+        }
+
+        void load_registers(cpu_interface& emu) const
+        {
+            emu.restore_registers(this->last_registers);
+        }
+
+        void refresh_execution_context(cpu_interface& cpu, uint64_t gdt_base) const;
+
+        void setup_if_necessary(cpu_interface& emu, const process_context& context);
+
+        void serialize_object(utils::buffer_serializer& buffer) const override
+        {
+            if (this->captured_impersonation_level)
+            {
+                throw std::runtime_error("Captured thread-token snapshots are unsupported");
+            }
+            if (this->marker.was_moved())
+            {
+                throw std::runtime_error("Object was moved!");
+            }
+
+            buffer.write(this->stack_base);
+            buffer.write(this->stack_size);
+            buffer.write(this->start_address);
+            buffer.write(this->argument);
+            buffer.write(this->executed_instructions);
+            buffer.write(this->executed_blocks);
+            buffer.write(this->setup_done);
+            buffer.write(this->id);
+            buffer.write(this->current_ip);
+            buffer.write(this->impersonation_token);
+            buffer.write(this->previous_ip);
+
+            buffer.write_string(this->name);
+            buffer.write(this->io_priority);
+
+            buffer.write_optional(this->exit_status);
+            buffer.write_vector(this->await_objects);
+            buffer.write(this->await_any);
+
+            buffer.write(this->waiting_for_alert);
+            buffer.write(this->alerted);
+
+            buffer.write(this->create_flags);
+            buffer.write(this->suspended);
+            buffer.write(this->ideal_processor);
+            buffer.write(this->affinity_mask);
+            buffer.write(this->current_processor);
+            buffer.write_optional(this->await_time);
+            buffer.write_optional(this->await_msg);
+            buffer.write_optional(this->await_msg_mask);
+            buffer.write_optional(this->await_io_completion);
+            buffer.write_optional(this->await_debug_event);
+            buffer.write_optional(this->await_file_io);
+            buffer.write(this->ended_waits);
+
+            if (this->kernel_apc_pending_cookie)
+            {
+                throw std::runtime_error("External pending APC delivery is not snapshotable");
+            }
+            buffer.write(this->apc_alertable);
+            buffer.write(this->instrumentation_return_pending);
+            buffer.write_optional(this->unentered_instrumentation_return);
+            buffer.write_vector(this->pending_apcs);
+
+            buffer.write_optional(this->pending_status);
+            buffer.write(this->win32k_thread_info);
+            buffer.write(this->win32k_thread_state);
+            buffer.write(this->win32k_desktop);
+            buffer.write(this->win32k_thread_setup_pending);
+            buffer.write(this->win32k_thread_setup_done);
+            buffer.write_optional(this->gs_segment);
+            buffer.write_optional(this->teb64);
+            buffer.write_optional(this->wow64_stack_base);
+            buffer.write_optional(this->wow64_stack_size);
+            buffer.write_optional(this->teb32);
+            buffer.write_optional(this->wow64_context_segment);
+            buffer.write_optional(this->wow64_cpu_reserved);
+            buffer.write_optional(this->client_thread_info);
+            buffer.write(this->active_window);
+            buffer.write(this->focus_window);
+
+            buffer.write_vector(this->last_registers);
+
+            buffer.write(this->debugger_hide);
+
+            buffer.write_vector(this->callback_stack);
+            buffer.write_optional(this->callback_return_rax);
+            buffer.write_optional(this->cbt_hook);
+            buffer.write_optional(this->get_message_hook);
+            buffer.write_vector(this->low_level_hooks);
+            buffer.write_optional(this->message_wait_return_register);
+            buffer.write_optional(this->message_wait_deadline);
+            buffer.write_vector(this->running_low_level_inputs);
+
+            buffer.write_map(this->user_timers);
+            buffer.write(this->next_user_timer_id);
+            buffer.write_vector(this->message_queue);
+            buffer.write(this->current_message_time);
+            buffer.write(this->current_message_position);
+            buffer.write(this->message_queue_status_bit_counts);
+            buffer.write(this->message_queue_status_bits);
+            buffer.write(this->queue_status_changed_bits);
+        }
+
+        void deserialize_object(utils::buffer_deserializer& buffer) override
+        {
+            if (this->marker.was_moved())
+            {
+                throw std::runtime_error("Object was moved!");
+            }
+
+            this->release();
+
+            buffer.read(this->stack_base);
+            buffer.read(this->stack_size);
+            buffer.read(this->start_address);
+            buffer.read(this->argument);
+            buffer.read(this->executed_instructions);
+            buffer.read(this->executed_blocks);
+            buffer.read(this->setup_done);
+            buffer.read(this->id);
+            buffer.read(this->current_ip);
+            buffer.read(this->impersonation_token);
+            buffer.read(this->previous_ip);
+
+            buffer.read_string(this->name);
+            buffer.read(this->io_priority);
+
+            buffer.read_optional(this->exit_status);
+            buffer.read_vector(this->await_objects);
+            buffer.read(this->await_any);
+
+            buffer.read(this->waiting_for_alert);
+            buffer.read(this->alerted);
+
+            buffer.read(this->create_flags);
+            buffer.read(this->suspended);
+            buffer.read(this->ideal_processor);
+            buffer.read(this->affinity_mask);
+            buffer.read(this->current_processor);
+            buffer.read_optional(this->await_time);
+            buffer.read_optional(this->await_msg, [this] { return pending_msg{*this->memory_ptr}; });
+            buffer.read_optional(this->await_msg_mask);
+            buffer.read_optional(this->await_io_completion, [] { return pending_io_completion_wait{}; });
+            buffer.read_optional(this->await_debug_event, [] { return pending_debug_event_wait{}; });
+            buffer.read_optional(this->await_file_io);
+            buffer.read(this->ended_waits);
+
+            buffer.read(this->apc_alertable);
+            buffer.read(this->instrumentation_return_pending);
+            buffer.read_optional(this->unentered_instrumentation_return);
+            buffer.read_vector(this->pending_apcs);
+
+            buffer.read_optional(this->pending_status);
+            buffer.read(this->win32k_thread_info);
+            buffer.read(this->win32k_thread_state);
+            buffer.read(this->win32k_desktop);
+            buffer.read(this->win32k_thread_setup_pending);
+            buffer.read(this->win32k_thread_setup_done);
+            buffer.read_optional(this->gs_segment, [this] { return emulator_allocator(*this->memory_ptr); });
+            buffer.read_optional(this->teb64, [this] { return emulator_object<TEB64>(*this->memory_ptr); });
+            buffer.read_optional(this->wow64_stack_base);
+            buffer.read_optional(this->wow64_stack_size);
+            buffer.read_optional(this->teb32, [this] { return emulator_object<TEB32>(*this->memory_ptr); });
+            buffer.read_optional(this->wow64_context_segment, [this] { return emulator_allocator(*this->memory_ptr); });
+            buffer.read_optional(this->wow64_cpu_reserved, [this] { return emulator_object<WOW64_CPURESERVED>(*this->memory_ptr); });
+            buffer.read_optional(this->client_thread_info, [this] { return emulator_object<USER_CLIENTTHREADINFO>(*this->memory_ptr); });
+            buffer.read(this->active_window);
+            buffer.read(this->focus_window);
+
+            buffer.read_vector(this->last_registers);
+
+            buffer.read(this->debugger_hide);
+
+            buffer.read_vector(this->callback_stack);
+            buffer.read_optional(this->callback_return_rax);
+            buffer.read_optional(this->cbt_hook);
+            buffer.read_optional(this->get_message_hook);
+            buffer.read_vector(this->low_level_hooks);
+            buffer.read_optional(this->message_wait_return_register);
+            buffer.read_optional(this->message_wait_deadline);
+            buffer.read_vector(this->running_low_level_inputs);
+
+            buffer.read_map(this->user_timers);
+            buffer.read(this->next_user_timer_id);
+            buffer.read_vector(this->message_queue);
+            buffer.read(this->current_message_time);
+            buffer.read(this->current_message_position);
+            buffer.read(this->message_queue_status_bit_counts);
+            buffer.read(this->message_queue_status_bits);
+            buffer.read(this->queue_status_changed_bits);
+        }
+
+        void leak_memory()
+        {
+            this->marker.mark_as_moved();
+        }
+
+        // A thread loaded on unloading_vcpu counts as unloaded, since that vCPU is about to unload it. The scheduler's
+        // deletion and the handle deleter share this, so that the scheduler never erases a thread the deleter keeps.
+        bool can_be_deleted(const vcpu_context* unloading_vcpu = nullptr) const;
+        static bool deleter(emulator_thread& t);
+
+      private:
+        bool can_coalesce_message(const msg& msg) const;
+        std::optional<msg> peek_queued_message(const process_context& process, hwnd hwnd_filter, UINT filter_min, UINT filter_max,
+                                               bool remove);
+
+        void setup_registers(cpu_interface& emu, const process_context& context) const;
+        void setup_wow64_registers(x86_64_cpu& emu, const process_context& context) const;
+
+        void release()
+        {
+            if (this->marker.was_moved())
+            {
+                return;
+            }
+
+            if (this->stack_base)
+            {
+                if (!this->memory_ptr)
+                {
+                    throw std::runtime_error("Emulator was never assigned!");
+                }
+
+                this->memory_ptr->release_memory(this->stack_base, static_cast<size_t>(this->stack_size));
+                this->stack_base = 0;
+            }
+
+            if (this->gs_segment)
+            {
+                this->gs_segment->release(*this->memory_ptr);
+                this->gs_segment = {};
+            }
+        }
+    };
+
+} // namespace sogen

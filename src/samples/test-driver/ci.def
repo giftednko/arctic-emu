@@ -1,0 +1,6 @@
+LIBRARY CI.dll
+EXPORTS
+    CiCheckSignedFile
+    CiFreePolicyInfo
+    CiValidateFileObject
+    CiVerifyHashInCatalog

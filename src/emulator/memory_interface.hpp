@@ -1,0 +1,369 @@
+#pragma once
+#include "interface.hpp"
+
+#include <array>
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include <functional>
+#include <limits>
+#include <stdexcept>
+
+#include "memory_permission.hpp"
+
+namespace sogen
+{
+
+    // Where the kernel half of a 64-bit address space starts: the canonical addresses with bit 47 set.
+    constexpr uint64_t kernel_half_start = 0xFFFF800000000000ULL;
+
+    // Turns the emulator's access to the kernel half on or off for a scope.
+    class scoped_kernel_access;
+
+    using mmio_read_callback = std::function<void(uint64_t addr, void* data, size_t size)>;
+    using mmio_write_callback = std::function<void(uint64_t addr, const void* data, size_t size)>;
+
+    struct host_reserved_range
+    {
+        uint64_t address;
+        size_t size;
+    };
+
+    // Thrown by a backend sharing the address space with the host when a range it has to claim was mapped by the host
+    // after the caller found it free. The caller can release the range and pick another address.
+    struct EMULATOR_INTERFACE host_memory_collision : std::runtime_error
+    {
+        host_memory_collision()
+            : std::runtime_error("Guest memory range is already mapped on the host")
+        {
+        }
+    };
+
+    // One of the emulator's own reads or writes of guest memory named an address nothing is mapped at. Such an access
+    // raises no exception in the guest. When it happens while a system call is handled, the pointer came from the
+    // program, and the dispatcher answers the call the way the kernel does: with STATUS_ACCESS_VIOLATION.
+    struct EMULATOR_INTERFACE guest_memory_fault : std::runtime_error
+    {
+        guest_memory_fault(const uint64_t fault_address, const size_t access_size, const bool is_write)
+            : std::runtime_error(is_write ? "Write to unmapped guest memory" : "Read of unmapped guest memory"),
+              address(fault_address),
+              size(access_size),
+              write(is_write)
+        {
+        }
+
+        uint64_t address{};
+        size_t size{};
+        bool write{};
+    };
+
+    class memory_manager;
+    class posix_memory_manager;
+
+    class EMULATOR_INTERFACE memory_interface
+    {
+      public:
+        friend memory_manager;
+        friend posix_memory_manager;
+
+        virtual ~memory_interface() = default;
+
+        virtual void read_memory(uint64_t address, void* data, size_t size) const = 0;
+        virtual bool try_read_memory(uint64_t address, void* data, size_t size) const = 0;
+        virtual void write_memory(uint64_t address, const void* data, size_t size) = 0;
+        virtual bool try_write_memory(uint64_t address, const void* data, size_t size) = 0;
+
+      private:
+        // An empty write callback asks for a read-only range, where a write is a protection violation. A backend
+        // that cannot do that says so, and gets a callback that drops the write.
+        virtual void map_mmio(uint64_t address, size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb) = 0;
+
+        virtual bool supports_read_only_mmio() const
+        {
+            return false;
+        }
+
+        virtual void map_memory(uint64_t address, size_t size, memory_permission permissions) = 0;
+        virtual void unmap_memory(uint64_t address, size_t size) = 0;
+
+        // Returns false if this backend cannot alias that particular host memory into the guest.
+        virtual bool map_host_memory(uint64_t /*address*/, size_t /*size*/, void* /*host_pointer*/, memory_permission /*permissions*/)
+        {
+            throw std::runtime_error("Host memory mapping is not supported by this backend");
+        }
+
+        virtual bool supports_host_memory_mapping() const
+        {
+            return false;
+        }
+
+        virtual bool host_memory_mapping_requires_identity() const
+        {
+            return false;
+        }
+
+        // Whether host memory can also appear in the guest at its own address, for memory the backend cannot map a
+        // second time elsewhere.
+        virtual bool host_memory_can_stay_in_place() const
+        {
+            return false;
+        }
+
+        virtual void apply_memory_protection(uint64_t address, size_t size, memory_permission permissions) = 0;
+
+      public:
+        // Whether memory can be mapped in the kernel half of the address space (kernel_half_start and above), where
+        // only ring 0 of the guest reaches it.
+        virtual bool supports_kernel_address_space() const
+        {
+            return false;
+        }
+
+        // The protection of single pages inside what was mapped as one piece. A backend that has it changes a page
+        // without splitting the mapping, at a cost that does not grow with the number of pages changed before. What
+        // apply_memory_protection is given a range for gives all its pages one protection again.
+        virtual bool supports_page_protection() const
+        {
+            return false;
+        }
+
+        virtual void apply_page_protection(const uint64_t address, const size_t size, const memory_permission permissions)
+        {
+            this->apply_memory_protection(address, size, permissions);
+        }
+
+        // The guest's writes can be noticed by taking the write permission away and waiting for the fault. The host's
+        // own writes through this interface do not fault, so a backend that can tells an observer about each of them.
+        using host_write_observer = std::function<void(uint64_t address, size_t size)>;
+
+        virtual bool supports_host_write_observer() const
+        {
+            return false;
+        }
+
+        // NOLINTNEXTLINE(performance-unnecessary-value-param)
+        virtual void set_host_write_observer(host_write_observer /*observer*/)
+        {
+        }
+
+        // The emulator's own reads and writes of guest memory reach the kernel half only while this is on. It is off
+        // while a system call from user mode is handled, so that a pointer the program passes cannot name kernel
+        // memory: the access fails like one to unmapped memory.
+        virtual void set_kernel_access(bool /*allowed*/)
+        {
+        }
+
+        virtual bool has_kernel_access() const
+        {
+            return true;
+        }
+
+        // For backends whose guest memory is host memory at fixed host addresses: the host address backing address,
+        // which is where host memory has to be placed to appear there in the guest. 0 for backends that can map host
+        // memory to any guest address.
+        virtual uint64_t host_placement_address(uint64_t /*address*/) const
+        {
+            return 0;
+        }
+
+        virtual bool host_memory_aliasing_is_coherent() const
+        {
+            return true;
+        }
+
+        virtual void flush_host_memory_cache(const void* /*host_pointer*/, size_t /*size*/)
+        {
+        }
+
+        // For backends that can notice accesses by protecting memory: tracks [address, address + size) until it is unmapped,
+        // for take_written_ranges and invalidate_cache_on_access. Returns false if this backend cannot.
+        virtual bool track_access(uint64_t /*address*/, size_t /*size*/)
+        {
+            return false;
+        }
+
+        // Calls f for each part of tracked memory in [address, address + size) written since tracking began or since the
+        // last call, and tracks writes to those parts again.
+        virtual void take_written_ranges(uint64_t /*address*/, size_t /*size*/,
+                                         const std::function<void(uint64_t written_address, size_t written_size)>& /*f*/)
+        {
+        }
+
+        // For tracked memory whose CPU cache lines may be stale, e.g. after a non-coherent device wrote it: the next access
+        // to each part of [address, address + size) first cleans and invalidates its cache lines.
+        virtual void invalidate_cache_on_access(uint64_t /*address*/, size_t /*size*/)
+        {
+        }
+
+        // Ranges of the host process's own address space (its image, dyld, shared libraries) that the
+        // guest must avoid, for backends where guest VA == host VA. Best-effort snapshot: host
+        // allocations made after the query are not covered. Backends with an independent guest
+        // address space have nothing to report.
+        virtual std::vector<host_reserved_range> reserved_host_ranges() const
+        {
+            return {};
+        }
+
+        // reserved_host_ranges() restricted to [address, address + size), for callers checking one
+        // specific target instead of re-enumerating the whole address space.
+        virtual std::vector<host_reserved_range> reserved_host_ranges_in(uint64_t /*address*/, size_t /*size*/) const
+        {
+            return this->reserved_host_ranges();
+        }
+
+        // The end of the guest addresses the backend can map. Backends sharing the address space with the
+        // guest are bound by the host's user address space, which can be far smaller than Windows' (512 GB
+        // on Android kernels built with 39-bit virtual addresses).
+        virtual uint64_t guest_address_end() const
+        {
+            return std::numeric_limits<uint64_t>::max();
+        }
+
+        // Called whenever the memory manager claims a guest range, including a bare MEM_RESERVE that is
+        // not backed by a real mapping yet. Backends sharing the address space with the guest (see
+        // reserved_host_ranges) must claim it at the host OS level here, otherwise an unconstrained
+        // host allocation (e.g. a JIT code buffer) can land inside a reserved-but-uncommitted range.
+        virtual void reserve_guest_address_range(uint64_t /*address*/, size_t /*size*/)
+        {
+        }
+
+        // A range every process maps at the same guest address, such as KUSER_SHARED_DATA. A snapshot may keep
+        // memory there, since restoring one maps the range like every other start does.
+        virtual void register_fixed_guest_range(uint64_t /*address*/, size_t /*size*/)
+        {
+        }
+
+        // Counterpart to reserve_guest_address_range, called once a guest range is genuinely freed -
+        // not on a decommit, where the range stays reserved and the host claim must persist. The
+        // caller expands the freed range to the surrounding unreserved gap, so the backend may drop
+        // any host claim wholly inside it.
+        virtual void release_guest_address_range(uint64_t /*address*/, uint64_t /*size*/)
+        {
+        }
+
+        template <typename T>
+        T read_memory(const uint64_t address) const
+        {
+            static_assert(std::is_trivially_copyable_v<T>, "Type must be trivially copyable!");
+            // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization)
+            T value{};
+            this->read_memory(address, &value, sizeof(value));
+            return value;
+        }
+
+        template <typename T>
+        T read_memory(const uint64_t address, const size_t size) const
+        {
+            static_assert(std::is_trivially_copyable_v<T>, "Type must be trivially copyable!");
+            T value{};
+            this->read_memory(address, &value, std::min(size, sizeof(T)));
+            return value;
+        }
+
+        template <typename T>
+        T read_memory(const void* address) const
+        {
+            static_assert(std::is_trivially_copyable_v<T>, "Type must be trivially copyable!");
+            return this->read_memory<T>(reinterpret_cast<uint64_t>(address));
+        }
+
+        std::vector<std::byte> read_memory(const uint64_t address, const size_t size) const
+        {
+            std::vector<std::byte> data{};
+            data.resize(size);
+
+            this->read_memory(address, data.data(), data.size());
+
+            return data;
+        }
+
+        std::vector<std::byte> read_memory(const void* address, const size_t size) const
+        {
+            return this->read_memory(reinterpret_cast<uint64_t>(address), size);
+        }
+
+        template <typename T>
+        void write_memory(const uint64_t address, const T& value)
+        {
+            static_assert(std::is_trivially_copyable_v<T>, "Type must be trivially copyable!");
+            this->write_memory(address, &value, sizeof(value));
+        }
+
+        template <typename T>
+        void write_memory(void* address, const T& value)
+        {
+            static_assert(std::is_trivially_copyable_v<T>, "Type must be trivially copyable!");
+            this->write_memory(reinterpret_cast<uint64_t>(address), &value, sizeof(value));
+        }
+
+        void write_memory(void* address, const void* data, const size_t size)
+        {
+            this->write_memory(reinterpret_cast<uint64_t>(address), data, size);
+        }
+
+        void move_memory(uint64_t dst, uint64_t src, size_t size)
+        {
+            if (dst == src || !size)
+            {
+                return;
+            }
+
+            const auto copy_from_end = src < dst;
+            const auto increment = copy_from_end ? -1 : 1;
+
+            auto p_src = copy_from_end ? src + size - 1 : src;
+            auto p_dst = copy_from_end ? dst + size - 1 : dst;
+
+            while (size--)
+            {
+                const auto elem = this->read_memory<std::byte>(p_src);
+                this->write_memory(p_dst, elem);
+                p_src += increment;
+                p_dst += increment;
+            }
+        }
+
+        // Fill a guest range with a byte value (memset). Writes in bounded chunks so a large size never
+        // materializes a matching host allocation.
+        void set_memory(uint64_t address, uint8_t value, uint64_t size)
+        {
+            std::array<std::byte, 0x1000> buffer{};
+            buffer.fill(static_cast<std::byte>(value));
+
+            while (size > 0)
+            {
+                const auto count = static_cast<size_t>(std::min<uint64_t>(buffer.size(), size));
+                this->write_memory(address, buffer.data(), count);
+                address += count;
+                size -= count;
+            }
+        }
+    };
+
+    class scoped_kernel_access
+    {
+      public:
+        scoped_kernel_access(memory_interface& memory, const bool allowed)
+            : memory_(&memory),
+              previous_(memory.has_kernel_access())
+        {
+            memory.set_kernel_access(allowed);
+        }
+
+        ~scoped_kernel_access()
+        {
+            this->memory_->set_kernel_access(this->previous_);
+        }
+
+        scoped_kernel_access(const scoped_kernel_access&) = delete;
+        scoped_kernel_access& operator=(const scoped_kernel_access&) = delete;
+        scoped_kernel_access(scoped_kernel_access&&) = delete;
+        scoped_kernel_access& operator=(scoped_kernel_access&&) = delete;
+
+      private:
+        memory_interface* memory_{};
+        bool previous_{};
+    };
+
+} // namespace sogen

@@ -1,0 +1,269 @@
+#include "std_include.hpp"
+#include "cpu_context.hpp"
+
+namespace sogen
+{
+
+    namespace cpu_context
+    {
+        void restore(x86_64_cpu& emu, const CONTEXT64& context)
+        {
+            if ((context.ContextFlags & CONTEXT_DEBUG_REGISTERS_64) == CONTEXT_DEBUG_REGISTERS_64)
+            {
+                emu.reg(x86_register::dr0, context.Dr0);
+                emu.reg(x86_register::dr1, context.Dr1);
+                emu.reg(x86_register::dr2, context.Dr2);
+                emu.reg(x86_register::dr3, context.Dr3);
+                emu.reg(x86_register::dr6, context.Dr6);
+                emu.reg(x86_register::dr7, context.Dr7);
+            }
+
+            if ((context.ContextFlags & CONTEXT_CONTROL_64) == CONTEXT_CONTROL_64)
+            {
+                // The stack selector decides the privilege level, and only ring 0 may load a context that selects ring 0.
+                // For a thread in user mode Windows ignores the selectors the context names: the stack selector is
+                // KGDT64_R3_DATA, and the code selector is KGDT64_R3_CODE unless the context asks for the 32-bit one.
+                const auto in_user_mode = (emu.reg<uint16_t>(x86_register::ss) & 3) == 3;
+                if (in_user_mode)
+                {
+                    emu.reg<uint16_t>(x86_register::ss, 0x2B);
+                    emu.reg<uint16_t>(x86_register::cs, context.SegCs == 0x23 ? 0x23 : 0x33);
+                }
+                else
+                {
+                    emu.reg<uint16_t>(x86_register::ss, context.SegSs);
+                    emu.reg<uint16_t>(x86_register::cs, context.SegCs);
+                }
+
+                emu.reg(x86_register::rip, context.Rip);
+                emu.reg(x86_register::rsp, context.Rsp);
+
+                // User contexts retain the Windows-writable flag bits. IF is OS-controlled;
+                // bit 1 is fixed by the x86 architecture when this becomes live CPU state.
+                emu.reg<uint32_t>(x86_register::eflags, (context.EFlags & 0x210DD5u) | 0x202u);
+            }
+
+            if ((context.ContextFlags & CONTEXT_INTEGER_64) == CONTEXT_INTEGER_64)
+            {
+                emu.reg(x86_register::rax, context.Rax);
+                emu.reg(x86_register::rbx, context.Rbx);
+                emu.reg(x86_register::rcx, context.Rcx);
+                emu.reg(x86_register::rdx, context.Rdx);
+                emu.reg(x86_register::rbp, context.Rbp);
+                emu.reg(x86_register::rsi, context.Rsi);
+                emu.reg(x86_register::rdi, context.Rdi);
+                emu.reg(x86_register::r8, context.R8);
+                emu.reg(x86_register::r9, context.R9);
+                emu.reg(x86_register::r10, context.R10);
+                emu.reg(x86_register::r11, context.R11);
+                emu.reg(x86_register::r12, context.R12);
+                emu.reg(x86_register::r13, context.R13);
+                emu.reg(x86_register::r14, context.R14);
+                emu.reg(x86_register::r15, context.R15);
+            }
+
+            /*if ((context.ContextFlags & CONTEXT_SEGMENTS) == CONTEXT_SEGMENTS)
+            {
+                emu.reg<uint16_t>(x86_register::ds, context.SegDs);
+                emu.reg<uint16_t>(x86_register::es, context.SegEs);
+                emu.reg<uint16_t>(x86_register::fs, context.SegFs);
+                emu.reg<uint16_t>(x86_register::gs, context.SegGs);
+            }*/
+
+            if ((context.ContextFlags & CONTEXT_FLOATING_POINT_64) == CONTEXT_FLOATING_POINT_64)
+            {
+                emu.reg<uint16_t>(x86_register::fpcw, context.FltSave.ControlWord);
+                emu.reg<uint16_t>(x86_register::fpsw, context.FltSave.StatusWord);
+                emu.reg<uint16_t>(x86_register::fptag, context.FltSave.TagWord);
+
+                for (int i = 0; i < 8; i++)
+                {
+                    const auto reg = static_cast<x86_register>(static_cast<int>(x86_register::st0) + i);
+                    emu.reg<M128A>(reg, context.FltSave.FloatRegisters[i]);
+                }
+                // AMD64 legacy SSE state belongs to CONTEXT_FLOATING_POINT.
+                // CONTEXT_XSTATE selects additional state outside this structure.
+                emu.reg<uint32_t>(x86_register::mxcsr, context.MxCsr);
+
+                for (int i = 0; i < 16; i++)
+                {
+                    const auto reg = static_cast<x86_register>(static_cast<int>(x86_register::xmm0) + i);
+                    emu.reg<M128A>(reg, (&context.Xmm0)[i]);
+                }
+            }
+        }
+
+        void save(x86_64_cpu& emu, CONTEXT64& context)
+        {
+            if ((context.ContextFlags & CONTEXT_DEBUG_REGISTERS_64) == CONTEXT_DEBUG_REGISTERS_64)
+            {
+                context.Dr0 = emu.reg(x86_register::dr0);
+                context.Dr1 = emu.reg(x86_register::dr1);
+                context.Dr2 = emu.reg(x86_register::dr2);
+                context.Dr3 = emu.reg(x86_register::dr3);
+                context.Dr6 = emu.reg(x86_register::dr6);
+                // Bit 10 always reads as set on the processor. Windows keeps the value the thread asked for, which
+                // has it clear.
+                context.Dr7 = emu.reg(x86_register::dr7) & ~uint64_t{0x400};
+            }
+
+            if ((context.ContextFlags & CONTEXT_CONTROL_64) == CONTEXT_CONTROL_64)
+            {
+                context.SegSs = emu.reg<uint16_t>(x86_register::ss);
+                context.SegCs = emu.reg<uint16_t>(x86_register::cs);
+                context.Rip = emu.reg(x86_register::rip);
+                context.Rsp = emu.reg(x86_register::rsp);
+                context.EFlags = emu.reg<uint32_t>(x86_register::eflags);
+            }
+
+            if ((context.ContextFlags & CONTEXT_INTEGER_64) == CONTEXT_INTEGER_64)
+            {
+                context.Rax = emu.reg(x86_register::rax);
+                context.Rbx = emu.reg(x86_register::rbx);
+                context.Rcx = emu.reg(x86_register::rcx);
+                context.Rdx = emu.reg(x86_register::rdx);
+                context.Rbp = emu.reg(x86_register::rbp);
+                context.Rsi = emu.reg(x86_register::rsi);
+                context.Rdi = emu.reg(x86_register::rdi);
+                context.R8 = emu.reg(x86_register::r8);
+                context.R9 = emu.reg(x86_register::r9);
+                context.R10 = emu.reg(x86_register::r10);
+                context.R11 = emu.reg(x86_register::r11);
+                context.R12 = emu.reg(x86_register::r12);
+                context.R13 = emu.reg(x86_register::r13);
+                context.R14 = emu.reg(x86_register::r14);
+                context.R15 = emu.reg(x86_register::r15);
+            }
+
+            if ((context.ContextFlags & CONTEXT_SEGMENTS_64) == CONTEXT_SEGMENTS_64)
+            {
+                context.SegDs = emu.reg<uint16_t>(x86_register::ds);
+                context.SegEs = emu.reg<uint16_t>(x86_register::es);
+                context.SegFs = emu.reg<uint16_t>(x86_register::fs);
+                context.SegGs = emu.reg<uint16_t>(x86_register::gs);
+            }
+
+            if ((context.ContextFlags & CONTEXT_FLOATING_POINT_64) == CONTEXT_FLOATING_POINT_64)
+            {
+                context.FltSave.ControlWord = emu.reg<uint16_t>(x86_register::fpcw);
+                context.FltSave.StatusWord = emu.reg<uint16_t>(x86_register::fpsw);
+                context.FltSave.TagWord = static_cast<BYTE>(emu.reg<uint16_t>(x86_register::fptag));
+                for (int i = 0; i < 8; i++)
+                {
+                    const auto reg = static_cast<x86_register>(static_cast<int>(x86_register::st0) + i);
+                    context.FltSave.FloatRegisters[i] = emu.reg<M128A>(reg);
+                }
+                // Populate both legacy MXCSR slots, as in a native exception frame.
+                context.MxCsr = emu.reg<uint32_t>(x86_register::mxcsr);
+                context.FltSave.MxCsr = context.MxCsr;
+                for (int i = 0; i < 16; i++)
+                {
+                    const auto reg = static_cast<x86_register>(static_cast<int>(x86_register::xmm0) + i);
+                    (&context.Xmm0)[i] = emu.reg<M128A>(reg);
+                }
+            }
+        }
+
+        namespace
+        {
+            void validate_arm64_context(const arm64_context& context)
+            {
+                if ((context.ContextFlags & 0x00FF0000) != arm64_context_architecture)
+                {
+                    throw std::invalid_argument("ContextFlags do not describe an ARM64 context");
+                }
+            }
+
+            template <size_t N, typename T>
+            void save_arm64_registers(arm64_cpu& emu, std::array<T, N>& values, const arm64_register first)
+            {
+                for (size_t i = 0; i < N; ++i)
+                {
+                    const auto reg = static_cast<arm64_register>(static_cast<int>(first) + static_cast<int>(i));
+                    emu.read_register(reg, &values[i], sizeof(values[i]));
+                }
+            }
+
+            template <size_t N, typename T>
+            void restore_arm64_registers(arm64_cpu& emu, const std::array<T, N>& values, const arm64_register first)
+            {
+                for (size_t i = 0; i < N; ++i)
+                {
+                    const auto reg = static_cast<arm64_register>(static_cast<int>(first) + static_cast<int>(i));
+                    emu.write_register(reg, &values[i], sizeof(values[i]));
+                }
+            }
+        }
+
+        void save(arm64_cpu& emu, arm64_context& context)
+        {
+            validate_arm64_context(context);
+            if ((context.ContextFlags & arm64_context_control) == arm64_context_control)
+            {
+                context.Cpsr = static_cast<uint32_t>(emu.reg(arm64_register::pstate));
+                context.Sp = emu.read_stack_pointer();
+                context.Pc = emu.read_instruction_pointer();
+                context.X[29] = emu.reg(arm64_register::fp);
+                context.X[30] = emu.reg(arm64_register::lr);
+            }
+            if ((context.ContextFlags & arm64_context_integer) == arm64_context_integer)
+            {
+                for (int i = 0; i < 29; ++i)
+                {
+                    context.X[i] = emu.reg(static_cast<arm64_register>(static_cast<int>(arm64_register::x0) + i));
+                }
+            }
+            if ((context.ContextFlags & arm64_context_floating_point) == arm64_context_floating_point)
+            {
+                save_arm64_registers(emu, context.V, arm64_register::q0);
+                context.Fpcr = emu.reg<uint32_t>(arm64_register::fpcr);
+                context.Fpsr = emu.reg<uint32_t>(arm64_register::fpsr);
+            }
+            if ((context.ContextFlags & arm64_context_debug_registers) == arm64_context_debug_registers)
+            {
+                save_arm64_registers(emu, context.Bcr, arm64_register::bcr0);
+                save_arm64_registers(emu, context.Bvr, arm64_register::bvr0);
+                save_arm64_registers(emu, context.Wcr, arm64_register::wcr0);
+                save_arm64_registers(emu, context.Wvr, arm64_register::wvr0);
+            }
+        }
+
+        void restore(arm64_cpu& emu, const arm64_context& context)
+        {
+            validate_arm64_context(context);
+            if ((context.ContextFlags & arm64_context_control) == arm64_context_control)
+            {
+                if (context.Sp % 16 != 0 || context.Pc % 4 != 0 || (context.Cpsr & 0x1F) != 0)
+                {
+                    throw std::invalid_argument("Invalid ARM64 user control context");
+                }
+                emu.reg(arm64_register::pstate, context.Cpsr);
+                emu.reg(arm64_register::sp, context.Sp);
+                emu.reg(arm64_register::pc, context.Pc);
+                emu.reg(arm64_register::fp, context.X[29]);
+                emu.reg(arm64_register::lr, context.X[30]);
+            }
+            if ((context.ContextFlags & arm64_context_integer) == arm64_context_integer)
+            {
+                for (int i = 0; i < 29; ++i)
+                {
+                    emu.reg(static_cast<arm64_register>(static_cast<int>(arm64_register::x0) + i), context.X[i]);
+                }
+            }
+            if ((context.ContextFlags & arm64_context_floating_point) == arm64_context_floating_point)
+            {
+                restore_arm64_registers(emu, context.V, arm64_register::q0);
+                emu.reg(arm64_register::fpcr, context.Fpcr);
+                emu.reg(arm64_register::fpsr, context.Fpsr);
+            }
+            if ((context.ContextFlags & arm64_context_debug_registers) == arm64_context_debug_registers)
+            {
+                restore_arm64_registers(emu, context.Bcr, arm64_register::bcr0);
+                restore_arm64_registers(emu, context.Bvr, arm64_register::bvr0);
+                restore_arm64_registers(emu, context.Wcr, arm64_register::wcr0);
+                restore_arm64_registers(emu, context.Wvr, arm64_register::wvr0);
+            }
+        }
+    }
+
+} // namespace sogen

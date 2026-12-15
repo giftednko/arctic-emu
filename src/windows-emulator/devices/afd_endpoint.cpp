@@ -1,0 +1,2077 @@
+#include "../std_include.hpp"
+#include "afd_endpoint.hpp"
+#include "../io_completion_wait.hpp"
+#include "afd_types.hpp"
+
+#include "../windows_emulator.hpp"
+#include "../network/socket_factory.hpp"
+
+#include <algorithm>
+#include <network/address.hpp>
+#include <network/socket.hpp>
+
+#include <utils/finally.hpp>
+#include <utils/time.hpp>
+
+namespace sogen
+{
+
+    namespace
+    {
+        // NOLINTBEGIN(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
+
+        struct afd_creation_data
+        {
+            uint64_t unk1;
+            char afd_open_packet_xx[0x10];
+            uint64_t unk2;
+            int address_family;
+            int type;
+            int protocol;
+            // ...
+        };
+
+        struct win_sockaddr
+        {
+            int16_t sa_family;
+            uint8_t sa_data[14];
+        };
+
+        struct win_sockaddr_in
+        {
+            int16_t sin_family;
+            uint16_t sin_port;
+            in_addr sin_addr;
+            uint8_t sin_zero[8];
+        };
+
+        struct win_sockaddr_in6
+        {
+            int16_t sin6_family;
+            uint16_t sin6_port;
+            uint32_t sin6_flowinfo;
+            in6_addr sin6_addr;
+            uint32_t sin6_scope_id;
+        };
+
+        struct win_socket_address64
+        {
+            uint64_t address;
+            int32_t length;
+            uint32_t padding;
+        };
+
+        // NOLINTEND(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
+
+        static_assert(sizeof(win_sockaddr) == 16);
+        static_assert(sizeof(win_sockaddr_in) == 16);
+        static_assert(sizeof(win_sockaddr_in6) == 28);
+        static_assert(sizeof(win_socket_address64) == 16);
+
+        static_assert(sizeof(win_sockaddr_in::sin_addr) == 4);
+        static_assert(sizeof(win_sockaddr_in6::sin6_addr) == 16);
+        static_assert(sizeof(win_sockaddr_in6::sin6_flowinfo) == sizeof(sockaddr_in6::sin6_flowinfo));
+        static_assert(sizeof(win_sockaddr_in6::sin6_scope_id) == sizeof(sockaddr_in6::sin6_scope_id));
+
+        struct socket_mapping
+        {
+            int win_value;
+            int host_value;
+        };
+
+        constexpr std::array address_family_map{
+            socket_mapping{.win_value = 0, .host_value = AF_UNSPEC},
+            socket_mapping{.win_value = 2, .host_value = AF_INET},
+            socket_mapping{.win_value = 23, .host_value = AF_INET6},
+        };
+
+        constexpr std::array socket_type_map{
+            socket_mapping{.win_value = 0, .host_value = 0},          socket_mapping{.win_value = 1, .host_value = SOCK_STREAM},
+            socket_mapping{.win_value = 2, .host_value = SOCK_DGRAM}, socket_mapping{.win_value = 3, .host_value = SOCK_RAW},
+            socket_mapping{.win_value = 4, .host_value = SOCK_RDM},
+        };
+
+        constexpr std::array socket_protocol_map{
+            socket_mapping{.win_value = 0, .host_value = 0},
+            socket_mapping{.win_value = 6, .host_value = IPPROTO_TCP},
+            socket_mapping{.win_value = 17, .host_value = IPPROTO_UDP},
+            socket_mapping{.win_value = 255, .host_value = IPPROTO_RAW},
+        };
+
+        int16_t translate_host_to_win_address_family(const int host_af)
+        {
+            for (const auto& entry : address_family_map)
+            {
+                if (entry.host_value == host_af)
+                {
+                    return static_cast<int16_t>(entry.win_value);
+                }
+            }
+
+            throw std::runtime_error("Unknown host address family: " + std::to_string(host_af));
+        }
+
+        int translate_win_to_host_address_family(const int win_af)
+        {
+            for (const auto& entry : address_family_map)
+            {
+                if (entry.win_value == win_af)
+                {
+                    return entry.host_value;
+                }
+            }
+
+            throw std::runtime_error("Unknown address family: " + std::to_string(win_af));
+        }
+
+        int translate_win_to_host_type(const int win_type)
+        {
+            for (const auto& entry : socket_type_map)
+            {
+                if (entry.win_value == win_type)
+                {
+                    return entry.host_value;
+                }
+            }
+
+            throw std::runtime_error("Unknown socket type: " + std::to_string(win_type));
+        }
+
+        int translate_win_to_host_protocol(const int win_protocol)
+        {
+            for (const auto& entry : socket_protocol_map)
+            {
+                if (entry.win_value == win_protocol)
+                {
+                    return entry.host_value;
+                }
+            }
+
+            throw std::runtime_error("Unknown socket protocol: " + std::to_string(win_protocol));
+        }
+
+        std::vector<std::byte> convert_to_win_address(const windows_emulator& win_emu, const network::address& a)
+        {
+            if (a.is_ipv4())
+            {
+                win_sockaddr_in win_addr{};
+                win_addr.sin_family = translate_host_to_win_address_family(a.get_family());
+                win_addr.sin_port = htons(win_emu.get_emulator_port(a.get_port()));
+                memcpy(&win_addr.sin_addr, &a.get_in_addr().sin_addr, sizeof(win_addr.sin_addr));
+
+                const auto* ptr = reinterpret_cast<std::byte*>(&win_addr);
+                return {ptr, ptr + sizeof(win_addr)};
+            }
+
+            if (a.is_ipv6())
+            {
+                win_sockaddr_in6 win_addr{};
+                win_addr.sin6_family = translate_host_to_win_address_family(a.get_family());
+                win_addr.sin6_port = htons(win_emu.get_emulator_port(a.get_port()));
+
+                const auto& addr = a.get_in6_addr();
+                memcpy(&win_addr.sin6_addr, &addr.sin6_addr, sizeof(win_addr.sin6_addr));
+                win_addr.sin6_flowinfo = addr.sin6_flowinfo;
+                win_addr.sin6_scope_id = addr.sin6_scope_id;
+
+                const auto* ptr = reinterpret_cast<std::byte*>(&win_addr);
+                return {ptr, ptr + sizeof(win_addr)};
+            }
+
+            throw std::runtime_error("Unsupported host address family for conversion: " + std::to_string(a.get_family()));
+        }
+
+        void report_socket_activity(windows_emulator& win_emu, const network::socket_activity activity,
+                                    const network::address& host_address)
+        {
+            if (!win_emu.callbacks.on_socket_activity)
+            {
+                return;
+            }
+
+            auto guest_address = host_address;
+            guest_address.set_port(win_emu.get_emulator_port(host_address.get_port()));
+            win_emu.callbacks.on_socket_activity(activity, guest_address);
+        }
+
+        network::address convert_to_host_address(const windows_emulator& win_emu, const std::span<const std::byte> data)
+        {
+            if (data.size() < sizeof(win_sockaddr))
+            {
+                throw std::runtime_error("Bad address size");
+            }
+
+            win_sockaddr win_addr{};
+            memcpy(&win_addr, data.data(), sizeof(win_addr));
+
+            const auto family = translate_win_to_host_address_family(win_addr.sa_family);
+
+            network::address a{};
+
+            if (family == AF_INET)
+            {
+                if (data.size() < sizeof(win_sockaddr_in))
+                {
+                    throw std::runtime_error("Bad IPv4 address size");
+                }
+
+                win_sockaddr_in win_addr4{};
+                memcpy(&win_addr4, data.data(), sizeof(win_addr4));
+
+                a.set_ipv4(win_addr4.sin_addr);
+                a.set_port(win_emu.get_host_port(ntohs(win_addr4.sin_port)));
+
+                return a;
+            }
+
+            if (family == AF_INET6)
+            {
+                if (data.size() < sizeof(win_sockaddr_in6))
+                {
+                    throw std::runtime_error("Bad IPv6 address size");
+                }
+
+                win_sockaddr_in6 win_addr6{};
+                memcpy(&win_addr6, data.data(), sizeof(win_addr6));
+
+                a.set_ipv6(win_addr6.sin6_addr);
+                a.set_port(ntohs(win_addr6.sin6_port));
+
+                auto& addr = a.get_in6_addr();
+                addr.sin6_flowinfo = win_addr6.sin6_flowinfo;
+                addr.sin6_scope_id = win_addr6.sin6_scope_id;
+
+                return a;
+            }
+
+            throw std::runtime_error("Unsupported win address family for conversion: " + std::to_string(family));
+        }
+
+        std::optional<size_t> get_win_sockaddr_size(const int16_t win_family)
+        {
+            for (const auto& entry : address_family_map)
+            {
+                if (entry.win_value != win_family)
+                {
+                    continue;
+                }
+
+                if (entry.host_value == AF_INET)
+                {
+                    return sizeof(win_sockaddr_in);
+                }
+
+                if (entry.host_value == AF_INET6)
+                {
+                    return sizeof(win_sockaddr_in6);
+                }
+            }
+
+            return std::nullopt;
+        }
+
+        afd_creation_data get_creation_data(windows_emulator& win_emu, const io_device_creation_data& data)
+        {
+            if (!data.buffer || data.length < sizeof(afd_creation_data))
+            {
+                throw std::runtime_error("Bad AFD creation data");
+            }
+
+            return win_emu.emu().read_memory<afd_creation_data>(data.buffer);
+        }
+
+        template <typename Traits>
+        std::pair<AFD_POLL_INFO<Traits>, std::vector<AFD_POLL_HANDLE_INFO<Traits>>> get_poll_info(windows_emulator& win_emu,
+                                                                                                  const io_device_context& c)
+        {
+            constexpr auto info_size = offsetof(AFD_POLL_INFO<Traits>, Handles);
+            if (!c.input_buffer || c.input_buffer_length < info_size || c.input_buffer != c.output_buffer)
+            {
+                throw std::runtime_error("Bad AFD poll data");
+            }
+
+            AFD_POLL_INFO<Traits> poll_info{};
+            win_emu.emu().read_memory(c.input_buffer, &poll_info, info_size);
+
+            std::vector<AFD_POLL_HANDLE_INFO<Traits>> handle_info{};
+
+            const emulator_object<AFD_POLL_HANDLE_INFO<Traits>> handle_info_obj{win_emu.emu(), c.input_buffer + info_size};
+
+            if (c.input_buffer_length < (info_size + (sizeof(AFD_POLL_HANDLE_INFO<Traits>) * poll_info.NumberOfHandles)))
+            {
+                throw std::runtime_error("Bad AFD poll handle data");
+            }
+
+            handle_info.reserve(poll_info.NumberOfHandles);
+            for (ULONG i = 0; i < poll_info.NumberOfHandles; ++i)
+            {
+                handle_info.emplace_back(handle_info_obj.read(i));
+            }
+
+            return {poll_info, std::move(handle_info)};
+        }
+
+        int16_t map_afd_request_events_to_socket(const ULONG poll_events)
+        {
+            int16_t socket_events{};
+
+            if (poll_events & (AFD_POLL_DISCONNECT | AFD_POLL_ACCEPT | AFD_POLL_RECEIVE))
+            {
+                socket_events |= POLLRDNORM;
+            }
+
+            if (poll_events & AFD_POLL_RECEIVE_EXPEDITED)
+            {
+                socket_events |= POLLRDBAND;
+            }
+
+            if (poll_events & (AFD_POLL_CONNECT | AFD_POLL_CONNECT_FAIL | AFD_POLL_SEND))
+            {
+                socket_events |= POLLWRNORM;
+            }
+
+            return socket_events;
+        }
+
+        ULONG map_socket_response_events_to_afd(const int16_t socket_events, const ULONG afd_poll_events, const bool is_listening,
+                                                const bool is_connecting)
+        {
+            ULONG afd_events = 0;
+
+            if (socket_events & POLLRDNORM)
+            {
+                if (!is_listening && afd_poll_events & AFD_POLL_RECEIVE)
+                {
+                    afd_events |= AFD_POLL_RECEIVE;
+                }
+                else if (is_listening && afd_poll_events & AFD_POLL_ACCEPT)
+                {
+                    afd_events |= AFD_POLL_ACCEPT;
+                }
+            }
+
+            if (socket_events & POLLRDBAND && afd_poll_events & AFD_POLL_RECEIVE_EXPEDITED)
+            {
+                afd_events |= AFD_POLL_RECEIVE_EXPEDITED;
+            }
+
+            const bool has_host_error = (socket_events & POLLERR) != 0;
+            const bool has_host_hangup = (socket_events & POLLHUP) != 0;
+            const bool has_connect_failure = has_host_error || has_host_hangup;
+            if ((socket_events & POLLWRNORM) && !has_connect_failure)
+            {
+                if (afd_poll_events & AFD_POLL_SEND)
+                {
+                    afd_events |= AFD_POLL_SEND;
+                }
+
+                if (is_connecting && afd_poll_events & AFD_POLL_CONNECT)
+                {
+                    afd_events |= AFD_POLL_CONNECT;
+                }
+            }
+
+            if (is_connecting && has_connect_failure && afd_poll_events & AFD_POLL_CONNECT_FAIL)
+            {
+                afd_events |= AFD_POLL_CONNECT_FAIL;
+            }
+
+            if (has_host_error && has_host_hangup && afd_poll_events & AFD_POLL_ABORT)
+            {
+                afd_events |= AFD_POLL_ABORT;
+            }
+            else if (has_host_hangup && !has_host_error && afd_poll_events & AFD_POLL_DISCONNECT)
+            {
+                afd_events |= AFD_POLL_DISCONNECT;
+            }
+
+            if (socket_events & POLLNVAL && afd_poll_events & AFD_POLL_LOCAL_CLOSE)
+            {
+                afd_events |= AFD_POLL_LOCAL_CLOSE;
+            }
+
+            return afd_events;
+        }
+
+        struct pending_poll
+        {
+            io_device_context context;
+            std::optional<std::chrono::steady_clock::time_point> timeout{};
+            handle retained_completion_port{};
+
+            pending_poll(memory_interface& emu)
+                : context(emu)
+            {
+            }
+
+            pending_poll(const io_device_context& context, const std::optional<std::chrono::steady_clock::time_point> timeout)
+                : context(context),
+                  timeout(timeout)
+            {
+            }
+
+            pending_poll(utils::buffer_deserializer& buffer)
+                : context(buffer)
+            {
+            }
+
+            void serialize(utils::buffer_serializer& buffer) const
+            {
+                this->context.serialize(buffer);
+                buffer.write_optional(this->timeout);
+                buffer.write(this->retained_completion_port);
+            }
+
+            void deserialize(utils::buffer_deserializer& buffer)
+            {
+                this->context.deserialize(buffer);
+                buffer.read_optional(this->timeout);
+                buffer.read(this->retained_completion_port);
+            }
+        };
+
+        template <typename Traits>
+        struct afd_endpoint : io_device
+        {
+            using status_block = IO_STATUS_BLOCK<EmulatorTraits<Emu64>>;
+
+            struct pending_connection
+            {
+                network::address remote_address;
+                std::unique_ptr<network::i_socket> accepted_socket;
+            };
+
+            std::unique_ptr<network::i_socket> s_{};
+
+            bool executing_delayed_ioctl_{};
+            bool connect_failed_{};
+            bool bound_{};
+            std::optional<ULONG> connect_data_sent_{};
+            std::optional<afd_creation_data> creation_data{};
+            std::optional<bool> require_poll_{};
+            std::optional<io_device_context> delayed_ioctl_{};
+            handle retained_completion_port_{};
+            std::optional<std::chrono::steady_clock::time_point> timeout_{};
+            std::optional<std::function<void(windows_emulator&, const io_device_context&)>> timeout_callback_{};
+            std::vector<pending_poll> pending_polls_{};
+
+            std::unordered_map<LONG, pending_connection> pending_connections_{};
+            LONG next_sequence_{0};
+
+            static constexpr ULONG max_stream_buffer_count = 1024;
+
+            // Stream operations may complete partially, so cap staging allocations instead of trusting guest-provided WSABUF lengths.
+            static constexpr size_t max_stream_transfer_bytes = 64u << 20;
+
+            std::optional<handle> event_select_event_{};
+            ULONG event_select_mask_{0};
+            ULONG triggered_events_{0};
+
+            // Reflects the guest socket's blocking mode (FIONBIO). mswsock keeps this in its per-socket
+            // SOCK_SHARED_INFO and pushes the whole structure to the kernel via AFD_SET_CONTEXT; the
+            // NonBlocking flag is bit 6 of the option bitfield at offset 0x2c. When set, an operation that
+            // would block must fail immediately with STATUS_DEVICE_NOT_READY (which mswsock maps to
+            // WSAEWOULDBLOCK) instead of pending, because the guest's synchronous recv/send call would
+            // otherwise wait forever on a packet that never arrives.
+            bool non_blocking_{false};
+            std::vector<std::byte> shared_context_{};
+
+            afd_endpoint()
+            {
+                network::initialize_wsa();
+            }
+
+            afd_endpoint(afd_endpoint&&) = delete;
+            afd_endpoint& operator=(afd_endpoint&&) = delete;
+
+            ~afd_endpoint() override = default;
+
+            void create(windows_emulator& win_emu, const io_device_creation_data& data) override
+            {
+                this->creation_data = get_creation_data(win_emu, data);
+                this->setup(win_emu.socket_factory());
+            }
+
+            void set_socket(std::unique_ptr<network::i_socket> socket)
+            {
+                this->s_ = std::move(socket);
+                if (this->s_)
+                {
+                    this->s_->set_blocking(false);
+                }
+            }
+
+            bool has_pending_io(const uint32_t issuing_thread_id) const override
+            {
+                return (this->delayed_ioctl_ && this->delayed_ioctl_->issuing_thread_id == issuing_thread_id) ||
+                       std::ranges::any_of(this->pending_polls_, [issuing_thread_id](const auto& poll) {
+                           return poll.context.issuing_thread_id == issuing_thread_id;
+                       });
+            }
+
+            bool cancel_io(windows_emulator& win_emu, const uint64_t io_status_block,
+                           const std::optional<uint32_t> issuing_thread_id = {}) override
+            {
+                bool cancelled = false;
+
+                for (auto it = this->pending_polls_.begin(); it != this->pending_polls_.end();)
+                {
+                    if ((io_status_block && it->context.io_status_block.value() != io_status_block) ||
+                        (issuing_thread_id && it->context.issuing_thread_id != *issuing_thread_id))
+                    {
+                        ++it;
+                        continue;
+                    }
+
+                    this->complete_io(win_emu, it->context, STATUS_CANCELLED);
+                    io_completion_wait::release_handle_reference(win_emu.process, it->retained_completion_port);
+                    it = this->pending_polls_.erase(it);
+                    cancelled = true;
+                }
+
+                if (!this->delayed_ioctl_ || (io_status_block && this->delayed_ioctl_->io_status_block.value() != io_status_block) ||
+                    (issuing_thread_id && this->delayed_ioctl_->issuing_thread_id != *issuing_thread_id))
+                {
+                    return cancelled;
+                }
+
+                this->complete_io(win_emu, *this->delayed_ioctl_, STATUS_CANCELLED);
+                this->clear_pending_state(win_emu);
+                return true;
+            }
+
+            void release_references(process_context& process) override
+            {
+                io_completion_wait::release_handle_reference(process, this->retained_completion_port_);
+                for (auto& poll : this->pending_polls_)
+                {
+                    io_completion_wait::release_handle_reference(process, poll.retained_completion_port);
+                }
+            }
+
+            void complete_io(windows_emulator& win_emu, const io_device_context& context, const NTSTATUS status)
+            {
+                write_io_status(context, status);
+                if (auto* event = win_emu.process.events.get(context.event))
+                {
+                    event->signaled = true;
+                    win_emu.wake_idle_vcpu();
+                }
+                io_device::queue_io_completion(win_emu, context);
+            }
+
+            void setup(network::socket_factory& factory)
+            {
+                if (!this->creation_data)
+                {
+                    return;
+                }
+
+                const auto& data = *this->creation_data;
+
+                const auto af = translate_win_to_host_address_family(data.address_family);
+                const auto type = translate_win_to_host_type(data.type);
+                const auto protocol = translate_win_to_host_protocol(data.protocol);
+
+                this->set_socket(factory.create_socket(af, type, protocol));
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Failed to create socket!");
+                }
+            }
+
+            NTSTATUS delay_ioctrl(
+                windows_emulator& win_emu, const io_device_context& c, const std::optional<bool> require_poll = {},
+                const std::optional<std::chrono::steady_clock::time_point> timeout = {},
+                const std::optional<std::function<void(windows_emulator&, const io_device_context&)>>& timeout_callback = {})
+            {
+                if (this->executing_delayed_ioctl_)
+                {
+                    return STATUS_PENDING;
+                }
+
+                if (this->delayed_ioctl_)
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                handle retained_port{};
+                const auto* active_thread = c.vcpu ? &c.thread() : nullptr;
+                if (!io_completion_wait::retain_handle_reference(win_emu.process, active_thread, c.completion_port, retained_port))
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+
+                this->timeout_callback_ = timeout_callback;
+                this->timeout_ = timeout;
+                this->require_poll_ = require_poll;
+                this->delayed_ioctl_ = c;
+                this->delayed_ioctl_->completion_port = retained_port;
+                this->retained_completion_port_ = retained_port;
+                return STATUS_PENDING;
+            }
+
+            void clear_pending_state(windows_emulator& win_emu)
+            {
+                io_completion_wait::release_handle_reference(win_emu.process, this->retained_completion_port_);
+                this->timeout_callback_ = {};
+                this->timeout_ = {};
+                this->require_poll_ = {};
+                this->delayed_ioctl_ = {};
+                this->connect_data_sent_ = {};
+            }
+
+            bool is_connecting() const
+            {
+                if (this->connect_failed_)
+                {
+                    return true;
+                }
+
+                if (!this->delayed_ioctl_ || this->connect_data_sent_)
+                {
+                    return false;
+                }
+
+                const auto request = _AFD_REQUEST(this->delayed_ioctl_->io_control_code);
+                return request == AFD_CONNECT || request == AFD_SUPER_CONNECT;
+            }
+
+            void update_shared_info(windows_emulator& win_emu, const io_device_context& c)
+            {
+                this->shared_context_ = win_emu.emu().read_memory(c.input_buffer, c.input_buffer_length);
+
+                constexpr size_t option_flags_offset = 0x2c;
+                constexpr ULONG non_blocking_flag = 1u << 6;
+                if (c.input_buffer_length < option_flags_offset + sizeof(ULONG))
+                {
+                    return;
+                }
+
+                const auto option_flags = win_emu.emu().read_memory<ULONG>(c.input_buffer + option_flags_offset);
+                this->non_blocking_ = (option_flags & non_blocking_flag) != 0;
+            }
+
+            NTSTATUS ioctl_set_information(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (c.input_buffer_length < sizeof(AFD_INFORMATION))
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                const auto info = win_emu.emu().read_memory<AFD_INFORMATION>(c.input_buffer);
+                if (info.InformationClass == AFD_INFO_BLOCKING_MODE)
+                {
+                    this->non_blocking_ = info.Information.Boolean != FALSE;
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_get_context(windows_emulator& win_emu, const io_device_context& c) const
+            {
+                if (c.output_buffer_length < this->shared_context_.size())
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                if (!this->shared_context_.empty())
+                {
+                    win_emu.emu().write_memory(c.output_buffer, this->shared_context_.data(), this->shared_context_.size());
+                }
+
+                if (c.io_status_block)
+                {
+                    status_block block{};
+                    block.Information = static_cast<ULONG>(this->shared_context_.size());
+                    c.io_status_block.write(block);
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            // For a non-blocking socket an operation that would block must complete immediately with
+            // STATUS_DEVICE_NOT_READY (mapped to WSAEWOULDBLOCK by mswsock); a blocking socket instead pends
+            // the request and the delayed-ioctl machinery resumes it once the host socket is ready.
+            NTSTATUS pend_or_would_block(windows_emulator& win_emu, const io_device_context& c, const bool require_poll)
+            {
+                if (this->non_blocking_)
+                {
+                    return STATUS_DEVICE_NOT_READY;
+                }
+
+                return this->delay_ioctrl(win_emu, c, require_poll);
+            }
+
+            void work_pending_polls(windows_emulator& win_emu)
+            {
+                for (auto it = this->pending_polls_.begin(); it != this->pending_polls_.end();)
+                {
+                    const auto [info, handles] = get_poll_info<Traits>(win_emu, it->context);
+                    const auto endpoints = resolve_endpoints(win_emu, handles);
+                    auto status = perform_poll(win_emu, it->context, endpoints, handles);
+
+                    if (status == STATUS_PENDING)
+                    {
+                        if (!it->timeout || *it->timeout > win_emu.clock().steady_now())
+                        {
+                            ++it;
+                            continue;
+                        }
+
+                        complete_poll_timeout(win_emu, it->context);
+                        status = STATUS_TIMEOUT;
+                    }
+
+                    this->complete_io(win_emu, it->context, status);
+                    io_completion_wait::release_handle_reference(win_emu.process, it->retained_completion_port);
+                    it = this->pending_polls_.erase(it);
+                }
+            }
+
+            bool has_pending_host_wait(windows_emulator& win_emu) const override
+            {
+                return win_emu.socket_factory().uses_host_io() && (this->delayed_ioctl_.has_value() || !this->pending_polls_.empty() ||
+                                                                   (this->event_select_mask_ & ~this->triggered_events_) != 0);
+            }
+
+            void work(windows_emulator& win_emu) override
+            {
+                this->work_pending_polls(win_emu);
+
+                const bool has_pending_work = this->delayed_ioctl_ || this->event_select_mask_;
+                if (!this->s_ || !has_pending_work)
+                {
+                    return;
+                }
+
+                network::poll_entry pfd{};
+                pfd.s = this->s_.get();
+
+                if (this->delayed_ioctl_ && this->require_poll_.has_value())
+                {
+                    pfd.events |= *this->require_poll_ ? POLLIN : POLLOUT;
+                }
+                if (this->event_select_mask_)
+                {
+                    pfd.events = static_cast<int16_t>(pfd.events | map_afd_request_events_to_socket(this->event_select_mask_));
+                }
+                pfd.revents = pfd.events;
+
+                if (pfd.events != 0)
+                {
+                    win_emu.socket_factory().poll_sockets(std::span{&pfd, 1});
+                }
+
+                const auto socket_events = static_cast<int16_t>(pfd.revents | (this->connect_failed_ ? POLLERR : 0));
+
+                if (socket_events && this->event_select_mask_)
+                {
+                    ULONG current_events = map_socket_response_events_to_afd(socket_events, this->event_select_mask_, pfd.s->is_listening(),
+                                                                             this->is_connecting());
+
+                    if ((current_events & ~this->triggered_events_) != 0)
+                    {
+                        this->triggered_events_ |= current_events;
+
+                        if (auto* event = win_emu.process.events.get(*this->event_select_event_))
+                        {
+                            event->signaled = true;
+                            win_emu.wake_idle_vcpu();
+                        }
+                    }
+                }
+
+                if (this->delayed_ioctl_)
+                {
+                    this->executing_delayed_ioctl_ = true;
+                    const auto _ = utils::finally([&] { this->executing_delayed_ioctl_ = false; });
+
+                    if (this->require_poll_.has_value())
+                    {
+                        const auto is_ready = socket_events & ((*this->require_poll_ ? POLLIN : POLLOUT) | POLLHUP | POLLERR);
+                        if (!is_ready)
+                        {
+                            return;
+                        }
+                    }
+
+                    auto status = this->io_control(win_emu, *this->delayed_ioctl_);
+                    if (status == STATUS_PENDING)
+                    {
+                        if (!this->timeout_ || this->timeout_ > win_emu.clock().steady_now())
+                        {
+                            return;
+                        }
+
+                        if (this->timeout_callback_)
+                        {
+                            (*this->timeout_callback_)(win_emu, *this->delayed_ioctl_);
+                        }
+                        status = STATUS_TIMEOUT;
+                    }
+
+                    this->complete_io(win_emu, *this->delayed_ioctl_, status);
+                    this->clear_pending_state(win_emu);
+                }
+            }
+
+            NTSTATUS close(windows_emulator& win_emu, const vcpu_context&) override
+            {
+                if (this->delayed_ioctl_)
+                {
+                    this->complete_io(win_emu, *this->delayed_ioctl_, STATUS_CONNECTION_ABORTED);
+                    this->clear_pending_state(win_emu);
+                }
+                return STATUS_SUCCESS;
+            }
+
+            void deserialize_object(utils::buffer_deserializer& buffer) override
+            {
+                buffer.read_optional(this->creation_data);
+                this->setup(buffer.read<socket_factory_wrapper>());
+
+                buffer.read_optional(this->require_poll_);
+                buffer.read_optional(this->delayed_ioctl_);
+                buffer.read(this->retained_completion_port_);
+                buffer.read_optional(this->timeout_);
+                buffer.read(this->non_blocking_);
+                buffer.read(this->connect_failed_);
+                buffer.read(this->bound_);
+                buffer.read_optional(this->connect_data_sent_);
+                buffer.read(this->shared_context_);
+                buffer.read_vector(this->pending_polls_);
+            }
+
+            void serialize_object(utils::buffer_serializer& buffer) const override
+            {
+                buffer.write_optional(this->creation_data);
+                buffer.write_optional(this->require_poll_);
+                buffer.write_optional(this->delayed_ioctl_);
+                buffer.write(this->retained_completion_port_);
+                buffer.write_optional(this->timeout_);
+                buffer.write(this->non_blocking_);
+                buffer.write(this->connect_failed_);
+                buffer.write(this->bound_);
+                buffer.write_optional(this->connect_data_sent_);
+                buffer.write(this->shared_context_);
+                buffer.write_vector(this->pending_polls_);
+            }
+
+            NTSTATUS io_control(windows_emulator& win_emu, const io_device_context& c) override
+            {
+                if (_AFD_BASE(c.io_control_code) != FSCTL_AFD_BASE)
+                {
+                    win_emu.log.error("Bad AFD IOCTL: 0x%X\n", static_cast<uint32_t>(c.io_control_code));
+                    return STATUS_NOT_SUPPORTED;
+                }
+
+                const auto request = _AFD_REQUEST(c.io_control_code);
+
+                switch (request)
+                {
+                case AFD_BIND:
+                    return this->ioctl_bind(win_emu, c);
+                case AFD_CONNECT:
+                    return this->ioctl_connect(win_emu, c);
+                case AFD_SUPER_CONNECT:
+                    return this->ioctl_super_connect(win_emu, c);
+                case AFD_START_LISTEN:
+                    return this->ioctl_listen(win_emu, c);
+                case AFD_WAIT_FOR_LISTEN:
+                    return this->ioctl_wait_for_listen(win_emu, c);
+                case AFD_ACCEPT:
+                    return this->ioctl_accept(win_emu, c);
+                case AFD_SEND:
+                    return this->ioctl_send(win_emu, c);
+                case AFD_RECEIVE:
+                    return this->ioctl_receive(win_emu, c);
+                case AFD_SEND_DATAGRAM:
+                    return this->ioctl_send_datagram(win_emu, c);
+                case AFD_RECEIVE_DATAGRAM:
+                    return this->ioctl_receive_datagram(win_emu, c);
+                case AFD_POLL:
+                    return this->ioctl_poll(win_emu, c);
+                case AFD_GET_ADDRESS:
+                    return this->ioctl_get_address(win_emu, c);
+                case AFD_GET_REMOTE_ADDRESS:
+                    return this->ioctl_get_remote_address(win_emu, c);
+                case AFD_GET_CONTEXT:
+                    return this->ioctl_get_context(win_emu, c);
+                case AFD_EVENT_SELECT:
+                    return this->ioctl_event_select(win_emu, c);
+                case AFD_ENUM_NETWORK_EVENTS:
+                    return this->ioctl_enum_network_events(win_emu, c);
+                case AFD_SET_CONTEXT:
+                    this->update_shared_info(win_emu, c);
+                    return STATUS_SUCCESS;
+                case AFD_SET_INFORMATION:
+                    return this->ioctl_set_information(win_emu, c);
+                case AFD_ADDRESS_LIST_QUERY:
+                    return this->ioctl_address_list(win_emu, c);
+                case AFD_TRANSPORT_IOCTL:
+                    return this->ioctl_transport(win_emu, c);
+                case AFD_GET_INFORMATION:
+                case AFD_QUERY_HANDLES:
+                case AFD_PARTIAL_DISCONNECT:
+                    return STATUS_SUCCESS;
+                default:
+                    win_emu.log.error("Unsupported AFD IOCTL: 0x%X (%u)\n", static_cast<uint32_t>(c.io_control_code),
+                                      static_cast<uint32_t>(request));
+                    return STATUS_NOT_SUPPORTED;
+                }
+            }
+
+            NTSTATUS ioctl_connect(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                if (this->executing_delayed_ioctl_)
+                {
+                    return this->finish_pending_connect();
+                }
+
+                this->connect_failed_ = false;
+                auto data = win_emu.emu().read_memory(c.input_buffer, c.input_buffer_length);
+
+                // AFD_CONNECT_INFO::RemoteAddress follows BOOLEAN + two ULONG_PTR (pointer-aligned): 24 on x64, 12 on WoW64.
+                constexpr auto address_offset = 3 * sizeof(typename Traits::ULONG_PTR);
+
+                if (data.size() < address_offset)
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                return this->start_connect(win_emu, c, convert_to_host_address(win_emu, std::span(data).subspan(address_offset)));
+            }
+
+            NTSTATUS ioctl_super_connect(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                if (this->executing_delayed_ioctl_)
+                {
+                    if (this->connect_data_sent_)
+                    {
+                        return this->send_connect_data(win_emu, c);
+                    }
+
+                    return this->complete_super_connect(win_emu, c, this->finish_pending_connect());
+                }
+
+                std::vector<std::byte> address{};
+                if (const auto status = read_super_connect_address(win_emu.emu(), c, address); status != STATUS_SUCCESS)
+                {
+                    return status;
+                }
+
+                if (this->s_->get_remote_address())
+                {
+                    return STATUS_CONNECTION_ACTIVE;
+                }
+
+                if (!this->bound_ || this->s_->is_listening())
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                this->connect_failed_ = false;
+                const auto status = this->start_connect(win_emu, c, convert_to_host_address(win_emu, address));
+                if (status == STATUS_PENDING)
+                {
+                    return status;
+                }
+
+                return this->complete_super_connect(win_emu, c, status);
+            }
+
+            // mswsock's ConnectEx input is a BOOLEAN, then a TRANSPORT_ADDRESS (LONG TAAddressCount, TA_ADDRESS
+            // { USHORT AddressLength; USHORT AddressType; UCHAR Address[] }) on both bitnesses; AddressType onwards
+            // has sockaddr layout. Windows ignores TAAddressCount, AddressLength and anything after the sockaddr of
+            // the given family, but the whole input must be readable.
+            static NTSTATUS read_super_connect_address(const memory_interface& memory, const io_device_context& c,
+                                                       std::vector<std::byte>& address)
+            {
+                constexpr size_t address_offset = 10;
+
+                // Windows 11 accepts inputs of up to 0x10001 bytes and fails those of 0x18000 bytes and more, an
+                // unreadable one of 0x100000 bytes included; the limit in between was not measured, so the longest
+                // accepted length is used.
+                constexpr ULONG max_input_length = 0x10001;
+
+                if (c.input_buffer_length > max_input_length)
+                {
+                    return STATUS_INSUFFICIENT_RESOURCES;
+                }
+
+                if (!is_memory_readable(memory, c.input_buffer, c.input_buffer_length))
+                {
+                    return STATUS_ACCESS_VIOLATION;
+                }
+
+                if (c.input_buffer_length < address_offset + sizeof(int16_t))
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                const auto sockaddr_size = get_win_sockaddr_size(memory.read_memory<int16_t>(c.input_buffer + address_offset));
+                if (!sockaddr_size || c.input_buffer_length - address_offset < *sockaddr_size)
+                {
+                    return STATUS_INVALID_ADDRESS;
+                }
+
+                address = memory.read_memory(c.input_buffer + address_offset, *sockaddr_size);
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS complete_super_connect(windows_emulator& win_emu, const io_device_context& c, const NTSTATUS connect_status)
+            {
+                if (connect_status != STATUS_SUCCESS)
+                {
+                    // Windows reports the length of the connect data as transferred even when the connection fails.
+                    write_information(c, c.output_buffer_length);
+                    return connect_status;
+                }
+
+                this->connect_data_sent_ = 0;
+                return this->send_connect_data(win_emu, c);
+            }
+
+            NTSTATUS send_connect_data(windows_emulator& win_emu, const io_device_context& c)
+            {
+                auto& sent = *this->connect_data_sent_;
+                while (sent < c.output_buffer_length)
+                {
+                    std::vector<std::byte> chunk(std::min<size_t>(c.output_buffer_length - sent, max_stream_transfer_bytes));
+                    if (!win_emu.emu().try_read_memory(c.output_buffer + sent, chunk.data(), chunk.size()))
+                    {
+                        return this->finish_connect_data(c, STATUS_ACCESS_VIOLATION);
+                    }
+
+                    for (std::span<const std::byte> unsent{chunk}; !unsent.empty();)
+                    {
+                        const auto result = this->s_->send(unsent);
+                        if (result < 0)
+                        {
+                            const auto error = this->s_->get_last_error();
+                            if (error != SERR(EWOULDBLOCK))
+                            {
+                                return this->finish_connect_data(c, get_send_failure_status(error));
+                            }
+
+                            const auto status = this->delay_ioctrl(win_emu, c, false);
+                            return status == STATUS_PENDING ? status : this->finish_connect_data(c, status);
+                        }
+
+                        const auto count = static_cast<size_t>(result);
+                        sent += static_cast<ULONG>(count);
+                        unsent = unsent.subspan(count);
+                    }
+                }
+
+                return this->finish_connect_data(c, STATUS_SUCCESS);
+            }
+
+            NTSTATUS finish_connect_data(const io_device_context& c, const NTSTATUS status)
+            {
+                write_information(c, *std::exchange(this->connect_data_sent_, std::nullopt));
+                return status;
+            }
+
+            static void write_information(const io_device_context& c, const ULONG information)
+            {
+                if (c.io_status_block)
+                {
+                    status_block block{};
+                    block.Information = information;
+                    c.io_status_block.write(block);
+                }
+            }
+
+            static NTSTATUS get_send_failure_status(const int error)
+            {
+                if (error == SERR(ECONNRESET))
+                {
+                    return STATUS_CONNECTION_RESET;
+                }
+
+                return STATUS_UNSUCCESSFUL;
+            }
+
+            NTSTATUS finish_pending_connect()
+            {
+                const auto socket_error = this->s_->get_socket_error();
+                if (!socket_error)
+                {
+                    this->connect_failed_ = true;
+                    return STATUS_UNSUCCESSFUL;
+                }
+
+                if (*socket_error == 0)
+                {
+                    this->connect_failed_ = false;
+                    return STATUS_SUCCESS;
+                }
+
+                this->connect_failed_ = true;
+                if (*socket_error == SERR(ECONNREFUSED))
+                {
+                    return STATUS_CONNECTION_REFUSED;
+                }
+
+                return STATUS_UNSUCCESSFUL;
+            }
+
+            NTSTATUS start_connect(windows_emulator& win_emu, const io_device_context& c, const network::address& addr)
+            {
+                report_socket_activity(win_emu, network::socket_activity::connect, addr);
+                const auto connected = this->s_->connect(addr);
+                if (!connected)
+                {
+                    const auto error = this->s_->get_last_error();
+
+                    if (error == SERR(EINPROGRESS) || error == SERR(EWOULDBLOCK)
+#ifndef _WIN32
+                        || error == EAGAIN
+#endif
+                        || error == SERR(EALREADY))
+                    {
+                        return this->delay_ioctrl(win_emu, c, false);
+                    }
+
+                    if (error == SERR(ECONNREFUSED))
+                    {
+                        this->connect_failed_ = true;
+                        return STATUS_CONNECTION_REFUSED;
+                    }
+
+                    this->connect_failed_ = true;
+                    return STATUS_UNSUCCESSFUL;
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_bind(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                auto data = win_emu.emu().read_memory(c.input_buffer, c.input_buffer_length);
+
+                constexpr auto address_offset = 4;
+
+                if (data.size() < address_offset)
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                const auto addr = convert_to_host_address(win_emu, std::span(data).subspan(address_offset));
+                report_socket_activity(win_emu, network::socket_activity::bind, addr);
+
+                if (!this->s_->bind(addr))
+                {
+                    return STATUS_ADDRESS_ALREADY_ASSOCIATED;
+                }
+
+                this->bound_ = true;
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_listen(windows_emulator& win_emu, const io_device_context& c) const
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                if (c.input_buffer_length < sizeof(AFD_LISTEN_INFO))
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                const auto listen_info = win_emu.emu().read_memory<AFD_LISTEN_INFO>(c.input_buffer);
+
+                if (!this->s_->listen(static_cast<int>(listen_info.MaximumConnectionQueue)))
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_wait_for_listen(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                if (c.output_buffer_length < sizeof(AFD_LISTEN_RESPONSE_INFO))
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                network::address remote_address{};
+                auto accepted_socket_ptr = this->s_->accept(remote_address);
+
+                if (!accepted_socket_ptr)
+                {
+                    const auto error = this->s_->get_last_error();
+                    if (error == SERR(EWOULDBLOCK))
+                    {
+                        return this->delay_ioctrl(win_emu, c, true);
+                    }
+
+                    return STATUS_UNSUCCESSFUL;
+                }
+
+                if (!remote_address.is_ipv4())
+                {
+                    throw std::runtime_error("Unsupported address family");
+                }
+
+                pending_connection pending{};
+                pending.remote_address = remote_address;
+                pending.accepted_socket = std::move(accepted_socket_ptr);
+
+                LONG sequence = next_sequence_++;
+                pending_connections_.try_emplace(sequence, std::move(pending));
+
+                AFD_LISTEN_RESPONSE_INFO response{};
+                response.Sequence = sequence;
+
+                auto transport_buffer = convert_to_win_address(win_emu, remote_address);
+                memcpy(&response.RemoteAddress, transport_buffer.data(), sizeof(win_sockaddr));
+
+                win_emu.emu().write_memory<AFD_LISTEN_RESPONSE_INFO>(c.output_buffer, response);
+
+                if (c.io_status_block)
+                {
+                    status_block block{};
+                    block.Information = sizeof(AFD_LISTEN_RESPONSE_INFO);
+                    c.io_status_block.write(block);
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_accept(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                if (c.input_buffer_length < sizeof(AFD_ACCEPT_INFO<Traits>))
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                const auto accept_info = win_emu.emu().read_memory<AFD_ACCEPT_INFO<Traits>>(c.input_buffer);
+
+                const auto it = pending_connections_.find(accept_info.Sequence);
+                if (it == pending_connections_.end())
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                auto& accepted_socket = it->second.accepted_socket;
+
+                auto* target_device = win_emu.process.devices.get(accept_info.AcceptHandle);
+                if (!target_device)
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+
+                auto* target_endpoint = target_device->template get_internal_device<afd_endpoint>();
+                if (!target_endpoint)
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+
+                target_endpoint->set_socket(std::move(accepted_socket));
+
+                pending_connections_.erase(it);
+
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_receive(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                auto& emu = win_emu.emu();
+
+                if (c.input_buffer_length < sizeof(AFD_RECV_INFO<Traits>))
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                const auto receive_info = emu.read_memory<AFD_RECV_INFO<Traits>>(c.input_buffer);
+
+                if (!receive_info.BufferArray || receive_info.BufferCount == 0)
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                if (receive_info.BufferCount > max_stream_buffer_count)
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                std::vector<EMU_WSABUF<Traits>> buffers{};
+                buffers.reserve(receive_info.BufferCount);
+
+                size_t transfer_size = 0;
+                for (ULONG i = 0; i < receive_info.BufferCount; ++i)
+                {
+                    const auto wsabuf = emu.read_memory<EMU_WSABUF<Traits>>(receive_info.BufferArray + (i * sizeof(EMU_WSABUF<Traits>)));
+                    if (!wsabuf.buf && wsabuf.len != 0)
+                    {
+                        return STATUS_INVALID_PARAMETER;
+                    }
+
+                    buffers.push_back(wsabuf);
+                    transfer_size += std::min<size_t>(wsabuf.len, max_stream_transfer_bytes - transfer_size);
+                    if (transfer_size == max_stream_transfer_bytes)
+                    {
+                        break;
+                    }
+                }
+
+                if (transfer_size == 0)
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                std::vector<std::byte> host_buffer;
+                host_buffer.resize(transfer_size);
+
+                const auto bytes_received = this->s_->recv(host_buffer);
+
+                if (bytes_received < 0)
+                {
+                    const auto error = this->s_->get_last_error();
+                    if (error == SERR(EWOULDBLOCK))
+                    {
+                        return this->pend_or_would_block(win_emu, c, true);
+                    }
+
+                    if (error == SERR(ECONNRESET))
+                    {
+                        return STATUS_CONNECTION_RESET;
+                    }
+
+                    return STATUS_UNSUCCESSFUL;
+                }
+
+                size_t source_offset = 0;
+                for (const auto& wsabuf : buffers)
+                {
+                    const auto copy_size = std::min<size_t>(wsabuf.len, static_cast<size_t>(bytes_received) - source_offset);
+                    if (copy_size == 0)
+                    {
+                        break;
+                    }
+
+                    emu.write_memory(wsabuf.buf, host_buffer.data() + source_offset, copy_size);
+                    source_offset += copy_size;
+                }
+
+                if (c.io_status_block)
+                {
+                    status_block block{};
+                    block.Information = static_cast<uint32_t>(bytes_received);
+                    c.io_status_block.write(block);
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_send(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                auto& emu = win_emu.emu();
+
+                if (c.input_buffer_length < sizeof(AFD_SEND_INFO<Traits>))
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                const auto send_info = emu.read_memory<AFD_SEND_INFO<Traits>>(c.input_buffer);
+
+                if (!send_info.BufferArray || send_info.BufferCount == 0)
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                if (send_info.BufferCount > max_stream_buffer_count)
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                std::vector<std::byte> host_buffer{};
+                host_buffer.reserve(0x1000);
+
+                for (ULONG i = 0; i < send_info.BufferCount && host_buffer.size() < max_stream_transfer_bytes; ++i)
+                {
+                    const auto wsabuf = emu.read_memory<EMU_WSABUF<Traits>>(send_info.BufferArray + (i * sizeof(EMU_WSABUF<Traits>)));
+                    if (!wsabuf.buf && wsabuf.len != 0)
+                    {
+                        return STATUS_INVALID_PARAMETER;
+                    }
+
+                    const auto copy_size = std::min<size_t>(wsabuf.len, max_stream_transfer_bytes - host_buffer.size());
+                    const auto offset = host_buffer.size();
+                    host_buffer.resize(offset + copy_size);
+                    if (copy_size != 0)
+                    {
+                        emu.read_memory(wsabuf.buf, host_buffer.data() + offset, copy_size);
+                    }
+                }
+
+                if (host_buffer.empty())
+                {
+                    if (c.io_status_block)
+                    {
+                        c.io_status_block.write({});
+                    }
+                    return STATUS_SUCCESS;
+                }
+
+                const auto bytes_sent = this->s_->send(host_buffer);
+
+                if (bytes_sent < 0)
+                {
+                    const auto error = this->s_->get_last_error();
+                    if (error == SERR(EWOULDBLOCK))
+                    {
+                        return this->pend_or_would_block(win_emu, c, false);
+                    }
+
+                    return get_send_failure_status(error);
+                }
+
+                if (c.io_status_block)
+                {
+                    status_block block{};
+                    block.Information = static_cast<uint32_t>(bytes_sent);
+                    c.io_status_block.write(block);
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            static std::vector<const afd_endpoint*> resolve_endpoints(windows_emulator& win_emu,
+                                                                      const std::span<const AFD_POLL_HANDLE_INFO<Traits>> handles)
+            {
+                auto& proc = win_emu.process;
+
+                std::vector<const afd_endpoint*> endpoints{};
+                endpoints.reserve(handles.size());
+
+                // A socket closed while a poll on it is pending stays as null and reports AFD_POLL_LOCAL_CLOSE.
+                for (const auto& handle : handles)
+                {
+                    const auto* device = proc.devices.get(handle.Handle);
+                    const auto* endpoint = device ? device->template get_internal_device<afd_endpoint<Traits>>() : nullptr;
+                    endpoints.push_back(endpoint && endpoint->s_ ? endpoint : nullptr);
+                }
+
+                return endpoints;
+            }
+
+            static NTSTATUS perform_poll(windows_emulator& win_emu, const io_device_context& c,
+                                         const std::span<const afd_endpoint* const> endpoints,
+                                         const std::span<const AFD_POLL_HANDLE_INFO<Traits>> handles)
+            {
+                const auto entry_count = std::min(endpoints.size(), handles.size());
+
+                std::vector<network::poll_entry> poll_data{};
+                std::vector<size_t> poll_indices{};
+                for (size_t index = 0; index < entry_count; ++index)
+                {
+                    if (!endpoints[index])
+                    {
+                        continue;
+                    }
+
+                    network::poll_entry pfd{};
+                    pfd.s = endpoints[index]->s_.get();
+                    pfd.events = map_afd_request_events_to_socket(handles[index].PollEvents);
+                    pfd.revents = pfd.events;
+                    poll_data.push_back(pfd);
+                    poll_indices.push_back(index);
+                }
+
+                if (!poll_data.empty())
+                {
+                    win_emu.socket_factory().poll_sockets(poll_data);
+                }
+
+                std::vector<ULONG> afd_events(entry_count);
+                for (size_t index = 0; index < entry_count; ++index)
+                {
+                    if (!endpoints[index])
+                    {
+                        afd_events[index] = handles[index].PollEvents & AFD_POLL_LOCAL_CLOSE;
+                    }
+                }
+
+                for (size_t poll_index = 0; poll_index < poll_data.size(); ++poll_index)
+                {
+                    const auto index = poll_indices[poll_index];
+                    const auto* endpoint = endpoints[index];
+                    auto& pfd = poll_data[poll_index];
+                    if (endpoint->connect_failed_)
+                    {
+                        pfd.revents = static_cast<int16_t>(pfd.revents | POLLERR);
+                    }
+
+                    if (pfd.revents == 0)
+                    {
+                        continue;
+                    }
+
+                    afd_events[index] = map_socket_response_events_to_afd(pfd.revents, handles[index].PollEvents, pfd.s->is_listening(),
+                                                                          endpoint->is_connecting());
+                }
+
+                // Host readiness that maps to none of the requested AFD events (e.g. a connected socket being writable while
+                // only CONNECT_FAIL is requested) must keep the poll pending; completing it would make IOCP-driven
+                // pollers like mio re-arm in a busy loop.
+                if (std::ranges::none_of(afd_events, [](const ULONG events) { return events != 0; }))
+                {
+                    return STATUS_PENDING;
+                }
+
+                constexpr auto info_size = offsetof(AFD_POLL_INFO<Traits>, Handles);
+                const emulator_object<AFD_POLL_HANDLE_INFO<Traits>> handle_info_obj{win_emu.emu(), c.input_buffer + info_size};
+
+                size_t current_index = 0;
+
+                for (size_t source_index = 0; source_index < afd_events.size(); ++source_index)
+                {
+                    if (afd_events[source_index] == 0)
+                    {
+                        continue;
+                    }
+
+                    auto entry = handle_info_obj.read(source_index);
+                    entry.PollEvents = afd_events[source_index];
+                    entry.Status = STATUS_SUCCESS;
+
+                    handle_info_obj.write(entry, current_index++);
+                }
+
+                const emulator_object<AFD_POLL_INFO<Traits>> info_obj{win_emu.emu(), c.input_buffer};
+                info_obj.access([&](AFD_POLL_INFO<Traits>& info) {
+                    info.NumberOfHandles = static_cast<ULONG>(current_index); //
+                });
+
+                if (c.io_status_block)
+                {
+                    status_block block{};
+                    block.Information = info_size + (sizeof(AFD_POLL_HANDLE_INFO<Traits>) * current_index);
+                    c.io_status_block.write(block);
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_poll(windows_emulator& win_emu, const io_device_context& c)
+            {
+                const auto [info, handles] = get_poll_info<Traits>(win_emu, c);
+                const auto endpoints = resolve_endpoints(win_emu, handles);
+                if (std::ranges::find(endpoints, nullptr) != endpoints.end())
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+
+                const auto status = perform_poll(win_emu, c, endpoints, handles);
+                if (status != STATUS_PENDING)
+                {
+                    return status;
+                }
+
+                if (!info.Timeout.QuadPart)
+                {
+                    complete_poll_timeout(win_emu, c);
+                    return STATUS_TIMEOUT;
+                }
+
+                std::optional<std::chrono::steady_clock::time_point> timeout{};
+                if (info.Timeout.QuadPart != std::numeric_limits<int64_t>::max())
+                {
+                    timeout = utils::convert_delay_interval_to_time_point(win_emu.clock(), info.Timeout,
+                                                                          {.QuadPart = std::numeric_limits<int64_t>::max()});
+                }
+
+                pending_poll poll{c, timeout};
+                this->pending_polls_.reserve(this->pending_polls_.size() + 1);
+
+                handle retained_port{};
+                const auto* active_thread = c.vcpu ? &c.thread() : nullptr;
+                if (!io_completion_wait::retain_handle_reference(win_emu.process, active_thread, c.completion_port, retained_port))
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+
+                poll.context.completion_port = retained_port;
+                poll.retained_completion_port = retained_port;
+                this->pending_polls_.push_back(poll);
+                return STATUS_PENDING;
+            }
+
+            static void complete_poll_timeout(windows_emulator& win_emu, const io_device_context& c)
+            {
+                const emulator_object<AFD_POLL_INFO<Traits>> info_obj{win_emu.emu(), c.input_buffer};
+                info_obj.access([&](AFD_POLL_INFO<Traits>& poll_info) {
+                    poll_info.NumberOfHandles = 0; //
+                });
+            }
+
+            NTSTATUS ioctl_receive_datagram(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                auto& emu = win_emu.emu();
+
+                if (c.input_buffer_length < sizeof(AFD_RECV_DATAGRAM_INFO<Traits>))
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                const auto receive_info = emu.read_memory<AFD_RECV_DATAGRAM_INFO<Traits>>(c.input_buffer);
+                const auto buffer = emu.read_memory<EMU_WSABUF<Traits>>(receive_info.BufferArray);
+
+                if (!buffer.len || !buffer.buf)
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                network::address from{};
+                std::vector<std::byte> data{};
+                // The guest may hand us a buffer larger than any datagram (iw4x uses a 128 KiB packet
+                // buffer); a UDP datagram is at most ~64 KiB, so only allocate/receive up to that. Rejecting
+                // the oversized buffer instead made recvfrom fail with WSAEINVAL and spam the game's netcode.
+                data.resize(std::min<size_t>(buffer.len, 0x10000));
+
+                const auto recevied_data = this->s_->recvfrom(from, data);
+
+                if (recevied_data < 0)
+                {
+                    const auto error = this->s_->get_last_error();
+                    if (error == SERR(EWOULDBLOCK))
+                    {
+                        return this->pend_or_would_block(win_emu, c, true);
+                    }
+
+                    return STATUS_UNSUCCESSFUL;
+                }
+
+                const auto data_size = std::min(data.size(), static_cast<size_t>(recevied_data));
+                emu.write_memory(buffer.buf, data.data(), data_size);
+
+                const auto win_from = convert_to_win_address(win_emu, from);
+
+                if (receive_info.Address && receive_info.AddressLength)
+                {
+                    const emulator_object<ULONG> address_length{emu, receive_info.AddressLength};
+                    const auto address_size = std::min(win_from.size(), static_cast<size_t>(address_length.read()));
+
+                    emu.write_memory(receive_info.Address, win_from.data(), address_size);
+                    address_length.write(static_cast<ULONG>(address_size));
+                }
+
+                if (c.io_status_block)
+                {
+                    status_block block{};
+                    block.Information = static_cast<uint32_t>(recevied_data);
+                    c.io_status_block.write(block);
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_send_datagram(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                const auto& emu = win_emu.emu();
+
+                if (c.input_buffer_length < sizeof(AFD_SEND_DATAGRAM_INFO<Traits>))
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                const auto send_info = emu.read_memory<AFD_SEND_DATAGRAM_INFO<Traits>>(c.input_buffer);
+                const auto buffer = emu.read_memory<EMU_WSABUF<Traits>>(send_info.BufferArray);
+
+                // RemoteAddressLength is a signed LONG; a negative or oversized value would turn into a
+                // huge read below. A sockaddr is at most sizeof(win_sockaddr_in6).
+                if (send_info.TdiConnInfo.RemoteAddressLength < 0 ||
+                    static_cast<size_t>(send_info.TdiConnInfo.RemoteAddressLength) > sizeof(win_sockaddr_in6))
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                auto address_buffer =
+                    emu.read_memory(send_info.TdiConnInfo.RemoteAddress, static_cast<size_t>(send_info.TdiConnInfo.RemoteAddressLength));
+
+                const auto target = convert_to_host_address(win_emu, address_buffer);
+                report_socket_activity(win_emu, network::socket_activity::sendto, target);
+                const auto data = emu.read_memory(buffer.buf, buffer.len);
+
+                const auto sent_data = this->s_->sendto(target, data);
+                if (sent_data < 0)
+                {
+                    const auto error = this->s_->get_last_error();
+                    if (error == SERR(EWOULDBLOCK))
+                    {
+                        return this->pend_or_would_block(win_emu, c, false);
+                    }
+
+                    return STATUS_UNSUCCESSFUL;
+                }
+
+                if (c.io_status_block)
+                {
+                    status_block block{};
+                    block.Information = static_cast<uint32_t>(sent_data);
+                    c.io_status_block.write(block);
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_transport(windows_emulator& win_emu, const io_device_context& c) const
+            {
+                constexpr uint32_t address_list_sort = 0xc8000019;
+                if (!c.input_buffer || c.input_buffer_length < 16)
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+                const auto operation = win_emu.emu().read_memory<uint32_t>(c.input_buffer);
+                const auto code = win_emu.emu().read_memory<uint32_t>(c.input_buffer + 8);
+                // Sorting follows the host's routing policy, so without host networking the list keeps its order.
+                if (operation != 3 || code != address_list_sort || !win_emu.socket_factory().uses_host_io())
+                {
+                    return STATUS_SUCCESS;
+                }
+                if constexpr (sizeof(typename Traits::ULONG_PTR) != 8)
+                {
+                    throw std::runtime_error("Address-list sorting requires an x64 request");
+                }
+                else
+                {
+                    if (c.input_buffer_length < 32 || !c.output_buffer || c.output_buffer_length < 8)
+                    {
+                        return STATUS_INVALID_PARAMETER;
+                    }
+                    const auto input = win_emu.emu().read_memory<uint64_t>(c.input_buffer + 16);
+                    const auto length = win_emu.emu().read_memory<uint32_t>(c.input_buffer + 24);
+                    if (!input || length < 8)
+                    {
+                        return STATUS_INVALID_PARAMETER;
+                    }
+                    const auto count = win_emu.emu().read_memory<int32_t>(input);
+                    if (count < 0 || static_cast<uint64_t>(count) > (length - 8) / sizeof(win_socket_address64) ||
+                        static_cast<uint64_t>(count) > (c.output_buffer_length - 8) / sizeof(win_socket_address64))
+                    {
+                        return STATUS_INVALID_PARAMETER;
+                    }
+                    std::vector<win_socket_address64> entries(static_cast<size_t>(count));
+                    if (count)
+                    {
+                        win_emu.emu().read_memory(input + 8, entries.data(), entries.size() * sizeof(win_socket_address64));
+                    }
+                    std::vector<network::address> addresses;
+                    addresses.reserve(entries.size());
+                    for (const auto& entry : entries)
+                    {
+                        if (!entry.address || entry.length != static_cast<int32_t>(sizeof(win_sockaddr_in6)) ||
+                            win_emu.emu().read_memory<uint16_t>(entry.address) != 23)
+                        {
+                            return STATUS_INVALID_PARAMETER;
+                        }
+                        const auto bytes = win_emu.emu().read_memory(entry.address, sizeof(win_sockaddr_in6));
+                        addresses.push_back(convert_to_host_address(win_emu, bytes));
+                    }
+                    const auto order = count ? win_emu.socket_factory().sort_addresses(addresses) : std::vector<size_t>{};
+                    for (size_t i = 0; i < entries.size(); ++i)
+                    {
+                        const auto scope_address = entries[i].address + offsetof(win_sockaddr_in6, sin6_scope_id);
+                        const auto scope = addresses[i].get_in6_addr().sin6_scope_id;
+                        if (win_emu.emu().read_memory<uint32_t>(scope_address) != scope)
+                        {
+                            win_emu.emu().write_memory(scope_address, scope);
+                        }
+                    }
+                    for (size_t i = 0; i < order.size(); ++i)
+                    {
+                        win_emu.emu().write_memory(c.output_buffer + 8 + i * sizeof(win_socket_address64), entries[order[i]]);
+                    }
+                    // Windows leaves header padding untouched, including for an empty list.
+                    win_emu.emu().write_memory<uint32_t>(c.output_buffer, static_cast<uint32_t>(order.size()));
+                    if (c.io_status_block)
+                    {
+                        c.io_status_block.access(
+                            [&](status_block& block) { block.Information = 8 + order.size() * sizeof(win_socket_address64); });
+                    }
+                    return STATUS_SUCCESS;
+                }
+            }
+
+            NTSTATUS ioctl_address_list(windows_emulator& win_emu, const io_device_context& c) const
+            {
+                if (!c.input_buffer || c.input_buffer_length < sizeof(uint16_t) || !c.output_buffer ||
+                    c.output_buffer_length < sizeof(ULONG))
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+                const auto family = win_emu.emu().read_memory<uint16_t>(c.input_buffer);
+                const auto addresses = win_emu.socket_factory().get_local_addresses(translate_win_to_host_address_family(family));
+                const auto count = static_cast<ULONG>(addresses.size());
+                std::vector<std::byte> output(sizeof(count));
+                std::memcpy(output.data(), &count, sizeof(count));
+                for (const auto& address : addresses)
+                {
+                    const auto bytes = convert_to_win_address(win_emu, address);
+                    const auto length = static_cast<uint16_t>(bytes.size() - sizeof(uint16_t));
+                    const auto offset = output.size();
+                    output.resize(offset + sizeof(length) + bytes.size());
+                    std::memcpy(output.data() + offset, &length, sizeof(length));
+                    std::memcpy(output.data() + offset + sizeof(length), bytes.data(), bytes.size());
+                }
+                const bool fits = c.output_buffer_length >= output.size();
+                win_emu.emu().write_memory(c.output_buffer, output.data(), fits ? output.size() : sizeof(count));
+                if (c.io_status_block)
+                {
+                    status_block block{};
+                    block.Information = output.size();
+                    c.io_status_block.write(block);
+                }
+                return fits ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW;
+            }
+
+            NTSTATUS ioctl_get_address(windows_emulator& win_emu, const io_device_context& c) const
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                const auto local_address = this->s_->get_local_address();
+                if (!local_address)
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+
+                const auto win_address = convert_to_win_address(win_emu, *local_address);
+                return write_address(win_emu, c, win_address, static_cast<ULONG>(win_address.size()));
+            }
+
+            NTSTATUS ioctl_get_remote_address(windows_emulator& win_emu, const io_device_context& c) const
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                const auto remote_address = this->s_->get_remote_address();
+                if (!remote_address)
+                {
+                    return STATUS_INVALID_CONNECTION;
+                }
+
+                // Windows reports the length of the AFD_SET_CONTEXT socket context here, not the address length.
+                return write_address(win_emu, c, convert_to_win_address(win_emu, *remote_address),
+                                     static_cast<ULONG>(this->shared_context_.size()));
+            }
+
+            static NTSTATUS write_address(windows_emulator& win_emu, const io_device_context& c,
+                                          const std::span<const std::byte> win_address, const ULONG information)
+            {
+                if (c.output_buffer_length < win_address.size())
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                win_emu.emu().write_memory(c.output_buffer, win_address.data(), win_address.size());
+
+                if (c.io_status_block)
+                {
+                    status_block block{};
+                    block.Information = information;
+                    c.io_status_block.write(block);
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_event_select(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                if (c.input_buffer_length < sizeof(AFD_EVENT_SELECT_INFO))
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                const auto select_info = win_emu.emu().read_memory<AFD_EVENT_SELECT_INFO>(c.input_buffer);
+
+                this->event_select_event_ = select_info.Event;
+                this->event_select_mask_ = select_info.PollEvents;
+                this->triggered_events_ = 0;
+
+                if (auto* event = win_emu.process.events.get(select_info.Event))
+                {
+                    event->signaled = false;
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            NTSTATUS ioctl_enum_network_events(windows_emulator& win_emu, const io_device_context& c)
+            {
+                if (!this->s_)
+                {
+                    throw std::runtime_error("Invalid AFD endpoint socket!");
+                }
+
+                if (c.output_buffer_length < 56)
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                if (c.input_buffer)
+                {
+                    if (c.input_buffer_length == 0)
+                    {
+                        handle h{};
+                        h.bits = c.input_buffer;
+
+                        if (auto* event = win_emu.process.events.get(h))
+                        {
+                            event->signaled = false;
+                        }
+                    }
+                    else
+                    {
+                        return STATUS_NOT_SUPPORTED;
+                    }
+                }
+
+                win_emu.emu().write_memory(c.output_buffer, this->triggered_events_);
+                this->triggered_events_ = 0;
+
+                if (c.io_status_block)
+                {
+                    status_block block{};
+                    block.Information = 56;
+                    c.io_status_block.write(block);
+                }
+
+                return STATUS_SUCCESS;
+            }
+        };
+
+        template <typename Traits>
+        struct afd_mio_endpoint final : afd_endpoint<Traits>
+        {
+            void create(windows_emulator&, const io_device_creation_data&) override
+            {
+            }
+        };
+
+        template <typename Traits>
+        struct afd_async_connect_hlp : stateless_device
+        {
+            NTSTATUS io_control(windows_emulator& win_emu, const io_device_context& c) override
+            {
+                if (c.io_control_code != 0x12007)
+                {
+                    return STATUS_NOT_SUPPORTED;
+                }
+
+                if (c.input_buffer_length < 40)
+                {
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
+
+                const auto target_handle = win_emu.emu().read_memory<handle>(c.input_buffer + 16);
+
+                auto* target_device = win_emu.process.devices.get(target_handle);
+                if (!target_device)
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+
+                auto* target_endpoint = target_device->get_internal_device<afd_endpoint<Traits>>();
+                if (!target_endpoint)
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+
+                return target_endpoint->io_control(win_emu, c);
+            }
+        };
+    }
+
+    std::unique_ptr<io_device> create_afd_endpoint(const device_creation_context& context)
+    {
+        if (context.is_32_bit)
+        {
+            return std::make_unique<afd_endpoint<EmulatorTraits<Emu32>>>();
+        }
+
+        return std::make_unique<afd_endpoint<EmulatorTraits<Emu64>>>();
+    }
+
+    std::unique_ptr<io_device> create_afd_mio_endpoint(const device_creation_context& context)
+    {
+        if (context.is_32_bit)
+        {
+            return std::make_unique<afd_mio_endpoint<EmulatorTraits<Emu32>>>();
+        }
+
+        return std::make_unique<afd_mio_endpoint<EmulatorTraits<Emu64>>>();
+    }
+
+    std::unique_ptr<io_device> create_afd_async_connect_hlp(const device_creation_context& context)
+    {
+        if (context.is_32_bit)
+        {
+            return std::make_unique<afd_async_connect_hlp<EmulatorTraits<Emu32>>>();
+        }
+
+        return std::make_unique<afd_async_connect_hlp<EmulatorTraits<Emu64>>>();
+    }
+
+} // namespace sogen

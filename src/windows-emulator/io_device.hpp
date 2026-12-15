@@ -1,0 +1,397 @@
+#pragma once
+
+#include <map>
+#include <memory>
+#include <string_view>
+#include <arch_emulator.hpp>
+#include <serialization.hpp>
+
+#include "emulator_utils.hpp"
+#include "handles.hpp"
+
+namespace sogen
+{
+
+    class windows_emulator;
+    struct process_context;
+    struct vcpu_context;
+    class emulator_thread;
+
+    struct io_device_context
+    {
+        handle source_handle{};
+        handle event{};
+        emulator_pointer /*PIO_APC_ROUTINE*/ apc_routine{};
+        emulator_pointer apc_context{};
+        emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status_block;
+        emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu32>>> wow64_io_status_block;
+        ULONG io_control_code{};
+        emulator_pointer input_buffer{};
+        ULONG input_buffer_length{};
+        emulator_pointer output_buffer{};
+        ULONG output_buffer_length{};
+        handle completion_port{};
+        uint64_t completion_key{};
+        ULONG completion_notification_flags{};
+        ACCESS_MASK granted_access{};
+        uint32_t issuing_thread_id{};
+
+        // The vCPU whose thread issued this I/O request. Set on syscall-originated ioctls;
+        // null (and not serialized) for deserialized delayed ioctls re-executed from the
+        // scheduler's device pump, which must not depend on an issuing thread.
+        vcpu_context* vcpu{};
+
+        emulator_thread& thread() const;
+
+        // An OVERLAPPED whose hEvent has the low-order bit set tells the I/O manager not to queue a
+        // completion packet; the caller is notified through the event instead. libuv depends on this
+        // under UV_HANDLE_EMULATE_IOCP, where it pairs the tagged event with
+        // RegisterWaitForSingleObject. Queue the packet anyway and the loop sees one completion more
+        // than it armed, which trips "assert(handle->reqs_pending > 0)" in uv__process_pipe_read_req.
+        bool suppresses_completion_packet() const
+        {
+            return (this->event.bits & 1) != 0;
+        }
+
+        io_device_context(memory_interface& emu)
+            : io_status_block(emu),
+              wow64_io_status_block(emu)
+        {
+        }
+
+        io_device_context(utils::buffer_deserializer& buffer)
+            : io_device_context(buffer.read<guest_machine_wrapper>().get())
+        {
+        }
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(source_handle);
+            buffer.write(event);
+            buffer.write(apc_routine);
+            buffer.write(apc_context);
+            buffer.write(io_status_block);
+            buffer.write(wow64_io_status_block);
+            buffer.write(io_control_code);
+            buffer.write(input_buffer);
+            buffer.write(input_buffer_length);
+            buffer.write(output_buffer);
+            buffer.write(output_buffer_length);
+            buffer.write(completion_port);
+            buffer.write(completion_key);
+            buffer.write(completion_notification_flags);
+            buffer.write(granted_access);
+            buffer.write(issuing_thread_id);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(source_handle);
+            buffer.read(event);
+            buffer.read(apc_routine);
+            buffer.read(apc_context);
+            buffer.read(io_status_block);
+            buffer.read(wow64_io_status_block);
+            buffer.read(io_control_code);
+            buffer.read(input_buffer);
+            buffer.read(input_buffer_length);
+            buffer.read(output_buffer);
+            buffer.read(output_buffer_length);
+            buffer.read(completion_port);
+            buffer.read(completion_key);
+            buffer.read(completion_notification_flags);
+            buffer.read(granted_access);
+            buffer.read(issuing_thread_id);
+        }
+    };
+
+    struct io_device_creation_data
+    {
+        uint64_t buffer;
+        uint32_t length;
+    };
+
+    inline NTSTATUS write_io_status(const emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status_block, const NTSTATUS status,
+                                    const bool clear_struct = false)
+    {
+        io_status_block.access([=](IO_STATUS_BLOCK<EmulatorTraits<Emu64>>& status_block) {
+            if (clear_struct)
+            {
+                status_block = {};
+            }
+
+            status_block.Status = status;
+        });
+
+        return status;
+    }
+
+    inline NTSTATUS write_io_status(const io_device_context& context, const NTSTATUS status, const bool clear_struct = false)
+    {
+        const auto result = write_io_status(context.io_status_block, status, clear_struct);
+        if (context.io_status_block && context.wow64_io_status_block)
+        {
+            const auto native_status = context.io_status_block.read();
+            context.wow64_io_status_block.access([&](IO_STATUS_BLOCK<EmulatorTraits<Emu32>>& status_block) {
+                status_block.Status = native_status.Status;
+                status_block.Information = static_cast<EmulatorTraits<Emu32>::ULONG_PTR>(native_status.Information);
+            });
+        }
+
+        return result;
+    }
+
+    struct io_device : ref_counted_object
+    {
+        io_device() = default;
+        ~io_device() override = default;
+
+        io_device(io_device&&) = default;
+        io_device& operator=(io_device&&) = default;
+
+        io_device(const io_device&) = delete;
+        io_device& operator=(const io_device&) = delete;
+
+        virtual NTSTATUS io_control(windows_emulator& win_emu, const io_device_context& context) = 0;
+
+        virtual io_device_context prepare_io_context(const io_device_context& context) const
+        {
+            return context;
+        }
+
+        static void queue_io_completion(windows_emulator& win_emu, const io_device_context& context);
+
+        virtual void release_references(process_context& process)
+        {
+            (void)process;
+        }
+
+        virtual bool cancel_io(windows_emulator& win_emu, uint64_t io_status_block, std::optional<uint32_t> issuing_thread_id = {})
+        {
+            (void)win_emu;
+            (void)io_status_block;
+            (void)issuing_thread_id;
+            return false;
+        }
+
+        virtual bool has_pending_io(uint32_t issuing_thread_id) const
+        {
+            (void)issuing_thread_id;
+            return false;
+        }
+
+        virtual void create(windows_emulator& win_emu, const io_device_creation_data& data)
+        {
+            (void)win_emu;
+            (void)data;
+        }
+
+        virtual void restore_after_state_restore(windows_emulator& win_emu)
+        {
+            (void)win_emu;
+        }
+
+        virtual bool supports_serialization() const
+        {
+            return true;
+        }
+
+        // Runs before any emulator state is captured, so that work still writing guest memory can finish first.
+        virtual void prepare_serialization(windows_emulator& win_emu)
+        {
+            (void)win_emu;
+        }
+
+        virtual bool suspends_at_frame_end() const
+        {
+            return false;
+        }
+
+        virtual void work(windows_emulator& win_emu)
+        {
+            (void)win_emu;
+        }
+
+        virtual bool has_pending_host_wait(windows_emulator&) const
+        {
+            return false;
+        }
+
+        virtual NTSTATUS close(windows_emulator&, const vcpu_context&)
+        {
+            return STATUS_SUCCESS;
+        }
+
+        virtual NTSTATUS execute_ioctl(windows_emulator& win_emu, const io_device_context& c);
+        static NTSTATUS complete_ioctl(windows_emulator& win_emu, const io_device_context& c, NTSTATUS status, bool asynchronous = false);
+    };
+
+    struct stateless_device : io_device
+    {
+        void create(windows_emulator&, const io_device_creation_data&) final
+        {
+        }
+
+        void serialize_object(utils::buffer_serializer&) const override
+        {
+        }
+
+        void deserialize_object(utils::buffer_deserializer&) override
+        {
+        }
+    };
+
+    bool needs_32_bit_devices(const windows_emulator& win_emu);
+
+    // Everything a device factory needs to construct its device. Only the WoW64 flag for now; grows as
+    // more construction-time context is required, without touching every factory signature again.
+    struct device_creation_context
+    {
+        bool is_32_bit{};
+        // The name the device is made for, for the factories that serve several.
+        std::u16string_view device_name{};
+    };
+
+    using device_factory = std::unique_ptr<io_device> (*)(const device_creation_context& context);
+
+    std::unique_ptr<io_device> create_device(std::u16string_view device, const device_creation_context& context);
+
+    // Single source of truth for the emulator's IO devices: NT device name -> factory. Several names may
+    // map to the same factory (e.g. the transport stub serves Tcp/Tcp6/Udp/RawIp). create_device() looks a
+    // name up here, and consumers that need every device type (e.g. the handler fuzzer) enumerate it and
+    // dedupe by factory, so a newly added device is visible everywhere without a second list to update.
+    // Ordered so the fuzzer's enumeration is deterministic across runs.
+    const std::map<std::u16string_view, device_factory>& get_device_registry();
+
+    bool is_device_supported(std::u16string_view device);
+
+    struct device_completion_association
+    {
+        handle completion_port{};
+        uint64_t key{};
+    };
+
+    NTSTATUS associate_completion_port(process_context& process, const emulator_thread* active_thread,
+                                       std::optional<device_completion_association>& association, handle completion_port, uint64_t key);
+    NTSTATUS replace_completion_port(process_context& process, const emulator_thread* active_thread,
+                                     std::optional<device_completion_association>& association, handle completion_port, uint64_t key);
+    void release_completion_association(process_context& process, std::optional<device_completion_association>& association);
+
+    class io_device_container : public io_device
+    {
+      public:
+        io_device_container() = default;
+
+        io_device_container(std::u16string device, std::unique_ptr<io_device> implementation)
+            : device_name_(std::move(device)),
+              file_(std::make_shared<file_state>())
+        {
+            this->file_->device = std::move(implementation);
+            this->assert_validity();
+        }
+
+        io_device_container(std::u16string device, windows_emulator& win_emu, const io_device_creation_data& data)
+            : is_32_bit_(needs_32_bit_devices(win_emu)),
+              device_name_(std::move(device))
+        {
+            this->setup();
+            this->file_->device->create(win_emu, data);
+        }
+
+        ACCESS_MASK granted_access{GENERIC_ALL};
+
+        io_device_container duplicate(ACCESS_MASK access, bool inheritable) const;
+
+        bool is_last_file_reference() const
+        {
+            return this->file_.use_count() == 1;
+        }
+
+        void work(windows_emulator& win_emu) override;
+        void restore_after_state_restore(windows_emulator& win_emu) override;
+        bool supports_serialization() const override;
+        void prepare_serialization(windows_emulator& win_emu) override;
+        bool suspends_at_frame_end() const override;
+        NTSTATUS close(windows_emulator& win_emu, const vcpu_context& vcpu) override;
+        NTSTATUS io_control(windows_emulator& win_emu, const io_device_context& context) override;
+        io_device_context prepare_io_context(const io_device_context& context) const override;
+        bool cancel_io(windows_emulator& win_emu, uint64_t io_status_block, std::optional<uint32_t> issuing_thread_id = {}) override;
+        bool has_pending_io(uint32_t issuing_thread_id) const override;
+        NTSTATUS set_completion_association(process_context& process, const emulator_thread* active_thread, handle completion_port,
+                                            uint64_t key);
+        NTSTATUS replace_completion_association(process_context& process, const emulator_thread* active_thread, handle completion_port,
+                                                uint64_t key);
+        void set_completion_notification_flags(ULONG flags);
+
+        const std::optional<device_completion_association>& completion_association() const
+        {
+            this->assert_validity();
+            return this->file_->completion_association;
+        }
+
+        ULONG completion_notification_flags() const
+        {
+            this->assert_validity();
+            return this->file_->completion_notification_flags;
+        }
+
+        void release_references(process_context& process) override;
+
+        void serialize_object(utils::buffer_serializer& buffer) const override;
+        void deserialize_object(utils::buffer_deserializer& buffer) override;
+
+        template <typename T = io_device>
+            requires(std::is_base_of_v<io_device, T> || std::is_same_v<io_device, T>)
+        T* get_internal_device() const
+        {
+            this->assert_validity();
+            auto* value = this->file_->device.get();
+            return dynamic_cast<T*>(value);
+        }
+
+        std::u16string_view get_device_name() const
+        {
+            this->assert_validity();
+            return this->device_name_;
+        }
+
+        std::u16string get_device_path() const
+        {
+            this->assert_validity();
+            if (this->device_name_.starts_with(u"\\"))
+            {
+                return this->device_name_;
+            }
+            return u"\\Device\\" + this->device_name_;
+        }
+
+      private:
+        bool is_32_bit_{};
+        std::u16string device_name_{};
+
+        struct file_state
+        {
+            std::unique_ptr<io_device> device{};
+            std::optional<device_completion_association> completion_association{};
+            ULONG completion_notification_flags{};
+        };
+
+        std::shared_ptr<file_state> file_{};
+
+        void setup()
+        {
+            const device_creation_context context{.is_32_bit = this->is_32_bit_};
+            this->file_ = std::make_shared<file_state>();
+            this->file_->device = create_device(this->device_name_, context);
+        }
+
+        void assert_validity() const
+        {
+            if (!this->file_ || !this->file_->device)
+            {
+                throw std::runtime_error("Device not created!");
+            }
+        }
+    };
+
+} // namespace sogen

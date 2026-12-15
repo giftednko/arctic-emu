@@ -1,0 +1,4 @@
+LIBRARY WDFLDR.SYS
+EXPORTS
+    WdfVersionBind
+    WdfVersionUnbind

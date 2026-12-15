@@ -1,0 +1,156 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="Arctic Emu" width="128" height="128">
+</p>
+
+<h1 align="center">Arctic Emu</h1>
+
+Arctic Emu - Arctic for short - runs Windows, Linux and [macOS](#macos-programs-rudimentary) programs without a real operating system: it lets you see and control everything they do. It can also load Windows kernel drivers next to the programs that talk to them, and run the EFI programs a PC runs before Windows in an emulated UEFI firmware ([docs/uefi-firmware.md](docs/uefi-firmware.md)).
+
+Arctic is based on [Sogen](https://github.com/momo5502/sogen) by momo5502 and the Sogen contributors. On top of Sogen it carries the custom Sogen build of [lauralex](https://github.com/lauralex), with recorded-input modes for the registry, networking, SSPI, CNG, activation contexts, file-system snapshots and captured tokens, and a high-level emulation of Windows kernel drivers modeled on Mandiant's Speakeasy. See [Credits and License](#credits-and-license).
+
+Instead of reimplementing thousands of OS APIs, Arctic emulates binaries at CPU and syscall level and runs the **real system DLLs**, so behavior closely matches the real OS.
+
+Every instruction, memory access and API call can be hooked, inspected or rewritten, runs are fully deterministic, and the entire emulator state can be snapshotted and restored.
+
+Built in C++ and powered by the CPU backend of your choice:
+
+- [Unicorn Engine](https://github.com/unicorn-engine/unicorn)
+- [icicle-emu](https://github.com/icicle-emu/icicle-emu)
+- [Hyper-V (WHP)](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/hypervisor-platform)
+- [KVM](https://www.kernel.org/doc/html/latest/virt/kvm/api.html)
+- [FEX](https://fex-emu.com)
+
+## Key Features
+
+- **Real system DLLs**: runs the actual ntdll, kernel32 and user32, not reimplemented stubs
+- **Hook & rewrite**: intercept and change memory, instructions, syscalls and API calls
+- **Faithful Windows internals**: PE loading (relocations, TLS), Windows memory types, SEH, threading, the registry, filesystem and networking
+- **Kernel drivers**: load `.sys` drivers and talk to their devices through `CreateFile`, `DeviceIoControl`, `ReadFile` and `WriteFile`; they run in ring 0, in the kernel half of the address space, and find the kernel's structures where Windows has them ([docs/kernel-drivers.md](docs/kernel-drivers.md))
+- **Hard to detect**: the program runs in ring 3 on a machine that exists - one processor model, one board, one disk, one network adapter, described the same everywhere it is asked; `--stealth` adds a virtual clock and a populated system ([docs/stealth.md](docs/stealth.md))
+- **Snapshot & restore**: full state serialization, fast in-memory snapshots and minidump loading
+- **Runs everywhere**: Windows, Linux, macOS, Android, iOS and the browser, on x86-64 and arm64
+- **Deterministic**: every run is reproducible, down to the instruction
+
+## Debugging
+
+Debug with the tools you already know, like IDA Pro or GDB, over the GDB protocol. The debugger runs at the emulator level, outside the process, so it stays invisible to anti-debug checks.
+
+## Run Games in a Sandbox
+
+Native GUI apps run, with working windows, dialogs and controls. GPU paravirtualization enables 3D acceleration on your real GPU, while the Hyper-V backend runs the code natively on your CPU. Direct3D 8/9/10/11 titles run through [DXVK](https://github.com/doitsujin/dxvk), which translates Direct3D to Vulkan on top of the GPU bridge.
+
+## Python Bindings
+
+The Python module is called `arctic`. Install the wheel that comes with an Arctic package:
+
+```bash
+pip install --no-deps arctic-<version>-cp313-cp313-win_amd64.whl
+```
+
+Or build it from a checkout with `pip install .`, which needs the same C++ toolchain as the emulator. In a CMake build, the `sogen` target writes the module next to the other artifacts.
+
+Python bindings require an emulation root. The ready-made root that Sogen publishes works with Arctic: download it [here](https://sogen.dev/root.zip), or create your own by following Sogen's [wiki](https://github.com/momo5502/sogen/wiki/Run-The-Emulator#emulation-root-environment).
+
+Example:
+
+```python
+import arctic
+
+emu = arctic.windows.create_application("c:/test-sample.exe", emulation_root="./root")
+
+
+def on_module_load(module):
+    if module.name.lower() == "test-sample.exe":
+        emu.hooks.memory_execution_at(module.entry_point, lambda address: print(f"hit entry point: 0x{address:x}"))
+
+emu.callbacks.on_module_load = on_module_load
+emu.start()
+print(emu.process.exit_status)
+```
+
+See `docs/python/README.md` for the API and `examples/python/README.md` for setup details and larger examples.
+
+## Quick Start (Windows + Visual Studio)
+
+1\. Check out the code:
+
+```bash
+git -c core.autocrlf=false clone -c core.autocrlf=false --recurse-submodules https://github.com/giftednko/arctic-emu.git
+```
+
+2\. Run the following command in an x64 Development Command Prompt in the cloned directory:
+
+```bash
+cmake --preset=vs2022
+```
+
+3\. Build the solution that was generated at `build/vs2022/arctic.sln`
+
+4\. Get an emulation root: download Sogen's [ready-made root](https://sogen.dev/root.zip), or create a registry dump by running [grab-registry.bat](src/tools/grab-registry.bat) as administrator and place it in the artifacts folder next to `arctic.exe`
+
+5\. Run the program of your choice:
+
+```bash
+arctic.exe -e C:\path\to\root C:\example.exe
+```
+
+By default, the guest has no access to the host network. Guest sockets use an in-process loopback, DNS queries resolve to no addresses, and the Steam bridge is disabled. To give the guest access to the host network, add `--network live`:
+
+```bash
+arctic.exe --network live C:\example.exe
+```
+
+The guest file system is read-only by default, and guest writes fail with `STATUS_ACCESS_DENIED`. Use
+`--root-mode rw` to let the guest change the emulation root, or the host drives when no root is set. Use
+`--mount HOST:GUEST[:MODE]` to add a host file or directory at a guest path, for example
+`--mount .\out:C:\out:rw`. See [docs/filesystem.md](docs/filesystem.md) for the details of mounts and modes.
+
+Kernel drivers can be loaded next to the program that uses them, with `--driver FILE.sys`, or by the program itself through
+`NtLoadDriver`, and unloaded with `NtUnloadDriver`. The kernel is emulated at a high level, after the model of
+Speakeasy. Drivers written for the Kernel-Mode Driver Framework run on the framework of the emulation root. See
+[docs/kernel-drivers.md](docs/kernel-drivers.md) for what is supported.
+
+`--elevated` runs the program with an elevated administrator token.
+
+`--stealth` hides the emulation from the program: time follows the executed instructions, CPUID shows no hypervisor,
+and the usual system processes and kernel modules are listed. See [docs/stealth.md](docs/stealth.md) for what a
+program can and cannot tell, and for the detection sample that measures it.
+
+Windows ARM64 executables run the same way, from an emulation root created with [create-root.bat](src/tools/create-root.bat) on a Windows ARM64 machine. They run on WHP on Windows ARM64, on Hypervisor.framework on Apple Silicon and on Unicorn elsewhere.
+
+`--backend` overrides environment-based selection. Outside Windows ARM64, where Unicorn's ARM64 backend is not built, `EMULATOR_UNICORN=1` runs ARM64 guests on Unicorn instead of the hypervisor.
+
+## macOS Programs (Rudimentary)
+
+macOS support is at an early stage. Arctic runs x86-64 macOS command-line programs through the real dyld and the system's dyld shared cache, which is enough for simple tools like `echo`. Most other programs still stop at an unimplemented syscall.
+
+1\. Build an emulation root on a Mac whose system still ships x86-64 slices. The script copies dyld, `/bin/echo` and the x86-64 shared cache:
+
+```bash
+src/tools/create-macos-root.sh /tmp/macos-root
+```
+
+The macOS license does not allow redistributing the root or running it on non-Apple hardware, so it is not available for download and must stay on the Mac that built it.
+
+2\. Run a program from the root by setting `EMULATOR_MACOS=1`:
+
+```bash
+EMULATOR_MACOS=1 build/release/artifacts/arctic --root /tmp/macos-root /tmp/macos-root/bin/echo hello
+```
+
+## Credits and License
+
+Arctic Emu is a modified version of Sogen and is distributed under the same license, the GNU General Public License
+version 2 ([LICENSE](LICENSE)). [NOTICE.md](NOTICE.md) lists who wrote what and what changed.
+
+- Sogen: copyright momo5502 (Maurice Heumann) and the Sogen contributors, https://github.com/momo5502/sogen.
+- The custom Sogen build that Arctic started from: copyright 2026 lauralex, https://github.com/lauralex.
+- Kernel driver emulation, the UEFI firmware, the port of that build to current Sogen, and Arctic Emu: copyright
+  2026 giftednko.
+- The kernel driver emulation follows the design of Mandiant's Speakeasy, under the MIT license
+  ([src/windows-emulator/kernel/SPEAKEASY_LICENSE.txt](src/windows-emulator/kernel/SPEAKEASY_LICENSE.txt)).
+- Unicorn and the other libraries in `deps/` keep their own licenses.
+
+The code inside keeps Sogen's internal names (the C++ namespace `sogen`, the `SOGEN_*` CMake options, file names),
+so that new Sogen versions can still be merged. `app/` and `page/` are Sogen's Android app and website, kept as they
+are. They are not part of the Arctic build and still carry Sogen's name, links and ad units.

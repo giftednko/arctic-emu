@@ -1,0 +1,10 @@
+LIBRARY ntoskrnl.exe
+EXPORTS
+    DbgPrint
+    IoGetDeviceProperty
+    IoOpenDeviceRegistryKey
+    ZwClose
+    ZwQueryValueKey
+    ZwSetValueKey
+    PsGetCurrentProcessId
+    memcpy

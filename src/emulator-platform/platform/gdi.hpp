@@ -1,0 +1,643 @@
+#pragma once
+
+// NOLINTBEGIN(modernize-use-using,cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays,cppcoreguidelines-use-enum-class)
+
+namespace sogen
+{
+#ifndef OS_WINDOWS
+#define ANSI_CHARSET       0
+#define DEFAULT_CHARSET    1
+#define SHIFTJIS_CHARSET   128
+#define GREEK_CHARSET      161
+#define TURKISH_CHARSET    162
+#define VIETNAMESE_CHARSET 163
+#define HEBREW_CHARSET     177
+#define ARABIC_CHARSET     178
+#define BALTIC_CHARSET     186
+#define RUSSIAN_CHARSET    204
+#define EASTEUROPE_CHARSET 238
+
+#define DEFAULT_PITCH      0
+#define VARIABLE_PITCH     2
+#define FF_SWISS           0x20
+#define FW_NORMAL          400
+#define FW_BOLD            700
+#define NTM_ITALIC         0x00000001
+#define NTM_BOLD           0x00000020
+#define NTM_REGULAR        0x00000040
+#define TRUETYPE_FONTTYPE  0x00000004
+#define RDH_RECTANGLES     1
+#define RGN_ERROR          0
+#define NULLREGION         1
+#define SIMPLEREGION       2
+#define COMPLEXREGION      3
+#define RGN_AND            1
+#define RGN_OR             2
+#define RGN_XOR            3
+#define RGN_DIFF           4
+#define RGN_COPY           5
+
+    struct ABC
+    {
+        int abcA;
+        UINT abcB;
+        int abcC;
+    };
+
+    struct RGNDATAHEADER
+    {
+        DWORD dwSize;
+        DWORD iType;
+        DWORD nCount;
+        DWORD nRgnSize;
+        RECT rcBound;
+    };
+#endif
+
+    struct EMU_LOGFONTW
+    {
+        LONG lfHeight;
+        LONG lfWidth;
+        LONG lfEscapement;
+        LONG lfOrientation;
+        LONG lfWeight;
+        BYTE lfItalic;
+        BYTE lfUnderline;
+        BYTE lfStrikeOut;
+        BYTE lfCharSet;
+        BYTE lfOutPrecision;
+        BYTE lfClipPrecision;
+        BYTE lfQuality;
+        BYTE lfPitchAndFamily;
+        char16_t lfFaceName[32];
+    };
+
+    static_assert(sizeof(EMU_LOGFONTW) == 0x5C);
+
+    struct EMU_ENUMLOGFONTEXW
+    {
+        EMU_LOGFONTW elfLogFont;
+        char16_t elfFullName[64];
+        char16_t elfStyle[32];
+        char16_t elfScript[32];
+    };
+
+    static_assert(sizeof(EMU_ENUMLOGFONTEXW) == 0x15C);
+
+    struct EMU_NEWTEXTMETRICW
+    {
+        LONG tmHeight;
+        LONG tmAscent;
+        LONG tmDescent;
+        LONG tmInternalLeading;
+        LONG tmExternalLeading;
+        LONG tmAveCharWidth;
+        LONG tmMaxCharWidth;
+        LONG tmWeight;
+        LONG tmOverhang;
+        LONG tmDigitizedAspectX;
+        LONG tmDigitizedAspectY;
+        char16_t tmFirstChar;
+        char16_t tmLastChar;
+        char16_t tmDefaultChar;
+        char16_t tmBreakChar;
+        BYTE tmItalic;
+        BYTE tmUnderlined;
+        BYTE tmStruckOut;
+        BYTE tmPitchAndFamily;
+        BYTE tmCharSet;
+        DWORD ntmFlags;
+        UINT ntmSizeEM;
+        UINT ntmCellHeight;
+        UINT ntmAvgWidth;
+    };
+
+    static_assert(sizeof(EMU_NEWTEXTMETRICW) == 0x4C);
+
+    struct EMU_NEWTEXTMETRICEXW
+    {
+        EMU_NEWTEXTMETRICW ntmTm;
+        DWORD fsUsb[4];
+        DWORD fsCsb[2];
+    };
+
+    static_assert(sizeof(EMU_NEWTEXTMETRICEXW) == 0x64);
+
+    struct FIXED
+    {
+        uint16_t fract;
+        int16_t value;
+    };
+
+    static_assert(sizeof(FIXED) == 0x04);
+
+    struct POINTFX
+    {
+        FIXED x;
+        FIXED y;
+    };
+
+    static_assert(sizeof(POINTFX) == 0x08);
+
+    struct EMU_TTPOLYGONHEADER
+    {
+        uint32_t cb{};
+        uint32_t dwType{};
+        POINTFX pfxStart{};
+    };
+
+    static_assert(sizeof(EMU_TTPOLYGONHEADER) == 0x10);
+
+    struct EMU_TTPOLYCURVE_HEADER
+    {
+        uint16_t wType{};
+        uint16_t cpfx{};
+    };
+
+    static_assert(sizeof(EMU_TTPOLYCURVE_HEADER) == 0x04);
+
+    struct EMU_BITMAPINFOHEADER
+    {
+        DWORD biSize;
+        LONG biWidth;
+        LONG biHeight;
+        WORD biPlanes;
+        WORD biBitCount;
+        DWORD biCompression;
+        DWORD biSizeImage;
+        LONG biXPelsPerMeter;
+        LONG biYPelsPerMeter;
+        DWORD biClrUsed;
+        DWORD biClrImportant;
+    };
+
+    static_assert(sizeof(EMU_BITMAPINFOHEADER) == 0x28);
+
+    struct GDI_HANDLE_ENTRY64
+    {
+        union
+        {
+            EmulatorTraits<Emu64>::PVOID Object;
+            EmulatorTraits<Emu64>::PVOID NextFree;
+        };
+
+        // The owning process id, with the entry lock in bit 0. gdi32 compares it with the whole 32-bit process id.
+        ULONG Owner;
+
+        USHORT Unique;
+        UCHAR Type;
+        UCHAR Flags;
+        EmulatorTraits<Emu64>::PVOID UserPointer;
+    };
+
+    struct GDI_HANDLE_ENTRY32
+    {
+        uint32_t Object;
+        uint32_t OwnerValue;
+        USHORT Unique;
+        UCHAR Type;
+        UCHAR Flags;
+        uint32_t UserPointer;
+    };
+
+    static_assert(sizeof(GDI_HANDLE_ENTRY32) == 0x10);
+
+#define GDI_MAX_HANDLE_COUNT 0xFFFF // 0x4000
+
+    // What NtUserGetGuiResources takes. These describe the guest's ABI, so they have names of their own rather than
+    // the SDK's GR_*: WinUser.h spells GR_GLOBAL as a HANDLE and defines it only for WINVER >= 0x0601.
+    constexpr uint32_t gui_resources_gdiobjects = 0;
+    constexpr uint32_t gui_resources_userobjects = 1;
+    constexpr uint32_t gui_resources_gdiobjects_peak = 2;
+    constexpr uint32_t gui_resources_userobjects_peak = 4;
+    constexpr uint64_t gui_resources_global_process = static_cast<uint64_t>(-2);
+
+#ifndef CBM_INIT
+#define CBM_INIT 0x04
+#endif
+
+    struct GDI_SHARED_MEMORY64
+    {
+        GDI_HANDLE_ENTRY64 Handles[GDI_MAX_HANDLE_COUNT];
+        char pad[0xC8];
+        uint64_t Objects[0x20];
+        uint64_t Data[0x200]; // ?
+    };
+
+    static_assert(offsetof(GDI_SHARED_MEMORY64, Objects) == 0x1800B0);
+
+    struct EMU_D3DKMT_ADAPTERINFO
+    {
+        UINT32 hAdapter;
+        LUID AdapterLuid;
+        UINT32 NumOfSources;
+        BOOL bPrecisePresentRegionsPreferred;
+    };
+
+    struct EMU_D3DKMT_ENUMADAPTERS2
+    {
+        UINT32 NumAdapters;
+        UINT64 pAdapters;
+    };
+
+    struct EMU_D3DKMT_ENUMADAPTERS_FILTER
+    {
+        UINT64 Value;
+    };
+
+    struct EMU_D3DKMT_ENUMADAPTERS3
+    {
+        EMU_D3DKMT_ENUMADAPTERS_FILTER Filter;
+        UINT32 NumAdapters;
+        UINT32 Padding;
+        UINT64 pAdapters;
+    };
+
+    static_assert(sizeof(EMU_D3DKMT_ENUMADAPTERS3) == 0x18);
+
+    struct EMU_D3DKMT_GET_PROPERTIES
+    {
+        UINT32 PropertyId;
+        UINT32 Size;
+        UINT64 Reserved;
+        UINT64 pBuffer;
+        UINT64 Reserved2[2];
+    };
+
+    enum class KMTQAITYPE : UINT32
+    {
+        KMTQAITYPE_UMDRIVERPRIVATE = 0,
+        KMTQAITYPE_UMDRIVERNAME = 1,
+        KMTQAITYPE_UMOPENGLINFO = 2,
+        KMTQAITYPE_GETSEGMENTSIZE = 3,
+        KMTQAITYPE_ADAPTERGUID = 4,
+        KMTQAITYPE_FLIPQUEUEINFO = 5,
+        KMTQAITYPE_ADAPTERADDRESS = 6,
+        KMTQAITYPE_SETWORKINGSETINFO = 7,
+        KMTQAITYPE_ADAPTERREGISTRYINFO = 8,
+        KMTQAITYPE_CURRENTDISPLAYMODE = 9,
+        KMTQAITYPE_MODELIST = 10,
+        KMTQAITYPE_CHECKDRIVERUPDATESTATUS = 11,
+        KMTQAITYPE_VIRTUALADDRESSINFO = 12,
+        KMTQAITYPE_DRIVERVERSION = 13,
+        KMTQAITYPE_ADAPTERTYPE = 15,
+        KMTQAITYPE_OUTPUTDUPLCONTEXTSCOUNT = 16,
+        KMTQAITYPE_WDDM_1_2_CAPS = 17,
+        KMTQAITYPE_UMD_DRIVER_VERSION = 18,
+        KMTQAITYPE_DIRECTFLIP_SUPPORT = 19,
+        KMTQAITYPE_MULTIPLANEOVERLAY_SUPPORT = 20,
+        KMTQAITYPE_DLIST_DRIVER_NAME = 21,
+        KMTQAITYPE_WDDM_1_3_CAPS = 22,
+        KMTQAITYPE_MULTIPLANEOVERLAY_HUD_SUPPORT = 23,
+        KMTQAITYPE_WDDM_2_0_CAPS = 24,
+        KMTQAITYPE_NODEMETADATA = 25,
+        KMTQAITYPE_CPDRIVERNAME = 26,
+        KMTQAITYPE_XBOX = 27,
+        KMTQAITYPE_INDEPENDENTFLIP_SUPPORT = 28,
+        KMTQAITYPE_MIRACASTCOMPANIONDRIVERNAME = 29,
+        KMTQAITYPE_PHYSICALADAPTERCOUNT = 30,
+        KMTQAITYPE_PHYSICALADAPTERDEVICEIDS = 31,
+        KMTQAITYPE_DRIVERCAPS_EXT = 32,
+        KMTQAITYPE_QUERY_MIRACAST_DRIVER_TYPE = 33,
+        KMTQAITYPE_QUERY_GPUMMU_CAPS = 34,
+        KMTQAITYPE_QUERY_MULTIPLANEOVERLAY_DECODE_SUPPORT = 35,
+        KMTQAITYPE_QUERY_HW_PROTECTION_TEARDOWN_COUNT = 36,
+        KMTQAITYPE_QUERY_ISBADDRIVERFORHWPROTECTIONDISABLED = 37,
+        KMTQAITYPE_MULTIPLANEOVERLAY_SECONDARY_SUPPORT = 38,
+        KMTQAITYPE_INDEPENDENTFLIP_SECONDARY_SUPPORT = 39,
+        KMTQAITYPE_PANELFITTER_SUPPORT = 40,
+        KMTQAITYPE_PHYSICALADAPTERPNPKEY = 41,
+        KMTQAITYPE_GETSEGMENTGROUPSIZE = 42,
+        KMTQAITYPE_MPO3DDI_SUPPORT = 43,
+        KMTQAITYPE_HWDRM_SUPPORT = 44,
+        KMTQAITYPE_MPOKERNELCAPS_SUPPORT = 45,
+        KMTQAITYPE_MULTIPLANEOVERLAY_STRETCH_SUPPORT = 46,
+        KMTQAITYPE_GET_DEVICE_VIDPN_OWNERSHIP_INFO = 47,
+        KMTQAITYPE_QUERYREGISTRY = 48,
+        KMTQAITYPE_KMD_DRIVER_VERSION = 49,
+        KMTQAITYPE_BLOCKLIST_KERNEL = 50,
+        KMTQAITYPE_BLOCKLIST_RUNTIME = 51,
+        KMTQAITYPE_ADAPTERGUID_RENDER = 52,
+        KMTQAITYPE_ADAPTERADDRESS_RENDER = 53,
+        KMTQAITYPE_ADAPTERREGISTRYINFO_RENDER = 54,
+        KMTQAITYPE_CHECKDRIVERUPDATESTATUS_RENDER = 55,
+        KMTQAITYPE_DRIVERVERSION_RENDER = 56,
+        KMTQAITYPE_ADAPTERTYPE_RENDER = 57,
+        KMTQAITYPE_WDDM_1_2_CAPS_RENDER = 58,
+        KMTQAITYPE_WDDM_1_3_CAPS_RENDER = 59,
+        KMTQAITYPE_QUERY_ADAPTER_UNIQUE_GUID = 60,
+        KMTQAITYPE_NODEPERFDATA = 61,
+        KMTQAITYPE_ADAPTERPERFDATA = 62,
+        KMTQAITYPE_ADAPTERPERFDATA_CAPS = 63,
+        KMTQUITYPE_GPUVERSION = 64,
+        KMTQAITYPE_DRIVER_DESCRIPTION = 65,
+        KMTQAITYPE_DRIVER_DESCRIPTION_RENDER = 66,
+        KMTQAITYPE_SCANOUT_CAPS = 67,
+        KMTQAITYPE_PARAVIRTUALIZATION_RENDER = 68,
+        KMTQAITYPE_SERVICENAME = 69,
+        KMTQAITYPE_WDDM_2_7_CAPS = 70,
+        KMTQAITYPE_DISPLAY_UMDRIVERNAME = 71,
+        KMTQAITYPE_TRACKEDWORKLOAD_SUPPORT = 72,
+        KMTQAITYPE_HYBRID_DLIST_DLL_SUPPORT = 73,
+        KMTQAITYPE_DISPLAY_CAPS = 74,
+        KMTQAITYPE_WDDM_2_9_CAPS = 75,
+        KMTQAITYPE_CROSSADAPTERRESOURCE_SUPPORT = 76,
+        KMTQAITYPE_WDDM_3_0_CAPS = 77,
+    };
+
+    struct EMU_D3DKMT_QUERYADAPTERINFO
+    {
+        UINT32 hAdapter;
+        KMTQAITYPE Type;
+        UINT64 pPrivateDriverData;
+        UINT32 PrivateDriverDataSize;
+    };
+
+    struct EMU_D3DKMT_CREATEDEVICE
+    {
+        UINT64 hAdapter;
+        UINT32 Flags;
+        UINT32 hDevice;
+        UINT64 pCommandBuffer;
+        UINT32 CommandBufferSize;
+        UINT64 pAllocationList;
+        UINT32 AllocationListSize;
+        UINT64 pPatchLocationList;
+        UINT32 PatchLocationListSize;
+    };
+
+    struct EMU_D3DKMT_ESCAPE
+    {
+        UINT32 hAdapter;
+        UINT32 hDevice;
+        UINT32 Type;
+        UINT32 Flags;
+        UINT64 pPrivateDriverData;
+        UINT32 PrivateDriverDataSize;
+        UINT32 hContext;
+    };
+
+    struct EMU_D3DKMT_CREATECONTEXT
+    {
+        UINT32 hDevice;
+        UINT32 NodeOrdinal;
+        UINT32 EngineAffinity;
+        UINT32 Flags;
+        UINT64 pPrivateDriverData;
+        UINT32 PrivateDriverDataSize;
+        UINT32 ClientHint;
+        UINT32 hContext;
+        UINT64 pCommandBuffer;
+        UINT32 CommandBufferSize;
+        UINT64 pAllocationList;
+        UINT32 AllocationListSize;
+        UINT64 pPatchLocationList;
+        UINT32 PatchLocationListSize;
+        UINT64 CommandBuffer;
+    };
+
+    struct EMU_D3DKMT_RENDER
+    {
+        UINT32 hContext;
+        UINT32 CommandOffset;
+        UINT32 CommandLength;
+        UINT32 AllocationCount;
+        UINT32 PatchLocationCount;
+        UINT64 pNewCommandBuffer;
+        UINT32 NewCommandBufferSize;
+        UINT64 pNewAllocationList;
+        UINT32 NewAllocationListSize;
+        UINT64 pNewPatchLocationList;
+        UINT32 NewPatchLocationListSize;
+        UINT32 Flags;
+        UINT64 PresentHistoryToken;
+        UINT32 BroadcastContextCount;
+        UINT32 BroadcastContext[64];
+        UINT32 QueuedBufferCount;
+        UINT64 NewCommandBuffer;
+        UINT64 pPrivateDriverData;
+        UINT32 PrivateDriverDataSize;
+    };
+
+    static_assert(sizeof(EMU_D3DKMT_RENDER) == 368);
+
+    struct EMU_D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU
+    {
+        UINT32 hDevice;
+        UINT32 ObjectCount;
+        UINT64 ObjectHandleArray;
+        UINT64 FenceValueArray;
+        UINT64 hAsyncEvent;
+        UINT32 Flags;
+        UINT32 Padding;
+    };
+
+    static_assert(sizeof(EMU_D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU) == 40);
+
+    struct EMU_D3DDDI_ALLOCATIONINFO
+    {
+        UINT32 hAllocation;
+        UINT64 pSystemMem;
+        UINT64 pPrivateDriverData;
+        UINT32 PrivateDriverDataSize;
+        UINT32 VidPnSourceId;
+        UINT32 Flags;
+    };
+
+    struct EMU_D3DKMT_CREATEALLOCATION
+    {
+        UINT32 hDevice;
+        UINT32 hResource;
+        UINT32 hGlobalShare;
+        UINT64 pPrivateRuntimeData;
+        UINT32 PrivateRuntimeDataSize;
+        UINT64 pPrivateDriverData;
+        UINT32 PrivateDriverDataSize;
+        UINT32 NumAllocations;
+        UINT64 pAllocationInfo;
+        UINT32 Flags;
+        UINT64 hPrivateRuntimeResourceHandle;
+    };
+
+    struct EMU_D3DKMT_QUERYRESOURCEINFO
+    {
+        UINT32 hDevice;
+        UINT32 hGlobalShare;
+        UINT64 pPrivateRuntimeData;
+        UINT32 PrivateRuntimeDataSize;
+        UINT32 TotalPrivateDriverDataSize;
+        UINT32 ResourcePrivateDriverDataSize;
+        UINT32 NumAllocations;
+    };
+
+    struct EMU_D3DDDI_OPENALLOCATIONINFO2
+    {
+        UINT32 hAllocation;
+        UINT32 Padding0;
+        UINT64 pPrivateDriverData;
+        UINT32 PrivateDriverDataSize;
+        UINT32 Padding1;
+        UINT64 GpuVirtualAddress;
+        UINT64 Reserved[6];
+    };
+
+    static_assert(sizeof(EMU_D3DDDI_OPENALLOCATIONINFO2) == 80);
+
+    struct EMU_D3DKMT_OPENRESOURCE
+    {
+        UINT32 hDevice;
+        UINT32 hGlobalShare;
+        UINT32 NumAllocations;
+        UINT64 pOpenAllocationInfo;
+        UINT64 pPrivateRuntimeData;
+        UINT32 PrivateRuntimeDataSize;
+        UINT64 pResourcePrivateDriverData;
+        UINT32 ResourcePrivateDriverDataSize;
+        UINT64 pTotalPrivateDriverDataBuffer;
+        UINT32 TotalPrivateDriverDataBufferSize;
+        UINT32 hResource;
+    };
+
+    struct EMU_D3DKMT_LOCK
+    {
+        UINT32 hDevice;
+        UINT32 hAllocation;
+        UINT32 PrivateDriverData;
+        UINT32 NumPages;
+        UINT64 pPages;
+        UINT64 pData;
+        UINT32 Flags;
+        UINT64 GpuVirtualAddress;
+    };
+
+    struct EMU_D3DKMT_GETDEVICESTATE
+    {
+        UINT32 hDevice;
+        UINT32 StateType;
+
+        union
+        {
+            UINT32 State;
+            UINT32 DeviceExecutionState;
+            UINT32 PresentState;
+            UINT32 ResetState;
+        };
+    };
+
+    struct EMU_D3DKMT_MARKDEVICEASERROR
+    {
+        UINT32 hDevice;
+        UINT32 Reason;
+    };
+
+    struct EMU_D3DKMT_MIRACAST_DISPLAY_DEVICE_CAPS
+    {
+        BOOLEAN HdcpSupported;
+        ULONG DefaultControlPort;
+        BOOLEAN UsesIhvSolution;
+    };
+
+    static_assert(sizeof(EMU_D3DKMT_MIRACAST_DISPLAY_DEVICE_CAPS) == 0xC);
+
+    struct EMU_D3DKMT_DESTROYALLOCATION
+    {
+        UINT32 hDevice;
+        UINT32 hResource;
+        UINT64 phAllocationList;
+        UINT32 AllocationCount;
+    };
+
+    struct EMU_D3DDDICB_DESTROYALLOCATION2FLAGS
+    {
+        union
+        {
+            struct
+            {
+                UINT32 AssumeNotInUse : 1;
+                UINT32 SynchronousDestroy : 1;
+                UINT32 Reserved : 29;
+                UINT32 SystemUseOnly : 1;
+            };
+
+            UINT32 Value;
+        };
+    };
+
+    struct EMU_D3DKMT_DESTROYALLOCATION2
+    {
+        UINT32 hDevice;
+        UINT32 hResource;
+        UINT64 phAllocationList;
+        UINT32 AllocationCount;
+        EMU_D3DDDICB_DESTROYALLOCATION2FLAGS Flags;
+    };
+
+    struct EMU_D3DDDI_RATIONAL
+    {
+        UINT32 Numerator;
+        UINT32 Denominator;
+    };
+
+    struct EMU_D3DKMT_DISPLAYMODE
+    {
+        UINT32 Width;
+        UINT32 Height;
+        UINT32 Format;
+        UINT32 IntegerRefreshRate;
+        EMU_D3DDDI_RATIONAL RefreshRate;
+        UINT32 ScanLineOrdering;
+        UINT32 DisplayOrientation;
+        UINT32 DisplayFixedOutput;
+        UINT32 Flags;
+    };
+
+    struct EMU_D3DKMT_GETDISPLAYMODELIST
+    {
+        UINT32 hAdapter;
+        UINT32 VidPnSourceId;
+        UINT64 pModeList;
+        UINT32 ModeCount;
+    };
+
+    struct EMU_D3DKMT_GETSHAREDPRIMARYHANDLE
+    {
+        UINT32 hAdapter;
+        UINT32 VidPnSourceId;
+        UINT32 hSharedPrimary;
+    };
+
+    struct EMU_D3DKMT_OPENADAPTERFROMHDC
+    {
+        UINT64 hDc;
+        UINT32 hAdapter;
+        LUID AdapterLuid;
+        UINT VidPnSourceId;
+    };
+
+    struct EMU_D3DKMT_OPENADAPTERFROMLUID
+    {
+        LUID AdapterLuid;
+        UINT32 hAdapter;
+    };
+
+    struct EMU_D3DKMT_CREATEDCFROMMEMORY
+    {
+        UINT64 pMemory;
+        UINT32 Format;
+        UINT32 Width;
+        UINT32 Height;
+        UINT32 Pitch;
+        UINT64 hDeviceDc;
+        UINT64 pColorTable;
+        UINT64 hDc;
+        UINT64 hBitmap;
+    };
+
+    struct EMU_D3DKMT_DESTROYDCFROMMEMORY
+    {
+        UINT64 hDc;
+        UINT64 hBitmap;
+    };
+} // namespace sogen
+
+// NOLINTEND(modernize-use-using,cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays,cppcoreguidelines-use-enum-class)

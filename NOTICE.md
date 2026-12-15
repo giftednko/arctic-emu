@@ -1,0 +1,36 @@
+# Notice
+
+Arctic Emu (Arctic for short) is a modified version of Sogen (https://github.com/momo5502/sogen), copyright momo5502
+(Maurice Heumann) and the Sogen contributors, released under the GNU General Public License version 2. Arctic Emu is
+released under the same license; see [LICENSE](LICENSE).
+
+## Changes to Sogen
+
+- Up to 1 November 2026: a custom build of Sogen, 94 patches on Sogen 4b43b2c, by lauralex
+  (https://github.com/lauralex).
+- 2 November 2026: that build ported to Sogen 5ee705a6, by giftednko.
+- 4 November 2026: emulation of Windows kernel drivers (`src/windows-emulator/kernel/`, `docs/kernel-drivers.md`),
+  by giftednko.
+- 4 November 2026: Sogen f0b113017 merged in, by giftednko.
+- 4 November 2026: renamed to Arctic, by giftednko. The emulator executable and the Python module are called
+  `arctic`.
+- 5 to 14 November 2026: more of the kernel for drivers, a host window, an emulated UEFI firmware with its machine
+  (`src/uefi-emulator/`, `docs/uefi-firmware.md`) and processor virtualization (VMX and SVM), by giftednko.
+- 15 December 2026: published as Arctic Emu, by giftednko.
+
+This repository begins with the state of 15 December 2026; its Git history records the changes from then on. To list
+the files that differ from the Sogen version merged last, f0b113017:
+
+```bash
+git remote add upstream https://github.com/momo5502/sogen.git
+git fetch upstream
+git diff --stat f0b113017c3e864d4e5af92855049ed2da44717c HEAD
+```
+
+## Third-party code
+
+- The kernel driver emulation follows the design of Speakeasy, copyright FireEye, Inc. (now Mandiant), under the MIT
+  license: [src/windows-emulator/kernel/SPEAKEASY_LICENSE.txt](src/windows-emulator/kernel/SPEAKEASY_LICENSE.txt).
+- `deps/unicorn` is the Unicorn Engine (GPL v2) as Sogen uses it (https://github.com/momo5502/unicorn), with changes
+  of lauralex's build and of Arctic Emu on top, kept on branch `unicorn-custom` of this repository.
+- The other libraries in `deps/` keep their own licenses.

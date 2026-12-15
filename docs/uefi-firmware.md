@@ -1,0 +1,560 @@
+# Boot programs: the emulated UEFI firmware
+
+Arctic runs the programs a PC runs before Windows - EFI applications and drivers, boot loaders, and the bootkits
+that put themselves in front of a boot loader - in an emulated UEFI firmware:
+
+```
+arctic.exe [--esp <directory>] [--data-partition] [--processor intel|amd] [--secure-boot]
+           [--load-options <text>] [--dump-disk <file>] [--dump-screen <file>] [--dump-memory <file>]
+           [--memory <MiB>] [--watch <address>] [--watch-after <instructions>] [--watch-bytes <bytes>]
+           [--watch-if <register>=<value>] [--stop-at-watch] [--sample <instructions>]
+           [--max-instructions <instructions>] [-s] <image.efi>
+```
+
+An argument that names an EFI image selects the firmware by itself; `--efi` or the environment variable
+`EMULATOR_UEFI=1` select it outright. The image is loaded as the firmware loads a boot option, handed the system
+table, and run until it returns, calls `Exit`, resets the machine or cannot go on. What it prints through the
+console protocol is printed. Every call of a service is logged (`UEFI BootServices.LoadImage called from
+boot.efi+0x1234`) - the first 16 calls of a service from one place each, and then every time their number doubles
+- and at the end the firmware lists the images that were loaded and what the program did to the firmware and to
+other images. `-s` leaves the log out and prints only the program's own output and that summary.
+
+`--esp` names the directory of the host that is served as the EFI system partition the image was started from.
+Without it the partition is the directory above the `EFI` directory in the image's path, or else the directory of
+the image. Through the file protocol the partition is read-only: a program reads and loads files from it and
+cannot write them.
+
+The same directory is the disk the image was started from. The disk has a protective MBR and a GUID partition
+table with one EFI system partition, formatted FAT32, that holds the directory's files under their long and their
+8.3 names. It is laid out when the firmware starts (at most 50,000 files, and none of 4 GiB), and a file's
+sectors are read from the host when a program reads them - by whatever path the file has there, also one of more
+than 260 characters, which Windows opens only when it is asked to in a way of its own. A file the host does not
+hand out when its sectors are wanted is an error of the disk, for Block I/O and as a sector the SATA controller's
+disk cannot read, and the log names the file; it is not sectors of zeros. What a program writes to the disk is
+kept in memory: the files of the host stay as they are. `--dump-disk` writes the disk, with what was written to
+it, to a file when the program is over.
+
+With `--data-partition` the partition is one of basic data and no EFI system partition, as the partition of a
+removable drive is that a firmware starts from all the same; nothing else of the disk changes. A system has rules
+of its own for an EFI system partition. Windows keeps one to the system and to the administrators, and a Windows
+that lives on it cannot start a program for another account from it: see "How far Windows gets".
+
+The machine has a display, and the summary says how much is on it when the program is over (`The display has 1024
+by 768 pixels, 6566 of them not black`). `--dump-screen <file>` writes the picture to a bitmap file then. There
+is no window that shows the display while the program runs.
+
+`--dump-memory <file>` writes the machine's memory to a file when the program is over, byte for byte at its
+address and with every bit set where the machine has none, and the summary says where the processor's page tables
+are. What a system was doing when the run ended is in that file, for whoever reads the system's own structures:
+its processes, their threads, and what each of them waits for.
+
+## What a program gets
+
+- The system table with the firmware's vendor and revision, the console handles and the two service tables; the
+  three tables carry their signature, the revision of the specification (2.10) and their CRC32.
+- The boot services: memory (`AllocatePages` from the top down as firmware does, `AllocatePool`, `GetMemoryMap`
+  with a map key that changes with the map), events and timers, the handle database with every protocol service,
+  `LoadImage` from the system partition or from memory, `StartImage`, `Exit`, `UnloadImage`, `ExitBootServices`,
+  `InstallConfigurationTable`, and the small ones (`Stall`, `CalculateCrc32`, `CopyMem`, `SetMem`, the monotonic
+  count, the watchdog).
+- The runtime services: the time of the host, variables (`GetVariable`, `GetNextVariableName`, `SetVariable`,
+  `QueryVariableInfo`), `SetVirtualAddressMap`, `ResetSystem`.
+- Protocols: the loaded image protocol and the device path of each image, text output and input on the console
+  (no key is ever pressed), and on the boot device a device path
+  (`PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)/HD(1,GPT,...)`) and the simple file system with its file
+  protocol.
+- A display, through the Graphics Output Protocol: on a device of its own, whose device path ends at an output
+  of a display adapter (`PciRoot(0x0)/Pci(0x2,0x0)/AcpiAdr(0x80010100)`), and on the handle of the console. It
+  has four modes - 640 by 480, 800 by 600, 1024 by 768, which is the one it starts in, and 1280 by 1024 -, each
+  of 32 bits a pixel with blue first. `QueryMode` describes a mode in memory the caller frees, `SetMode` changes
+  the mode and blanks the screen, and `Blt` fills a rectangle, draws a buffer, reads the screen into one and moves
+  a part of the screen, also onto itself. The frame buffer is 16 MiB of memory right behind the machine's own,
+  below 4 GiB (`0x80000000`, or `0xC0000000` on a machine of more than 2 GiB), and in no memory map: what a
+  program writes there is on the screen, and a system that takes the frame buffer over from its loader goes on
+  drawing into it once the boot services are gone. The text of the console is not drawn onto the display.
+- Block I/O and disk I/O on the whole disk and on its partition, each a device with its device path.
+- Variables: `SecureBoot` (1 with `--secure-boot`), `SetupMode`, `BootCurrent`, `BootOrder`, `Timeout`,
+  `PlatformLang`, `PlatformLangCodes`, `OsIndicationsSupported`. With `--secure-boot` the firmware refuses writes
+  to the variables of secure boot.
+- The processor in long mode and ring 0 with paging on: the firmware's page tables map the first 4 GiB to
+  themselves in 2 MiB pages, and tables a program makes itself are obeyed once it loads them into CR3, which is
+  what a loader does before it runs at addresses of its own. Flat segments and a table of interrupt handlers of
+  256 empty entries.
+- The memory of a PC: 640 KiB from address 0, whose first page is the firmware's; nothing to use from there to
+  1 MiB, where a PC has its display adapter and its ROMs; and the rest up to 512 MiB, or up to what `--memory`
+  gives the machine, from 64 MiB to the 3 GiB below which its devices have their registers. All of it is there
+  whether it was allocated or not, as memory is, and what `AllocatePages` hands out is empty.
+- The ACPI tables, through the configuration table: the root pointer, the RSDT and the XSDT, the fixed table
+  (`FACP`) with the firmware's control structure (`FACS`), the differentiated table (`DSDT`) with the namespace,
+  the APIC table with the one processor, the I/O APIC and the line of ACPI's own interrupt, and the table of the
+  event timer (`HPET`). They describe the machine as it is: of ACPI's fixed hardware it has the power management
+  registers and their timer, and no button; and it has no legacy devices, no display adapter and no real-time
+  clock. The namespace has one device, `\_SB.PCI0`: a PCI bus (`PNP0A03`) with what it has for its devices
+  (`_CRS`) - the bus numbers, the ports, and the memory between the display's frame buffer and the APICs
+  (`0x81000000` to `0xFEBFFFFF`) - and with where the interrupt pin of the SATA controller leads (`_PRT`): line 16
+  of the I/O APIC.
+- The interrupt hardware of a PC, where a PC has it: the local APIC of the processor at `0xFEE00000`, with its
+  timer in the one-shot, the periodic and the deadline mode; an I/O APIC of 24 lines at `0xFEC00000`; and a high
+  precision event timer of three timers at `0xFED00000`, which interrupts through the I/O APIC. A line whose entry
+  takes it as a level interrupts for as long as its device holds it: again after each end of interrupt. Between
+  640 KiB and 1 MiB nothing answers: a read finds every bit set.
+- The power management registers of ACPI at the ports `0x1800` to `0x180B`, where the chipset of a PC has them:
+  the events that have happened and the events that interrupt, the control register, and the power management
+  timer, which counts 3.579545 MHz in 32 bits. The control register says that ACPI has the machine, and a write
+  that puts the machine to sleep ends the run. The one event there is is the timer's, when the highest bit of its
+  counter changes, and ACPI's interrupt is line 9 of the I/O APIC. The fixed table also names the reset register:
+  the chipset's reset control, one byte at port `0xCF9`, between the two ports of the PCI configuration space. A
+  write that sets its bit for the processor resets the machine, which ends the run (`The program reset the machine
+  at hvix64+0x224178: a hard reset through the reset control register (port 0xCF9)`).
+- A PCI bus behind the two ports of its configuration mechanism (`0xCF8` and `0xCFC`), with what the chipset of a
+  PC has on it: the host bridge at `00:00.0`, the bridge to the old devices at `00:1F.0`, and at `00:1F.2` - the
+  place the device path of the boot device names - a SATA controller. Any other function reads as every bit set.
+  The controller's registers are 2 KiB of memory behind its sixth base address register, where the firmware has
+  put them (`0xFEBF0000`) and turned them on. A program that sizes the register finds the size, and one that
+  moves the registers finds them where it put them. Any other port is one no device answers: a read finds every
+  bit set, a write is lost, and the log names the port the first time.
+- The SATA controller is one of AHCI (1.3.1) with six ports, and the disk on its first port is the firmware's
+  disk: what a program reads through the controller's registers is what Block I/O reads, and a sector written the
+  one way is there the other way. The disk says what it is (`ARCTIC DISK`), takes addresses of 48 bits and queued
+  commands, and has the commands the driver of a system gives a disk: IDENTIFY DEVICE; reads and writes by DMA,
+  sector by sector, and queued; verification, the flushes of its cache, SET FEATURES and the power commands. A
+  command it does not have it aborts, and the port takes no other until its engine was stopped and started. The
+  controller interrupts through its pin A, as a level on line 16 of the I/O APIC that it holds until its status
+  is taken back.
+- The memory type range registers on, as firmware leaves them: memory is write-back, the 640 KiB at the bottom by
+  fixed ranges as well, and a variable range keeps what lies behind the memory below 4 GiB, where the devices
+  answer, out of the caches.
+- Interrupts and exceptions as the processor takes them in long mode: the processor itself delivers them to the
+  handler in the interrupt descriptor table the program has loaded, on the stack the gate or the task state
+  segment names, with the frame it pushes, the error code where the exception has one, and for a page fault the
+  address in CR2. A vector the table has no gate for is the processor's general protection fault, with the vector
+  in its error code; where that was an `INT n`, the fault is at the instruction and not behind it. An instruction
+  the processor does not have is its invalid opcode exception, and goes the same way. An interrupt
+  waits while the program has interrupts off, behind the instruction after `STI`, while the task priority in CR8
+  is not below its own, and for the end of the one in service; one the processor sends itself is there with the
+  next instruction. `HLT` waits for the next interrupt. A non-maskable interrupt - one the processor sends itself
+  through the APIC's interrupt command, or a line of the I/O APIC that is set up for it - asks neither the
+  interrupt flag nor the task priority, and the next one waits for the `IRET` of its handler.
+- The rings of a system: code in ring 3, on pages and a stack that the page tables call the user's, with the way
+  back through a gate onto the stack the task state segment names. With supervisor mode access prevention on,
+  what ring 0 may not touch is still the user's own, also for the instructions that are the supervisor's by habit:
+  an `IRETQ` in ring 3 - which `ntdll.dll` runs to go on in a context - takes its frame from the user's stack, and
+  so does a far return, and a far call pushes onto it.
+- A processor of one make or the other. The default is Intel's, with VMX; `--processor amd` gives the machine
+  AMD's, with SVM. See "Hypervisors" below. Either has the virtual-8086 mode extensions and the protected-mode
+  virtual interrupts (CR4.VME and CR4.PVI, the VME bit of CPUID), as every processor a Windows runs on has: a
+  virtual interrupt flag for a task that may not touch the real one, and for a virtual-8086 task its own handlers
+  for `INT n`. The system calls are off (EFER.SCE), as on a machine that has just started: `SYSCALL` is an
+  invalid opcode until a system turns them on, and from then on the way into the kernel it has named in STAR,
+  LSTAR and the flag mask, with `SYSRET` back.
+
+The firmware's clock is its own. It begins at the time of the host and does not pass by itself: `Stall` and a
+wait for a timer take no time of the host, and the clock jumps to when the wait is over. A program that asks again
+and again - for a key, for an event, for the time - is taken to be waiting, and each asking takes a millisecond.
+So a program that shows a screen and waits half a minute for a key is over at once.
+
+The machine's time is what the devices and the time stamp counter (3 GHz) count. It is the firmware's clock, and
+on top of it: a nanosecond for every instruction the processor runs while a device counts time or once the boot
+services are left; what the processor waits in a `HLT`, which is over at once; and 30 ns for every reading of a
+counter, so that a program that reads one in a loop sees time pass. A program that measures one counter against
+another, or against `Stall`, finds the frequencies they say they have.
+
+## Hypervisors
+
+A hypervisor is a program like any other here - an EFI image, or what a boot loader starts - that takes the
+processor's virtualization for itself, and the machine's processor has it:
+
+- With `--processor amd`: SVM. The program sets the enable bit in EFER and the address of its host save area,
+  fills a virtual machine control block and enters its guest with `VMRUN`. The guest runs on the same processor,
+  behind the control block's intercepts, and comes back out with an exit code: for the instructions and the
+  exceptions the hypervisor asked for, for `VMMCALL`, for a nested page fault where the hypervisor's own page
+  tables for the guest have no page (nested paging, with the guest's address), and for an interrupt of the
+  machine, which the hypervisor's handler then gets. `VMLOAD`, `VMSAVE`, `STGI`, `CLGI` and `INVLPGA` are there,
+  the virtual interrupt and its task priority, the injection of an event on entry, and the address behind an
+  intercepted instruction (nRIP).
+- With the default processor, Intel's: VMX. The firmware has allowed it in the feature control register and locked
+that, as the firmware of a machine with virtualization switched on in its setup has. The program sets CR4.VMXE,
+enters VMX operation with `VMXON`, makes a control structure the current one (`VMCLEAR`, `VMPTRLD`), fills it with
+`VMWRITE` and enters its guest with `VMLAUNCH` or `VMRESUME`. The guest comes back out with an exit reason, the
+length of the instruction it was left at and what else the exit has to tell: for `CPUID`, `VMCALL` and the other
+instructions that always leave; for those the hypervisor asked for - `HLT`, `INVLPG`, `RDTSC`, `RDTSCP`, `RDPMC`,
+`MWAIT`, `MONITOR`, `PAUSE`, the moves to and from the control and debug registers, with the masks and shadows of
+CR0 and CR4 and the CR3 targets, `IN` and `OUT` by their bitmaps, `RDMSR` and `WRMSR` by theirs; for the
+exceptions in the exception bitmap; for a violation of the extended page tables (EPT, of four levels, with pages
+of 2 MiB and 1 GiB), with the guest's address; and for an interrupt of the machine, whatever the guest's interrupt
+flag, acknowledged on the way out if the hypervisor says so. A non-maskable interrupt takes the processor out of
+the guest where the hypervisor asked for those, and the processor then holds the next one back until the
+hypervisor's `IRET`; with virtual NMIs the blocking is the guest's own, and the hypervisor gets the processor back
+when the guest can take one again. With the shadow of the task priority the guest's CR8 is in the page of its
+virtual APIC, and a priority below the hypervisor's threshold comes out. `LGDT`, `LIDT`, `SGDT`, `SIDT`, `LLDT`,
+`LTR`, `SLDT` and `STR` come out where the hypervisor asked for the descriptor tables, with their operand in the
+instruction information. There are also the areas of model specific registers to load and to store, the offset of
+the time stamp counter, the event the hypervisor hands the guest with the entry, the exit for when the guest lets
+interrupts in again, what was being delivered to the guest when it had to be left - an `INT n` with the guest
+still at the instruction and with the instruction's length, so that the hypervisor can hand it in again -, and
+`INVEPT` and `INVVPID`. The
+capability registers (0x480 to 0x491) name this and no more. With SVM an exit during the delivery of an event
+names the event only where the hypervisor had handed it in. Not there, and not in them: a guest in real mode or
+without paging ("unrestricted guest"), what there is of the virtual APIC beyond the task priority, posted
+interrupts, the preemption timer, shadow control structures, VM functions, and accessed and dirty flags in the
+extended page tables.
+
+This is the firmware's machine, which has physical memory for a control structure to lie in. The Windows emulator
+has that memory through the page tables it keeps for drivers, and a hypervisor that is a driver runs there as well:
+see [kernel-drivers.md](kernel-drivers.md), "Hypervisors that are drivers".
+
+What the guest of a hypervisor does is the hypervisor's business and not the firmware's: the log says that an
+exception went "to the guest of the program's hypervisor" and that an interrupt came "while the processor runs the
+guest of the program's hypervisor" - whether the guest gets that one or the hypervisor takes the processor back
+for it is between the two -, with addresses as numbers, because the guest's memory lies behind page tables of the
+hypervisor that the firmware does not walk.
+
+## What the firmware notices
+
+A bootkit lives by changing the firmware or the boot program that comes next. The firmware records each of these
+as it happens, with the image and the offset of the code that did it:
+
+- a pointer of a service table or of a protocol is written - the program has put a function of its own in the
+  place of a service (`boot.efi+0x1080 replaced BootServices.LoadImage: it leads to boot.efi+0x1010 now`);
+- a field of the system table is written;
+- an image writes into another image, with the section it wrote into and how many bytes
+  (`boot.efi+0x11b9 wrote 16 bytes into next.efi+0x500e (.text)`);
+- an entry of the interrupt descriptor table is written;
+- memory is allocated that outlives the boot services (runtime services code or data, ACPI NVS, reserved);
+- a variable is written or deleted;
+- sectors of the disk are written;
+- an image is loaded through `LoadImage`;
+- `ExitBootServices` is called.
+
+An image a program puts into memory itself, as a boot manager does with the loader it starts and a loader with
+the kernel, is no image the firmware knows. When code of such an image calls a service or the run ends in it, the
+firmware finds the image's headers in front of the code - at the addresses of the page tables the program has
+loaded, so also where a loader has put a kernel - and calls it by the name of its symbol file
+(`winload_prod+0x46f12`, `ntkrnlmp+0x4fe4e1`). These images are listed with the others when the run is over.
+An image is found wherever in the machine's memory it lies, also where nothing was allocated through the firmware,
+which is where a system puts what it loads once it has the machine to itself. And a system of the NT kind tells
+its debugger of every image it loads - `INT 0x2D` with the service 3 in EAX and, behind RDX, where the image is.
+The firmware hears that, so a driver is known, and a place in it can be watched (`--watch win32kbase+0x2f6372`),
+before any of its code has run.
+
+A program with a file system of its own asks the firmware for sectors and for no file. The disk knows whose
+sectors they are, and the log says so the first time a read comes to another file or directory
+(`winload_prod+0x5f991 read sectors of \windows\system32\ntoskrnl.exe`).
+
+The log also has, the first times and then every time their number doubles: each register of a device that is
+read or written - those of the SATA controller and of the configuration space of a PCI function among them -,
+each model specific register (once), and each interrupt, each exception and each `INT n` that goes to a handler of
+the program, counted by vector, with the place, and for a page fault the address and the error code. A scan of the
+PCI bus is on it as well: each function of the bus that is looked for and not there is named once, and any other
+bus the first time (`winload_prod+0x1d8a23 looked for the PCI function 00:01.0, which the machine does not have`).
+A command the disk does not have is named with whoever gave it, and so are the files whose sectors are read
+through the controller.
+
+A fault that comes again and again at one place is on the log once more, by itself: when the same exception has
+come 1024 times in a row at the same instruction, and for a page fault for the same address, its handler does not
+settle it, and what the processor makes of the instruction is not what the system makes of it. The log then has
+the bytes of the instruction, the code segment, the flags and the control registers, the registers, and for a page
+fault the entries of the page tables for the address (`exception 14 comes for the 1024th time in a row at an
+image+0x1245b0 with the error code 0x1: its handler does not settle it`). That is how the `IRETQ` in ring 3 was
+found. The log also names each place a program gets the graphics output from (`winload_prod+0x46314 has the
+graphics output`).
+
+When a run ends by a fault of the program - an exception it has no handler for, or memory that is not there - the
+log has the registers and the return addresses that lie on the stack, nearest first. `--watch <address>`, which
+may be given more than once, logs the same every time the processor comes to that address and goes on: the
+registers, the four arguments behind them on the stack, what the arguments point at - as text where it is text,
+and else its first 32 bytes, or as many as `--watch-bytes` says, up to 4096 - and the return addresses. That is
+how a loader that ends with a status and no word about its reason is asked which file it looked for, and a kernel
+that ends because a process died which process that was. Where an image is at another address in every run, as a
+kernel is, `--watch` takes the place as the log names it, the image and an offset in it
+(`--watch ntkrnlmp+0x4fe4e1`), and watches it from when the firmware knows of the image. A place a system comes
+to a million times - the routine every wait of a kernel goes through - is watched for the moment that matters
+with `--watch-after <instructions>`: the watched places stay silent until the program has run for so long. And
+`--watch-if <register>=<value>` keeps them silent wherever the register has another value: the place every
+system call of a kernel returns through is watched for the one call that fails with a given status
+(`--watch ntkrnlmp+0x6c4f55 --watch-if rax=0xc0000022`). `--stop-at-watch` ends the run the first time the
+processor comes to a watched place that is not silent, with the machine as it is in front of the place's
+instruction - which, with `--dump-memory`, is a system at the moment of its error.
+
+A program that has gone quiet is asked what it is busy with by `--sample <instructions>`: every so many
+instructions the log says where the processor is, in which ring, whether as the guest of a hypervisor, and the
+return addresses on its stack (`after 20000018660 instructions the processor is at ntkrnlmp+0x96ec47 in ring 0, as
+the guest of the program's hypervisor, called from: ntkrnlmp+0x96d493, ...`). That is how a kernel that says
+nothing for an hour is found to be checking a registry hive of 200 MB, and not to be waiting for a device. The
+instructions of `--sample`, `--watch-after` and `--max-instructions` are those the processor was given the time
+for: a processor that is halted uses the count up without running any, as the time it waits is over at once.
+
+The tables are ordinary memory of the machine and the services are addresses in it, so a hook works as it does on
+a PC: the program's function is called by whoever calls the service, and calls the firmware's.
+
+## What is not there
+
+- No TPM (TCG, TCG2), no random number generator, no network, and no SMBIOS tables.
+- The display is a frame buffer and the firmware's protocol for it, and no device of the PCI bus: no display
+  adapter is at the place its device path names, and none with registers of its own. It has no EDID, and the
+  console's text is not drawn onto it. The picture is seen when the run is over, as a file.
+- No devices but the interrupt hardware, the power management registers and the PCI bus with its SATA
+  controller: no keyboard controller, no real-time clock, and none of the chipset's other functions. The PCI bus
+  has the configuration space of the two ports alone - 256 bytes for a function, no `MCFG` table and no
+  memory-mapped configuration -, the controller has no message signalled interrupts and no second disk, and the
+  disk has no SMART, no TRIM and no logs. The namespace has no methods. One processor.
+- A Windows boot application (`winload.efi`, `memtest.efi`: PE subsystem 16) is started by the Windows Boot
+  Manager with parameters of its own. The firmware says so and does not start it.
+- Secure boot is a variable: images are not verified, and there are no keys (`PK`, `KEK`, `db`, `dbx`).
+- `SetVirtualAddressMap` moves nothing. An exception the program has no handler for - nor for the general
+  protection fault or the double fault that the processor makes of a missing gate - stops the run and is
+  reported, a page fault with the address that no page is mapped at and the entries of the page tables on the way
+  to it. A processor that is halted with its interrupts off, or with no device that will ever wake it, also ends
+  the run. What the firmware notices it notices at the addresses the firmware's own page tables give: a write
+  that reaches a table or an image through another address of a program's tables is not seen. Once the boot
+  services are left, the memory of the boot programs and of the firmware's interrupt table is the system's, and
+  writes to it are no longer taken for patches; nor are writes to the table of the boot services and to the
+  protocols, which are gone with them. The system table and the runtime services stay, and a function put into
+  their table then is still noticed.
+- After `ExitBootServices` the program runs on in the same machine. The emulated firmware and the emulated
+  Windows are two separate runs: the Windows emulator plays the kernel, and here a kernel is a program that runs.
+- Only the Unicorn backend was tried, and it has to be the Unicorn of this repository: the firmware learns of a
+  `HLT` through a hook that Unicorn does not have upstream.
+
+## How far Windows gets
+
+Windows does not boot in the firmware to where somebody could log on. Its boot chain (Windows 11 26200) runs
+through the boot manager and the loader, starts Windows' own hypervisor, and the kernel starts up under it, finds
+its boot disk, loads the drivers of the system and starts its processes, as far as the partition it was tried with
+has what it asks for - through the Windows subsystem and the graphics kernel, which has the machine's display, to
+`wininit.exe`, `winlogon.exe`, the service control manager and, from a partition of basic data, the services of
+the system: some thirty-five processes. `dwm.exe` starts and is gone again, `winlogon.exe` ends, and the screen
+stays black. Where Windows ends in a bug check on the way, the screen it draws for that is on the display:
+
+- The Windows Boot Manager (`bootmgfw.efi`) starts, sets up its interrupt handlers, finds the disk it was started
+  from, reads the system partition with its own FAT driver and writes its policy variables. On a partition without
+  a store of boot configuration data it shows its screen for that (`File: \EFI\Microsoft\Boot\BCD`, `Status:
+  0xc000000f`). With a store whose loader entry is on the boot device it maps `winload.efi` and starts it.
+- The loader makes its own page tables and calls the firmware from behind them. It reads the system registry and
+the code integrity policies, then the kernel, the HAL and what they import, and every boot driver the registry
+names - some two hundred files - checking the signature of each, and then calls `ExitBootServices` and
+`SetVirtualAddressMap` and jumps into the kernel. On the way it ends with a status for anything that is missing:
+the registry (`0xc000000f` with the file's name), the policy that guards against an older Windows (`0xc0430001`),
+the ACPI tables (`0xc0000225`), a module the kernel imports (`0xc000000f` without a name), a driver whose
+signature is in a catalog that is not there (`0xc0000428`). - Before that hand-over the loader has its hypervisor
+loader (`hvloader.dll`) look at the machine, and reads `hvix64.exe` when the machine is one the hypervisor can
+have. What the loader wants is what a PC with virtualization switched on has: VMX with, among the rest,
+non-maskable interrupts as exits, virtual NMIs, the shadow of the task priority and exits for the descriptor
+tables; the features in CPUID that every such processor has, the virtual-8086 mode extensions among them; memory
+type range registers that are on; and the power management registers of ACPI's fixed hardware in the fixed table.
+Behind the hand-over it launches the hypervisor, whether or not the store of boot configuration data asks for one.
+`hvix64` sets the processor up for itself, measures the APIC's timer against the power management timer - the
+event timer alone is no clock it takes -, looks at VMX again, where a processor with MPX has to load and clear the
+bounds configuration register on the way into a guest and out of it and one with RDRAND to have that as an exit,
+enters VMX operation, and comes back into the loader, which is its guest from there on.
+- The kernel (`ntkrnlmp`) starts as the hypervisor's guest. Its HAL finds the local APIC, the I/O APIC, the event
+  timer and the power management registers in the ACPI tables, and reads the power management timer. The memory
+  manager starts and takes page faults by the thousand; the first system thread runs the second phase of the
+  start-up (`Phase1Initialization`), which reaches the I/O manager and the start of the boot drivers
+  (`IopInitializeBootDrivers`). The hypervisor's own timer interrupt takes the processor out of the guest again
+  and again.
+- The boot drivers find the machine. `acpi.sys` reads the namespace, `pci.sys` scans the bus - through the
+  hypervisor, which keeps the two ports of the configuration space to itself and does the reading (`hvix64+0x25c6e0
+  read 0x29228086 from register 0x0 of the configuration of the SATA controller`) -, and `storahci.sys` takes the
+  controller: it resets it, starts its ports, asks the disk who it is (IDENTIFY DEVICE, and SECURITY FREEZE LOCK,
+  which the disk does not have) and reads with queued commands, each ended by the controller's interrupt. The
+  kernel's own FAT driver mounts the partition - it reads `\`, `\windows`, `\windows\system32` and its `drivers`
+  through the controller and marks the volume as in use in its boot sector - and the boot device is there. The
+  wait that ended a machine without a disk in `INACCESSIBLE_BOOT_DEVICE` (0x7B) is over, and a run gets this far
+  in a few minutes where that wait had taken half an hour.
+- From there on the kernel is stopped by what the partition lacks, not by the machine. With the partition as it
+  was, it looks for the system's DLLs (`PsLocateSystemDlls`) and ends in `PROCESS1_INITIALIZATION_FAILED` (0x6B)
+  with `0xC0000034`: there is no `ntdll.dll`. With `ntdll.dll` there it maps that and goes on to the drivers that
+  start with the system (`IopInitializeSystemDrivers`). Their signatures are in catalogs, which the kernel's code
+  integrity reads from `\windows\system32\CatRoot` through the controller; a driver the system cannot do without
+  whose catalog is not there ends the start-up in `CRITICAL_SERVICE_FAILED` (0x5A) with `0xC0000428` - for
+  `\FileSystem\FileCrypt` (`filecrypt.sys`) on a partition without catalogs, and with the catalogs of
+  `cdrom.sys` and `filecrypt.sys` some twenty drivers later for `\Driver\npsvctrig`.
+- With the catalogs that list the partition's drivers under `CatRoot`, the drivers of the system load - some
+  thirty of them, each read through the controller, and those whose signature is in a catalog held against it -
+  and the kernel starts the first process, the session manager (`smss.exe`, with `ntdll.dll` mapped into it). That
+  process runs in user mode and makes system calls: the processor's own `SYSCALL`, into the kernel that has named
+  itself in the processor's registers. The session manager asks for the registry, and the kernel, which has the
+  `SYSTEM` hive from the loader, looks for the other hives in `\windows\system32\config`. Without them it ends
+  in `BAD_SYSTEM_CONFIG_INFO` (0x74) with `0xC0000034`, from `CmpLoadHiveThread`.
+- With the hives of an installed Windows there, the kernel loads and checks them, and the session manager goes
+  on: it makes the sections of the known DLLs, runs `autochk.exe`, which ends with 0, reads the store of boot
+  configuration data, sets up the crash dump (a second `storahci.sys` with `Diskdump.sys`) and has the kernel
+  load the window manager. A `SOFTWARE` hive of 200 MB that was last reorganized more than a week ago is copied
+  and written back whole first, which is an hour of the run: the copy on the partition was marked as reorganized
+  that day. `win32kbase.sys` loads `win32kbase_rs.sys` by itself, and where that file is missing the start-up
+  ends in `WIN32K_CRITICAL_FAILURE` (0x164, 0x3E).
+- With the window manager started, the session manager starts the Windows subsystem: `csrss.exe` with
+  `csrsrv.dll`, `basesrv.dll`, `winsrv.dll` and `winsrvext.dll`. Where `winsrv.dll` cannot initialize for want of
+  what it needs - fonts, tables for sorting, language resources -, the kernel ends in
+  `FATAL_UNHANDLED_HARD_ERROR` (0x4C) with `0xC0000142`. With all of `System32`, the fonts and the sorting tables
+  there, the subsystem's start-up comes to the graphics kernel: `dxgkrnl.sys`, called from `win32kbase` on the
+  subsystem's thread, waits without a time limit for an event of its own (`KeWaitForSingleObject` from
+  `dxgkrnl+0x19eb82`, with no timeout), and no display driver is loaded. From there on the system is idle - the
+  hypervisor's idle loop, the kernel's timers, and the disk's driver asking the disk how it is (SMART, READ LOG
+  EXT, which the disk does not have) - until the run's instructions are used up. No bug check comes. What the
+  graphics kernel waits for is the driver of the device `ROOT\BasicDisplay` that the registry names:
+  `BasicDisplay.sys`, and with it `BasicRender.sys`, under `System32\DriverStore\FileRepository`, where the
+  partition had nothing. It is not the display it waits for: with the two drivers there, the wait ended on a
+  machine that had no display yet.
+- With the drivers of the driver store there, the graphics kernel goes on (`dxgmms2.sys`, `cdd.dll`) and the
+  session manager starts `wininit.exe` and `winlogon.exe`. The boot manager and the loader have taken the
+  firmware's graphics output before that (`bootmgfw.efi+0x5b28c has the graphics output`), called none of its
+  functions - the display is in the mode they want - and handed the frame buffer on to the kernel.
+  `winlogon.exe` then came to an `IRETQ` in ring 3, by which `ntdll.dll` goes on in a context, and the engine
+  read the frame the instruction takes from the stack as the supervisor would: a page fault with the error code
+  1, which the kernel looked at, found nothing wrong with and returned from, sixteen million times at the one
+  instruction. That was the engine's error and is mended; "What the firmware notices" says how it showed.
+- `wininit.exe` then loads its extension and the keyboard layout and starts `services.exe`. On the partition as
+  it was, that start fails in the side-by-side step of the Windows subsystem: `csrss.exe` loads `sxs.dll` for
+  the new process, and the process is ended with `0xC0150002` (`STATUS_SXS_CANT_GEN_ACTCTX`). `wininit.exe`
+  ends itself with the error 14001, and as it is a critical process the kernel ends in `CRITICAL_PROCESS_DIED`
+  (0xEF), from `PspCatchCriticalBreak` under `NtTerminateProcess`. Windows draws its screen for that onto the
+  machine's display, through the frame buffer the loader handed on - `Your device ran into a problem and needs
+  to restart`, `100% complete`, `Stop Code: CRITICAL_PROCESS_DIED (0xEF)` - and `--dump-screen` has it.
+- What failed there is the partition's: every program depends on the assembly
+  `Microsoft.Windows.SystemCompatible` and through it on others, each in the version the registry names as its
+  winner (`SideBySide\Winners` in the `SOFTWARE` hive), by a manifest under `\Windows\WinSxS\Manifests`. The
+  partition had no such directory; and as its registry and its files are of two installations, the registry's
+  winners are versions the files' store does not have (`1.0.26100.32860` of
+  `Microsoft.Windows.IsolationAutomation`, where the store has `1.0.26100.5074`). With the manifests there and
+  the winners of the scratch registry set to the versions that have one, `services.exe` starts, and after it
+  `lsass.exe`, `fontdrvhost.exe`, `svchost.exe` with the services for Plug and Play and for power, and
+  `upfc.exe`; the service control manager loads the drivers that start with the system's services (`http.sys`,
+  `mrxsmb.sys`, `srv2.sys` and others), and the fonts are read. At some fifty-five billion instructions the
+  system goes idle, without a bug check and with nothing drawn on the display: neither `LogonUI.exe` nor
+  `dwm.exe` was started.
+- That idle system has not crashed and has not hung: every one of its threads waits, and its memory
+  (`--dump-memory`) says what for. `winlogon.exe` waits for the event `TermSrvReadyEvent`, which a service
+  would set. Of the services, those that share the first `svchost.exe` run - `DcomLaunch`, `PlugPlay`, `Power`.
+  `RpcEptMapper` is stopped with the error 5, and everything that depends on it, which is nearly everything, with
+  1068; and a service host that is started all the same (`svchost.exe -k netsvcs`) ends with the status 1 half
+  a second later, because COM's security cannot be set up without the RPC service (`CoInitializeSecurity`, then
+  `ExitProcess(1)`). So nothing sets the event, and the system has nothing left to do.
+  The error 5 is the kernel's: `NtCreateUserProcess` of `svchost.exe -k RPCSS -p` returns
+  `STATUS_ACCESS_DENIED`, in the stage in which the image file is opened - found by ending the run at the first
+  system call that returns that status once the first services run (`--watch-if`, `--stop-at-watch`). The first
+  service host runs as the system; `RpcEptMapper` runs as `NT AUTHORITY\NetworkService`, and the file it is to
+  be started from lies on an EFI system partition, which Windows keeps to the system and to the administrators.
+  It is the machine's disk that is in the way, whose one partition is both: a Windows lives on a partition of
+  basic data.
+- With `--data-partition` the partition is one, and the RPC service starts, and after it the services of the
+  system, each in the `svchost.exe` of its group and under its account - user profiles, group policy, remote
+  desktop, the firewall and the network's among them -, with `dllhost.exe` and `upfc.exe`: some thirty-five
+  processes after a minute and a half of the machine's time. `dwm.exe` is started too, and `WerFault.exe`
+  after it, and `dwm.exe` is gone again; `winlogon.exe` ends with the status 0 twenty seconds after it started;
+  and `LogonUI.exe` is never started. The display stays black. In one run Windows then restarted itself, in
+  order - through its power manager and the hypervisor's reset -, and in another it went idle. Why `dwm.exe`
+  goes, and what makes `winlogon.exe` end, was not looked into.
+- A bug check ends as it does on a PC under Windows' hypervisor. A non-maskable interrupt comes; the interrupt
+  table is one of 32 vectors by then, in which the kernel's debug print (`INT 0x2D`) is a general protection fault
+  (`exception 13 at ... with the error code 0x16a (the gate of vector 0x2d, in an interrupt table of 512 bytes)`);
+  and the hypervisor resets the machine through the reset register the fixed table names, which ends the run (`The
+  program reset the machine at hvix64+0x224178`).
+- Without the interrupt hardware the kernel stopped itself in the HAL's start-up: `HalpInitializeInterrupts`
+  calls `KeBugCheckEx` with `HAL_INITIALIZATION_FAILED` (0x5C) when the ACPI tables name no interrupt controller.
+
+So a bootkit is seen while the boot manager and the loader run, through the hand-over, and while the hypervisor
+and the kernel start up, to the kernel's bug check; what it does there is on the log as far as it calls no service
+- the firmware's services are gone by then - through the registers of the devices it touches, the ports, the model
+specific registers, the interrupts and the exceptions. The kernel's own data is not looked at, nor what the
+hypervisor keeps of its guest.
+
+The partition this was tried with is not part of Arctic: a directory with the boot manager, a store made as below,
+the `SYSTEM` hive of an installed Windows under `\windows\system32\config`, and from a Windows 11 of the same
+build `winload.efi`, the kernel with what it imports, the files of `System32\CodeIntegrity` with its active
+policies, the code pages, and `System32\drivers`; and for the hypervisor `hvloader.dll`, `hvix64.exe`,
+`kdstub.dll` and what else the loader reads with them. The hive and the files were not of one installation, which
+the loader takes as long as the hive names no driver it cannot do without. For the steps behind the boot disk the
+partition got, one after the other, `ntdll.dll` and `smss.exe`; under `System32\CatRoot` the catalogs of that
+Windows that list its drivers; the other hives of the installation the `SYSTEM` hive is from; all the files of
+`System32`, the fonts and the sorting tables of that Windows, with the catalogs that list them; the drivers the
+`SYSTEM` hive names under `System32\DriverStore\FileRepository`; and the manifests of that Windows'
+side-by-side store, with the winners in a copy of the `SOFTWARE` hive set to them - 40,000 files and 3.9 GiB in
+the end, on a machine of 3 GiB (`--memory 3072`). A run to where the services are up is some sixty-five billion
+instructions and twenty-five minutes.
+
+What the system does in such a run was read from its memory with scripts that are not part of Arctic either:
+they find the kernel's page tables by the entry that leads to itself, take the layouts of the kernel's structures
+from its symbol file, and walk the processes and their threads - the state of each, what it waits for and until
+when, the system call it is in, and the return addresses on its kernel and its user stack, named by the kernel's
+symbols and by what the system's DLLs export.
+
+## A store of boot configuration data without admin rights
+
+The boot manager wants `\EFI\Microsoft\Boot\BCD`, a registry hive, on the system partition. `bcdedit` writes one
+and needs elevation even for a file. `src/tools/bcd_tool.py` reads a store (`dump`) and writes a copy whose loader
+entries are on the device the boot manager was started from (`boot`), which is what the firmware's one partition
+can serve: the store of Windows' install media (`C:\Windows\Boot\DVD\EFI\BCD`) names
+`\windows\system32\boot\winload.efi` on a ramdisk, and its copy names the same path on the system partition.
+`set` writes a copy with other bytes in an element: `set <store> <output> 26000022 00` turns off the Windows PE
+mode of that entry, in which the loader takes along drivers of the install media that an installed Windows signs
+by catalog.
+
+## Trying it
+
+`src/samples/efi-samples` has three EFI images built with the regular MSVC toolchain, without the C runtime:
+
+- `efi-test-app.efi` asks the firmware for what the specification says a boot program gets and prints `PASS` or
+  `FAIL` for each of its answers.
+- `efi-test-child.efi` is the image the others load.
+- `efi-hook-sample.efi` does, harmlessly, what a boot program does to take hold of the next one: it replaces
+  `LoadImage` and `ExitBootServices` with functions of its own that count their calls and pass them on, loads the
+  child and writes into its code section before starting it, allocates runtime memory, writes a variable and
+  leaves the boot services.
+
+`efi-test-app.efi` also holds the disk to itself: the partition table with its CRC32s, the partition where the
+table says it is, and a file read through the allocation table of the FAT32 volume against the same file read
+through the file protocol; and the processor: paging on, an address mapped to itself, a page reached through
+tables of the program's own, the time stamp counter against `Stall`; and the machine: the memory map of a PC,
+memory that is there without having been allocated, the ACPI tables from the root pointer down with their
+checksums and the kinds of memory they lie in, and its own processor in the APIC table under the number CPUID
+gives it; and the interrupt hardware: the local APIC enabled at its address under the processor's number and the
+I/O APIC with its version, a breakpoint that goes to a handler of the program's own and comes back, a page fault
+whose handler gets the address and the error code and puts the missing page in so that the write goes through, the
+APIC's timer counting down and interrupting once, the event timer counting the millisecond `Stall` takes, and the
+event timer interrupting through the line of the I/O APIC it was given, an interrupt the processor sends itself,
+and the task priority holding one back; and what came to the machine later, each against something that is not
+itself: the power management registers and their timer, the reset register, `SYSCALL` off and on, a vector
+without a gate, a copy of the image where nobody allocated memory, the PCI bus and its SATA controller against
+the firmware's own disk, the display's protocol against its frame buffer, and code in ring 3 - there and back
+through a gate onto the stack the task state segment names, and with an `IRETQ` of its own while supervisor mode
+access prevention is on. That makes 116 answers on either processor. The program is a small
+hypervisor as well, and holds the processor's virtualization to its manual. On the AMD processor seven more
+answers are about SVM: the enable bit, a guest whose `CPUID` comes out with the address behind it and that goes on
+with the hypervisor's answer to its `VMMCALL`, an intercepted exception, a nested page fault that is repaired, an
+`OUT` of the guest's kernel to a port of the hypervisor's map, and the timer's interrupt taking the processor out
+of a guest that spins. On the Intel processor nineteen more are about VMX: `VMXON` on a processor whose firmware has
+allowed it; a control structure that keeps what is written to it and refuses a field it does not have; a guest
+entered with `VMLAUNCH` whose `CPUID` comes out with the length of the instruction; the guest going on after
+`VMRESUME` with the hypervisor's answer to its `VMCALL`; an exception from the exception bitmap; a violation of
+the extended page tables that is repaired; a register loaded for the guest, stored when it is left and loaded
+again for the hypervisor; a write of CR3, an `OUT`, an `RDMSR` and a `HLT` of the guest's kernel coming out one
+after the other, each with what it was and its length; the timer's interrupt taking the processor out of a guest
+that spins with interrupts off; the same with the interrupt acknowledged on the way out; an interrupt the
+hypervisor hands the guest with the entry, which the guest's handler gets; an `INT n` of the guest whose delivery
+faults, which comes out with the interrupt that was on its way and reaches the guest's handler when it is handed in
+again; a non-maskable interrupt going to the guest's handler, coming out where the hypervisor asked for it, and
+as a virtual one with its window; the shadow of the task priority; the exits for the descriptor tables and for
+`RDRAND`; and the bounds configuration register, loaded and saved. That makes 123 answers on the AMD processor and
+135 on the Intel processor.
+
+`uefi-emulator-test` runs them: the first must pass every check with nothing noticed but the two images it loads,
+the one block it writes and the three interrupt vectors it takes, and for the second the firmware must have
+noticed each of the seven things, in the order they were done. One test runs the first program on either processor
+and expects its 135 and its 123 answers. More tests hold the firmware to what it says of a run: the entry points
+of the two copies of the child are watched and must be come to once each, in the order the copies are started; the
+sector of the disk that begins as a file of the host does must be that file's, the root directory's sector the
+root's, and the sectors in front of the partition and of its file system nobody's; and the display must show 1024
+by 768 black pixels after a program that draws nothing, and after the test program, in the mode that one set, the
+1200 pixels of the rectangle it filled through the firmware and the one pixel it wrote into the frame buffer.
+Three more are about what a run can be asked: the machine's memory, read at the address an image was loaded at,
+begins as the image's file does, has every bit set where a PC has no memory, and ends where the machine's does; a
+watched place ends the run the first time the processor comes to it, or - at the entry point of an image, where
+RCX is the image's handle - the first time a register has the value asked for, and not at all where it never
+has; and the partition table says basic data where that was asked for, with the image started from the
+partition as before.
+
+The disk was also held to two readers not written here: 7-Zip reads the partition table and the FAT32 volume of a
+dumped disk and extracts its files, long names and all, byte for byte as they are on the host; and the Windows
+Boot Manager finds and reads the volume.

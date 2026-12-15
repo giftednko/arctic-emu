@@ -1,0 +1,990 @@
+#pragma once
+
+#include <array>
+#include <compare>
+#include <cstdint>
+#include <cstring>
+#include <string_view>
+
+// The tables, protocols and constants of the UEFI specification (2.10) that the emulated firmware hands to a boot
+// program, as they lie in memory on x64.
+
+namespace sogen::uefi
+{
+    struct guid
+    {
+        uint32_t data1{};
+        uint16_t data2{};
+        uint16_t data3{};
+        std::array<uint8_t, 8> data4{};
+
+        constexpr guid() = default;
+
+        constexpr guid(const uint32_t first, const uint16_t second, const uint16_t third, const std::array<uint8_t, 8>& rest)
+            : data1(first),
+              data2(second),
+              data3(third),
+              data4(rest)
+        {
+        }
+
+        auto operator<=>(const guid&) const = default;
+    };
+
+    static_assert(sizeof(guid) == 16);
+
+    using status = uint64_t;
+
+    constexpr status error_bit = 0x8000000000000000ULL;
+    constexpr status success = 0;
+    constexpr status load_error = error_bit | 1;
+    constexpr status invalid_parameter = error_bit | 2;
+    constexpr status unsupported = error_bit | 3;
+    constexpr status bad_buffer_size = error_bit | 4;
+    constexpr status buffer_too_small = error_bit | 5;
+    constexpr status not_ready = error_bit | 6;
+    constexpr status device_error = error_bit | 7;
+    constexpr status write_protected = error_bit | 8;
+    constexpr status out_of_resources = error_bit | 9;
+    constexpr status no_media = error_bit | 12;
+    constexpr status media_changed = error_bit | 13;
+    constexpr status not_found = error_bit | 14;
+    constexpr status access_denied = error_bit | 15;
+    constexpr status timeout = error_bit | 18;
+    constexpr status not_started = error_bit | 19;
+    constexpr status already_started = error_bit | 20;
+    constexpr status aborted = error_bit | 21;
+    constexpr status security_violation = error_bit | 26;
+    constexpr status end_of_file = error_bit | 31;
+
+    constexpr uint64_t page_size = 0x1000;
+
+    enum class memory_type : uint32_t
+    {
+        reserved_memory = 0,
+        loader_code = 1,
+        loader_data = 2,
+        boot_services_code = 3,
+        boot_services_data = 4,
+        runtime_services_code = 5,
+        runtime_services_data = 6,
+        conventional_memory = 7,
+        unusable_memory = 8,
+        acpi_reclaim_memory = 9,
+        acpi_memory_nvs = 10,
+        memory_mapped_io = 11,
+        memory_mapped_io_port_space = 12,
+        pal_code = 13,
+        persistent_memory = 14,
+    };
+
+    using enum memory_type;
+    constexpr uint32_t memory_type_count = 15;
+
+    // AllocatePages
+    constexpr uint32_t allocate_any_pages = 0;
+    constexpr uint32_t allocate_max_address = 1;
+    constexpr uint32_t allocate_address = 2;
+
+    // EFI_MEMORY_DESCRIPTOR. The firmware reports a descriptor size larger than the structure, as real firmware
+    // does, so that a program steps through the map by the size it is told.
+    namespace memory_descriptor
+    {
+        constexpr uint64_t type = 0x00;
+        constexpr uint64_t physical_start = 0x08;
+        constexpr uint64_t virtual_start = 0x10;
+        constexpr uint64_t number_of_pages = 0x18;
+        constexpr uint64_t attribute = 0x20;
+        constexpr uint64_t reported_size = 0x30;
+        constexpr uint32_t version = 1;
+    }
+
+    constexpr uint64_t memory_wb = 0x8;
+    constexpr uint64_t memory_runtime = 0x8000000000000000ULL;
+
+    // EFI_TABLE_HEADER
+    namespace table_header
+    {
+        constexpr uint64_t signature = 0x00;
+        constexpr uint64_t revision = 0x08;
+        constexpr uint64_t header_size = 0x0C;
+        constexpr uint64_t crc32 = 0x10;
+        constexpr uint64_t size = 0x18;
+    }
+
+    constexpr uint32_t specification_revision = (2U << 16) | 100;
+
+    namespace system_table
+    {
+        constexpr uint64_t signature = 0x5453595320494249ULL;
+        constexpr uint64_t firmware_vendor = 0x18;
+        constexpr uint64_t firmware_revision = 0x20;
+        constexpr uint64_t console_in_handle = 0x28;
+        constexpr uint64_t con_in = 0x30;
+        constexpr uint64_t console_out_handle = 0x38;
+        constexpr uint64_t con_out = 0x40;
+        constexpr uint64_t standard_error_handle = 0x48;
+        constexpr uint64_t std_err = 0x50;
+        constexpr uint64_t runtime_services = 0x58;
+        constexpr uint64_t boot_services = 0x60;
+        constexpr uint64_t number_of_table_entries = 0x68;
+        constexpr uint64_t configuration_table = 0x70;
+        constexpr uint64_t size = 0x78;
+    }
+
+    // EFI_CONFIGURATION_TABLE
+    namespace configuration_table
+    {
+        constexpr uint64_t vendor_guid = 0x00;
+        constexpr uint64_t vendor_table = 0x10;
+        constexpr uint64_t size = 0x18;
+    }
+
+    // The ACPI tables, as the ACPI specification 6.3 lays them out in its chapter 5.
+    namespace acpi
+    {
+        constexpr std::string_view oem_id{"ARCTIC"};
+        constexpr std::string_view oem_table_id{"ARCTIC  "};
+        constexpr std::string_view creator_id{"ARCT"};
+        constexpr uint8_t definition_block_revision = 2;
+
+        // The root system description pointer. Its first checksum covers the 20 bytes ACPI 1.0 knew.
+        namespace rsdp
+        {
+            constexpr uint64_t signature = 0x00;
+            constexpr uint64_t checksum = 0x08;
+            constexpr uint64_t oem_id = 0x09;
+            constexpr uint64_t revision = 0x0F;
+            constexpr uint64_t rsdt_address = 0x10;
+            constexpr uint64_t first_size = 0x14;
+            constexpr uint64_t length = 0x14;
+            constexpr uint64_t xsdt_address = 0x18;
+            constexpr uint64_t extended_checksum = 0x20;
+            constexpr uint64_t size = 0x24;
+            constexpr uint8_t current_revision = 2;
+        }
+
+        // The header every description table begins with.
+        namespace header
+        {
+            constexpr uint64_t signature = 0x00;
+            constexpr uint64_t length = 0x04;
+            constexpr uint64_t revision = 0x08;
+            constexpr uint64_t checksum = 0x09;
+            constexpr uint64_t oem_id = 0x0A;
+            constexpr uint64_t oem_table_id = 0x10;
+            constexpr uint64_t oem_revision = 0x18;
+            constexpr uint64_t creator_id = 0x1C;
+            constexpr uint64_t creator_revision = 0x20;
+            constexpr uint64_t size = 0x24;
+        }
+
+        // The fixed description table ("FACP")
+        namespace fadt
+        {
+            constexpr uint64_t firmware_ctrl = 0x24;
+            constexpr uint64_t dsdt = 0x28;
+            constexpr uint64_t sci_interrupt = 0x2E;
+            constexpr uint64_t pm1a_event_block = 0x38;
+            constexpr uint64_t pm1a_control_block = 0x40;
+            constexpr uint64_t pm_timer_block = 0x4C;
+            constexpr uint64_t pm1_event_length = 0x58;
+            constexpr uint64_t pm1_control_length = 0x59;
+            constexpr uint64_t pm_timer_length = 0x5B;
+            constexpr uint64_t iapc_boot_arch = 0x6D;
+            constexpr uint64_t flags = 0x70;
+            constexpr uint64_t reset_register = 0x74;
+            constexpr uint64_t reset_value = 0x80;
+            constexpr uint64_t minor_version = 0x83;
+            constexpr uint64_t x_dsdt = 0x8C;
+            constexpr uint64_t x_pm1a_event_block = 0x94;
+            constexpr uint64_t x_pm1a_control_block = 0xAC;
+            constexpr uint64_t x_pm_timer_block = 0xD0;
+            constexpr uint64_t size = 0x114;
+            constexpr uint8_t revision = 6;
+            constexpr uint8_t minor_revision = 3;
+
+            constexpr uint32_t wbinvd = 1U << 0;
+            constexpr uint32_t proc_c1 = 1U << 2;
+            // No button of the fixed hardware for power, and none for sleep.
+            constexpr uint32_t no_power_button = 1U << 4;
+            constexpr uint32_t no_sleep_button = 1U << 5;
+            constexpr uint32_t timer_of_32_bits = 1U << 8;
+            constexpr uint32_t reset_register_supported = 1U << 10;
+
+            constexpr uint16_t vga_not_present = 1U << 2;
+            constexpr uint16_t msi_not_supported = 1U << 3;
+            constexpr uint16_t cmos_rtc_not_present = 1U << 5;
+        }
+
+        // How a table names a register: the kind of address space, the width and the offset of the register in
+        // bits, the size of an access, and the address.
+        namespace generic_address
+        {
+            constexpr uint64_t space = 0x00;
+            constexpr uint64_t bit_width = 0x01;
+            constexpr uint64_t access_size = 0x03;
+            constexpr uint64_t address = 0x04;
+            constexpr uint8_t ports = 1;
+            constexpr uint8_t bytes = 1;
+            constexpr uint8_t words = 2;
+            constexpr uint8_t double_words = 3;
+        }
+
+        // The multiple APIC description table ("APIC") and its entry for the local APIC of a processor
+        namespace madt
+        {
+            constexpr uint64_t local_apic_address = 0x24;
+            constexpr uint64_t flags = 0x28;
+            constexpr uint64_t size = 0x2C;
+            constexpr uint8_t revision = 5;
+            constexpr uint32_t default_local_apic_address = 0xFEE00000;
+
+            namespace local_apic
+            {
+                constexpr uint64_t type = 0x00;
+                constexpr uint64_t length = 0x01;
+                constexpr uint64_t processor_uid = 0x02;
+                constexpr uint64_t apic_id = 0x03;
+                constexpr uint64_t flags = 0x04;
+                constexpr uint64_t size = 0x08;
+                constexpr uint8_t type_value = 0;
+                constexpr uint32_t enabled = 1;
+            }
+
+            // The entry for an I/O APIC, whose first line is the global system interrupt of its base.
+            namespace io_apic
+            {
+                constexpr uint64_t type = 0x00;
+                constexpr uint64_t length = 0x01;
+                constexpr uint64_t id = 0x02;
+                constexpr uint64_t address = 0x04;
+                constexpr uint64_t interrupt_base = 0x08;
+                constexpr uint64_t size = 0x0C;
+                constexpr uint8_t type_value = 1;
+            }
+
+            // The entry for a line of the PC's old interrupt controller that is not an edge of its own number:
+            // the line, the global system interrupt it is, and how it signals.
+            namespace interrupt_override
+            {
+                constexpr uint64_t type = 0x00;
+                constexpr uint64_t length = 0x01;
+                constexpr uint64_t source = 0x03;
+                constexpr uint64_t interrupt = 0x04;
+                constexpr uint64_t flags = 0x08;
+                constexpr uint64_t size = 0x0A;
+                constexpr uint8_t type_value = 2;
+                constexpr uint16_t level_active_high = 0xD;
+            }
+        }
+
+        // The table of the high precision event timer ("HPET"), which names the timer's registers by a generic
+        // address: the kind of address space, three bytes of widths, and the address.
+        namespace hpet
+        {
+            constexpr uint64_t block_id = 0x24;
+            constexpr uint64_t address_space = 0x28;
+            constexpr uint64_t register_bits = 0x29;
+            constexpr uint64_t address = 0x2C;
+            constexpr uint64_t number = 0x34;
+            constexpr uint64_t minimum_tick = 0x35;
+            constexpr uint64_t size = 0x38;
+            constexpr uint8_t revision = 1;
+        }
+
+        // The firmware's control structure ("FACS")
+        namespace facs
+        {
+            constexpr uint64_t signature = 0x00;
+            constexpr uint64_t length = 0x04;
+            constexpr uint64_t version = 0x20;
+            constexpr uint64_t size = 0x40;
+            constexpr uint8_t current_version = 2;
+        }
+    }
+
+    // The machine's time is counted in nanoseconds, and its time stamp counter makes three ticks in each.
+    constexpr uint64_t timestamp_ticks_per_nanosecond = 3;
+
+    // The registers of the local APIC, as the Intel manual has them (volume 3, "Local APIC").
+    namespace apic
+    {
+        constexpr uint64_t address = 0xFEE00000;
+        constexpr uint64_t id = 0x20;
+        constexpr uint64_t version = 0x30;
+        constexpr uint64_t task_priority = 0x80;
+        constexpr uint64_t processor_priority = 0xA0;
+        constexpr uint64_t end_of_interrupt = 0xB0;
+        constexpr uint64_t logical_destination = 0xD0;
+        constexpr uint64_t destination_format = 0xE0;
+        constexpr uint64_t spurious = 0xF0;
+        constexpr uint64_t in_service = 0x100;
+        constexpr uint64_t requested = 0x200;
+        constexpr uint64_t error_status = 0x280;
+        constexpr uint64_t lvt_machine_check = 0x2F0;
+        constexpr uint64_t command_low = 0x300;
+        constexpr uint64_t command_high = 0x310;
+        constexpr uint64_t lvt_timer = 0x320;
+        constexpr uint64_t lvt_thermal = 0x330;
+        constexpr uint64_t lvt_performance = 0x340;
+        constexpr uint64_t lvt_lint0 = 0x350;
+        constexpr uint64_t lvt_lint1 = 0x360;
+        constexpr uint64_t lvt_error = 0x370;
+        constexpr uint64_t initial_count = 0x380;
+        constexpr uint64_t current_count = 0x390;
+        constexpr uint64_t divide = 0x3E0;
+        // Version 0x15 with seven entries in the local vector table.
+        constexpr uint32_t version_value = 0x00060015;
+    }
+
+    // The I/O APIC: a register that selects and a window to what is selected (Intel 82093AA).
+    namespace io_apic
+    {
+        constexpr uint64_t address = 0xFEC00000;
+        constexpr uint64_t select = 0x00;
+        constexpr uint64_t window = 0x10;
+        constexpr uint32_t id = 0;
+        constexpr uint32_t version = 1;
+        constexpr uint32_t first_redirection = 0x10;
+        constexpr size_t lines = 24;
+        constexpr uint8_t the_id = 1;
+        // Version 0x20, and the number of the last line.
+        constexpr uint32_t version_value = 0x00170020;
+    }
+
+    // The high precision event timer (IA-PC HPET specification 1.0a).
+    namespace hpet
+    {
+        constexpr uint64_t address = 0xFED00000;
+        constexpr uint64_t capabilities = 0x000;
+        constexpr uint64_t configuration = 0x010;
+        constexpr uint64_t interrupt_status = 0x020;
+        constexpr uint64_t main_counter = 0x0F0;
+        constexpr uint64_t first_timer = 0x100;
+        constexpr uint64_t timer_size = 0x20;
+        constexpr uint64_t timer_configuration = 0x00;
+        constexpr uint64_t timer_comparator = 0x08;
+        constexpr size_t timers = 3;
+        constexpr uint64_t nanoseconds_per_tick = 10;
+        // Revision 1, the number of the last timer, a counter of 64 bits, the legacy routes, a vendor, and in the
+        // upper half the period of a tick in femtoseconds.
+        constexpr uint64_t capabilities_value =
+            (nanoseconds_per_tick * 1'000'000 << 32) | (0x8086ULL << 16) | 0x8000 | 0x2000 | ((timers - 1) << 8) | 1;
+        // A timer can be periodic and has 64 bits; the upper half says which lines of the I/O APIC it can take.
+        constexpr uint64_t timer_capabilities = (0x00FFFFFCULL << 32) | 0x30;
+        constexpr uint64_t timer_writable = 0x3F4E;
+    }
+
+    // The power management registers of ACPI's fixed hardware (ACPI 6.5, 4.8.1), at the ports the chipset of a PC
+    // has them at: the events that have happened, the events that interrupt, the control register, and a timer of
+    // 32 bits that counts 3.579545 MHz.
+    namespace power
+    {
+        constexpr uint16_t base = 0x1800;
+        constexpr uint16_t status = 0x0;
+        constexpr uint16_t enable = 0x2;
+        constexpr uint16_t control = 0x4;
+        constexpr uint16_t timer = 0x8;
+        constexpr uint16_t size = 0xC;
+        constexpr uint64_t timer_frequency = 3'579'545;
+        // The event of the timer: the highest bit of its counter has changed.
+        constexpr uint16_t timer_event = 0x0001;
+        // The timer, the global lock, the two buttons and the alarm of the clock; a status register also has the bus
+        // master and the wake.
+        constexpr uint16_t enable_bits = 0x0721;
+        constexpr uint16_t status_bits = 0x8731;
+        // The control register: ACPI's interrupt is on, which it always is here; the reload of the bus master; the
+        // type of sleep and the bit that begins it.
+        constexpr uint16_t interrupt_enabled = 0x0001;
+        constexpr uint16_t control_bits = 0x1C02;
+        constexpr uint16_t sleep_type_shift = 10;
+        constexpr uint16_t sleep_enable = 0x2000;
+        // The line of ACPI's interrupt, a level.
+        constexpr uint32_t interrupt_line = 9;
+        // The chipset's reset control, a register of one byte between the two ports of the PCI configuration space:
+        // the machine is reset when the bit for the processor goes from 0 to 1, a hard reset where the bit for the
+        // system is set. The fixed table names the register with the value for that.
+        constexpr uint16_t reset_port = 0xCF9;
+        constexpr uint8_t reset_system = 0x02;
+        constexpr uint8_t reset_processor = 0x04;
+        constexpr uint8_t reset_bits = 0x0E;
+        constexpr uint8_t reset_value = 0x06;
+    }
+
+    // The PCI bus of the machine: the configuration space of its devices behind the two ports of the first
+    // configuration mechanism (PCI Local Bus Specification 3.0, 3.2.2.3.2). On it are a host bridge, the chipset's
+    // bridge to the devices of the old PC, and the chipset's SATA controller.
+    namespace pci
+    {
+        constexpr uint16_t address_port = 0xCF8;
+        constexpr uint16_t data_port = 0xCFC;
+        constexpr uint32_t address_enabled = 0x80000000;
+        constexpr size_t configuration_size = 0x100;
+
+        constexpr size_t vendor_id = 0x00;
+        constexpr size_t device_id = 0x02;
+        constexpr size_t command = 0x04;
+        constexpr size_t status = 0x06;
+        constexpr size_t revision = 0x08;
+        constexpr size_t interface = 0x09;
+        constexpr size_t subclass = 0x0A;
+        constexpr size_t base_class = 0x0B;
+        constexpr size_t cache_line_size = 0x0C;
+        constexpr size_t latency_timer = 0x0D;
+        constexpr size_t header_type = 0x0E;
+        constexpr size_t subsystem_vendor = 0x2C;
+        constexpr size_t subsystem = 0x2E;
+        constexpr size_t interrupt_line = 0x3C;
+        constexpr size_t interrupt_pin = 0x3D;
+        // The command register: ports, memory, bus mastering, and the interrupt pin off.
+        constexpr uint16_t memory_enabled = 0x2;
+        constexpr uint16_t master_enabled = 0x4;
+        constexpr uint16_t interrupt_disabled = 0x400;
+        constexpr uint16_t command_bits = 0x407;
+        constexpr uint16_t interrupt_pending = 0x8;
+
+        constexpr uint16_t intel = 0x8086;
+        constexpr uint8_t bridge_device = 0;
+        constexpr uint16_t bridge_id = 0x29C0;
+        constexpr uint8_t storage_device = 0x1F;
+        constexpr uint16_t old_devices_id = 0x2918;
+        constexpr uint8_t storage_function = 2;
+        constexpr uint16_t storage_id = 0x2922;
+        // The controller's registers are behind its sixth base address register: 2 KiB of the memory the bus hands
+        // its devices, which lies behind the machine's own memory and ends below the APICs.
+        constexpr size_t storage_base_register = 0x24;
+        constexpr uint64_t storage_registers = 0xFEBF0000;
+        constexpr uint64_t storage_registers_size = 0x800;
+        constexpr uint64_t memory_window_top = 0xFEBFFFFF;
+        // Its interrupt is pin A, which the ACPI tables lead to this line of the I/O APIC.
+        constexpr uint32_t storage_interrupt_line = 16;
+    }
+
+    // The registers of the SATA controller (Serial ATA AHCI 1.3.1): those of the controller, and from 0x100 on those
+    // of each port.
+    namespace ahci
+    {
+        constexpr size_t ports = 6;
+        constexpr uint16_t slots = 32;
+
+        constexpr uint64_t capabilities = 0x00;
+        constexpr uint64_t control = 0x04;
+        constexpr uint64_t interrupt_status = 0x08;
+        constexpr uint64_t ports_implemented = 0x0C;
+        constexpr uint64_t version = 0x10;
+        constexpr uint64_t first_port = 0x100;
+        constexpr uint64_t port_size = 0x80;
+        // Addresses of 64 bits, queued commands, 6 Gbit/s, AHCI only, 32 commands to a port, six ports.
+        constexpr uint32_t capabilities_value = 0xC1349F05;
+        constexpr uint32_t version_value = 0x00010301;
+        constexpr uint32_t controller_reset = 0x1;
+        constexpr uint32_t interrupts_enabled = 0x2;
+        constexpr uint32_t controller_enabled = 0x80000000;
+
+        constexpr uint64_t command_list = 0x00;
+        constexpr uint64_t command_list_high = 0x04;
+        constexpr uint64_t received = 0x08;
+        constexpr uint64_t received_high = 0x0C;
+        constexpr uint64_t port_status = 0x10;
+        constexpr uint64_t port_enable = 0x14;
+        constexpr uint64_t port_command = 0x18;
+        constexpr uint64_t task_file = 0x20;
+        constexpr uint64_t signature = 0x24;
+        constexpr uint64_t link_status = 0x28;
+        constexpr uint64_t link_control = 0x2C;
+        constexpr uint64_t link_error = 0x30;
+        constexpr uint64_t active = 0x34;
+        constexpr uint64_t issued = 0x38;
+
+        // A port's command register: its two engines, started and running, and the command it works on.
+        constexpr uint32_t started = 0x1;
+        constexpr uint32_t spun_up = 0x2;
+        constexpr uint32_t powered = 0x4;
+        constexpr uint32_t clears_busy = 0x8;
+        constexpr uint32_t receives = 0x10;
+        constexpr uint32_t current_slot = 0x1F00;
+        constexpr uint32_t current_slot_shift = 8;
+        constexpr uint32_t receiving = 0x4000;
+        constexpr uint32_t running = 0x8000;
+        // What a port tells its system: an answer of the disk in one of three forms, a change of the link, an
+        // address that is no memory, a command that failed.
+        constexpr uint32_t register_received = 0x1;
+        constexpr uint32_t setup_received = 0x2;
+        constexpr uint32_t bits_received = 0x8;
+        constexpr uint32_t connect_changed = 0x40;
+        constexpr uint32_t link_state_changed = 0x400000;
+        constexpr uint32_t bus_error = 0x20000000;
+        constexpr uint32_t task_file_error = 0x40000000;
+        constexpr uint32_t port_enable_bits = 0xFDC000FF;
+
+        // The link: a disk is there and talks at the third generation's speed; the field of the control register
+        // that resets it; what the error register keeps of a link that came up.
+        constexpr uint32_t link_up = 0x133;
+        constexpr uint32_t link_detect = 0xF;
+        constexpr uint32_t link_reset = 0x1;
+        constexpr uint32_t link_changed = 0x00010000;
+        constexpr uint32_t link_exchanged = 0x04000000;
+        constexpr uint32_t disk_signature = 0x00000101;
+        constexpr uint32_t no_signature = 0xFFFFFFFF;
+        constexpr uint32_t reset_task_file = 0x0150;
+        constexpr uint32_t no_task_file = 0x7F;
+
+        // The frames a controller and a disk exchange, and where a port keeps the three it receives.
+        constexpr uint8_t host_to_device = 0x27;
+        constexpr uint8_t device_to_host = 0x34;
+        constexpr uint8_t setup = 0x5F;
+        constexpr uint8_t device_bits = 0xA1;
+        constexpr uint8_t is_command = 0x80;
+        constexpr uint64_t setup_fis = 0x20;
+        constexpr uint64_t register_fis = 0x40;
+        constexpr uint64_t bits_fis = 0x58;
+        // A command's header in the list, and in its table the regions of memory behind the frame.
+        constexpr size_t header_size = 0x20;
+        constexpr uint64_t first_region = 0x80;
+    }
+
+    // The commands of a SATA disk (ACS-3) and the bits of its status.
+    namespace ata
+    {
+        constexpr uint8_t read_sectors = 0x20;
+        constexpr uint8_t read_sectors_ext = 0x24;
+        constexpr uint8_t read_dma_ext = 0x25;
+        constexpr uint8_t write_sectors = 0x30;
+        constexpr uint8_t write_sectors_ext = 0x34;
+        constexpr uint8_t write_dma_ext = 0x35;
+        constexpr uint8_t write_dma_fua_ext = 0x3D;
+        constexpr uint8_t verify = 0x40;
+        constexpr uint8_t verify_ext = 0x42;
+        constexpr uint8_t read_queued = 0x60;
+        constexpr uint8_t write_queued = 0x61;
+        constexpr uint8_t read_dma = 0xC8;
+        constexpr uint8_t write_dma = 0xCA;
+        constexpr uint8_t standby_immediate = 0xE0;
+        constexpr uint8_t idle_immediate = 0xE1;
+        constexpr uint8_t standby = 0xE2;
+        constexpr uint8_t idle = 0xE3;
+        constexpr uint8_t check_power = 0xE5;
+        constexpr uint8_t sleep = 0xE6;
+        constexpr uint8_t flush = 0xE7;
+        constexpr uint8_t flush_ext = 0xEA;
+        constexpr uint8_t identify = 0xEC;
+        constexpr uint8_t set_features = 0xEF;
+
+        constexpr uint8_t failed = 0x01;
+        constexpr uint8_t data_request = 0x08;
+        constexpr uint8_t seek_complete = 0x10;
+        constexpr uint8_t ready = 0x40;
+        constexpr uint8_t busy = 0x80;
+        constexpr uint8_t aborted = 0x04;
+        constexpr uint8_t uncorrectable = 0x40;
+        constexpr uint8_t software_reset = 0x04;
+    }
+
+    // The width of a physical address of the processor, as CPUID has it.
+    constexpr uint64_t physical_address_bits = 40;
+
+    namespace msr
+    {
+        constexpr uint32_t timestamp_counter = 0x10;
+        constexpr uint32_t apic_base = 0x1B;
+        constexpr uint32_t feature_control = 0x3A;
+        constexpr uint64_t feature_control_locked = 1;
+        constexpr uint64_t vmx_allowed = 4;
+        // The memory type range registers: the first variable range, the fixed ranges of the first 512 KiB and of
+        // the 128 KiB behind them, and the register that turns them on and has the type of everything else.
+        constexpr uint32_t variable_range_base = 0x200;
+        constexpr uint32_t variable_range_mask = 0x201;
+        constexpr uint32_t fixed_ranges_64k = 0x250;
+        constexpr uint32_t fixed_ranges_16k = 0x258;
+        constexpr uint32_t default_memory_type = 0x2FF;
+        constexpr uint64_t uncacheable = 0;
+        constexpr uint64_t write_back = 6;
+        constexpr uint64_t every_range_write_back = 0x0606060606060606;
+        constexpr uint64_t range_valid = 0x800;
+        constexpr uint64_t fixed_ranges_enabled = 0x400;
+        constexpr uint64_t ranges_enabled = 0x800;
+        constexpr uint32_t timestamp_deadline = 0x6E0;
+        constexpr uint64_t apic_boot_processor = 0x100;
+        constexpr uint64_t apic_enabled = 0x800;
+    }
+
+    namespace boot_services
+    {
+        constexpr uint64_t signature = 0x56524553544f4f42ULL;
+        constexpr uint64_t first_service = 0x18;
+        constexpr uint64_t size = 0x178;
+
+        // The services in the order of the table, which is the order of their slots from first_service on.
+        constexpr std::array<std::string_view, 44> names{
+            "RaiseTPL",
+            "RestoreTPL",
+            "AllocatePages",
+            "FreePages",
+            "GetMemoryMap",
+            "AllocatePool",
+            "FreePool",
+            "CreateEvent",
+            "SetTimer",
+            "WaitForEvent",
+            "SignalEvent",
+            "CloseEvent",
+            "CheckEvent",
+            "InstallProtocolInterface",
+            "ReinstallProtocolInterface",
+            "UninstallProtocolInterface",
+            "HandleProtocol",
+            "Reserved",
+            "RegisterProtocolNotify",
+            "LocateHandle",
+            "LocateDevicePath",
+            "InstallConfigurationTable",
+            "LoadImage",
+            "StartImage",
+            "Exit",
+            "UnloadImage",
+            "ExitBootServices",
+            "GetNextMonotonicCount",
+            "Stall",
+            "SetWatchdogTimer",
+            "ConnectController",
+            "DisconnectController",
+            "OpenProtocol",
+            "CloseProtocol",
+            "OpenProtocolInformation",
+            "ProtocolsPerHandle",
+            "LocateHandleBuffer",
+            "LocateProtocol",
+            "InstallMultipleProtocolInterfaces",
+            "UninstallMultipleProtocolInterfaces",
+            "CalculateCrc32",
+            "CopyMem",
+            "SetMem",
+            "CreateEventEx",
+        };
+
+        static_assert(first_service + names.size() * 8 == size);
+    }
+
+    namespace runtime_services
+    {
+        constexpr uint64_t signature = 0x56524553544e5552ULL;
+        constexpr uint64_t first_service = 0x18;
+        constexpr uint64_t size = 0x88;
+
+        constexpr std::array<std::string_view, 14> names{
+            "GetTime",
+            "SetTime",
+            "GetWakeupTime",
+            "SetWakeupTime",
+            "SetVirtualAddressMap",
+            "ConvertPointer",
+            "GetVariable",
+            "GetNextVariableName",
+            "SetVariable",
+            "GetNextHighMonotonicCount",
+            "ResetSystem",
+            "UpdateCapsule",
+            "QueryCapsuleCapabilities",
+            "QueryVariableInfo",
+        };
+
+        static_assert(first_service + names.size() * 8 == size);
+    }
+
+    // EFI_LOADED_IMAGE_PROTOCOL
+    namespace loaded_image
+    {
+        constexpr uint32_t revision_value = 0x1000;
+        constexpr uint64_t revision = 0x00;
+        constexpr uint64_t parent_handle = 0x08;
+        constexpr uint64_t system_table = 0x10;
+        constexpr uint64_t device_handle = 0x18;
+        constexpr uint64_t file_path = 0x20;
+        constexpr uint64_t load_options_size = 0x30;
+        constexpr uint64_t load_options = 0x38;
+        constexpr uint64_t image_base = 0x40;
+        constexpr uint64_t image_size = 0x48;
+        constexpr uint64_t image_code_type = 0x50;
+        constexpr uint64_t image_data_type = 0x54;
+        constexpr uint64_t unload = 0x58;
+        constexpr uint64_t size = 0x60;
+    }
+
+    // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL and its SIMPLE_TEXT_OUTPUT_MODE
+    namespace text_output
+    {
+        constexpr std::array<std::string_view, 9> names{
+            "Reset",        "OutputString", "TestString",        "QueryMode",    "SetMode",
+            "SetAttribute", "ClearScreen",  "SetCursorPosition", "EnableCursor",
+        };
+        constexpr uint64_t mode = 0x48;
+        constexpr uint64_t size = 0x50;
+
+        constexpr uint64_t mode_max_mode = 0x00;
+        constexpr uint64_t mode_mode = 0x04;
+        constexpr uint64_t mode_attribute = 0x08;
+        constexpr uint64_t mode_cursor_column = 0x0C;
+        constexpr uint64_t mode_cursor_row = 0x10;
+        constexpr uint64_t mode_cursor_visible = 0x14;
+        constexpr uint64_t mode_size = 0x18;
+
+        constexpr uint64_t columns = 80;
+        constexpr uint64_t rows = 25;
+    }
+
+    // EFI_GRAPHICS_OUTPUT_PROTOCOL, its EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE and the EFI_GRAPHICS_OUTPUT_MODE_INFORMATION
+    // of a mode
+    namespace graphics
+    {
+        constexpr std::array<std::string_view, 3> names{"QueryMode", "SetMode", "Blt"};
+        constexpr uint64_t mode = 0x18;
+        constexpr uint64_t size = 0x20;
+
+        constexpr uint64_t mode_max_mode = 0x00;
+        constexpr uint64_t mode_mode = 0x04;
+        constexpr uint64_t mode_info = 0x08;
+        constexpr uint64_t mode_size_of_info = 0x10;
+        constexpr uint64_t mode_frame_buffer = 0x18;
+        constexpr uint64_t mode_frame_buffer_size = 0x20;
+        constexpr uint64_t mode_size = 0x28;
+
+        constexpr uint64_t info_version = 0x00;
+        constexpr uint64_t info_width = 0x04;
+        constexpr uint64_t info_height = 0x08;
+        constexpr uint64_t info_pixel_format = 0x0C;
+        constexpr uint64_t info_pixel_masks = 0x10;
+        constexpr uint64_t info_pixels_per_line = 0x20;
+        constexpr uint64_t info_size = 0x24;
+
+        // PixelBlueGreenRedReserved8BitPerColor: a pixel is four bytes, blue first.
+        constexpr uint32_t blue_green_red = 1;
+        constexpr uint64_t bytes_per_pixel = 4;
+
+        // EFI_GRAPHICS_OUTPUT_BLT_OPERATION
+        constexpr uint64_t fill = 0;
+        constexpr uint64_t video_to_buffer = 1;
+        constexpr uint64_t buffer_to_video = 2;
+        constexpr uint64_t video_to_video = 3;
+
+        // The memory the display has for its picture, whatever the mode.
+        constexpr uint64_t frame_buffer_size = 0x1000000;
+    }
+
+    // EFI_SIMPLE_TEXT_INPUT_PROTOCOL
+    namespace text_input
+    {
+        constexpr std::array<std::string_view, 2> names{"Reset", "ReadKeyStroke"};
+        constexpr uint64_t wait_for_key = 0x10;
+        constexpr uint64_t size = 0x18;
+    }
+
+    // EFI_SIMPLE_FILE_SYSTEM_PROTOCOL
+    namespace file_system
+    {
+        constexpr uint64_t revision_value = 0x00010000;
+        constexpr uint64_t open_volume = 0x08;
+        constexpr uint64_t size = 0x10;
+    }
+
+    // EFI_FILE_PROTOCOL, EFI_FILE_INFO and EFI_FILE_SYSTEM_INFO
+    namespace file
+    {
+        constexpr uint64_t revision_value = 0x00010000;
+        constexpr uint64_t first_service = 0x08;
+        constexpr std::array<std::string_view, 10> names{
+            "Open", "Close", "Delete", "Read", "Write", "GetPosition", "SetPosition", "GetInfo", "SetInfo", "Flush",
+        };
+        constexpr uint64_t size = first_service + names.size() * 8;
+
+        constexpr uint64_t mode_read = 0x1;
+        constexpr uint64_t mode_write = 0x2;
+        constexpr uint64_t mode_create = 0x8000000000000000ULL;
+
+        constexpr uint64_t attribute_read_only = 0x01;
+        constexpr uint64_t attribute_directory = 0x10;
+        constexpr uint64_t attribute_archive = 0x20;
+
+        constexpr uint64_t info_size = 0x00;
+        constexpr uint64_t info_file_size = 0x08;
+        constexpr uint64_t info_physical_size = 0x10;
+        constexpr uint64_t info_create_time = 0x18;
+        constexpr uint64_t info_last_access_time = 0x28;
+        constexpr uint64_t info_modification_time = 0x38;
+        constexpr uint64_t info_attribute = 0x48;
+        constexpr uint64_t info_file_name = 0x50;
+
+        constexpr uint64_t system_info_size = 0x00;
+        constexpr uint64_t system_info_read_only = 0x08;
+        constexpr uint64_t system_info_volume_size = 0x10;
+        constexpr uint64_t system_info_free_space = 0x18;
+        constexpr uint64_t system_info_block_size = 0x20;
+        constexpr uint64_t system_info_volume_label = 0x24;
+    }
+
+    // EFI_BLOCK_IO_PROTOCOL and its EFI_BLOCK_IO_MEDIA
+    namespace block_io
+    {
+        constexpr uint64_t revision_value = 0x00020001;
+        constexpr uint64_t media = 0x08;
+        constexpr uint64_t first_service = 0x10;
+        constexpr std::array<std::string_view, 4> names{"Reset", "ReadBlocks", "WriteBlocks", "FlushBlocks"};
+        constexpr uint64_t size = 0x30;
+
+        constexpr uint32_t the_media_id = 1;
+        constexpr uint64_t media_id = 0x00;
+        constexpr uint64_t media_present = 0x05;
+        constexpr uint64_t logical_partition = 0x06;
+        constexpr uint64_t block_size = 0x0C;
+        constexpr uint64_t last_block = 0x18;
+        constexpr uint64_t logical_blocks_per_physical_block = 0x28;
+        constexpr uint64_t media_size = 0x30;
+    }
+
+    // EFI_DISK_IO_PROTOCOL
+    namespace disk_io
+    {
+        constexpr uint64_t revision_value = 0x00010000;
+        constexpr uint64_t first_service = 0x08;
+        constexpr std::array<std::string_view, 2> names{"ReadDisk", "WriteDisk"};
+        constexpr uint64_t size = 0x18;
+    }
+
+    // EFI_TIME
+    struct time
+    {
+        uint16_t year{};
+        uint8_t month{};
+        uint8_t day{};
+        uint8_t hour{};
+        uint8_t minute{};
+        uint8_t second{};
+        uint8_t pad1{};
+        uint32_t nanosecond{};
+        int16_t time_zone{};
+        uint8_t daylight{};
+        uint8_t pad2{};
+    };
+
+    static_assert(sizeof(time) == 16);
+
+    // Device path nodes
+    namespace device_path
+    {
+        constexpr uint8_t type_hardware = 0x01;
+        constexpr uint8_t type_acpi = 0x02;
+        constexpr uint8_t type_messaging = 0x03;
+        constexpr uint8_t type_media = 0x04;
+        constexpr uint8_t type_end = 0x7F;
+
+        constexpr uint8_t subtype_pci = 0x01;
+        constexpr uint8_t subtype_acpi = 0x01;
+        constexpr uint8_t subtype_sata = 0x12;
+        constexpr uint8_t subtype_hard_drive = 0x01;
+        constexpr uint8_t subtype_file_path = 0x04;
+        constexpr uint8_t subtype_end_entire = 0xFF;
+    }
+
+    // Events
+    constexpr uint32_t evt_timer = 0x80000000;
+    constexpr uint32_t evt_runtime = 0x40000000;
+    constexpr uint32_t evt_notify_wait = 0x00000100;
+    constexpr uint32_t evt_notify_signal = 0x00000200;
+    constexpr uint32_t evt_signal_exit_boot_services = 0x00000201;
+    constexpr uint32_t evt_signal_virtual_address_change = 0x60000202;
+
+    constexpr uint32_t timer_cancel = 0;
+    constexpr uint32_t timer_periodic = 1;
+    constexpr uint32_t timer_relative = 2;
+
+    constexpr uint64_t tpl_application = 4;
+
+    // OpenProtocol
+    constexpr uint32_t open_protocol_test_protocol = 0x04;
+
+    // LocateHandle
+    constexpr uint32_t locate_all_handles = 0;
+    constexpr uint32_t locate_by_register_notify = 1;
+    constexpr uint32_t locate_by_protocol = 2;
+
+    // Variables
+    constexpr uint32_t variable_non_volatile = 0x1;
+    constexpr uint32_t variable_bootservice_access = 0x2;
+    constexpr uint32_t variable_runtime_access = 0x4;
+    constexpr uint32_t variable_append_write = 0x40;
+
+    namespace guids
+    {
+        constexpr guid loaded_image{0x5B1B31A1, 0x9562, 0x11D2, {0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid loaded_image_device_path{0xBC62157E, 0x3E33, 0x4FEC, {0x99, 0x20, 0x2D, 0x3B, 0x36, 0xD7, 0x50, 0xDF}};
+        constexpr guid device_path{0x09576E91, 0x6D3F, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid simple_text_input{0x387477C1, 0x69C7, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid simple_text_input_ex{0xDD9E7534, 0x7762, 0x4698, {0x8C, 0x14, 0xF5, 0x85, 0x17, 0xA6, 0x25, 0xAA}};
+        constexpr guid simple_text_output{0x387477C2, 0x69C7, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid simple_file_system{0x964E5B22, 0x6459, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid file_info{0x09576E92, 0x6D3F, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid file_system_info{0x09576E93, 0x6D3F, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid block_io{0x964E5B21, 0x6459, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid disk_io{0xCE345171, 0xBA0B, 0x11D2, {0x8E, 0x4F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid graphics_output{0x9042A9DE, 0x23DC, 0x4A38, {0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A}};
+        constexpr guid global_variable{0x8BE4DF61, 0x93CA, 0x11D2, {0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C}};
+        constexpr guid image_security_database{0xD719B2CB, 0x3D3A, 0x4596, {0xA3, 0xBC, 0xDA, 0xD0, 0x0E, 0x67, 0x65, 0x6F}};
+        constexpr guid acpi_table{0x8868E871, 0xE4F1, 0x11D3, {0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81}};
+        constexpr guid smbios_table{0xEB9D2D31, 0x2D88, 0x11D3, {0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
+        constexpr guid smbios3_table{0xF2FD1544, 0x9794, 0x4A2C, {0x99, 0x2E, 0xE5, 0xBB, 0xCF, 0x20, 0xE3, 0x94}};
+        constexpr guid rng{0x3152BCA5, 0xEADE, 0x433D, {0x86, 0x2E, 0xC0, 0x1C, 0xDC, 0x29, 0x1F, 0x44}};
+        constexpr guid tcg2{0x607F766C, 0x7455, 0x42BE, {0x93, 0x0B, 0xE4, 0xD7, 0x6D, 0xB2, 0x72, 0x0F}};
+        constexpr guid tcg{0xF541796D, 0xA62E, 0x4954, {0xA7, 0x75, 0x95, 0x84, 0xF6, 0x1B, 0x9C, 0xDD}};
+        constexpr guid device_path_to_text{0x8B843E20, 0x8132, 0x4852, {0x90, 0xCC, 0x55, 0x1A, 0x4E, 0x4A, 0x7F, 0x1C}};
+        constexpr guid unicode_collation2{0xA4C751FC, 0x23AE, 0x4C3E, {0x92, 0xE9, 0x49, 0x64, 0xCF, 0x63, 0xF3, 0x49}};
+        constexpr guid pci_io{0x4CF5B200, 0x68B8, 0x4CA5, {0x9E, 0xEC, 0xB2, 0x3E, 0x3F, 0x50, 0x02, 0x9A}};
+        constexpr guid security_arch{0xA46423E3, 0x4617, 0x49F1, {0xB9, 0xFF, 0xD1, 0xBF, 0xA9, 0x11, 0x58, 0x39}};
+        constexpr guid security2_arch{0x94AB2F58, 0x1438, 0x4EF1, {0x91, 0x52, 0x18, 0x94, 0x1A, 0x3A, 0x0E, 0x68}};
+        constexpr guid event_exit_boot_services{0x27ABF055, 0xB1B8, 0x4C26, {0x80, 0x48, 0x74, 0x8F, 0x37, 0xBA, 0xA2, 0xDF}};
+        constexpr guid event_virtual_address_change{0x13FA7698, 0xC831, 0x49C7, {0x87, 0xEA, 0x8F, 0x43, 0xFC, 0xC2, 0x51, 0x96}};
+        constexpr guid event_ready_to_boot{0x7CE88FB3, 0x4BD7, 0x4679, {0x87, 0xA8, 0xA8, 0xD8, 0xDE, 0xE5, 0x0D, 0x2B}};
+    }
+
+    // The name the specification gives a protocol or table, for the log.
+    constexpr std::string_view known_name(const guid& id)
+    {
+        constexpr std::array<std::pair<guid, std::string_view>, 27> names{{
+            {guids::loaded_image, "LoadedImage"},
+            {guids::loaded_image_device_path, "LoadedImageDevicePath"},
+            {guids::device_path, "DevicePath"},
+            {guids::simple_text_input, "SimpleTextInput"},
+            {guids::simple_text_input_ex, "SimpleTextInputEx"},
+            {guids::simple_text_output, "SimpleTextOutput"},
+            {guids::simple_file_system, "SimpleFileSystem"},
+            {guids::file_info, "FileInfo"},
+            {guids::file_system_info, "FileSystemInfo"},
+            {guids::block_io, "BlockIo"},
+            {guids::disk_io, "DiskIo"},
+            {guids::graphics_output, "GraphicsOutput"},
+            {guids::global_variable, "EfiGlobalVariable"},
+            {guids::image_security_database, "ImageSecurityDatabase"},
+            {guids::acpi_table, "Acpi20Table"},
+            {guids::smbios_table, "SmbiosTable"},
+            {guids::smbios3_table, "Smbios3Table"},
+            {guids::rng, "Rng"},
+            {guids::tcg2, "Tcg2"},
+            {guids::tcg, "Tcg"},
+            {guids::device_path_to_text, "DevicePathToText"},
+            {guids::unicode_collation2, "UnicodeCollation2"},
+            {guids::pci_io, "PciIo"},
+            {guids::security_arch, "SecurityArch"},
+            {guids::security2_arch, "Security2Arch"},
+            {guids::event_exit_boot_services, "EventExitBootServices"},
+            {guids::event_virtual_address_change, "EventVirtualAddressChange"},
+        }};
+
+        for (const auto& [known, name] : names)
+        {
+            if (known == id)
+            {
+                return name;
+            }
+        }
+        return {};
+    }
+}

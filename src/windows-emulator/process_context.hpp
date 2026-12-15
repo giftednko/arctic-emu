@@ -1,0 +1,885 @@
+#pragma once
+#include "section_view_manager.hpp"
+#include "arch/windows_abi.hpp"
+
+#include "emulator_utils.hpp"
+#include "handles.hpp"
+#include "registry/registry_manager.hpp"
+
+#include "module/module_manager.hpp"
+#include <utils/nt_handle.hpp>
+
+#include <arch_emulator.hpp>
+#include <platform/ui_backend.hpp>
+
+#include "io_device.hpp"
+#include "kusd_mmio.hpp"
+#include "windows_objects.hpp"
+#include "emulator_thread.hpp"
+#include "port.hpp"
+#include "user_handle_table.hpp"
+
+#include "apiset/apiset.hpp"
+#include "nsi_snapshot.hpp"
+#include "service_snapshot.hpp"
+#include "activation_context.hpp"
+#include "token_snapshot.hpp"
+
+#include <array>
+
+namespace sogen
+{
+
+    struct fake_environment_config;
+    struct host_schannel_credential;
+    struct host_schannel_context;
+
+#define PEB_SEGMENT_SIZE        (20 << 20) // 20 MB
+#define GS_SEGMENT_SIZE         (1 << 20)  // 1 MB
+
+#define STACK_SIZE              0x40000ULL // 256KB
+
+#define GDT_LIMIT               0x1000
+// The limit SGDT shows: the table Windows uses ends with the 32-bit TEB descriptor at 0x50 and three unused entries.
+#define GDT_TABLE_LIMIT         0x7F
+// The task state segment of a vCPU follows its descriptor table in the same page.
+#define GDT_TSS_OFFSET          0x100
+#define GDT_ENTRY_SIZE          0x8
+
+// TODO: Get rid of that
+#define WOW64_NATIVE_STACK_SIZE 0x40000ULL
+#define WOW64_32BIT_STACK_SIZE  (1 << 20)
+
+    struct emulator_settings;
+    struct application_settings;
+    class windows_version_manager;
+
+    using knowndlls_map = std::map<std::u16string, section>;
+
+    struct file_lock_range
+    {
+        uint64_t offset{};
+        uint64_t length{};
+        ULONG key{};
+        bool exclusive{};
+        handle owner{};
+        // The process a request of the emulated kernel asked the lock for, when that is not the program (see
+        // byte_range_locks::owner).
+        uint64_t process{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->offset);
+            buffer.write(this->length);
+            buffer.write(this->key);
+            buffer.write(this->exclusive);
+            buffer.write(this->owner);
+            buffer.write(this->process);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->offset);
+            buffer.read(this->length);
+            buffer.read(this->key);
+            buffer.read(this->exclusive);
+            buffer.read(this->owner);
+            buffer.read(this->process);
+        }
+    };
+
+    struct file_lock_ranges
+    {
+        std::vector<file_lock_range> locks{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write_vector(this->locks);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read_vector(this->locks);
+        }
+    };
+
+    // A request for the lock of a file's range that waits until the range is free. The queue of them is walked in the
+    // order they came whenever locks go (byte_range_locks). Who is told when one is over: the thread that waits in
+    // NtLockFile through a synchronous open, the event and the status block of a request through an overlapped one,
+    // or the driver whose request (irp) the file system of the emulated kernel keeps.
+    struct waiting_file_lock
+    {
+        uint64_t id{};
+        std::u16string path{};
+        file_lock_range lock{};
+        uint32_t thread_id{};
+        bool synchronous{};
+        uint64_t event{};
+        uint64_t io_status_block{};
+        uint64_t apc_routine{};
+        uint64_t apc_context{};
+        uint64_t irp{};
+        uint64_t file_object{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->id);
+            buffer.write(this->path);
+            buffer.write(this->lock);
+            buffer.write(this->thread_id);
+            buffer.write(this->synchronous);
+            buffer.write(this->event);
+            buffer.write(this->io_status_block);
+            buffer.write(this->apc_routine);
+            buffer.write(this->apc_context);
+            buffer.write(this->irp);
+            buffer.write(this->file_object);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->id);
+            buffer.read(this->path);
+            buffer.read(this->lock);
+            buffer.read(this->thread_id);
+            buffer.read(this->synchronous);
+            buffer.read(this->event);
+            buffer.read(this->io_status_block);
+            buffer.read(this->apc_routine);
+            buffer.read(this->apc_context);
+            buffer.read(this->irp);
+            buffer.read(this->file_object);
+        }
+    };
+
+    struct gdi_bitmap_surface
+    {
+        uint32_t width{};
+        uint32_t height{};
+        std::vector<uint32_t> pixels{};
+
+        emulator_pointer guest_bits{};
+        uint32_t guest_stride{};
+        uint32_t guest_bpp{32};
+        bool guest_top_down{};
+        bool guest_owns_memory{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->width);
+            buffer.write(this->height);
+            buffer.write_vector(this->pixels);
+            buffer.write(this->guest_bits);
+            buffer.write(this->guest_stride);
+            buffer.write(this->guest_bpp);
+            buffer.write(this->guest_top_down);
+            buffer.write(this->guest_owns_memory);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->width);
+            buffer.read(this->height);
+            buffer.read_vector(this->pixels);
+            buffer.read(this->guest_bits);
+            buffer.read(this->guest_stride);
+            buffer.read(this->guest_bpp);
+            buffer.read(this->guest_top_down);
+            buffer.read(this->guest_owns_memory);
+        }
+    };
+
+    // Every path that presents a window surface goes through this, so none of them can drop the layered-window
+    // alpha and have the compositor show a layered window opaque.
+    inline ui_surface_desc make_window_surface_desc(const gdi_bitmap_surface& surface, const window* win)
+    {
+        return ui_surface_desc{
+            .width = static_cast<int>(surface.width),
+            .height = static_cast<int>(surface.height),
+            .stride = static_cast<int>(surface.width * sizeof(uint32_t)),
+            .format = ui_surface_format::bgra8,
+            .pixels = surface.pixels.data(),
+            .layered = win && win->layered_blend,
+            .premultiplied_alpha = win && win->layered_premultiplied_alpha,
+            .constant_alpha = win ? win->layered_constant_alpha : uint8_t{255},
+        };
+    }
+
+    // What a part of a window's surface showed, to be put back.
+    struct gdi_kept_pixels
+    {
+        int32_t x{};
+        int32_t y{};
+        uint32_t width{};
+        uint32_t height{};
+        std::vector<uint32_t> pixels{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->x);
+            buffer.write(this->y);
+            buffer.write(this->width);
+            buffer.write(this->height);
+            buffer.write_vector(this->pixels);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->x);
+            buffer.read(this->y);
+            buffer.read(this->width);
+            buffer.read(this->height);
+            buffer.read_vector(this->pixels);
+        }
+    };
+
+    struct gdi_dc_state
+    {
+        uint32_t selected_bitmap{};
+        hwnd target_window{};
+        int32_t current_x{};
+        int32_t current_y{};
+        bool is_memory_dc{};
+        // Retrieved with GetDC and friends, which hand out the desktop window's DC for no window.
+        bool is_window_dc{};
+        // Handed out by BeginPaint, until EndPaint.
+        bool painting{};
+        // What the children of the DC's window showed when the DC was handed out.
+        std::vector<gdi_kept_pixels> kept_children{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->selected_bitmap);
+            buffer.write(this->target_window);
+            buffer.write(this->current_x);
+            buffer.write(this->current_y);
+            buffer.write(this->is_memory_dc);
+            buffer.write(this->is_window_dc);
+            buffer.write(this->painting);
+            buffer.write_vector(this->kept_children);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->selected_bitmap);
+            buffer.read(this->target_window);
+            buffer.read(this->current_x);
+            buffer.read(this->current_y);
+            buffer.read(this->is_memory_dc);
+            buffer.read(this->is_window_dc);
+            buffer.read(this->painting);
+            buffer.read_vector(this->kept_children);
+        }
+    };
+
+    struct process_context
+    {
+        struct callbacks
+        {
+            utils::optional_function<void(handle h, emulator_thread& thr)> on_thread_create{};
+            utils::optional_function<void(handle h, emulator_thread& thr, NTSTATUS status)> on_thread_terminate_request{};
+            utils::optional_function<void(handle h, emulator_thread& thr)> on_thread_terminated{};
+            utils::optional_function<void(emulator_thread& caller, NTSTATUS status)> on_process_exit_request{};
+            // True transfers a nonreturning self-termination request to the
+            // connected kernel owner; completion is a separate lifetime event.
+            utils::optional_function<bool(emulator_thread& caller, NTSTATUS status)> on_process_terminate_request{};
+            utils::optional_function<void(emulator_thread& current_thread, emulator_thread& new_thread)> on_thread_switch{};
+            utils::optional_function<void(emulator_thread& current_thread)> on_thread_set_name{};
+        };
+
+        struct atom_entry
+        {
+            std::u16string name{};
+            uint32_t ref_count = 0;
+
+            void serialize(utils::buffer_serializer& buffer) const
+            {
+                buffer.write(this->name);
+                buffer.write(this->ref_count);
+            }
+
+            void deserialize(utils::buffer_deserializer& buffer)
+            {
+                buffer.read(this->name);
+                buffer.read(this->ref_count);
+            }
+        };
+
+        struct class_entry
+        {
+            emulator_pointer guest_obj_addr{};
+            EMU_WNDCLASSEX wnd_class{};
+            CLSMENUNAME<EmulatorTraits<Emu64>> menu_name{};
+            bool ansi_proc{};
+
+            class_entry() = default;
+
+            class_entry(const emulator_pointer guest_obj, const EMU_WNDCLASSEX& wnd_class,
+                        const CLSMENUNAME<EmulatorTraits<Emu64>>& menu_name, const bool ansi_proc = false)
+                : guest_obj_addr(guest_obj),
+                  wnd_class(wnd_class),
+                  menu_name(menu_name),
+                  ansi_proc(ansi_proc)
+            {
+            }
+        };
+
+        struct dxgk_state
+        {
+            struct dxgk_allocation
+            {
+                uint32_t resource_handle{};
+                uint64_t backing_memory{};
+                uint64_t backing_size{};
+
+                void serialize(utils::buffer_serializer& buffer) const
+                {
+                    buffer.write(this->resource_handle);
+                    buffer.write(this->backing_memory);
+                    buffer.write(this->backing_size);
+                }
+
+                void deserialize(utils::buffer_deserializer& buffer)
+                {
+                    buffer.read(this->resource_handle);
+                    buffer.read(this->backing_memory);
+                    buffer.read(this->backing_size);
+                }
+            };
+
+            struct dxgk_buffer
+            {
+                uint64_t address{};
+                uint32_t size{};
+
+                void serialize(utils::buffer_serializer& buffer) const
+                {
+                    buffer.write(this->address);
+                    buffer.write(this->size);
+                }
+
+                void deserialize(utils::buffer_deserializer& buffer)
+                {
+                    buffer.read(this->address);
+                    buffer.read(this->size);
+                }
+            };
+
+            uint32_t next_resource_handle{0x8000};
+            uint32_t next_allocation_handle{0x9000};
+            std::map<uint32_t, dxgk_allocation> allocations{};
+
+            dxgk_buffer command_buffer{};
+            dxgk_buffer allocation_list{};
+            dxgk_buffer patch_location_list{};
+
+            static void reserve_buffer(memory_manager& memory, dxgk_buffer& buffer, const uint32_t size)
+            {
+                if (buffer.address != 0 && buffer.size >= size)
+                {
+                    return;
+                }
+
+                if (buffer.address != 0)
+                {
+                    memory.release_memory(buffer.address, 0);
+                }
+
+                const auto aligned_size = static_cast<uint32_t>(page_align_up(size));
+
+                buffer.address = memory.allocate_memory(aligned_size, memory_permission::read_write);
+                buffer.size = aligned_size;
+
+                const std::vector<uint8_t> zeros(aligned_size, 0);
+                memory.write_memory(buffer.address, zeros.data(), zeros.size());
+            }
+
+            uint32_t create_resource()
+            {
+                return ++this->next_resource_handle;
+            }
+
+            uint32_t create_allocation(memory_manager& memory, const uint32_t resource_handle, uint64_t backing_size)
+            {
+                if (backing_size == 0)
+                {
+                    backing_size = 0x1000; // fallback size
+                }
+
+                const auto aligned_size = static_cast<uint64_t>(page_align_up(backing_size));
+                const auto backing_memory = memory.allocate_memory(static_cast<size_t>(aligned_size), memory_permission::read_write);
+
+                const uint32_t handle = ++this->next_allocation_handle;
+
+                this->allocations[handle] = {
+                    .resource_handle = resource_handle,
+                    .backing_memory = backing_memory,
+                    .backing_size = aligned_size,
+                };
+
+                return handle;
+            }
+
+            const dxgk_allocation* get_allocation(const uint32_t handle) const
+            {
+                const auto it = this->allocations.find(handle);
+                if (it == this->allocations.end())
+                {
+                    return nullptr;
+                }
+
+                return &it->second;
+            }
+
+            bool destroy_allocation(memory_manager& memory, const uint32_t handle)
+            {
+                const auto it = this->allocations.find(handle);
+                if (it == this->allocations.end())
+                {
+                    return false;
+                }
+
+                if (it->second.backing_memory != 0)
+                {
+                    memory.release_memory(it->second.backing_memory, 0);
+                }
+
+                this->allocations.erase(it);
+                return true;
+            }
+
+            size_t destroy_resource_allocations(memory_manager& memory, const uint32_t resource_handle)
+            {
+                size_t destroy_count = 0;
+
+                for (auto it = this->allocations.begin(); it != this->allocations.end();)
+                {
+                    if (it->second.resource_handle != resource_handle)
+                    {
+                        ++it;
+                        continue;
+                    }
+
+                    if (it->second.backing_memory != 0)
+                    {
+                        memory.release_memory(it->second.backing_memory, 0);
+                    }
+
+                    it = this->allocations.erase(it);
+                    ++destroy_count;
+                }
+
+                return destroy_count;
+            }
+
+            void serialize(utils::buffer_serializer& buffer) const
+            {
+                buffer.write(this->next_resource_handle);
+                buffer.write(this->next_allocation_handle);
+                buffer.write_map(this->allocations);
+                buffer.write(this->command_buffer);
+                buffer.write(this->allocation_list);
+                buffer.write(this->patch_location_list);
+            }
+
+            void deserialize(utils::buffer_deserializer& buffer)
+            {
+                buffer.read(this->next_resource_handle);
+                buffer.read(this->next_allocation_handle);
+                buffer.read_map(this->allocations);
+                buffer.read(this->command_buffer);
+                buffer.read(this->allocation_list);
+                buffer.read(this->patch_location_list);
+            }
+        };
+
+        process_context(memory_interface& emu, memory_manager& memory, utils::clock& clock, callbacks& cb, const bool intercept_kusd,
+                        const windows_guest_architecture architecture = windows_guest_architecture::x86_64)
+            : callbacks_(&cb),
+              base_allocator(emu),
+              peb64(emu),
+              process_params64(emu),
+              kusd(memory, clock, intercept_kusd),
+              user_handles(memory)
+        {
+            (void)windows_abi_for(architecture);
+            this->native_architecture = architecture;
+            emulator_process current_process{};
+            current_process.id = process_id;
+            [[maybe_unused]] const auto process_handle = this->processes.store(std::move(current_process));
+            assert(process_handle == GUEST_PROCESS_HANDLE);
+        }
+
+        void setup(windows_emulator& win_emu, const application_settings& app_settings, const mapped_module& executable,
+                   const mapped_module& ntdll, const apiset::container& apiset_container, const mapped_module* ntdll32 = nullptr);
+
+        static emulator_pointer allocate_user_class(memory_manager& memory, std::u16string_view class_name);
+
+        handle create_thread(memory_manager& memory, uint64_t start_address, uint64_t argument, uint64_t stack_size, uint32_t create_flags,
+                             bool initial_thread = false);
+        void terminate_thread(emulator_thread& thread, NTSTATUS thread_exit_status, std::optional<handle> requested_handle = {},
+                              bool report_request = true);
+        void complete_process_exit(emulator_thread& caller, NTSTATUS status);
+
+        std::optional<uint16_t> find_atom(std::u16string_view name);
+        uint16_t add_or_find_atom(std::u16string name);
+        bool delete_atom(const std::u16string& name);
+        bool delete_atom(uint16_t atom_id);
+        std::optional<std::u16string> get_atom_name(uint16_t atom_id) const;
+
+        template <typename T>
+        void build_knowndlls_section_table(registry_manager& registry, const file_system& file_system, const apiset_map& apiset,
+                                           const windows_path& system_root, bool is_32bit);
+
+        std::optional<section> get_knowndll_section_by_name(const std::u16string& name, bool is_32bit) const;
+        void add_knowndll_section(const std::u16string& name, const section& section, bool is_32bit);
+        bool has_knowndll_section(const std::u16string& name, bool is_32bit) const;
+
+        void serialize(utils::buffer_serializer& buffer, const emulator_thread* active_thread) const;
+        void deserialize(utils::buffer_deserializer& buffer, emulator_thread*& active_thread);
+        void prepare_for_state_restore(windows_emulator& win_emu);
+        void restore_after_state_restore(windows_emulator& win_emu);
+        void restore_windows_after_state_restore(windows_emulator& win_emu);
+
+        generic_handle_store* get_handle_store(handle handle);
+        emulator_thread* find_thread_by_id(uint32_t thread_id);
+        const emulator_thread* find_thread_by_id(uint32_t thread_id) const;
+        bool is_window_effectively_visible(hwnd window) const;
+        bool is_current_process_handle(handle handle) const;
+        bool is_current_thread_handle(handle handle, const emulator_thread* active_thread) const;
+        bool is_object_pseudo_handle(handle handle) const;
+        handle resolve_object_pseudo_handle(handle handle, const emulator_thread* active_thread) const;
+
+        size_t get_live_thread_count() const;
+
+        // WOW64 support flag - set during process setup based on executable architecture
+        bool is_wow64_process{false};
+
+        // Each vCPU gets its own GDT page. Most descriptors are identical, but the WOW64 FS descriptor
+        // (selector 0x53) holds a per-thread 32-bit TEB base that the guest reloads on every 64<->32
+        // transition, so a shared GDT would let a WOW64 thread on one vCPU read another vCPU's TEB base.
+        uint64_t gdt_base{};
+
+        windows_guest_architecture native_architecture{windows_guest_architecture::x86_64};
+
+        const windows_arch_abi& abi() const
+        {
+            return windows_abi_for(this->native_architecture);
+        }
+
+        // NT bit 0 is inverted by GetErrorMode/SetErrorMode. Native default is 1.
+        uint32_t hard_error_mode{1};
+
+        callbacks* callbacks_{};
+
+        std::vector<uint8_t> sid{};
+
+        uint64_t shared_section_address{0};
+        uint64_t shared_section_size{0};
+        uint64_t dbwin_buffer{0};
+        uint64_t dbwin_buffer_size{0};
+        std::map<uint64_t, uint32_t> orphaned_section_backings{};
+        section_view_manager section_views{};
+
+        std::optional<NTSTATUS> exit_status{};
+        std::optional<NTSTATUS> termination_status{};
+        std::optional<NTSTATUS> external_termination_status{};
+
+        emulator_allocator base_allocator;
+
+        emulator_object<PEB64> peb64;
+        emulator_object<RTL_USER_PROCESS_PARAMETERS64> process_params64;
+        kusd_mmio kusd;
+
+        uint64_t ntdll_image_base{};
+        uint64_t ldr_initialize_thunk{};
+        uint64_t rtl_user_thread_start{};
+        uint64_t ki_user_apc_dispatcher{};
+        uint64_t ki_user_exception_dispatcher{};
+        uint64_t ki_user_callback_dispatcher{};
+        uint64_t instrumentation_callback{};
+        uint64_t zw_callback_return{};
+        uint64_t dispatch_client_message{};
+        uint32_t gdi_default_dc_handle{};
+        uint32_t gdi_memory_dc_default_bitmap_handle{};
+        uint32_t gdi_objects_peak{};
+        uint32_t user_objects_peak{};
+        std::map<uint32_t, gdi_dc_state> gdi_dc_states{};
+        // Per-DC stack of states pushed by NtGdiSaveDC and popped by NtGdiRestoreDC.
+        std::map<uint32_t, std::vector<gdi_dc_state>> gdi_dc_save_states{};
+        std::map<uint32_t, gdi_bitmap_surface> gdi_bitmap_surfaces{};
+        std::map<uint32_t, EMU_LOGFONTW> gdi_fonts{};
+        std::map<uint32_t, std::vector<RECT>> gdi_regions{};
+        // Persistent per-top-level-window paint surface; child controls composite into it at their offset.
+        std::map<uint32_t, gdi_bitmap_surface> gdi_window_surfaces{};
+        dxgk_state dxgk{};
+        std::optional<handle> etw_notification_event{};
+        hwnd mouse_capture_window{};
+        std::optional<ULONG> timer_resolution_request{};
+        // The window that currently holds keyboard focus / is the foreground window, and the last known
+        // cursor position in screen coordinates. Games poll these via GetForegroundWindow/GetActiveWindow
+        // and GetCursorPos to drive menu cursors and gate their input loop on the window being active.
+        hwnd foreground_window{};
+        int32_t cursor_x{};
+        int32_t cursor_y{};
+        hcursor current_cursor{};
+        int32_t cursor_show_count{};
+        // Whether the current cursor has a visible shape. SetCursor(NULL) clears it to hide the pointer
+        // without touching the show count (some games hide the cursor that way). Defaults to true since a
+        // window without an explicit SetCursor still shows its class cursor. The host pointer is shown only
+        // when cursor_show_count >= 0 and this is set.
+        bool cursor_shape_visible{true};
+        std::optional<RECT> cursor_clip{};
+        // Per-virtual-key pressed state (0x80 = down), updated from key/mouse-button events and reported by
+        // GetKeyState; games poll this for in-game input (movement, etc.) rather than window messages.
+        std::array<uint8_t, 256> key_state{};
+        // Per-virtual-key transition state for GetAsyncKeyState's low bit. A value of 1 means the key or
+        // mouse button was pressed since the last GetAsyncKeyState query for that virtual key.
+        std::array<uint8_t, 256> async_key_state{};
+
+        // Raw mouse input registration (NtUserRegisterRawInputDevices). When registered, mouse motion
+        // synthesizes relative-mouse RAWINPUT delivered as WM_INPUT, so in-game mouse-look works.
+        // raw_mouse_target is the explicit hwndTarget; 0 means "follow focus" (deliver to the foreground
+        // window), resolved at delivery time so a registration done before any window is foreground still works.
+        bool raw_mouse_registered{};
+        hwnd raw_mouse_target{};
+        // Keyboard raw input registration (HID usage page 0x01, usage 0x06), mirroring the mouse fields above.
+        bool raw_keyboard_registered{};
+        hwnd raw_keyboard_target{};
+
+        // Keyboard and mouse input held back until every low-level hook it is due for has seen it, in arrival order.
+        struct low_level_input
+        {
+            uint64_t id{};
+            ui_event event{};
+            int32_t screen_x{};
+            int32_t screen_y{};
+            DWORD time{};
+            std::vector<uint64_t> hooks{};
+            utils::clock::steady_time_point waiting_since{};
+            bool in_progress{};
+
+            void serialize(utils::buffer_serializer& buffer) const
+            {
+                buffer.write(this->id);
+                buffer.write(this->event.window);
+                buffer.write(this->event.message);
+                buffer.write(this->event.wParam);
+                buffer.write(this->event.lParam);
+                buffer.write(this->event.relative_motion.has_value());
+                if (this->event.relative_motion)
+                {
+                    buffer.write(this->event.relative_motion->first);
+                    buffer.write(this->event.relative_motion->second);
+                }
+                buffer.write(this->event.cursor_target.has_value());
+                if (this->event.cursor_target)
+                {
+                    buffer.write(this->event.cursor_target->first);
+                    buffer.write(this->event.cursor_target->second);
+                }
+                buffer.write(this->event.injected);
+                buffer.write(this->event.extra_info);
+                buffer.write(this->event.injected_character);
+                buffer.write(this->screen_x);
+                buffer.write(this->screen_y);
+                buffer.write(this->time);
+                buffer.write_vector(this->hooks);
+                buffer.write(this->waiting_since.time_since_epoch().count());
+                buffer.write(this->in_progress);
+            }
+
+            void deserialize(utils::buffer_deserializer& buffer)
+            {
+                buffer.read(this->id);
+                buffer.read(this->event.window);
+                buffer.read(this->event.message);
+                buffer.read(this->event.wParam);
+                buffer.read(this->event.lParam);
+                bool has_relative_motion{};
+                buffer.read(has_relative_motion);
+                if (has_relative_motion)
+                {
+                    std::pair<int32_t, int32_t> relative_motion{};
+                    buffer.read(relative_motion.first);
+                    buffer.read(relative_motion.second);
+                    this->event.relative_motion = relative_motion;
+                }
+                else
+                {
+                    this->event.relative_motion.reset();
+                }
+                bool has_cursor_target{};
+                buffer.read(has_cursor_target);
+                if (has_cursor_target)
+                {
+                    std::pair<int32_t, int32_t> cursor_target{};
+                    buffer.read(cursor_target.first);
+                    buffer.read(cursor_target.second);
+                    this->event.cursor_target = cursor_target;
+                }
+                else
+                {
+                    this->event.cursor_target.reset();
+                }
+                buffer.read(this->event.injected);
+                buffer.read(this->event.extra_info);
+                buffer.read(this->event.injected_character);
+                buffer.read(this->screen_x);
+                buffer.read(this->screen_y);
+                buffer.read(this->time);
+                buffer.read_vector(this->hooks);
+                utils::clock::steady_duration::rep waiting_since_ticks{};
+                buffer.read(waiting_since_ticks);
+                this->waiting_since = utils::clock::steady_time_point{utils::clock::steady_duration{waiting_since_ticks}};
+                buffer.read(this->in_progress);
+            }
+        };
+
+        std::vector<low_level_input> pending_low_level_input{};
+        uint64_t next_low_level_input_id{1};
+        uint64_t next_hook_handle{1};
+        // The host sends the character of a key as its own event, so it has to be dropped with a swallowed key press.
+        bool drop_low_level_characters{};
+
+        // One pending raw-input payload (mouse motion + buttons, or a keyboard make/break) keyed by the
+        // HRAWINPUT token posted in WM_INPUT's lParam; consumed by NtUserGetRawInputData.
+        struct raw_input_payload
+        {
+            bool keyboard{};              // false = mouse, true = keyboard
+            int32_t dx{};                 // mouse relative motion
+            int32_t dy{};                 //
+            uint16_t mouse_buttons{};     // RI_MOUSE_* button transition flags
+            uint16_t mouse_button_data{}; // wheel delta for RI_MOUSE_WHEEL/RI_MOUSE_HWHEEL
+            uint16_t vkey{};              // keyboard virtual key
+            uint16_t scan_code{};         // keyboard scan code
+            uint32_t key_message{};       // corresponding WM_KEY* or WM_SYSKEY* message
+            bool key_extended{};          // true when the key's scan code has an E0 prefix (lParam bit 24)
+        };
+
+        std::map<uint32_t, raw_input_payload> raw_inputs{};
+        uint32_t next_raw_input_token{1};
+
+        // For WOW64 processes
+        std::optional<emulator_object<PEB32>> peb32;
+        std::optional<emulator_object<RTL_USER_PROCESS_PARAMETERS32>> process_params32;
+        std::optional<uint64_t> rtl_user_thread_start32{};
+
+        user_handle_table user_handles;
+        handle default_monitor_handle{};
+        handle default_desktop_window_handle{};
+
+        static constexpr uint32_t default_display_width = 1920;
+        static constexpr uint32_t default_display_height = 1080;
+        uint32_t display_width{default_display_width};
+        uint32_t display_height{default_display_height};
+        uint32_t registry_display_width{default_display_width};
+        uint32_t registry_display_height{default_display_height};
+
+        void set_display_mode(windows_emulator& win_emu, uint32_t width, uint32_t height);
+        void set_mouse_capture(hwnd window);
+        void release_mouse_capture(hwnd window);
+        handle_store<handle_types::event, event> events{};
+        std::vector<handle> cng_notification_events{};
+        std::vector<uint8_t> cng_entropy{};
+        uint64_t cng_entropy_offset{};
+        bool nsi_snapshot_enabled{};
+        std::vector<nsi_snapshot_entry> nsi_snapshot{};
+        std::optional<primary_token_snapshot> primary_token{};
+        handle_store<handle_types::token, captured_token_handle> token_handles{};
+        bool service_snapshot_enabled{};
+        uint64_t service_handle_serial{};
+        std::vector<service_snapshot_entry> service_snapshot{};
+        bool sspi_packages_enabled{};
+        bool host_schannel_enabled{};
+        std::map<uint64_t, std::shared_ptr<host_schannel_credential>> sspi_credentials{};
+        std::map<uint64_t, std::shared_ptr<host_schannel_context>> sspi_contexts{};
+        std::vector<sspi_package_snapshot> sspi_packages{};
+        std::vector<std::array<uint8_t, 20>> sspi_connections{};
+        std::vector<activation_context_snapshot> activation_contexts{};
+
+        NTSTATUS register_cng_notification(handle event_handle);
+        NTSTATUS unregister_cng_notification(handle event_handle);
+        void signal_cng_configuration_change();
+        handle_store<handle_types::file, file, true> files{};
+        utils::insensitive_u16string_map<file_lock_ranges> file_locks{};
+        std::vector<waiting_file_lock> waiting_file_locks{};
+        uint64_t next_waiting_file_lock{1};
+        handle_store<handle_types::section, section> sections{};
+        handle_store<handle_types::device, io_device_container> devices{};
+        handle console_handle{};
+        handle_store<handle_types::semaphore, semaphore> semaphores{};
+        handle_store<handle_types::io_completion, io_completion> io_completions{};
+        handle_store<handle_types::pcw_registration, pcw_registration> pcw_registrations{};
+        handle_store<handle_types::wait_completion_packet, wait_completion_packet> wait_completion_packets{};
+        handle_store<handle_types::worker_factory, worker_factory> worker_factories{};
+        handle_store<handle_types::job, job_object> jobs{};
+        handle_store<handle_types::thread_state_change, thread_state_change> thread_state_changes{};
+        handle_store<handle_types::port, port_container> ports{};
+        handle_store<handle_types::mutant, mutant> mutants{};
+        handle_store<handle_types::private_namespace, private_namespace> private_namespaces{};
+        handle default_desktop{};
+        handle_store<handle_types::desktop, desktop> desktops{};
+        handle_store<handle_types::window_station, window_station> window_stations{};
+        // WinSta0, the interactive window station every process starts in, is the fixed handle 1.
+        uint64_t process_window_station{1};
+        user_handle_store<handle_types::window, window> windows{user_handles};
+        user_handle_store<handle_types::type::menu, menu> menus{user_handles};
+        handle_store<handle_types::timer, timer> timers{};
+        user_handle_store<handle_types::accelerator_table, accelerator_table> accelerator_tables{user_handles};
+        handle_store<handle_types::deferred_window_positions, deferred_window_positions> deferred_window_position_batches{};
+        handle_store<handle_types::registry, registry_key> registry_keys{};
+        handle_store<handle_types::process, emulator_process> processes{};
+        handle_store<handle_types::managed_thread, managed_process_thread> managed_threads{};
+        handle_store<handle_types::debug_object, debug_object> debug_objects{};
+        std::map<uint32_t, handle> thread_handles_by_id{};
+        std::map<uint16_t, atom_entry> atoms{};
+        utils::insensitive_u16string_map<class_entry> classes{};
+
+        apiset_map apiset;
+        knowndlls_map knowndlls32_sections;
+        knowndlls_map knowndlls64_sections;
+
+        std::vector<std::byte> default_register_set{};
+
+        // Process and thread ids share Windows' 4-aligned client ID space.
+        uint32_t process_id{default_guest_process_id};
+        uint32_t spawned_thread_count{0};
+        uint32_t first_thread_id{8};
+        // The ids of the other processes there are and of their threads, in ascending order: no thread gets one of
+        // them.
+        std::vector<uint32_t> ids_of_others{};
+        uint64_t next_thread_id() const;
+        handle_store<handle_types::thread, emulator_thread> threads{};
+
+        // Handles delivered with the most recent ALPC reply message (NtAlpcSendWaitReceivePort). rpcrt4's
+        // system-handle import retrieves them via NtAlpcQueryInformationMessage(AlpcMessageHandleInformation)
+        // rather than reading the handle attribute directly. Transient (valid only until the next reply).
+        std::vector<alpc_reply_handle> pending_alpc_message_handles{};
+        std::map<uint32_t, std::vector<std::array<uint64_t, 2>>> pending_alpc_reply_views{};
+
+        // Guest events WASAPI EVENTCALLBACK clients registered via SetEventHandle, keyed by the stream whose endpoint
+        // port received them. The audio service hands each to its stream when the stream starts.
+        std::map<uint32_t, uint64_t> audio_render_events_by_stream{};
+
+        // Events registered through an unnamed endpoint port, keyed by the registering thread instead, which also
+        // starts the stream. An entry whose stream is never started stays until that thread registers again.
+        std::map<uint32_t, uint64_t> pending_audio_render_events{};
+
+        // Audio streams are numbered per process, so an endpoint port name identifies one stream across every
+        // audio-service connection.
+        uint32_t next_audio_stream_id{1};
+
+        // Extended parameters from last NtMapViewOfSectionEx call
+        // These can be used by other syscalls like NtAllocateVirtualMemoryEx
+        uint64_t last_extended_params_numa_node{0};
+        uint32_t last_extended_params_attributes{0};
+        uint16_t last_extended_params_image_machine{IMAGE_FILE_MACHINE_UNKNOWN};
+
+        uint64_t next_luid{0x1001};
+        std::array<uint8_t, 6> uuid_seed{};
+        uint64_t next_uuid_time{};
+        uint32_t uuid_sequence{};
+    };
+
+} // namespace sogen
