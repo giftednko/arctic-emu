@@ -1583,7 +1583,8 @@ typedef struct CPUX86State {
            the task priority there is finished behind its instruction,
            which runs as a block of its own for that. */
         uint64_t apic_access;
-        bool tpr_written;
+        bool apic_written;
+        uint32_t apic_write_offset;
         bool tpr_entered;
         bool apic_step;
         uint64_t apic_step_eip;
@@ -1591,6 +1592,21 @@ typedef struct CPUX86State {
            which it still has to run while monitor_step is set. */
         bool monitor_trap;
         bool monitor_step;
+        /* The virtual interrupts the processor delivers: the highest that
+           is requested and the highest in service (the guest interrupt
+           status), whether one waits that the guest's priority lets in,
+           and the vectors whose end the host is told of. */
+        uint8_t rvi;
+        uint8_t svi;
+        bool virtual_pending;
+        uint64_t eoi_exit[4];
+        /* Posted interrupts: the vector that notifies of them and where
+           their descriptor is; and an interrupt of the machine that was
+           acknowledged to see whether it was that vector, and was not. */
+        uint32_t posted_vector;
+        uint64_t posted_descriptor;
+        bool acknowledged;
+        int acknowledged_vector;
         /* The functions the guest has been given (VMFUNC). */
         uint64_t functions;
         uint64_t eptp_list;

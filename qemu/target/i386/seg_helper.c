@@ -1383,6 +1383,12 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         break;
     case CPU_INTERRUPT_HARD:
         cpu_svm_check_intercept_param(env, SVM_EXIT_INTR, 0, 0);
+        // Sogen: a VMX guest whose host takes the machine's interrupts is
+        // still here where the interrupt was the notification of posted
+        // interrupts, which the processor has taken itself.
+        if (env->vmx.guest && (env->vmx.pin & 1)) {
+            break;
+        }
         // Sogen: for a VMX guest the other request is its host's wait for
         // the guest to let interrupts in, which this interrupt does not end.
         cs->interrupt_request &= ~CPU_INTERRUPT_HARD;
