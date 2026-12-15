@@ -123,7 +123,7 @@ namespace sogen::test
         EXPECT_EQ(*run.status, uefi::success) << describe(run);
         EXPECT_NE(run.console.find("ALL PASSED"), std::string::npos) << describe(run);
         EXPECT_EQ(count_of(run.console, "FAIL: "), 0U) << describe(run);
-        EXPECT_EQ(count_of(run.console, "PASS: "), 143U);
+        EXPECT_EQ(count_of(run.console, "PASS: "), 146U);
         EXPECT_EQ(count_of(run.console, "child: original"), 2U);
 
         // The program hooks nothing and patches nothing, and the firmware says so.
@@ -247,7 +247,7 @@ namespace sogen::test
         };
 
         for (const auto& [processor, answers, entry] :
-             {machine{.processor = x86_processor::intel, .answers = 143, .entry = "VMLAUNCH enters the guest"},
+             {machine{.processor = x86_processor::intel, .answers = 146, .entry = "VMLAUNCH enters the guest"},
               machine{.processor = x86_processor::amd, .answers = 123, .entry = "VMRUN enters the guest"}})
         {
             const auto run = run_image("efi-test-app.efi", false, {}, processor);

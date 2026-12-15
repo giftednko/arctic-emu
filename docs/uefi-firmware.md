@@ -213,16 +213,27 @@ What a hypervisor does with its guest beyond that:
 - An unrestricted guest may be without paging and without protection: it starts in real mode over the extended
   page tables, as a machine does, and takes itself into protected mode without leaving. An exit leaves the guest's
   mode in the entry control for it.
-- Of the virtual APIC beyond the shadow of the task priority: the page the hypervisor names for its guest's APIC,
-  where an access comes out with its place in the page and its kind - but for the task priority, which is read and
-  written in the page of the virtual APIC, a priority below the threshold coming out behind the write -, and the
-  same priority as a register of the x2APIC (`RDMSR` and `WRMSR` of 0x808).
+- The virtual APIC beyond the shadow of the task priority. In the page the hypervisor names for its guest's APIC
+  an access comes out with its place in the page and its kind, but for the registers that are the virtual APIC's,
+  which are read and written in its page: the task priority alone, or with the hypervisor's say the APIC's other
+  registers. What a write does is done behind its instruction - a priority below the threshold comes out there,
+  and so does the write of a register the processor does nothing with. Where the hypervisor virtualizes the x2APIC
+  the same registers are those of the x2APIC (`RDMSR` and `WRMSR` of 0x800 to 0x8FF).
+- Virtual interrupts the processor delivers itself. The guest's interrupt status says what the virtual APIC has
+  requested and what is in service. An interrupt the guest's priority lets in goes to the guest's handler once the
+  guest lets interrupts in, without the guest being left: at the entry, and behind a write of the task priority,
+  the end of an interrupt or an interrupt the guest sends itself. The end of an interrupt comes out for the vectors
+  the hypervisor names in its four bitmaps.
+- Posted interrupts. The interrupt of the machine with the hypervisor's notification vector does not take the
+  processor out of the guest: the processor acknowledges it, ends it in the machine's APIC, takes the requests of
+  the hypervisor's descriptor into the virtual APIC and delivers what the guest lets in. Any other interrupt of the
+  machine comes out with its vector.
 
 The capability registers (0x480 to 0x491) name this and no more. With SVM an exit during the delivery of an event
-names the event only where the hypervisor had handed it in. Not there, and not in them: the virtualization of the
-APIC's other registers, the delivery of virtual interrupts and posted interrupts; a guest that is entered halted,
-shut down or waiting for its start (the activity states); page modification logging, the virtualization exception,
-the exit for a loop of `PAUSE`, a scale for the time stamp counter and execute rights by the guest's mode.
+names the event only where the hypervisor had handed it in. Not there, and not in them: a guest that is entered
+halted, shut down or waiting for its start (the activity states); page modification logging, the virtualization
+exception, the exit for a loop of `PAUSE`, a scale for the time stamp counter and execute rights by the guest's
+mode.
 
 This is the firmware's machine, which has physical memory for a control structure to lie in. The Windows emulator
 has that memory through the page tables it keeps for drivers, and a hypervisor that is a driver runs there as well:
@@ -549,7 +560,7 @@ hypervisor as well, and holds the processor's virtualization to its manual. On t
 answers are about SVM: the enable bit, a guest whose `CPUID` comes out with the address behind it and that goes on
 with the hypervisor's answer to its `VMMCALL`, an intercepted exception, a nested page fault that is repaired, an
 `OUT` of the guest's kernel to a port of the hypervisor's map, and the timer's interrupt taking the processor out
-of a guest that spins. On the Intel processor 27 more are about VMX: `VMXON` on a processor whose firmware has
+of a guest that spins. On the Intel processor 30 more are about VMX: `VMXON` on a processor whose firmware has
 allowed it; a control structure that keeps what is written to it and refuses a field it does not have; a guest
 entered with `VMLAUNCH` whose `CPUID` comes out with the length of the instruction; the guest going on after
 `VMRESUME` with the hypervisor's answer to its `VMCALL`; an exception from the exception bitmap; a violation of
@@ -566,13 +577,16 @@ tables after a read and after a write; another root of those tables taken with `
 not have coming out; the preemption timer at zero, counting down under a guest that spins, and kept by an exit for
 something else; a shadow of the control structure that the guest reads and writes, with a field kept back coming
 out; the monitor trap flag; a guest in real mode that computes in 16 bits and takes itself into protected mode; the
-task priority in the page named for the APIC, with another register of the page coming out; and the same priority
-as a register of the x2APIC. That makes 123 answers on the AMD processor and 143 on the Intel processor.
+task priority in the page named for the APIC, with another register of the page coming out; the same priority as a
+register of the x2APIC; a virtual interrupt the processor delivers at the entry, which the guest's handler ends in
+the virtual APIC; the APIC's registers in the page of the virtual APIC, with an interrupt the guest sends itself,
+its end and the write of a register coming out; and the notification of posted interrupts, which the processor
+takes without leaving the guest. That makes 123 answers on the AMD processor and 146 on the Intel processor.
 
 `uefi-emulator-test` runs them: the first must pass every check with nothing noticed but the two images it loads,
 the one block it writes and the three interrupt vectors it takes, and for the second the firmware must have
 noticed each of the seven things, in the order they were done. One test runs the first program on either processor
-and expects its 143 and its 123 answers. More tests hold the firmware to what it says of a run: the entry points
+and expects its 146 and its 123 answers. More tests hold the firmware to what it says of a run: the entry points
 of the two copies of the child are watched and must be come to once each, in the order the copies are started; the
 sector of the disk that begins as a file of the host does must be that file's, the root directory's sector the
 root's, and the sectors in front of the partition and of its file system nobody's; and the display must show 1024

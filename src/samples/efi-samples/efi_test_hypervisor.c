@@ -277,11 +277,15 @@ static VOID check_svm(VOID (*check)(BOOLEAN condition, const CHAR16* text), vola
 // The fields of the virtual machine control structure, by their encodings.
 enum
 {
+    VMCS_POSTED_VECTOR = 0x0002,
+    VMCS_GUEST_INTERRUPT_STATUS = 0x0810,
     VMCS_MSR_BITMAP = 0x2004,
     VMCS_VIRTUAL_APIC = 0x2012,
     VMCS_APIC_ACCESS = 0x2014,
+    VMCS_POSTED_DESCRIPTOR = 0x2016,
     VMCS_VM_FUNCTIONS = 0x2018,
     VMCS_EPT_POINTER = 0x201A,
+    VMCS_EOI_EXIT = 0x201C,
     VMCS_EPTP_LIST = 0x2024,
     VMCS_VMREAD_BITMAP = 0x2026,
     VMCS_VMWRITE_BITMAP = 0x2028,
@@ -356,10 +360,12 @@ enum
     REASON_MONITOR_TRAP = 37,
     REASON_TPR_BELOW_THRESHOLD = 43,
     REASON_APIC_ACCESS = 44,
+    REASON_VIRTUALIZED_EOI = 45,
     REASON_DESCRIPTOR_TABLE = 46,
     REASON_TASK_REGISTER = 47,
     REASON_EPT_VIOLATION = 48,
     REASON_PREEMPTION_TIMER = 52,
+    REASON_APIC_WRITE = 56,
     REASON_RDRAND = 57,
     REASON_VM_FUNCTION = 59,
 };
@@ -1152,6 +1158,115 @@ static VOID check_vmx(VOID (*check)(BOOLEAN condition, const CHAR16* text), vola
               field(VMCS_GUEST_RIP) == (UINT64)guest + 24 && virtual_apic[0x80 / 4] == 0x20 && __readcr8() == priority,
           L"where the hypervisor virtualizes the x2APIC the guest reads and writes the task priority of its virtual APIC as a "
           L"register, and the processor's own priority stays the hypervisor's");
+
+    // Virtual interrupts: the hypervisor says in the guest's interrupt status what the virtual APIC has requested,
+    // and the processor delivers it to the guest's handler itself, before the guest's first instruction where the
+    // guest lets interrupts in. The handler reads what is in service and ends the interrupt, both as registers of
+    // the x2APIC and without leaving, and reads that nothing is in service any more.
+    // mov ecx, 0x813; rdmsr; mov esi, eax; mov ecx, 0x80B; xor eax, eax; xor edx, edx; wrmsr; mov ecx, 0x813; rdmsr;
+    // shl eax, 8; or eax, esi; vmcall; hlt
+    static const UINT8 serves[] = {0xB9, 0x13, 0x08, 0x00, 0x00, 0x0F, 0x32, 0x89, 0xC6, 0xB9, 0x0B, 0x08,
+                                   0x00, 0x00, 0x31, 0xC0, 0x31, 0xD2, 0x0F, 0x30, 0xB9, 0x13, 0x08, 0x00,
+                                   0x00, 0x0F, 0x32, 0xC1, 0xE0, 0x08, 0x09, 0xF0, 0x0F, 0x01, 0xC1, 0xF4};
+    const UINT32 external_interrupts = 1U << 0;
+    const UINT32 x2apic_with_interrupts = (1U << 4) | (1U << 8) | (1U << 9);
+    const UINT32 handed = 0x60;
+    const UINT32 requested_word = (0x200 + handed / 32 * 0x10) / 4;
+    const UINT32 in_service_word = (0x100 + handed / 32 * 0x10) / 4;
+    UINT8* handler = guest + 0x40;
+    boot->CopyMem(guest, (VOID*)calls, sizeof(calls));
+    boot->CopyMem(handler, (VOID*)serves, sizeof(serves));
+    boot->SetMem((VOID*)virtual_apic, 0x1000, 0);
+    virtual_apic[requested_word] = 1U << (handed % 32);
+    set_gate((UINT8*)firmware_interrupts.Base, handed, handler, host.code_segment);
+    made = prepare_vmx_guest(&host, guest, external_interrupts, (1U << 21) | (1U << 28), x2apic_with_interrupts, 0);
+    __vmx_vmwrite(VMCS_MSR_BITMAP, (UINT64)register_map);
+    __vmx_vmwrite(VMCS_VIRTUAL_APIC, (UINT64)virtual_apic);
+    __vmx_vmwrite(VMCS_GUEST_INTERRUPT_STATUS, handed);
+    __vmx_vmwrite(VMCS_GUEST_RFLAGS, 0x202);
+    state[0] = 0;
+    state[1] = 0;
+    out = made && run(state) == 0;
+    set_gate((UINT8*)firmware_interrupts.Base, handed, NULL, 0);
+    check(out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && state[0] == 1 && field(VMCS_GUEST_RIP) == (UINT64)handler + 32 &&
+              *(UINT64*)field(VMCS_GUEST_RSP) == (UINT64)guest && field(VMCS_GUEST_INTERRUPT_STATUS) == 0 &&
+              virtual_apic[requested_word] == 0 && virtual_apic[in_service_word] == 0 && virtual_apic[0xA0 / 4] == 0,
+          L"a virtual interrupt the hypervisor leaves in the guest's interrupt status is delivered to the guest's handler by the "
+          L"processor, and the handler ends it in the virtual APIC, without the guest being left");
+
+    // The same through the page the hypervisor names for the APIC, with the APIC's registers in the page of the
+    // virtual APIC. An interrupt the guest sends itself is delivered behind the write that sends it. The end of an
+    // interrupt the hypervisor asked to be told of comes out behind the write, with the vector; so does the write
+    // of a register the processor does nothing with, with its place; and a register is read without leaving.
+    // mov rax, page; mov dword [rax + 0x300], 0x40061; vmcall; hlt
+    static const UINT8 sends_itself[] = {0x48, 0xB8, 0,    0,    0,    0,    0,    0,    0,    0,    0xC7, 0x80,
+                                         0x00, 0x03, 0x00, 0x00, 0x61, 0x00, 0x04, 0x00, 0x0F, 0x01, 0xC1, 0xF4};
+    // mov dword [rax + 0xB0], 0; mov dword [rax + 0x380], 0x1234; mov eax, [rax + 0x30]; vmcall; hlt
+    static const UINT8 ends[] = {0xC7, 0x80, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC7, 0x80, 0x80, 0x03,
+                                 0x00, 0x00, 0x34, 0x12, 0x00, 0x00, 0x8B, 0x40, 0x30, 0x0F, 0x01, 0xC1, 0xF4};
+    const UINT32 page_with_interrupts = (1U << 0) | (1U << 8) | (1U << 9);
+    const UINT32 sent = 0x61;
+    const UINT32 command = 0x40000 | sent;
+    const UINT64 page_address = (UINT64)apic_page;
+    boot->CopyMem(guest, (VOID*)sends_itself, sizeof(sends_itself));
+    boot->CopyMem(guest + 2, (VOID*)&page_address, sizeof(page_address));
+    boot->CopyMem(handler, (VOID*)ends, sizeof(ends));
+    boot->SetMem((VOID*)virtual_apic, 0x1000, 0);
+    boot->SetMem((VOID*)apic_page, 0x1000, 0);
+    virtual_apic[0x30 / 4] = 0x50014;
+    set_gate((UINT8*)firmware_interrupts.Base, sent, handler, host.code_segment);
+    made = prepare_vmx_guest(&host, guest, external_interrupts, 1U << 21, page_with_interrupts, 0);
+    __vmx_vmwrite(VMCS_APIC_ACCESS, page_address);
+    __vmx_vmwrite(VMCS_VIRTUAL_APIC, (UINT64)virtual_apic);
+    __vmx_vmwrite(VMCS_EOI_EXIT + 2, 1ULL << (sent - 64));
+    __vmx_vmwrite(VMCS_GUEST_RFLAGS, 0x202);
+    state[1] = 0;
+    out = made && run(state) == 0;
+    const BOOLEAN ended = out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VIRTUALIZED_EOI && field(VMCS_EXIT_QUALIFICATION) == sent &&
+                          field(VMCS_GUEST_RIP) == (UINT64)handler + 10 && *(UINT64*)field(VMCS_GUEST_RSP) == (UINT64)guest + 20 &&
+                          virtual_apic[0x300 / 4] == command && apic_page[0x300 / 4] == 0 && field(VMCS_GUEST_INTERRUPT_STATUS) == 0;
+    state[1] = 1;
+    out = run(state) == 0;
+    const BOOLEAN told_of_write = out && (UINT16)field(VMCS_EXIT_REASON) == REASON_APIC_WRITE && field(VMCS_EXIT_QUALIFICATION) == 0x380 &&
+                                  field(VMCS_GUEST_RIP) == (UINT64)handler + 20 && virtual_apic[0x380 / 4] == 0x1234;
+    out = run(state) == 0;
+    set_gate((UINT8*)firmware_interrupts.Base, sent, NULL, 0);
+    check(ended && told_of_write && out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && (UINT32)state[0] == 0x50014,
+          L"with the APIC's registers in the page of the virtual APIC an interrupt the guest sends itself is delivered behind the "
+          L"write, its end and the write of a register the processor leaves alone come out, and a register is read without leaving");
+
+    // Interrupts posted to the guest: the hypervisor's notification - here the timer's interrupt - does not take
+    // the processor out of the guest. The processor ends it in the machine's APIC, takes what the descriptor has
+    // requested into the virtual APIC, and delivers that to the guest's handler.
+    volatile UINT32* posted = (volatile UINT32*)(more + 0xB000);
+    const UINT32 posted_interrupts = 1U << 7;
+    const UINT32 notification = 0x40;
+    const UINT32 wanted = 0x62;
+    boot->CopyMem(guest, (VOID*)spins, sizeof(spins));
+    boot->CopyMem(handler, (VOID*)calls, sizeof(calls));
+    boot->SetMem((VOID*)virtual_apic, 0x1000, 0);
+    posted[wanted / 32] = 1U << (wanted % 32);
+    posted[8] = 1;
+    set_gate((UINT8*)firmware_interrupts.Base, wanted, handler, host.code_segment);
+    made =
+        prepare_vmx_guest(&host, guest, external_interrupts | posted_interrupts, (1U << 21) | (1U << 28), (1U << 4) | (1U << 9), 1U << 15);
+    __vmx_vmwrite(VMCS_MSR_BITMAP, (UINT64)register_map);
+    __vmx_vmwrite(VMCS_VIRTUAL_APIC, (UINT64)virtual_apic);
+    __vmx_vmwrite(VMCS_POSTED_VECTOR, notification);
+    __vmx_vmwrite(VMCS_POSTED_DESCRIPTOR, (UINT64)posted);
+    __vmx_vmwrite(VMCS_GUEST_RFLAGS, 0x202);
+    *timer_interrupts = 0;
+    LOCAL_APIC[0x320 / 4] = notification;
+    LOCAL_APIC[0x380 / 4] = 100000;
+    state[1] = 0;
+    out = made && run(state) == 0;
+    LOCAL_APIC[0x320 / 4] = 0x10000;
+    set_gate((UINT8*)firmware_interrupts.Base, wanted, NULL, 0);
+    check(out && (UINT16)field(VMCS_EXIT_REASON) == REASON_VMCALL && field(VMCS_GUEST_RIP) == (UINT64)handler &&
+              *(UINT64*)field(VMCS_GUEST_RSP) == (UINT64)guest && field(VMCS_GUEST_INTERRUPT_STATUS) == wanted << 8 && posted[8] == 0 &&
+              posted[wanted / 32] == 0 && *timer_interrupts == 0 && (LOCAL_APIC[(0x100 + notification / 32 * 0x10) / 4] & 1) == 0,
+          L"the notification of posted interrupts does not take the processor out of the guest: the processor ends it, takes what "
+          L"the descriptor has requested into the virtual APIC, and delivers that to the guest's handler");
 
     __vmx_off();
     __writecr4(__readcr4() & ~0x2000ULL);

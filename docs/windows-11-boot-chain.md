@@ -109,7 +109,7 @@ With a partition that has what Windows asks for (40,000 files, 3.9 GiB, on a mac
 
 It does not reach a logon screen. `dwm.exe` starts and is gone again, `winlogon.exe` ends, `LogonUI.exe` is never started, and the display stays black. Why has not been looked into yet.
 
-What is not there, so nobody has to find out: no TPM, no network, no SMBIOS, no keyboard, no real-time clock, one processor. Secure boot is a variable and images are not verified. The display is seen as a file when the run is over. Of VMX there is no virtual interrupt delivery and there are no posted interrupts. And none of Windows' files are part of Arctic: the partition is a directory you fill from an installation of your own.
+What is not there, so nobody has to find out: no TPM, no network, no SMBIOS, no keyboard, no real-time clock, one processor. Secure boot is a variable and images are not verified. The display is seen as a file when the run is over. And none of Windows' files are part of Arctic: the partition is a directory you fill from an installation of your own.
 
 For the purpose the firmware has, that is already the useful range: a bootkit is seen while the boot manager and the loader run, through the hand-over, and while the hypervisor and the kernel start.
 
@@ -123,6 +123,6 @@ arctic.exe -s --processor amd samples\efi-test-app.efi
 arctic.exe -s samples\efi-hook-sample.efi
 ```
 
-The first asks the firmware and the machine for what a boot program gets and prints `PASS` or `FAIL` for each answer, 143 of them on the Intel processor and 123 on the AMD one; it is a small hypervisor as well. The whole account of the firmware, with every stage of Windows in more detail than here, is in [uefi-firmware.md](uefi-firmware.md).
+The first asks the firmware and the machine for what a boot program gets and prints `PASS` or `FAIL` for each answer, 146 of them on the Intel processor and 123 on the AMD one; it is a small hypervisor as well. The whole account of the firmware, with every stage of Windows in more detail than here, is in [uefi-firmware.md](uefi-firmware.md).
 
 Arctic is GPL-2.0. It is built on [Sogen](https://github.com/momo5502/sogen) by momo5502 and its contributors, and carries the custom Sogen build of [lauralex](https://github.com/lauralex).

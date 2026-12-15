@@ -645,8 +645,10 @@ are that hypervisor's and CPUID shows none, as in a partition of Hyper-V.
 Not there: what the firmware's machine has not either; what needs the machine's own paging under the guest - a
 guest without paging, and the page a hypervisor names for its guest's APIC -, because the emulator runs the
 processor without paging, and the capability registers do not name the two here; AMD's SVM, because the emulated
-processor is Intel's; interrupts of the machine for the hypervisor, because the emulator delivers none; and a
-snapshot of a process while a hypervisor has the processor, whose VMX operation is not in it.
+processor is Intel's; interrupts of the machine for the hypervisor, because the emulator delivers none, and with
+them what a hypervisor does with interrupts for its guest - the APIC's registers in the virtual APIC, virtual
+interrupts the processor delivers and posted interrupts -, which the capability registers do not name here either;
+and a snapshot of a process while a hypervisor has the processor, whose VMX operation is not in it.
 
 ## Secure boot, the TPM, VBS and HVCI
 
