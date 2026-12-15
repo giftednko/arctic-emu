@@ -8,9 +8,19 @@ Arctic Emu - Arctic for short - runs Windows, Linux and [macOS](#macos-programs-
 
 Arctic is based on [Sogen](https://github.com/momo5502/sogen) by momo5502 and the Sogen contributors. On top of Sogen it carries the custom Sogen build of [lauralex](https://github.com/lauralex), with recorded-input modes for the registry, networking, SSPI, CNG, activation contexts, file-system snapshots and captured tokens, and a high-level emulation of Windows kernel drivers modeled on Mandiant's Speakeasy. See [Credits and License](#credits-and-license).
 
+## What Arctic adds to Sogen
+
+Arctic follows Sogen's `main` branch (last merged at `08fe442e4`, 15 December 2026) and keeps everything Sogen does. On top of it:
+
+- **Windows kernel drivers.** A `.sys` driver is loaded next to the program that talks to it and runs on the CPU in ring 0, in the kernel half of the address space. The exports of `ntoskrnl.exe` and `hal.dll` are implemented in C++, and the kernel's image, page tables, objects, handle tables, threads and file objects are where a driver looks for them. Requests reach the driver as IRPs. ([docs/kernel-drivers.md](docs/kernel-drivers.md))
+- **An emulated UEFI firmware.** `arctic.exe boot.efi` runs EFI applications, boot loaders and bootkits on a machine with ACPI tables, interrupt controllers, timers, PCI, a SATA disk and a display, and lists what they did to the firmware. Windows 11's boot manager, its hypervisor and its kernel start there and bring the system up to its services; the desktop does not come up yet. ([docs/uefi-firmware.md](docs/uefi-firmware.md))
+- **Processor virtualization.** The emulated processor has VMX (Intel) or SVM (AMD), so a hypervisor - Windows' own, or a driver that is one - runs its guest.
+- **One machine, described the same everywhere.** Processor model, firmware tables, disk, volumes, network adapter and registry belong to one PC, and the program runs in ring 3 as it does on Windows. `--stealth` adds a clock that follows the executed instructions and the processes of a running desktop; `--secure-platform` adds secure boot, a TPM 2.0 and HVCI. ([docs/stealth.md](docs/stealth.md))
+- **Recorded inputs**, from lauralex's build: registry, network, SSPI, CNG, activation contexts, file-system snapshots and tokens captured on a real machine and replayed.
+
 Instead of reimplementing thousands of OS APIs, Arctic emulates binaries at CPU and syscall level and runs the **real system DLLs**, so behavior closely matches the real OS.
 
-Instructions, memory accesses, syscalls and API calls can be hooked, inspected or rewritten (the available hooks depend on the backend), runs can be made reproducible, and emulator state can be snapshotted and restored. Sogen is written in C++ and runs on the [CPU backend](#backends) that fits your use case, from full software emulation to hardware virtualization.
+Instructions, memory accesses, syscalls and API calls can be hooked, inspected or rewritten (the available hooks depend on the backend), runs can be made reproducible, and emulator state can be snapshotted and restored. Arctic is written in C++ and runs on the [CPU backend](#backends) that fits your use case, from full software emulation to hardware virtualization.
 
 Built in C++ and powered by the CPU backend of your choice:
 
