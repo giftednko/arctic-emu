@@ -341,6 +341,19 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
 
     // printf(">> exception index = %u\n", cpu->exception_index); qq
 
+#if defined(TARGET_X86_64)
+    // Sogen: the exit of an SVM guest to its hypervisor travels as an
+    // exception index of its own. It is no exception of the guest's and no
+    // business of a hook: the processor switches to the host's state.
+    if (cpu->exception_index >= EXCP_VMEXIT && cpu->exception_index < EXCP_INTERRUPT) {
+        CPUClass *exit_cc = CPU_GET_CLASS(cpu);
+        ((CPUArchState *)cpu->env_ptr)->old_exception = -1;
+        exit_cc->do_interrupt(cpu);
+        cpu->exception_index = -1;
+        return false;
+    }
+#endif
+
     if (cpu->uc->stop_interrupt && cpu->uc->stop_interrupt(cpu->uc, cpu->exception_index)) {
         // Unicorn: call registered invalid instruction callbacks
         catched = false;
@@ -360,6 +373,16 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
             *ret = EXCP_HLT;
             return true;
         } else {
+#if defined(TARGET_X86_64)
+            // Sogen: the hook asked the processor to deliver the invalid
+            // opcode itself (uc_x86_deliver_exception), as it does the
+            // exceptions of the interrupt hook below.
+            if (uc->x86_deliver_exception) {
+                CPUClass *deliver_cc = CPU_GET_CLASS(cpu);
+                uc->x86_deliver_exception = false;
+                deliver_cc->do_interrupt(cpu);
+            }
+#endif
             // Continue execution because user hints us it has been handled
             cpu->exception_index = -1;
         }
@@ -380,6 +403,9 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
     } else {
 #if defined(TARGET_X86_64)
         CPUArchState *env = cpu->env_ptr;
+        // Sogen: where the instruction itself is, for a delivery by the
+        // processor (below).
+        target_ulong insn_eip = env->eip;
         if (env->exception_is_int) {
             // point EIP to the next instruction after INT
             env->eip = env->exception_next_eip;
@@ -404,14 +430,46 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
 #endif
         // Unicorn: call registered interrupt callbacks
         catched = false;
+        // Sogen: UC_X86_INTR_SOFTWARE marks the vector of an INT n instruction,
+        // which is not subject to the same rules as a processor exception.
+        int hook_intno = cpu->exception_index;
+#if defined(TARGET_X86_64)
+        if (env->exception_is_int) {
+            hook_intno |= UC_X86_INTR_SOFTWARE;
+        } else {
+            hook_intno |= (env->error_code & 0xFFFF) << UC_X86_INTR_ERROR_SHIFT;
+        }
+#endif
         HOOK_FOREACH_VAR_DECLARE;
         HOOK_FOREACH(uc, hook, UC_HOOK_INTR) {
             if (hook->to_delete) {
                 continue;
             }
-            JIT_CALLBACK_GUARD(((uc_cb_hookintr_t)hook->callback)(uc, cpu->exception_index, hook->user_data));
+            JIT_CALLBACK_GUARD(((uc_cb_hookintr_t)hook->callback)(uc, hook_intno, hook->user_data));
             catched = true;
         }
+#if defined(TARGET_X86_64)
+        // Sogen: the hook delivered the exception, as do_interrupt would have.
+        // Without this, the next contributory exception escalates to a double
+        // fault.
+        if (catched) {
+            env->old_exception = -1;
+        }
+        // Sogen: a hook asked the processor to deliver the exception itself
+        // (uc_x86_deliver_exception). A fault of the delivery is the guest's
+        // next exception, and comes back here.
+        if (uc->x86_deliver_exception) {
+            CPUClass *deliver_cc = CPU_GET_CLASS(cpu);
+            uc->x86_deliver_exception = false;
+            // An INT n is delivered from the instruction: a fault of the
+            // delivery, and an exit from a guest during it, are at the
+            // instruction and not behind it.
+            if (env->exception_is_int) {
+                env->eip = insn_eip;
+            }
+            deliver_cc->do_interrupt(cpu);
+        }
+#endif
         // Unicorn: If un-catched interrupt, stop executions.
         if (!catched) {
             // printf("AAAAAAAAAAAA\n"); qq
@@ -561,6 +619,15 @@ int cpu_exec(struct uc_struct *uc, CPUState *cpu)
     }
 
     // rcu_read_lock();
+
+#if defined(TARGET_X86_64)
+    // Sogen: the embedder delivers exceptions, between runs or from its hook,
+    // so no exception is in delivery when a run begins. One that was raised
+    // when the last run ended and never reached the hook would otherwise
+    // make a double fault of the next one, and a triple fault - a silent end
+    // of every run from then on - of the one after.
+    ((CPUArchState *)cpu->env_ptr)->old_exception = -1;
+#endif
 
     cc->cpu_exec_enter(cpu);
 

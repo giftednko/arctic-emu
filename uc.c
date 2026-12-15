@@ -1069,6 +1069,7 @@ static void clear_deleted_hooks(uc_engine *uc)
     struct hook *hook;
     int i;
 
+    uc->hook_code_ranges_valid = false;
     for (cur = uc->hooks_to_del.head;
          cur != NULL && (hook = (struct hook *)cur->data); cur = cur->next) {
         assert(hook->to_delete);
@@ -1558,6 +1559,27 @@ static bool split_mmio_region(struct uc_struct *uc, MemoryRegion *mr,
     return true;
 }
 
+// Gives a part of a region that was split the permissions its pages had.
+static void restore_page_perms(struct uc_struct *uc, uint64_t address,
+                               uint64_t size, const uint8_t *page_perms,
+                               unsigned shift)
+{
+    MemoryRegion *part;
+
+    if (!page_perms) {
+        return;
+    }
+
+    part = uc->memory_mapping(uc, address);
+    if (!part || part->page_perms) {
+        return;
+    }
+
+    part->page_perms = g_malloc(size >> shift);
+    memcpy(part->page_perms, page_perms, size >> shift);
+    part->page_perms_shift = (uint8_t)shift;
+}
+
 /*
    Split the given MemoryRegion at the indicated address for the indicated size
    this may result in the create of up to 3 spanning sections. If the delete
@@ -1582,6 +1604,8 @@ static bool split_region(struct uc_struct *uc, MemoryRegion *mr,
     uint64_t l_size, m_size, r_size;
     RAMBlock *block = NULL;
     bool prealloc = false;
+    uint8_t *page_perms = NULL;
+    unsigned page_shift = 0;
 
     chunk_end = address + size;
 
@@ -1628,6 +1652,11 @@ static bool split_region(struct uc_struct *uc, MemoryRegion *mr,
     begin = mr->addr;
     end = mr->end;
 
+    // the permissions of single pages go to the parts
+    page_perms = mr->page_perms;
+    page_shift = mr->page_perms_shift;
+    mr->page_perms = NULL;
+
     // unmap this region first, then do split it later
     if (uc_mem_unmap(uc, mr->addr, (uint64_t)int128_get64(mr->size)) !=
         UC_ERR_OK) {
@@ -1671,6 +1700,7 @@ static bool split_region(struct uc_struct *uc, MemoryRegion *mr,
                 goto error;
             }
         }
+        restore_page_perms(uc, begin, l_size, page_perms, page_shift);
     }
 
     if (m_size > 0 && !do_delete) {
@@ -1688,6 +1718,10 @@ static bool split_region(struct uc_struct *uc, MemoryRegion *mr,
                 goto error;
             }
         }
+        restore_page_perms(uc, address, m_size,
+                           page_perms ? page_perms + (l_size >> page_shift)
+                                      : NULL,
+                           page_shift);
     }
 
     if (r_size > 0) {
@@ -1705,17 +1739,24 @@ static bool split_region(struct uc_struct *uc, MemoryRegion *mr,
                 goto error;
             }
         }
+        restore_page_perms(uc, chunk_end, r_size,
+                           page_perms ? page_perms +
+                                            ((l_size + m_size) >> page_shift)
+                                      : NULL,
+                           page_shift);
     }
 
     if (!prealloc) {
         free(backup);
     }
+    g_free(page_perms);
     return true;
 
 error:
     if (!prealloc) {
         free(backup);
     }
+    g_free(page_perms);
     return false;
 }
 
@@ -1789,6 +1830,12 @@ uc_err uc_mem_protect(struct uc_struct *uc, uint64_t address, uint64_t size,
                 remove_exec = true;
             }
             mr->perms = perms;
+            // no page of the range keeps permissions of its own
+            if (mr->page_perms) {
+                g_free(mr->page_perms);
+                mr->page_perms = NULL;
+                uc->tcg_flush_tlb_pages(uc, addr, len);
+            }
             uc->readonly_mem(mr, (perms & UC_PROT_WRITE) == 0);
 
         } else {
@@ -1814,6 +1861,188 @@ uc_err uc_mem_protect(struct uc_struct *uc, uint64_t address, uint64_t size,
             uc_emu_stop(uc);
         }
     }
+
+    restore_jit_state(uc);
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_interrupt_line(uc_engine *uc, int priority,
+                             uc_cb_x86_interrupt_ack_t acknowledge,
+                             void *user_data)
+{
+    UC_INIT(uc);
+
+    if (!uc->x86_set_interrupt_request) {
+        return UC_ERR_ARCH;
+    }
+
+    uc->x86_interrupt_priority = priority;
+    uc->x86_interrupt_ack = acknowledge;
+    uc->x86_interrupt_ack_data = user_data;
+    uc->x86_set_interrupt_request(uc, priority >= 0);
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_nmi(uc_engine *uc)
+{
+    UC_INIT(uc);
+
+    if (!uc->x86_raise_nmi) {
+        return UC_ERR_ARCH;
+    }
+
+    uc->x86_raise_nmi(uc);
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_deliver_exception(uc_engine *uc)
+{
+    UC_INIT(uc);
+
+    if (!uc->x86_set_interrupt_request) {
+        return UC_ERR_ARCH;
+    }
+
+    uc->x86_deliver_exception = true;
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_run_syscall(uc_engine *uc)
+{
+    UC_INIT(uc);
+
+    if (!uc->x86_set_interrupt_request) {
+        return UC_ERR_ARCH;
+    }
+
+    uc->x86_run_syscall = true;
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_physical_memory(uc_engine *uc, uc_cb_x86_physical_t access,
+                              uc_cb_x86_translate_t translate,
+                              void *user_data)
+{
+    UC_INIT(uc);
+
+    if (!uc->x86_guest_mode) {
+        return UC_ERR_ARCH;
+    }
+
+    uc->x86_physical = access;
+    uc->x86_translate = translate;
+    uc->x86_physical_data = user_data;
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_processor_state(uc_engine *uc, void *save, const void *load,
+                              size_t *size)
+{
+    size_t state_size;
+
+    UC_INIT(uc);
+
+    if (!uc->x86_processor_state) {
+        return UC_ERR_ARCH;
+    }
+
+    state_size = uc->x86_processor_state(uc, save, load);
+    if (size) {
+        *size = state_size;
+    }
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_guest_mode(uc_engine *uc, int *mode)
+{
+    UC_INIT(uc);
+
+    if (!uc->x86_guest_mode) {
+        return UC_ERR_ARCH;
+    }
+
+    *mode = uc->x86_guest_mode(uc);
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_mem_protect_pages(struct uc_struct *uc, uint64_t address,
+                            uint64_t size, uint32_t perms)
+{
+    MemoryRegion *mr;
+    uint64_t addr = address;
+    uint64_t count, len, pages;
+    unsigned shift = 0;
+
+    UC_INIT(uc);
+
+    // as for uc_mem_protect, snapshot and protection can't be mixed
+    if (uc->snapshot_level > 0) {
+        restore_jit_state(uc);
+        return UC_ERR_ARG;
+    }
+
+    if (size == 0) {
+        restore_jit_state(uc);
+        return UC_ERR_OK;
+    }
+
+    if ((address & uc->target_page_align) != 0 ||
+        (size & uc->target_page_align) != 0 || (perms & ~UC_PROT_ALL) != 0) {
+        restore_jit_state(uc);
+        return UC_ERR_ARG;
+    }
+
+    if (!check_mem_area(uc, address, size)) {
+        restore_jit_state(uc);
+        return UC_ERR_NOMEM;
+    }
+
+    while (((uint64_t)1 << shift) < uc->target_page_size) {
+        shift++;
+    }
+
+    // only memory has pages: check before anything is changed
+    count = 0;
+    while (count < size) {
+        mr = uc->memory_mapping(uc, addr);
+        if (!mr->ram || mr->container != uc->system_memory) {
+            restore_jit_state(uc);
+            return UC_ERR_ARG;
+        }
+        len = memory_region_len(uc, mr, addr, size - count);
+        count += len;
+        addr += len;
+    }
+
+    addr = address;
+    count = 0;
+    while (count < size) {
+        mr = uc->memory_mapping(uc, addr);
+        len = memory_region_len(uc, mr, addr, size - count);
+
+        if (!mr->page_perms) {
+            pages = (uint64_t)int128_get64(mr->size) >> shift;
+            mr->page_perms = g_malloc(pages);
+            memset(mr->page_perms, (int)mr->perms, pages);
+            mr->page_perms_shift = (uint8_t)shift;
+        }
+        memset(mr->page_perms + ((addr - mr->addr) >> shift), (int)perms,
+               len >> shift);
+
+        count += len;
+        addr += len;
+    }
+
+    // the next access to each of the pages checks the new permissions
+    uc->tcg_flush_tlb_pages(uc, address, size);
 
     restore_jit_state(uc);
     return UC_ERR_OK;
@@ -1929,6 +2158,7 @@ uc_err uc_hook_add(uc_engine *uc, uc_hook *hh, int type, void *callback,
         return UC_ERR_NOMEM;
     }
 
+    uc->hook_code_ranges_valid = false;
     hook->begin = begin;
     hook->end = end;
     hook->type = type;
@@ -2050,6 +2280,7 @@ uc_err uc_hook_del(uc_engine *uc, uc_hook hh)
 
     UC_INIT(uc);
 
+    uc->hook_code_ranges_valid = false;
     // we can't dereference hook->type if hook is invalid
     // so for now we need to iterate over all possible types to remove the hook
     // which is less efficient
@@ -2122,6 +2353,71 @@ void helper_uc_traceopcode(struct hook *hook, uint64_t arg1, uint64_t arg2,
     }
 }
 
+/* Cache proofs between callbacks; mutation and reclamation invalidate them.
+ * Invalid instructions and architecture-specific no-stop hooks keep the
+ * ordinary dispatcher. A cached entry never omits a matching callback. */
+static struct list_item *code_hook_next(struct uc_struct *uc,
+                                       struct list_item *first,
+                                       uint64_t address, bool eligible)
+{
+    struct list_item *item;
+    struct hook *head;
+    uint64_t begin = 0, end = UINT64_MAX;
+    unsigned i;
+
+    if (!eligible || !first) {
+        return first;
+    }
+    if (uc->stop_request) {
+        return NULL;
+    }
+    head = first->data;
+    if (HOOK_BOUND_CHECK(head, address)) {
+        return first;
+    }
+    if (!uc->hook_code_ranges_valid) {
+        uc->hook_code_range_count = 0;
+        uc->hook_code_range_replace = 0;
+        uc->hook_code_ranges_valid = true;
+    }
+    for (i = 0; i < uc->hook_code_range_count; ++i) {
+        if (uc->hook_code_ranges[i].first == first &&
+            address >= uc->hook_code_ranges[i].begin &&
+            address <= uc->hook_code_ranges[i].end) {
+            return uc->hook_code_ranges[i].next;
+        }
+    }
+    for (item = first; item; item = item->next) {
+        struct hook *hook = item->data;
+        if (uc->stop_request) {
+            return NULL;
+        }
+        if (hook->to_delete) {
+            continue;
+        }
+        if (HOOK_BOUND_CHECK(hook, address)) {
+            if (hook->begin <= hook->end) {
+                if (hook->begin > begin) begin = hook->begin;
+                if (hook->end < end) end = hook->end;
+            }
+            break;
+        }
+        if (hook->end < address && hook->end >= begin) begin = hook->end + 1;
+        if (hook->begin > address && hook->begin <= end) end = hook->begin - 1;
+    }
+    if (uc->hook_code_range_count < 16) {
+        i = uc->hook_code_range_count++;
+    } else {
+        i = uc->hook_code_range_replace;
+        uc->hook_code_range_replace = (i + 1) % 16;
+    }
+    uc->hook_code_ranges[i].first = first;
+    uc->hook_code_ranges[i].next = item;
+    uc->hook_code_ranges[i].begin = begin;
+    uc->hook_code_ranges[i].end = end;
+    return item;
+}
+
 void helper_uc_tracecode(int32_t size, uc_hook_idx index, void *handle,
                          int64_t address);
 void helper_uc_tracecode(int32_t size, uc_hook_idx index, void *handle,
@@ -2155,8 +2451,15 @@ void helper_uc_tracecode(int32_t size, uc_hook_idx index, void *handle,
         revert_uc_emu_stop(uc);
     }
 
-    for (cur = uc->hook[index].head;
-         cur != NULL && (hook = (struct hook *)cur->data); cur = cur->next) {
+    bool cache_suffix = index == UC_HOOK_CODE_IDX && size > 0 &&
+                        !not_allow_stop && uc->hooks_count[index] > 8;
+    for (cur = cache_suffix ? code_hook_next(uc, uc->hook[index].head,
+                                             (uint64_t)address, true)
+                            : uc->hook[index].head;
+         cur != NULL && (hook = (struct hook *)cur->data);
+         cur = cache_suffix ? code_hook_next(uc, cur->next,
+                                             (uint64_t)address, true)
+                            : cur->next) {
         if (hook->to_delete) {
             continue;
         }

@@ -20,6 +20,7 @@
 #include "qemu/osdep.h"
 #include "cpu.h"
 #include "exec/helper-proto.h"
+#include "exec/exec-all.h"
 
 const uint8_t parity_table[256] = {
     CC_P, 0, 0, CC_P, 0, CC_P, CC_P, 0,
@@ -337,6 +338,10 @@ target_ulong helper_read_eflags(CPUX86State *env)
 
 void helper_clts(CPUX86State *env)
 {
+    // Sogen: the bit may be the VMX host's.
+    if (env->vmx.guest && !vmx_clts(env, GETPC())) {
+        return;
+    }
     env->cr[0] &= ~CR0_TS_MASK;
     env->hflags &= ~HF_TS_MASK;
 }

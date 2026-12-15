@@ -987,14 +987,24 @@ static ram_addr_t find_ram_offset_last(struct uc_struct *uc, ram_addr_t size)
     return result;
 }
 
+static int compare_ram_offsets(const void *left, const void *right)
+{
+    ram_addr_t a = *(const ram_addr_t *)left;
+    ram_addr_t b = *(const ram_addr_t *)right;
+
+    return (a > b) - (a < b);
+}
+
 /* Allocate space within the ram_addr_t space that governs the
  * dirty bitmaps.
  * Called with the ramlist lock held.
  */
 static ram_addr_t find_ram_offset(struct uc_struct *uc, ram_addr_t size)
 {
-    RAMBlock *block, *next_block;
+    RAMBlock *block;
     ram_addr_t offset = RAM_ADDR_MAX, mingap = RAM_ADDR_MAX;
+    ram_addr_t *offsets;
+    size_t count = 0, index = 0;
 
     assert(size != 0); /* it would hand out same offset multiple times */
 
@@ -1006,8 +1016,21 @@ static ram_addr_t find_ram_offset(struct uc_struct *uc, ram_addr_t size)
         return find_ram_offset_last(uc, size);
     }
 
-    RAMBLOCK_FOREACH(block) {
+    RAMBLOCK_FOREACH(block)
+    {
+        ++count;
+    }
+    offsets = g_new(ram_addr_t, count);
+    RAMBLOCK_FOREACH(block)
+    {
+        offsets[index++] = block->offset;
+    }
+    qsort(offsets, count, sizeof(*offsets), compare_ram_offsets);
+
+    RAMBLOCK_FOREACH(block)
+    {
         ram_addr_t candidate, next = RAM_ADDR_MAX;
+        size_t first = 0, last = count;
 
         /* Align blocks to start on a 'long' in the bitmap
          * which makes the bitmap sync'ing take the fast path.
@@ -1018,10 +1041,17 @@ static ram_addr_t find_ram_offset(struct uc_struct *uc, ram_addr_t size)
         /* Search for the closest following block
          * and find the gap.
          */
-        RAMBLOCK_FOREACH(next_block) {
-            if (next_block->offset >= candidate) {
-                next = MIN(next, next_block->offset);
+        while (first < last) {
+            size_t middle = first + (last - first) / 2;
+
+            if (offsets[middle] < candidate) {
+                first = middle + 1;
+            } else {
+                last = middle;
             }
+        }
+        if (first < count) {
+            next = offsets[first];
         }
 
         /* If it fits remember our place and remember the size
@@ -1033,6 +1063,7 @@ static ram_addr_t find_ram_offset(struct uc_struct *uc, ram_addr_t size)
             mingap = next - candidate;
         }
     }
+    g_free(offsets);
 
     if (offset == RAM_ADDR_MAX) {
         fprintf(stderr, "Failed to find gap of requested size: %" PRIu64 "\n",

@@ -143,6 +143,76 @@ static void fpu_set_exception(CPUX86State *env, int mask)
     }
 }
 
+/* Sogen: the softfloat routines collect the exceptions of x87 operations in
+   fp_status and those of SSE operations in sse_status. They were never moved
+   into the registers the guest reads, so the status word and MXCSR stayed
+   clean whatever was computed, and an unmasked exception was never raised.
+   They are moved when the guest looks: FNSTSW, FNSTENV, FSAVE, FXSAVE, XSAVE
+   and the next waiting x87 instruction for the status word; STMXCSR, the
+   same saves, and every SSE instruction while an exception is unmasked for
+   MXCSR. The exception bits have the same places in both registers. The
+   denormal operand exception is not among them: softfloat does not report
+   it. */
+static uint32_t x86_exception_bits(int flags)
+{
+    return ((flags & float_flag_invalid) ? FPUS_IE : 0) |
+           ((flags & float_flag_divbyzero) ? FPUS_ZE : 0) |
+           ((flags & float_flag_overflow) ? FPUS_OE : 0) |
+           ((flags & float_flag_underflow) ? FPUS_UE : 0) |
+           ((flags & float_flag_inexact) ? FPUS_PE : 0);
+}
+
+void x86_update_fpus(CPUX86State *env)
+{
+    const int flags = get_float_exception_flags(&env->fp_status);
+
+    if (flags) {
+        set_float_exception_flags(0, &env->fp_status);
+        fpu_set_exception(env, x86_exception_bits(flags));
+    }
+}
+
+void x86_update_mxcsr(CPUX86State *env)
+{
+    const int flags = get_float_exception_flags(&env->sse_status);
+
+    if (flags) {
+        set_float_exception_flags(0, &env->sse_status);
+        env->mxcsr |= x86_exception_bits(flags);
+    }
+}
+
+/* The x87 status word was loaded or cleared: what was collected is gone. */
+void x86_clear_fp_exceptions(CPUX86State *env)
+{
+    set_float_exception_flags(0, &env->fp_status);
+}
+
+void helper_update_mxcsr(CPUX86State *env)
+{
+    x86_update_mxcsr(env);
+}
+
+/* Runs after an SSE instruction while an exception is unmasked. The
+   instruction has stored its result by then, which a processor does not do
+   when it raises the exception. */
+void helper_sse_check_exceptions(CPUX86State *env)
+{
+    const int flags = get_float_exception_flags(&env->sse_status);
+    uint32_t raised;
+
+    if (!flags) {
+        return;
+    }
+
+    raised = x86_exception_bits(flags);
+    set_float_exception_flags(0, &env->sse_status);
+    env->mxcsr |= raised;
+    if (raised & ~(env->mxcsr >> 7) & 0x3f) {
+        raise_exception_ra(env, EXCP13_XM, GETPC());
+    }
+}
+
 static inline floatx80 helper_fdiv(CPUX86State *env, floatx80 a, floatx80 b)
 {
     if (floatx80_is_zero(b)) {
@@ -577,6 +647,7 @@ void helper_fldz_FT0(CPUX86State *env)
 
 uint32_t helper_fnstsw(CPUX86State *env)
 {
+    x86_update_fpus(env);
     return (env->fpus & ~0x3800) | (env->fpstt & 0x7) << 11;
 }
 
@@ -628,11 +699,13 @@ void helper_fldcw(CPUX86State *env, uint32_t val)
 
 void helper_fclex(CPUX86State *env)
 {
+    x86_clear_fp_exceptions(env);
     env->fpus &= 0x7f00;
 }
 
 void helper_fwait(CPUX86State *env)
 {
+    x86_update_fpus(env);
     if (env->fpus & FPUS_SE) {
         fpu_raise_exception(env, GETPC());
     }
@@ -640,6 +713,7 @@ void helper_fwait(CPUX86State *env)
 
 static void do_fninit(CPUX86State *env)
 {
+    x86_clear_fp_exceptions(env);
     env->fpus = 0;
     env->fpstt = 0;
     env->fpcs = 0;
@@ -1042,6 +1116,7 @@ static void do_fstenv(CPUX86State *env, target_ulong ptr, int data32,
     CPU_LDoubleU tmp;
     memset(&tmp, 0, sizeof(tmp));
 
+    x86_update_fpus(env);
     fpus = (env->fpus & ~0x3800) | (env->fpstt & 0x7) << 11;
     fptag = 0;
     for (i = 7; i >= 0; i--) {
@@ -1117,6 +1192,7 @@ static void do_fldenv(CPUX86State *env, target_ulong ptr, int data32,
         fpus = cpu_lduw_data_ra(env, ptr + 2, retaddr);
         fptag = cpu_lduw_data_ra(env, ptr + 4, retaddr);
     }
+    x86_clear_fp_exceptions(env);
     cpu_set_fpus(env, fpus);
     for (i = 0; i < 8; i++) {
         env->fptags[i] = ((fptag & 3) == 3);
@@ -1168,6 +1244,7 @@ static void do_xsave_fpu(CPUX86State *env, target_ulong ptr, uintptr_t ra)
     int fpus, fptag, i;
     target_ulong addr;
 
+    x86_update_fpus(env);
     fpus = (env->fpus & ~0x3800) | (env->fpstt & 0x7) << 11;
     fptag = 0;
     for (i = 0; i < 8; i++) {
@@ -1194,6 +1271,7 @@ static void do_xsave_fpu(CPUX86State *env, target_ulong ptr, uintptr_t ra)
 
 static void do_xsave_mxcsr(CPUX86State *env, target_ulong ptr, uintptr_t ra)
 {
+    x86_update_mxcsr(env);
     cpu_stl_data_ra(env, ptr + XO(legacy.mxcsr), env->mxcsr, ra);
     cpu_stl_data_ra(env, ptr + XO(legacy.mxcsr_mask), 0x0000ffff, ra);
 }
@@ -1342,6 +1420,7 @@ static void do_xrstor_fpu(CPUX86State *env, target_ulong ptr, uintptr_t ra)
     fpus = cpu_lduw_data_ra(env, ptr + XO(legacy.fsw), ra);
     fptag = cpu_lduw_data_ra(env, ptr + XO(legacy.ftw), ra);
     cpu_set_fpuc(env, fpuc);
+    x86_clear_fp_exceptions(env);
     cpu_set_fpus(env, fpus);
     fptag ^= 0xff;
     for (i = 0; i < 8; i++) {
@@ -1593,6 +1672,16 @@ void update_mxcsr_status(CPUX86State *env)
     uint32_t mxcsr = env->mxcsr;
     int rnd_type;
 
+    /* Sogen: MXCSR was loaded. Its exception bits are the loaded ones, and
+       the translator checks for exceptions after every SSE instruction
+       while one of them is unmasked. */
+    set_float_exception_flags(0, &env->sse_status);
+    if ((mxcsr & 0x1f80) != 0x1f80) {
+        env->hflags |= HF_SSE_EXC_MASK;
+    } else {
+        env->hflags &= ~HF_SSE_EXC_MASK;
+    }
+
     /* set rounding mode */
     switch (mxcsr & SSE_RC_MASK) {
     default:
@@ -1614,8 +1703,9 @@ void update_mxcsr_status(CPUX86State *env)
     /* set denormals are zero */
     set_flush_inputs_to_zero((mxcsr & SSE_DAZ) ? 1 : 0, &env->sse_status);
 
-    /* set flush to zero */
-    set_flush_to_zero((mxcsr & SSE_FZ) ? 1 : 0, &env->fp_status);
+    /* set flush to zero. Sogen: for SSE, whose state this is; it was set
+       for the x87. */
+    set_flush_to_zero((mxcsr & SSE_FZ) ? 1 : 0, &env->sse_status);
 }
 
 void helper_ldmxcsr(CPUX86State *env, uint32_t val)

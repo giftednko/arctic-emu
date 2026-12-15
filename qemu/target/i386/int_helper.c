@@ -55,7 +55,7 @@ void helper_divb_AL(CPUX86State *env, target_ulong t0)
     }
     q = (num / den);
     if (q > 0xff) {
-        raise_exception_ra(env, EXCP00_DIVZ, GETPC());
+        raise_exception_err_ra(env, EXCP00_DIVZ, 1 /* UC_X86_DIVIDE_OVERFLOW */, GETPC());
     }
     q &= 0xff;
     r = (num % den) & 0xff;
@@ -73,7 +73,7 @@ void helper_idivb_AL(CPUX86State *env, target_ulong t0)
     }
     q = (num / den);
     if (q != (int8_t)q) {
-        raise_exception_ra(env, EXCP00_DIVZ, GETPC());
+        raise_exception_err_ra(env, EXCP00_DIVZ, 1 /* UC_X86_DIVIDE_OVERFLOW */, GETPC());
     }
     q &= 0xff;
     r = (num % den) & 0xff;
@@ -91,7 +91,7 @@ void helper_divw_AX(CPUX86State *env, target_ulong t0)
     }
     q = (num / den);
     if (q > 0xffff) {
-        raise_exception_ra(env, EXCP00_DIVZ, GETPC());
+        raise_exception_err_ra(env, EXCP00_DIVZ, 1 /* UC_X86_DIVIDE_OVERFLOW */, GETPC());
     }
     q &= 0xffff;
     r = (num % den) & 0xffff;
@@ -110,7 +110,7 @@ void helper_idivw_AX(CPUX86State *env, target_ulong t0)
     }
     q = ((int64_t)num / den);
     if (q != (int16_t)q) {
-        raise_exception_ra(env, EXCP00_DIVZ, GETPC());
+        raise_exception_err_ra(env, EXCP00_DIVZ, 1 /* UC_X86_DIVIDE_OVERFLOW */, GETPC());
     }
     q &= 0xffff;
     r = (num % den) & 0xffff;
@@ -131,7 +131,7 @@ void helper_divl_EAX(CPUX86State *env, target_ulong t0)
     q = (num / den);
     r = (num % den);
     if (q > 0xffffffff) {
-        raise_exception_ra(env, EXCP00_DIVZ, GETPC());
+        raise_exception_err_ra(env, EXCP00_DIVZ, 1 /* UC_X86_DIVIDE_OVERFLOW */, GETPC());
     }
     env->regs[R_EAX] = (uint32_t)q;
     env->regs[R_EDX] = (uint32_t)r;
@@ -150,7 +150,7 @@ void helper_idivl_EAX(CPUX86State *env, target_ulong t0)
     q = (num / den);
     r = (num % den);
     if (q != (int32_t)q) {
-        raise_exception_ra(env, EXCP00_DIVZ, GETPC());
+        raise_exception_err_ra(env, EXCP00_DIVZ, 1 /* UC_X86_DIVIDE_OVERFLOW */, GETPC());
     }
     env->regs[R_EAX] = (uint32_t)q;
     env->regs[R_EDX] = (uint32_t)r;
@@ -387,7 +387,7 @@ void helper_divq_EAX(CPUX86State *env, target_ulong t0)
     r0 = env->regs[R_EAX];
     r1 = env->regs[R_EDX];
     if (div64(&r0, &r1, t0)) {
-        raise_exception_ra(env, EXCP00_DIVZ, GETPC());
+        raise_exception_err_ra(env, EXCP00_DIVZ, 1 /* UC_X86_DIVIDE_OVERFLOW */, GETPC());
     }
     env->regs[R_EAX] = r0;
     env->regs[R_EDX] = r1;
@@ -403,7 +403,7 @@ void helper_idivq_EAX(CPUX86State *env, target_ulong t0)
     r0 = env->regs[R_EAX];
     r1 = env->regs[R_EDX];
     if (idiv64(&r0, &r1, t0)) {
-        raise_exception_ra(env, EXCP00_DIVZ, GETPC());
+        raise_exception_err_ra(env, EXCP00_DIVZ, 1 /* UC_X86_DIVIDE_OVERFLOW */, GETPC());
     }
     env->regs[R_EAX] = r0;
     env->regs[R_EDX] = r1;
@@ -474,18 +474,18 @@ void helper_cr4_testbit(CPUX86State *env, uint32_t bit)
 
 target_ulong HELPER(rdrand)(CPUX86State *env)
 {
-    target_ulong ret;
+    /* Sogen: a xorshift64* sequence that the embedder seeds
+       (UC_X86_MSR_RDRAND_SEED). The generator this replaces was seeded anew
+       on every call when built with MSVC: the instruction returned the same
+       value every time. */
+    uint64_t state = env->rdrand_state ? env->rdrand_state : 0x9E3779B97F4A7C15ULL;
 
-    if (qemu_guest_getrandom(&ret, sizeof(ret)) < 0) {
-        // qemu_log_mask(LOG_UNIMP, "rdrand: Crypto failure: %s",
-        //               error_get_pretty(err));
-        // error_free(err);
-        /* Failure clears CF and all other flags, and returns 0.  */
-        env->cc_src = 0;
-        return 0;
-    }
+    state ^= state >> 12;
+    state ^= state << 25;
+    state ^= state >> 27;
+    env->rdrand_state = state;
 
     /* Success sets CF and clears all others.  */
     env->cc_src = CC_C;
-    return ret;
+    return (target_ulong)(state * 0x2545F4914F6CDD1DULL);
 }

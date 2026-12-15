@@ -145,6 +145,10 @@ typedef void (*uc_softfloat_initialize)(void);
 // tcg flush softmmu tlb
 typedef void (*uc_tcg_flush_tlb)(struct uc_struct *uc);
 
+// the same for the pages of a range
+typedef void (*uc_tcg_flush_tlb_pages)(struct uc_struct *uc, uint64_t address,
+                                       uint64_t size);
+
 // Invalidate the TB at given address
 typedef void (*uc_invalidate_tb_t)(struct uc_struct *uc, uint64_t start,
                                    size_t len);
@@ -313,6 +317,7 @@ struct uc_struct {
     uc_target_page_init target_page;
     uc_softfloat_initialize softfloat_initialize;
     uc_tcg_flush_tlb tcg_flush_tlb;
+    uc_tcg_flush_tlb_pages tcg_flush_tlb_pages;
     uc_invalidate_tb_t uc_invalidate_tb;
     uc_gen_tb_t uc_gen_tb;
     uc_tb_flush_t tb_flush;
@@ -440,6 +445,40 @@ struct uc_struct {
     bool thread_executable_entry;
     bool current_executable;
     bool skip_sync_pc_on_exit;
+
+    /* Append per-engine proofs to preserve every existing field offset. */
+    struct {
+        uint64_t begin, end;
+        struct list_item *first, *next;
+    } hook_code_ranges[16];
+    unsigned hook_code_range_count;
+    unsigned hook_code_range_replace;
+    bool hook_code_ranges_valid;
+
+    // Sogen: an MSR access of uc_reg_read or uc_reg_write, which is not an
+    // instruction and is not shown to the RDMSR and WRMSR hooks.
+    bool msr_access_from_host;
+
+    // Sogen: the machine around an x86 processor (uc_x86_interrupt_line,
+    // uc_x86_deliver_exception, uc_x86_guest_mode).
+    int x86_interrupt_priority;
+    uc_cb_x86_interrupt_ack_t x86_interrupt_ack;
+    void *x86_interrupt_ack_data;
+    bool x86_deliver_exception;
+    // A hook of SYSCALL asked the processor to run the instruction itself
+    // (uc_x86_run_syscall).
+    bool x86_run_syscall;
+    bool x86_interrupt_wake;
+    void (*x86_set_interrupt_request)(struct uc_struct *uc, bool asserted);
+    void (*x86_raise_nmi)(struct uc_struct *uc);
+    int (*x86_guest_mode)(struct uc_struct *uc);
+
+    // Sogen: physical memory that is the embedder's, and the state of one
+    // of several processors (uc_x86_physical_memory, uc_x86_processor_state).
+    uc_cb_x86_physical_t x86_physical;
+    uc_cb_x86_translate_t x86_translate;
+    void *x86_physical_data;
+    size_t (*x86_processor_state)(struct uc_struct *uc, void *save, const void *load);
 };
 
 // Metadata stub for the variable-size cpu context used with uc_context_*()

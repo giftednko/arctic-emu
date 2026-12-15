@@ -594,6 +594,41 @@ static int exception_has_error_code(int intno)
         sp += 4;                                                        \
     }
 
+/*
+ * Sogen: the same with the index of the access given. A far return and an
+ * IRET take what they pop from the stack of the code that runs them, and a
+ * far call that stays in its ring pushes onto it, with that code's rights:
+ * in ring 3 these are a user's accesses, which supervisor mode access
+ * prevention has nothing to say to. The kernel index above makes every one
+ * of them the supervisor's, and an IRETQ that a program runs in ring 3, as
+ * ntdll does to go on in a context, then faults on its own stack for ever.
+ */
+#define PUSHW_AS(idx, ssp, sp, sp_mask, val, ra)                         \
+    {                                                                    \
+        sp -= 2;                                                         \
+        cpu_stw_mmuidx_ra(env, (ssp) + (sp & (sp_mask)), (val), idx, ra); \
+    }
+
+#define PUSHL_AS(idx, ssp, sp, sp_mask, val, ra)                         \
+    {                                                                    \
+        sp -= 4;                                                         \
+        cpu_stl_mmuidx_ra(env, SEG_ADDL(ssp, sp, sp_mask),               \
+                          (uint32_t)(val), idx, ra);                     \
+    }
+
+#define POPW_AS(idx, ssp, sp, sp_mask, val, ra)                          \
+    {                                                                    \
+        val = cpu_lduw_mmuidx_ra(env, (ssp) + (sp & (sp_mask)), idx, ra); \
+        sp += 2;                                                         \
+    }
+
+#define POPL_AS(idx, ssp, sp, sp_mask, val, ra)                          \
+    {                                                                    \
+        val = (uint32_t)cpu_ldl_mmuidx_ra(env, SEG_ADDL(ssp, sp, sp_mask), \
+                                          idx, ra);                      \
+        sp += 4;                                                         \
+    }
+
 #define PUSHW(ssp, sp, sp_mask, val) PUSHW_RA(ssp, sp, sp_mask, val, 0)
 #define PUSHL(ssp, sp, sp_mask, val) PUSHL_RA(ssp, sp, sp_mask, val, 0)
 #define POPW(ssp, sp, sp_mask, val) POPW_RA(ssp, sp, sp_mask, val, 0)
@@ -825,6 +860,19 @@ static void do_interrupt_protected(CPUX86State *env, int intno, int is_int,
         sp += 8;                                \
     }
 
+/* Sogen: with the index of the access given, as above. */
+#define PUSHQ_AS(idx, sp, val, ra)                      \
+    {                                                   \
+        sp -= 8;                                        \
+        cpu_stq_mmuidx_ra(env, sp, (val), idx, ra);     \
+    }
+
+#define POPQ_AS(idx, sp, val, ra)                       \
+    {                                                   \
+        val = cpu_ldq_mmuidx_ra(env, sp, idx, ra);      \
+        sp += 8;                                        \
+    }
+
 #define PUSHQ(sp, val) PUSHQ_RA(sp, val, 0)
 #define POPQ(sp, val) POPQ_RA(sp, val, 0)
 
@@ -869,9 +917,12 @@ static void do_interrupt64(CPUX86State *env, int intno, int is_int,
         old_eip = env->eip;
     }
 
+    // Sogen: the error code of a fault at the interrupt table has the vector
+    // where a selector has its index (Intel SDM 3A 6.13), also in long mode,
+    // where a gate is 16 bytes: vector * 8 + 2.
     dt = &env->idt;
     if (intno * 16 + 15 > dt->limit) {
-        raise_exception_err(env, EXCP0D_GPF, intno * 16 + 2);
+        raise_exception_err(env, EXCP0D_GPF, intno * 8 + 2);
     }
     ptr = dt->base + intno * 16;
     e1 = cpu_ldl_kernel(env, ptr);
@@ -884,18 +935,18 @@ static void do_interrupt64(CPUX86State *env, int intno, int is_int,
     case 15: /* 386 trap gate */
         break;
     default:
-        raise_exception_err(env, EXCP0D_GPF, intno * 16 + 2);
+        raise_exception_err(env, EXCP0D_GPF, intno * 8 + 2);
         break;
     }
     dpl = (e2 >> DESC_DPL_SHIFT) & 3;
     cpl = env->hflags & HF_CPL_MASK;
     /* check privilege if software int */
     if (is_int && dpl < cpl) {
-        raise_exception_err(env, EXCP0D_GPF, intno * 16 + 2);
+        raise_exception_err(env, EXCP0D_GPF, intno * 8 + 2);
     }
     /* check valid bit */
     if (!(e2 & DESC_P_MASK)) {
-        raise_exception_err(env, EXCP0B_NOSEG, intno * 16 + 2);
+        raise_exception_err(env, EXCP0B_NOSEG, intno * 8 + 2);
     }
     selector = e1 >> 16;
     offset = ((target_ulong)e3 << 32) | (e2 & 0xffff0000) | (e1 & 0x0000ffff);
@@ -996,6 +1047,61 @@ void helper_syscall(CPUX86State *env, int next_eip_addend)
             break;
     }
 
+    // Sogen: a hook asked for the instruction itself (uc_x86_run_syscall):
+    // what QEMU does for a SYSCALL that nothing hooks.
+    if (uc->x86_run_syscall) {
+        int selector;
+
+        uc->x86_run_syscall = false;
+        if (!(env->efer & MSR_EFER_SCE)) {
+            raise_exception_err_ra(env, EXCP06_ILLOP, 0, GETPC());
+        }
+        selector = (env->star >> 32) & 0xffff;
+        if (env->hflags & HF_LMA_MASK) {
+            int code64;
+
+            env->regs[R_ECX] = env->eip + next_eip_addend;
+            env->regs[11] = cpu_compute_eflags(env) & ~RF_MASK;
+
+            code64 = env->hflags & HF_CS64_MASK;
+
+            env->eflags &= ~(env->fmask | RF_MASK);
+            cpu_load_eflags(env, env->eflags, 0);
+            cpu_x86_load_seg_cache(env, R_CS, selector & 0xfffc,
+                                   0, 0xffffffff,
+                                   DESC_G_MASK | DESC_P_MASK |
+                                   DESC_S_MASK |
+                                   DESC_CS_MASK | DESC_R_MASK | DESC_A_MASK |
+                                   DESC_L_MASK);
+            cpu_x86_load_seg_cache(env, R_SS, (selector + 8) & 0xfffc,
+                                   0, 0xffffffff,
+                                   DESC_G_MASK | DESC_B_MASK | DESC_P_MASK |
+                                   DESC_S_MASK |
+                                   DESC_W_MASK | DESC_A_MASK);
+            if (code64) {
+                env->eip = env->lstar;
+            } else {
+                env->eip = env->cstar;
+            }
+        } else {
+            env->regs[R_ECX] = (uint32_t)(env->eip + next_eip_addend);
+
+            env->eflags &= ~(IF_MASK | RF_MASK | VM_MASK);
+            cpu_x86_load_seg_cache(env, R_CS, selector & 0xfffc,
+                                   0, 0xffffffff,
+                                   DESC_G_MASK | DESC_B_MASK | DESC_P_MASK |
+                                   DESC_S_MASK |
+                                   DESC_CS_MASK | DESC_R_MASK | DESC_A_MASK);
+            cpu_x86_load_seg_cache(env, R_SS, (selector + 8) & 0xfffc,
+                                   0, 0xffffffff,
+                                   DESC_G_MASK | DESC_B_MASK | DESC_P_MASK |
+                                   DESC_S_MASK |
+                                   DESC_W_MASK | DESC_A_MASK);
+            env->eip = (uint32_t)env->star;
+        }
+        return;
+    }
+
     env->eip += next_eip_addend;
 }
 #endif
@@ -1005,10 +1111,12 @@ void helper_sysret(CPUX86State *env, int dflag)
 {
     int cpl, selector;
 
-    if (!(env->efer & MSR_EFER_SCE)) {
+    cpl = env->hflags & HF_CPL_MASK;
+    // Sogen: system calls are hooked, so EFER.SCE is never set here, yet a
+    // guest in ring 3 has to see the fault of a processor that has it set.
+    if (!(env->efer & MSR_EFER_SCE) && cpl == 0) {
         raise_exception_err_ra(env, EXCP06_ILLOP, 0, GETPC());
     }
-    cpl = env->hflags & HF_CPL_MASK;
     if (!(env->cr[0] & CR0_PE_MASK) || cpl != 0) {
         raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
     }
@@ -1169,8 +1277,14 @@ static void do_interrupt_all(X86CPU *cpu, int intno, int is_int,
     }
 #endif
 
+    // Sogen: the event injection of SVM is in the guest's control block,
+    // which a VMX guest has none of.
+    if (env->vmx.guest) {
+        vmx_begin_delivery(env, intno, is_int, error_code, next_eip, is_hw);
+    }
+
     if (env->cr[0] & CR0_PE_MASK) {
-        if (env->hflags & HF_GUEST_MASK) {
+        if ((env->hflags & HF_GUEST_MASK) && !env->vmx.guest) {
             handle_even_inj(env, intno, is_int, error_code, is_hw, 0);
         }
 #ifdef TARGET_X86_64
@@ -1183,13 +1297,15 @@ static void do_interrupt_all(X86CPU *cpu, int intno, int is_int,
                                    is_hw);
         }
     } else {
-        if (env->hflags & HF_GUEST_MASK) {
+        if ((env->hflags & HF_GUEST_MASK) && !env->vmx.guest) {
             handle_even_inj(env, intno, is_int, error_code, is_hw, 1);
         }
         do_interrupt_real(env, intno, is_int, error_code, next_eip);
     }
 
-    if (env->hflags & HF_GUEST_MASK) {
+    if (env->vmx.guest) {
+        vmx_end_delivery(env);
+    } else if (env->hflags & HF_GUEST_MASK) {
         CPUState *cs = CPU(cpu);
         uint32_t event_inj = x86_ldl_phys(cs, env->vm_vmcb +
                                       offsetof(struct vmcb,
@@ -1208,7 +1324,11 @@ void x86_cpu_do_interrupt(CPUState *cs)
 
     if (cs->exception_index >= EXCP_VMEXIT) {
         assert(env->old_exception == -1);
-        do_vmexit(env, cs->exception_index - EXCP_VMEXIT, env->error_code);
+        if (env->vmx.guest) {
+            do_vmx_vmexit(env, cs->exception_index - EXCP_VMEXIT - VMX_EXIT_INDEX);
+        } else {
+            do_vmexit(env, cs->exception_index - EXCP_VMEXIT, env->error_code);
+        }
     } else {
         do_interrupt_all(cpu, cs->exception_index,
                          env->exception_is_int,
@@ -1263,12 +1383,23 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         break;
     case CPU_INTERRUPT_HARD:
         cpu_svm_check_intercept_param(env, SVM_EXIT_INTR, 0, 0);
-        cs->interrupt_request &= ~(CPU_INTERRUPT_HARD |
-                                   CPU_INTERRUPT_VIRQ);
-        // intno = cpu_get_pic_interrupt(env);
-        intno = 0;
-        //qemu_log_mask(CPU_LOG_TB_IN_ASM,
-        //              "Servicing hardware INT=0x%02x\n", intno);
+        // Sogen: for a VMX guest the other request is its host's wait for
+        // the guest to let interrupts in, which this interrupt does not end.
+        cs->interrupt_request &= ~CPU_INTERRUPT_HARD;
+        if (!env->vmx.guest) {
+            cs->interrupt_request &= ~CPU_INTERRUPT_VIRQ;
+        }
+        // Sogen: the embedder is the interrupt controller. It answers the
+        // acknowledge with the vector, and asserts the line again from the
+        // callback when more waits (uc_x86_interrupt_line).
+        intno = -1;
+        if (env->uc->x86_interrupt_ack) {
+            struct uc_struct *uc = env->uc;
+            JIT_CALLBACK_GUARD_VAR(intno, uc->x86_interrupt_ack(uc, uc->x86_interrupt_ack_data));
+        }
+        if (intno < 0) {
+            break;
+        }
         do_interrupt_x86_hardirq(env, intno, 1);
         break;
     case CPU_INTERRUPT_VIRQ:
@@ -1745,6 +1876,9 @@ void helper_lcall_protected(CPUX86State *env, int new_cs, target_ulong new_eip,
     uint32_t ss = 0, ss_e1 = 0, ss_e2 = 0, type, ss_dpl, sp_mask;
     uint32_t val, limit, old_sp_mask;
     target_ulong ssp, old_ssp, offset, sp;
+    /* Sogen: the stack is written with the rights of the code that calls,
+       but the stack of an inner ring a gate leads to as the supervisor. */
+    int stack = cpu_mmu_index(env, false);
 
     LOG_PCALL("lcall %04x:" TARGET_FMT_lx " s=%d\n", new_cs, new_eip, shift);
     LOG_PCALL_STATE(env_cpu(env));
@@ -1787,8 +1921,8 @@ void helper_lcall_protected(CPUX86State *env, int new_cs, target_ulong new_eip,
 
             /* 64 bit case */
             rsp = env->regs[R_ESP];
-            PUSHQ_RA(rsp, env->segs[R_CS].selector, GETPC());
-            PUSHQ_RA(rsp, next_eip, GETPC());
+            PUSHQ_AS(stack, rsp, env->segs[R_CS].selector, GETPC());
+            PUSHQ_AS(stack, rsp, next_eip, GETPC());
             /* from this point, not restartable */
             env->regs[R_ESP] = rsp;
             cpu_x86_load_seg_cache(env, R_CS, (new_cs & 0xfffc) | cpl,
@@ -1802,11 +1936,13 @@ void helper_lcall_protected(CPUX86State *env, int new_cs, target_ulong new_eip,
             sp_mask = get_sp_mask(env->segs[R_SS].flags);
             ssp = env->segs[R_SS].base;
             if (shift) {
-                PUSHL_RA(ssp, sp, sp_mask, env->segs[R_CS].selector, GETPC());
-                PUSHL_RA(ssp, sp, sp_mask, next_eip, GETPC());
+                PUSHL_AS(stack, ssp, sp, sp_mask, env->segs[R_CS].selector,
+                         GETPC());
+                PUSHL_AS(stack, ssp, sp, sp_mask, next_eip, GETPC());
             } else {
-                PUSHW_RA(ssp, sp, sp_mask, env->segs[R_CS].selector, GETPC());
-                PUSHW_RA(ssp, sp, sp_mask, next_eip, GETPC());
+                PUSHW_AS(stack, ssp, sp, sp_mask, env->segs[R_CS].selector,
+                         GETPC());
+                PUSHW_AS(stack, ssp, sp, sp_mask, next_eip, GETPC());
             }
 
             limit = get_seg_limit(e1, e2);
@@ -1983,6 +2119,7 @@ void helper_lcall_protected(CPUX86State *env, int new_cs, target_ulong new_eip,
                 }
             }
             new_stack = 1;
+            stack = cpu_mmu_index_kernel(env);
         } else {
             /* to same privilege */
             sp = env->regs[R_ESP];
@@ -1994,16 +2131,18 @@ void helper_lcall_protected(CPUX86State *env, int new_cs, target_ulong new_eip,
 
 #ifdef TARGET_X86_64
         if (shift == 2) {
-            PUSHQ_RA(sp, env->segs[R_CS].selector, GETPC());
-            PUSHQ_RA(sp, next_eip, GETPC());
+            PUSHQ_AS(stack, sp, env->segs[R_CS].selector, GETPC());
+            PUSHQ_AS(stack, sp, next_eip, GETPC());
         } else
 #endif
         if (shift == 1) {
-            PUSHL_RA(ssp, sp, sp_mask, env->segs[R_CS].selector, GETPC());
-            PUSHL_RA(ssp, sp, sp_mask, next_eip, GETPC());
+            PUSHL_AS(stack, ssp, sp, sp_mask, env->segs[R_CS].selector,
+                     GETPC());
+            PUSHL_AS(stack, ssp, sp, sp_mask, next_eip, GETPC());
         } else {
-            PUSHW_RA(ssp, sp, sp_mask, env->segs[R_CS].selector, GETPC());
-            PUSHW_RA(ssp, sp, sp_mask, next_eip, GETPC());
+            PUSHW_AS(stack, ssp, sp, sp_mask, env->segs[R_CS].selector,
+                     GETPC());
+            PUSHW_AS(stack, ssp, sp, sp_mask, next_eip, GETPC());
         }
 
         /* from this point, not restartable */
@@ -2070,7 +2209,176 @@ void helper_iret_real(CPUX86State *env, int shift)
         eflags_mask &= 0xffff;
     }
     cpu_load_eflags(env, new_eflags, eflags_mask);
-    env->hflags2 &= ~HF2_NMI_MASK;
+    // Sogen: in the guest of a VMX host the blocking IRET ends is as the host
+    // has set it up.
+    if (env->vmx.guest) {
+        vmx_iret(env);
+    } else {
+        env->hflags2 &= ~HF2_NMI_MASK;
+    }
+}
+
+/*
+ * Sogen: the virtual-8086 mode extensions (CR4.VME) and the protected-mode
+ * virtual interrupts (CR4.PVI), after the Intel 64 and IA-32 Architectures
+ * Software Developer's Manual, volume 3, chapter 21.3 and 21.4. A task that
+ * may not touch the interrupt flag - a virtual-8086 task below I/O privilege
+ * level 3, or with PVI a program in ring 3 - has a virtual one, VIF, that CLI
+ * and STI change instead, and VIP by which its system tells it that an
+ * interrupt waits: STI then faults. In virtual-8086 mode PUSHF, POPF and IRET
+ * of 16 bits show and take VIF where the interrupt flag is, and INT n goes to
+ * the task's own handler in the table at address 0 where the task's state
+ * segment says so, in the 32 bytes below its I/O map.
+ *
+ * The translator has put the instruction pointer and the flags into the
+ * state before any of these runs, so a fault needs no return address.
+ */
+static void QEMU_NORETURN virtual_fault(CPUX86State *env)
+{
+    raise_exception_err_ra(env, EXCP0D_GPF, 0, 0);
+}
+
+static bool virtual_interrupt_flag(CPUX86State *env)
+{
+    if (env->eflags & VM_MASK) {
+        return (env->cr[4] & CR4_VME_MASK) != 0;
+    }
+    return (env->cr[4] & CR4_PVI_MASK) && (env->hflags & HF_CPL_MASK) == 3;
+}
+
+void helper_cli_virtual(CPUX86State *env)
+{
+    if (!virtual_interrupt_flag(env)) {
+        virtual_fault(env);
+    }
+    env->eflags &= ~VIF_MASK;
+}
+
+void helper_sti_virtual(CPUX86State *env)
+{
+    if (!virtual_interrupt_flag(env) || (env->eflags & VIP_MASK)) {
+        virtual_fault(env);
+    }
+    env->eflags |= VIF_MASK;
+}
+
+/* What a virtual-8086 task below I/O privilege level 3 changes with POPF and
+   IRET of 16 bits besides the arithmetic flags and the direction: not the
+   interrupt flag, and not the level. */
+#define VIRTUAL_FLAGS (TF_MASK | NT_MASK)
+
+/* The flags as such a task is shown them: VIF for the interrupt flag, and an
+   I/O privilege level of 3. */
+static uint32_t virtual_flags_image(CPUX86State *env)
+{
+    uint32_t flags = cpu_compute_eflags(env) & 0xffff;
+
+    return (flags & ~IF_MASK) | ((env->eflags & VIF_MASK) ? IF_MASK : 0) | IOPL_MASK;
+}
+
+/* What such a task loads: VIF takes the interrupt flag of the image. The
+   trap flag cannot be set this way, nor interrupts let in while one waits. */
+static void virtual_flags_load(CPUX86State *env, uint32_t flags)
+{
+    cpu_load_eflags(env, flags, VIRTUAL_FLAGS);
+    env->eflags = (flags & IF_MASK) ? (env->eflags | VIF_MASK) : (env->eflags & ~VIF_MASK);
+}
+
+static bool virtual_flags_refused(CPUX86State *env, uint32_t flags)
+{
+    return ((env->eflags & VIP_MASK) && (flags & IF_MASK)) || (flags & TF_MASK);
+}
+
+void helper_pushf_virtual(CPUX86State *env, int shift)
+{
+    uint32_t sp = env->regs[R_ESP];
+    target_ulong ssp = env->segs[R_SS].base;
+
+    if (!(env->cr[4] & CR4_VME_MASK) || shift != 0) {
+        virtual_fault(env);
+    }
+    PUSHW_RA(ssp, sp, 0xffff, virtual_flags_image(env), 0);
+    SET_ESP(sp, 0xffff);
+}
+
+void helper_popf_virtual(CPUX86State *env, int shift)
+{
+    uint32_t sp = env->regs[R_ESP];
+    target_ulong ssp = env->segs[R_SS].base;
+    uint32_t flags;
+
+    if (!(env->cr[4] & CR4_VME_MASK) || shift != 0) {
+        virtual_fault(env);
+    }
+    POPW_RA(ssp, sp, 0xffff, flags, 0);
+    if (virtual_flags_refused(env, flags)) {
+        virtual_fault(env);
+    }
+    SET_ESP(sp, 0xffff);
+    virtual_flags_load(env, flags);
+}
+
+void helper_iret_virtual(CPUX86State *env, int shift)
+{
+    uint32_t sp = env->regs[R_ESP];
+    target_ulong ssp = env->segs[R_SS].base;
+    uint32_t new_eip, new_cs, flags;
+
+    if (!(env->cr[4] & CR4_VME_MASK) || shift != 0) {
+        virtual_fault(env);
+    }
+    POPW_RA(ssp, sp, 0xffff, new_eip, 0);
+    POPW_RA(ssp, sp, 0xffff, new_cs, 0);
+    POPW_RA(ssp, sp, 0xffff, flags, 0);
+    if (virtual_flags_refused(env, flags)) {
+        virtual_fault(env);
+    }
+    SET_ESP(sp, 0xffff);
+    env->segs[R_CS].selector = new_cs;
+    env->segs[R_CS].base = (new_cs << 4);
+    env->eip = new_eip;
+    virtual_flags_load(env, flags);
+    if (env->vmx.guest) {
+        vmx_iret(env);
+    } else {
+        env->hflags2 &= ~HF2_NMI_MASK;
+    }
+}
+
+/* INT n of a virtual-8086 task. */
+void helper_int_virtual(CPUX86State *env, int intno, int next_eip_addend)
+{
+    uint32_t iopl = (env->eflags >> IOPL_SHIFT) & 3;
+    uint32_t sp = env->regs[R_ESP];
+    target_ulong ssp = env->segs[R_SS].base;
+    bool to_task = false;
+    uint32_t flags, new_eip, new_cs;
+
+    if (env->cr[4] & CR4_VME_MASK) {
+        target_ulong map = env->tr.base + cpu_lduw_kernel_ra(env, env->tr.base + 0x66, 0) - 32;
+
+        to_task = !((cpu_ldub_kernel_ra(env, map + intno / 8, 0) >> (intno & 7)) & 1);
+    }
+    if (!to_task) {
+        /* Through the system's table, which is the task's to call at I/O
+           privilege level 3 only. */
+        if (iopl != 3) {
+            virtual_fault(env);
+        }
+        raise_interrupt(env, intno, 1, 0, next_eip_addend);
+    }
+
+    flags = iopl == 3 ? (cpu_compute_eflags(env) & 0xffff) : virtual_flags_image(env);
+    new_eip = cpu_lduw_kernel_ra(env, (target_ulong)intno * 4, 0);
+    new_cs = cpu_lduw_kernel_ra(env, (target_ulong)intno * 4 + 2, 0);
+    PUSHW_RA(ssp, sp, 0xffff, flags, 0);
+    PUSHW_RA(ssp, sp, 0xffff, env->segs[R_CS].selector, 0);
+    PUSHW_RA(ssp, sp, 0xffff, env->eip + next_eip_addend, 0);
+    SET_ESP(sp, 0xffff);
+    env->segs[R_CS].selector = new_cs;
+    env->segs[R_CS].base = (new_cs << 4);
+    env->eip = new_eip;
+    env->eflags &= ~(TF_MASK | (iopl == 3 ? IF_MASK : VIF_MASK));
 }
 
 static inline void validate_seg(CPUX86State *env, int seg_reg, int cpl)
@@ -2106,6 +2414,8 @@ static inline void helper_ret_protected(CPUX86State *env, int shift,
     uint32_t e1, e2, ss_e1, ss_e2;
     int cpl, dpl, rpl, eflags_mask, iopl;
     target_ulong ssp, sp, new_eip, new_esp, sp_mask;
+    /* Sogen: the stack is read with the rights of the code that returns. */
+    const int stack = cpu_mmu_index(env, false);
 
 #ifdef TARGET_X86_64
     if (shift == 2) {
@@ -2120,32 +2430,32 @@ static inline void helper_ret_protected(CPUX86State *env, int shift,
     new_eflags = 0; /* avoid warning */
 #ifdef TARGET_X86_64
     if (shift == 2) {
-        POPQ_RA(sp, new_eip, retaddr);
-        POPQ_RA(sp, new_cs, retaddr);
+        POPQ_AS(stack, sp, new_eip, retaddr);
+        POPQ_AS(stack, sp, new_cs, retaddr);
         new_cs &= 0xffff;
         if (is_iret) {
-            POPQ_RA(sp, new_eflags, retaddr);
+            POPQ_AS(stack, sp, new_eflags, retaddr);
         }
     } else
 #endif
     {
         if (shift == 1) {
             /* 32 bits */
-            POPL_RA(ssp, sp, sp_mask, new_eip, retaddr);
-            POPL_RA(ssp, sp, sp_mask, new_cs, retaddr);
+            POPL_AS(stack, ssp, sp, sp_mask, new_eip, retaddr);
+            POPL_AS(stack, ssp, sp, sp_mask, new_cs, retaddr);
             new_cs &= 0xffff;
             if (is_iret) {
-                POPL_RA(ssp, sp, sp_mask, new_eflags, retaddr);
+                POPL_AS(stack, ssp, sp, sp_mask, new_eflags, retaddr);
                 if (new_eflags & VM_MASK) {
                     goto return_to_vm86;
                 }
             }
         } else {
             /* 16 bits */
-            POPW_RA(ssp, sp, sp_mask, new_eip, retaddr);
-            POPW_RA(ssp, sp, sp_mask, new_cs, retaddr);
+            POPW_AS(stack, ssp, sp, sp_mask, new_eip, retaddr);
+            POPW_AS(stack, ssp, sp, sp_mask, new_cs, retaddr);
             if (is_iret) {
-                POPW_RA(ssp, sp, sp_mask, new_eflags, retaddr);
+                POPW_AS(stack, ssp, sp, sp_mask, new_eflags, retaddr);
             }
         }
     }
@@ -2193,21 +2503,21 @@ static inline void helper_ret_protected(CPUX86State *env, int shift,
         /* return to different privilege level */
 #ifdef TARGET_X86_64
         if (shift == 2) {
-            POPQ_RA(sp, new_esp, retaddr);
-            POPQ_RA(sp, new_ss, retaddr);
+            POPQ_AS(stack, sp, new_esp, retaddr);
+            POPQ_AS(stack, sp, new_ss, retaddr);
             new_ss &= 0xffff;
         } else
 #endif
         {
             if (shift == 1) {
                 /* 32 bits */
-                POPL_RA(ssp, sp, sp_mask, new_esp, retaddr);
-                POPL_RA(ssp, sp, sp_mask, new_ss, retaddr);
+                POPL_AS(stack, ssp, sp, sp_mask, new_esp, retaddr);
+                POPL_AS(stack, ssp, sp, sp_mask, new_ss, retaddr);
                 new_ss &= 0xffff;
             } else {
                 /* 16 bits */
-                POPW_RA(ssp, sp, sp_mask, new_esp, retaddr);
-                POPW_RA(ssp, sp, sp_mask, new_ss, retaddr);
+                POPW_AS(stack, ssp, sp, sp_mask, new_esp, retaddr);
+                POPW_AS(stack, ssp, sp, sp_mask, new_ss, retaddr);
             }
         }
         LOG_PCALL("new ss:esp=%04x:" TARGET_FMT_lx "\n",
@@ -2282,6 +2592,11 @@ static inline void helper_ret_protected(CPUX86State *env, int shift,
         eflags_mask = TF_MASK | AC_MASK | ID_MASK | RF_MASK | NT_MASK;
         if (cpl == 0) {
             eflags_mask |= IOPL_MASK;
+            // Sogen: ring 0 gives a task its virtual interrupt flag and the
+            // word that an interrupt waits, with an IRET of 32 or 64 bits.
+            if (shift != 0) {
+                eflags_mask |= VIF_MASK | VIP_MASK;
+            }
         }
         iopl = (env->eflags >> IOPL_SHIFT) & 3;
         if (cpl <= iopl) {
@@ -2295,12 +2610,12 @@ static inline void helper_ret_protected(CPUX86State *env, int shift,
     return;
 
  return_to_vm86:
-    POPL_RA(ssp, sp, sp_mask, new_esp, retaddr);
-    POPL_RA(ssp, sp, sp_mask, new_ss, retaddr);
-    POPL_RA(ssp, sp, sp_mask, new_es, retaddr);
-    POPL_RA(ssp, sp, sp_mask, new_ds, retaddr);
-    POPL_RA(ssp, sp, sp_mask, new_fs, retaddr);
-    POPL_RA(ssp, sp, sp_mask, new_gs, retaddr);
+    POPL_AS(stack, ssp, sp, sp_mask, new_esp, retaddr);
+    POPL_AS(stack, ssp, sp, sp_mask, new_ss, retaddr);
+    POPL_AS(stack, ssp, sp, sp_mask, new_es, retaddr);
+    POPL_AS(stack, ssp, sp, sp_mask, new_ds, retaddr);
+    POPL_AS(stack, ssp, sp, sp_mask, new_fs, retaddr);
+    POPL_AS(stack, ssp, sp, sp_mask, new_gs, retaddr);
 
     /* modify processor state */
     cpu_load_eflags(env, new_eflags, TF_MASK | AC_MASK | ID_MASK |
@@ -2345,7 +2660,12 @@ void helper_iret_protected(CPUX86State *env, int shift, int next_eip)
     } else {
         helper_ret_protected(env, shift, 1, 0, GETPC());
     }
-    env->hflags2 &= ~HF2_NMI_MASK;
+    // Sogen: see helper_iret_real.
+    if (env->vmx.guest) {
+        vmx_iret(env);
+    } else {
+        env->hflags2 &= ~HF2_NMI_MASK;
+    }
 }
 
 void helper_lret_protected(CPUX86State *env, int shift, int addend)

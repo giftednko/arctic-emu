@@ -594,19 +594,21 @@ static CPUCacheInfo legacy_l3_cache = {
           CPUID_PAE | CPUID_MCE | CPUID_CX8 | CPUID_APIC | CPUID_SEP | \
           CPUID_MTRR | CPUID_PGE | CPUID_MCA | CPUID_CMOV | CPUID_PAT | \
           CPUID_PSE36 | CPUID_CLFLUSH | CPUID_ACPI | CPUID_MMX | \
-          CPUID_FXSR | CPUID_SSE | CPUID_SSE2 | CPUID_SS | CPUID_DE)
+          CPUID_FXSR | CPUID_SSE | CPUID_SSE2 | CPUID_SS | CPUID_DE | \
+          CPUID_VME)
           /* partly implemented:
           CPUID_MTRR, CPUID_MCA, CPUID_CLFLUSH (needed for Win64) */
           /* missing:
-          CPUID_VME, CPUID_DTS, CPUID_SS, CPUID_HT, CPUID_TM, CPUID_PBE */
+          CPUID_DTS, CPUID_SS, CPUID_HT, CPUID_TM, CPUID_PBE */
+          /* Sogen: CPUID_VME is there with seg_helper.c's helper_*_virtual. */
 #define TCG_EXT_FEATURES (CPUID_EXT_SSE3 | CPUID_EXT_PCLMULQDQ | \
           CPUID_EXT_MONITOR | CPUID_EXT_SSSE3 | CPUID_EXT_CX16 | \
           CPUID_EXT_SSE41 | CPUID_EXT_SSE42 | CPUID_EXT_POPCNT | \
           CPUID_EXT_XSAVE | /* CPUID_EXT_OSXSAVE is dynamic */   \
           CPUID_EXT_MOVBE | CPUID_EXT_AES | CPUID_EXT_HYPERVISOR | \
-          CPUID_EXT_RDRAND)
+          CPUID_EXT_RDRAND | CPUID_EXT_VMX)
           /* missing:
-          CPUID_EXT_DTES64, CPUID_EXT_DSCPL, CPUID_EXT_VMX, CPUID_EXT_SMX,
+          CPUID_EXT_DTES64, CPUID_EXT_DSCPL, CPUID_EXT_SMX,
           CPUID_EXT_EST, CPUID_EXT_TM2, CPUID_EXT_CID, CPUID_EXT_FMA,
           CPUID_EXT_XTPR, CPUID_EXT_PDCM, CPUID_EXT_PCID, CPUID_EXT_DCA,
           CPUID_EXT_X2APIC, CPUID_EXT_TSC_DEADLINE_TIMER, CPUID_EXT_AVX,
@@ -631,11 +633,10 @@ static CPUCacheInfo legacy_l3_cache = {
           CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ADX | \
           CPUID_7_0_EBX_PCOMMIT | CPUID_7_0_EBX_CLFLUSHOPT |            \
           CPUID_7_0_EBX_CLWB | CPUID_7_0_EBX_MPX | CPUID_7_0_EBX_FSGSBASE | \
-          CPUID_7_0_EBX_ERMS)
+          CPUID_7_0_EBX_ERMS | CPUID_7_0_EBX_RDSEED)
           /* missing:
           CPUID_7_0_EBX_HLE, CPUID_7_0_EBX_AVX2,
-          CPUID_7_0_EBX_INVPCID, CPUID_7_0_EBX_RTM,
-          CPUID_7_0_EBX_RDSEED */
+          CPUID_7_0_EBX_INVPCID, CPUID_7_0_EBX_RTM */
 #define TCG_7_0_ECX_FEATURES (CPUID_7_0_ECX_PKU | \
           /* CPUID_7_0_ECX_OSPKE is dynamic */ \
           CPUID_7_0_ECX_LA57)
@@ -3780,6 +3781,50 @@ static X86CPUDefinition builtin_x86_defs[] = {
         .cache_info = &epyc_rome_cache_info,
         .use_epyc_apic_id_encoding = 1,
     },
+    {
+        /* Sogen: a processor of the Skylake family without AVX, as its
+         * Pentium and Celeron models are: here a Pentium Gold G5400 (Coffee
+         * Lake). Those models have no VEX-coded instructions at all, so BMI1
+         * and BMI2 are absent as well. Every instruction set extension listed
+         * is one the translator implements, and every one it implements for
+         * such a processor is listed: what CPUID reports is what the
+         * instructions do. The embedder answers CPUID itself and adds what is
+         * only reported (PCID, x2APIC and so on). VMX is the processor's own
+         * (vmx_helper.c).
+         */
+        .name = "Pentium-Gold-G5400",
+        .level = 0x16,
+        .vendor = CPUID_VENDOR_INTEL,
+        .family = 6,
+        .model = 158,
+        .stepping = 10,
+        .features[FEAT_1_EDX] =
+            CPUID_VME | CPUID_SSE2 | CPUID_SSE | CPUID_FXSR | CPUID_MMX |
+            CPUID_CLFLUSH | CPUID_PSE36 | CPUID_PAT | CPUID_CMOV | CPUID_MCA |
+            CPUID_PGE | CPUID_MTRR | CPUID_SEP | CPUID_APIC | CPUID_CX8 |
+            CPUID_MCE | CPUID_PAE | CPUID_MSR | CPUID_TSC | CPUID_PSE |
+            CPUID_DE | CPUID_FP87,
+        .features[FEAT_1_ECX] =
+            CPUID_EXT_XSAVE | CPUID_EXT_AES | CPUID_EXT_POPCNT |
+            CPUID_EXT_SSE42 | CPUID_EXT_SSE41 | CPUID_EXT_CX16 |
+            CPUID_EXT_SSSE3 | CPUID_EXT_MONITOR | CPUID_EXT_PCLMULQDQ |
+            CPUID_EXT_SSE3 | CPUID_EXT_MOVBE | CPUID_EXT_RDRAND | CPUID_EXT_VMX,
+        .features[FEAT_8000_0001_EDX] =
+            CPUID_EXT2_LM | CPUID_EXT2_PDPE1GB | CPUID_EXT2_RDTSCP |
+            CPUID_EXT2_NX | CPUID_EXT2_SYSCALL,
+        .features[FEAT_8000_0001_ECX] =
+            CPUID_EXT3_ABM | CPUID_EXT3_LAHF_LM | CPUID_EXT3_3DNOWPREFETCH,
+        .features[FEAT_7_0_EBX] =
+            CPUID_7_0_EBX_FSGSBASE | CPUID_7_0_EBX_SMEP | CPUID_7_0_EBX_ERMS |
+            CPUID_7_0_EBX_MPX | CPUID_7_0_EBX_RDSEED | CPUID_7_0_EBX_ADX |
+            CPUID_7_0_EBX_SMAP | CPUID_7_0_EBX_CLFLUSHOPT,
+        .features[FEAT_XSAVE] =
+            CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1,
+        .features[FEAT_6_EAX] =
+            CPUID_6_EAX_ARAT,
+        .xlevel = 0x80000008,
+        .model_id = "Intel(R) Pentium(R) Gold G5400 CPU @ 3.70GHz",
+    },
 };
 
 
@@ -3873,7 +3918,8 @@ static void x86_cpu_load_model(X86CPU *cpu, X86CPUModel *model)
     /* legacy-cache defaults to 'off' if CPU model provides cache info */
     cpu->legacy_cache = !def->cache_info;
 
-    env->features[FEAT_1_ECX] |= CPUID_EXT_HYPERVISOR;
+    // Sogen: the guest is not told that it runs under a hypervisor. An
+    // embedder that wants one visible answers CPUID from its own hook.
 
     /* sysenter isn't supported in compatibility mode on AMD,
      * syscall isn't supported in compatibility mode on Intel.
@@ -4273,7 +4319,8 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count,
          * CPUID code in kvm_arch_init_vcpu() ignores stuff
          * set here, but we restrict to TCG none the less.
          */
-        if (cpu->expose_tcg) {
+        // Sogen: no "TCGTCGTCGTCG" signature either.
+        if (0 && cpu->expose_tcg) {
             memcpy(signature, "TCGTCGTCGTCG", 12);
             *eax = 0x40000001;
             *ebx = signature[0];
@@ -4979,16 +5026,31 @@ int x86_cpu_pending_interrupt(CPUState *cs, int interrupt_request)
             return CPU_INTERRUPT_NMI;
         } else if (interrupt_request & CPU_INTERRUPT_MCE) {
             return CPU_INTERRUPT_MCE;
+        } else if ((interrupt_request & CPU_INTERRUPT_VIRQ) &&
+                   // Sogen: a VMX host that waits for its guest to be able
+                   // to take an NMI comes before the machine's interrupts.
+                   env->vmx.guest && vmx_window_open(env, true)) {
+            return CPU_INTERRUPT_VIRQ;
         } else if ((interrupt_request & CPU_INTERRUPT_HARD) &&
-                   (((env->hflags2 & HF2_VINTR_MASK) &&
+                   // Sogen: the interrupt controller holds back what the
+                   // task priority masks. CR8 is that priority here; a
+                   // guest whose interrupts are virtual has its own.
+                   env->uc->x86_interrupt_priority > (int)(env->cr[8] & 0xf) &&
+                   // Sogen: a VMX host that takes the machine's interrupts
+                   // takes them whatever its guest's interrupt flag says.
+                   ((env->vmx.guest && (env->vmx.pin & 1)) ||
+                    ((env->hflags2 & HF2_VINTR_MASK) &&
                      (env->hflags2 & HF2_HIF_MASK)) ||
                     (!(env->hflags2 & HF2_VINTR_MASK) &&
                      (env->eflags & IF_MASK &&
                       !(env->hflags & HF_INHIBIT_IRQ_MASK))))) {
             return CPU_INTERRUPT_HARD;
         } else if ((interrupt_request & CPU_INTERRUPT_VIRQ) &&
-                   (env->eflags & IF_MASK) &&
-                   !(env->hflags & HF_INHIBIT_IRQ_MASK)) {
+                   // Sogen: for a VMX guest the request stands for both of
+                   // its host's windows, and this is the one for interrupts.
+                   (env->vmx.guest ? vmx_window_open(env, false)
+                                   : ((env->eflags & IF_MASK) &&
+                                      !(env->hflags & HF_INHIBIT_IRQ_MASK)))) {
             return CPU_INTERRUPT_VIRQ;
         }
     }

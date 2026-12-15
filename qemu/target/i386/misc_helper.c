@@ -156,14 +156,25 @@ target_ulong helper_read_crN(CPUX86State *env, int reg)
     default:
         val = env->cr[reg];
         break;
-    case 8:
-        if (!(env->hflags2 & HF2_VINTR_MASK)) {
-            // val = cpu_get_apic_tpr(env_archcpu(env)->apic_state);
-            val = 0;
-        } else {
-            val = env->v_tpr;
+    case 0:
+        // Sogen: the embedder runs long mode without paging, which no
+        // processor can be in. What the guest reads is long mode as it
+        // exists: with paging on.
+        val = env->cr[0];
+        if (env->hflags & HF_LMA_MASK) {
+            val |= CR0_PG_MASK;
         }
         break;
+    case 8:
+        // Sogen: there is no APIC, so the task priority is the value the
+        // guest and the host read and write as CR8. The guest of a
+        // hypervisor that masks its interrupts virtually has a task priority
+        // of its own, and the processor's stays the host's.
+        val = (env->hflags2 & HF2_VINTR_MASK) ? env->v_tpr : env->cr[8];
+        break;
+    }
+    if (env->vmx.guest) {
+        val = vmx_read_cr(env, reg, val, GETPC());
     }
     return val;
 }
@@ -171,8 +182,24 @@ target_ulong helper_read_crN(CPUX86State *env, int reg)
 void helper_write_crN(CPUX86State *env, int reg, target_ulong t0)
 {
     cpu_svm_check_intercept_param(env, SVM_EXIT_WRITE_CR0 + reg, 0, GETPC());
+    if (env->vmx.guest) {
+        t0 = vmx_write_cr(env, reg, t0, GETPC());
+        if (reg == 8 && vmx_write_tpr(env, t0)) {
+            return;
+        }
+    }
+    // Sogen: VMX cannot be switched off under a processor that is in it.
+    if (reg == 4 && env->vmx.on && !(t0 & CR4_VMXE_MASK)) {
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
+    }
     switch (reg) {
     case 0:
+        // Sogen: long mode without paging stays without it. The bit is shown
+        // to the guest (helper_read_crN) and not kept: written back as it was
+        // read, it would have turned on a paging there are no tables for.
+        if ((env->hflags & HF_LMA_MASK) && !(env->cr[0] & CR0_PG_MASK)) {
+            t0 &= ~(target_ulong)CR0_PG_MASK;
+        }
         cpu_x86_update_cr0(env, (uint32_t)t0);
         break;
     case 3:
@@ -188,6 +215,10 @@ void helper_write_crN(CPUX86State *env, int reg, target_ulong t0)
         }
 #endif
         env->v_tpr = t0 & 0x0f;
+        // Sogen: see helper_read_crN.
+        if (!(env->hflags2 & HF2_VINTR_MASK)) {
+            env->cr[8] = t0 & 0x0f;
+        }
         break;
     default:
         env->cr[reg] = t0;
@@ -199,6 +230,13 @@ void helper_lmsw(CPUX86State *env, target_ulong t0)
 {
     /* only 4 lower bits of CR0 are modified. PE cannot be set to zero
        if already set to one. */
+    // Sogen: in a VMX guest the four bits are checked against what its host
+    // owns of them, and not as a write of the whole register would be.
+    if (env->vmx.guest) {
+        t0 = vmx_lmsw(env, t0, GETPC());
+        cpu_x86_update_cr0(env, (uint32_t)((env->cr[0] & ~0xe) | (t0 & 0xf)));
+        return;
+    }
     t0 = (env->cr[0] & ~0xe) | (t0 & 0xf);
     helper_write_crN(env, 0, t0);
 }
@@ -207,7 +245,9 @@ void helper_invlpg(CPUX86State *env, target_ulong addr)
 {
     X86CPU *cpu = env_archcpu(env);
 
-    cpu_svm_check_intercept_param(env, SVM_EXIT_INVLPG, 0, GETPC());
+    // Sogen: a VMX host is told the address.
+    cpu_svm_check_intercept_param(env, SVM_EXIT_INVLPG,
+                                  env->vmx.guest ? addr : 0, GETPC());
     tlb_flush_page(CPU(cpu), addr);
 }
 
@@ -252,6 +292,13 @@ void helper_rdtsc(CPUX86State *env)
         val = cpu_get_tsc(env) + env->tsc_offset;
         env->regs[R_EAX] = (uint32_t)(val);
         env->regs[R_EDX] = (uint32_t)(val >> 32);
+    } else if (env->tsc_offset) {
+        // Sogen: the hook gave the machine's counter. A guest reads it with
+        // the offset its host has set.
+        val = (((uint64_t)(uint32_t)env->regs[R_EDX] << 32) |
+               (uint32_t)env->regs[R_EAX]) + env->tsc_offset;
+        env->regs[R_EAX] = (uint32_t)(val);
+        env->regs[R_EDX] = (uint32_t)(val >> 32);
     }
 }
 
@@ -266,7 +313,8 @@ void helper_rdtscp(CPUX86State *env)
     if ((env->cr[4] & CR4_TSD_MASK) && ((env->hflags & HF_CPL_MASK) != 0)) {
         raise_exception_ra(env, EXCP0D_GPF, GETPC());
     }
-    cpu_svm_check_intercept_param(env, SVM_EXIT_RDTSC, 0, GETPC());
+    // Sogen: RDTSCP has an intercept of its own. It was taken for RDTSC.
+    cpu_svm_check_intercept_param(env, SVM_EXIT_RDTSCP, 0, GETPC());
 
     // Unicorn: call registered RDTSCP hooks
     HOOK_FOREACH_VAR_DECLARE;
@@ -298,12 +346,20 @@ void helper_rdtscp(CPUX86State *env)
         env->regs[R_EDX] = (uint32_t)(val >> 32);
 
         env->regs[R_ECX] = (uint32_t)(env->tsc_aux);
+    } else if (env->tsc_offset) {
+        // Sogen: see helper_rdtsc.
+        val = (((uint64_t)(uint32_t)env->regs[R_EDX] << 32) |
+               (uint32_t)env->regs[R_EAX]) + env->tsc_offset;
+        env->regs[R_EAX] = (uint32_t)(val);
+        env->regs[R_EDX] = (uint32_t)(val >> 32);
     }
 }
 
 void helper_rdpmc(CPUX86State *env)
 {
-    if ((env->cr[4] & CR4_PCE_MASK) && ((env->hflags & HF_CPL_MASK) != 0)) {
+    // Sogen: outside ring 0 the instruction needs CR4.PCE. The test was the
+    // other way round, and ring 3 got an undefined opcode instead.
+    if (!(env->cr[4] & CR4_PCE_MASK) && ((env->hflags & HF_CPL_MASK) != 0)) {
         raise_exception_ra(env, EXCP0D_GPF, GETPC());
     }
     cpu_svm_check_intercept_param(env, SVM_EXIT_RDPMC, 0, GETPC());
@@ -313,11 +369,54 @@ void helper_rdpmc(CPUX86State *env)
     raise_exception_err(env, EXCP06_ILLOP, 0);
 }
 
+// Sogen: what the RDMSR or WRMSR hooks make of the register ECX names. The
+// accesses of uc_reg_read and uc_reg_write are not instructions and go to the
+// processor model.
+static int msr_access_hooks(CPUX86State *env, int instruction, uintptr_t retaddr)
+{
+    uc_engine *uc = env->uc;
+    struct hook *hook;
+    int access = UC_X86_MSR_ACCESS_PROCESSOR;
+    bool synced = false;
+
+    if (uc->msr_access_from_host) {
+        return UC_X86_MSR_ACCESS_PROCESSOR;
+    }
+
+    HOOK_FOREACH_VAR_DECLARE;
+    HOOK_FOREACH(uc, hook, UC_HOOK_INSN) {
+        if (hook->to_delete)
+            continue;
+        if (!HOOK_BOUND_CHECK(hook, env->eip))
+            continue;
+        if (hook->insn == instruction) {
+            if (!synced && !uc->skip_sync_pc_on_exit && retaddr) {
+                cpu_restore_state(uc->cpu, retaddr, false);
+                synced = true;
+            }
+            JIT_CALLBACK_GUARD_VAR(access, ((uc_cb_insn_msr_t)hook->callback)(uc, hook->user_data));
+        }
+        if (uc->stop_request || access != UC_X86_MSR_ACCESS_PROCESSOR)
+            break;
+    }
+
+    return access;
+}
+
 void helper_wrmsr(CPUX86State *env)
 {
     uint64_t val;
 
     cpu_svm_check_intercept_param(env, SVM_EXIT_MSR, 1, GETPC());
+
+    switch (msr_access_hooks(env, UC_X86_INS_WRMSR, GETPC())) {
+    case UC_X86_MSR_ACCESS_DONE:
+        return;
+    case UC_X86_MSR_ACCESS_FAULT:
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
+    default:
+        break;
+    }
 
     val = ((uint32_t)env->regs[R_EAX]) |
         ((uint64_t)((uint32_t)env->regs[R_EDX]) << 32);
@@ -370,6 +469,20 @@ void helper_wrmsr(CPUX86State *env)
         break;
     case MSR_VM_HSAVE_PA:
         env->vm_hsave = val;
+        break;
+    case MSR_IA32_FEATURE_CONTROL:
+        // Sogen: the register a machine's firmware allows VMX with, and
+        // locks. Without VMX the processor has none.
+        if (!(env->features[FEAT_1_ECX] & CPUID_EXT_VMX)) {
+            break;
+        }
+        if (env->msr_ia32_feature_control & FEATURE_CONTROL_LOCKED) {
+            if (!env->uc->msr_access_from_host) {
+                raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
+            }
+            break;
+        }
+        env->msr_ia32_feature_control = val;
         break;
 #ifdef TARGET_X86_64
     case MSR_LSTAR:
@@ -480,6 +593,15 @@ void helper_rdmsr(CPUX86State *env)
 
     cpu_svm_check_intercept_param(env, SVM_EXIT_MSR, 0, GETPC());
 
+    switch (msr_access_hooks(env, UC_X86_INS_RDMSR, GETPC())) {
+    case UC_X86_MSR_ACCESS_DONE:
+        return;
+    case UC_X86_MSR_ACCESS_FAULT:
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
+    default:
+        break;
+    }
+
     switch ((uint32_t)env->regs[R_ECX]) {
     case MSR_IA32_SYSENTER_CS:
         val = env->sysenter_cs;
@@ -504,6 +626,9 @@ void helper_rdmsr(CPUX86State *env)
         break;
     case MSR_VM_HSAVE_PA:
         val = env->vm_hsave;
+        break;
+    case MSR_IA32_FEATURE_CONTROL:
+        val = (env->features[FEAT_1_ECX] & CPUID_EXT_VMX) ? env->msr_ia32_feature_control : 0;
         break;
     case MSR_IA32_PERF_STATUS:
         /* tsc_increment_by_tick */
@@ -620,6 +745,10 @@ void helper_rdmsr(CPUX86State *env)
             val = env->mce_banks[offset];
             break;
         }
+        // Sogen: what the processor has of VMX.
+        if (vmx_read_capability(env, (uint32_t)env->regs[R_ECX], &val)) {
+            break;
+        }
         /* XXX: exception? */
         val = 0;
         break;
@@ -654,6 +783,29 @@ void helper_hlt(CPUX86State *env, int next_eip_addend)
 
     cpu_svm_check_intercept_param(env, SVM_EXIT_HLT, 0, GETPC());
     env->eip += next_eip_addend;
+
+    // Unicorn: the embedder hears of a HLT. The run ends with it as it ends
+    // when a count of instructions is reached, and nothing else tells the two
+    // apart. The program counter is behind the instruction.
+    {
+        uc_engine *uc = env->uc;
+        struct hook *hook;
+        int ignored = 0;
+
+        HOOK_FOREACH_VAR_DECLARE;
+        HOOK_FOREACH(uc, hook, UC_HOOK_INSN) {
+            if (hook->to_delete)
+                continue;
+            if (!HOOK_BOUND_CHECK(hook, env->eip))
+                continue;
+            if (hook->insn == UC_X86_INS_HLT) {
+                JIT_CALLBACK_GUARD_VAR(ignored, ((uc_cb_insn_msr_t)hook->callback)(uc, hook->user_data));
+            }
+            if (uc->stop_request)
+                break;
+        }
+        (void)ignored;
+    }
 
     do_hlt(cpu);
 }

@@ -170,6 +170,20 @@ void HELPER(exit_atomic)(CPUArchState *env)
 void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot) {
     uc_engine *uc = p;
 
+#if defined(TARGET_I386)
+    // Sogen: bit 1 says that the check stands between two instructions - at
+    // the start of a block or behind the hook of an instruction - and not
+    // behind a memory access. That is where an interrupt line that was
+    // asserted meanwhile takes the run out of the chain of blocks.
+    if (in_delay_slot & 2) {
+        in_delay_slot &= ~2u;
+        if (uc->x86_interrupt_wake) {
+            uc->x86_interrupt_wake = false;
+            cpu_neg(uc->cpu)->icount_decr.u16.high = -1;
+        }
+    }
+#endif
+
     if (cpu_loop_exit_requested(uc->cpu) && !in_delay_slot) {
         // There are stil something we have to before exiting to be compatible with previous behaviors
 

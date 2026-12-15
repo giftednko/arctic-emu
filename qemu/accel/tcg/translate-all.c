@@ -1117,11 +1117,44 @@ static void uc_tb_flush(struct uc_struct *uc) {
 static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t len) 
 {
     tb_page_addr_t start, end;
+    // Sogen: a lookup that faults is ignored below, and so has to be the
+    // exception the fault left pending. The CPU loop would otherwise take it
+    // the next time it looks: the guest gets a fault it did not cause, or the
+    // run just ends.
+    const int32_t exception_index = uc->cpu->exception_index;
+
+#ifdef TARGET_X86_64
+    // Sogen: with paging on, the lookup walks the guest's page tables for an
+    // address that names memory, not a place in the guest's address space, and
+    // a walk that finds no page leaves a page fault's traces in the processor:
+    // the address in CR2, the error code, and the exception "in delivery" that
+    // makes a double fault of the next one. None of it is the guest's.
+    CPUArchState *const lookup_env = uc->cpu->env_ptr;
+    const target_ulong fault_address = lookup_env->cr[2];
+    const int fault_error_code = lookup_env->error_code;
+    const int fault_in_delivery = lookup_env->old_exception;
+#endif
+
+#ifdef TARGET_X86_64
+    // Sogen: unmapping names memory by its physical address, and the kernel
+    // half of the address space is backed by the upper half of the 48-bit
+    // physical space (see handle_mmu_fault). The code of that memory is found
+    // at its virtual address.
+    if ((start_addr >> 47) == 1) {
+        start_addr |= 0xffff000000000000ULL;
+    }
+#endif
 
     uc->nested_level++;
     if (sigsetjmp(uc->jmp_bufs[uc->nested_level - 1], 0) != 0) {
         // We a get cpu fault in get_page_addr_code, ignore it.
         uc->nested_level--;
+        uc->cpu->exception_index = exception_index;
+#ifdef TARGET_X86_64
+        lookup_env->cr[2] = fault_address;
+        lookup_env->error_code = fault_error_code;
+        lookup_env->old_exception = fault_in_delivery;
+#endif
         return;
     }
 

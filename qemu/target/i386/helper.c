@@ -21,6 +21,7 @@
 #include "cpu.h"
 #include "exec/exec-all.h"
 #include "sysemu/tcg.h"
+#include "uc_priv.h"
 
 void cpu_sync_bndcs_hflags(CPUX86State *env)
 {
@@ -394,12 +395,32 @@ void x86_cpu_exec_exit(CPUState *cs)
     env->eflags = cpu_compute_eflags(env);
 }
 
+// Sogen: physical memory that is the embedder's (uc_x86_physical_memory).
+// Where the embedder runs the processor without paging, what the engine has
+// is memory by its linear address, and a structure a hypervisor names by its
+// physical address - a control structure, a bitmap, a page table of its guest
+// - is where the embedder's page tables say.
+static void x86_physical_access(CPUState *cs, hwaddr addr, void *data,
+                                size_t size, bool write)
+{
+    struct uc_struct *uc = cs->uc;
+
+    JIT_CALLBACK_GUARD(uc->x86_physical(uc, addr, data, size, write, uc->x86_physical_data));
+}
+
 uint8_t x86_ldub_phys(CPUState *cs, hwaddr addr)
 {
     X86CPU *cpu = X86_CPU(cs);
     CPUX86State *env = &cpu->env;
     MemTxAttrs attrs = cpu_get_mem_attrs(env);
     AddressSpace *as = cpu_addressspace(cs, attrs);
+
+    if (cs->uc->x86_physical) {
+        uint8_t value = 0;
+
+        x86_physical_access(cs, addr, &value, sizeof(value), false);
+        return value;
+    }
 
 #ifdef UNICORN_ARCH_POSTFIX
     return glue(address_space_ldub, UNICORN_ARCH_POSTFIX)(as->uc, as, addr, attrs, NULL);
@@ -415,6 +436,13 @@ uint32_t x86_lduw_phys(CPUState *cs, hwaddr addr)
     MemTxAttrs attrs = cpu_get_mem_attrs(env);
     AddressSpace *as = cpu_addressspace(cs, attrs);
 
+    if (cs->uc->x86_physical) {
+        uint16_t value = 0;
+
+        x86_physical_access(cs, addr, &value, sizeof(value), false);
+        return value;
+    }
+
 #ifdef UNICORN_ARCH_POSTFIX
     return glue(address_space_lduw, UNICORN_ARCH_POSTFIX)(as->uc, as, addr, attrs, NULL);
 #else
@@ -428,6 +456,13 @@ uint32_t x86_ldl_phys(CPUState *cs, hwaddr addr)
     CPUX86State *env = &cpu->env;
     MemTxAttrs attrs = cpu_get_mem_attrs(env);
     AddressSpace *as = cpu_addressspace(cs, attrs);
+
+    if (cs->uc->x86_physical) {
+        uint32_t value = 0;
+
+        x86_physical_access(cs, addr, &value, sizeof(value), false);
+        return value;
+    }
 
 #ifdef UNICORN_ARCH_POSTFIX
     return glue(address_space_ldl, UNICORN_ARCH_POSTFIX)(as->uc, as, addr, attrs, NULL);
@@ -443,6 +478,13 @@ uint64_t x86_ldq_phys(CPUState *cs, hwaddr addr)
     MemTxAttrs attrs = cpu_get_mem_attrs(env);
     AddressSpace *as = cpu_addressspace(cs, attrs);
 
+    if (cs->uc->x86_physical) {
+        uint64_t value = 0;
+
+        x86_physical_access(cs, addr, &value, sizeof(value), false);
+        return value;
+    }
+
 #ifdef UNICORN_ARCH_POSTFIX
     return glue(address_space_ldq, UNICORN_ARCH_POSTFIX)(as->uc, as, addr, attrs, NULL);
 #else
@@ -456,6 +498,13 @@ void x86_stb_phys(CPUState *cs, hwaddr addr, uint8_t val)
     CPUX86State *env = &cpu->env;
     MemTxAttrs attrs = cpu_get_mem_attrs(env);
     AddressSpace *as = cpu_addressspace(cs, attrs);
+
+    if (cs->uc->x86_physical) {
+        uint8_t value = (uint8_t)val;
+
+        x86_physical_access(cs, addr, &value, sizeof(value), true);
+        return;
+    }
 
 #ifdef UNICORN_ARCH_POSTFIX
     glue(address_space_stb, UNICORN_ARCH_POSTFIX)(as->uc, as, addr, val, attrs, NULL);
@@ -471,6 +520,13 @@ void x86_stl_phys_notdirty(CPUState *cs, hwaddr addr, uint32_t val)
     MemTxAttrs attrs = cpu_get_mem_attrs(env);
     AddressSpace *as = cpu_addressspace(cs, attrs);
 
+    if (cs->uc->x86_physical) {
+        uint32_t value = (uint32_t)val;
+
+        x86_physical_access(cs, addr, &value, sizeof(value), true);
+        return;
+    }
+
 #ifdef UNICORN_ARCH_POSTFIX
     glue(address_space_stl_notdirty, UNICORN_ARCH_POSTFIX)(as->uc, as, addr, val, attrs, NULL);
 #else
@@ -484,6 +540,13 @@ void x86_stw_phys(CPUState *cs, hwaddr addr, uint32_t val)
     CPUX86State *env = &cpu->env;
     MemTxAttrs attrs = cpu_get_mem_attrs(env);
     AddressSpace *as = cpu_addressspace(cs, attrs);
+
+    if (cs->uc->x86_physical) {
+        uint16_t value = (uint16_t)val;
+
+        x86_physical_access(cs, addr, &value, sizeof(value), true);
+        return;
+    }
 
 #ifdef UNICORN_ARCH_POSTFIX
     glue(address_space_stw,UNICORN_ARCH_POSTFIX)(as->uc, as, addr, val, attrs, NULL);
@@ -499,6 +562,13 @@ void x86_stl_phys(CPUState *cs, hwaddr addr, uint32_t val)
     MemTxAttrs attrs = cpu_get_mem_attrs(env);
     AddressSpace *as = cpu_addressspace(cs, attrs);
 
+    if (cs->uc->x86_physical) {
+        uint32_t value = (uint32_t)val;
+
+        x86_physical_access(cs, addr, &value, sizeof(value), true);
+        return;
+    }
+
 #ifdef UNICORN_ARCH_POSTFIX
     glue(address_space_stl, UNICORN_ARCH_POSTFIX)(as->uc, as, addr, val, attrs, NULL);
 #else
@@ -512,6 +582,13 @@ void x86_stq_phys(CPUState *cs, hwaddr addr, uint64_t val)
     CPUX86State *env = &cpu->env;
     MemTxAttrs attrs = cpu_get_mem_attrs(env);
     AddressSpace *as = cpu_addressspace(cs, attrs);
+
+    if (cs->uc->x86_physical) {
+        uint64_t value = (uint64_t)val;
+
+        x86_physical_access(cs, addr, &value, sizeof(value), true);
+        return;
+    }
 
 #ifdef UNICORN_ARCH_POSTFIX
     glue(address_space_stq, UNICORN_ARCH_POSTFIX)(as->uc, as, addr, val, attrs, NULL);

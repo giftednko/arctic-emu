@@ -53,6 +53,9 @@ typedef enum uc_cpu_x86 {
     UC_CPU_X86_EPYC,
     UC_CPU_X86_DHYANA,
     UC_CPU_X86_EPYC_ROME,
+    // Sogen: a Skylake-family processor without AVX, whose CPUID features are
+    // exactly the ones the instruction translator implements.
+    UC_CPU_X86_PENTIUM_GOLD_G5400,
 
     UC_CPU_X86_ENDING
 } uc_cpu_x86;
@@ -73,6 +76,21 @@ typedef struct uc_x86_msr {
     uint64_t value; // MSR value
 } uc_x86_msr;
 
+// Sogen: set in the interrupt number an interrupt hook receives when the
+// interrupt comes from an INT n instruction rather than a processor exception.
+#define UC_X86_INTR_SOFTWARE 0x100
+// Sogen: the error code of a processor exception is in the bits above.
+#define UC_X86_INTR_ERROR_SHIFT 16
+// Sogen: error code of a divide error whose divisor is not zero.
+#define UC_X86_DIVIDE_OVERFLOW 1
+// Sogen: in 64-bit mode, ring 0 reaches an address in the kernel half (bits
+// 63..47 set) at the physical address that keeps its low 48 bits. Ring 3
+// gets a page fault there.
+#define UC_X86_KERNEL_PHYSICAL_MASK 0x0000ffffffffffffULL
+// Sogen: not a register of the processor. Writing it with uc_reg_write
+// (UC_X86_REG_MSR) seeds the sequence RDRAND and RDSEED draw from.
+#define UC_X86_MSR_RDRAND_SEED 0x534f4701U
+
 // Callback function for tracing SYSCALL/SYSENTER (for uc_hook_intr())
 // @user_data: user data passed to tracing APIs.
 typedef void (*uc_cb_insn_syscall_t)(struct uc_struct *uc, void *user_data);
@@ -84,6 +102,51 @@ typedef void (*uc_cb_insn_syscall_t)(struct uc_struct *uc, void *user_data);
 // false
 //          indicates cpuid instruction will still be executed.
 typedef int (*uc_cb_insn_cpuid_t)(struct uc_struct *uc, void *user_data);
+
+// Sogen: callback for RDMSR and WRMSR in ring 0 (UC_X86_INS_RDMSR and
+// UC_X86_INS_WRMSR). ECX names the register and EDX:EAX holds the value WRMSR
+// writes. The result is one of uc_x86_msr_access.
+typedef int (*uc_cb_insn_msr_t)(struct uc_struct *uc, void *user_data);
+
+// Sogen: the machine around the processor answers the acknowledge of an
+// interrupt with the vector, or with a negative number when nothing waits
+// any more (see uc_x86_interrupt_line).
+typedef int (*uc_cb_x86_interrupt_ack_t)(struct uc_struct *uc, void *user_data);
+
+// Sogen: whether the processor runs the guest of a hypervisor
+// (uc_x86_guest_mode).
+typedef enum uc_x86_guest {
+    UC_X86_GUEST_NONE = 0,
+    // After VMRUN, until the #VMEXIT.
+    UC_X86_GUEST_SVM = 1,
+    // After VMLAUNCH or VMRESUME, until the VM exit.
+    UC_X86_GUEST_VMX = 2,
+    // In VMX root operation after a VM exit, until the guest is entered
+    // again or VMX is left: the processor is the hypervisor's, which is
+    // serving its guest. What ran in the guest is not to be changed now.
+    UC_X86_GUEST_VMX_HOST = 3,
+} uc_x86_guest;
+
+// Sogen: physical memory that is the embedder's (uc_x86_physical_memory).
+// The first reads or writes it. The second leads from a linear address to the
+// physical one under it, or back from a physical address to a linear address
+// that is mapped in the engine, and says whether there is one.
+typedef void (*uc_cb_x86_physical_t)(struct uc_struct *uc, uint64_t address,
+                                     void *data, size_t size, bool write,
+                                     void *user_data);
+typedef bool (*uc_cb_x86_translate_t)(struct uc_struct *uc, uint64_t address,
+                                      bool to_physical, uint64_t *result,
+                                      void *user_data);
+
+// Sogen: what an RDMSR or WRMSR hook made of the access.
+typedef enum uc_x86_msr_access {
+    // The processor model's own register, as if there were no hook.
+    UC_X86_MSR_ACCESS_PROCESSOR = 0,
+    // The hook served it; RDMSR returns what the hook put in EDX:EAX.
+    UC_X86_MSR_ACCESS_DONE = 1,
+    // #GP(0), as for a register the processor does not have.
+    UC_X86_MSR_ACCESS_FAULT = 2,
+} uc_x86_msr_access;
 
 //> X86 registers
 typedef enum uc_x86_reg {

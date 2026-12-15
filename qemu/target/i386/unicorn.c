@@ -117,6 +117,7 @@ static void reg_reset(struct uc_struct *uc)
     env->mcg_status = 0;
     env->msr_ia32_misc_enable = 0;
     env->msr_ia32_feature_control = 0;
+    memset(&env->vmx, 0, sizeof(env->vmx));
 
     env->msr_fixed_ctr_ctrl = 0;
     env->msr_global_ctrl = 0;
@@ -201,7 +202,9 @@ static int x86_msr_read(CPUX86State *env, uc_x86_msr *msr)
     uint64_t edx = env->regs[R_EDX];
 
     env->regs[R_ECX] = msr->rid;
+    env->uc->msr_access_from_host = true;
     helper_rdmsr(env);
+    env->uc->msr_access_from_host = false;
 
     msr->value = ((uint32_t)env->regs[R_EAX]) |
                  ((uint64_t)((uint32_t)env->regs[R_EDX]) << 32);
@@ -217,6 +220,12 @@ static int x86_msr_read(CPUX86State *env, uc_x86_msr *msr)
 
 static int x86_msr_write(CPUX86State *env, uc_x86_msr *msr)
 {
+    // Sogen: the seed of RDRAND and RDSEED, which only the host can set.
+    if (msr->rid == UC_X86_MSR_RDRAND_SEED) {
+        env->rdrand_state = msr->value;
+        return 0;
+    }
+
     uint64_t ecx = env->regs[R_ECX];
     uint64_t eax = env->regs[R_EAX];
     uint64_t edx = env->regs[R_EDX];
@@ -224,7 +233,9 @@ static int x86_msr_write(CPUX86State *env, uc_x86_msr *msr)
     env->regs[R_ECX] = msr->rid;
     env->regs[R_EAX] = (unsigned int)msr->value;
     env->regs[R_EDX] = (unsigned int)(msr->value >> 32);
+    env->uc->msr_access_from_host = true;
     helper_wrmsr(env);
+    env->uc->msr_access_from_host = false;
 
     env->regs[R_ECX] = ecx;
     env->regs[R_EAX] = eax;
@@ -261,6 +272,8 @@ uc_err reg_read(void *_env, int mode, unsigned int regid, void *value,
     }
     case UC_X86_REG_FPSW: {
         CHECK_REG_TYPE(uint16_t);
+        // Sogen: with the exceptions collected since the last look.
+        x86_update_fpus(env);
         uint16_t fpus = env->fpus;
         fpus = fpus & ~0x3800;
         fpus |= (env->fpstt & 0x7) << 11;
@@ -591,6 +604,8 @@ uc_err reg_read(void *_env, int mode, unsigned int regid, void *value,
             break;
         case UC_X86_REG_MXCSR:
             CHECK_REG_TYPE(uint32_t);
+            // Sogen: with the exceptions collected since the last look.
+            x86_update_mxcsr(env);
             *(uint32_t *)value = env->mxcsr;
             break;
         case UC_X86_REG_FS_BASE:
@@ -979,6 +994,8 @@ uc_err reg_read(void *_env, int mode, unsigned int regid, void *value,
             break;
         case UC_X86_REG_MXCSR:
             CHECK_REG_TYPE(uint32_t);
+            // Sogen: with the exceptions collected since the last look.
+            x86_update_mxcsr(env);
             *(uint32_t *)value = env->mxcsr;
             break;
         case UC_X86_REG_XMM8:
@@ -1138,6 +1155,8 @@ uc_err reg_write(void *_env, int mode, unsigned int regid, const void *value,
     case UC_X86_REG_FPSW: {
         CHECK_REG_TYPE(uint16_t);
         uint16_t fpus = *(uint16_t *)value;
+        // Sogen: the status word is what was written, nothing more.
+        x86_clear_fp_exceptions(env);
         env->fpus = fpus & ~0x3800;
         env->fpstt = (fpus >> 11) & 0x7;
         return ret;
@@ -1716,14 +1735,31 @@ uc_err reg_write(void *_env, int mode, unsigned int regid, const void *value,
         case UC_X86_REG_DS:
             CHECK_REG_TYPE(uint16_t);
             env->segs[R_DS].selector = *(uint16_t *)value;
+            // Sogen: a data selector the host installs is as privileged as its
+            // RPL says. With the cached level left at 0 the register counted as
+            // a kernel segment, and a return to ring 3 nulled it.
+            env->segs[R_DS].flags = (env->segs[R_DS].flags & ~DESC_DPL_MASK) |
+                                    ((*(uint16_t *)value & 3) << DESC_DPL_SHIFT);
             break;
         case UC_X86_REG_SS:
             CHECK_REG_TYPE(uint16_t);
             env->segs[R_SS].selector = *(uint16_t *)value;
+            // Sogen: the host moves a thread between user and kernel mode by
+            // installing its stack selector, as an iret or a syscall would.
+            // The privilege level is the selector's RPL.
+            {
+                const uint32_t cpl = *(uint16_t *)value & 3;
+                env->segs[R_SS].flags = (env->segs[R_SS].flags & ~DESC_DPL_MASK) |
+                                        (cpl << DESC_DPL_SHIFT);
+                env->hflags = (env->hflags & ~HF_CPL_MASK) | cpl;
+            }
             break;
         case UC_X86_REG_ES:
             CHECK_REG_TYPE(uint16_t);
             env->segs[R_ES].selector = *(uint16_t *)value;
+            // Sogen: see UC_X86_REG_DS.
+            env->segs[R_ES].flags = (env->segs[R_ES].flags & ~DESC_DPL_MASK) |
+                                    ((*(uint16_t *)value & 3) << DESC_DPL_SHIFT);
             break;
         case UC_X86_REG_FS:
             CHECK_REG_TYPE(uint16_t);
@@ -2044,12 +2080,13 @@ static bool x86_stop_interrupt(struct uc_struct *uc, int intno)
 
 static bool x86_insn_hook_validate(uint32_t insn_enum)
 {
-    // for x86 we can only hook IN, OUT, SYSCALL, SYSENTER, CPUID, RDTSC, and
-    // RDTSCP
+    // for x86 we can only hook IN, OUT, SYSCALL, SYSENTER, CPUID, RDTSC,
+    // RDTSCP, RDMSR, WRMSR and HLT
     if (insn_enum != UC_X86_INS_IN && insn_enum != UC_X86_INS_OUT &&
         insn_enum != UC_X86_INS_SYSCALL && insn_enum != UC_X86_INS_SYSENTER &&
         insn_enum != UC_X86_INS_CPUID && insn_enum != UC_X86_INS_RDTSC &&
-        insn_enum != UC_X86_INS_RDTSCP) {
+        insn_enum != UC_X86_INS_RDTSCP && insn_enum != UC_X86_INS_RDMSR &&
+        insn_enum != UC_X86_INS_WRMSR && insn_enum != UC_X86_INS_HLT) {
         return false;
     }
     return true;
@@ -2090,9 +2127,83 @@ static int x86_cpus_init(struct uc_struct *uc, const char *cpu_model)
     return 0;
 }
 
+// Sogen: the INTR line (uc_x86_interrupt_line). The processor looks at its
+// interrupt requests between translation blocks. A line that is asserted
+// while an instruction runs - by the write to a device's register, say - is
+// looked at when that instruction is over: the run leaves the chain of
+// blocks at the next instruction (see helper_check_exit_request). Leaving at
+// once would be leaving from the check behind the memory access, which runs
+// the instruction again.
+static void x86_set_interrupt_request(struct uc_struct *uc, bool asserted)
+{
+    CPUState *cs = uc->cpu;
+
+    if (asserted) {
+        cs->interrupt_request |= CPU_INTERRUPT_HARD;
+        uc->x86_interrupt_wake = true;
+    } else {
+        cs->interrupt_request &= ~CPU_INTERRUPT_HARD;
+    }
+}
+
+// Sogen: the NMI pin (uc_x86_nmi), looked at as the INTR line is.
+static void x86_raise_nmi(struct uc_struct *uc)
+{
+    uc->cpu->interrupt_request |= CPU_INTERRUPT_NMI;
+    uc->x86_interrupt_wake = true;
+}
+
+static int x86_guest_mode(struct uc_struct *uc)
+{
+    CPUX86State *env = uc->cpu->env_ptr;
+
+    if (env->vmx.guest) {
+        return UC_X86_GUEST_VMX;
+    }
+    if (env->vmx.on && env->vmx.left_guest) {
+        return UC_X86_GUEST_VMX_HOST;
+    }
+    if (env->hflags & HF_GUEST_MASK) {
+        return UC_X86_GUEST_SVM;
+    }
+    return UC_X86_GUEST_NONE;
+}
+
+// Sogen: a context has the registers of what runs, and VMX operation is the
+// processor's: after a context is put back the processor is in its guest, or
+// not, as it was before.
+static uc_err x86_context_restore(struct uc_struct *uc, uc_context *context)
+{
+    CPUX86State *env = uc->cpu->env_ptr;
+
+    memcpy(env, context->data, context->context_size);
+    vmx_apply_processor_state(env);
+    return UC_ERR_OK;
+}
+
+static size_t x86_processor_state(struct uc_struct *uc, void *save, const void *load)
+{
+    CPUX86State *env = uc->cpu->env_ptr;
+
+    if (save) {
+        memcpy(save, &env->vmx, sizeof(env->vmx));
+    }
+    if (load) {
+        memcpy(&env->vmx, load, sizeof(env->vmx));
+        vmx_apply_processor_state(env);
+    }
+    return sizeof(env->vmx);
+}
+
 DEFAULT_VISIBILITY
 void uc_init(struct uc_struct *uc)
 {
+    uc->context_restore = x86_context_restore;
+    uc->x86_processor_state = x86_processor_state;
+    uc->x86_interrupt_priority = -1;
+    uc->x86_set_interrupt_request = x86_set_interrupt_request;
+    uc->x86_raise_nmi = x86_raise_nmi;
+    uc->x86_guest_mode = x86_guest_mode;
     uc->reg_read = reg_read;
     uc->reg_write = reg_write;
     uc->reg_reset = reg_reset;

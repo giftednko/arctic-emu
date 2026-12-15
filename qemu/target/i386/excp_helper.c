@@ -54,12 +54,21 @@ static int check_exception(CPUX86State *env, int intno, int *error_code,
                 env->old_exception, intno);
 
     if (env->old_exception == EXCP08_DBLE) {
+        if (env->vmx.guest) {
+            vmx_vmexit(env, VMX_EXIT_TRIPLE_FAULT, 0, retaddr);
+        }
         if (env->hflags & HF_GUEST_MASK) {
             cpu_vmexit(env, SVM_EXIT_SHUTDOWN, 0, retaddr); /* does not return */
         }
 
         qemu_log_mask(CPU_LOG_RESET, "Triple fault\n");
 
+        // Sogen: a machine resets on a triple fault. Here the run ends, and
+        // with an error, so that the embedder does not take it for a run that
+        // came to the end of its instructions.
+        if (env->uc->invalid_error == UC_ERR_OK) {
+            env->uc->invalid_error = UC_ERR_EXCEPTION;
+        }
         qemu_system_reset_request(env->uc);
         return EXCP_HLT;
     }
@@ -96,6 +105,8 @@ static void QEMU_NORETURN raise_interrupt2(CPUX86State *env, int intno,
         cpu_svm_check_intercept_param(env, SVM_EXIT_EXCP_BASE + intno,
                                       error_code, retaddr);
         intno = check_exception(env, intno, &error_code, retaddr);
+    } else if (env->vmx.guest) {
+        vmx_check_software_exception(env, intno, next_eip_addend);
     } else {
         cpu_svm_check_intercept_param(env, SVM_EXIT_SWINT, 0, retaddr);
     }
@@ -150,6 +161,11 @@ static hwaddr get_hphys(CPUState *cs, hwaddr gphys, MMUAccessType access_type,
 
     if (likely(!(env->hflags2 & HF2_NPT_MASK))) {
         return gphys;
+    }
+
+    // Sogen: the extended page tables of a VMX host.
+    if (env->vmx.ept) {
+        return vmx_ept_address(cs, gphys, access_type, prot);
     }
 
     if (!(env->nested_pg_mode & SVM_NPT_NXE)) {
@@ -366,6 +382,7 @@ static int handle_mmu_fault(CPUState *cs, vaddr addr, int size,
            addr, is_write1, is_user, env->eip);
 #endif
     is_write = is_write1 & 1;
+    env->vmx.fault_address = addr;
 
     a20_mask = x86_get_a20_mask(env);
     if (!(env->cr[0] & CR0_PG_MASK)) {
@@ -374,6 +391,34 @@ static int handle_mmu_fault(CPUState *cs, vaddr addr, int size,
         if (!(env->hflags & HF_LMA_MASK)) {
             /* Without long mode we can only address 32bits in real mode */
             pte = (uint32_t)pte;
+        } else {
+            // Sogen: the physical address below keeps 52 bits, so an address
+            // with other high bits would alias a mapped one. A non-canonical
+            // address is a general protection fault.
+            int64_t sext = (int64_t)addr >> 47;
+            if (sext != 0 && sext != -1) {
+                env->error_code = 0;
+                cs->exception_index = EXCP0D_GPF;
+                return 1;
+            }
+            if (sext == -1) {
+                // The kernel half belongs to ring 0: an access from ring 3 is
+                // a page fault. The emulation end marker is fetched from the
+                // last page, and takes the path it always did.
+                if (is_user && !(is_write1 == 2 && addr >= 0xfffffffffffff000ULL)) {
+                    env->cr[2] = addr;
+                    env->error_code = (is_write << PG_ERROR_W_BIT) |
+                                      PG_ERROR_P_MASK | PG_ERROR_U_MASK |
+                                      (is_write1 == 2 ? PG_ERROR_I_D_MASK : 0);
+                    cs->exception_index = EXCP0E_PAGE;
+                    return 1;
+                }
+                // There is no paging to map the kernel half with, so it is
+                // backed by the upper half of the 48-bit physical address
+                // space, which the user half leaves free. The embedder maps
+                // kernel memory there (UC_X86_KERNEL_PHYSICAL_MASK).
+                pte = addr & 0x0000ffffffffffffULL;
+            }
         }
 #endif
         prot = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
@@ -659,7 +704,13 @@ do_check_protect_pse36:
           (env->cr[4] & CR4_PAE_MASK)) ||
          (env->cr[4] & CR4_SMEP_MASK)))
         error_code |= PG_ERROR_I_D_MASK;
-    if (env->intercept_exceptions & (1 << EXCP0E_PAGE)) {
+    if (env->vmx.guest) {
+        // Sogen: a page fault the VMX host takes leaves CR2 as it is, and
+        // the address goes with the exit.
+        if (!vmx_intercepts_page_fault(env, error_code)) {
+            env->cr[2] = addr;
+        }
+    } else if (env->intercept_exceptions & (1 << EXCP0E_PAGE)) {
         /* cr2 is not modified in case of exceptions */
         x86_stq_phys(cs,
                  env->vm_vmcb + offsetof(struct vmcb, control.exit_info_2),

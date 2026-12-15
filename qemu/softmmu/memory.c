@@ -507,21 +507,20 @@ static bool can_merge(FlatRange *r1, FlatRange *r2)
 /* Attempt to simplify a view by merging adjacent ranges */
 static void flatview_simplify(FlatView *view)
 {
-    unsigned i, j;
+    unsigned read, write = 0;
 
-    i = 0;
-    while (i < view->nr) {
-        j = i + 1;
-        while (j < view->nr
-               && can_merge(&view->ranges[j-1], &view->ranges[j])) {
-            int128_addto(&view->ranges[i].addr.size, view->ranges[j].addr.size);
-            ++j;
+    for (read = 0; read < view->nr; ++read) {
+        if (write && can_merge(&view->ranges[write - 1], &view->ranges[read])) {
+            int128_addto(&view->ranges[write - 1].addr.size,
+                         view->ranges[read].addr.size);
+        } else {
+            if (write != read) {
+                view->ranges[write] = view->ranges[read];
+            }
+            ++write;
         }
-        ++i;
-        memmove(&view->ranges[i], &view->ranges[j],
-                (view->nr - j) * sizeof(view->ranges[j]));
-        view->nr -= j - i;
     }
+    view->nr = write;
 }
 
 static bool memory_region_big_endian(MemoryRegion *mr)
@@ -814,15 +813,72 @@ static MemoryRegion *memory_region_get_flatview_root(MemoryRegion *mr)
     return NULL;
 }
 
+static int compare_flatrange_start(const void *left, const void *right)
+{
+    const FlatRange *a = left;
+    const FlatRange *b = right;
+    return int128_lt(a->addr.start, b->addr.start)   ? -1
+           : int128_gt(a->addr.start, b->addr.start) ? 1
+                                                     : 0;
+}
+
+static bool render_disjoint_leaves(FlatView *view, MemoryRegion *root)
+{
+    MemoryRegion *child;
+    unsigned i;
+
+    if (!root->enabled || root->terminates || root->container || root->addr ||
+        !int128_eq(root->size, int128_2_64())) {
+        return false;
+    }
+
+    QTAILQ_FOREACH(child, &root->subregions, subregions_link)
+    {
+        FlatRange range;
+        if (!child->enabled) {
+            continue;
+        }
+        if (!child->terminates || !QTAILQ_EMPTY(&child->subregions) ||
+            !int128_gt(child->size, int128_zero())) {
+            goto fallback;
+        }
+        range.mr = child;
+        range.offset_in_region = 0;
+        range.addr = addrrange_make(int128_make64(child->addr), child->size);
+        range.readonly = root->readonly || child->readonly;
+        if (int128_gt(addrrange_end(range.addr), int128_2_64())) {
+            goto fallback;
+        }
+        flatview_insert(view, view->nr, &range);
+    }
+
+    if (view->nr > 1) {
+        qsort(view->ranges, view->nr, sizeof(*view->ranges),
+              compare_flatrange_start);
+    }
+    for (i = 1; i < view->nr; ++i) {
+        if (int128_gt(addrrange_end(view->ranges[i - 1].addr),
+                      view->ranges[i].addr.start)) {
+            goto fallback;
+        }
+    }
+    return true;
+
+fallback:
+    view->nr = 0;
+    return false;
+}
+
 /* Render a memory topology into a list of disjoint absolute ranges. */
-static FlatView *generate_memory_topology(struct uc_struct *uc, MemoryRegion *mr)
+static FlatView *generate_memory_topology(struct uc_struct *uc,
+                                          MemoryRegion *mr)
 {
     int i;
     FlatView *view;
 
     view = flatview_new(mr);
 
-    if (mr) {
+    if (mr && !render_disjoint_leaves(view, mr)) {
         render_memory_region(view, mr, int128_zero(),
                              addrrange_make(int128_zero(), int128_2_64()),
                              false);
@@ -1091,6 +1147,8 @@ static void memory_region_destructor_ram(MemoryRegion *mr)
 {
     memory_region_filter_subregions(mr, 0);
     qemu_ram_free(mr->uc, mr->ram_block);
+    g_free(mr->page_perms);
+    mr->page_perms = NULL;
 }
 
 static void memory_region_destructor_container(MemoryRegion *mr)

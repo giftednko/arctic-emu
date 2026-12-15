@@ -323,7 +323,22 @@ struct MemoryRegion {
     struct uc_struct *uc;
     uint32_t perms;
     hwaddr end;
+    /* Unicorn: the permissions of the region's pages where some differ from
+     * the region's (uc_mem_protect_pages), a byte for each page. NULL while
+     * all pages have the region's. */
+    uint8_t *page_perms;
+    uint8_t page_perms_shift;
 };
+
+/* Unicorn: the permissions of the page that an address of the region is in. */
+static inline uint32_t memory_region_perms_at(const MemoryRegion *mr,
+                                              hwaddr addr)
+{
+    if (!mr->page_perms) {
+        return mr->perms;
+    }
+    return mr->page_perms[(addr - mr->addr) >> mr->page_perms_shift];
+}
 
 struct IOMMUMemoryRegion {
     MemoryRegion parent_obj;

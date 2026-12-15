@@ -1301,6 +1301,139 @@ uc_err uc_mem_protect(uc_engine *uc, uint64_t address, uint64_t size,
                       uint32_t perms);
 
 /*
+ Set the permissions of single pages of mapped memory.
+ Unlike uc_mem_protect() this does not split the regions the pages are in: a
+ region remembers which of its pages have permissions of their own, so that
+ changing one page costs the same however many pages have been changed
+ before. uc_mem_protect() on a range gives all its pages the same permissions
+ again.
+
+ The region's own permissions keep deciding whether writes to it invalidate
+ translated code, and removing UC_PROT_EXEC from the page that is running does
+ not stop it.
+
+ @uc: handle returned by uc_open()
+ @address: starting address of the pages.
+    This address must be aligned to 4KB, or this will return with UC_ERR_ARG
+ error.
+ @size: size of the pages.
+    This size must be a multiple of 4KB, or this will return with UC_ERR_ARG
+ error.
+ @perms: New permissions for the pages.
+    This must be some combination of UC_PROT_READ | UC_PROT_WRITE |
+ UC_PROT_EXEC, or this will return with UC_ERR_ARG error.
+
+ @return UC_ERR_OK on success, or other value on failure (refer to uc_err enum
+   for detailed error).
+*/
+UNICORN_EXPORT
+uc_err uc_mem_protect_pages(uc_engine *uc, uint64_t address, uint64_t size,
+                            uint32_t perms);
+
+/*
+ Sogen: the INTR line of an x86 processor, for an embedder that plays the
+ machine around it.
+
+ The line is asserted with the priority class (0..15) of the interrupt that
+ waits, and taken back with a negative one. The processor takes the interrupt
+ when it would take one from its interrupt controller - the interrupt flag,
+ the instruction behind STI, the task priority in CR8, and with a hypervisor
+ the global interrupt flag, the intercepts and the virtual interrupt masking -
+ and then calls @acknowledge for the vector, delivers through its interrupt
+ descriptor table, and takes the line back; the callback asserts it again for
+ what waits next. A HLT ends when the processor would take the interrupt.
+
+ @uc: handle returned by uc_open()
+ @priority: priority class of the waiting interrupt, or negative for none.
+ @acknowledge: called for the vector when the interrupt is taken.
+ @user_data: passed to the callback.
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_interrupt_line(uc_engine *uc, int priority,
+                             uc_cb_x86_interrupt_ack_t acknowledge,
+                             void *user_data);
+
+/*
+ Sogen: the NMI pin of an x86 processor. The processor takes the non-maskable
+ interrupt when it would take one: not while it handles another, until the
+ IRET of that handler, and with a hypervisor as the hypervisor has set its
+ guest up. A HLT ends with it.
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_nmi(uc_engine *uc);
+
+/*
+ Sogen: from an interrupt hook (UC_HOOK_INTR) of an x86 processor, or from a
+ hook of an invalid instruction (UC_HOOK_INSN_INVALID) that says it has
+ handled it: the
+ processor delivers the exception it has raised itself, through the interrupt
+ descriptor table the guest has loaded, as it would with no hook - with the
+ stack switch, the error code, a nested fault if the delivery faults, and with
+ a hypervisor the bookkeeping of an event that was being injected.
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_deliver_exception(uc_engine *uc);
+
+/*
+ Sogen: from a hook of the SYSCALL instruction (UC_HOOK_INSN,
+ UC_X86_INS_SYSCALL) of an x86 processor: the processor runs the instruction
+ itself, as one without a hook does - into the kernel the guest has named in
+ STAR, LSTAR and SFMASK, with the return address in RCX and the flags in R11,
+ or into the invalid opcode of a processor whose EFER.SCE is clear. Without
+ this call a hooked SYSCALL is done by its hooks and the processor goes on
+ behind it.
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_run_syscall(uc_engine *uc);
+
+/*
+ Sogen: whether an x86 processor runs the guest of a hypervisor.
+
+ @mode: receives a value of uc_x86_guest.
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_guest_mode(uc_engine *uc, int *mode);
+
+/*
+ Sogen: for an embedder that runs an x86 processor in long mode without paging
+ and keeps the machine's physical memory and page tables itself. What a
+ hypervisor names by its physical address - a control structure, a bitmap, the
+ page tables of its guest - is read and written through @access, and a guest's
+ access under extended page tables is translated with @translate: from the
+ linear address to the physical one, through the hypervisor's tables, and back
+ to a linear address the engine has memory at.
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_physical_memory(uc_engine *uc, uc_cb_x86_physical_t access,
+                              uc_cb_x86_translate_t translate,
+                              void *user_data);
+
+/*
+ Sogen: the state of a processor that is not in a context - its VMX operation -
+ for an embedder that shows several processors with one engine: the state is
+ saved to @save and then loaded from @load, each of which may be NULL.
+
+ @size: receives the size of the state.
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_processor_state(uc_engine *uc, void *save, const void *load,
+                              size_t *size);
+
+/*
  Retrieve all memory regions mapped by uc_mem_map() and uc_mem_map_ptr()
  This API allocates memory for @regions, and user must free this memory later
  by uc_free() to avoid leaking memory.

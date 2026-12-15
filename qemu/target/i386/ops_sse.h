@@ -1977,25 +1977,23 @@ SSE_HELPER_Q(helper_pcmpgtq, FCMPGTQ)
 
 static inline int pcmp_elen(CPUX86State *env, int reg, uint32_t ctrl)
 {
-    int val;
+    /* Sogen: the length is the absolute value of the register, saturated to
+       the number of elements. The absolute value of the most negative number
+       does not fit the signed type it was computed in, and went on as a
+       negative length. */
+    const int limit = (ctrl & 1) ? 8 : 16;
+    uint64_t val;
 
     /* Presence of REX.W is indicated by a bit higher than 7 set */
     if (ctrl >> 8) {
-        val = abs1((int64_t)env->regs[reg]);
+        const int64_t v = (int64_t)env->regs[reg];
+        val = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
     } else {
-        val = abs1((int32_t)env->regs[reg]);
+        const int32_t v = (int32_t)env->regs[reg];
+        val = v < 0 ? 0 - (uint64_t)(int64_t)v : (uint64_t)v;
     }
 
-    if (ctrl & 1) {
-        if (val > 8) {
-            return 8;
-        }
-    } else {
-        if (val > 16) {
-            return 16;
-        }
-    }
-    return val;
+    return val > (uint64_t)limit ? limit : (int)val;
 }
 
 static inline int pcmp_ilen(Reg *r, uint8_t ctrl)
@@ -2030,70 +2028,87 @@ static inline int pcmp_val(Reg *r, uint8_t ctrl, int i)
     }
 }
 
+/* Sogen: written after the Intel manual (PCMPESTRI, "Imm8 Control Byte
+   Operation"). The version this replaces read outside the operands for some
+   lengths, and its substring search missed matches that run into the end of
+   the string.
+
+   d is the first operand (xmm1), s the second (xmm2/m128). validd and valids
+   are how many of their elements are valid, from 0 to all of them. Bit j of
+   the result is about element j of the second operand. */
 static inline unsigned pcmpxstrx(CPUX86State *env, Reg *d, Reg *s,
                                  int8_t ctrl, int valids, int validd)
 {
+    const int count = (ctrl & 1) ? 8 : 16;
     unsigned int res = 0;
-    int v;
-    int j, i;
-    int upper = (ctrl & 1) ? 7 : 15;
+    int i, j, v;
 
-    valids--;
-    validd--;
-
-    CC_SRC = (valids < upper ? CC_Z : 0) | (validd < upper ? CC_S : 0);
+    CC_SRC = (valids < count ? CC_Z : 0) | (validd < count ? CC_S : 0);
 
     switch ((ctrl >> 2) & 3) {
     case 0:
-        for (j = valids; j >= 0; j--) {
-            res <<= 1;
+        /* Equal any: the element is one of the first operand's. */
+        for (j = 0; j < valids; j++) {
             v = pcmp_val(s, ctrl, j);
-            for (i = validd; i >= 0; i--) {
-                res |= (v == pcmp_val(d, ctrl, i));
+            for (i = 0; i < validd; i++) {
+                if (v == pcmp_val(d, ctrl, i)) {
+                    res |= 1u << j;
+                    break;
+                }
             }
         }
         break;
     case 1:
-        for (j = valids; j >= 0; j--) {
-            res <<= 1;
+        /* Ranges: the element is within one of the pairs of the first
+           operand. A pair whose upper bound is not valid matches nothing. */
+        for (j = 0; j < valids; j++) {
             v = pcmp_val(s, ctrl, j);
-            for (i = ((validd - 1) | 1); i >= 0; i -= 2) {
-                res |= (pcmp_val(d, ctrl, i - 0) >= v &&
-                        pcmp_val(d, ctrl, i - 1) <= v);
+            for (i = 0; i + 1 < validd; i += 2) {
+                if (v >= pcmp_val(d, ctrl, i) && v <= pcmp_val(d, ctrl, i + 1)) {
+                    res |= 1u << j;
+                    break;
+                }
             }
         }
         break;
     case 2:
-        res = (1 << (upper - MAX(valids, validd))) - 1;
-        res <<= MAX(valids, validd) - MIN(valids, validd);
-        for (i = MIN(valids, validd); i >= 0; i--) {
-            res <<= 1;
-            v = pcmp_val(s, ctrl, i);
-            res |= (v == pcmp_val(d, ctrl, i));
+        /* Equal each: the elements at the same place are equal. Two invalid
+           elements are equal, a valid and an invalid one are not. */
+        for (i = 0; i < count; i++) {
+            if (i >= valids && i >= validd) {
+                res |= 1u << i;
+            } else if (i < valids && i < validd &&
+                       pcmp_val(s, ctrl, i) == pcmp_val(d, ctrl, i)) {
+                res |= 1u << i;
+            }
         }
         break;
     case 3:
-        if (validd == -1) {
-            res = (2 << upper) - 1;
-            break;
-        }
-        for (j = valids - validd; j >= 0; j--) {
-            res <<= 1;
+        /* Equal ordered: the first operand is found in the second at this
+           place. Past the end of the first operand everything matches; past
+           the end of the second nothing does. */
+        for (j = 0; j < count; j++) {
             v = 1;
-            for (i = validd; i >= 0; i--) {
-                v &= (pcmp_val(s, ctrl, i + j) == pcmp_val(d, ctrl, i));
+            for (i = 0; i + j < count && i < validd; i++) {
+                if (i + j >= valids ||
+                    pcmp_val(s, ctrl, i + j) != pcmp_val(d, ctrl, i)) {
+                    v = 0;
+                    break;
+                }
             }
-            res |= v;
+            if (v) {
+                res |= 1u << j;
+            }
         }
         break;
     }
 
     switch ((ctrl >> 4) & 3) {
     case 1:
-        res ^= (2 << upper) - 1;
+        res ^= (1u << count) - 1;
         break;
     case 3:
-        res ^= (1 << (valids + 1)) - 1;
+        res ^= (1u << valids) - 1;
         break;
     }
 

@@ -33,7 +33,13 @@ static inline void gen_io_end(TCGContext *tcg_ctx)
 static inline void gen_tb_start(TCGContext *tcg_ctx, TranslationBlock *tb)
 {
     TCGv_ptr puc = tcg_const_ptr(tcg_ctx, tcg_ctx->uc);
+    // Sogen: the start of a block is a place between two instructions
+    // (helper_check_exit_request).
+#if defined(TARGET_I386)
+    TCGv_i32 tmp = tcg_const_i32(tcg_ctx, 2);
+#else
     TCGv_i32 tmp = tcg_const_i32(tcg_ctx, 0);
+#endif
     // Unicorn:
     //    We CANT'T use brcondi_i32 here or we will fail liveness analysis
     //    because it marks the end of BB

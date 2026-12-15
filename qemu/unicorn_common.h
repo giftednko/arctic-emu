@@ -6,6 +6,7 @@
 #include "qemu-common.h"
 #include "exec/memory.h"
 #include "exec/cpu_ldst.h"
+#include "exec/exec-all.h"
 
 // This header define common patterns/codes that will be included in all arch-sepcific
 // codes for unicorns purposes.
@@ -184,6 +185,27 @@ MemoryRegion *find_memory_mapping(struct uc_struct *uc, hwaddr address)
     return mr;
 }
 
+// The pages of a range leave the TLB, so that the next access to each of them
+// takes the slow path, which is where permissions are checked.
+static inline void uc_flush_tlb_pages(struct uc_struct *uc, uint64_t address,
+                                      uint64_t size)
+{
+    uint64_t offset;
+
+    if (!uc->cpu) {
+        return;
+    }
+
+    if (size / uc->target_page_size > 64) {
+        tlb_flush(uc->cpu);
+        return;
+    }
+
+    for (offset = 0; offset < size; offset += uc->target_page_size) {
+        tlb_flush_page(uc->cpu, (target_ulong)(address + offset));
+    }
+}
+
 void softfloat_init(void);
 static inline void uc_common_init(struct uc_struct* uc)
 {
@@ -203,6 +225,7 @@ static inline void uc_common_init(struct uc_struct* uc)
     uc->target_page = target_page_init;
     uc->softfloat_initialize = softfloat_init;
     uc->tcg_flush_tlb = tcg_flush_softmmu_tlb;
+    uc->tcg_flush_tlb_pages = uc_flush_tlb_pages;
     uc->memory_map_io = memory_map_io;
     uc->set_tlb = uc_set_tlb;
     uc->memory_mapping = find_memory_mapping;

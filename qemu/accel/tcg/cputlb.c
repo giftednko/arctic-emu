@@ -1682,7 +1682,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
         }
 
         // callback on non-readable memory
-        if (mr != NULL && !(mr->perms & UC_PROT_READ)) {  //non-readable
+        if (mr != NULL && !(memory_region_perms_at(mr, paddr) & UC_PROT_READ)) {  //non-readable
             handled = false;
             HOOK_FOREACH(uc, hook, UC_HOOK_MEM_READ_PROT) {
                 if (hook->to_delete)
@@ -1732,7 +1732,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
     } else if (code_read) {
         // code fetching
         // Unicorn: callback on fetch from NX
-        if (mr != NULL && !(mr->perms & UC_PROT_EXEC)) {  // non-executable
+        if (mr != NULL && !(memory_region_perms_at(mr, paddr) & UC_PROT_EXEC)) {  // non-executable
             handled = false;
             HOOK_FOREACH(uc, hook, UC_HOOK_MEM_FETCH_PROT) {
                 if (hook->to_delete)
@@ -2265,7 +2265,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
     }
 
     // Unicorn: callback on non-writable memory
-    if (mr != NULL && !(mr->perms & UC_PROT_WRITE)) {  //non-writable
+    if (mr != NULL && !(memory_region_perms_at(mr, paddr) & UC_PROT_WRITE)) {  //non-writable
         // printf("not writable memory???\n");
         handled = false;
         HOOK_FOREACH(uc, hook, UC_HOOK_MEM_WRITE_PROT) {

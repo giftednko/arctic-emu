@@ -166,6 +166,7 @@ typedef enum X86Seg {
 #define HF_IOBPT_SHIFT      24 /* an io breakpoint enabled */
 #define HF_MPX_EN_SHIFT     25 /* MPX Enabled (CR4+XCR0+BNDCFGx) */
 #define HF_MPX_IU_SHIFT     26 /* BND registers in-use */
+#define HF_SSE_EXC_SHIFT    27 /* Sogen: an SSE exception is unmasked in MXCSR */
 
 #define HF_CPL_MASK          (3 << HF_CPL_SHIFT)
 #define HF_INHIBIT_IRQ_MASK  (1 << HF_INHIBIT_IRQ_SHIFT)
@@ -191,6 +192,7 @@ typedef enum X86Seg {
 #define HF_IOBPT_MASK        (1 << HF_IOBPT_SHIFT)
 #define HF_MPX_EN_MASK       (1 << HF_MPX_EN_SHIFT)
 #define HF_MPX_IU_MASK       (1 << HF_MPX_IU_SHIFT)
+#define HF_SSE_EXC_MASK      (1 << HF_SSE_EXC_SHIFT)
 
 /* hflags2 */
 
@@ -998,6 +1000,7 @@ typedef uint64_t FeatureWordArray[FEATURE_WORDS];
 #define EXCP10_COPR	16
 #define EXCP11_ALGN	17
 #define EXCP12_MCHK	18
+#define EXCP13_XM	19 /* Sogen: SIMD floating-point exception */
 
 #define EXCP_VMEXIT     0x100 /* only for system emulation */
 #define EXCP_SYSCALL    0x101 /* only for user emulation */
@@ -1523,6 +1526,74 @@ typedef struct CPUX86State {
 
     /* Fields up to this point are cleared by a CPU reset */
     int end_reset_fields;
+
+    /* Sogen: the state of the generator behind RDRAND and RDSEED. It is not
+       among the registers a context holds: an embedder that switches threads
+       by saving and restoring contexts lets them all draw from one
+       sequence. */
+    uint64_t rdrand_state;
+
+    /* Sogen: VMX operation (vmx_helper.c). What a guest runs under is read
+       from its control structure when it is entered. This is the state of a
+       processor and not of what runs on it, so it is behind the registers a
+       context holds: an embedder that switches threads by restoring contexts
+       leaves the processor in VMX operation, and in its guest
+       (vmx_apply_processor_state). */
+    struct {
+        bool on;
+        bool guest;
+        bool ept;
+        /* In VMX root operation since the last VM exit: the hypervisor is
+           serving its guest. */
+        bool left_guest;
+        uint64_t region;
+        uint64_t vmcs;
+        uint32_t pin;
+        uint32_t proc;
+        uint32_t proc2;
+        uint32_t exception_bitmap;
+        uint32_t pf_mask;
+        uint32_t pf_match;
+        uint32_t cr3_target_count;
+        uint64_t cr3_targets[4];
+        uint64_t cr0_mask;
+        uint64_t cr4_mask;
+        uint64_t cr0_shadow;
+        uint64_t cr4_shadow;
+        uint64_t msr_bitmap;
+        uint64_t io_bitmap_a;
+        uint64_t io_bitmap_b;
+        /* The page of the virtual APIC, which has the task priority a guest
+           reads and writes as CR8 when its host shadows it, and the priority
+           below which the host wants the processor back. */
+        uint64_t virtual_apic;
+        uint32_t tpr_threshold;
+        /* Whether the guest's virtual NMIs are held back. */
+        bool virtual_nmi_blocked;
+        uint64_t tsc_offset;
+        /* The root of the extended page tables. nested_cr3 is SVM's and in
+           the context. */
+        uint64_t ept_root;
+        uint64_t fault_address;
+        uint64_t exit_qualification;
+        uint64_t exit_guest_physical;
+        uint64_t exit_guest_linear;
+        /* The length of the instruction that runs, which the translator
+           puts here in the blocks of a guest, of VMX or of SVM. */
+        uint32_t insn_length;
+        uint32_t exit_insn_length;
+        /* What the translator says of the operand of an instruction on a
+           descriptor table, as the exit for it tells its host. */
+        uint32_t insn_info;
+        uint32_t exit_insn_info;
+        uint64_t insn_displacement;
+        uint32_t exit_intr_info;
+        uint32_t exit_intr_error;
+        uint32_t vectoring_info;
+        uint32_t vectoring_error;
+        /* The length of the INT n, INT3 or INTO that is being delivered. */
+        uint32_t vectoring_length;
+    } vmx;
 
     /* Fields after this point are preserved across CPU reset. */
 
@@ -2068,6 +2139,11 @@ static inline bool cpu_vmx_maybe_enabled(CPUX86State *env)
 /* fpu_helper.c */
 void update_fp_status(CPUX86State *env);
 void update_mxcsr_status(CPUX86State *env);
+/* Sogen: move the exceptions the softfloat routines collected into the x87
+   status word and into MXCSR, which is where the guest reads them. */
+void x86_update_fpus(CPUX86State *env);
+void x86_update_mxcsr(CPUX86State *env);
+void x86_clear_fp_exceptions(CPUX86State *env);
 
 static inline void cpu_set_mxcsr(CPUX86State *env, uint32_t mxcsr)
 {
@@ -2090,6 +2166,37 @@ void cpu_svm_check_intercept_param(CPUX86State *env1, uint32_t type,
 void QEMU_NORETURN cpu_vmexit(CPUX86State *nenv, uint32_t exit_code,
                               uint64_t exit_info_1, uintptr_t retaddr);
 void do_vmexit(CPUX86State *env, uint32_t exit_code, uint64_t exit_info_1);
+
+/* vmx_helper.c */
+/* Sogen: the exit of a VMX guest travels as an exception index as that of an
+   SVM guest does, behind the exit codes of SVM. */
+#define VMX_EXIT_INDEX 0x800
+#define VMX_EXIT_TRIPLE_FAULT 2
+bool vmx_read_capability(CPUX86State *env, uint32_t index, uint64_t *value);
+void QEMU_NORETURN vmx_vmexit(CPUX86State *env, uint32_t reason,
+                              uint64_t qualification, uintptr_t retaddr);
+void do_vmx_vmexit(CPUX86State *env, uint32_t reason);
+void vmx_begin_delivery(CPUX86State *env, int vector, int is_int,
+                        int error_code, target_ulong next_eip, int is_hw);
+void vmx_end_delivery(CPUX86State *env);
+bool vmx_intercepts_page_fault(CPUX86State *env, uint32_t error_code);
+void vmx_check_intercept(CPUX86State *env, uint32_t type, uint64_t param,
+                         uintptr_t retaddr);
+void vmx_check_software_exception(CPUX86State *env, int vector, int length);
+void vmx_check_io(CPUX86State *env, uint32_t port, uint32_t param,
+                  uintptr_t retaddr);
+target_ulong vmx_read_cr(CPUX86State *env, int reg, target_ulong value,
+                         uintptr_t retaddr);
+target_ulong vmx_write_cr(CPUX86State *env, int reg, target_ulong value,
+                          uintptr_t retaddr);
+target_ulong vmx_lmsw(CPUX86State *env, target_ulong value, uintptr_t retaddr);
+bool vmx_clts(CPUX86State *env, uintptr_t retaddr);
+bool vmx_write_tpr(CPUX86State *env, target_ulong value);
+bool vmx_window_open(CPUX86State *env, bool nmi);
+void vmx_iret(CPUX86State *env);
+hwaddr vmx_ept_address(CPUState *cs, hwaddr gphys,
+                       MMUAccessType access_type, int *prot);
+void vmx_apply_processor_state(CPUX86State *env);
 
 /* seg_helper.c */
 void do_interrupt_x86_hardirq(CPUX86State *env, int intno, int is_hw);

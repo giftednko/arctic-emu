@@ -450,6 +450,13 @@ void cpu_svm_check_intercept_param(CPUX86State *env, uint32_t type,
         return;
     }
 
+    // Sogen: the guest of a VMX host. The checks are where they are for SVM,
+    // and what they are called there says what the guest is doing.
+    if (env->vmx.guest) {
+        vmx_check_intercept(env, type, param, retaddr);
+        return;
+    }
+
     if ((int32_t)type >= SVM_EXIT_READ_CR0 && type <= SVM_EXIT_READ_CR0 + 8) {
         if (env->intercept_cr_read & (1 << (type - SVM_EXIT_READ_CR0))) {
             cpu_vmexit(env, type, param, retaddr);
@@ -518,6 +525,14 @@ void helper_svm_check_io(CPUX86State *env, uint32_t port, uint32_t param,
 {
     CPUState *cs = env_cpu(env);
 
+    if (env->vmx.guest) {
+        vmx_check_io(env, port, param, GETPC());
+        return;
+    }
+    // Sogen: bit 1 is the translator's word for a port that is an operand,
+    // which only a VMX exit tells of.
+    param &= ~2U;
+
     if (env->intercept & (1ULL << (SVM_EXIT_IOIO - SVM_EXIT_INTR))) {
         /* FIXME: this should be read in at vmrun (faster this way?) */
         uint64_t addr = x86_ldq_phys(cs, env->vm_vmcb +
@@ -547,6 +562,17 @@ void cpu_vmexit(CPUX86State *env, uint32_t exit_code, uint64_t exit_info_1,
     //               x86_ldq_phys(cs, env->vm_vmcb + offsetof(struct vmcb,
     //                                                control.exit_info_2)),
     //               env->eip);
+
+    // Sogen: the address behind an intercepted instruction (nRIP), which
+    // the processor says it saves. The other exits leave none.
+    x86_stq_phys(cs, env->vm_vmcb + 0xC8,
+                 exit_code < SVM_EXIT_EXCP_BASE ||
+                 (exit_code >= SVM_EXIT_CR0_SEL_WRITE &&
+                  exit_code <= SVM_EXIT_XSETBV &&
+                  exit_code != SVM_EXIT_TASK_SWITCH &&
+                  exit_code != SVM_EXIT_FERR_FREEZE &&
+                  exit_code != SVM_EXIT_SHUTDOWN)
+                     ? env->eip + env->vmx.insn_length : 0);
 
     cs->exception_index = EXCP_VMEXIT + exit_code;
     env->error_code = exit_info_1;
