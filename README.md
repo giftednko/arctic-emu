@@ -108,6 +108,8 @@ See `docs/python/README.md` for the API and `examples/python/README.md` for setu
 
 ## Quick Start (Windows + Visual Studio)
 
+A packaged build for Windows x64, with the samples and the commands to try them, is on the [releases page](https://github.com/giftednko/arctic-emu/releases). To build it yourself:
+
 1\. Check out the code:
 
 ```bash
