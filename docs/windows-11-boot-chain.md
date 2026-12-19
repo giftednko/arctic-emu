@@ -119,6 +119,12 @@ With the services up - about thirty-five processes, among them the service hosts
 
 The second start is a Windows that is set up: the logon after thirty-two billion instructions, the wallpaper and the recycle bin's icon after fifty-six, and after seventy-six the taskbar with the Start button, the search box, the notification area and the clock. The first start is some three hundred billion instructions and two hours and a quarter, the second three quarters of an hour. The partition has 54,000 files and 6.3 GiB, on a machine of 3 GiB; its files and its registry came from two installations, so the side-by-side versions, the class registrations and the list of the built-in packages in a copy of the `SOFTWARE` hive had to be set to the ones the files have.
 
+<p align="center">
+  <img src="windows-11-desktop.png" alt="The Windows 11 desktop on the emulated machine's display: the wallpaper, the recycle bin's icon, and the taskbar with the Start button, the search box, the notification area and the clock" width="768">
+</p>
+
+That picture is the machine's display, 1024 by 768, as `--dump-screen` wrote it after eighty-four billion instructions of the second start.
+
 Nobody can use that desktop yet: the machine has a display, and neither a keyboard nor a mouse. What else is not there, so nobody has to find out: no TPM, no network, no SMBIOS, no real-time clock, one processor. Secure boot is a variable and images are not verified. The display is seen as picture files, every so many instructions or when the run is over. And none of Windows' files are part of Arctic: the partition is a directory you fill from an installation of your own.
 
 For the purpose the firmware has, this is the useful range: a bootkit is seen while the boot manager and the loader run, through the hand-over, and while the hypervisor, the kernel and the system above them run.

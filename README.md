@@ -22,6 +22,12 @@ Arctic follows Sogen's `main` branch (last merged at `08fe442e4`, 15 December 20
 - **One machine, described the same everywhere.** Processor model, firmware tables, disk, volumes, network adapter and registry belong to one PC, and the program runs in ring 3 as it does on Windows. `--stealth` adds a clock that follows the executed instructions and the processes of a running desktop; `--secure-platform` adds secure boot, a TPM 2.0 and HVCI. ([docs/stealth.md](docs/stealth.md))
 - **Recorded inputs**, from lauralex's build: registry, network, SSPI, CNG, activation contexts, file-system snapshots and tokens captured on a real machine and replayed.
 
+<p align="center">
+  <img src="docs/windows-11-desktop.png" alt="The Windows 11 desktop on the emulated machine's display: the wallpaper, the recycle bin's icon, and the taskbar with the Start button, the search box, the notification area and the clock" width="768">
+  <br>
+  <em>Windows 11 at its desktop on the emulated firmware's machine: the display as <code>--dump-screen</code> wrote it.</em>
+</p>
+
 Instead of reimplementing thousands of OS APIs, Arctic emulates binaries at CPU and syscall level and runs the **real system DLLs**, so behavior closely matches the real OS.
 
 Instructions, memory accesses, syscalls and API calls can be hooked, inspected or rewritten (the available hooks depend on the backend), runs can be made reproducible, and emulator state can be snapshotted and restored. Arctic is written in C++ and runs on the [CPU backend](#backends) that fits your use case, from full software emulation to hardware virtualization.
