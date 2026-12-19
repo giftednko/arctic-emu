@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Keeps the logo inside the adaptive icon's safe zone, the inner 72dp of its 108dp canvas. -->
+<!-- Keeps the logo's snowflake inside the adaptive icon's safe zone, the inner 66dp of its 108dp canvas. The tile
+     around the snowflake has the color of ic_launcher_background, so only the snowflake has to fit. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
     android:drawable="@drawable/ic_launcher_logo"
-    android:inset="22%" />
+    android:inset="16%" />
