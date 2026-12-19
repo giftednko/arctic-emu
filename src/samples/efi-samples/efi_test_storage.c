@@ -100,15 +100,28 @@ static UINT64 integer_at(const UINT8* at)
 }
 
 // The namespace of the differentiated table: \_SB.PCI0 with its named objects, each of which has to end where the
-// next begins and the last where the table ends. What comes back is the bus's resources, the line of the I/O APIC the
-// controller's interrupt pin leads to, and whether all of it was as the language has it.
+// next begins and the last where the scope ends, and behind the scope \_S5, the state the machine is off in, which
+// ends where the table does. What comes back is the bus's resources, the line of the I/O APIC the controller's
+// interrupt pin leads to, and whether all of it was as the language has it.
 static BOOLEAN walk_namespace(const ACPI_TABLE_HEADER* table, UINT32* memory_first, UINT32* memory_last, UINT32* line)
 {
     const UINT8* code = (const UINT8*)table + sizeof(ACPI_TABLE_HEADER);
-    const UINT8* end = (const UINT8*)table + table->Length;
+    const UINT8* whole = (const UINT8*)table + table->Length;
     UINT32 size = 0;
-    if (code + 16 > end || code[0] != 0x10 || code + 1 + package_length(code + 1, &size) != end || code[1 + size] != '\\' ||
-        !same_bytes(code + 2 + size, "_SB_", 4))
+    if (code + 16 > whole || code[0] != 0x10)
+    {
+        return FALSE;
+    }
+    const UINT8* end = code + 1 + package_length(code + 1, &size);
+    if (end + 8 > whole || code[1 + size] != '\\' || !same_bytes(code + 2 + size, "_SB_", 4))
+    {
+        return FALSE;
+    }
+
+    // Name (\_S5, Package () { type, type, 0, 0 }): the type of sleep is one of three bits.
+    const UINT8* off = end + 6;
+    if (end[0] != 0x08 || end[1] != '\\' || !same_bytes(end + 2, "_S5_", 4) || off[0] != 0x12 || off + object_size(off) != whole ||
+        integer_at(off + 3) == 0 || integer_at(off + 3) > 7)
     {
         return FALSE;
     }
@@ -281,7 +294,7 @@ VOID check_storage(VOID (*check)(BOOLEAN condition, const CHAR16* text))
     check(named && registers >= memory_first && registers + 0x7FF <= memory_last && memory_first > (UINT32)(UINTN)&g_controller &&
               (configuration(CONTROLLER_DEVICE, CONTROLLER_FUNCTION, 0x3C) >> 8 & 0xFF) == 1 && line < 24,
           L"the ACPI namespace names the PCI bus, with the memory behind the machine's own that it hands its devices and the "
-          L"line of the I/O APIC that the controller's interrupt pin leads to");
+          L"line of the I/O APIC that the controller's interrupt pin leads to, and the state the machine is off in");
 
     UINTN count = 0;
     EFI_HANDLE* handles = NULL;

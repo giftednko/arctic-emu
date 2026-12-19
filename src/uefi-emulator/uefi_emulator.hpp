@@ -29,6 +29,16 @@ namespace sogen
         // system has rules of its own for an EFI system partition - Windows keeps it to the system and to the
         // administrators - that a system which lives on the partition trips over.
         bool data_partition{};
+        // The partition is formatted NTFS in place of FAT32, which makes it one of basic data: the file system a
+        // Windows lives on, with what FAT has not - security, links, reparse points, transactions.
+        bool ntfs{};
+        // Free space on the partition beyond the eighth of its files' size it has anyway, in MiB: room for a system
+        // that lives there and writes - a paging file, profiles, logs. What is written is kept in memory.
+        uint64_t disk_free_megabytes{};
+        // A file that holds a whole disk as the firmware serves one, sector for sector - a run's disk as it was
+        // written out at the end - to serve in place of a disk made from the directory: a system goes on from
+        // what it wrote the last time. The directory still says where on the partition the boot program is.
+        std::filesystem::path disk_image{};
         // The machine's memory, from address 0 on: at least 64 MiB, and at most the 3 GiB below which its devices
         // have their registers.
         uint64_t memory_size{0x20000000};
@@ -49,15 +59,53 @@ namespace sogen
         // The run ends at a watched place, the first time the processor comes to one that is not silent. The machine
         // is then as it is in front of the place's instruction.
         bool stop_at_watch{};
-        // The watched places are silent wherever this register has another value than this one: the return of
-        // every system call is a place to watch for the one that fails with a given status.
-        std::optional<std::pair<x86_register, uint64_t>> watch_if{};
+
+        // The watched places are silent wherever one of these does not hold: the return of every system call is a
+        // place to watch for the one that fails with a given status. A condition is on a register or, with an
+        // offset, on the eight bytes at the register plus the offset, and it holds where that is the value - or,
+        // with `differs`, anything else. CR3 as the register is one program of a system.
+        struct watch_condition
+        {
+            x86_register base{};
+            std::optional<int64_t> offset{};
+            uint64_t value{};
+            bool differs{};
+        };
+
+        std::vector<watch_condition> watch_if{};
+        // What a watched place shows besides the registers: the eight bytes at a register plus an offset, for what a
+        // system keeps there - the instruction a system call returns to, behind the kernel's frame pointer.
+        std::vector<std::pair<x86_register, int64_t>> watch_also{};
+
+        // And the text a chain of pointers ends at, as a system passes a name: the register points at a structure
+        // that has, at the first offset, a pointer to the next, and so on; the last pointer is to the characters,
+        // wide or narrow. Where the chain breaks or does not end at text, nothing is shown.
+        struct watch_chain
+        {
+            x86_register base{};
+            std::vector<int64_t> offsets{};
+        };
+
+        std::vector<watch_chain> watch_text{};
+        // When the machine's clock starts, in seconds since 1970; without it, at the host's time. A system takes
+        // the addresses it loads its images at from the time among other things: two runs that start at the same
+        // time are the same run, address for address, so a place found in one can be watched in the next.
+        std::optional<uint64_t> clock_start{};
+        // Every so many instructions uefi_callbacks::on_progress is called. 0: never.
+        uint64_t progress_interval{};
+        // The machine's power button is pressed once the program has run for so many instructions: a system that
+        // has ACPI shuts itself down at that, writes what it holds to its disk, and switches the machine off,
+        // which ends the run.
+        uint64_t power_button_at{};
     };
 
     struct uefi_callbacks
     {
         // What the program writes to the console, as UTF-8.
         std::function<void(std::string_view)> on_console{};
+        // Called between two stretches of the run every uefi_settings::progress_interval instructions, with the
+        // number of instructions so far: the machine stands still meanwhile and can be looked at.
+        std::function<void(uint64_t)> on_progress{};
     };
 
     // Something a boot program did to the firmware or to another image: what a bootkit lives by.

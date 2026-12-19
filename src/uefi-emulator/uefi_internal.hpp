@@ -464,6 +464,8 @@ namespace sogen
         std::set<uint64_t> imageless_pages{};
         uint64_t imageless_since{};
         uint64_t next_sample{};
+        uint64_t next_progress{};
+        bool power_button_pressed{};
         uefi::status load_image(std::span<const std::byte> data, std::string name, uint64_t parent, uint64_t device, uint64_t file_path,
                                 uint64_t& handle);
         void start_image(image& target, uint64_t parent, std::function<void(uefi::status)> done);

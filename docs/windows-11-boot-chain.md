@@ -45,7 +45,7 @@ What the firmware's machine has now, nearly all of it because some stage of Wind
 - ACPI tables: RSDP, RSDT/XSDT, FACP with FACS, a DSDT with one PCI bus, the APIC table, HPET;
 - a local APIC with its timer, an I/O APIC of 24 lines, an HPET, and the ACPI power management registers with their timer;
 - a PCI bus behind ports `0xCF8`/`0xCFC` with a host bridge, an ISA bridge and an AHCI SATA controller;
-- a disk on that controller, which is a directory of the host: it is laid out as a GPT disk with one FAT32 partition when the firmware starts, a file's sectors are read from the host when somebody reads them, and writes stay in memory;
+- a disk on that controller, which is a directory of the host: it is laid out as a GPT disk with one partition when the firmware starts - FAT32, or NTFS, which comes into this further down -, a file's sectors are read from the host when somebody reads them, and writes stay in memory;
 - a display: the Graphics Output Protocol over a frame buffer, which `--dump-screen` writes to a bitmap when the run is over;
 - a processor with VMX (Intel, the default) or SVM (`--processor amd`).
 
@@ -103,15 +103,25 @@ The program reset the machine at hvix64+0x224178: a hard reset through the reset
 
 **A service that may not start.** With everything on the partition, `services.exe`, `lsass.exe` and the first service host ran, and then the system went idle with a black screen. No crash, no hang: every thread was waiting. `--dump-memory` writes the machine's memory to a file, and from that file (page tables, then the kernel's process and thread lists by its symbols) one can read what each thread waits for. `winlogon.exe` waited for `TermSrvReadyEvent`; nearly every service was stopped because `RpcEptMapper` had failed with error 5. That was `NtCreateUserProcess` returning `STATUS_ACCESS_DENIED` while opening the image file, found by ending the run at the first system call that returns that status (`--watch-if`, `--stop-at-watch`). The service runs as `NetworkService`, and its executable lay on an EFI system partition, which Windows keeps to the system and the administrators. The machine's one partition was both the boot partition and the Windows volume. `--data-partition` makes it a partition of basic data, and the services start.
 
+## From the services to the desktop
+
+With the services up - about thirty-five processes, among them the service hosts for user profiles, group policy, the firewall and the network - the screen was still black: `dwm.exe` started and was gone again, `winlogon.exe` ended, `LogonUI.exe` was never started.
+
+**A desktop manager without themes, a logon in deployment mode.** `dwm.exe` raised "not found" from the start of its desktop manager: the partition had no `\Windows\Resources`. `winlogon.exe` ended because the registry was another machine's. A running Windows notices that the hardware is not the one it was set up on, runs a command for that, and restarts when the command fails - it was not on the partition - unless a value in the hive says the command may fail. With both out of the way a user is logged on, since the hive logs one on by itself, and `explorer.exe` starts.
+
+**And ends itself twenty seconds later.** A fail fast, from the place where explorer makes the taskbar. Windows 11's taskbar is not part of `explorer.exe`: it is an extension that a package under `\Windows\SystemApps` brings, and explorer asks the packages registered for the user for it. None was. The service that registers the built-in packages at a first logon did run, and its own log said why it failed: `error 0x80070001: Cannot register the MicrosoftWindows.Client.Core ... package because the following error was encountered while registering the windows.appExecutionAlias extension: Incorrect function.` An execution alias is a reparse point. The machine's disk was FAT32, and FAT has none. Windows never lives on FAT; it had come as far as a logged-on user on it all the same.
+
+**So the firmware learned NTFS.** `--ntfs` serves the same directory as an NTFS volume: the master file table, the indexes of the directories as trees of blocks in the order of Windows' upper-case table, the volume's own files, a log that was never written to, two security descriptors. What is in the files still comes from the host when their clusters are read. The Windows Boot Manager and the loader find their files in it, the kernel's driver mounts it and writes to it, and `chkdsk`, run by that Windows at its start over 54,190 files in 2,288 directories, says: `Windows has scanned the file system and found no problems.` It had found some on the way there, which is what it is for: long names marked as having a short name beside them that was not there, and three flags.
+
+**Two starts, as on a PC.** On NTFS the packages are registered, twenty-two of them. The explorer of that first logon still gives up, once: it asks for the taskbar before the registration is through, the way a real Windows 11 fails when its packages are registered late. So the first start ends as a first start does. The machine got the power button of ACPI's fixed hardware (`--power-button`); Windows draws `Notifying services that Windows is shutting down`, shuts itself down and switches the machine off, and the disk is written to a file. The second start runs from that file (`--disk`).
+
 ## Where it stands
 
-With a partition that has what Windows asks for (40,000 files, 3.9 GiB, on a machine of 3 GiB; the files and the registry came from two installations, so the side-by-side versions in a copy of the `SOFTWARE` hive had to be set to the ones the files have), a run to where the services are up is some sixty-five billion instructions and twenty-five minutes: about thirty-five processes, among them the service hosts for user profiles, group policy, the firewall and the network.
+The second start is a Windows that is set up: the logon after thirty-two billion instructions, the wallpaper and the recycle bin's icon after fifty-six, and after seventy-six the taskbar with the Start button, the search box, the notification area and the clock. The first start is some three hundred billion instructions and two hours and a quarter, the second three quarters of an hour. The partition has 54,000 files and 6.3 GiB, on a machine of 3 GiB; its files and its registry came from two installations, so the side-by-side versions, the class registrations and the list of the built-in packages in a copy of the `SOFTWARE` hive had to be set to the ones the files have.
 
-It does not reach a logon screen. `dwm.exe` starts and is gone again, `winlogon.exe` ends, `LogonUI.exe` is never started, and the display stays black. Why has not been looked into yet.
+Nobody can use that desktop yet: the machine has a display, and neither a keyboard nor a mouse. What else is not there, so nobody has to find out: no TPM, no network, no SMBIOS, no real-time clock, one processor. Secure boot is a variable and images are not verified. The display is seen as picture files, every so many instructions or when the run is over. And none of Windows' files are part of Arctic: the partition is a directory you fill from an installation of your own.
 
-What is not there, so nobody has to find out: no TPM, no network, no SMBIOS, no keyboard, no real-time clock, one processor. Secure boot is a variable and images are not verified. The display is seen as a file when the run is over. And none of Windows' files are part of Arctic: the partition is a directory you fill from an installation of your own.
-
-For the purpose the firmware has, that is already the useful range: a bootkit is seen while the boot manager and the loader run, through the hand-over, and while the hypervisor and the kernel start.
+For the purpose the firmware has, this is the useful range: a bootkit is seen while the boot manager and the loader run, through the hand-over, and while the hypervisor, the kernel and the system above them run.
 
 ## Trying it
 

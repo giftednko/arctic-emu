@@ -288,8 +288,15 @@ namespace sogen
                                                                        aml::named("_CRS", aml::buffer(resources)),
                                                                        aml::named("_PRT", routing),
                                                                    })));
-        auto differentiated = description_table("DSDT", acpi::header::size + space.size(), acpi::definition_block_revision);
-        std::ranges::copy(space, differentiated.begin() + static_cast<std::ptrdiff_t>(acpi::header::size));
+        // And the one state of sleep the machine has: S5, off, by the type a system writes to the control register
+        // for it.
+        const auto definitions = aml::join({
+            space,
+            aml::named("\\_S5", aml::package({aml::integer(uefi::power::off_type), aml::integer(uefi::power::off_type), aml::integer(0),
+                                              aml::integer(0)})),
+        });
+        auto differentiated = description_table("DSDT", acpi::header::size + definitions.size(), acpi::definition_block_revision);
+        std::ranges::copy(definitions, differentiated.begin() + static_cast<std::ptrdiff_t>(acpi::header::size));
 
         auto processors = description_table(
             "APIC", acpi::madt::size + acpi::madt::local_apic::size + acpi::madt::io_apic::size + acpi::madt::interrupt_override::size,
@@ -323,8 +330,8 @@ namespace sogen
         put(fixed, acpi::fadt::iapc_boot_arch,
             static_cast<uint16_t>(acpi::fadt::vga_not_present | acpi::fadt::msi_not_supported | acpi::fadt::cmos_rtc_not_present));
         put(fixed, acpi::fadt::flags,
-            acpi::fadt::wbinvd | acpi::fadt::proc_c1 | acpi::fadt::no_power_button | acpi::fadt::no_sleep_button |
-                acpi::fadt::timer_of_32_bits | acpi::fadt::reset_register_supported);
+            acpi::fadt::wbinvd | acpi::fadt::proc_c1 | acpi::fadt::no_sleep_button | acpi::fadt::timer_of_32_bits |
+                acpi::fadt::reset_register_supported);
         fixed[acpi::fadt::reset_register + acpi::generic_address::space] = acpi::generic_address::ports;
         fixed[acpi::fadt::reset_register + acpi::generic_address::bit_width] = 8;
         fixed[acpi::fadt::reset_register + acpi::generic_address::access_size] = acpi::generic_address::bytes;

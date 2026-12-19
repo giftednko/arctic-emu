@@ -1,6 +1,7 @@
 #pragma once
 
 #include "uefi_layout.hpp"
+#include "uefi_ntfs.hpp"
 
 #include <cstddef>
 #include <filesystem>
@@ -17,15 +18,22 @@ namespace sogen::uefi
     std::filesystem::path openable(const std::filesystem::path& file);
 
     // The disk a boot program was started from, made from a directory of the host: a GUID partition table with one
-    // EFI system partition, formatted FAT32, that holds the files of the directory. The files are read from the
-    // host when their sectors are; what is written to the disk is kept in memory and the host is left as it is.
+    // partition that holds the files of the directory - an EFI system partition formatted FAT32, or where it is
+    // asked for a partition of basic data formatted NTFS, which is what a Windows lives on. The files are read from
+    // the host when their sectors are; what is written to the disk is kept in memory and the host is left as it is.
     class virtual_disk
     {
       public:
         static constexpr uint64_t sector_size = 512;
         static constexpr uint64_t partition_start = 0x800;
 
-        virtual_disk(const std::filesystem::path& directory, const guid& partition_id, bool data_partition = false);
+        virtual_disk(const std::filesystem::path& directory, const guid& partition_id, bool data_partition = false,
+                     uint64_t free_megabytes = 0, bool ntfs = false);
+
+        // A disk that was written out to a file - the whole of it, sector for sector, as this class serves one - is
+        // served again from the file: what a system wrote to its disk in one run is there in the next. The file is
+        // left as it is; what is written is kept in memory here too.
+        explicit virtual_disk(const std::filesystem::path& image);
 
         uint64_t sectors() const
         {
@@ -66,6 +74,8 @@ namespace sogen::uefi
         // directories - by the sector it begins at.
         std::map<uint64_t, std::vector<std::byte>> made_{};
         std::map<uint64_t, file_extent> files_{};
+        // Stretches that are one byte over and over, by the sector they begin at: how many sectors, and the byte.
+        std::map<uint64_t, std::pair<uint64_t, std::byte>> filled_{};
         std::map<uint64_t, std::vector<std::byte>> written_{};
         // The sectors and the path of every file and directory, by the sector it begins at.
         std::map<uint64_t, std::pair<uint64_t, std::string>> owners_{};
@@ -73,5 +83,7 @@ namespace sogen::uefi
         mutable std::filesystem::path unreadable_{};
 
         bool read_sector(uint64_t sector, std::span<std::byte> data) const;
+        void make_fat_volume(const std::filesystem::path& directory, const guid& partition_id, uint64_t free_megabytes);
+        void take_volume(ntfs::volume volume);
     };
 }

@@ -1047,6 +1047,60 @@ namespace sogen
         {
             values += " " + std::string{name} + "=" + hex(this->emu.reg<uint64_t>(id));
         }
+        // The address space the processor is in says whose code this is, where a system runs many programs.
+        values += " cr3=" + hex(this->emu.reg<uint64_t>(x86_register::cr3));
+        for (const auto& [name, id] : registers)
+        {
+            for (const auto& [base, offset] : this->settings.watch_also)
+            {
+                std::array<uint8_t, 8> raw{};
+                const auto address = this->emu.reg<uint64_t>(id) + static_cast<uint64_t>(offset);
+                if (base == id && this->read_virtual(address, raw))
+                {
+                    uint64_t value{};
+                    std::memcpy(&value, raw.data(), sizeof(value));
+                    values += " [" + std::string{name} +
+                              (offset < 0 ? "-" + hex(static_cast<uint64_t>(-offset)) : "+" + hex(static_cast<uint64_t>(offset))) +
+                              "]=" + hex(value);
+                }
+            }
+        }
+        for (const auto& chain : this->settings.watch_text)
+        {
+            auto pointer = this->emu.reg<uint64_t>(chain.base);
+            auto label = std::string{std::ranges::find(registers, chain.base, &std::pair<std::string_view, x86_register>::second)->first};
+            auto whole = true;
+            for (const auto offset : chain.offsets)
+            {
+                std::array<uint8_t, 8> raw{};
+                if (!this->read_virtual(pointer + static_cast<uint64_t>(offset), raw))
+                {
+                    whole = false;
+                    break;
+                }
+                std::memcpy(&pointer, raw.data(), sizeof(pointer));
+                label += offset < 0 ? "-" + hex(static_cast<uint64_t>(-offset)) : "+" + hex(static_cast<uint64_t>(offset));
+            }
+            const auto printable = [](const uint8_t byte) { return byte >= 0x20 && byte < 0x7F; };
+            std::array<uint8_t, 2> start{};
+            if (!whole || !this->read_virtual(pointer, start) || !printable(start[0]))
+            {
+                continue;
+            }
+            constexpr size_t longest = 260;
+            const auto wide = start[1] == 0;
+            std::string text{};
+            for (auto at = pointer; text.size() < longest; at += wide ? 2 : 1)
+            {
+                std::array<uint8_t, 1> character{};
+                if (!this->read_virtual(at, character) || !printable(character[0]))
+                {
+                    break;
+                }
+                text.push_back(static_cast<char>(character[0]));
+            }
+            values += " " + label + "=\"" + text + "\"";
+        }
 
         // What the arguments of a function point at, where they point at memory: the four in registers, and
         // the four behind them on the stack as they lie at the function's first instruction.
@@ -1513,9 +1567,20 @@ namespace sogen
     void uefi_emulator::impl::watch(const uint64_t address)
     {
         this->emu.hook_memory_execution(address, [this](cpu_interface&, const uint64_t place) {
-            const auto& condition = this->settings.watch_if;
-            if (this->executed < this->settings.watch_after ||
-                (condition && this->emu.reg<uint64_t>(condition->first) != condition->second))
+            const auto holds = [this](const uefi_settings::watch_condition& condition) {
+                auto value = this->emu.reg<uint64_t>(condition.base);
+                if (condition.offset)
+                {
+                    std::array<uint8_t, 8> raw{};
+                    if (!this->read_virtual(value + static_cast<uint64_t>(*condition.offset), raw))
+                    {
+                        return false;
+                    }
+                    std::memcpy(&value, raw.data(), sizeof(value));
+                }
+                return (value == condition.value) != condition.differs;
+            };
+            if (this->executed < this->settings.watch_after || !std::ranges::all_of(this->settings.watch_if, holds))
             {
                 return;
             }
@@ -1642,6 +1707,25 @@ namespace sogen
                                this->describe_stack().c_str());
             }
 
+            if (!this->should_stop && !this->power_button_pressed && this->settings.power_button_at != 0 &&
+                this->executed >= this->settings.power_button_at)
+            {
+                this->power_button_pressed = true;
+                this->power.status |= uefi::power::power_button_event;
+                this->settle_power_events(this->machine_time());
+                this->update_interrupt_line();
+                this->log.info("UEFI: the power button is pressed, after %" PRIu64 " instructions\n", this->executed);
+            }
+
+            if (!this->should_stop && this->settings.progress_interval != 0 && this->executed >= this->next_progress)
+            {
+                this->next_progress = this->executed + this->settings.progress_interval;
+                if (this->callbacks.on_progress)
+                {
+                    this->callbacks.on_progress(this->executed);
+                }
+            }
+
             if (!this->should_stop && this->settings.instruction_limit != 0 && this->executed >= this->settings.instruction_limit)
             {
                 this->fail_with_state("The program ran for the " + std::to_string(this->settings.instruction_limit) +
@@ -1665,6 +1749,11 @@ namespace sogen
         constexpr uint64_t most_memory = 0xC0000000;
         this->ram_top = std::clamp<uint64_t>(this->settings.memory_size & ~(uefi::page_size - 1), least_memory, most_memory);
         this->next_sample = this->settings.sample_interval;
+        this->next_progress = this->settings.progress_interval;
+        if (this->settings.clock_start)
+        {
+            this->started = std::chrono::system_clock::time_point{std::chrono::seconds{*this->settings.clock_start}};
+        }
         if (!this->memory.allocate_memory(0, static_cast<size_t>(low_memory_top), memory_permission::all) ||
             !this->memory.allocate_memory(high_memory_base, static_cast<size_t>(this->ram_top - high_memory_base), memory_permission::all))
         {

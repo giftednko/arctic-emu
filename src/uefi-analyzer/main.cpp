@@ -24,19 +24,27 @@ namespace sogen
             std::filesystem::path system_partition{};
             std::string load_options{};
             std::filesystem::path disk_image{};
+            std::filesystem::path disk_source{};
             std::filesystem::path screen_image{};
+            uint64_t screen_interval{};
             std::filesystem::path memory_image{};
             uint64_t instruction_limit{};
             uint64_t sample_interval{};
             uint64_t watch_after{};
             uint64_t watch_bytes{};
             bool stop_at_watch{};
-            std::string watch_if{};
+            std::vector<std::string> watch_if{};
+            std::vector<std::string> watch_text{};
+            std::vector<std::string> watch_also{};
+            uint64_t clock_start{};
             uint64_t memory_megabytes{};
             std::vector<std::string> watched{};
             x86_processor processor{x86_processor::intel};
             bool secure_boot{};
             bool data_partition{};
+            bool ntfs{};
+            uint64_t disk_free_megabytes{};
+            uint64_t power_button_at{};
             bool silent{};
             bool efi{};
         };
@@ -107,6 +115,18 @@ namespace sogen
             settings.system_partition = options.system_partition;
             settings.secure_boot = options.secure_boot;
             settings.data_partition = options.data_partition;
+            settings.ntfs = options.ntfs;
+            settings.disk_free_megabytes = options.disk_free_megabytes;
+            settings.power_button_at = options.power_button_at;
+            if (!options.disk_source.empty())
+            {
+                std::error_code error{};
+                if (!options.disk_image.empty() && std::filesystem::equivalent(options.disk_source, options.disk_image, error))
+                {
+                    throw std::runtime_error("--dump-disk takes another file than the one --disk serves");
+                }
+                settings.disk_image = options.disk_source;
+            }
             settings.instruction_limit = options.instruction_limit;
             settings.sample_interval = options.sample_interval;
             settings.watch_after = options.watch_after;
@@ -115,22 +135,81 @@ namespace sogen
                 settings.watch_bytes = options.watch_bytes;
             }
             settings.stop_at_watch = options.stop_at_watch;
-            if (!options.watch_if.empty())
-            {
-                // A register and the value it has where the watched places are not silent, with an equals sign between.
-                static const std::map<std::string_view, x86_register> registers{
-                    {"rax", x86_register::rax}, {"rbx", x86_register::rbx}, {"rcx", x86_register::rcx}, {"rdx", x86_register::rdx},
-                    {"rsi", x86_register::rsi}, {"rdi", x86_register::rdi}, {"rbp", x86_register::rbp}, {"rsp", x86_register::rsp},
-                    {"r8", x86_register::r8},   {"r9", x86_register::r9},   {"r10", x86_register::r10}, {"r11", x86_register::r11},
-                    {"r12", x86_register::r12}, {"r13", x86_register::r13}, {"r14", x86_register::r14}, {"r15", x86_register::r15},
-                };
-                const auto equals = options.watch_if.find('=');
-                const auto named = registers.find(std::string_view{options.watch_if}.substr(0, equals));
-                if (equals == std::string::npos || named == registers.end())
+            static const std::map<std::string_view, x86_register> registers{
+                {"rax", x86_register::rax}, {"rbx", x86_register::rbx}, {"rcx", x86_register::rcx}, {"rdx", x86_register::rdx},
+                {"rsi", x86_register::rsi}, {"rdi", x86_register::rdi}, {"rbp", x86_register::rbp}, {"rsp", x86_register::rsp},
+                {"r8", x86_register::r8},   {"r9", x86_register::r9},   {"r10", x86_register::r10}, {"r11", x86_register::r11},
+                {"r12", x86_register::r12}, {"r13", x86_register::r13}, {"r14", x86_register::r14}, {"r15", x86_register::r15},
+                {"cr3", x86_register::cr3},
+            };
+            // A register, or a register and an offset from it, as in rbp+0xe8 or rsp-8.
+            using place = std::pair<x86_register, std::optional<int64_t>>;
+            const auto place_of = [](const std::string_view text) -> std::optional<place> {
+                const auto sign = text.find_first_of("+-");
+                const auto named = registers.find(text.substr(0, sign));
+                if (named == registers.end())
                 {
-                    throw std::runtime_error("--watch-if takes a register and its value, as in rdx=0x1");
+                    return std::nullopt;
                 }
-                settings.watch_if = std::pair{named->second, std::stoull(options.watch_if.substr(equals + 1), nullptr, 0)};
+                if (sign == std::string_view::npos)
+                {
+                    return place{named->second, std::nullopt};
+                }
+                const auto offset = static_cast<int64_t>(std::stoull(std::string{text.substr(sign + 1)}, nullptr, 0));
+                return place{named->second, text[sign] == '-' ? -offset : offset};
+            };
+            if (options.clock_start != 0)
+            {
+                settings.clock_start = options.clock_start;
+            }
+            for (const auto& shown : options.watch_also)
+            {
+                const auto named = place_of(shown);
+                if (!named)
+                {
+                    throw std::runtime_error("--watch-also takes a register and an offset, as in rbp+0xe8");
+                }
+                settings.watch_also.emplace_back(named->first, named->second.value_or(0));
+            }
+            for (const auto& chain : options.watch_text)
+            {
+                // A register and the offsets of the pointers that lead from it to a text, as in r8+0x10+0x8.
+                const std::string_view text{chain};
+                auto sign = text.find_first_of("+-");
+                const auto named = registers.find(text.substr(0, sign));
+                if (named == registers.end() || sign == std::string_view::npos)
+                {
+                    throw std::runtime_error("--watch-text takes a register and the offsets of pointers, as in r8+0x10+0x8");
+                }
+                uefi_settings::watch_chain followed{.base = named->second, .offsets = {}};
+                while (sign != std::string_view::npos)
+                {
+                    const auto next = text.find_first_of("+-", sign + 1);
+                    const auto digits = text.substr(sign + 1, next == std::string_view::npos ? next : next - sign - 1);
+                    const auto offset = static_cast<int64_t>(std::stoull(std::string{digits}, nullptr, 0));
+                    followed.offsets.push_back(text[sign] == '-' ? -offset : offset);
+                    sign = next;
+                }
+                settings.watch_text.push_back(std::move(followed));
+            }
+            for (const auto& condition : options.watch_if)
+            {
+                // A place and the value it has where the watched places are not silent, with = between them, or with
+                // != for any other value.
+                const auto equals = condition.find('=');
+                const auto differs = equals != std::string::npos && equals != 0 && condition[equals - 1] == '!';
+                const auto named = equals == std::string::npos
+                                       ? std::nullopt
+                                       : place_of(std::string_view{condition}.substr(0, equals - (differs ? 1 : 0)));
+                if (!named)
+                {
+                    throw std::runtime_error("--watch-if takes a register, or a register and an offset, and a value, as in "
+                                             "rdx=0x1 or rcx+0x28!=0");
+                }
+                settings.watch_if.push_back({.base = named->first,
+                                             .offset = named->second,
+                                             .value = std::stoull(condition.substr(equals + 1), nullptr, 0),
+                                             .differs = differs});
             }
             if (options.memory_megabytes != 0)
             {
@@ -152,7 +231,25 @@ namespace sogen
             }
             settings.load_options.assign(options.load_options.begin(), options.load_options.end());
 
-            uefi_emulator firmware{create_x86_64_emulator(options.processor), std::move(settings)};
+            // The display as it is every so often, each picture in a file of its own beside the last one's.
+            uefi_emulator* running{};
+            uefi_callbacks callbacks{};
+            if (options.screen_interval != 0 && !options.screen_image.empty())
+            {
+                settings.progress_interval = options.screen_interval;
+                callbacks.on_progress = [&options, &running](const uint64_t executed) {
+                    if (running != nullptr)
+                    {
+                        auto file = options.screen_image;
+                        file.replace_filename(file.stem().string() + "-" + std::to_string(executed / options.screen_interval) +
+                                              file.extension().string());
+                        write_bitmap(file, running->screen());
+                    }
+                };
+            }
+
+            uefi_emulator firmware{create_x86_64_emulator(options.processor), std::move(settings), std::move(callbacks)};
+            running = &firmware;
             firmware.log.disable_output(options.silent);
             firmware.start();
 
@@ -277,7 +374,18 @@ namespace sogen
         app.add_flag("--stop-at-watch", options.stop_at_watch,
                      "End the run the first time the processor comes to a watched place that is not silent");
         app.add_option("--watch-if", options.watch_if,
-                       "Keep the watched places silent wherever a register has another value than this, as in rax=0xc0000022");
+                       "Keep the watched places silent wherever a register has another value than this, as in rax=0xc0000022; "
+                       "with != any value but this, with an offset (rcx+0x28=0) the eight bytes there, and cr3 for one "
+                       "program of a system; may be given more than once");
+        app.add_option("--watch-text", options.watch_text,
+                       "Show at a watched place the text a chain of pointers ends at, as in r8+0x10+0x8: the register, the "
+                       "offset of the next pointer in what it points at, and so on; may be given more than once");
+        app.add_option("--watch-also", options.watch_also,
+                       "Show at a watched place the eight bytes at a register plus an offset as well, as in rbp+0xe8; may be given "
+                       "more than once");
+        app.add_option("--clock", options.clock_start,
+                       "The time the machine's clock starts at, in seconds since 1970 (default: the host's time); two runs that "
+                       "start at the same time are the same run");
         app.add_option("--sample", options.sample_interval, "Log where the processor is, and who called that, every so many instructions");
         app.add_option("--memory", options.memory_megabytes, "The machine's memory in MiB: 64 to 3072 (default: 512)")
             ->check(CLI::Range(uint64_t{64}, uint64_t{3072}));
@@ -289,6 +397,16 @@ namespace sogen
             ->transform(CLI::CheckedTransformer(
                 std::map<std::string, x86_processor>{{"intel", x86_processor::intel}, {"amd", x86_processor::amd}}, CLI::ignore_case));
         app.add_flag("--secure-boot", options.secure_boot, "Report secure boot as enabled");
+        app.add_option("--power-button", options.power_button_at,
+                       "Press the machine's power button once the program has run for so many instructions: a system with "
+                       "ACPI shuts itself down and switches the machine off, which ends the run");
+        app.add_option("--disk", options.disk_source,
+                       "Serve this disk image, as --dump-disk wrote it, in place of a disk made from the directory");
+        app.add_option("--disk-free", options.disk_free_megabytes,
+                       "More free space on the partition, in MiB, for a system that lives there and writes")
+            ->check(CLI::Range(uint64_t{0}, uint64_t{65536}));
+        app.add_flag("--ntfs", options.ntfs,
+                     "Format the partition NTFS in place of FAT32, as a partition of basic data: what a Windows lives on");
         app.add_flag("--data-partition", options.data_partition,
                      "Make the disk's partition one of basic data, as on a removable drive, and no EFI system partition");
         app.add_option("--dump-disk", options.disk_image, "Write the disk the firmware serves to a file when the program is over");
@@ -296,6 +414,8 @@ namespace sogen
                        "Write the machine's memory, byte for byte at its address, to a file when the program is over");
         app.add_option("--dump-screen", options.screen_image,
                        "Write what the machine's display shows to a bitmap file when the program is over");
+        app.add_option("--screen-every", options.screen_interval,
+                       "With --dump-screen: write the display to a numbered file beside it every so many instructions as well");
         app.add_flag("-s,--silent", options.silent, "Print only what the program prints and the summary");
         app.add_option("image", options.image, "The EFI image to start")->required();
 

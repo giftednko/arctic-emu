@@ -466,7 +466,10 @@ namespace sogen
         this->settings.image = std::filesystem::absolute(this->settings.image);
 
         constexpr uefi::guid partition_id{0x6A1B3C2D, 0x4E5F, 0x4A6B, {0x8C, 0x7D, 0x9E, 0x0F, 0x1A, 0x2B, 0x3C, 0x4D}};
-        this->disk = std::make_unique<uefi::virtual_disk>(this->partition, partition_id, this->settings.data_partition);
+        this->disk = this->settings.disk_image.empty()
+                         ? std::make_unique<uefi::virtual_disk>(this->partition, partition_id, this->settings.data_partition,
+                                                                this->settings.disk_free_megabytes, this->settings.ntfs)
+                         : std::make_unique<uefi::virtual_disk>(this->settings.disk_image);
 
         // PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)/HD(1,GPT,...): the first partition of a disk on the chipset's
         // SATA controller.

@@ -458,16 +458,15 @@ namespace sogen::test
         EXPECT_EQ(named.console, plain.console);
         EXPECT_EQ(named.watch_hits, (std::vector<uint64_t>{first, second}));
 
-        // A watched place can end the run, and a place is silent where a register has not the value it is watched
-        // for: at an image's entry point RCX is the image's handle.
-        const auto ended_at = [&](const std::optional<uint64_t> handle) {
+        // A watched place can end the run, and a place is silent where a condition it is watched under does not
+        // hold: at an image's entry point RCX is the image's handle and RDX points at the system table, which
+        // starts with its signature.
+        using condition = uefi_settings::watch_condition;
+        const auto ended_at = [&](std::vector<condition> conditions) {
             auto ending = settings_for("efi-test-app.efi");
             ending.watched_places = {{plain.images[1].name, first - plain.images[1].base}};
             ending.stop_at_watch = true;
-            if (handle)
-            {
-                ending.watch_if = std::pair{x86_register::rcx, *handle};
-            }
+            ending.watch_if = std::move(conditions);
             firmware_run run{};
             uefi_emulator firmware{create_x86_64_emulator(), std::move(ending),
                                    uefi_callbacks{.on_console = [&run](const std::string_view text) { run.console += text; }}};
@@ -478,22 +477,36 @@ namespace sogen::test
             run.watch_hits = firmware.watch_hits();
             return run;
         };
-        const auto at_first = ended_at(std::nullopt);
+        const auto at_first = ended_at({});
         EXPECT_FALSE(at_first.status.has_value());
         EXPECT_EQ(at_first.watch_hits, (std::vector<uint64_t>{first}));
         EXPECT_EQ(count_of(at_first.console, "child: original"), 0U);
         EXPECT_TRUE(at_first.stop_reason.starts_with("The processor came to efi-test-child.efi+")) << at_first.stop_reason;
 
         ASSERT_NE(plain.images[1].handle, plain.images[2].handle);
-        const auto at_second = ended_at(plain.images[2].handle);
+        const auto at_second = ended_at({{.base = x86_register::rcx, .value = plain.images[2].handle}});
         EXPECT_FALSE(at_second.status.has_value());
         EXPECT_EQ(at_second.watch_hits, (std::vector<uint64_t>{second}));
         EXPECT_EQ(count_of(at_second.console, "child: original"), 1U);
 
-        const auto never = ended_at(uint64_t{1});
+        const auto never = ended_at({{.base = x86_register::rcx, .value = 1}});
         ASSERT_TRUE(never.status.has_value()) << never.stop_reason;
         EXPECT_EQ(never.console, plain.console);
         EXPECT_TRUE(never.watch_hits.empty());
+
+        // A condition holds for every other value as well, it is on memory with an offset, and all of them have to
+        // hold.
+        constexpr uint64_t system_table_signature = 0x5453595320494249;
+        const auto not_first = ended_at({{.base = x86_register::rcx, .value = plain.images[1].handle, .differs = true}});
+        EXPECT_EQ(not_first.watch_hits, (std::vector<uint64_t>{second}));
+        const auto by_memory = ended_at({{.base = x86_register::rdx, .offset = 0, .value = system_table_signature}});
+        EXPECT_EQ(by_memory.watch_hits, (std::vector<uint64_t>{first}));
+        const auto by_both = ended_at({{.base = x86_register::rdx, .offset = 0, .value = system_table_signature},
+                                       {.base = x86_register::rcx, .value = plain.images[2].handle}});
+        EXPECT_EQ(by_both.watch_hits, (std::vector<uint64_t>{second}));
+        const auto other_memory = ended_at({{.base = x86_register::rdx, .offset = 0, .value = system_table_signature, .differs = true}});
+        ASSERT_TRUE(other_memory.status.has_value()) << other_memory.stop_reason;
+        EXPECT_TRUE(other_memory.watch_hits.empty());
 
         // Watched from an instruction on that the program never comes to, the places stay silent.
         auto settings = settings_for("efi-test-app.efi");
@@ -638,6 +651,456 @@ namespace sogen::test
         std::filesystem::remove_all(long_form(root), error);
     }
 #endif
+
+    namespace
+    {
+        // A reader of an NTFS volume that finds a file as a file system does - from the root down the tree of each
+        // directory's index, by the order of the names - and reads it by its runs of clusters. It is for the names of
+        // the test: characters of ASCII, whose upper case needs no table.
+        class ntfs_reader
+        {
+          public:
+            explicit ntfs_reader(const uefi_emulator& firmware)
+                : firmware_(&firmware)
+            {
+                const auto boot = this->sectors(0, 1);
+                this->is_ntfs_ = std::memcmp(boot.data() + 3, "NTFS    ", 8) == 0;
+                this->cluster_sectors_ = static_cast<uint8_t>(boot[0x0D]);
+                if (this->is_ntfs_ && this->cluster_sectors_ != 0)
+                {
+                    const auto first = this->unprotected(this->sectors(value<uint64_t>(boot, 0x30) * this->cluster_sectors_, 2));
+                    this->table_ = this->stream(first, data, {});
+                }
+            }
+
+            bool is_ntfs() const
+            {
+                return this->is_ntfs_ && !this->table_.empty();
+            }
+
+            bool whole() const
+            {
+                return this->whole_;
+            }
+
+            std::optional<std::vector<std::byte>> file(const std::vector<std::u16string>& path) const
+            {
+                uint64_t record = root_record;
+                for (const auto& name : path)
+                {
+                    const auto found = this->find(record, name);
+                    if (!found)
+                    {
+                        return std::nullopt;
+                    }
+                    record = *found;
+                }
+                return this->stream(this->record(record), data, {});
+            }
+
+          private:
+            static constexpr uint64_t partition_start = 0x800;
+            static constexpr uint64_t root_record = 5;
+            static constexpr size_t record_bytes = 1024;
+            static constexpr size_t index_bytes = 4096;
+            static constexpr uint32_t data = 0x80;
+            static constexpr uint32_t index_root = 0x90;
+            static constexpr uint32_t index_allocation = 0xA0;
+
+            const uefi_emulator* firmware_{};
+            bool is_ntfs_{};
+            mutable bool whole_{true};
+            uint64_t cluster_sectors_{};
+            std::vector<std::byte> table_{};
+
+            template <typename T>
+            static T value(const std::span<const std::byte> bytes, const size_t offset)
+            {
+                T result{};
+                if (offset + sizeof(T) <= bytes.size())
+                {
+                    std::memcpy(&result, bytes.data() + offset, sizeof(T));
+                }
+                return result;
+            }
+
+            std::vector<std::byte> sectors(const uint64_t first, const uint64_t count) const
+            {
+                std::vector<std::byte> read(static_cast<size_t>(count * 512));
+                this->whole_ = this->firmware_->read_disk(partition_start + first, read) && this->whole_;
+                return read;
+            }
+
+            // The ends of the sectors of a record or an index block hold the count of its writes; what was there is
+            // in the block's header.
+            std::vector<std::byte> unprotected(std::vector<std::byte> block) const
+            {
+                const auto kept_at = value<uint16_t>(block, 4);
+                const auto kept = value<uint16_t>(block, 6);
+                for (size_t sector = 1; sector < kept && sector * 512 <= block.size(); ++sector)
+                {
+                    const auto end = block.data() + sector * 512 - 2;
+                    this->whole_ = std::memcmp(end, block.data() + kept_at, 2) == 0 && this->whole_;
+                    std::memcpy(end, block.data() + kept_at + 2 * sector, 2);
+                }
+                return block;
+            }
+
+            std::vector<std::byte> record(const uint64_t number) const
+            {
+                if ((number + 1) * record_bytes > this->table_.size())
+                {
+                    this->whole_ = false;
+                    return std::vector<std::byte>(record_bytes);
+                }
+                const auto at = this->table_.begin() + static_cast<ptrdiff_t>(number * record_bytes);
+                auto read = this->unprotected(std::vector<std::byte>(at, at + record_bytes));
+                this->whole_ = std::memcmp(read.data(), "FILE", 4) == 0 && this->whole_;
+                return read;
+            }
+
+            std::span<const std::byte> attribute(const std::span<const std::byte> record, const uint32_t type,
+                                                 const std::u16string_view name) const
+            {
+                for (size_t at = value<uint16_t>(record, 0x14); at + 8 <= record.size();)
+                {
+                    const auto found = value<uint32_t>(record, at);
+                    const auto size = value<uint32_t>(record, at + 4);
+                    if (found == 0xFFFFFFFF || size == 0 || at + size > record.size())
+                    {
+                        break;
+                    }
+                    const auto whole = record.subspan(at, size);
+                    const auto name_size = static_cast<size_t>(whole[9]) * sizeof(char16_t);
+                    const auto name_at = value<uint16_t>(whole, 0x0A);
+                    if (found == type && name_size == name.size() * sizeof(char16_t) &&
+                        (name_size == 0 || std::memcmp(whole.data() + name_at, name.data(), name_size) == 0))
+                    {
+                        return whole;
+                    }
+                    at += size;
+                }
+                return {};
+            }
+
+            std::vector<std::byte> stream(const std::span<const std::byte> record, const uint32_t type,
+                                          const std::u16string_view name) const
+            {
+                const auto found = this->attribute(record, type, name);
+                if (found.empty())
+                {
+                    return {};
+                }
+                if (found[8] == std::byte{})
+                {
+                    const auto content = found.subspan(value<uint16_t>(found, 0x14), value<uint32_t>(found, 0x10));
+                    return {content.begin(), content.end()};
+                }
+
+                std::vector<std::byte> content{};
+                int64_t cluster{};
+                for (size_t at = value<uint16_t>(found, 0x20); at < found.size() && found[at] != std::byte{};)
+                {
+                    const auto length_size = static_cast<size_t>(found[at]) & 0xF;
+                    const auto offset_size = static_cast<size_t>(found[at]) >> 4;
+                    uint64_t length{};
+                    int64_t offset{};
+                    std::memcpy(&length, found.data() + at + 1, length_size);
+                    std::memcpy(&offset, found.data() + at + 1 + length_size, offset_size);
+                    if (offset_size != 0 && offset_size < sizeof(offset) &&
+                        (static_cast<uint8_t>(found[at + length_size + offset_size]) & 0x80) != 0)
+                    {
+                        offset |= ~int64_t{0} << (8 * offset_size);
+                    }
+                    cluster += offset;
+                    const auto read = offset_size == 0 ? std::vector<std::byte>(static_cast<size_t>(length * this->cluster_sectors_ * 512))
+                                                       : this->sectors(static_cast<uint64_t>(cluster) * this->cluster_sectors_,
+                                                                       length * this->cluster_sectors_);
+                    content.insert(content.end(), read.begin(), read.end());
+                    at += 1 + length_size + offset_size;
+                }
+                content.resize(static_cast<size_t>(std::min<uint64_t>(content.size(), value<uint64_t>(found, 0x30))));
+                return content;
+            }
+
+            static std::u16string upper(const std::u16string_view name)
+            {
+                std::u16string result{name};
+                std::ranges::transform(result, result.begin(),
+                                       [](const char16_t c) { return c >= u'a' && c <= u'z' ? char16_t(c - 32) : c; });
+                return result;
+            }
+
+            std::optional<uint64_t> find(const uint64_t directory, const std::u16string_view name) const
+            {
+                constexpr std::u16string_view of_names{u"$I30"};
+                constexpr uint16_t has_a_block_below = 1;
+                constexpr uint16_t is_the_last = 2;
+                const auto record = this->record(directory);
+                const auto root = this->attribute(record, index_root, of_names);
+                if (root.empty())
+                {
+                    return std::nullopt;
+                }
+                const auto root_value = root.subspan(value<uint16_t>(root, 0x14), value<uint32_t>(root, 0x10));
+                const auto blocks = this->stream(record, index_allocation, of_names);
+
+                std::vector<std::byte> block{};
+                auto node = root_value.subspan(0x10 + value<uint32_t>(root_value, 0x10),
+                                               value<uint32_t>(root_value, 0x14) - value<uint32_t>(root_value, 0x10));
+                const auto wanted = upper(name);
+                for (size_t levels = 0; levels < 8; ++levels)
+                {
+                    std::optional<uint64_t> below{};
+                    for (size_t at = 0; at + 0x10 <= node.size();)
+                    {
+                        const auto size = value<uint16_t>(node, at + 8);
+                        const auto flags = value<uint16_t>(node, at + 0x0C);
+                        const auto last = (flags & is_the_last) != 0;
+                        if (!last)
+                        {
+                            const auto key = node.subspan(at + 0x10, value<uint16_t>(node, at + 0x0A));
+                            std::u16string entry(static_cast<size_t>(key[0x40]), u'\0');
+                            std::memcpy(entry.data(), key.data() + 0x42, entry.size() * sizeof(char16_t));
+                            const auto order = wanted <=> upper(entry);
+                            if (order == 0)
+                            {
+                                constexpr uint64_t number_bits = 0xFFFFFFFFFFFFULL;
+                                return value<uint64_t>(node, at) & number_bits;
+                            }
+                            if (order > 0)
+                            {
+                                at += size;
+                                continue;
+                            }
+                        }
+                        if ((flags & has_a_block_below) != 0)
+                        {
+                            below = value<uint64_t>(node, at + size - 8);
+                        }
+                        break;
+                    }
+                    if (!below || (*below + 1) * index_bytes > blocks.size())
+                    {
+                        return std::nullopt;
+                    }
+                    const auto at = blocks.begin() + static_cast<ptrdiff_t>(*below * index_bytes);
+                    block = this->unprotected(std::vector<std::byte>(at, at + index_bytes));
+                    this->whole_ = std::memcmp(block.data(), "INDX", 4) == 0 && value<uint64_t>(block, 0x10) == *below && this->whole_;
+                    node = std::span<const std::byte>{block}.subspan(0x18 + value<uint32_t>(block, 0x18),
+                                                                     value<uint32_t>(block, 0x1C) - value<uint32_t>(block, 0x18));
+                }
+                return std::nullopt;
+            }
+        };
+    }
+
+    TEST(UefiEmulatorTest, ThePartitionIsNtfsWhereThatIsAskedFor)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        const auto root = std::filesystem::temp_directory_path() /
+                          ("arctic-ntfs-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::error_code error{};
+        std::filesystem::create_directories(root / "Deep" / "Deeper", error);
+        std::filesystem::create_directories(root / "many", error);
+        ASSERT_FALSE(error) << error.message();
+
+        // A file in the root, an empty one, one of more than two clusters two directories down, and a directory of so
+        // many files, with names of every length, that its index is a tree of blocks over blocks.
+        std::vector<std::pair<std::vector<std::u16string>, std::string>> files{
+            {{u"small.txt"}, "small"},
+            {{u"empty.bin"}, ""},
+            {{u"Deep", u"Deeper", u"Three Clusters.bin"}, std::string(9000, 'c')},
+        };
+        constexpr int many = 600;
+        for (int i = 0; i < many; ++i)
+        {
+            const auto digits = std::to_string(1000 + i);
+            const auto name = "entry-" + digits + std::string(static_cast<size_t>(i % 37), 'x') + ".dat";
+            files.push_back({{u"many", std::u16string{name.begin(), name.end()}}, "content of " + digits});
+        }
+        for (auto& [path, content] : files)
+        {
+            if (path.size() == 3)
+            {
+                for (size_t i = 0; i < content.size(); ++i)
+                {
+                    content[i] = static_cast<char>('a' + i % 23);
+                }
+            }
+            auto host = root;
+            for (const auto& part : path)
+            {
+                host /= part;
+            }
+            std::ofstream stream{host, std::ios::binary};
+            stream.write(content.data(), static_cast<std::streamsize>(content.size()));
+            ASSERT_TRUE(stream.good());
+        }
+
+        {
+            auto settings = settings_for("efi-test-child.efi");
+            settings.system_partition = root;
+            settings.ntfs = true;
+            const uefi_emulator firmware{create_x86_64_emulator(), std::move(settings)};
+
+            // A partition of NTFS is one of basic data.
+            constexpr std::array<uint8_t, 16> basic_data{0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44,
+                                                         0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7};
+            std::array<std::byte, 512> entries{};
+            ASSERT_TRUE(firmware.read_disk(2, entries));
+            EXPECT_EQ(std::memcmp(entries.data(), basic_data.data(), basic_data.size()), 0);
+
+            const ntfs_reader volume{firmware};
+            ASSERT_TRUE(volume.is_ntfs());
+            const auto shown = [](const std::u16string& name) {
+                std::string result{};
+                std::ranges::transform(name, std::back_inserter(result), [](const char16_t c) { return static_cast<char>(c); });
+                return result;
+            };
+            for (const auto& [path, content] : files)
+            {
+                const auto read = volume.file(path);
+                ASSERT_TRUE(read.has_value()) << shown(path.back());
+                EXPECT_EQ(read->size(), content.size());
+                EXPECT_TRUE(std::memcmp(read->data(), content.data(), std::min(read->size(), content.size())) == 0) << shown(path.back());
+            }
+
+            // The case of a name is not looked at; a name that is not there is not found, in a tree or without one.
+            EXPECT_TRUE(volume.file({u"DEEP", u"deeper", u"three clusters.BIN"}).has_value());
+            EXPECT_FALSE(volume.file({u"many", u"entry-1600.dat"}).has_value());
+            EXPECT_FALSE(volume.file({u"many", u"a"}).has_value());
+            EXPECT_FALSE(volume.file({u"nothing"}).has_value());
+            EXPECT_TRUE(volume.whole());
+        }
+        std::filesystem::remove_all(root, error);
+    }
+
+    TEST(UefiEmulatorTest, ThePowerButtonIsAnEventOfTheFixedHardware)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        // The test program checks that no event of the power management registers has happened: with the button
+        // pressed before it looks, that one check of all fails.
+        const auto plain = run_image("efi-test-app.efi");
+        const auto checks = count_of(plain.console, "PASS: ");
+        ASSERT_GT(checks, 0U);
+        ASSERT_EQ(count_of(plain.console, "FAIL: "), 0U);
+
+        auto settings = settings_for("efi-test-app.efi");
+        settings.power_button_at = 1;
+        std::string console{};
+        uefi_emulator firmware{create_x86_64_emulator(), std::move(settings),
+                               uefi_callbacks{.on_console = [&console](const std::string_view text) { console += text; }}};
+        firmware.log.disable_output(true);
+        firmware.start();
+        EXPECT_EQ(count_of(console, "PASS: "), checks - 1);
+        EXPECT_EQ(count_of(console, "FAIL: "), 1U);
+        EXPECT_EQ(count_of(console, "and no event has happened"), 1U);
+        const auto failed = console.find("FAIL: ");
+        ASSERT_NE(failed, std::string::npos);
+        EXPECT_NE(console.substr(failed, console.find('\n', failed) - failed).find("and no event has happened"), std::string::npos);
+    }
+
+    TEST(UefiEmulatorTest, ADiskWrittenToAFileIsServedAgainFromIt)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        const auto stamp = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        const auto root = std::filesystem::temp_directory_path() / ("arctic-disk-" + stamp);
+        const auto image = std::filesystem::temp_directory_path() / ("arctic-disk-" + stamp + ".img");
+        std::error_code error{};
+        std::filesystem::create_directories(root / "below", error);
+        ASSERT_FALSE(error) << error.message();
+        {
+            std::ofstream stream{root / "below" / "content.bin", std::ios::binary};
+            for (int i = 0; i < 5000; ++i)
+            {
+                stream.put(static_cast<char>(i * 11 + 5));
+            }
+            ASSERT_TRUE(stream.good());
+        }
+
+        constexpr size_t chunk = 0x100000;
+        std::vector<std::byte> whole{};
+        const auto read_whole = [&](const uefi_emulator& firmware) {
+            std::vector<std::byte> disk(static_cast<size_t>(firmware.disk_sectors() * 512));
+            for (size_t at = 0; at < disk.size(); at += chunk)
+            {
+                EXPECT_TRUE(firmware.read_disk(at / 512, std::span{disk}.subspan(at, std::min(chunk, disk.size() - at))));
+            }
+            return disk;
+        };
+        {
+            auto settings = settings_for("efi-test-child.efi");
+            settings.system_partition = root;
+            const uefi_emulator firmware{create_x86_64_emulator(), std::move(settings)};
+            whole = read_whole(firmware);
+            ASSERT_GT(whole.size(), 0x800U * 512);
+            std::ofstream stream{image, std::ios::binary};
+            stream.write(reinterpret_cast<const char*>(whole.data()), static_cast<std::streamsize>(whole.size()));
+            ASSERT_TRUE(stream.good());
+        }
+
+        // The directory is gone: every sector comes from the file now.
+        std::filesystem::remove_all(root, error);
+        {
+            auto settings = settings_for("efi-test-child.efi");
+            settings.disk_image = image;
+            const uefi_emulator firmware{create_x86_64_emulator(), std::move(settings)};
+            EXPECT_EQ(firmware.disk_sectors() * 512, whole.size());
+            EXPECT_TRUE(read_whole(firmware) == whole);
+        }
+
+        // A file that is no such disk is refused.
+        {
+            std::ofstream stream{image, std::ios::binary | std::ios::trunc};
+            stream.write(reinterpret_cast<const char*>(whole.data()), 0x900 * 512);
+            stream.seekp(2 * 512 + 32);
+            stream.put(1);
+        }
+        auto settings = settings_for("efi-test-child.efi");
+        settings.disk_image = image;
+        EXPECT_THROW((uefi_emulator{create_x86_64_emulator(), std::move(settings)}), std::runtime_error);
+        std::filesystem::remove(image, error);
+    }
+
+    // Whoever runs the firmware is told how far the run is every so many instructions, between two stretches of
+    // it: the display can be looked at then, as a system comes up.
+    TEST(UefiEmulatorTest, ProgressIsToldEverySoManyInstructions)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        constexpr uint64_t interval = 1'000'000;
+        auto settings = settings_for("efi-test-app.efi");
+        settings.progress_interval = interval;
+        std::vector<uint64_t> told{};
+        uefi_callbacks callbacks{.on_console = [](const std::string_view) {},
+                                 .on_progress = [&told](const uint64_t executed) { told.push_back(executed); }};
+        uefi_emulator firmware{create_x86_64_emulator(), std::move(settings), std::move(callbacks)};
+        firmware.log.disable_output(true);
+        firmware.start();
+
+        ASSERT_FALSE(told.empty());
+        EXPECT_GE(told.front(), interval);
+        for (size_t i = 1; i < told.size(); ++i)
+        {
+            EXPECT_GE(told[i] - told[i - 1], interval);
+        }
+    }
 
     TEST(UefiEmulatorTest, OnlyAnEfiImageIsStarted)
     {

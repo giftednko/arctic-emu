@@ -518,7 +518,11 @@ namespace sogen
 
         // The sleep the system asks for is one this machine does not come back from.
         auto& control = this->power.control;
-        if ((control & reg::sleep_enable) != 0)
+        if ((control & reg::sleep_enable) != 0 && ((control >> reg::sleep_type_shift) & 7) == reg::off_type)
+        {
+            this->fail("The program switched the machine off, at " + place);
+        }
+        else if ((control & reg::sleep_enable) != 0)
         {
             this->fail("The program put the machine to sleep, with the type " + std::to_string((control >> reg::sleep_type_shift) & 7) +
                        " in the power management control register, at " + place);

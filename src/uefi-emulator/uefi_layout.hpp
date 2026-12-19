@@ -206,7 +206,7 @@ namespace sogen::uefi
 
             constexpr uint32_t wbinvd = 1U << 0;
             constexpr uint32_t proc_c1 = 1U << 2;
-            // No button of the fixed hardware for power, and none for sleep.
+            // No button of the fixed hardware for sleep; the one for power is there, as this flag left out says.
             constexpr uint32_t no_power_button = 1U << 4;
             constexpr uint32_t no_sleep_button = 1U << 5;
             constexpr uint32_t timer_of_32_bits = 1U << 8;
@@ -390,6 +390,10 @@ namespace sogen::uefi
         constexpr uint64_t timer_frequency = 3'579'545;
         // The event of the timer: the highest bit of its counter has changed.
         constexpr uint16_t timer_event = 0x0001;
+        // The event of the power button: it was pressed.
+        constexpr uint16_t power_button_event = 0x0100;
+        // The type of sleep the namespace names for S5, the machine switched off.
+        constexpr uint8_t off_type = 5;
         // The timer, the global lock, the two buttons and the alarm of the clock; a status register also has the bus
         // master and the wake.
         constexpr uint16_t enable_bits = 0x0721;

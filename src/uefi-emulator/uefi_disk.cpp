@@ -1,5 +1,6 @@
 #include "uefi_disk.hpp"
 #include "uefi_internal.hpp"
+#include "uefi_ntfs.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -21,7 +22,7 @@ namespace sogen::uefi
         constexpr uint64_t free_sectors_at_the_end = 0x800;
         constexpr size_t entry_bytes = 32;
         constexpr size_t long_name_characters = 13;
-        constexpr size_t most_files = 50000;
+        constexpr size_t most_files = 200000;
 
         constexpr uint8_t attribute_volume = 0x08;
         constexpr uint8_t attribute_directory = 0x10;
@@ -332,7 +333,93 @@ namespace sogen::uefi
         return file;
     }
 
-    virtual_disk::virtual_disk(const std::filesystem::path& directory, const guid& partition_id, const bool data_partition)
+    virtual_disk::virtual_disk(const std::filesystem::path& directory, const guid& partition_id, const bool data_partition,
+                               const uint64_t free_megabytes, const bool ntfs)
+    {
+        if (ntfs)
+        {
+            this->take_volume(ntfs::make_volume(directory, partition_start, free_megabytes, most_files));
+        }
+        else
+        {
+            this->make_fat_volume(directory, partition_id, free_megabytes);
+        }
+        this->sectors_ = partition_start + this->partition_sectors_ + free_sectors_at_the_end;
+
+        // The partition table: a protective MBR, the GPT header and its entries, and their copies at the end.
+        const auto last = this->sectors_ - 1;
+        std::vector<std::byte> protective(sector_bytes);
+        put<uint8_t>(protective, 447, 0x00);
+        put<uint8_t>(protective, 448, 0x02);
+        put<uint8_t>(protective, 450, 0xEE);
+        put<uint8_t>(protective, 451, 0xFF);
+        put<uint8_t>(protective, 452, 0xFF);
+        put<uint8_t>(protective, 453, 0xFF);
+        put<uint32_t>(protective, 454, 1);
+        put<uint32_t>(protective, 458, static_cast<uint32_t>(std::min<uint64_t>(last, 0xFFFFFFFFULL)));
+        put<uint16_t>(protective, 510, 0xAA55);
+        this->made_[0] = std::move(protective);
+
+        // A partition of NTFS is one of basic data: an EFI system partition is FAT.
+        const auto of_data = data_partition || ntfs;
+        constexpr uint32_t entry_count = 128;
+        constexpr uint32_t entry_size = 128;
+        std::vector<std::byte> entries(table_entries_sectors * sector_bytes);
+        put(entries, 0, of_data ? data_partition_type : system_partition_type);
+        put(entries, 16, partition_id);
+        put<uint64_t>(entries, 32, partition_start);
+        put<uint64_t>(entries, 40, partition_start + this->partition_sectors_ - 1);
+        const std::u16string_view label{of_data ? u"Basic data partition" : u"EFI system partition"};
+        std::memcpy(entries.data() + 56, label.data(), label.size() * sizeof(char16_t));
+        const auto entries_crc = crc32(entries);
+
+        const auto header = [&](const uint64_t own, const uint64_t other, const uint64_t entries_at) {
+            constexpr uint32_t header_bytes = 92;
+            std::vector<std::byte> bytes(sector_bytes);
+            put_text(bytes, 0, "EFI PART");
+            put<uint32_t>(bytes, 8, 0x00010000);
+            put<uint32_t>(bytes, 12, header_bytes);
+            put<uint64_t>(bytes, 24, own);
+            put<uint64_t>(bytes, 32, other);
+            put<uint64_t>(bytes, 40, 2 + table_entries_sectors);
+            put<uint64_t>(bytes, 48, last - table_entries_sectors - 1);
+            put(bytes, 56, disk_id);
+            put<uint64_t>(bytes, 72, entries_at);
+            put<uint32_t>(bytes, 80, entry_count);
+            put<uint32_t>(bytes, 84, entry_size);
+            put<uint32_t>(bytes, 88, entries_crc);
+            put<uint32_t>(bytes, 16, crc32(std::span{bytes}.first(header_bytes)));
+            return bytes;
+        };
+
+        this->made_[1] = header(1, last, 2);
+        this->made_[2] = entries;
+        this->made_[last - table_entries_sectors] = std::move(entries);
+        this->made_[last] = header(last, 1, last - table_entries_sectors);
+    }
+
+    void virtual_disk::take_volume(ntfs::volume volume)
+    {
+        this->partition_sectors_ = volume.sectors;
+        for (auto& [sector, made] : volume.made)
+        {
+            this->made_[partition_start + sector] = std::move(made);
+        }
+        for (const auto& [sector, stretch] : volume.filled)
+        {
+            this->filled_[partition_start + sector] = stretch;
+        }
+        for (auto& [sector, file] : volume.files)
+        {
+            this->files_[partition_start + sector] = file_extent{.host = std::move(file.first), .size = file.second};
+        }
+        for (auto& [sector, owner] : volume.owners)
+        {
+            this->owners_[partition_start + sector] = std::move(owner);
+        }
+    }
+
+    void virtual_disk::make_fat_volume(const std::filesystem::path& directory, const guid& partition_id, const uint64_t free_megabytes)
     {
         size_t count{};
         auto tree = scan(directory, count);
@@ -343,12 +430,13 @@ namespace sogen::uefi
         place(tree, next);
 
         const auto used = next - first_data_cluster;
-        const auto clusters = std::max(minimum_clusters, used + used / 8 + 1024);
+        constexpr uint64_t megabyte = 0x100000;
+        const auto asked_free = static_cast<uint32_t>(free_megabytes * megabyte / sector_bytes);
+        const auto clusters = std::max(minimum_clusters, used + used / 8 + 1024 + asked_free);
         const auto table_sectors =
             static_cast<uint32_t>((uint64_t{clusters + first_data_cluster} * sizeof(uint32_t) + sector_bytes - 1) / sector_bytes);
         const auto data_start = reserved_sectors + 2 * table_sectors;
         this->partition_sectors_ = uint64_t{data_start} + clusters;
-        this->sectors_ = partition_start + this->partition_sectors_ + free_sectors_at_the_end;
         const auto sector_of = [&](const uint32_t cluster) { return partition_start + data_start + cluster - first_data_cluster; };
 
         // The allocation table: every file and directory is one run of clusters.
@@ -428,55 +516,41 @@ namespace sogen::uefi
         this->made_[partition_start + 1] = information;
         this->made_[partition_start + backup_boot_sector] = std::move(boot);
         this->made_[partition_start + backup_boot_sector + 1] = std::move(information);
+    }
 
-        // The partition table: a protective MBR, the GPT header and its entries, and their copies at the end.
-        const auto last = this->sectors_ - 1;
-        std::vector<std::byte> protective(sector_bytes);
-        put<uint8_t>(protective, 447, 0x00);
-        put<uint8_t>(protective, 448, 0x02);
-        put<uint8_t>(protective, 450, 0xEE);
-        put<uint8_t>(protective, 451, 0xFF);
-        put<uint8_t>(protective, 452, 0xFF);
-        put<uint8_t>(protective, 453, 0xFF);
-        put<uint32_t>(protective, 454, 1);
-        put<uint32_t>(protective, 458, static_cast<uint32_t>(std::min<uint64_t>(last, 0xFFFFFFFFULL)));
-        put<uint16_t>(protective, 510, 0xAA55);
-        this->made_[0] = std::move(protective);
+    virtual_disk::virtual_disk(const std::filesystem::path& image)
+    {
+        std::error_code error{};
+        const auto size = std::filesystem::file_size(image, error);
+        if (error || size % sector_bytes != 0 || size / sector_bytes <= partition_start)
+        {
+            throw std::runtime_error("The disk image " + image.string() + " is no disk the firmware wrote");
+        }
+        this->sectors_ = size / sector_bytes;
+        this->files_.emplace(0, file_extent{.host = openable(image), .size = size});
 
-        constexpr uint32_t entry_count = 128;
-        constexpr uint32_t entry_size = 128;
-        std::vector<std::byte> entries(table_entries_sectors * sector_bytes);
-        put(entries, 0, data_partition ? data_partition_type : system_partition_type);
-        put(entries, 16, partition_id);
-        put<uint64_t>(entries, 32, partition_start);
-        put<uint64_t>(entries, 40, partition_start + this->partition_sectors_ - 1);
-        const std::u16string_view label{data_partition ? u"Basic data partition" : u"EFI system partition"};
-        std::memcpy(entries.data() + 56, label.data(), label.size() * sizeof(char16_t));
-        const auto entries_crc = crc32(entries);
-
-        const auto header = [&](const uint64_t own, const uint64_t other, const uint64_t entries_at) {
-            constexpr uint32_t header_bytes = 92;
-            std::vector<std::byte> bytes(sector_bytes);
-            put_text(bytes, 0, "EFI PART");
-            put<uint32_t>(bytes, 8, 0x00010000);
-            put<uint32_t>(bytes, 12, header_bytes);
-            put<uint64_t>(bytes, 24, own);
-            put<uint64_t>(bytes, 32, other);
-            put<uint64_t>(bytes, 40, 2 + table_entries_sectors);
-            put<uint64_t>(bytes, 48, last - table_entries_sectors - 1);
-            put(bytes, 56, disk_id);
-            put<uint64_t>(bytes, 72, entries_at);
-            put<uint32_t>(bytes, 80, entry_count);
-            put<uint32_t>(bytes, 84, entry_size);
-            put<uint32_t>(bytes, 88, entries_crc);
-            put<uint32_t>(bytes, 16, crc32(std::span{bytes}.first(header_bytes)));
-            return bytes;
-        };
-
-        this->made_[1] = header(1, last, 2);
-        this->made_[2] = entries;
-        this->made_[last - table_entries_sectors] = std::move(entries);
-        this->made_[last] = header(last, 1, last - table_entries_sectors);
+        // The partition is the first entry of the table that the header in the second sector points at.
+        constexpr size_t entries_at = 72;
+        constexpr size_t first_at = 32;
+        constexpr size_t last_at = 40;
+        std::vector<std::byte> sector(sector_bytes);
+        uint64_t entries{};
+        uint64_t first{};
+        uint64_t last{};
+        if (this->read(1, sector))
+        {
+            std::memcpy(&entries, sector.data() + entries_at, sizeof(entries));
+        }
+        if (entries != 0 && this->read(entries, sector))
+        {
+            std::memcpy(&first, sector.data() + first_at, sizeof(first));
+            std::memcpy(&last, sector.data() + last_at, sizeof(last));
+        }
+        if (first != partition_start || last < first || last >= this->sectors_)
+        {
+            throw std::runtime_error("The disk image " + image.string() + " is no disk the firmware wrote");
+        }
+        this->partition_sectors_ = last - first + 1;
     }
 
     bool virtual_disk::read_sector(const uint64_t sector, const std::span<std::byte> data) const
@@ -495,6 +569,16 @@ namespace sogen::uefi
             if (offset < made->second.size())
             {
                 std::copy_n(made->second.begin() + static_cast<ptrdiff_t>(offset), sector_bytes, data.begin());
+                return true;
+            }
+        }
+
+        if (auto filled = this->filled_.upper_bound(sector); filled != this->filled_.begin())
+        {
+            --filled;
+            if (sector - filled->first < filled->second.first)
+            {
+                std::ranges::fill(data, filled->second.second);
                 return true;
             }
         }
@@ -525,17 +609,19 @@ namespace sogen::uefi
 
         for (uint64_t i = 0; i < count;)
         {
-            // The sectors of a file that nothing was written to are read from the host in one go.
+            // The sectors of a file are read from the host in one go, up to the next one that was written to.
             const auto current = sector + i;
             auto file = this->files_.upper_bound(current);
-            if (this->written_.empty() && file != this->files_.begin())
+            const auto written = this->written_.lower_bound(current);
+            const auto unwritten = written == this->written_.end() ? count - i : std::min(count - i, written->first - current);
+            if (unwritten != 0 && file != this->files_.begin())
             {
                 --file;
                 const auto offset = (current - file->first) * sector_bytes;
                 if (offset < file->second.size)
                 {
                     const auto file_sectors = (file->second.size - offset + sector_bytes - 1) / sector_bytes;
-                    const auto run = std::min(count - i, file_sectors);
+                    const auto run = std::min(unwritten, file_sectors);
                     const auto target = data.subspan(static_cast<size_t>(i * sector_bytes), static_cast<size_t>(run * sector_bytes));
                     std::ranges::fill(target, std::byte{});
                     if (!read_host(file->second.host, offset,

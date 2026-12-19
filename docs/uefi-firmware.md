@@ -4,10 +4,13 @@ Arctic runs the programs a PC runs before Windows - EFI applications and drivers
 that put themselves in front of a boot loader - in an emulated UEFI firmware:
 
 ```
-arctic.exe [--esp <directory>] [--data-partition] [--processor intel|amd] [--secure-boot]
-           [--load-options <text>] [--dump-disk <file>] [--dump-screen <file>] [--dump-memory <file>]
-           [--memory <MiB>] [--watch <address>] [--watch-after <instructions>] [--watch-bytes <bytes>]
-           [--watch-if <register>=<value>] [--stop-at-watch] [--sample <instructions>]
+arctic.exe [--esp <directory>] [--data-partition] [--ntfs] [--disk-free <MiB>] [--disk <file>]
+           [--processor intel|amd] [--secure-boot] [--power-button <instructions>]
+           [--load-options <text>] [--dump-disk <file>] [--dump-screen <file>] [--screen-every <instructions>]
+           [--dump-memory <file>] [--memory <MiB>] [--clock <seconds since 1970>] [--watch <address>]
+           [--watch-after <instructions>] [--watch-bytes <bytes>] [--watch-if <register>=<value>]
+           [--watch-also <register>+<offset>] [--watch-text <register>+<offset>+<offset>...]
+           [--stop-at-watch] [--sample <instructions>]
            [--max-instructions <instructions>] [-s] <image.efi>
 ```
 
@@ -26,22 +29,49 @@ cannot write them.
 
 The same directory is the disk the image was started from. The disk has a protective MBR and a GUID partition
 table with one EFI system partition, formatted FAT32, that holds the directory's files under their long and their
-8.3 names. It is laid out when the firmware starts (at most 50,000 files, and none of 4 GiB), and a file's
+8.3 names. It is laid out when the firmware starts (at most 200,000 files, and none of 4 GiB), and a file's
 sectors are read from the host when a program reads them - by whatever path the file has there, also one of more
 than 260 characters, which Windows opens only when it is asked to in a way of its own. A file the host does not
 hand out when its sectors are wanted is an error of the disk, for Block I/O and as a sector the SATA controller's
 disk cannot read, and the log names the file; it is not sectors of zeros. What a program writes to the disk is
 kept in memory: the files of the host stay as they are. `--dump-disk` writes the disk, with what was written to
-it, to a file when the program is over.
+it, to a file when the program is over. The partition has free space of an eighth of its files' size;
+`--disk-free <MiB>` gives it that much more, for a system that lives there and writes - a paging file, profiles,
+logs. And `--disk <file>` serves a disk that `--dump-disk` wrote in place of one made from the directory, so a
+system goes on from what it wrote the last time - a second start in place of a first one again. The directory
+is still given: it says where on the partition the boot program is. The file is only read; to keep what this run
+writes, dump the disk to another file.
+
+The machine has the power button of ACPI's fixed hardware, and the one state of sleep S5, off.
+`--power-button <instructions>` presses the button once the program has run for so long: a system that has
+taken ACPI gets the event, shuts itself down - which is when it writes what it still holds in memory to its
+disk - and switches the machine off, and that ends the run (`The program switched the machine off`). A disk
+dumped after that is one a system left in order.
 
 With `--data-partition` the partition is one of basic data and no EFI system partition, as the partition of a
 removable drive is that a firmware starts from all the same; nothing else of the disk changes. A system has rules
 of its own for an EFI system partition. Windows keeps one to the system and to the administrators, and a Windows
 that lives on it cannot start a program for another account from it: see "How far Windows gets".
 
+With `--ntfs` the partition is formatted NTFS in place of FAT32, and is one of basic data: the file system a
+Windows lives on, with what FAT has not - security, links, reparse points, transactions -, and some of what a
+Windows does it does on nothing else. The volume is NTFS of version 3.1 as a format leaves one, with the
+directory's files in it: the master file table with a record for every file, the index of every directory as a
+tree of blocks, in the order of the names by the upper-case table the volume carries (Windows' own), a log that
+was never written to, and two security descriptors, one for all the files and one for all the directories, that
+let everyone do everything - which is what a volume without security comes to. A file is one run of clusters of
+4 KiB that is read from the host when it is asked for, as on the FAT32 volume, and may be of any size. A name has
+no short form beside it.
+
 The machine has a display, and the summary says how much is on it when the program is over (`The display has 1024
 by 768 pixels, 6566 of them not black`). `--dump-screen <file>` writes the picture to a bitmap file then. There
-is no window that shows the display while the program runs.
+is no window that shows the display while the program runs; with `--screen-every <instructions>` the picture is
+written every so many instructions as well, to numbered files beside that one, which shows a system coming up.
+
+The machine's clock starts at the host's time. `--clock <seconds since 1970>` starts it at a given time, and two
+runs of one program on one partition that start at the same time are the same run, instruction for instruction: a
+system takes the addresses it loads its images at from the time among other things, so with the clock fixed a
+place that was found in one run - in a memory dump, say - can be watched in the next by its address.
 
 `--dump-memory <file>` writes the machine's memory to a file when the program is over, byte for byte at its
 address and with every bit set where the machine has none, and the summary says where the processor's page tables
@@ -308,9 +338,20 @@ to a million times - the routine every wait of a kernel goes through - is watche
 with `--watch-after <instructions>`: the watched places stay silent until the program has run for so long. And
 `--watch-if <register>=<value>` keeps them silent wherever the register has another value: the place every
 system call of a kernel returns through is watched for the one call that fails with a given status
-(`--watch ntkrnlmp+0x6c4f55 --watch-if rax=0xc0000022`). `--stop-at-watch` ends the run the first time the
+(`--watch ntkrnlmp+0x6c4f55 --watch-if rax=0xc0000022`). Given more than once, every condition has to hold; `!=`
+in place of `=` is any other value, a register with an offset (`rcx+0x28=0`) is the eight bytes there, and `cr3`,
+the root of the page tables, is one program of a system. `--stop-at-watch` ends the run the first time the
 processor comes to a watched place that is not silent, with the machine as it is in front of the place's
-instruction - which, with `--dump-memory`, is a system at the moment of its error.
+instruction - which, with `--dump-memory`, is a system at the moment of its error. A watched place's line has the
+root of the page tables the processor is on (`cr3=`), which says whose code it is where a system runs many
+programs, and `--watch-also <register>+<offset>` adds the eight bytes at a register plus an offset: what a system
+keeps there, such as the instruction a system call returns to, behind the kernel's frame pointer
+(`--watch-also rbp+0xe8` at the place above). `--watch-text <register>+<offset>+<offset>...` adds the text a
+chain of pointers ends at, which is how a system passes a name: the register points at a structure, that has a
+pointer at the first offset, and so on to the characters. At the routine of a Windows kernel that opens a file
+the third argument is the object's attributes, which point at a counted string, which points at the name - so
+`--watch ntkrnlmp+0x8ab210 --watch-text r8+0x10+0x8` lists every file that kernel is asked for, with the `cr3`
+of who asked.
 
 A program that has gone quiet is asked what it is busy with by `--sample <instructions>`: every so many
 instructions the log says where the processor is, in which ring, whether as the guest of a hypervisor, and the
@@ -354,13 +395,16 @@ a PC: the program's function is called by whoever calls the service, and calls t
 
 ## How far Windows gets
 
-Windows does not boot in the firmware to where somebody could log on. Its boot chain (Windows 11 26200) runs
-through the boot manager and the loader, starts Windows' own hypervisor, and the kernel starts up under it, finds
-its boot disk, loads the drivers of the system and starts its processes, as far as the partition it was tried with
-has what it asks for - through the Windows subsystem and the graphics kernel, which has the machine's display, to
-`wininit.exe`, `winlogon.exe`, the service control manager and, from a partition of basic data, the services of
-the system: some thirty-five processes. `dwm.exe` starts and is gone again, `winlogon.exe` ends, and the screen
-stays black. Where Windows ends in a bug check on the way, the screen it draws for that is on the display:
+Windows comes up in the firmware to its desktop. Its boot chain (Windows 11 26200) runs through the boot manager
+and the loader, starts Windows' own hypervisor, and the kernel starts up under it, finds its boot disk, loads the
+drivers of the system and starts its processes - the Windows subsystem and the graphics kernel, which has the
+machine's display, `wininit.exe`, `winlogon.exe`, the service control manager and the services of the system -,
+a user is logged on, and `explorer.exe` draws the desktop: the wallpaper, the icon of the recycle bin, and the
+taskbar with the Start button, the search box, the notification area and the clock. That is the second start of a
+Windows that lives on a partition of NTFS, and some eighty billion instructions; its first start, in which it
+registers the packages its shell is made of, is some three hundred billion and ends with the power button. Nobody
+can use that desktop yet: the machine has a display, and neither a keyboard nor a mouse. What stood in the way is
+below in the order it did; where Windows ends in a bug check, the screen it draws for that is on the display:
 
 - The Windows Boot Manager (`bootmgfw.efi`) starts, sets up its interrupt handlers, finds the disk it was started
   from, reads the system partition with its own FAT driver and writes its policy variables. On a partition without
@@ -479,9 +523,39 @@ enters VMX operation, and comes back into the loader, which is its guest from th
   desktop, the firewall and the network's among them -, with `dllhost.exe` and `upfc.exe`: some thirty-five
   processes after a minute and a half of the machine's time. `dwm.exe` is started too, and `WerFault.exe`
   after it, and `dwm.exe` is gone again; `winlogon.exe` ends with the status 0 twenty seconds after it started;
-  and `LogonUI.exe` is never started. The display stays black. In one run Windows then restarted itself, in
-  order - through its power manager and the hypervisor's reset -, and in another it went idle. Why `dwm.exe`
-  goes, and what makes `winlogon.exe` end, was not looked into.
+  `LogonUI.exe` is never started, and the display stays black. Both were for what the partition did not have and
+  the registry said. `dwm.exe` raised an error of its own, "not found", from the start of its desktop manager: the
+  partition had no themes (`\Windows\Resources`), and with them it stays. And `winlogon.exe` ran as it does in a
+  deployment: the hive was another machine's, the running system marks that (`SYSTEM\Setup\Respecialize`) and
+  runs the command the hive has for it, which was not on the partition, and restarts when that fails - unless
+  the value `RespecializeOptional` says the command may fail.
+- Past that a user is logged on, where the hive logs one on by itself: `LogonUI.exe` draws "Applying computer
+  settings", then the wallpaper and the user's picture, and `userinit.exe` starts `explorer.exe`, on a partition
+  that has it and the files of the desktop - the themes, the wallpapers, the cursors, `SystemResources`,
+  `SystemApps`. Two things of the hive showed on the way: a dialog about a temporary paging file, for a paging
+  file on a drive `D:` that the machine has not; and the engine of Windows Update, which fails fast and takes the
+  service host with it that it shares with the user's session on a machine of 3 GiB - its services are disabled
+  in the hive since.
+- On FAT32 the desktop does not come. `explorer.exe` ends itself twenty seconds after its start - a fail fast
+  from where it makes the taskbar, which it asks the registered packages for: Windows 11's taskbar is an extension
+  that the package `MicrosoftWindows.Client.Core` of `\Windows\SystemApps` brings, and no package is registered.
+  The service that registers them at a first logon runs - once the hive's list of the built-in packages is the
+  one of the files that are there -, and it writes into its log why it fails: `error 0x80070001: Cannot register
+  the MicrosoftWindows.Client.Core ... package because the following error was encountered while registering the
+  windows.appExecutionAlias extension: Incorrect function.` An execution alias is a reparse point, and FAT has
+  none. Found by ending the run where a program fails fast (`--watch` on the kernel's exception dispatcher with
+  `--watch-if` on the exception record), and by the names of the files a program asks for (`--watch-text`).
+- With `--ntfs` the packages are registered: twenty-two of them in a hundred billion instructions after the
+  logon, each for the system and for the user. The `explorer.exe` of that first logon still ends itself, once - it
+  asks for the taskbar before the registration is through, which is how a real Windows 11 fails whose packages are
+  registered late - and is not started again; the screen stays dark. So the first start is ended by the power
+  button (`--power-button`): Windows draws `Notifying services that Windows is shutting down`, shuts itself down
+  and switches the machine off (`The program switched the machine off`), and the disk is written out
+  (`--dump-disk`).
+- The second start, from that disk (`--disk`), is a Windows that is set up: the logon after thirty-two billion
+  instructions, the user's session after forty, the wallpaper and the recycle bin's icon from fifty-six, and from
+  seventy-six the taskbar - Start button, search box, task view, the icons of the network and the sound, the
+  clock with the machine's date.
 - A bug check ends as it does on a PC under Windows' hypervisor. A non-maskable interrupt comes; the interrupt
   table is one of 32 vectors by then, in which the kernel's debug print (`INT 0x2D`) is a general protection fault
   (`exception 13 at ... with the error code 0x16a (the gate of vector 0x2d, in an interrupt table of 512 bytes)`);
@@ -490,9 +564,9 @@ enters VMX operation, and comes back into the loader, which is its guest from th
 - Without the interrupt hardware the kernel stopped itself in the HAL's start-up: `HalpInitializeInterrupts`
   calls `KeBugCheckEx` with `HAL_INITIALIZATION_FAILED` (0x5C) when the ACPI tables name no interrupt controller.
 
-So a bootkit is seen while the boot manager and the loader run, through the hand-over, and while the hypervisor
-and the kernel start up, to the kernel's bug check; what it does there is on the log as far as it calls no service
-- the firmware's services are gone by then - through the registers of the devices it touches, the ports, the model
+So a bootkit is seen while the boot manager and the loader run, through the hand-over, and while the hypervisor,
+the kernel and the system above them run; what it does there is on the log as far as it calls no service - the
+firmware's services are gone by then - through the registers of the devices it touches, the ports, the model
 specific registers, the interrupts and the exceptions. The kernel's own data is not looked at, nor what the
 hypervisor keeps of its guest.
 
@@ -509,6 +583,23 @@ Windows that list its drivers; the other hives of the installation the `SYSTEM` 
 side-by-side store, with the winners in a copy of the `SOFTWARE` hive set to them - 40,000 files and 3.9 GiB in
 the end, on a machine of 3 GiB (`--memory 3072`). A run to where the services are up is some sixty-five billion
 instructions and twenty-five minutes.
+
+For the desktop it got more: the files of `\Windows` itself, `explorer.exe` among them, with its themes,
+wallpapers and cursors, `SystemResources`, `ShellExperiences`, `ShellComponents`, `SystemApps` and
+`ImmersiveControlPanel`, and the profile of the default user; in the `SOFTWARE` hive the classes, the classes of
+the Windows Runtime and the list of the built-in packages (`Appx\AppxAllUserStore\InboxApplications`) of the
+Windows the files are of, for the hive was an older one's; and in the `SYSTEM` hive `RespecializeOptional`, the
+paging file on `C:` and the services of Windows Update disabled - 54,000 files and 6.3 GiB. The two starts were:
+
+```
+arctic.exe --esp <partition> --ntfs --disk-free 6144 --memory 3072 --clock 1797500000
+           --power-button 280000000000 --dump-disk first.disk <partition>\EFI\Microsoft\Boot\bootmgfw.efi
+arctic.exe --esp <partition> --data-partition --memory 3072 --clock 1797507200 --disk first.disk
+           --max-instructions 90000000000 --dump-screen desktop.bmp <partition>\EFI\Microsoft\Boot\bootmgfw.efi
+```
+
+The first is two hours and a quarter, the second three quarters of an hour. The clock of the second is later
+than the first one's, as a second start's is.
 
 What the system does in such a run was read from its memory with scripts that are not part of Arctic either:
 they find the kernel's page tables by the entry that leads to itself, take the layouts of the kernel's structures
@@ -599,6 +690,21 @@ RCX is the image's handle - the first time a register has the value asked for, a
 has; and the partition table says basic data where that was asked for, with the image started from the
 partition as before.
 
-The disk was also held to two readers not written here: 7-Zip reads the partition table and the FAT32 volume of a
-dumped disk and extracts its files, long names and all, byte for byte as they are on the host; and the Windows
-Boot Manager finds and reads the volume.
+Five more came with taking a Windows to its desktop. Whoever runs the firmware is told how far the run is every so
+many instructions. A watched place is silent unless every one of its conditions holds: a register that has a value,
+a register that has any other, the eight bytes at a register plus an offset. A disk read out to a file and served
+again from the file is the same disk sector for sector, with the directory it was made from gone, and a file that
+is no such disk is refused. The power button, pressed before the test program looks, is the one event of the power
+management registers that it finds. And an NTFS partition, which is one of basic data, gives up every file of a
+directory - one in the root, an empty one, one of three clusters two directories down, and six hundred in one
+directory, whose index is a tree of blocks over blocks - to a reader that goes down the indexes by the order of
+the names as a file system does, in whatever case a name is asked for, and that finds none of the names that are
+not there.
+
+The disk was also held to readers not written here: 7-Zip reads the partition table and the FAT32 volume of a
+dumped disk and extracts its files, long names and all, byte for byte as they are on the host, and the Windows
+Boot Manager finds and reads the volume; and of an NTFS volume 7-Zip lists and extracts every file the same,
+while the Windows Boot Manager and the loader find their files in it down the indexes of its directories, and
+the NTFS driver of the Windows kernel mounts it and writes to it. And Windows' own check of a disk, run by a
+Windows at its start over a volume of 54,190 files in 2,288 directories as it was made here, says of it:
+`Windows has scanned the file system and found no problems.`
