@@ -123,6 +123,10 @@ Windows needed nothing else. When the kernel configures the devices the namespac
 
 `--input` does something at the keyboard or the mouse once the run has come so far, and the pictures of the display show what Windows made of it. The mouse, moved forty counts to the right and thirty down, took the pointer along. A click with the right button opened the desktop's menu at the pointer, and Esc closed it. Windows+R opened the Run box; `cmd` and Enter in it started a command prompt, and `ver` there printed the version of Windows. The Windows key by itself did not open the Start menu in the time it was given, and why is not known yet.
 
+<p align="center">
+  <img src="windows-11-desktop-menu.png" alt="The Windows 11 desktop on the emulated machine's display, with the mouse's pointer on it and the desktop's menu open at the pointer: View, Sort by, Refresh, New, Display settings, Personalize, Show more options" width="768">
+</p>
+
 `--window` shows the display in a window while the run goes on, with the host's keyboard and mouse for the machine's. It is no fast machine: its processor is emulated in software, at some tens of millions of instructions a second.
 
 ## Where it stands

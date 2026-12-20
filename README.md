@@ -28,6 +28,12 @@ Arctic follows Sogen's `main` branch (last merged at `08fe442e4`, 15 December 20
   <em>Windows 11 at its desktop on the emulated firmware's machine: the display as <code>--dump-screen</code> wrote it.</em>
 </p>
 
+<p align="center">
+  <img src="docs/windows-11-desktop-menu.png" alt="The same desktop with the mouse's pointer on it and the desktop's menu open at the pointer: View, Sort by, Refresh, New, Display settings, Personalize, Show more options" width="768">
+  <br>
+  <em>The machine's mouse at work: <code>--input</code> moved it and pressed its right button, and Windows opened the desktop's menu at the pointer.</em>
+</p>
+
 Instead of reimplementing thousands of OS APIs, Arctic emulates binaries at CPU and syscall level and runs the **real system DLLs**, so behavior closely matches the real OS.
 
 Instructions, memory accesses, syscalls and API calls can be hooked, inspected or rewritten (the available hooks depend on the backend), runs can be made reproducible, and emulator state can be snapshotted and restored. Arctic is written in C++ and runs on the [CPU backend](#backends) that fits your use case, from full software emulation to hardware virtualization.
