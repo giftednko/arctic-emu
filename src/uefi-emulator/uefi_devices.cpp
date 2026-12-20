@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cinttypes>
 #include <cstring>
+#include <thread>
 #include <utility>
 
 // The interrupt hardware of the machine: the local APIC of its processor with the APIC's timer, an I/O APIC, and a
@@ -459,6 +461,13 @@ namespace sogen
         {
             return this->read_pci_port(port, size);
         }
+        if (port == uefi::input::data_port || port == uefi::input::command_port)
+        {
+            const auto value = this->read_input_port(port);
+            this->note_device_access("the keyboard controller", port - uefi::input::data_port, false, value);
+            // A read of more than the one byte finds the rest as where no device answers.
+            return value | static_cast<uint32_t>((~uint64_t{0} >> (64 - 8 * size)) & ~uint64_t{0xFF});
+        }
         const auto first = static_cast<int>(port) - reg::base;
         const auto last = first + static_cast<int>(size) - 1;
         const auto place = this->describe_address(this->emu.read_instruction_pointer());
@@ -492,6 +501,12 @@ namespace sogen
         if (port + size > uefi::pci::address_port && port < uefi::pci::data_port + sizeof(uint32_t))
         {
             this->write_pci_port(port, size, value);
+            return;
+        }
+        if (port == uefi::input::data_port || port == uefi::input::command_port)
+        {
+            this->note_device_access("the keyboard controller", port - uefi::input::data_port, true, value & 0xFF);
+            this->write_input_port(port, static_cast<uint8_t>(value));
             return;
         }
         const auto first = static_cast<int>(port) - reg::base;
@@ -684,6 +699,11 @@ namespace sogen
                 }
             }
         }
+
+        if (const auto stroke = this->next_input_event())
+        {
+            sooner(*stroke);
+        }
         return next;
     }
 
@@ -691,13 +711,14 @@ namespace sogen
     {
         return this->exited_boot_services || this->apic.requested.any() || this->apic.timer_armed || this->apic.deadline != 0 ||
                (this->event_timer_block.configuration & hpet_enabled) != 0 || (this->power.enable & uefi::power::timer_event) != 0 ||
-               this->emu.processor_deadline().has_value();
+               this->emu.processor_deadline().has_value() || this->next_input_event().has_value();
     }
 
     size_t uefi_emulator::impl::next_slice() const
     {
-        constexpr size_t longest = 10'000'000;
         constexpr size_t shortest = 1'000;
+        const auto asked = this->settings.poll_interval;
+        const auto longest = asked == 0 ? size_t{10'000'000} : static_cast<size_t>(std::clamp<uint64_t>(asked, shortest, 10'000'000));
         const auto next = this->next_device_event();
         if (!next)
         {
@@ -876,18 +897,39 @@ namespace sogen
             return;
         }
 
-        const auto next = this->next_device_event();
-        if (!next)
+        while (!this->should_stop && !this->apic.requested.any())
         {
-            this->fail("The processor was halted at " + this->describe_address(place - 1) + ", and no device will wake it");
-            this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
-            return;
-        }
+            const auto next = this->next_device_event();
+            const auto now = this->machine_time();
+            if (next && *next <= now)
+            {
+                return;
+            }
+            if (!next && !this->await_input())
+            {
+                this->fail("The processor was halted at " + this->describe_address(place - 1) + ", and no device will wake it");
+                this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
+                return;
+            }
+            if (!next)
+            {
+                continue;
+            }
+            if (!this->settings.real_time)
+            {
+                this->idled += *next - now;
+                return;
+            }
 
-        const auto now = this->machine_time();
-        if (*next > now)
-        {
-            this->idled += *next - now;
+            // The wait takes its time, a little at a time, so that a person at the host is looked after meanwhile.
+            constexpr uint64_t longest = 5'000'000;
+            const auto step = std::min(*next - now, longest);
+            std::this_thread::sleep_for(std::chrono::nanoseconds{step});
+            this->idled += step;
+            if (this->callbacks.on_poll)
+            {
+                this->callbacks.on_poll();
+            }
         }
     }
 
@@ -967,6 +1009,7 @@ namespace sogen
             }
         }
 
+        this->service_input(now);
         this->settle_power_events(now);
         if (this->storage.placement_is_stale)
         {

@@ -212,6 +212,7 @@ namespace sogen::uefi
             constexpr uint32_t timer_of_32_bits = 1U << 8;
             constexpr uint32_t reset_register_supported = 1U << 10;
 
+            constexpr uint16_t keyboard_controller = 1U << 1;
             constexpr uint16_t vga_not_present = 1U << 2;
             constexpr uint16_t msi_not_supported = 1U << 3;
             constexpr uint16_t cmos_rtc_not_present = 1U << 5;
@@ -414,6 +415,102 @@ namespace sogen::uefi
         constexpr uint8_t reset_processor = 0x04;
         constexpr uint8_t reset_bits = 0x0E;
         constexpr uint8_t reset_value = 0x06;
+    }
+
+    // The keyboard controller of a PC (the 8042 of the AT) behind its two ports, with a keyboard on its first port
+    // and a mouse on its second, each with a line of its own for its interrupt.
+    namespace input
+    {
+        constexpr uint16_t data_port = 0x60;
+        constexpr uint16_t command_port = 0x64;
+        constexpr uint32_t keyboard_line = 1;
+        constexpr uint32_t mouse_line = 12;
+
+        // The status register: a byte waits to be read, and it is the mouse's; the self test has passed; the last
+        // write was a command; the keyboard is not locked.
+        constexpr uint8_t output_full = 0x01;
+        constexpr uint8_t system_flag = 0x04;
+        constexpr uint8_t command_written = 0x08;
+        constexpr uint8_t keyboard_unlocked = 0x10;
+        constexpr uint8_t output_from_mouse = 0x20;
+
+        // The configuration byte: which device interrupts, which is switched off, and whether the keyboard's codes
+        // of the second set are turned into those of the first.
+        constexpr uint8_t keyboard_interrupts = 0x01;
+        constexpr uint8_t mouse_interrupts = 0x02;
+        constexpr uint8_t passed_self_test = 0x04;
+        constexpr uint8_t keyboard_disabled = 0x10;
+        constexpr uint8_t mouse_disabled = 0x20;
+        constexpr uint8_t translation = 0x40;
+        constexpr uint8_t configuration_bits = 0x77;
+
+        // The commands of the controller.
+        constexpr uint8_t read_configuration = 0x20;
+        constexpr uint8_t write_configuration = 0x60;
+        constexpr uint8_t disable_mouse = 0xA7;
+        constexpr uint8_t enable_mouse = 0xA8;
+        constexpr uint8_t test_mouse_port = 0xA9;
+        constexpr uint8_t self_test = 0xAA;
+        constexpr uint8_t test_keyboard_port = 0xAB;
+        constexpr uint8_t disable_keyboard = 0xAD;
+        constexpr uint8_t enable_keyboard = 0xAE;
+        constexpr uint8_t read_input_lines = 0xC0;
+        constexpr uint8_t read_output_lines = 0xD0;
+        constexpr uint8_t write_output_lines = 0xD1;
+        constexpr uint8_t write_keyboard_output = 0xD2;
+        constexpr uint8_t write_mouse_output = 0xD3;
+        constexpr uint8_t write_to_mouse = 0xD4;
+        constexpr uint8_t pulse_reset = 0xFE;
+        constexpr uint8_t self_test_passed = 0x55;
+        // Of the output lines: the processor's reset, which is low for a reset, and the gate of address line 20.
+        constexpr uint8_t reset_line = 0x01;
+        constexpr uint8_t address_line_20 = 0x02;
+        constexpr uint8_t keyboard_not_inhibited = 0x80;
+
+        // What a device is told and what it answers.
+        constexpr uint8_t set_lights = 0xED;
+        constexpr uint8_t echo = 0xEE;
+        constexpr uint8_t select_code_set = 0xF0;
+        constexpr uint8_t identify = 0xF2;
+        constexpr uint8_t set_rate = 0xF3;
+        constexpr uint8_t enable = 0xF4;
+        constexpr uint8_t disable = 0xF5;
+        constexpr uint8_t set_defaults = 0xF6;
+        constexpr uint8_t resend = 0xFE;
+        constexpr uint8_t reset = 0xFF;
+        constexpr uint8_t acknowledge = 0xFA;
+        constexpr uint8_t test_passed = 0xAA;
+        constexpr uint8_t extended_code = 0xE0;
+        constexpr uint8_t release_code = 0xF0;
+        constexpr std::array<uint8_t, 2> keyboard_identity{0xAB, 0x83};
+
+        // What only a mouse is told.
+        constexpr uint8_t scale_one_to_one = 0xE6;
+        constexpr uint8_t scale_two_to_one = 0xE7;
+        constexpr uint8_t set_resolution = 0xE8;
+        constexpr uint8_t request_status = 0xE9;
+        constexpr uint8_t stream_mode = 0xEA;
+        constexpr uint8_t read_data = 0xEB;
+        constexpr uint8_t end_wrap_mode = 0xEC;
+        constexpr uint8_t wrap_mode = 0xEE;
+        constexpr uint8_t remote_mode = 0xF0;
+        constexpr uint8_t plain_mouse = 0x00;
+        constexpr uint8_t wheel_mouse = 0x03;
+        // The three rates in a row by which a driver asks a mouse to be one with a wheel.
+        constexpr std::array<uint8_t, 3> wheel_knock{200, 100, 80};
+
+        // The first byte of what a mouse reports: its buttons, a bit that is always set, and the signs of the two
+        // movements.
+        constexpr uint8_t left_button = 0x01;
+        constexpr uint8_t right_button = 0x02;
+        constexpr uint8_t middle_button = 0x04;
+        constexpr uint8_t report_mark = 0x08;
+        constexpr uint8_t moved_left = 0x10;
+        constexpr uint8_t moved_down = 0x20;
+        // And of its status: it reports by itself, and it scales two to one.
+        constexpr uint8_t status_reporting = 0x20;
+        constexpr uint8_t status_scaling = 0x10;
+        constexpr uint8_t status_remote = 0x40;
     }
 
     // The PCI bus of the machine: the configuration space of its devices behind the two ports of the first

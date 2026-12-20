@@ -115,17 +115,27 @@ With the services up - about thirty-five processes, among them the service hosts
 
 **Two starts, as on a PC.** On NTFS the packages are registered, twenty-two of them. The explorer of that first logon still gives up, once: it asks for the taskbar before the registration is through, the way a real Windows 11 fails when its packages are registered late. So the first start ends as a first start does. The machine got the power button of ACPI's fixed hardware (`--power-button`); Windows draws `Notifying services that Windows is shutting down`, shuts itself down and switches the machine off, and the disk is written to a file. The second start runs from that file (`--disk`).
 
+## A keyboard and a mouse
+
+A desktop nobody can touch is a picture. A PC of this kind has its keyboard and its mouse on the keyboard controller - two ports and two interrupt lines that have been where they are since the AT - and that is what the machine got: the controller with its commands, a keyboard that sends the codes of its keys, and a mouse that reports how far it was moved. The ACPI namespace names both.
+
+Windows needed nothing else. When the kernel configures the devices the namespace names, its driver database knows the two by their identifiers, and `i8042prt.sys` takes the controller: it resets the keyboard, resets the mouse, asks the mouse for its wheel - three sample rates in a row, the knock of a wheel mouse's driver - and has it report. From then on a pointer is in the middle of the screen.
+
+`--input` does something at the keyboard or the mouse once the run has come so far, and the pictures of the display show what Windows made of it. The mouse, moved forty counts to the right and thirty down, took the pointer along. A click with the right button opened the desktop's menu at the pointer, and Esc closed it. Windows+R opened the Run box; `cmd` and Enter in it started a command prompt, and `ver` there printed the version of Windows. The Windows key by itself did not open the Start menu in the time it was given, and why is not known yet.
+
+`--window` shows the display in a window while the run goes on, with the host's keyboard and mouse for the machine's. It is no fast machine: its processor is emulated in software, at some tens of millions of instructions a second.
+
 ## Where it stands
 
-The second start is a Windows that is set up: the logon after thirty-two billion instructions, the wallpaper and the recycle bin's icon after fifty-six, and after seventy-six the taskbar with the Start button, the search box, the notification area and the clock. The first start is some three hundred billion instructions and two hours and a quarter, the second three quarters of an hour. The partition has 54,000 files and 6.3 GiB, on a machine of 3 GiB; its files and its registry came from two installations, so the side-by-side versions, the class registrations and the list of the built-in packages in a copy of the `SOFTWARE` hive had to be set to the ones the files have.
+The second start is a Windows that is set up: the logon after thirty-two billion instructions, the wallpaper and the recycle bin's icon after fifty-six, and after eighty-four the taskbar with the Start button, the search box, the notification area and the clock. The first start is some three hundred billion instructions and two hours and a quarter, the second half an hour to the taskbar. The partition has 54,000 files and 6.3 GiB, on a machine of 3 GiB; its files and its registry came from two installations, so the side-by-side versions, the class registrations and the list of the built-in packages in a copy of the `SOFTWARE` hive had to be set to the ones the files have.
 
 <p align="center">
   <img src="windows-11-desktop.png" alt="The Windows 11 desktop on the emulated machine's display: the wallpaper, the recycle bin's icon, and the taskbar with the Start button, the search box, the notification area and the clock" width="768">
 </p>
 
-That picture is the machine's display, 1024 by 768, as `--dump-screen` wrote it after eighty-four billion instructions of the second start.
+That picture is the machine's display, 1024 by 768, as `--dump-screen` wrote it after eighty-four billion instructions of a second start.
 
-Nobody can use that desktop yet: the machine has a display, and neither a keyboard nor a mouse. What else is not there, so nobody has to find out: no TPM, no network, no SMBIOS, no real-time clock, one processor. Secure boot is a variable and images are not verified. The display is seen as picture files, every so many instructions or when the run is over. And none of Windows' files are part of Arctic: the partition is a directory you fill from an installation of your own.
+What is not there, so nobody has to find out: no TPM, no network, no SMBIOS, no real-time clock, one processor. Secure boot is a variable and images are not verified. The keyboard and the mouse are a PS/2 pair, and there is no USB. The display is seen as picture files, every so many instructions or when the run is over, or in a window. And none of Windows' files are part of Arctic: the partition is a directory you fill from an installation of your own.
 
 For the purpose the firmware has, this is the useful range: a bootkit is seen while the boot manager and the loader run, through the hand-over, and while the hypervisor, the kernel and the system above them run.
 
@@ -139,6 +149,6 @@ arctic.exe -s --processor amd samples\efi-test-app.efi
 arctic.exe -s samples\efi-hook-sample.efi
 ```
 
-The first asks the firmware and the machine for what a boot program gets and prints `PASS` or `FAIL` for each answer, 146 of them on the Intel processor and 123 on the AMD one; it is a small hypervisor as well. The whole account of the firmware, with every stage of Windows in more detail than here, is in [uefi-firmware.md](uefi-firmware.md).
+The first asks the firmware and the machine for what a boot program gets and prints `PASS` or `FAIL` for each answer, 153 of them on the Intel processor and 130 on the AMD one; it is a small hypervisor as well. The whole account of the firmware, with every stage of Windows in more detail than here, is in [uefi-firmware.md](uefi-firmware.md).
 
 Arctic is GPL-2.0. It is built on [Sogen](https://github.com/momo5502/sogen) by momo5502 and its contributors, and carries the custom Sogen build of [lauralex](https://github.com/lauralex).

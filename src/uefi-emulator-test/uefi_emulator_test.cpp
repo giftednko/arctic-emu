@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <span>
 
 namespace sogen::test
@@ -123,7 +124,7 @@ namespace sogen::test
         EXPECT_EQ(*run.status, uefi::success) << describe(run);
         EXPECT_NE(run.console.find("ALL PASSED"), std::string::npos) << describe(run);
         EXPECT_EQ(count_of(run.console, "FAIL: "), 0U) << describe(run);
-        EXPECT_EQ(count_of(run.console, "PASS: "), 146U);
+        EXPECT_EQ(count_of(run.console, "PASS: "), 153U);
         EXPECT_EQ(count_of(run.console, "child: original"), 2U);
 
         // The program hooks nothing and patches nothing, and the firmware says so.
@@ -132,9 +133,10 @@ namespace sogen::test
         EXPECT_EQ(std::ranges::count_if(run.observations, [](const auto& entry) { return entry.what == kind::image_loaded; }), 2);
         EXPECT_FALSE(run.boot_services_exited);
 
-        // It takes three interrupt vectors for its handlers - the breakpoint's, one for the APIC's timer and one for
-        // a line of the I/O APIC - and the firmware has seen each.
-        for (const auto* vector : {"interrupt vector 3", "interrupt vector 64", "interrupt vector 65"})
+        // It takes five interrupt vectors for its handlers - the breakpoint's, one for the APIC's timer, one for a
+        // line of the I/O APIC, and one each for the keyboard's line and the mouse's - and the firmware has seen each.
+        for (const auto* vector :
+             {"interrupt vector 3", "interrupt vector 64", "interrupt vector 65", "interrupt vector 66", "interrupt vector 67"})
         {
             const auto set = place_of(run, kind::interrupt_vector_set, vector);
             ASSERT_LT(set, run.observations.size()) << vector << "\n" << describe(run);
@@ -247,8 +249,8 @@ namespace sogen::test
         };
 
         for (const auto& [processor, answers, entry] :
-             {machine{.processor = x86_processor::intel, .answers = 146, .entry = "VMLAUNCH enters the guest"},
-              machine{.processor = x86_processor::amd, .answers = 123, .entry = "VMRUN enters the guest"}})
+             {machine{.processor = x86_processor::intel, .answers = 153, .entry = "VMLAUNCH enters the guest"},
+              machine{.processor = x86_processor::amd, .answers = 130, .entry = "VMRUN enters the guest"}})
         {
             const auto run = run_image("efi-test-app.efi", false, {}, processor);
             ASSERT_TRUE(run.status.has_value()) << entry << "\n" << describe(run);
@@ -1099,6 +1101,215 @@ namespace sogen::test
         for (size_t i = 1; i < told.size(); ++i)
         {
             EXPECT_GE(told[i] - told[i - 1], interval);
+        }
+    }
+
+    TEST(UefiEmulatorTest, WhatIsDoneAtTheKeyboardAndTheMouseReachesTheProgram)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        // With the load option "input" the test program waits, its processor halted, for keys and for the mouse.
+        // An input whose number of instructions never comes is done when nothing else can wake the machine, so
+        // each of these comes when the program waits for it.
+        const auto run_with = [](const std::string_view first_keys) {
+            using stroke = uefi_input::kind;
+            constexpr auto never = ~uint64_t{0};
+            auto settings = settings_for("efi-test-app.efi");
+            settings.load_options = u"input";
+            settings.input = {
+                {.at = never, .what = stroke::chord, .keys = std::string{first_keys}, .x = 0, .y = 0},
+                {.at = never, .what = stroke::chord, .keys = "right", .x = 0, .y = 0},
+                {.at = never, .what = stroke::key_down, .keys = "x", .x = 0, .y = 0},
+                {.at = never, .what = stroke::move, .keys = {}, .x = 5, .y = -3},
+                {.at = never, .what = stroke::click, .keys = "left", .x = 0, .y = 0},
+                {.at = never, .what = stroke::wheel, .keys = {}, .x = 1, .y = 0},
+                {.at = never, .what = stroke::text, .keys = "Hi!", .x = 0, .y = 0},
+                {.at = never, .what = stroke::chord, .keys = "up", .x = 0, .y = 0},
+            };
+            std::string console{};
+            uefi_emulator firmware{create_x86_64_emulator(), std::move(settings),
+                                   uefi_callbacks{.on_console = [&console](const std::string_view text) { console += text; }}};
+            firmware.log.disable_output(true);
+            firmware.start();
+            return console;
+        };
+
+        const auto plain = run_image("efi-test-app.efi");
+        const auto checks = count_of(plain.console, "PASS: ");
+        ASSERT_GT(checks, 0U);
+        ASSERT_EQ(count_of(plain.console, "FAIL: "), 0U);
+
+        const auto given = run_with("lshift+a");
+        EXPECT_EQ(count_of(given, "FAIL: "), 0U) << given;
+        EXPECT_EQ(count_of(given, "PASS: "), checks + 6) << given;
+        EXPECT_NE(given.find("ALL PASSED"), std::string::npos) << given;
+
+        // Another key than the one the program waits for, and of its answers the one about those keys is another.
+        const auto other = run_with("lshift+b");
+        EXPECT_EQ(count_of(other, "FAIL: "), 1U) << other;
+        EXPECT_EQ(count_of(other, "PASS: "), checks + 5) << other;
+        const auto failed = other.find("FAIL: ");
+        ASSERT_NE(failed, std::string::npos);
+        EXPECT_NE(other.substr(failed, other.find('\n', failed) - failed).find("keys pressed together"), std::string::npos);
+    }
+
+    TEST(UefiEmulatorTest, TheHostGivesTheMachineItsKeysAndItsMouse)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        // The test program waits as it does for the inputs of a run's settings, and here nothing is in the
+        // settings: each time the machine waits for what only a key or a movement can end, the host does the next
+        // of these at its keyboard and its mouse, as a person at a window would.
+        const auto plain = run_image("efi-test-app.efi");
+        const auto checks = count_of(plain.console, "PASS: ");
+        ASSERT_GT(checks, 0U);
+        ASSERT_EQ(count_of(plain.console, "FAIL: "), 0U);
+
+        std::string console{};
+        uefi_emulator* running{};
+        bool refused{};
+        const std::vector<std::function<void(uefi_emulator&)>> done_at_the_host{
+            [](uefi_emulator& machine) {
+                machine.set_key("lshift", true);
+                machine.set_key("a", true);
+                machine.set_key("a", false);
+                machine.set_key("lshift", false);
+            },
+            [](uefi_emulator& machine) {
+                machine.set_key("right", true);
+                machine.set_key("right", false);
+            },
+            [](uefi_emulator& machine) { machine.set_key("x", true); },
+            [](uefi_emulator& machine) {
+                machine.move_mouse(2, -1);
+                machine.move_mouse(3, -2);
+            },
+            [](uefi_emulator& machine) {
+                machine.set_mouse_button("left", true);
+                machine.set_mouse_button("left", false);
+            },
+            [](uefi_emulator& machine) { machine.turn_wheel(1); },
+            [](uefi_emulator& machine) {
+                for (const auto* key : {"h", "i", "1"})
+                {
+                    const auto shifted = std::string_view{key} != "i";
+                    if (shifted)
+                    {
+                        machine.set_key("shift", true);
+                    }
+                    machine.set_key(key, true);
+                    machine.set_key(key, false);
+                    if (shifted)
+                    {
+                        machine.set_key("shift", false);
+                    }
+                }
+            },
+            [&refused](uefi_emulator& machine) {
+                refused = !machine.set_key("no such key", true) && !machine.set_mouse_button("fourth", true);
+                machine.set_key("up", true);
+                machine.set_key("up", false);
+            },
+        };
+        size_t next{};
+        auto settings = settings_for("efi-test-app.efi");
+        settings.load_options = u"input";
+        uefi_callbacks callbacks{.on_console = [&console](const std::string_view text) { console += text; },
+                                 .on_poll =
+                                     [&] {
+                                         if (running == nullptr || !running->waits_for_input())
+                                         {
+                                             return;
+                                         }
+                                         if (next == done_at_the_host.size())
+                                         {
+                                             running->stop("The program waits for more than the host has to give");
+                                             return;
+                                         }
+                                         done_at_the_host[next++](*running);
+                                     }};
+        uefi_emulator firmware{create_x86_64_emulator(), std::move(settings), std::move(callbacks)};
+        running = &firmware;
+        firmware.log.disable_output(true);
+        firmware.start();
+
+        EXPECT_EQ(next, done_at_the_host.size());
+        EXPECT_TRUE(refused);
+        EXPECT_EQ(count_of(console, "FAIL: "), 0U) << console << firmware.stop_reason();
+        EXPECT_EQ(count_of(console, "PASS: "), checks + 6) << console << firmware.stop_reason();
+        EXPECT_NE(console.find("ALL PASSED"), std::string::npos) << firmware.stop_reason();
+    }
+
+    TEST(UefiEmulatorTest, TheHostIsLookedAfterBetweenTheStretchesOfARun)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        // A stretch of the run is no longer than the interval asked for, so between two of the progress reports,
+        // which are ten intervals apart, the host is called ten times at least.
+        constexpr uint64_t interval = 100'000;
+        constexpr size_t stretches = 10;
+        auto settings = settings_for("efi-test-app.efi");
+        settings.poll_interval = interval;
+        settings.progress_interval = stretches * interval;
+        size_t polls{};
+        std::vector<size_t> polls_at_report{};
+        uefi_callbacks callbacks{.on_console = [](const std::string_view) {},
+                                 .on_progress = [&](const uint64_t) { polls_at_report.push_back(polls); },
+                                 .on_poll = [&polls] { ++polls; }};
+        uefi_emulator firmware{create_x86_64_emulator(), std::move(settings), std::move(callbacks)};
+        firmware.log.disable_output(true);
+        firmware.start();
+
+        ASSERT_GT(polls_at_report.size(), 1U);
+        for (size_t i = 1; i < polls_at_report.size(); ++i)
+        {
+            EXPECT_GE(polls_at_report[i] - polls_at_report[i - 1], stretches) << i;
+        }
+        EXPECT_EQ(firmware.exit_status(), std::optional<uefi::status>{uefi::success});
+    }
+
+    TEST(UefiEmulatorTest, AnInputIsReadAsACommandLineHasIt)
+    {
+        using stroke = uefi_input::kind;
+        const auto chord = parse_uefi_input("80000000000 key ctrl+alt+delete");
+        EXPECT_EQ(chord.at, 80'000'000'000U);
+        EXPECT_EQ(chord.what, stroke::chord);
+        EXPECT_EQ(chord.keys, "ctrl+alt+delete");
+
+        const auto text = parse_uefi_input("7 type two words");
+        EXPECT_EQ(text.at, 7U);
+        EXPECT_EQ(text.what, stroke::text);
+        EXPECT_EQ(text.keys, "two words");
+
+        const auto move = parse_uefi_input("9 move 40 -12");
+        EXPECT_EQ(move.what, stroke::move);
+        EXPECT_EQ(move.x, 40);
+        EXPECT_EQ(move.y, -12);
+
+        const auto wheel = parse_uefi_input("9 wheel -2");
+        EXPECT_EQ(wheel.what, stroke::wheel);
+        EXPECT_EQ(wheel.x, -2);
+
+        EXPECT_EQ(parse_uefi_input("1 click middle").what, stroke::click);
+        EXPECT_EQ(parse_uefi_input("1 click middle").keys, "middle");
+        EXPECT_EQ(parse_uefi_input("1 button-down left").what, stroke::button_down);
+        EXPECT_EQ(parse_uefi_input("1 button-up left").what, stroke::button_up);
+        EXPECT_EQ(parse_uefi_input("1 press f12").what, stroke::key_down);
+        EXPECT_EQ(parse_uefi_input("1 release shift").what, stroke::key_up);
+
+        for (const auto* refused : {"key a", "5", "5 dance", "5 key", "5 key nokey", "5 key a b", "5 move 3", "5 move 3 x", "5 wheel",
+                                    "5 wheel 1 2", "5 click fourth", "5 type caf\xC3\xA9"})
+        {
+            EXPECT_THROW(parse_uefi_input(refused), std::runtime_error) << refused;
         }
     }
 

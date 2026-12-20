@@ -1,0 +1,1178 @@
+#include "uefi_internal.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cstdlib>
+#include <ranges>
+#include <thread>
+
+// The keyboard and the mouse of the machine: the keyboard controller of a PC behind its two ports, on its first port
+// a keyboard that sends the codes of its keys in the second set, as a PS/2 keyboard does, and on its second a PS/2
+// mouse, which is one with a wheel once a driver has asked it to be. What is done at them comes from the run's
+// settings, each input when the program has run for its number of instructions, or from the host while the run goes
+// on. While the boot services are there, the firmware reads the keyboard for its console.
+
+namespace sogen
+{
+    namespace
+    {
+        namespace reg = uefi::input;
+
+        constexpr uint64_t millisecond = 1'000'000;
+
+        struct key
+        {
+            std::string_view name{};
+            uint8_t first_set{};
+            uint8_t second_set{};
+            // The code comes behind 0xE0.
+            bool extended{};
+            char16_t plain{};
+            char16_t shifted{};
+            // The scan code EFI has for a key that is no character.
+            uint16_t scan{};
+        };
+
+        constexpr std::array keys{
+            key{"esc", 0x01, 0x76, false, 0, 0, 0x17},
+            key{"1", 0x02, 0x16, false, u'1', u'!'},
+            key{"2", 0x03, 0x1E, false, u'2', u'@'},
+            key{"3", 0x04, 0x26, false, u'3', u'#'},
+            key{"4", 0x05, 0x25, false, u'4', u'$'},
+            key{"5", 0x06, 0x2E, false, u'5', u'%'},
+            key{"6", 0x07, 0x36, false, u'6', u'^'},
+            key{"7", 0x08, 0x3D, false, u'7', u'&'},
+            key{"8", 0x09, 0x3E, false, u'8', u'*'},
+            key{"9", 0x0A, 0x46, false, u'9', u'('},
+            key{"0", 0x0B, 0x45, false, u'0', u')'},
+            key{"minus", 0x0C, 0x4E, false, u'-', u'_'},
+            key{"equals", 0x0D, 0x55, false, u'=', u'+'},
+            key{"backspace", 0x0E, 0x66, false, u'\b', u'\b'},
+            key{"tab", 0x0F, 0x0D, false, u'\t', u'\t'},
+            key{"q", 0x10, 0x15, false, u'q', u'Q'},
+            key{"w", 0x11, 0x1D, false, u'w', u'W'},
+            key{"e", 0x12, 0x24, false, u'e', u'E'},
+            key{"r", 0x13, 0x2D, false, u'r', u'R'},
+            key{"t", 0x14, 0x2C, false, u't', u'T'},
+            key{"y", 0x15, 0x35, false, u'y', u'Y'},
+            key{"u", 0x16, 0x3C, false, u'u', u'U'},
+            key{"i", 0x17, 0x43, false, u'i', u'I'},
+            key{"o", 0x18, 0x44, false, u'o', u'O'},
+            key{"p", 0x19, 0x4D, false, u'p', u'P'},
+            key{"lbracket", 0x1A, 0x54, false, u'[', u'{'},
+            key{"rbracket", 0x1B, 0x5B, false, u']', u'}'},
+            key{"enter", 0x1C, 0x5A, false, u'\r', u'\r'},
+            key{"lctrl", 0x1D, 0x14, false},
+            key{"a", 0x1E, 0x1C, false, u'a', u'A'},
+            key{"s", 0x1F, 0x1B, false, u's', u'S'},
+            key{"d", 0x20, 0x23, false, u'd', u'D'},
+            key{"f", 0x21, 0x2B, false, u'f', u'F'},
+            key{"g", 0x22, 0x34, false, u'g', u'G'},
+            key{"h", 0x23, 0x33, false, u'h', u'H'},
+            key{"j", 0x24, 0x3B, false, u'j', u'J'},
+            key{"k", 0x25, 0x42, false, u'k', u'K'},
+            key{"l", 0x26, 0x4B, false, u'l', u'L'},
+            key{"semicolon", 0x27, 0x4C, false, u';', u':'},
+            key{"quote", 0x28, 0x52, false, u'\'', u'"'},
+            key{"grave", 0x29, 0x0E, false, u'`', u'~'},
+            key{"lshift", 0x2A, 0x12, false},
+            key{"backslash", 0x2B, 0x5D, false, u'\\', u'|'},
+            key{"z", 0x2C, 0x1A, false, u'z', u'Z'},
+            key{"x", 0x2D, 0x22, false, u'x', u'X'},
+            key{"c", 0x2E, 0x21, false, u'c', u'C'},
+            key{"v", 0x2F, 0x2A, false, u'v', u'V'},
+            key{"b", 0x30, 0x32, false, u'b', u'B'},
+            key{"n", 0x31, 0x31, false, u'n', u'N'},
+            key{"m", 0x32, 0x3A, false, u'm', u'M'},
+            key{"comma", 0x33, 0x41, false, u',', u'<'},
+            key{"period", 0x34, 0x49, false, u'.', u'>'},
+            key{"slash", 0x35, 0x4A, false, u'/', u'?'},
+            key{"rshift", 0x36, 0x59, false},
+            key{"kpstar", 0x37, 0x7C, false, u'*', u'*'},
+            key{"lalt", 0x38, 0x11, false},
+            key{"space", 0x39, 0x29, false, u' ', u' '},
+            key{"capslock", 0x3A, 0x58, false},
+            key{"f1", 0x3B, 0x05, false, 0, 0, 0x0B},
+            key{"f2", 0x3C, 0x06, false, 0, 0, 0x0C},
+            key{"f3", 0x3D, 0x04, false, 0, 0, 0x0D},
+            key{"f4", 0x3E, 0x0C, false, 0, 0, 0x0E},
+            key{"f5", 0x3F, 0x03, false, 0, 0, 0x0F},
+            key{"f6", 0x40, 0x0B, false, 0, 0, 0x10},
+            key{"f7", 0x41, 0x83, false, 0, 0, 0x11},
+            key{"f8", 0x42, 0x0A, false, 0, 0, 0x12},
+            key{"f9", 0x43, 0x01, false, 0, 0, 0x13},
+            key{"f10", 0x44, 0x09, false, 0, 0, 0x14},
+            key{"numlock", 0x45, 0x77, false},
+            key{"scrolllock", 0x46, 0x7E, false},
+            key{"kp7", 0x47, 0x6C, false},
+            key{"kp8", 0x48, 0x75, false},
+            key{"kp9", 0x49, 0x7D, false},
+            key{"kpminus", 0x4A, 0x7B, false, u'-', u'-'},
+            key{"kp4", 0x4B, 0x6B, false},
+            key{"kp5", 0x4C, 0x73, false},
+            key{"kp6", 0x4D, 0x74, false},
+            key{"kpplus", 0x4E, 0x79, false, u'+', u'+'},
+            key{"kp1", 0x4F, 0x69, false},
+            key{"kp2", 0x50, 0x72, false},
+            key{"kp3", 0x51, 0x7A, false},
+            key{"kp0", 0x52, 0x70, false},
+            key{"kpperiod", 0x53, 0x71, false},
+            key{"f11", 0x57, 0x78, false, 0, 0, 0x15},
+            key{"f12", 0x58, 0x07, false, 0, 0, 0x16},
+            key{"kpenter", 0x1C, 0x5A, true, u'\r', u'\r'},
+            key{"rctrl", 0x1D, 0x14, true},
+            key{"kpslash", 0x35, 0x4A, true, u'/', u'/'},
+            key{"printscreen", 0x37, 0x7C, true},
+            key{"ralt", 0x38, 0x11, true},
+            key{"home", 0x47, 0x6C, true, 0, 0, 0x05},
+            key{"up", 0x48, 0x75, true, 0, 0, 0x01},
+            key{"pgup", 0x49, 0x7D, true, 0, 0, 0x09},
+            key{"left", 0x4B, 0x6B, true, 0, 0, 0x04},
+            key{"right", 0x4D, 0x74, true, 0, 0, 0x03},
+            key{"end", 0x4F, 0x69, true, 0, 0, 0x06},
+            key{"down", 0x50, 0x72, true, 0, 0, 0x02},
+            key{"pgdn", 0x51, 0x7A, true, 0, 0, 0x0A},
+            key{"insert", 0x52, 0x70, true, 0, 0, 0x07},
+            key{"delete", 0x53, 0x71, true, 0, 0, 0x08},
+            key{"lwin", 0x5B, 0x1F, true},
+            key{"rwin", 0x5C, 0x27, true},
+            key{"menu", 0x5D, 0x2F, true},
+        };
+
+        constexpr std::array<std::pair<std::string_view, std::string_view>, 10> other_names{{
+            {"ctrl", "lctrl"},
+            {"shift", "lshift"},
+            {"alt", "lalt"},
+            {"win", "lwin"},
+            {"escape", "esc"},
+            {"return", "enter"},
+            {"del", "delete"},
+            {"ins", "insert"},
+            {"pageup", "pgup"},
+            {"pagedown", "pgdn"},
+        }};
+
+        // What the controller makes of a code of the second set where it translates: the code of the first set (IBM
+        // Personal Computer AT Technical Reference, the keyboard controller's translation).
+        constexpr std::array<uint8_t, 0x80> first_set_of{
+            0xFF, 0x43, 0x41, 0x3F, 0x3D, 0x3B, 0x3C, 0x58, 0x64, 0x44, 0x42, 0x40, 0x3E, 0x0F, 0x29, 0x59, 0x65, 0x38, 0x2A,
+            0x70, 0x1D, 0x10, 0x02, 0x5A, 0x66, 0x71, 0x2C, 0x1F, 0x1E, 0x11, 0x03, 0x5B, 0x67, 0x2E, 0x2D, 0x20, 0x12, 0x05,
+            0x04, 0x5C, 0x68, 0x39, 0x2F, 0x21, 0x14, 0x13, 0x06, 0x5D, 0x69, 0x31, 0x30, 0x23, 0x22, 0x15, 0x07, 0x5E, 0x6A,
+            0x72, 0x32, 0x24, 0x16, 0x08, 0x09, 0x5F, 0x6B, 0x33, 0x25, 0x17, 0x18, 0x0B, 0x0A, 0x60, 0x6C, 0x34, 0x35, 0x26,
+            0x27, 0x19, 0x0C, 0x61, 0x6D, 0x73, 0x28, 0x74, 0x1A, 0x0D, 0x62, 0x6E, 0x3A, 0x36, 0x1C, 0x1B, 0x75, 0x2B, 0x63,
+            0x76, 0x55, 0x56, 0x77, 0x78, 0x79, 0x7A, 0x0E, 0x7B, 0x7C, 0x4F, 0x7D, 0x4B, 0x47, 0x7E, 0x7F, 0x6F, 0x52, 0x53,
+            0x50, 0x4C, 0x4D, 0x48, 0x01, 0x45, 0x57, 0x4E, 0x51, 0x4A, 0x37, 0x49, 0x46, 0x54,
+        };
+
+        constexpr uint8_t translated(const uint8_t code)
+        {
+            constexpr uint8_t seventh_function_key = 0x83;
+            constexpr uint8_t system_request = 0x84;
+            if (code < first_set_of.size())
+            {
+                return first_set_of[code];
+            }
+            return code == seventh_function_key ? uint8_t{0x41} : code == system_request ? uint8_t{0x54} : code;
+        }
+
+        // The table of the keys and the table of the controller say the same of every key.
+        static_assert(std::ranges::all_of(keys, [](const key& entry) { return translated(entry.second_set) == entry.first_set; }));
+
+        constexpr std::optional<size_t> find_key(std::string_view name)
+        {
+            for (const auto& [other, own] : other_names)
+            {
+                if (name == other)
+                {
+                    name = own;
+                }
+            }
+            const auto found = std::ranges::find(keys, name, &key::name);
+            return found == keys.end() ? std::nullopt : std::optional<size_t>{static_cast<size_t>(found - keys.begin())};
+        }
+
+        constexpr auto left_shift_key = *find_key("lshift");
+        constexpr auto right_shift_key = *find_key("rshift");
+        constexpr auto capitals_key = *find_key("capslock");
+
+        // The keys a chord names, with a plus between them.
+        std::vector<size_t> keys_of(std::string_view chord)
+        {
+            std::vector<size_t> result{};
+            while (!chord.empty())
+            {
+                const auto plus = chord.find('+', 1);
+                const auto name = chord.substr(0, plus);
+                const auto found = find_key(name);
+                if (!found)
+                {
+                    throw std::runtime_error("The keyboard has no key \"" + std::string{name} + "\"");
+                }
+                result.push_back(*found);
+                chord.remove_prefix(plus == std::string_view::npos ? chord.size() : plus + 1);
+            }
+            if (result.empty())
+            {
+                throw std::runtime_error("An input of keys names no key");
+            }
+            return result;
+        }
+
+        // The key that types a character, and whether shift is held for it.
+        std::optional<std::pair<size_t, bool>> key_for(const char character)
+        {
+            const auto wanted = character == '\n' ? u'\r' : static_cast<char16_t>(static_cast<unsigned char>(character));
+            for (size_t i = 0; i < keys.size(); ++i)
+            {
+                if (!keys[i].extended && keys[i].plain != 0 && (keys[i].plain == wanted || keys[i].shifted == wanted))
+                {
+                    return std::pair{i, keys[i].plain != wanted};
+                }
+            }
+            return std::nullopt;
+        }
+
+        std::optional<uint8_t> button_of(const std::string_view name)
+        {
+            if (name == "left")
+            {
+                return reg::left_button;
+            }
+            if (name == "right")
+            {
+                return reg::right_button;
+            }
+            return name == "middle" ? std::optional<uint8_t>{reg::middle_button} : std::nullopt;
+        }
+
+        void check_input(const uefi_input& action)
+        {
+            using kind = uefi_input::kind;
+            switch (action.what)
+            {
+            case kind::chord:
+            case kind::key_down:
+            case kind::key_up:
+                keys_of(action.keys);
+                break;
+            case kind::text:
+                for (const auto character : action.keys)
+                {
+                    if (!key_for(character))
+                    {
+                        throw std::runtime_error("No key of the keyboard types the character with the code " +
+                                                 std::to_string(static_cast<unsigned char>(character)));
+                    }
+                }
+                break;
+            case kind::click:
+            case kind::button_down:
+            case kind::button_up:
+                if (!button_of(action.keys))
+                {
+                    throw std::runtime_error("The mouse has no button \"" + action.keys + "\": it has left, right and middle");
+                }
+                break;
+            case kind::move:
+            case kind::wheel:
+                break;
+            }
+        }
+
+        // The delay and the period of a held key, as the keyboard's command for them counts: a quarter of a second
+        // and its multiples, and 1/240 of a second times a number of two parts.
+        uint64_t repeat_delay(const uint8_t rate)
+        {
+            return (uint64_t{(rate >> 5) & 3U} + 1) * 250 * millisecond;
+        }
+
+        uint64_t repeat_period(const uint8_t rate)
+        {
+            constexpr uint64_t unit = 4'166'667;
+            return (8 + (rate & 7U)) * (uint64_t{1} << ((rate >> 3) & 3U)) * unit;
+        }
+
+        // What a mouse says of itself: the buttons with the signs, the two movements, and the wheel where it has one.
+        // A movement of more than a byte holds goes into what it says next.
+        std::vector<uint8_t> take_report(uefi_emulator::impl::mouse_device& mouse)
+        {
+            constexpr int32_t furthest = 255;
+            const auto right = std::clamp(mouse.right, -furthest, furthest);
+            const auto up = std::clamp(mouse.up, -furthest, furthest);
+            mouse.right -= right;
+            mouse.up -= up;
+            std::vector<uint8_t> report{
+                static_cast<uint8_t>(reg::report_mark | mouse.buttons | (right < 0 ? reg::moved_left : 0) | (up < 0 ? reg::moved_down : 0)),
+                static_cast<uint8_t>(right),
+                static_cast<uint8_t>(up),
+            };
+            if (mouse.identity == reg::wheel_mouse)
+            {
+                const auto turned = std::clamp(mouse.turned, -8, 7);
+                mouse.turned -= turned;
+                report.push_back(static_cast<uint8_t>(turned));
+            }
+            else
+            {
+                mouse.turned = 0;
+            }
+            return report;
+        }
+
+        template <typename T>
+        std::optional<T> number_of(const std::string_view text)
+        {
+            T value{};
+            const auto* end = text.data() + text.size();
+            const auto [last, error] = std::from_chars(text.data(), end, value);
+            return error == std::errc{} && last == end ? std::optional<T>{value} : std::nullopt;
+        }
+
+        std::string_view take_word(std::string_view& text)
+        {
+            text.remove_prefix(std::min(text.find_first_not_of(' '), text.size()));
+            const auto word = text.substr(0, text.find(' '));
+            text.remove_prefix(word.size());
+            return word;
+        }
+    }
+
+    uefi_input parse_uefi_input(const std::string_view text)
+    {
+        using kind = uefi_input::kind;
+        static constexpr std::array<std::pair<std::string_view, kind>, 9> verbs{{
+            {"key", kind::chord},
+            {"press", kind::key_down},
+            {"release", kind::key_up},
+            {"type", kind::text},
+            {"move", kind::move},
+            {"click", kind::click},
+            {"button-down", kind::button_down},
+            {"button-up", kind::button_up},
+            {"wheel", kind::wheel},
+        }};
+        const auto refuse = [text](const std::string_view why) {
+            throw std::runtime_error("The input \"" + std::string{text} + "\" " + std::string{why} +
+                                     ": an input is a number of instructions, what is done, and with what, as in "
+                                     "\"80000000000 key win+r\", \"81000000000 type notepad\" or \"82000000000 move 40 -12\"");
+        };
+
+        auto rest = text;
+        const auto at = number_of<uint64_t>(take_word(rest));
+        const auto verb = take_word(rest);
+        const auto named = std::ranges::find(verbs, verb, &std::pair<std::string_view, kind>::first);
+        if (!at || named == verbs.end())
+        {
+            refuse(at ? "names nothing that can be done" : "does not begin with a number");
+        }
+
+        uefi_input action{.at = *at, .what = named->second, .keys = {}, .x = 0, .y = 0};
+        if (action.what == kind::text)
+        {
+            // The text is all that follows the one space behind the word.
+            action.keys = rest.substr(std::min<size_t>(1, rest.size()));
+        }
+        else if (action.what == kind::move || action.what == kind::wheel)
+        {
+            const auto first = number_of<int32_t>(take_word(rest));
+            const auto second = action.what == kind::move ? number_of<int32_t>(take_word(rest)) : std::optional<int32_t>{0};
+            if (!first || !second || !take_word(rest).empty())
+            {
+                refuse(action.what == kind::move ? "does not say how far to the right and how far down" : "does not say how many notches");
+            }
+            action.x = *first;
+            action.y = *second;
+        }
+        else
+        {
+            action.keys = take_word(rest);
+            if (!take_word(rest).empty())
+            {
+                refuse("has more behind it than it takes");
+            }
+        }
+        check_input(action);
+        return action;
+    }
+
+    // --[ The controller ]--------------------------------------------------------------------------------------------
+
+    void uefi_emulator::impl::pass_input_on()
+    {
+        auto& unit = this->input;
+        if (unit.mouse.bytes.empty())
+        {
+            this->report_mouse(false);
+        }
+
+        while (!unit.output)
+        {
+            if (!unit.keyboard.bytes.empty() && (unit.configuration & reg::keyboard_disabled) == 0)
+            {
+                auto byte = unit.keyboard.bytes.front();
+                unit.keyboard.bytes.pop_front();
+                if ((unit.configuration & reg::translation) != 0)
+                {
+                    // The code that says a key was let go becomes the highest bit of the key's code.
+                    if (byte == reg::release_code)
+                    {
+                        unit.release_seen = true;
+                        continue;
+                    }
+                    byte = static_cast<uint8_t>(translated(byte) | (std::exchange(unit.release_seen, false) ? 0x80 : 0));
+                }
+                unit.output = byte;
+                unit.output_is_mouse = false;
+            }
+            else if (!unit.mouse.bytes.empty() && (unit.configuration & reg::mouse_disabled) == 0)
+            {
+                unit.output = unit.mouse.bytes.front();
+                unit.mouse.bytes.pop_front();
+                unit.output_is_mouse = true;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        const auto waits = unit.output.has_value();
+        this->set_interrupt_level(reg::keyboard_line,
+                                  waits && !unit.output_is_mouse && (unit.configuration & reg::keyboard_interrupts) != 0);
+        this->set_interrupt_level(reg::mouse_line, waits && unit.output_is_mouse && (unit.configuration & reg::mouse_interrupts) != 0);
+    }
+
+    uint8_t uefi_emulator::impl::read_input_port(const uint16_t port)
+    {
+        auto& unit = this->input;
+        if (port == reg::command_port)
+        {
+            return static_cast<uint8_t>(reg::keyboard_unlocked | (unit.output ? reg::output_full : 0) |
+                                        (unit.output && unit.output_is_mouse ? reg::output_from_mouse : 0) |
+                                        ((unit.configuration & reg::passed_self_test) != 0 ? reg::system_flag : 0) |
+                                        (unit.command_written ? reg::command_written : 0));
+        }
+
+        // With nothing waiting, the byte that was read last is read again.
+        unit.last_output = unit.output.value_or(unit.last_output);
+        unit.output.reset();
+        this->set_interrupt_level(reg::keyboard_line, false);
+        this->set_interrupt_level(reg::mouse_line, false);
+        this->pass_input_on();
+        return unit.last_output;
+    }
+
+    void uefi_emulator::impl::write_input_port(const uint16_t port, const uint8_t value)
+    {
+        auto& unit = this->input;
+        // What the controller says itself takes the place of what waited to be read.
+        const auto answer = [&](const uint8_t byte, const bool as_mouse = false) {
+            this->set_interrupt_level(reg::keyboard_line, false);
+            this->set_interrupt_level(reg::mouse_line, false);
+            unit.output = byte;
+            unit.output_is_mouse = as_mouse;
+        };
+        const auto reset_machine = [this] {
+            this->fail("The program reset the machine at " + this->describe_address(this->emu.read_instruction_pointer()) +
+                       ": through the reset line of the keyboard controller");
+        };
+
+        if (port == reg::command_port)
+        {
+            unit.command_written = true;
+            unit.expects = 0;
+            switch (value)
+            {
+            case reg::read_configuration:
+                answer(unit.configuration);
+                break;
+            case reg::write_configuration:
+            case reg::write_output_lines:
+            case reg::write_keyboard_output:
+            case reg::write_mouse_output:
+            case reg::write_to_mouse:
+                unit.expects = value;
+                break;
+            case reg::disable_mouse:
+                unit.configuration |= reg::mouse_disabled;
+                break;
+            case reg::enable_mouse:
+                unit.configuration &= static_cast<uint8_t>(~reg::mouse_disabled);
+                break;
+            case reg::test_mouse_port:
+            case reg::test_keyboard_port:
+                answer(0);
+                break;
+            case reg::self_test:
+                unit.configuration |= reg::passed_self_test;
+                answer(reg::self_test_passed);
+                break;
+            case reg::disable_keyboard:
+                unit.configuration |= reg::keyboard_disabled;
+                break;
+            case reg::enable_keyboard:
+                unit.configuration &= static_cast<uint8_t>(~reg::keyboard_disabled);
+                break;
+            case reg::read_input_lines:
+                answer(reg::keyboard_not_inhibited);
+                break;
+            case reg::read_output_lines:
+                answer(static_cast<uint8_t>(reg::reset_line | reg::address_line_20 | (unit.output && !unit.output_is_mouse ? 0x10 : 0) |
+                                            (unit.output && unit.output_is_mouse ? 0x20 : 0)));
+                break;
+            case reg::pulse_reset:
+                reset_machine();
+                break;
+            default:
+                // The other pulses of the output lines leave the reset line alone.
+                if (value < 0xF0 && unit.unknown_commands.insert(value).second)
+                {
+                    this->log.print(color::dark_gray, "UEFI: %s gave the keyboard controller the command 0x%X, which it does not have\n",
+                                    this->describe_address(this->emu.read_instruction_pointer()).c_str(), value);
+                }
+                break;
+            }
+            this->pass_input_on();
+            return;
+        }
+
+        unit.command_written = false;
+        switch (std::exchange(unit.expects, uint8_t{0}))
+        {
+        case reg::write_configuration:
+            unit.configuration = value & reg::configuration_bits;
+            break;
+        case reg::write_output_lines:
+            if ((value & reg::reset_line) == 0)
+            {
+                reset_machine();
+            }
+            break;
+        case reg::write_keyboard_output:
+            answer(value);
+            break;
+        case reg::write_mouse_output:
+            answer(value, true);
+            break;
+        case reg::write_to_mouse:
+            this->command_mouse(value);
+            break;
+        default:
+            this->command_keyboard(value);
+            break;
+        }
+        this->pass_input_on();
+    }
+
+    // --[ The keyboard ]----------------------------------------------------------------------------------------------
+
+    void uefi_emulator::impl::command_keyboard(const uint8_t value)
+    {
+        auto& board = this->input.keyboard;
+        // An answer goes out before the codes of keys that still wait.
+        const auto answer = [&board](const std::initializer_list<uint8_t> bytes) { board.bytes.insert(board.bytes.begin(), bytes); };
+        const auto defaults = [&board] {
+            board.bytes.clear();
+            board.code_set = 2;
+            board.rate = keyboard_device{}.rate;
+            board.held.reset();
+        };
+
+        switch (std::exchange(board.expects, uint8_t{0}))
+        {
+        case reg::set_lights:
+            board.lights = value & 7;
+            answer({reg::acknowledge});
+            return;
+        case reg::select_code_set:
+            if (value == 0)
+            {
+                answer({reg::acknowledge, board.code_set});
+            }
+            else if (value <= 2)
+            {
+                board.code_set = value;
+                answer({reg::acknowledge});
+            }
+            else
+            {
+                answer({reg::resend});
+            }
+            return;
+        case reg::set_rate:
+            board.rate = value & 0x7F;
+            answer({reg::acknowledge});
+            return;
+        default:
+            break;
+        }
+
+        switch (value)
+        {
+        case reg::set_lights:
+        case reg::select_code_set:
+        case reg::set_rate:
+            board.expects = value;
+            answer({reg::acknowledge});
+            break;
+        case reg::echo:
+            answer({reg::echo});
+            break;
+        case reg::identify:
+            answer({reg::acknowledge, reg::keyboard_identity[0], reg::keyboard_identity[1]});
+            break;
+        case reg::enable:
+            board.scanning = true;
+            answer({reg::acknowledge});
+            this->log.info("UEFI: %s has the keyboard send its keys\n",
+                           this->describe_address(this->emu.read_instruction_pointer()).c_str());
+            break;
+        case reg::disable:
+            defaults();
+            board.scanning = false;
+            answer({reg::acknowledge});
+            break;
+        case reg::set_defaults:
+            defaults();
+            answer({reg::acknowledge});
+            break;
+        case reg::reset:
+            defaults();
+            board.scanning = true;
+            board.lights = 0;
+            answer({reg::acknowledge, reg::test_passed});
+            this->log.info("UEFI: %s reset the keyboard\n", this->describe_address(this->emu.read_instruction_pointer()).c_str());
+            break;
+        case reg::resend:
+            answer({this->input.last_output});
+            break;
+        default:
+            answer({reg::resend});
+            break;
+        }
+    }
+
+    void uefi_emulator::impl::press_key(const size_t key, const bool down, const bool repeated)
+    {
+        auto& board = this->input.keyboard;
+        if (!repeated)
+        {
+            if (down)
+            {
+                board.held = key;
+                board.repeats_at = this->machine_time() + repeat_delay(board.rate);
+            }
+            else if (board.held == key)
+            {
+                board.held.reset();
+            }
+        }
+        if (!board.scanning)
+        {
+            return;
+        }
+
+        const auto& pressed = keys.at(key);
+        std::array<uint8_t, 3> code{};
+        size_t length{};
+        if (pressed.extended)
+        {
+            code[length++] = reg::extended_code;
+        }
+        if (board.code_set == 1)
+        {
+            code[length++] = static_cast<uint8_t>(pressed.first_set | (down ? 0 : 0x80));
+        }
+        else
+        {
+            if (!down)
+            {
+                code[length++] = reg::release_code;
+            }
+            code[length++] = pressed.second_set;
+        }
+
+        // A keyboard holds sixteen bytes; a key that does not fit is lost.
+        constexpr size_t room = 16;
+        if (board.bytes.size() + length <= room)
+        {
+            board.bytes.insert(board.bytes.end(), code.begin(), code.begin() + static_cast<std::ptrdiff_t>(length));
+            this->pass_input_on();
+        }
+    }
+
+    // --[ The mouse ]-------------------------------------------------------------------------------------------------
+
+    void uefi_emulator::impl::command_mouse(const uint8_t value)
+    {
+        auto& mouse = this->input.mouse;
+        const auto answer = [&mouse](const std::initializer_list<uint8_t> bytes) { mouse.bytes.insert(mouse.bytes.begin(), bytes); };
+        const auto defaults = [&mouse] {
+            const mouse_device fresh{};
+            mouse.reporting = false;
+            mouse.remote = false;
+            mouse.wraps = false;
+            mouse.scales = false;
+            mouse.rate = fresh.rate;
+            mouse.resolution = fresh.resolution;
+            mouse.right = 0;
+            mouse.up = 0;
+            mouse.turned = 0;
+        };
+        const auto place = [this] { return this->describe_address(this->emu.read_instruction_pointer()); };
+
+        // A mouse that wraps sends back what it is sent, until it is told to stop or is reset.
+        if (mouse.wraps && value != reg::reset && value != reg::end_wrap_mode)
+        {
+            answer({value});
+            return;
+        }
+
+        switch (std::exchange(mouse.expects, uint8_t{0}))
+        {
+        case reg::set_rate:
+            mouse.rate = value;
+            mouse.last_rates = {mouse.last_rates[1], mouse.last_rates[2], value};
+            if (mouse.last_rates == reg::wheel_knock && mouse.identity != reg::wheel_mouse)
+            {
+                mouse.identity = reg::wheel_mouse;
+                this->log.info("UEFI: %s asked the mouse for its wheel\n", place().c_str());
+            }
+            answer({reg::acknowledge});
+            return;
+        case reg::set_resolution:
+            mouse.resolution = value & 3;
+            answer({reg::acknowledge});
+            return;
+        default:
+            break;
+        }
+
+        switch (value)
+        {
+        case reg::scale_one_to_one:
+        case reg::scale_two_to_one:
+            mouse.scales = value == reg::scale_two_to_one;
+            answer({reg::acknowledge});
+            break;
+        case reg::set_resolution:
+        case reg::set_rate:
+            mouse.expects = value;
+            answer({reg::acknowledge});
+            break;
+        case reg::request_status:
+            answer({reg::acknowledge,
+                    static_cast<uint8_t>((mouse.remote ? reg::status_remote : 0) | (mouse.reporting ? reg::status_reporting : 0) |
+                                         (mouse.scales ? reg::status_scaling : 0) | ((mouse.buttons & reg::left_button) != 0 ? 4 : 0) |
+                                         ((mouse.buttons & reg::middle_button) != 0 ? 2 : 0) |
+                                         ((mouse.buttons & reg::right_button) != 0 ? 1 : 0)),
+                    mouse.resolution, mouse.rate});
+            break;
+        case reg::stream_mode:
+        case reg::remote_mode:
+            mouse.remote = value == reg::remote_mode;
+            answer({reg::acknowledge});
+            break;
+        case reg::read_data: {
+            const auto report = take_report(mouse);
+            mouse.bytes.insert(mouse.bytes.begin(), report.begin(), report.end());
+            answer({reg::acknowledge});
+            break;
+        }
+        case reg::end_wrap_mode:
+        case reg::wrap_mode:
+            mouse.wraps = value == reg::wrap_mode;
+            answer({reg::acknowledge});
+            break;
+        case reg::identify:
+            answer({reg::acknowledge, mouse.identity});
+            break;
+        case reg::enable:
+            mouse.reporting = true;
+            answer({reg::acknowledge});
+            this->log.info("UEFI: %s has the mouse report what is done with it\n", place().c_str());
+            break;
+        case reg::disable:
+            mouse.reporting = false;
+            answer({reg::acknowledge});
+            break;
+        case reg::set_defaults:
+            defaults();
+            answer({reg::acknowledge});
+            break;
+        case reg::reset:
+            defaults();
+            mouse.bytes.clear();
+            mouse.identity = reg::plain_mouse;
+            mouse.last_rates = {};
+            answer({reg::acknowledge, reg::test_passed, reg::plain_mouse});
+            this->log.info("UEFI: %s reset the mouse\n", place().c_str());
+            break;
+        case reg::resend:
+            answer({this->input.last_output});
+            break;
+        default:
+            answer({reg::resend});
+            break;
+        }
+    }
+
+    void uefi_emulator::impl::report_mouse(const bool button_changed)
+    {
+        auto& mouse = this->input.mouse;
+        if (!mouse.reporting)
+        {
+            mouse.right = 0;
+            mouse.up = 0;
+            mouse.turned = 0;
+            return;
+        }
+        if (mouse.remote)
+        {
+            return;
+        }
+
+        // A movement waits while two reports still do, and is then one movement; a button waits for nothing.
+        constexpr size_t fresh = 8;
+        constexpr size_t room = 64;
+        const auto moved = mouse.right != 0 || mouse.up != 0 || mouse.turned != 0;
+        if (button_changed ? mouse.bytes.size() >= room : (!moved || mouse.bytes.size() >= fresh))
+        {
+            return;
+        }
+        const auto report = take_report(mouse);
+        mouse.bytes.insert(mouse.bytes.end(), report.begin(), report.end());
+    }
+
+    void uefi_emulator::impl::move_mouse(const int32_t right, const int32_t down)
+    {
+        this->input.mouse.right += right;
+        this->input.mouse.up -= down;
+        this->report_mouse(false);
+        this->pass_input_on();
+    }
+
+    void uefi_emulator::impl::press_mouse_button(const uint8_t button, const bool down)
+    {
+        auto& mouse = this->input.mouse;
+        const auto buttons = static_cast<uint8_t>(down ? mouse.buttons | button : mouse.buttons & ~button);
+        if (buttons != mouse.buttons)
+        {
+            mouse.buttons = buttons;
+            this->report_mouse(true);
+            this->pass_input_on();
+        }
+    }
+
+    void uefi_emulator::impl::turn_wheel(const int32_t notches)
+    {
+        // A wheel turned away from the hand counts down.
+        this->input.mouse.turned -= notches;
+        this->report_mouse(false);
+        this->pass_input_on();
+    }
+
+    // --[ What is done at them ]--------------------------------------------------------------------------------------
+
+    void uefi_emulator::impl::schedule_input(const uefi_input& action)
+    {
+        using kind = uefi_input::kind;
+        using stroke = timed_input::kind;
+        constexpr uint64_t between = 20 * millisecond;
+        constexpr uint64_t held_for = 60 * millisecond;
+        auto time = std::max(this->machine_time(), this->timed_inputs.empty() ? uint64_t{0} : this->timed_inputs.back().time) + between;
+        const auto add = [&](const stroke what, const size_t which, const bool down, const int32_t x = 0, const int32_t y = 0) {
+            this->timed_inputs.push_back({.time = time, .what = what, .which = which, .down = down, .x = x, .y = y});
+        };
+
+        switch (action.what)
+        {
+        case kind::chord: {
+            const auto chord = keys_of(action.keys);
+            for (const auto pressed : chord)
+            {
+                add(stroke::key, pressed, true);
+                time += between;
+            }
+            time += held_for;
+            for (const auto pressed : chord | std::views::reverse)
+            {
+                add(stroke::key, pressed, false);
+                time += between;
+            }
+            break;
+        }
+        case kind::key_down:
+        case kind::key_up:
+            for (const auto pressed : keys_of(action.keys))
+            {
+                add(stroke::key, pressed, action.what == kind::key_down);
+                time += between;
+            }
+            break;
+        case kind::text:
+            for (const auto character : action.keys)
+            {
+                const auto [typed, shifted] = key_for(character).value();
+                if (shifted)
+                {
+                    add(stroke::key, left_shift_key, true);
+                    time += between;
+                }
+                add(stroke::key, typed, true);
+                time += held_for;
+                add(stroke::key, typed, false);
+                time += between;
+                if (shifted)
+                {
+                    add(stroke::key, left_shift_key, false);
+                    time += between;
+                }
+            }
+            break;
+        case kind::move: {
+            // A hand moves a mouse a few counts between two of its reports, a hundred of which it makes a second.
+            constexpr int32_t counts = 4;
+            constexpr uint64_t report = 10 * millisecond;
+            const auto steps = std::max(1, (std::max(std::abs(action.x), std::abs(action.y)) + counts - 1) / counts);
+            for (int32_t step = 1; step <= steps; ++step)
+            {
+                add(stroke::move, 0, false, action.x * step / steps - action.x * (step - 1) / steps,
+                    action.y * step / steps - action.y * (step - 1) / steps);
+                time += report;
+            }
+            break;
+        }
+        case kind::click:
+            add(stroke::button, button_of(action.keys).value(), true);
+            time += held_for;
+            add(stroke::button, button_of(action.keys).value(), false);
+            break;
+        case kind::button_down:
+        case kind::button_up:
+            add(stroke::button, button_of(action.keys).value(), action.what == kind::button_down);
+            break;
+        case kind::wheel:
+            for (int32_t notch = 0; notch < std::abs(action.x); ++notch)
+            {
+                add(stroke::wheel, 0, false, action.x < 0 ? -1 : 1);
+                time += between;
+            }
+            break;
+        }
+    }
+
+    void uefi_emulator::impl::start_due_inputs()
+    {
+        const auto& inputs = this->settings.input;
+        while (this->next_input < inputs.size() && inputs[this->next_input].at <= this->executed)
+        {
+            this->schedule_input(inputs[this->next_input++]);
+        }
+    }
+
+    bool uefi_emulator::impl::start_next_input()
+    {
+        if (this->next_input >= this->settings.input.size())
+        {
+            return false;
+        }
+        this->schedule_input(this->settings.input[this->next_input++]);
+        return true;
+    }
+
+    std::optional<uint64_t> uefi_emulator::impl::next_input_event() const
+    {
+        std::optional<uint64_t> next{};
+        if (!this->timed_inputs.empty())
+        {
+            next = this->timed_inputs.front().time;
+        }
+        const auto& board = this->input.keyboard;
+        if (board.held && board.scanning && (!next || board.repeats_at < *next))
+        {
+            next = board.repeats_at;
+        }
+        return next;
+    }
+
+    void uefi_emulator::impl::service_input(const uint64_t now)
+    {
+        while (!this->timed_inputs.empty() && this->timed_inputs.front().time <= now)
+        {
+            const auto stroke = this->timed_inputs.front();
+            this->timed_inputs.pop_front();
+            switch (stroke.what)
+            {
+            case timed_input::kind::key:
+                this->press_key(stroke.which, stroke.down);
+                break;
+            case timed_input::kind::button:
+                this->press_mouse_button(static_cast<uint8_t>(stroke.which), stroke.down);
+                break;
+            case timed_input::kind::move:
+                this->move_mouse(stroke.x, stroke.y);
+                break;
+            case timed_input::kind::wheel:
+                this->turn_wheel(stroke.x);
+                break;
+            }
+        }
+
+        auto& board = this->input.keyboard;
+        if (board.held && board.scanning && now >= board.repeats_at)
+        {
+            board.repeats_at = now + repeat_period(board.rate);
+            this->press_key(*board.held, true, true);
+        }
+    }
+
+    bool uefi_emulator::impl::await_input()
+    {
+        if (this->start_next_input())
+        {
+            return true;
+        }
+        if (!this->callbacks.on_poll || this->should_stop)
+        {
+            return false;
+        }
+
+        constexpr std::chrono::milliseconds moment{5};
+        std::this_thread::sleep_for(moment);
+        this->idled += static_cast<uint64_t>(moment.count()) * millisecond;
+        this->waits_for_input = true;
+        this->callbacks.on_poll();
+        this->waits_for_input = false;
+        return !this->should_stop;
+    }
+
+    // --[ The console's keys ]----------------------------------------------------------------------------------------
+
+    void uefi_emulator::impl::read_console_keys()
+    {
+        if (this->exited_boot_services)
+        {
+            return;
+        }
+
+        auto& unit = this->input;
+        auto& console = this->console_keys;
+        while (unit.output)
+        {
+            const auto from_mouse = unit.output_is_mouse;
+            const auto first_set = (unit.configuration & reg::translation) != 0 || unit.keyboard.code_set == 1;
+            const auto byte = this->read_input_port(reg::data_port);
+            if (from_mouse)
+            {
+                continue;
+            }
+            if (byte == reg::extended_code)
+            {
+                console.extended = true;
+                continue;
+            }
+            if (!first_set && byte == reg::release_code)
+            {
+                console.released = true;
+                continue;
+            }
+
+            const auto released = first_set ? (byte & 0x80) != 0 : std::exchange(console.released, false);
+            const auto code = static_cast<uint8_t>(first_set ? byte & 0x7F : byte);
+            const auto extended = std::exchange(console.extended, false);
+            const auto found = std::ranges::find_if(keys, [&](const key& entry) {
+                return (first_set ? entry.first_set : entry.second_set) == code && entry.extended == extended;
+            });
+            if (found == keys.end())
+            {
+                continue;
+            }
+
+            const auto pressed = static_cast<size_t>(found - keys.begin());
+            if (pressed == left_shift_key || pressed == right_shift_key)
+            {
+                (pressed == left_shift_key ? console.left_shift : console.right_shift) = !released;
+                continue;
+            }
+            if (released)
+            {
+                continue;
+            }
+            if (pressed == capitals_key)
+            {
+                console.capitals = !console.capitals;
+                continue;
+            }
+
+            constexpr size_t room = 32;
+            const auto letter = found->plain >= u'a' && found->plain <= u'z';
+            const auto upper = (console.left_shift || console.right_shift) != (letter && console.capitals);
+            const auto character = upper ? found->shifted : found->plain;
+            if (console.keys.size() < room && (found->scan != 0 || character != 0))
+            {
+                console.keys.emplace_back(found->scan, found->scan != 0 ? char16_t{0} : character);
+            }
+        }
+
+        if (!console.keys.empty() && this->key_event != 0)
+        {
+            this->events[this->key_event].signaled = true;
+        }
+    }
+
+    // --[ From the host ]---------------------------------------------------------------------------------------------
+
+    void uefi_emulator::stop(std::string reason)
+    {
+        this->impl_->fail(std::move(reason));
+    }
+
+    bool uefi_emulator::set_key(const std::string_view key, const bool down)
+    {
+        const auto found = find_key(key);
+        if (found)
+        {
+            this->impl_->press_key(*found, down);
+        }
+        return found.has_value();
+    }
+
+    void uefi_emulator::move_mouse(const int32_t right, const int32_t down)
+    {
+        this->impl_->move_mouse(right, down);
+    }
+
+    bool uefi_emulator::set_mouse_button(const std::string_view button, const bool down)
+    {
+        const auto found = button_of(button);
+        if (found)
+        {
+            this->impl_->press_mouse_button(*found, down);
+        }
+        return found.has_value();
+    }
+
+    void uefi_emulator::turn_wheel(const int32_t notches)
+    {
+        this->impl_->turn_wheel(notches);
+    }
+
+    bool uefi_emulator::waits_for_input() const
+    {
+        return this->impl_->waits_for_input;
+    }
+
+    namespace uefi
+    {
+        void check_inputs(const std::span<const uefi_input> inputs)
+        {
+            for (const auto& action : inputs)
+            {
+                check_input(action);
+            }
+        }
+    }
+}

@@ -1693,6 +1693,14 @@ namespace sogen
             {
                 this->service_devices();
             }
+            if (!this->should_stop)
+            {
+                this->start_due_inputs();
+                if (this->callbacks.on_poll)
+                {
+                    this->callbacks.on_poll();
+                }
+            }
 
             if (!this->should_stop && this->settings.sample_interval != 0 && this->executed >= this->next_sample)
             {
@@ -1750,6 +1758,8 @@ namespace sogen
         this->ram_top = std::clamp<uint64_t>(this->settings.memory_size & ~(uefi::page_size - 1), least_memory, most_memory);
         this->next_sample = this->settings.sample_interval;
         this->next_progress = this->settings.progress_interval;
+        uefi::check_inputs(this->settings.input);
+        std::ranges::stable_sort(this->settings.input, {}, &uefi_input::at);
         if (this->settings.clock_start)
         {
             this->started = std::chrono::system_clock::time_point{std::chrono::seconds{*this->settings.clock_start}};

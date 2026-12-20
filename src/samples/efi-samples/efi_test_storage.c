@@ -99,11 +99,12 @@ static UINT64 integer_at(const UINT8* at)
     return value;
 }
 
-// The namespace of the differentiated table: \_SB.PCI0 with its named objects, each of which has to end where the
-// next begins and the last where the scope ends, and behind the scope \_S5, the state the machine is off in, which
-// ends where the table does. What comes back is the bus's resources, the line of the I/O APIC the controller's
-// interrupt pin leads to, and whether all of it was as the language has it.
-static BOOLEAN walk_namespace(const ACPI_TABLE_HEADER* table, UINT32* memory_first, UINT32* memory_last, UINT32* line)
+// The namespace of the differentiated table: \_SB.PCI0 with its named objects and, behind them, the devices below
+// the bus with theirs, each of which has to end where the next begins and the last where the scope ends, and behind
+// the scope \_S5, the state the machine is off in, which ends where the table does. What comes back is the bus's
+// resources, the line of the I/O APIC the controller's interrupt pin leads to, which of the keyboard and the mouse
+// are named as a PC names them, and whether all of it was as the language has it.
+static BOOLEAN walk_namespace(const ACPI_TABLE_HEADER* table, UINT32* memory_first, UINT32* memory_last, UINT32* line, UINT32* input)
 {
     const UINT8* code = (const UINT8*)table + sizeof(ACPI_TABLE_HEADER);
     const UINT8* whole = (const UINT8*)table + table->Length;
@@ -182,6 +183,65 @@ static BOOLEAN walk_namespace(const ACPI_TABLE_HEADER* table, UINT32* memory_fir
             found |= entry[0] == 0x12 && address == (((UINT64)CONTROLLER_DEVICE << 16) | 0xFFFF) && pin == 0 && source == 0 ? 8 : 0;
         }
         at = object + length;
+    }
+
+    while (at + 8 <= end && at[0] == 0x5B && at[1] == 0x82)
+    {
+        const UINT8* device_end = at + 2 + package_length(at + 2, &size);
+        const UINT8* inner = at + 6 + size;
+        UINT64 identity = 0;
+        UINT32 ports = 0;
+        UINT32 lines = 0;
+        if (device_end > end)
+        {
+            return FALSE;
+        }
+        while (inner + 6 <= device_end && inner[0] == 0x08)
+        {
+            const UINT8* object = inner + 5;
+            const UINT32 length = object_size(object);
+            if (length == 0 || object + length > device_end)
+            {
+                return FALSE;
+            }
+
+            if (same_bytes(inner + 1, "_HID", 4))
+            {
+                identity = integer_at(object);
+            }
+            else if (same_bytes(inner + 1, "_CRS", 4) && object[0] == 0x11)
+            {
+                // A port that is decoded with 16 bits, one byte long, and the lines of an interrupt.
+                const UINT8* item = object + 1 + (package_length(object + 1, &size), size);
+                item += object_size(item);
+                while (item < object + length && item[0] != 0x79)
+                {
+                    if (item[0] == 0x47 && item[1] == 1 && item[2] == item[4] && item[3] == 0 && item[5] == 0 && item[7] == 1)
+                    {
+                        ports |= item[2] == 0x60 ? 1 : item[2] == 0x64 ? 2 : 4;
+                    }
+                    else if (item[0] == 0x22)
+                    {
+                        lines |= item[1] | ((UINT32)item[2] << 8);
+                    }
+                    item += 1U + (item[0] & 7U);
+                }
+                if (item + 2 != object + length)
+                {
+                    return FALSE;
+                }
+            }
+            inner = object + length;
+        }
+        if (inner != device_end)
+        {
+            return FALSE;
+        }
+
+        // PNP0303, the keyboard of a PC, and PNP0F13, a PS/2 mouse.
+        *input |= identity == 0x0303D041 && ports == 3 && lines == (1U << 1) ? 1 : 0;
+        *input |= identity == 0x130FD041 && ports == 0 && lines == (1U << 12) ? 2 : 0;
+        at = device_end;
     }
     return at == end && found == 15;
 }
@@ -290,11 +350,14 @@ VOID check_storage(VOID (*check)(BOOLEAN condition, const CHAR16* text))
     UINT32 memory_first = 0;
     UINT32 memory_last = 0;
     UINT32 line = 0;
-    const BOOLEAN named = differentiated != NULL && walk_namespace(differentiated, &memory_first, &memory_last, &line);
+    UINT32 input = 0;
+    const BOOLEAN named = differentiated != NULL && walk_namespace(differentiated, &memory_first, &memory_last, &line, &input);
     check(named && registers >= memory_first && registers + 0x7FF <= memory_last && memory_first > (UINT32)(UINTN)&g_controller &&
               (configuration(CONTROLLER_DEVICE, CONTROLLER_FUNCTION, 0x3C) >> 8 & 0xFF) == 1 && line < 24,
           L"the ACPI namespace names the PCI bus, with the memory behind the machine's own that it hands its devices and the "
           L"line of the I/O APIC that the controller's interrupt pin leads to, and the state the machine is off in");
+    check(named && input == 3, L"below the bus it names the keyboard, with the two ports of the keyboard controller and line 1, and the "
+                               L"mouse, with line 12");
 
     UINTN count = 0;
     EFI_HANDLE* handles = NULL;

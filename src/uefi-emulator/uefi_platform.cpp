@@ -9,7 +9,8 @@
 
 // The description of the machine a firmware hands to the system it boots: the ACPI tables, found through the
 // configuration table. The machine here is one processor and memory, with the interrupt hardware of a PC, of
-// ACPI's fixed hardware the power management registers and their timer, and a PCI bus with a disk controller.
+// ACPI's fixed hardware the power management registers and their timer, a PCI bus with a disk controller, and the
+// keyboard controller with a keyboard and a mouse.
 
 namespace sogen
 {
@@ -281,12 +282,43 @@ namespace sogen
             aml::integer(0),
             aml::integer(uefi::pci::storage_interrupt_line),
         })});
+        // Below the bus the two devices of the keyboard controller, as a PC names them: the keyboard with the
+        // controller's two ports and its line, and the mouse with a line of its own (ACPI 6.5, 6.4.2: a port
+        // descriptor that decodes 16 bits, and an interrupt descriptor without flags, an edge that is high).
+        const auto port_of = [](const uint16_t port) {
+            return aml::code{0x47,
+                             0x01,
+                             static_cast<uint8_t>(port),
+                             static_cast<uint8_t>(port >> 8),
+                             static_cast<uint8_t>(port),
+                             static_cast<uint8_t>(port >> 8),
+                             0x01,
+                             0x01};
+        };
+        const auto line_of = [](const uint32_t line) {
+            const auto lines = uint32_t{1} << line;
+            return aml::code{0x22, static_cast<uint8_t>(lines), static_cast<uint8_t>(lines >> 8)};
+        };
+        const aml::code end_of_resources{0x79, 0x00};
+        const auto keyboard = aml::device(
+            "KBD", aml::join({
+                       aml::named("_HID", aml::integer(aml::eisa_id("PNP0303"))),
+                       aml::named("_CRS", aml::buffer(aml::join({port_of(uefi::input::data_port), port_of(uefi::input::command_port),
+                                                                 line_of(uefi::input::keyboard_line), end_of_resources}))),
+                   }));
+        const auto mouse =
+            aml::device("MOU", aml::join({
+                                   aml::named("_HID", aml::integer(aml::eisa_id("PNP0F13"))),
+                                   aml::named("_CRS", aml::buffer(aml::join({line_of(uefi::input::mouse_line), end_of_resources}))),
+                               }));
         const auto space = aml::scope("\\_SB", aml::device("PCI0", aml::join({
                                                                        aml::named("_HID", aml::integer(aml::eisa_id("PNP0A03"))),
                                                                        aml::named("_UID", aml::integer(0)),
                                                                        aml::named("_BBN", aml::integer(0)),
                                                                        aml::named("_CRS", aml::buffer(resources)),
                                                                        aml::named("_PRT", routing),
+                                                                       keyboard,
+                                                                       mouse,
                                                                    })));
         // And the one state of sleep the machine has: S5, off, by the type a system writes to the control register
         // for it.
@@ -328,7 +360,8 @@ namespace sogen
         auto fixed = description_table("FACP", acpi::fadt::size, acpi::fadt::revision);
         fixed[acpi::fadt::minor_version] = acpi::fadt::minor_revision;
         put(fixed, acpi::fadt::iapc_boot_arch,
-            static_cast<uint16_t>(acpi::fadt::vga_not_present | acpi::fadt::msi_not_supported | acpi::fadt::cmos_rtc_not_present));
+            static_cast<uint16_t>(acpi::fadt::keyboard_controller | acpi::fadt::vga_not_present | acpi::fadt::msi_not_supported |
+                                  acpi::fadt::cmos_rtc_not_present));
         put(fixed, acpi::fadt::flags,
             acpi::fadt::wbinvd | acpi::fadt::proc_c1 | acpi::fadt::no_sleep_button | acpi::fadt::timer_of_32_bits |
                 acpi::fadt::reset_register_supported);

@@ -4,6 +4,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -11,6 +12,8 @@
 
 #include <uefi_emulator.hpp>
 #include <backend_selection.hpp>
+
+#include "machine_window.hpp"
 
 #include <CLI/CLI.hpp>
 
@@ -45,6 +48,8 @@ namespace sogen
             bool ntfs{};
             uint64_t disk_free_megabytes{};
             uint64_t power_button_at{};
+            std::vector<std::string> input{};
+            bool window{};
             bool silent{};
             bool efi{};
         };
@@ -118,6 +123,10 @@ namespace sogen
             settings.ntfs = options.ntfs;
             settings.disk_free_megabytes = options.disk_free_megabytes;
             settings.power_button_at = options.power_button_at;
+            for (const auto& action : options.input)
+            {
+                settings.input.push_back(parse_uefi_input(action));
+            }
             if (!options.disk_source.empty())
             {
                 std::error_code error{};
@@ -244,6 +253,23 @@ namespace sogen
                         file.replace_filename(file.stem().string() + "-" + std::to_string(executed / options.screen_interval) +
                                               file.extension().string());
                         write_bitmap(file, running->screen());
+                    }
+                };
+            }
+
+            // A window for the display, with a person at it: the host is looked after often, and a machine that waits
+            // takes the time of its wait.
+            std::unique_ptr<machine_window> window{};
+            if (options.window)
+            {
+                constexpr uint64_t between_looks = 1'000'000;
+                window = std::make_unique<machine_window>("Arctic - " + options.image.filename().string());
+                settings.poll_interval = between_looks;
+                settings.real_time = true;
+                callbacks.on_poll = [&window, &running] {
+                    if (running != nullptr)
+                    {
+                        window->update(*running);
                     }
                 };
             }
@@ -400,6 +426,15 @@ namespace sogen
         app.add_option("--power-button", options.power_button_at,
                        "Press the machine's power button once the program has run for so many instructions: a system with "
                        "ACPI shuts itself down and switches the machine off, which ends the run");
+        app.add_flag("--window", options.window,
+                     "Show the machine's display in a window, and do at the machine's keyboard and mouse what is done in it: a "
+                     "click takes the mouse, the right Ctrl key gives it back and with Delete is Ctrl+Alt+Delete, and closing the "
+                     "window ends the run");
+        app.add_option("--input", options.input,
+                       "Do something at the machine's keyboard or mouse once the program has run for so many instructions: "
+                       "\"80000000000 key win+r\", \"81000000000 type notepad\", \"82000000000 move 40 -12\" (to the right and "
+                       "down), \"83000000000 click left\", \"84000000000 wheel -2\", and press, release, button-down and button-up "
+                       "for half a stroke; may be given more than once");
         app.add_option("--disk", options.disk_source,
                        "Serve this disk image, as --dump-disk wrote it, in place of a disk made from the directory");
         app.add_option("--disk-free", options.disk_free_megabytes,

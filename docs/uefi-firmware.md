@@ -7,6 +7,7 @@ that put themselves in front of a boot loader - in an emulated UEFI firmware:
 arctic.exe [--esp <directory>] [--data-partition] [--ntfs] [--disk-free <MiB>] [--disk <file>]
            [--processor intel|amd] [--secure-boot] [--power-button <instructions>]
            [--load-options <text>] [--dump-disk <file>] [--dump-screen <file>] [--screen-every <instructions>]
+           [--window] [--input "<instructions> <what>"]
            [--dump-memory <file>] [--memory <MiB>] [--clock <seconds since 1970>] [--watch <address>]
            [--watch-after <instructions>] [--watch-bytes <bytes>] [--watch-if <register>=<value>]
            [--watch-also <register>+<offset>] [--watch-text <register>+<offset>+<offset>...]
@@ -64,9 +65,38 @@ let everyone do everything - which is what a volume without security comes to. A
 no short form beside it.
 
 The machine has a display, and the summary says how much is on it when the program is over (`The display has 1024
-by 768 pixels, 6566 of them not black`). `--dump-screen <file>` writes the picture to a bitmap file then. There
-is no window that shows the display while the program runs; with `--screen-every <instructions>` the picture is
-written every so many instructions as well, to numbered files beside that one, which shows a system coming up.
+by 768 pixels, 6566 of them not black`). `--dump-screen <file>` writes the picture to a bitmap file then; with
+`--screen-every <instructions>` the picture is written every so many instructions as well, to numbered files
+beside that one, which shows a system coming up. And `--window` shows the display in a window of the host while
+the program runs.
+
+The machine has a keyboard and a mouse, on the keyboard controller of a PC. `--input "<instructions> <what>"`
+does something at them once the program has run for so many instructions, and may be given more than once:
+
+```
+--input "80000000000 key win+r"     keys pressed together and let go again
+--input "81000000000 type notepad"  a text, on a keyboard of the US layout
+--input "82000000000 move 40 -12"   the mouse, so many counts to the right and down
+--input "83000000000 click left"    a button: left, right or middle
+--input "84000000000 wheel -2"      the wheel, away from the hand for a number above zero
+```
+
+`press` and `release` are the two halves of a key's stroke, `button-down` and `button-up` those of a click. The
+keys are `a` to `z`, `0` to `9`, `f1` to `f12`, `enter`, `esc`, `tab`, `space`, `backspace`, `up`, `down`,
+`left`, `right`, `home`, `end`, `pgup`, `pgdn`, `insert`, `delete`, `ctrl`, `shift`, `alt`, `win` (`lctrl`,
+`rctrl` and so on for one side), `menu`, `capslock`, `numlock`, `scrolllock`, `printscreen`, `minus`, `equals`,
+`lbracket`, `rbracket`, `backslash`, `semicolon`, `quote`, `grave`, `comma`, `period`, `slash`, and on the number
+pad `kp0` to `kp9`, `kpenter`, `kpplus`, `kpminus`, `kpstar`, `kpslash` and `kpperiod`. A stroke takes the time a
+hand takes, a few hundredths of a second of the machine's time, and the mouse moves a few counts with each of the
+hundred reports it makes a second. A program that waits with nothing else to wake it - its processor halted, or
+in `WaitForEvent` for a key - gets the next input at once, whatever its number of instructions.
+
+With `--window` the keyboard and the mouse are the host's. What is typed in the window is typed at the machine. A
+click in the window takes the host's mouse for the machine, which is told how far a mouse moved and not where a
+pointer is, and the right Ctrl key gives it back - the one key the machine does not get; held with Delete it is
+Ctrl+Alt+Delete for the machine, which the host keeps to itself. Closing the window ends the run. A machine with a window waits by the host's clock: a halted processor comes to its next event when that
+is due and not at once, so that a click is as long for the machine as it was for the hand. What the processor
+runs it runs at some tens of millions of instructions a second, and a system at the window answers accordingly.
 
 The machine's clock starts at the host's time. `--clock <seconds since 1970>` starts it at a given time, and two
 runs of one program on one partition that start at the same time are the same run, instruction for instruction: a
@@ -90,7 +120,9 @@ its processes, their threads, and what each of them waits for.
 - The runtime services: the time of the host, variables (`GetVariable`, `GetNextVariableName`, `SetVariable`,
   `QueryVariableInfo`), `SetVirtualAddressMap`, `ResetSystem`.
 - Protocols: the loaded image protocol and the device path of each image, text output and input on the console
-  (no key is ever pressed), and on the boot device a device path
+  (`ReadKeyStroke` and the event to wait on hand out what the firmware's driver reads from the machine's keyboard:
+  a character, with shift and the capitals lock, or the scan code of a cursor or function key), and on the boot
+  device a device path
   (`PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)/HD(1,GPT,...)`) and the simple file system with its file
   protocol.
 - A display, through the Graphics Output Protocol: on a device of its own, whose device path ends at an output
@@ -118,11 +150,12 @@ its processes, their threads, and what each of them waits for.
   (`FACP`) with the firmware's control structure (`FACS`), the differentiated table (`DSDT`) with the namespace,
   the APIC table with the one processor, the I/O APIC and the line of ACPI's own interrupt, and the table of the
   event timer (`HPET`). They describe the machine as it is: of ACPI's fixed hardware it has the power management
-  registers and their timer, and no button; and it has no legacy devices, no display adapter and no real-time
-  clock. The namespace has one device, `\_SB.PCI0`: a PCI bus (`PNP0A03`) with what it has for its devices
+  registers and their timer, and the power button; and it has the keyboard controller, no display adapter and no
+  real-time clock. The namespace has `\_SB.PCI0`: a PCI bus (`PNP0A03`) with what it has for its devices
   (`_CRS`) - the bus numbers, the ports, and the memory between the display's frame buffer and the APICs
   (`0x81000000` to `0xFEBFFFFF`) - and with where the interrupt pin of the SATA controller leads (`_PRT`): line 16
-  of the I/O APIC.
+  of the I/O APIC; and below the bus the keyboard (`PNP0303`, with the two ports of the keyboard controller and
+  line 1) and the mouse (`PNP0F13`, with line 12). `\_S5` is the state the machine is off in.
 - The interrupt hardware of a PC, where a PC has it: the local APIC of the processor at `0xFEE00000`, with its
   timer in the one-shot, the periodic and the deadline mode; an I/O APIC of 24 lines at `0xFEC00000`; and a high
   precision event timer of three timers at `0xFED00000`, which interrupts through the I/O APIC. A line whose entry
@@ -136,6 +169,18 @@ its processes, their threads, and what each of them waits for.
   the chipset's reset control, one byte at port `0xCF9`, between the two ports of the PCI configuration space. A
   write that sets its bit for the processor resets the machine, which ends the run (`The program reset the machine
   at hvix64+0x224178: a hard reset through the reset control register (port 0xCF9)`).
+- The keyboard controller of a PC at the ports `0x60` and `0x64`, with a keyboard on its first port and a mouse
+  on its second. A byte of either waits where the program reads it, and interrupts - the keyboard's on line 1 of
+  the I/O APIC, the mouse's on line 12 - where the controller's configuration lets it. The controller has its
+  commands: the configuration read and written, its self test and the tests of its two ports, either device
+  switched off and on, a byte put where the program reads it as if a device had sent it, a byte for the mouse, and
+  the reset line, which ends the run as the reset register does. It turns the keyboard's codes of the second set
+  into those of the first where its configuration says so, which is how firmware leaves it. The keyboard is a PS/2
+  keyboard: it is reset, says what it is, echoes, takes its lights, its rate and the first or the second set of
+  codes, and a key that is held comes again after the delay and at the rate it was given, half a second and
+  eleven a second to begin with. The mouse is a PS/2 mouse: it reports its buttons and how far it was moved in
+  three bytes, by itself or when it is asked, tells its state, and reports in four bytes, with its wheel, once a
+  driver has asked for that with the three rates.
 - A PCI bus behind the two ports of its configuration mechanism (`0xCF8` and `0xCFC`), with what the chipset of a
   PC has on it: the host bridge at `00:00.0`, the bridge to the old devices at `00:1F.0`, and at `00:1F.2` - the
   place the device path of the boot device names - a SATA controller. Any other function reads as every bit set.
@@ -369,9 +414,11 @@ a PC: the program's function is called by whoever calls the service, and calls t
 - No TPM (TCG, TCG2), no random number generator, no network, and no SMBIOS tables.
 - The display is a frame buffer and the firmware's protocol for it, and no device of the PCI bus: no display
   adapter is at the place its device path names, and none with registers of its own. It has no EDID, and the
-  console's text is not drawn onto it. The picture is seen when the run is over, as a file.
-- No devices but the interrupt hardware, the power management registers and the PCI bus with its SATA
-  controller: no keyboard controller, no real-time clock, and none of the chipset's other functions. The PCI bus
+  console's text is not drawn onto it. The picture is seen as files, or in a window.
+- No devices but the interrupt hardware, the power management registers, the keyboard controller and the PCI bus
+  with its SATA controller: no real-time clock, and none of the chipset's other functions. The keyboard has no
+  third set of codes and no Pause key, the mouse no fourth and fifth button, and neither is there as a USB
+  device. The PCI bus
   has the configuration space of the two ports alone - 256 bytes for a function, no `MCFG` table and no
   memory-mapped configuration -, the controller has no message signalled interrupts and no second disk, and the
   disk has no SMART, no TRIM and no logs. The namespace has no methods. One processor.
@@ -381,8 +428,8 @@ a PC: the program's function is called by whoever calls the service, and calls t
 - `SetVirtualAddressMap` moves nothing. An exception the program has no handler for - nor for the general
   protection fault or the double fault that the processor makes of a missing gate - stops the run and is
   reported, a page fault with the address that no page is mapped at and the entries of the page tables on the way
-  to it. A processor that is halted with its interrupts off, or with no device that will ever wake it, also ends
-  the run. What the firmware notices it notices at the addresses the firmware's own page tables give: a write
+  to it. A processor that is halted with its interrupts off, or with no device that will ever wake it and no
+  input or window that a key could come from, also ends the run. What the firmware notices it notices at the addresses the firmware's own page tables give: a write
   that reaches a table or an image through another address of a program's tables is not seen. Once the boot
   services are left, the memory of the boot programs and of the firmware's interrupt table is the system's, and
   writes to it are no longer taken for patches; nor are writes to the table of the boot services and to the
@@ -401,10 +448,12 @@ drivers of the system and starts its processes - the Windows subsystem and the g
 machine's display, `wininit.exe`, `winlogon.exe`, the service control manager and the services of the system -,
 a user is logged on, and `explorer.exe` draws the desktop: the wallpaper, the icon of the recycle bin, and the
 taskbar with the Start button, the search box, the notification area and the clock. That is the second start of a
-Windows that lives on a partition of NTFS, and some eighty billion instructions; its first start, in which it
-registers the packages its shell is made of, is some three hundred billion and ends with the power button. Nobody
-can use that desktop yet: the machine has a display, and neither a keyboard nor a mouse. What stood in the way is
-below in the order it did; where Windows ends in a bug check, the screen it draws for that is on the display:
+Windows that lives on a partition of NTFS, and some eighty-five billion instructions; its first start, in which it
+registers the packages its shell is made of, is some three hundred billion and ends with the power button. And
+that desktop is used: Windows' own driver finds the machine's keyboard and mouse, the pointer goes where the mouse
+is moved, a click with the right button opens the desktop's menu, and what is typed is typed - into the Run box
+that Windows+R opens, and into the command prompt started from there. What stood in the way is below in the order
+it did; where Windows ends in a bug check, the screen it draws for that is on the display:
 
 - The Windows Boot Manager (`bootmgfw.efi`) starts, sets up its interrupt handlers, finds the disk it was started
   from, reads the system partition with its own FAT driver and writes its policy variables. On a partition without
@@ -554,8 +603,20 @@ enters VMX operation, and comes back into the loader, which is its guest from th
   (`--dump-disk`).
 - The second start, from that disk (`--disk`), is a Windows that is set up: the logon after thirty-two billion
   instructions, the user's session after forty, the wallpaper and the recycle bin's icon from fifty-six, and from
-  seventy-six the taskbar - Start button, search box, task view, the icons of the network and the sound, the
-  clock with the machine's date.
+  eighty-four the taskbar - Start button, search box, task view, the icons of the network and the sound, the
+  clock with the machine's date. (On a machine without the keyboard and the mouse, as it was before, the taskbar
+  was there from seventy-six.)
+- The keyboard and the mouse need nothing done for them. When the kernel configures the devices the namespace
+  names, its driver database in the `SYSTEM` hive knows the keyboard of a PC and the PS/2 mouse by their
+  identifiers, and `i8042prt.sys` takes the keyboard controller: it resets the keyboard, resets the mouse, asks it
+  for its wheel with the three rates, and has it report. A pointer is on the desktop then, in the middle of the
+  screen. The run was given inputs (`--input`), and the pictures of the display show what became of them: the
+  mouse moved 40 counts to the right and 30 down, and the pointer went that way, a little less far, as Windows
+  has it for a slow hand; a click with the right button opened the desktop's menu at the pointer - View, Sort by,
+  Refresh, New, Display settings, Personalize, Show more options -, and Esc closed it; Windows+R opened the Run
+  box, `cmd` and Enter in it started a command prompt, and `ver` and Enter in that printed the version of
+  Windows. The Windows key by itself did not open the Start menu in the twelve billion instructions it had; why
+  was not looked into.
 - A bug check ends as it does on a PC under Windows' hypervisor. A non-maskable interrupt comes; the interrupt
   table is one of 32 vectors by then, in which the kernel's debug print (`INT 0x2D`) is a general protection fault
   (`exception 13 at ... with the error code 0x16a (the gate of vector 0x2d, in an interrupt table of 512 bytes)`);
@@ -598,8 +659,19 @@ arctic.exe --esp <partition> --data-partition --memory 3072 --clock 1797507200 -
            --max-instructions 90000000000 --dump-screen desktop.bmp <partition>\EFI\Microsoft\Boot\bootmgfw.efi
 ```
 
-The first is two hours and a quarter, the second three quarters of an hour. The clock of the second is later
-than the first one's, as a second start's is.
+The first is two hours and a quarter, the second half an hour to the taskbar. The clock of the second is later
+than the first one's, as a second start's is. The second start with the inputs was the same with these behind
+`--max-instructions 152000000000 --screen-every 2000000000`:
+
+```
+--input "90000000000 move 40 30" --input "92000000000 click right" --input "96000000000 key esc"
+--input "112000000000 key win+r" --input "120000000000 type cmd" --input "124000000000 key enter"
+--input "136000000000 type ver" --input "138000000000 key enter"
+```
+
+And with `--window` in place of the inputs and of the limit, the desktop is in a window, with the host's keyboard
+and mouse for the machine's. A number of instructions is a measure of the run and not of the processor's work: a
+stretch in which the processor stands halted counts in full, so an idle desktop goes through its billions fast.
 
 What the system does in such a run was read from its memory with scripts that are not part of Arctic either:
 they find the kernel's page tables by the entry that leads to itself, take the layouts of the kernel's structures
@@ -644,9 +716,10 @@ event timer interrupting through the line of the I/O APIC it was given, an inter
 and the task priority holding one back; and what came to the machine later, each against something that is not
 itself: the power management registers and their timer, the reset register, `SYSCALL` off and on, a vector
 without a gate, a copy of the image where nobody allocated memory, the PCI bus and its SATA controller against
-the firmware's own disk, the display's protocol against its frame buffer, and code in ring 3 - there and back
-through a gate onto the stack the task state segment names, and with an `IRETQ` of its own while supervisor mode
-access prevention is on. That makes 116 answers on either processor. The program is a small
+the firmware's own disk, the display's protocol against its frame buffer, the keyboard controller with what it,
+the keyboard and the mouse answer and with a byte of either interrupting on its line, and code in ring 3 - there
+and back through a gate onto the stack the task state segment names, and with an `IRETQ` of its own while
+supervisor mode access prevention is on. That makes 123 answers on either processor. The program is a small
 hypervisor as well, and holds the processor's virtualization to its manual. On the AMD processor seven more
 answers are about SVM: the enable bit, a guest whose `CPUID` comes out with the address behind it and that goes on
 with the hypervisor's answer to its `VMMCALL`, an intercepted exception, a nested page fault that is repaired, an
@@ -672,12 +745,12 @@ task priority in the page named for the APIC, with another register of the page 
 register of the x2APIC; a virtual interrupt the processor delivers at the entry, which the guest's handler ends in
 the virtual APIC; the APIC's registers in the page of the virtual APIC, with an interrupt the guest sends itself,
 its end and the write of a register coming out; and the notification of posted interrupts, which the processor
-takes without leaving the guest. That makes 123 answers on the AMD processor and 146 on the Intel processor.
+takes without leaving the guest. That makes 130 answers on the AMD processor and 153 on the Intel processor.
 
 `uefi-emulator-test` runs them: the first must pass every check with nothing noticed but the two images it loads,
-the one block it writes and the three interrupt vectors it takes, and for the second the firmware must have
+the one block it writes and the five interrupt vectors it takes, and for the second the firmware must have
 noticed each of the seven things, in the order they were done. One test runs the first program on either processor
-and expects its 146 and its 123 answers. More tests hold the firmware to what it says of a run: the entry points
+and expects its 153 and its 130 answers. More tests hold the firmware to what it says of a run: the entry points
 of the two copies of the child are watched and must be come to once each, in the order the copies are started; the
 sector of the disk that begins as a file of the host does must be that file's, the root directory's sector the
 root's, and the sectors in front of the partition and of its file system nobody's; and the display must show 1024
@@ -700,6 +773,16 @@ directory - one in the root, an empty one, one of three clusters two directories
 directory, whose index is a tree of blocks over blocks - to a reader that goes down the indexes by the order of
 the names as a file system does, in whatever case a name is asked for, and that finds none of the names that are
 not there.
+
+Four more came with the keyboard and the mouse. Started with the load option `input`, the test program waits, its
+processor halted, for what is done at them, and the run's settings do it: two keys together, which come as their
+codes of the second set, pressed in their order and let go in the other; a key of the extended kind through the
+controller's translation; a key that stays down, whose repeats the power management timer times; the mouse moved
+and clicked, and its wheel turned; and a text and a cursor key, read from the firmware's console - six more
+answers, of which exactly the one about the two keys is another when another key is pressed. The same is done
+from the host, through the calls a window makes, each time the machine waits for it. The host is called at least
+every so many instructions where it asks for that. And an input is read as a command line has it, and refused
+for a key or a button the machine does not have, and for too little or too much behind it.
 
 The disk was also held to readers not written here: 7-Zip reads the partition table and the FAT32 volume of a
 dumped disk and extracts its files, long names and all, byte for byte as they are on the host, and the Windows

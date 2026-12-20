@@ -16,6 +16,40 @@
 
 namespace sogen
 {
+    // Something a person does at the machine's keyboard or mouse, for a run that nobody sits at.
+    struct uefi_input
+    {
+        enum class kind : uint8_t
+        {
+            // Keys pressed together and let go again, as in "ctrl+alt+delete".
+            chord,
+            key_down,
+            key_up,
+            // A text typed key by key on a keyboard of the US layout.
+            text,
+            // The mouse moved, so many counts to the right and down.
+            move,
+            click,
+            button_down,
+            button_up,
+            // The wheel turned by so many notches, away from the hand for a number above zero.
+            wheel,
+        };
+
+        // The number of instructions the program has run for when this is done.
+        uint64_t at{};
+        kind what{};
+        // The names of the keys, the text, or the button: "left", "right" or "middle".
+        std::string keys{};
+        int32_t x{};
+        int32_t y{};
+    };
+
+    // An input as a command line has it: the number of instructions, what is done, and with what - "80000000000 key
+    // win+r", "81000000000 type notepad", "82000000000 move 40 -12", "83000000000 click left", "84000000000 wheel -2",
+    // and press, release, button-down and button-up for one half of a stroke. Throws for what it cannot read.
+    uefi_input parse_uefi_input(std::string_view text);
+
     struct uefi_settings
     {
         // The EFI image of the host that the firmware starts.
@@ -97,6 +131,14 @@ namespace sogen
         // has ACPI shuts itself down at that, writes what it holds to its disk, and switches the machine off,
         // which ends the run.
         uint64_t power_button_at{};
+        // What is done at the machine's keyboard and mouse, and when.
+        std::vector<uefi_input> input{};
+        // uefi_callbacks::on_poll is called at least every so many instructions. 0: the 10,000,000 a stretch of the
+        // run has at most.
+        uint64_t poll_interval{};
+        // A processor that is halted waits for its next event for as long as that is away by the host's clock, and
+        // does not come to it at once: what a person does at a window takes the time it takes for the machine too.
+        bool real_time{};
     };
 
     struct uefi_callbacks
@@ -106,6 +148,10 @@ namespace sogen
         // Called between two stretches of the run every uefi_settings::progress_interval instructions, with the
         // number of instructions so far: the machine stands still meanwhile and can be looked at.
         std::function<void(uint64_t)> on_progress{};
+        // Called between two stretches of the run, and again and again while the machine waits for a key or a
+        // movement that only a person can give it: the host shows the display and hands on what was done at it,
+        // through set_key, move_mouse, set_mouse_button and turn_wheel.
+        std::function<void()> on_poll{};
     };
 
     // Something a boot program did to the firmware or to another image: what a bootkit lives by.
@@ -183,6 +229,18 @@ namespace sogen
 
         void start();
         void stop();
+        // The run ends, and this is why.
+        void stop(std::string reason);
+
+        // What a person does at the machine's keyboard and mouse, from uefi_callbacks::on_poll. A key is named as
+        // uefi_input names it, and false comes back for a name no key has; a movement is in counts to the right
+        // and down; a button is "left", "right" or "middle".
+        bool set_key(std::string_view key, bool down);
+        void move_mouse(int32_t right, int32_t down);
+        bool set_mouse_button(std::string_view button, bool down);
+        void turn_wheel(int32_t notches);
+        // Whether the callback was called because the machine waits for what only a key or a movement can end.
+        bool waits_for_input() const;
 
         // The status the started image returned or exited with. Empty when it did neither.
         std::optional<uefi::status> exit_status() const;

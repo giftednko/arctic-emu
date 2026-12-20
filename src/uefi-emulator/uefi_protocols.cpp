@@ -249,17 +249,40 @@ namespace sogen
         };
         this->fill_table(this->console_out, 0, "ConOut", uefi::text_output::names, output);
 
-        // No key is ever pressed.
+        // The keys are those the firmware's driver reads from the machine's keyboard.
         this->console_in = this->allocate_firmware(uefi::text_input::size);
-        std::map<std::string_view, handler> input{};
-        input["Reset"] = [](call&) { return uefi::success; };
-        input["ReadKeyStroke"] = [this](call&) {
-            this->pass_a_moment();
-            return uefi::not_ready;
+        std::map<std::string_view, handler> reading{};
+        reading["Reset"] = [this](call&) {
+            this->read_console_keys();
+            this->console_keys = {};
+            this->events[this->key_event].signaled = false;
+            return uefi::success;
         };
-        this->fill_table(this->console_in, 0, "ConIn", uefi::text_input::names, input);
+        reading["ReadKeyStroke"] = [this](call& c) {
+            this->service_input(this->machine_time());
+            this->read_console_keys();
+            auto& waiting = this->console_keys.keys;
+            if (waiting.empty())
+            {
+                this->pass_a_moment();
+                return uefi::not_ready;
+            }
+            if (c.arg(1) == 0)
+            {
+                return uefi::invalid_parameter;
+            }
+
+            const auto [scan, character] = waiting.front();
+            waiting.pop_front();
+            this->write<uint16_t>(c.arg(1), scan);
+            this->write<char16_t>(c.arg(1) + sizeof(uint16_t), character);
+            this->events[this->key_event].signaled = !waiting.empty();
+            return uefi::success;
+        };
+        this->fill_table(this->console_in, 0, "ConIn", uefi::text_input::names, reading);
         const auto wait_for_key = this->allocate_firmware(0x10);
         this->events[wait_for_key] = event{};
+        this->key_event = wait_for_key;
         this->write<uint64_t>(this->console_in + uefi::text_input::wait_for_key, wait_for_key);
 
         uint64_t out_handle{};

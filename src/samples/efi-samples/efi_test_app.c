@@ -1149,6 +1149,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* system)
         check_disk(loaded, check);
         check_storage(check);
         check_display(check);
+        check_input(check, loaded->LoadOptionsSize >= 5 * sizeof(CHAR16) && same_bytes(loaded->LoadOptions, L"input", 5 * sizeof(CHAR16)));
         check_images(image, loaded);
     }
 

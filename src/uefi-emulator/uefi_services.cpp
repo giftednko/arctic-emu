@@ -465,6 +465,8 @@ namespace sogen
         handlers["CheckEvent"] = [this](call& c) {
             this->pass_a_moment();
             this->fire_due_timers();
+            this->service_input(this->machine_time());
+            this->read_console_keys();
             const auto entry = this->events.find(c.arg(0));
             if (entry == this->events.end() || (entry->second.type & uefi::evt_notify_signal) != 0)
             {
@@ -488,9 +490,11 @@ namespace sogen
                 return uefi::invalid_parameter;
             }
 
-            for (int attempt = 0; attempt < 2; ++attempt)
+            for (int jumps = 0;;)
             {
                 this->fire_due_timers();
+                this->service_input(this->machine_time());
+                this->read_console_keys();
                 uint64_t earliest{};
                 for (uint64_t i = 0; i < count; ++i)
                 {
@@ -514,12 +518,25 @@ namespace sogen
                     }
                 }
 
-                if (earliest == 0)
+                // Nothing else runs while the program waits: the time of the wait passes at once, to the next stroke
+                // of the keyboard or to the next timer, whichever is first. With neither, a key can still come.
+                constexpr uint64_t nanoseconds_per_clock_unit = 100;
+                const auto now = this->machine_time();
+                const auto timer = earliest == 0 ? std::optional<uint64_t>{} : now + (earliest - this->clock) * nanoseconds_per_clock_unit;
+                const auto stroke = this->timed_inputs.empty() ? std::optional<uint64_t>{} : this->timed_inputs.front().time;
+                if (stroke && (!timer || *stroke <= *timer))
+                {
+                    this->clock += (std::max(*stroke, now) - now + nanoseconds_per_clock_unit - 1) / nanoseconds_per_clock_unit;
+                }
+                else if (timer && jumps < 2)
+                {
+                    ++jumps;
+                    this->clock = earliest;
+                }
+                else if (timer || !this->await_input())
                 {
                     break;
                 }
-                // Nothing else runs while the program waits: the time of the wait passes at once.
-                this->clock = earliest;
             }
 
             this->fail("The program waits for an event that nothing signals, such as a key, at " + c.caller());

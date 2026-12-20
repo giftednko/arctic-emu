@@ -20,6 +20,8 @@ namespace sogen
     {
         // A node of a device path, put behind those the path has.
         void put_node(std::vector<uint8_t>& path, uint8_t type, uint8_t subtype, std::span<const uint8_t> body);
+        // Throws for an input that names a key or a button the machine does not have.
+        void check_inputs(std::span<const uefi_input> inputs);
     }
 
     struct uefi_emulator::impl
@@ -331,8 +333,99 @@ namespace sogen
             std::set<uint8_t> unknown_commands{};
         };
 
+        // A keyboard on the controller's first port: what it has to say, and how it is set up.
+        struct keyboard_device
+        {
+            std::deque<uint8_t> bytes{};
+            bool scanning{true};
+            uint8_t code_set{2};
+            uint8_t lights{};
+            // The delay and the rate of a held key, as the command for them has them: half a second and 10.9 a second.
+            uint8_t rate{0x2B};
+            // The command that waits for its argument, or 0.
+            uint8_t expects{};
+            // The key that is held and repeats, and when it does so next, in the machine's time.
+            std::optional<size_t> held{};
+            uint64_t repeats_at{};
+        };
+
+        // A mouse on the second port.
+        struct mouse_device
+        {
+            std::deque<uint8_t> bytes{};
+            bool reporting{};
+            bool remote{};
+            bool wraps{};
+            bool scales{};
+            uint8_t identity{uefi::input::plain_mouse};
+            uint8_t rate{100};
+            uint8_t resolution{2};
+            uint8_t buttons{};
+            uint8_t expects{};
+            std::array<uint8_t, 3> last_rates{};
+            // What it was moved and turned by and has not reported yet.
+            int32_t right{};
+            int32_t up{};
+            int32_t turned{};
+        };
+
+        struct keyboard_controller
+        {
+            uint8_t configuration{uefi::input::keyboard_interrupts | uefi::input::mouse_interrupts | uefi::input::passed_self_test |
+                                  uefi::input::translation};
+            // The byte that waits to be read, and whose it is.
+            std::optional<uint8_t> output{};
+            bool output_is_mouse{};
+            uint8_t last_output{};
+            bool command_written{};
+            // The command that waits for its argument, or 0.
+            uint8_t expects{};
+            // The keyboard said that a key was let go, and the code of the key is to come.
+            bool release_seen{};
+            keyboard_device keyboard{};
+            mouse_device mouse{};
+            std::set<uint8_t> unknown_commands{};
+        };
+
+        // Half of a stroke of the keyboard or the mouse that is due at a time of the machine.
+        struct timed_input
+        {
+            enum class kind : uint8_t
+            {
+                key,
+                button,
+                move,
+                wheel,
+            };
+
+            uint64_t time{};
+            kind what{};
+            // The key's place in the table of keys, or the button's bit.
+            size_t which{};
+            bool down{};
+            int32_t x{};
+            int32_t y{};
+        };
+
+        // What the firmware's own keyboard driver has made of the keyboard's codes while the boot services are there.
+        struct console_keyboard
+        {
+            // The scan code and the character of a key, as ReadKeyStroke hands them out.
+            std::deque<std::pair<uint16_t, char16_t>> keys{};
+            bool extended{};
+            bool released{};
+            bool left_shift{};
+            bool right_shift{};
+            bool capitals{};
+        };
+
         local_apic apic{};
         io_apic_state io_apic{};
+        keyboard_controller input{};
+        std::deque<timed_input> timed_inputs{};
+        size_t next_input{};
+        bool waits_for_input{};
+        console_keyboard console_keys{};
         power_management power{};
         // The lines of the I/O APIC that a device holds, for as long as it wants the processor.
         std::bitset<uefi::io_apic::lines> held_lines{};
@@ -388,6 +481,32 @@ namespace sogen
         void write_port(uint16_t port, size_t size, uint32_t value);
         std::optional<uint8_t> read_power_register(uint16_t offset, uint64_t now) const;
         void write_power_register(uint16_t offset, uint8_t value);
+        uint8_t read_input_port(uint16_t port);
+        void write_input_port(uint16_t port, uint8_t value);
+        void command_keyboard(uint8_t value);
+        void command_mouse(uint8_t value);
+        // The next byte of a device goes to where the program reads it, if nothing waits there, and the device's
+        // line says so.
+        void pass_input_on();
+        void press_key(size_t key, bool down, bool repeated = false);
+        void move_mouse(int32_t right, int32_t down);
+        void press_mouse_button(uint8_t button, bool down);
+        void turn_wheel(int32_t notches);
+        // The mouse says what it was moved by, if it reports and little of what it said still waits; with a button
+        // changed it says so in any case.
+        void report_mouse(bool button_changed);
+        // An input becomes the strokes it is made of, each at its time.
+        void schedule_input(const uefi_input& action);
+        void start_due_inputs();
+        // The next input that is not yet due begins now. False when none is left.
+        bool start_next_input();
+        void service_input(uint64_t now);
+        std::optional<uint64_t> next_input_event() const;
+        // The firmware's driver takes what the keyboard has sent and makes keys for the console of it.
+        void read_console_keys();
+        // The machine waits for what only a key or a movement can end: the next input begins at once, or a person
+        // at the host is given a moment. False when neither can come.
+        bool await_input();
         // What the timer has counted becomes its event, and the events that are enabled ACPI's interrupt.
         void settle_power_events(uint64_t now);
         // A line a device holds is a level: its vector is sent once, and again after the handler's end of
@@ -550,6 +669,7 @@ namespace sogen
         // Console
         uint64_t console_out{};
         uint64_t console_in{};
+        uint64_t key_event{};
         void build_console();
 
         // The display

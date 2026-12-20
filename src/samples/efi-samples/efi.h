@@ -411,6 +411,8 @@ VOID check_user_mode(VOID (*check)(BOOLEAN condition, const CHAR16* text));
 // The checks of the display. They leave a picture on it: 800 by 600 pixels, black, with a rectangle of 30 by 40
 // pixels of the colour 0x112233 at (10, 20) and a pixel of the colour 0xABCDEF at (200, 50) among what is drawn.
 VOID check_display(VOID (*check)(BOOLEAN condition, const CHAR16* text));
+// The keyboard controller with its keyboard and its mouse; with `given`, also what is done at them meanwhile.
+VOID check_input(VOID (*check)(BOOLEAN condition, const CHAR16* text), BOOLEAN given);
 // What the test program has for an interrupt: the code of a handler that calls a function and returns from the
 // interrupt, which is as far as the code goes that comes back; and a gate of an interrupt table that leads to it.
 UINT8* make_handler(UINT8* code, VOID(EFIAPI* function)(UINT64*), BOOLEAN error_code);

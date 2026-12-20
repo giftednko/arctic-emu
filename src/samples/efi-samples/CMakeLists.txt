@@ -17,4 +17,5 @@ foreach(sample efi-test-app efi-test-child efi-hook-sample)
   sogen_target_skip_clang_tidy(${sample})
 endforeach()
 
-target_sources(efi-test-app PRIVATE efi_test_disk.c efi_test_display.c efi_test_hypervisor.c efi_test_storage.c efi_test_user.c)
+target_sources(efi-test-app PRIVATE efi_test_disk.c efi_test_display.c efi_test_hypervisor.c efi_test_input.c efi_test_storage.c
+                                    efi_test_user.c)
