@@ -1,6 +1,7 @@
 #include "uefi_disk.hpp"
 #include "uefi_internal.hpp"
 #include "uefi_ntfs.hpp"
+#include "uefi_volume.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -20,24 +21,13 @@ namespace sogen::uefi
         constexpr uint32_t minimum_clusters = 200000;
         constexpr uint64_t table_entries_sectors = 32;
         constexpr uint64_t free_sectors_at_the_end = 0x800;
-        constexpr size_t entry_bytes = 32;
-        constexpr size_t long_name_characters = 13;
         constexpr size_t most_files = 200000;
 
-        constexpr uint8_t attribute_volume = 0x08;
-        constexpr uint8_t attribute_directory = 0x10;
-        constexpr uint8_t attribute_archive = 0x20;
-        constexpr uint8_t attribute_long_name = 0x0F;
-        constexpr uint8_t lower_case_base = 0x08;
-        constexpr uint8_t lower_case_extension = 0x10;
         // 1 January 2026, as FAT writes a date.
         constexpr uint16_t made_on = ((2026 - 1980) << 9) | (1 << 5) | 1;
 
-        constexpr guid system_partition_type{0xC12A7328, 0xF81F, 0x11D2, {0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B}};
         constexpr guid data_partition_type{0xEBD0A0A2, 0xB9E5, 0x4433, {0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7}};
         constexpr guid disk_id{0x5D2E8F10, 0x3A4B, 0x4C6D, {0x9E, 0x7F, 0x10, 0x21, 0x32, 0x43, 0x54, 0x65}};
-
-        using short_name = std::array<uint8_t, 11>;
 
         struct node
         {
@@ -47,9 +37,7 @@ namespace sogen::uefi
             uint64_t size{};
             uint32_t cluster{};
             uint32_t clusters{};
-            short_name alias{};
-            uint8_t case_flags{};
-            bool long_name{};
+            fat::file_names names{};
             std::vector<node> children{};
         };
 
@@ -118,102 +106,15 @@ namespace sogen::uefi
             return nodes;
         }
 
-        bool is_short_name_character(const char16_t c)
-        {
-            constexpr std::u16string_view others{u"$%'-_@~`!(){}^#&"};
-            return (c >= u'A' && c <= u'Z') || (c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9') ||
-                   others.find(c) != std::u16string_view::npos;
-        }
-
-        uint8_t upper(const char16_t c)
-        {
-            return static_cast<uint8_t>(c >= u'a' && c <= u'z' ? c - u'a' + u'A' : c);
-        }
-
-        // 0 for no letters, 1 for upper case only, 2 for lower case only, 3 for both.
-        int letter_case(const std::u16string_view text)
-        {
-            int result{};
-            for (const auto c : text)
-            {
-                result |= c >= u'A' && c <= u'Z' ? 1 : 0;
-                result |= c >= u'a' && c <= u'z' ? 2 : 0;
-            }
-            return result;
-        }
-
-        // The 8.3 name of each file of a directory. A name that is one already, in one case per part, needs no long
-        // name; any other gets an alias that ends in ~ and a number.
         void name_files(std::vector<node>& nodes)
         {
-            std::set<short_name> taken{};
+            std::set<fat::short_name> taken{};
             for (auto& current : nodes)
             {
-                const std::u16string_view name{current.name};
-                const auto dot = name.rfind(u'.');
-                const auto has_extension = dot != std::u16string_view::npos && dot != 0;
-                const auto base = has_extension ? name.substr(0, dot) : name;
-                const auto extension = has_extension ? name.substr(dot + 1) : std::u16string_view{};
-
-                short_name alias{};
-                alias.fill(' ');
-                const auto fits =
-                    !base.empty() && base.size() <= 8 && extension.size() <= 3 && std::ranges::all_of(base, is_short_name_character) &&
-                    std::ranges::all_of(extension, is_short_name_character) && letter_case(base) != 3 && letter_case(extension) != 3;
-                if (fits)
-                {
-                    std::ranges::transform(base, alias.begin(), upper);
-                    std::ranges::transform(extension, alias.begin() + 8, upper);
-                    current.case_flags = static_cast<uint8_t>((letter_case(base) == 2 ? lower_case_base : 0) |
-                                                              (letter_case(extension) == 2 ? lower_case_extension : 0));
-                }
-
-                if (!fits || taken.contains(alias))
-                {
-                    current.long_name = true;
-                    current.case_flags = 0;
-                    std::array<uint8_t, 6> stem{};
-                    size_t stem_size{};
-                    for (const auto c : base)
-                    {
-                        if (stem_size < stem.size() && is_short_name_character(c))
-                        {
-                            stem[stem_size++] = upper(c);
-                        }
-                    }
-
-                    for (uint32_t number = 1;; ++number)
-                    {
-                        const auto digits = std::to_string(number);
-                        const auto kept = std::min(stem_size, 7 - digits.size());
-                        alias.fill(' ');
-                        std::copy_n(stem.begin(), kept, alias.begin());
-                        alias[kept] = '~';
-                        std::ranges::copy(digits, alias.begin() + static_cast<ptrdiff_t>(kept) + 1);
-                        size_t extension_size{};
-                        for (const auto c : extension)
-                        {
-                            if (extension_size < 3 && is_short_name_character(c))
-                            {
-                                alias[8 + extension_size++] = upper(c);
-                            }
-                        }
-                        if (!taken.contains(alias))
-                        {
-                            break;
-                        }
-                    }
-                }
-
-                current.alias = alias;
-                taken.insert(alias);
+                current.names = fat::name_file(current.name, taken);
+                taken.insert(current.names.alias);
                 name_files(current.children);
             }
-        }
-
-        size_t long_name_entries(const node& current)
-        {
-            return current.long_name ? (current.name.size() + long_name_characters - 1) / long_name_characters : 0;
         }
 
         // A directory is the entries of its files, each with the entries of its long name before it, behind the
@@ -223,9 +124,9 @@ namespace sogen::uefi
             size_t entries = root ? 1 : 2;
             for (const auto& current : nodes)
             {
-                entries += long_name_entries(current) + 1;
+                entries += fat::entries_of(current.name, current.names);
             }
-            return static_cast<uint32_t>(((entries + 1) * entry_bytes + sector_bytes - 1) / sector_bytes);
+            return static_cast<uint32_t>(((entries + 1) * fat::entry_bytes + sector_bytes - 1) / sector_bytes);
         }
 
         void place(std::vector<node>& nodes, uint32_t& next)
@@ -243,70 +144,43 @@ namespace sogen::uefi
             }
         }
 
-        void put_entry(std::vector<std::byte>& directory, const size_t index, const short_name& alias, const uint8_t attributes,
-                       const uint8_t case_flags, const uint32_t cluster, const uint32_t size)
-        {
-            const auto offset = index * entry_bytes;
-            std::memcpy(directory.data() + offset, alias.data(), alias.size());
-            put<uint8_t>(directory, offset + 11, attributes);
-            put<uint8_t>(directory, offset + 12, case_flags);
-            put<uint16_t>(directory, offset + 16, made_on);
-            put<uint16_t>(directory, offset + 18, made_on);
-            put<uint16_t>(directory, offset + 20, static_cast<uint16_t>(cluster >> 16));
-            put<uint16_t>(directory, offset + 24, made_on);
-            put<uint16_t>(directory, offset + 26, static_cast<uint16_t>(cluster & 0xFFFF));
-            put<uint32_t>(directory, offset + 28, size);
-        }
-
         std::vector<std::byte> make_directory(const std::vector<node>& nodes, const uint32_t own_cluster, const uint32_t parent_cluster,
                                               const bool root)
         {
             std::vector<std::byte> directory(static_cast<size_t>(directory_clusters(nodes, root)) * sector_bytes);
-            size_t index{};
+            auto rest = std::span{directory};
+            const auto add = [&](const std::span<const std::byte> entries) {
+                std::ranges::copy(entries, rest.begin());
+                rest = rest.subspan(entries.size());
+            };
+            const auto record = [](const uint8_t attributes, const uint32_t cluster, const uint64_t size) {
+                return fat::file_record{.attributes = attributes,
+                                        .cluster = cluster,
+                                        .size = static_cast<uint32_t>(size),
+                                        .created_on = made_on,
+                                        .accessed_on = made_on,
+                                        .modified_on = made_on};
+            };
+            const auto add_plain = [&](const fat::short_name& alias, const uint8_t attributes, const uint32_t cluster) {
+                std::array<std::byte, fat::entry_bytes> entry{};
+                fat::put_entry(entry, alias, 0, record(attributes, cluster, 0));
+                add(entry);
+            };
             if (root)
             {
-                put_entry(directory, index++, short_name{'E', 'F', 'I', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '}, attribute_volume, 0, 0, 0);
+                add_plain({'E', 'F', 'I', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '}, fat::attribute_volume, 0);
             }
             else
             {
-                put_entry(directory, index++, short_name{'.', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '}, attribute_directory, 0,
-                          own_cluster, 0);
-                put_entry(directory, index++, short_name{'.', '.', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '}, attribute_directory, 0,
-                          parent_cluster, 0);
+                add_plain({'.', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '}, fat::attribute_directory, own_cluster);
+                add_plain({'.', '.', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '}, fat::attribute_directory, parent_cluster);
             }
 
             for (const auto& current : nodes)
             {
-                uint8_t checksum{};
-                for (const auto c : current.alias)
-                {
-                    checksum = static_cast<uint8_t>(((checksum & 1) << 7) + (checksum >> 1) + c);
-                }
-
-                // The entries of a long name come last part first; each holds 13 characters, and what is left of the
-                // last one behind the name's end is filled with FFFF.
-                const auto parts = long_name_entries(current);
-                for (auto part = parts; part > 0; --part)
-                {
-                    const auto offset = index++ * entry_bytes;
-                    put<uint8_t>(directory, offset, static_cast<uint8_t>(part | (part == parts ? 0x40 : 0)));
-                    put<uint8_t>(directory, offset + 11, attribute_long_name);
-                    put<uint8_t>(directory, offset + 13, checksum);
-                    constexpr std::array<size_t, long_name_characters> places{1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
-                    for (size_t i = 0; i < places.size(); ++i)
-                    {
-                        const auto position = (part - 1) * long_name_characters + i;
-                        char16_t character = 0xFFFF;
-                        if (position <= current.name.size())
-                        {
-                            character = position < current.name.size() ? current.name[position] : u'\0';
-                        }
-                        put(directory, offset + places[i], character);
-                    }
-                }
-
-                put_entry(directory, index++, current.alias, current.directory ? attribute_directory : attribute_archive,
-                          current.case_flags, current.cluster, current.directory ? 0 : static_cast<uint32_t>(current.size));
+                add(fat::make_entries(current.name, current.names,
+                                      record(current.directory ? fat::attribute_directory : fat::attribute_archive, current.cluster,
+                                             current.directory ? 0 : current.size)));
             }
             return directory;
         }
@@ -365,7 +239,8 @@ namespace sogen::uefi
         constexpr uint32_t entry_count = 128;
         constexpr uint32_t entry_size = 128;
         std::vector<std::byte> entries(table_entries_sectors * sector_bytes);
-        put(entries, 0, of_data ? data_partition_type : system_partition_type);
+        this->partition_type_ = of_data ? data_partition_type : guids::system_partition_type;
+        put(entries, 0, this->partition_type_);
         put(entries, 16, partition_id);
         put<uint64_t>(entries, 32, partition_start);
         put<uint64_t>(entries, 40, partition_start + this->partition_sectors_ - 1);

@@ -166,6 +166,15 @@ namespace sogen
         return found == this->pci_functions.end() ? nullptr : &*found;
     }
 
+    namespace
+    {
+        // An access may begin before the four ports of the data register, or go past them: the rest is not the bus's.
+        bool is_pci_data(const uint16_t port)
+        {
+            return port >= uefi::pci::data_port && port < uefi::pci::data_port + sizeof(uint32_t);
+        }
+    }
+
     uint32_t uefi_emulator::impl::read_pci_port(const uint16_t port, const size_t size)
     {
         namespace pci = uefi::pci;
@@ -179,11 +188,11 @@ namespace sogen
         {
             const auto at = static_cast<uint16_t>(port + i);
             uint8_t byte = 0xFF;
-            if (at < pci::data_port)
+            if (at >= pci::address_port && at < pci::data_port)
             {
                 byte = static_cast<uint8_t>(this->pci_address >> (8 * (at - pci::address_port)));
             }
-            else if (const auto* function = this->addressed_pci_function())
+            else if (const auto* function = is_pci_data(at) ? this->addressed_pci_function() : nullptr)
             {
                 byte = function->space[(this->pci_address & 0xFC) + (at - pci::data_port)];
             }
@@ -270,7 +279,7 @@ namespace sogen
             this->write_reset_control(static_cast<uint8_t>(value));
             return;
         }
-        if (port < pci::data_port)
+        if (port + size <= pci::data_port)
         {
             return;
         }
@@ -288,7 +297,12 @@ namespace sogen
         const auto before = placed();
         for (size_t i = 0; i < size; ++i)
         {
-            const auto at = (this->pci_address & 0xFC) + (port + i - pci::data_port);
+            const auto place = static_cast<uint16_t>(port + i);
+            if (!is_pci_data(place))
+            {
+                continue;
+            }
+            const auto at = (this->pci_address & 0xFC) + (place - pci::data_port);
             const auto mask = function->writable[at];
             function->space[at] = static_cast<uint8_t>((function->space[at] & ~mask) | (static_cast<uint8_t>(value >> (8 * i)) & mask));
         }
@@ -334,7 +348,7 @@ namespace sogen
 
         if (hba.registers_at)
         {
-            this->memory.release_mmio(*hba.registers_at & ~(uefi::page_size - 1), static_cast<size_t>(uefi::page_size));
+            this->unmap_registers(*hba.registers_at & ~(uefi::page_size - 1));
         }
         hba.registers_at = wanted;
         if (!wanted)
@@ -344,8 +358,8 @@ namespace sogen
 
         // The registers are 32 bits wide, in 2 KiB of the page they are mapped with.
         const auto first = *wanted & (uefi::page_size - 1);
-        this->memory.allocate_mmio(
-            *wanted - first, static_cast<size_t>(uefi::page_size),
+        this->map_registers(
+            *wanted - first, uefi::page_size,
             [this, first](const uint64_t offset, void* data, const size_t length) {
                 uint64_t value = ~uint64_t{0};
                 if (offset >= first && offset - first < pci::storage_registers_size)
@@ -400,6 +414,11 @@ namespace sogen
         port.link_status = reg::link_up;
         port.link_error = reg::link_exchanged | reg::link_changed;
         this->post_storage_fis(index, reg::register_fis, false, 0, reg::disk_signature >> 8, reg::disk_signature & 0xFF);
+    }
+
+    std::array<uint16_t, 256> uefi_emulator::impl::identify_disk() const
+    {
+        return identify_data(this->disk ? this->disk->sectors() : 0);
     }
 
     uint32_t uefi_emulator::impl::storage_port_status(const size_t index) const
@@ -614,6 +633,29 @@ namespace sogen
         this->update_storage_interrupt();
     }
 
+    bool uefi_emulator::impl::is_device_reachable(const uint64_t address, const uint64_t size) const
+    {
+        const auto within = [&](const uint64_t base, const uint64_t end) {
+            return address >= base && address <= end && size <= end - address;
+        };
+        return within(0, this->ram_top) || within(this->frame_buffer, this->frame_buffer + uefi::graphics::frame_buffer_size);
+    }
+
+    bool uefi_emulator::impl::read_for_device(const uint64_t address, const std::span<uint8_t> data) const
+    {
+        return this->is_device_reachable(address, data.size()) && this->emu.try_read_memory(address, data.data(), data.size());
+    }
+
+    bool uefi_emulator::impl::write_for_device(const uint64_t address, const std::span<const uint8_t> data)
+    {
+        if (!this->is_device_reachable(address, data.size()))
+        {
+            return false;
+        }
+        this->notice_write({.address = address, .data = std::as_bytes(data), .writer = this->emu.read_instruction_pointer()});
+        return this->emu.try_write_memory(address, data.data(), data.size());
+    }
+
     // The area a port receives the disk's answers in, when the system has it receive them.
     void uefi_emulator::impl::post_storage_fis(const size_t index, const uint64_t place, const bool interrupts, const uint32_t done,
                                                const uint32_t address, const uint16_t count)
@@ -653,7 +695,7 @@ namespace sogen
         }
 
         const auto area = (uint64_t{port.received_high} << 32) | port.received;
-        this->emu.try_write_memory(area + place, fis.data(), place == reg::bits_fis ? 8 : fis.size());
+        this->write_for_device(area + place, std::span{fis}.first(place == reg::bits_fis ? 8 : fis.size()));
     }
 
     void uefi_emulator::impl::run_storage_commands(const size_t index)
@@ -677,9 +719,9 @@ namespace sogen
 
         std::array<uint8_t, reg::header_size> header{};
         std::array<uint8_t, 64> fis{};
-        const auto readable = this->emu.try_read_memory(header_at, header.data(), header.size());
+        const auto readable = this->read_for_device(header_at, header);
         const auto table = get<uint64_t>(std::span<const uint8_t>{header}, 8);
-        if (!readable || !this->emu.try_read_memory(table, fis.data(), fis.size()) || fis[0] != reg::host_to_device)
+        if (!readable || !this->read_for_device(table, fis) || fis[0] != reg::host_to_device)
         {
             // The list or the table is not memory of the machine: the controller cannot go on with this port.
             port.status |= reg::bus_error;
@@ -731,15 +773,15 @@ namespace sogen
             for (uint32_t i = 0; i < region_count && done < data.size(); ++i)
             {
                 std::array<uint8_t, 16> entry{};
-                if (!this->emu.try_read_memory(table + reg::first_region + uint64_t{i} * entry.size(), entry.data(), entry.size()))
+                if (!this->read_for_device(table + reg::first_region + uint64_t{i} * entry.size(), entry))
                 {
                     return false;
                 }
                 const auto address = get<uint64_t>(std::span<const uint8_t>{entry}, 0);
                 const auto size =
                     std::min<size_t>(data.size() - done, (get<uint32_t>(std::span<const uint8_t>{entry}, 12) & 0x3FFFFF) + size_t{1});
-                if (to_memory ? !this->emu.try_write_memory(address, data.data() + done, size)
-                              : !this->emu.try_read_memory(address, data.data() + done, size))
+                const std::span part{reinterpret_cast<uint8_t*>(data.data() + done), size};
+                if (to_memory ? !this->write_for_device(address, part) : !this->read_for_device(address, part))
                 {
                     return false;
                 }
@@ -755,7 +797,7 @@ namespace sogen
         switch (command)
         {
         case ata::identify: {
-            const auto words = identify_data(this->disk ? this->disk->sectors() : 0);
+            const auto words = this->identify_disk();
             std::array<std::byte, sizeof(words)> data{};
             std::memcpy(data.data(), words.data(), data.size());
             error = transfer(data, true) ? 0 : ata::aborted;
@@ -800,10 +842,22 @@ namespace sogen
         case ata::write_sectors_ext:
         case ata::write_queued: {
             std::vector<std::byte> data(static_cast<size_t>(count * sector_size));
-            if (!this->disk || first > this->disk->sectors() || count > this->disk->sectors() - first || !transfer(data, false) ||
-                !this->disk->write(first, data))
+            if (!this->disk || first > this->disk->sectors() || count > this->disk->sectors() - first || !transfer(data, false))
             {
                 error = ata::aborted;
+                break;
+            }
+            if (!this->exited_boot_services)
+            {
+                this->note_disk_write(this->emu.read_instruction_pointer(), first, count, 0);
+            }
+            if (!this->disk->write(first, data))
+            {
+                error = ata::aborted;
+                break;
+            }
+            if (!this->exited_boot_services)
+            {
                 break;
             }
             // The first writes are logged each, and then every time their number doubles.
@@ -841,7 +895,7 @@ namespace sogen
         }
 
         put(std::span<uint8_t>{header}, 4, moved);
-        this->emu.try_write_memory(header_at + 4, header.data() + 4, sizeof(uint32_t));
+        this->write_for_device(header_at + 4, std::span{header}.subspan(4, sizeof(uint32_t)));
 
         if (error != 0)
         {

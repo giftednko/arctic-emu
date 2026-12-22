@@ -145,6 +145,8 @@ VOID check_display(VOID (*check)(BOOLEAN condition, const CHAR16* text))
               mode->FrameBufferSize >= width * height * sizeof(UINT32) && colour_at(5, 5) == 0,
           L"SetMode changes the mode and blanks the screen, and refuses a mode the display does not have");
 
+    // The console writes its answers below what is drawn here.
+    g_system->ConOut->SetCursorPosition(g_system->ConOut, 0, 10);
     UINT32 colour = COLOUR;
     const EFI_STATUS filled = g_display->Blt(g_display, &colour, FILL, 0, 0, 10, 20, 30, 40, 0);
     BOOLEAN inside = TRUE;

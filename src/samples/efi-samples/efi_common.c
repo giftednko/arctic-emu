@@ -34,9 +34,12 @@ void* memcpy(void* destination, const void* source, unsigned long long size)
 
 #pragma optimize("", on)
 
+// The console a program has is gone from the table once it leaves the boot services. This firmware serves it all the same.
 VOID print(const CHAR16* text)
 {
-    g_system->ConOut->OutputString(g_system->ConOut, text);
+    static EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* out;
+    out = g_system->ConOut != NULL ? g_system->ConOut : out;
+    out->OutputString(out, text);
 }
 
 VOID print_hex(UINT64 value)

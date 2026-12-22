@@ -1,0 +1,328 @@
+#include "efi_checks.h"
+
+// The driver model: who has a protocol open, and drivers that are brought to the controllers they support. The program has
+// a controller, which is a handle with a protocol of its own, and two drivers for it.
+
+typedef struct DRIVER_BINDING DRIVER_BINDING;
+
+struct DRIVER_BINDING
+{
+    EFI_STATUS(EFIAPI* Supported)(DRIVER_BINDING* This, EFI_HANDLE controller, const UINT8* path);
+    EFI_STATUS(EFIAPI* Start)(DRIVER_BINDING* This, EFI_HANDLE controller, const UINT8* path);
+    EFI_STATUS(EFIAPI* Stop)(DRIVER_BINDING* This, EFI_HANDLE controller, UINTN count, EFI_HANDLE* children);
+    UINT32 Version;
+    EFI_HANDLE ImageHandle;
+    EFI_HANDLE DriverBindingHandle;
+};
+
+typedef struct
+{
+    EFI_HANDLE Agent;
+    EFI_HANDLE Controller;
+    UINT32 Attributes;
+    UINT32 Count;
+} OPEN_ENTRY;
+
+typedef struct
+{
+    EFI_STATUS(EFIAPI* GetDriver)(VOID* This, EFI_HANDLE* driver);
+} BUS_OVERRIDE;
+
+typedef EFI_STATUS(EFIAPI* OPEN)(EFI_HANDLE handle, EFI_GUID* protocol, VOID** interface, EFI_HANDLE agent, EFI_HANDLE controller,
+                                 UINT32 how);
+typedef EFI_STATUS(EFIAPI* CLOSE)(EFI_HANDLE handle, EFI_GUID* protocol, EFI_HANDLE agent, EFI_HANDLE controller);
+typedef EFI_STATUS(EFIAPI* INFORMATION)(EFI_HANDLE handle, EFI_GUID* protocol, OPEN_ENTRY** entries, UINTN* count);
+typedef EFI_STATUS(EFIAPI* CONNECT)(EFI_HANDLE controller, EFI_HANDLE* drivers, const UINT8* path, BOOLEAN recursive);
+typedef EFI_STATUS(EFIAPI* DISCONNECT)(EFI_HANDLE controller, EFI_HANDLE driver, EFI_HANDLE child);
+typedef EFI_STATUS(EFIAPI* REINSTALL)(EFI_HANDLE handle, EFI_GUID* protocol, VOID* old, VOID* replacement);
+
+#define BY_GET          0x02
+#define BY_TEST         0x04
+#define BY_CHILD        0x08
+#define BY_DRIVER       0x10
+#define EXCLUSIVE       0x20
+
+#define ACCESS_DENIED   (EFI_ERROR_BIT | 15)
+#define ALREADY_STARTED (EFI_ERROR_BIT | 20)
+#define DEVICE_ERROR    (EFI_ERROR_BIT | 7)
+
+static EFI_GUID g_binding_id = {0x18A031AB, 0xB443, 0x4D1A, {0xA5, 0xC0, 0x0C, 0x09, 0x26, 0x1E, 0x9F, 0x71}};
+static EFI_GUID g_bus_id = {0x3BC1B285, 0x8A15, 0x4A82, {0xAA, 0xBF, 0x4D, 0x7D, 0x13, 0xFB, 0x32, 0x65}};
+static EFI_GUID g_device_id = {0x7B1D6A01, 0x1111, 0x4222, {0x83, 0x33, 1, 2, 3, 4, 5, 6}};
+static EFI_GUID g_child_id = {0x7B1D6A02, 0x1111, 0x4222, {0x83, 0x33, 1, 2, 3, 4, 5, 6}};
+
+static OPEN g_open;
+static CLOSE g_close;
+static EFI_HANDLE g_child;
+static BOOLEAN g_refuses;
+static UINTN g_device;
+
+// What the drivers were asked: S for Supported, B for a begin that Start is, E and c for a Stop of the controller and of a
+// child, each with the number of the driver.
+static CHAR16 g_story[64];
+static UINTN g_length;
+
+static VOID tell(CHAR16 what, const DRIVER_BINDING* who)
+{
+    if (g_length < 62)
+    {
+        g_story[g_length++] = what;
+        g_story[g_length++] = (CHAR16)(L'0' + who->Version);
+        g_story[g_length] = 0;
+    }
+}
+
+static BOOLEAN story_is(const CHAR16* expected)
+{
+    UINTN i = 0;
+    for (; expected[i] != 0 && expected[i] == g_story[i]; ++i)
+    {
+    }
+    const BOOLEAN same = expected[i] == g_story[i];
+    if (!same)
+    {
+        print(L"  the story is ");
+        print(g_story);
+        print(L"\r\n");
+    }
+    g_length = 0;
+    g_story[0] = 0;
+    return same;
+}
+
+// The driver of the device makes a child of it, which is what the other driver is for.
+static EFI_STATUS EFIAPI bus_supported(DRIVER_BINDING* This, EFI_HANDLE controller, const UINT8* path)
+{
+    (VOID) path;
+    VOID* device = NULL;
+    tell(L'S', This);
+    const EFI_STATUS status = g_open(controller, &g_device_id, &device, This->DriverBindingHandle, controller, BY_DRIVER);
+    if (status == EFI_SUCCESS)
+    {
+        g_close(controller, &g_device_id, This->DriverBindingHandle, controller);
+    }
+    return status;
+}
+
+static EFI_STATUS EFIAPI bus_start(DRIVER_BINDING* This, EFI_HANDLE controller, const UINT8* path)
+{
+    (VOID) path;
+    VOID* device = NULL;
+    tell(L'B', This);
+    const EFI_STATUS status = g_open(controller, &g_device_id, &device, This->DriverBindingHandle, controller, BY_DRIVER);
+    if (status != EFI_SUCCESS)
+    {
+        return status;
+    }
+    g_child = NULL;
+    g_system->BootServices->InstallProtocolInterface(&g_child, &g_child_id, 0, &g_child);
+    return g_open(controller, &g_device_id, &device, This->DriverBindingHandle, g_child, BY_CHILD);
+}
+
+static EFI_STATUS EFIAPI bus_stop(DRIVER_BINDING* This, EFI_HANDLE controller, UINTN count, EFI_HANDLE* children)
+{
+    tell(count != 0 ? L'c' : L'E', This);
+    if (g_refuses)
+    {
+        return DEVICE_ERROR;
+    }
+    if (count == 0)
+    {
+        return g_close(controller, &g_device_id, This->DriverBindingHandle, controller);
+    }
+    const EFI_STATUS closed = g_close(controller, &g_device_id, This->DriverBindingHandle, children[0]);
+    return closed == EFI_SUCCESS && count == 1 && children[0] == g_child
+               ? g_system->BootServices->UninstallProtocolInterface(children[0], &g_child_id, &g_child)
+               : DEVICE_ERROR;
+}
+
+static EFI_STATUS EFIAPI child_supported(DRIVER_BINDING* This, EFI_HANDLE controller, const UINT8* path)
+{
+    (VOID) path;
+    VOID* child = NULL;
+    const EFI_STATUS status = g_open(controller, &g_child_id, &child, This->DriverBindingHandle, controller, BY_DRIVER);
+    if (status == EFI_SUCCESS)
+    {
+        tell(L'S', This);
+        g_close(controller, &g_child_id, This->DriverBindingHandle, controller);
+    }
+    return status;
+}
+
+static EFI_STATUS EFIAPI child_start(DRIVER_BINDING* This, EFI_HANDLE controller, const UINT8* path)
+{
+    (VOID) path;
+    VOID* child = NULL;
+    tell(L'B', This);
+    return g_open(controller, &g_child_id, &child, This->DriverBindingHandle, controller, BY_DRIVER);
+}
+
+static EFI_STATUS EFIAPI child_stop(DRIVER_BINDING* This, EFI_HANDLE controller, UINTN count, EFI_HANDLE* children)
+{
+    (VOID) count;
+    (VOID) children;
+    tell(L'E', This);
+    return g_close(controller, &g_child_id, This->DriverBindingHandle, controller);
+}
+
+static DRIVER_BINDING g_bus_driver = {bus_supported, bus_start, bus_stop, 1, NULL, NULL};
+static DRIVER_BINDING g_child_driver = {child_supported, child_start, child_stop, 2, NULL, NULL};
+static EFI_HANDLE g_named_driver;
+
+static EFI_STATUS EFIAPI name_driver(VOID* This, EFI_HANDLE* driver)
+{
+    (VOID) This;
+    if (*driver == NULL)
+    {
+        *driver = g_named_driver;
+        return EFI_SUCCESS;
+    }
+    return EFI_NOT_FOUND;
+}
+
+static VOID check_opens(EFI_HANDLE image, EFI_HANDLE controller, EFI_HANDLE other)
+{
+    EFI_BOOT_SERVICES* boot = g_system->BootServices;
+    const INFORMATION information = (INFORMATION)boot->OpenProtocolInformation;
+    VOID* interface = NULL;
+    const EFI_STATUS first = g_open(controller, &g_device_id, &interface, image, controller, BY_DRIVER);
+    const BOOLEAN handed_out = interface == &g_device;
+    const EFI_STATUS again = g_open(controller, &g_device_id, &interface, image, controller, BY_DRIVER);
+    interface = &interface;
+    const EFI_STATUS stranger = g_open(controller, &g_device_id, &interface, other, controller, BY_DRIVER);
+    const BOOLEAN untouched = interface == &interface;
+    check(first == EFI_SUCCESS && handed_out && again == ALREADY_STARTED && stranger == ACCESS_DENIED && untouched,
+          L"one driver at a time manages a controller");
+
+    check(g_open(controller, &g_device_id, &interface, image, controller, 0x77) == EFI_INVALID_PARAMETER &&
+              g_open(controller, &g_device_id, &interface, NULL, controller, BY_DRIVER) == EFI_INVALID_PARAMETER &&
+              g_open(controller, &g_device_id, &interface, image, controller, BY_CHILD) == EFI_INVALID_PARAMETER &&
+              g_open(controller, &g_child_id, NULL, image, NULL, BY_TEST) == EFI_UNSUPPORTED,
+          L"an open says who it is for, and in a way there is");
+
+    g_open(controller, &g_device_id, &interface, image, NULL, BY_GET);
+    g_open(controller, &g_device_id, &interface, image, NULL, BY_GET);
+    OPEN_ENTRY* entries = NULL;
+    UINTN count = 0;
+    const EFI_STATUS told = information(controller, &g_device_id, &entries, &count);
+    check(told == EFI_SUCCESS && count == 2 && entries[0].Agent == image && entries[0].Controller == controller &&
+              entries[0].Attributes == BY_DRIVER && entries[0].Count == 1 && entries[1].Attributes == BY_GET && entries[1].Count == 2 &&
+              entries[1].Controller == NULL && boot->FreePool(entries) == EFI_SUCCESS,
+          L"the firmware tells who has a protocol open, and how often");
+
+    check(g_close(controller, &g_device_id, other, controller) == EFI_NOT_FOUND &&
+              g_close(controller, &g_device_id, &count, controller) == EFI_INVALID_PARAMETER &&
+              g_close(controller, &g_device_id, image, controller) == EFI_SUCCESS &&
+              g_close(controller, &g_device_id, image, controller) == EFI_NOT_FOUND &&
+              g_close(controller, &g_device_id, image, NULL) == EFI_SUCCESS,
+          L"what was opened is closed once, by whoever opened it");
+}
+
+VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
+{
+    EFI_BOOT_SERVICES* boot = g_system->BootServices;
+    if (loaded->LoadOptionsSize != 0)
+    {
+        // As a child: leaves a new controller behind.
+        EFI_HANDLE made = NULL;
+        boot->InstallProtocolInterface(&made, &g_device_id, 0, loaded->LoadOptions);
+        boot->Exit(image, EFI_SUCCESS, 0, NULL);
+    }
+
+    const CONNECT connect = (CONNECT)boot->ConnectController;
+    const DISCONNECT disconnect = (DISCONNECT)boot->DisconnectController;
+    g_open = (OPEN)boot->OpenProtocol;
+    g_close = (CLOSE)boot->CloseProtocol;
+    EFI_HANDLE controller = NULL;
+    EFI_HANDLE bus_driver = NULL;
+    EFI_HANDLE child_driver = NULL;
+    boot->InstallProtocolInterface(&controller, &g_device_id, 0, &g_device);
+    check_opens(image, controller, loaded->DeviceHandle);
+    check(connect(controller, NULL, NULL, TRUE) == EFI_NOT_FOUND && connect(&g_story, NULL, NULL, TRUE) == EFI_INVALID_PARAMETER,
+          L"nothing is connected where there is no driver");
+
+    boot->InstallProtocolInterface(&bus_driver, &g_binding_id, 0, &g_bus_driver);
+    boot->InstallProtocolInterface(&child_driver, &g_binding_id, 0, &g_child_driver);
+    g_bus_driver.DriverBindingHandle = bus_driver;
+    g_bus_driver.ImageHandle = image;
+    g_child_driver.DriverBindingHandle = child_driver;
+    g_child_driver.ImageHandle = child_driver;
+
+    const EFI_STATUS alone = connect(controller, NULL, NULL, FALSE);
+    check(alone == EFI_SUCCESS && story_is(L"S1B1") && g_child != NULL, L"a driver that supports the controller is started on it");
+    const EFI_STATUS all = connect(controller, NULL, NULL, TRUE);
+    check(all == EFI_NOT_FOUND && story_is(L"S1S2B2S1"), L"and the children it made get theirs, if that is asked for");
+
+    static const UINT8 end[] = {0x7F, 0xFF, 4, 0};
+    check(connect(controller, NULL, end, FALSE) == EFI_SUCCESS && story_is(L"S1"), L"with nothing left of the path, that is no failure");
+
+    VOID* interface = NULL;
+    const EFI_STATUS exclusive = g_open(controller, &g_device_id, &interface, image, NULL, EXCLUSIVE);
+    const EFI_STATUS second = g_open(controller, &g_device_id, &interface, loaded->DeviceHandle, NULL, EXCLUSIVE);
+    check(exclusive == EFI_SUCCESS && interface == &g_device && second == ACCESS_DENIED && story_is(L"c1E2E1"),
+          L"who wants a protocol alone has its driver stopped");
+    const EFI_STATUS shut_out = connect(controller, NULL, NULL, FALSE);
+    g_close(controller, &g_device_id, image, NULL);
+    check(shut_out == EFI_NOT_FOUND && story_is(L"S1"), L"and no driver gets it meanwhile");
+
+    // Both drivers are for the controller now. By its version the second is asked first; the bus names the first.
+    static BUS_OVERRIDE bus = {name_driver};
+    g_child_driver.Supported = bus_supported;
+    g_child_driver.Start = bus_start;
+    g_child_driver.Stop = bus_stop;
+    connect(controller, NULL, NULL, FALSE);
+    disconnect(controller, NULL, NULL);
+    check(story_is(L"S2B2S1c2E2"), L"the driver with the highest version is asked first");
+
+    g_named_driver = image;
+    boot->InstallProtocolInterface(&controller, &g_bus_id, 0, &bus);
+    connect(controller, NULL, NULL, FALSE);
+    disconnect(controller, NULL, NULL);
+    const BOOLEAN by_bus = story_is(L"S1B1S2c1E1");
+    EFI_HANDLE wanted[] = {child_driver, NULL};
+    connect(controller, wanted, NULL, FALSE);
+    disconnect(controller, child_driver, NULL);
+    check(by_bus && story_is(L"S2B2S1c2E2"), L"unless the bus or the caller names another");
+    boot->UninstallProtocolInterface(controller, &g_bus_id, &bus);
+    g_child_driver.Supported = child_supported;
+    g_child_driver.Start = child_start;
+    g_child_driver.Stop = child_stop;
+
+    connect(controller, NULL, NULL, FALSE);
+    story_is(L"S1B1");
+    const EFI_STATUS no_child = disconnect(controller, NULL, controller);
+    const EFI_STATUS off = disconnect(controller, NULL, g_child);
+    const EFI_STATUS off_already = disconnect(controller, NULL, NULL);
+    const EFI_STATUS not_its = disconnect(controller, bus_driver, NULL);
+    check(no_child == EFI_NOT_FOUND && off == EFI_SUCCESS && off_already == EFI_SUCCESS && not_its == EFI_NOT_FOUND && story_is(L"c1E1"),
+          L"a driver is stopped with its last child, and once");
+
+    connect(controller, NULL, NULL, FALSE);
+    story_is(L"S1B1");
+    static UINTN replacement;
+    const EFI_STATUS replaced = ((REINSTALL)boot->ReinstallProtocolInterface)(controller, &g_device_id, &g_device, &replacement);
+    check(replaced == EFI_SUCCESS && story_is(L"c1E1S1B1S2B2S1"), L"a protocol that is replaced has its drivers stopped and started again");
+    g_refuses = TRUE;
+    const EFI_STATUS kept = boot->UninstallProtocolInterface(controller, &g_device_id, &replacement);
+    const BOOLEAN still_there = boot->HandleProtocol(controller, &g_device_id, &interface) == EFI_SUCCESS && interface == &replacement;
+    g_refuses = FALSE;
+    g_length = 0;
+    const EFI_STATUS gone = boot->UninstallProtocolInterface(controller, &g_device_id, &replacement);
+    check(kept == ACCESS_DENIED && still_there && gone == EFI_SUCCESS && story_is(L"c1E2E1") &&
+              boot->HandleProtocol(controller, &g_device_id, &interface) == EFI_INVALID_PARAMETER,
+          L"a protocol in use goes only if its driver lets go of it");
+
+    static EFI_GUID path_id = {0xBC62157E, 0x3E33, 0x4FEC, {0x99, 0x20, 0x2D, 0x3B, 0x36, 0xD7, 0x50, 0xDF}};
+    EFI_HANDLE maker = NULL;
+    EFI_LOADED_IMAGE_PROTOCOL* maker_image = NULL;
+    EFI_DEVICE_PATH_PROTOCOL* path = NULL;
+    static EFI_GUID loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+    boot->HandleProtocol(image, &path_id, (VOID**)&path);
+    const EFI_STATUS loaded_it = boot->LoadImage(FALSE, image, path, NULL, 0, &maker);
+    boot->HandleProtocol(maker, &loaded_image, (VOID**)&maker_image);
+    maker_image->LoadOptions = &g_device;
+    maker_image->LoadOptionsSize = 1;
+    const EFI_STATUS ran = boot->StartImage(maker, NULL, NULL);
+    check(loaded_it == EFI_SUCCESS && ran == EFI_SUCCESS && story_is(L"S1B1S2B2S1"),
+          L"the controllers an image leaves behind are connected when it is over");
+}

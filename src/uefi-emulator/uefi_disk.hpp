@@ -40,6 +40,11 @@ namespace sogen::uefi
             return this->sectors_;
         }
 
+        const guid& partition_type() const
+        {
+            return this->partition_type_;
+        }
+
         uint64_t partition_sectors() const
         {
             return this->partition_sectors_;
@@ -70,6 +75,7 @@ namespace sogen::uefi
 
         uint64_t sectors_{};
         uint64_t partition_sectors_{};
+        guid partition_type_{};
         // What the firmware made itself - the partition tables, the boot sector, the allocation tables, the
         // directories - by the sector it begins at.
         std::map<uint64_t, std::vector<std::byte>> made_{};

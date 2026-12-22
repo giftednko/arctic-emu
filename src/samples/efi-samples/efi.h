@@ -30,11 +30,14 @@ typedef UINTN EFI_TPL;
 #define EFI_INVALID_PARAMETER (EFI_ERROR_BIT | 2)
 #define EFI_UNSUPPORTED       (EFI_ERROR_BIT | 3)
 #define EFI_BAD_BUFFER_SIZE   (EFI_ERROR_BIT | 4)
+#define EFI_ACCESS_DENIED     (EFI_ERROR_BIT | 15)
 #define EFI_BUFFER_TOO_SMALL  (EFI_ERROR_BIT | 5)
 #define EFI_NOT_READY         (EFI_ERROR_BIT | 6)
 #define EFI_WRITE_PROTECTED   (EFI_ERROR_BIT | 8)
 #define EFI_MEDIA_CHANGED     (EFI_ERROR_BIT | 13)
+#define EFI_OUT_OF_RESOURCES  (EFI_ERROR_BIT | 9)
 #define EFI_NOT_FOUND         (EFI_ERROR_BIT | 14)
+#define EFI_TIMEOUT           (EFI_ERROR_BIT | 18)
 #define EFI_ABORTED           (EFI_ERROR_BIT | 21)
 
 typedef struct
@@ -91,6 +94,7 @@ enum
     EfiLoaderData = 2,
     EfiBootServicesData = 4,
     EfiRuntimeServicesCode = 5,
+    EfiRuntimeServicesData = 6,
     EfiConventionalMemory = 7,
     EfiACPIReclaimMemory = 9,
     EfiACPIMemoryNVS = 10,
@@ -132,18 +136,28 @@ typedef VOID(EFIAPI* EFI_EVENT_NOTIFY)(EFI_EVENT Event, VOID* Context);
 
 typedef struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
 
+typedef struct
+{
+    INT32 MaxMode;
+    INT32 Mode;
+    INT32 Attribute;
+    INT32 CursorColumn;
+    INT32 CursorRow;
+    BOOLEAN CursorVisible;
+} EFI_SIMPLE_TEXT_OUTPUT_MODE;
+
 struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL
 {
     EFI_STATUS(EFIAPI* Reset)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* This, BOOLEAN ExtendedVerification);
     EFI_STATUS(EFIAPI* OutputString)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* This, const CHAR16* String);
     EFI_STATUS(EFIAPI* TestString)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* This, const CHAR16* String);
     EFI_STATUS(EFIAPI* QueryMode)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* This, UINTN ModeNumber, UINTN* Columns, UINTN* Rows);
-    VOID* SetMode;
-    VOID* SetAttribute;
-    VOID* ClearScreen;
-    VOID* SetCursorPosition;
-    VOID* EnableCursor;
-    VOID* Mode;
+    EFI_STATUS(EFIAPI* SetMode)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* This, UINTN ModeNumber);
+    EFI_STATUS(EFIAPI* SetAttribute)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* This, UINTN Attribute);
+    EFI_STATUS(EFIAPI* ClearScreen)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* This);
+    EFI_STATUS(EFIAPI* SetCursorPosition)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* This, UINTN Column, UINTN Row);
+    EFI_STATUS(EFIAPI* EnableCursor)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* This, BOOLEAN Visible);
+    EFI_SIMPLE_TEXT_OUTPUT_MODE* Mode;
 };
 
 typedef struct
@@ -169,18 +183,18 @@ typedef struct
     EFI_STATUS(EFIAPI* HandleProtocol)(EFI_HANDLE Handle, EFI_GUID* Protocol, VOID** Interface);
     VOID* Reserved;
     EFI_STATUS(EFIAPI* RegisterProtocolNotify)(EFI_GUID* Protocol, EFI_EVENT Event, VOID** Registration);
-    VOID* LocateHandle;
-    VOID* LocateDevicePath;
-    VOID* InstallConfigurationTable;
+    EFI_STATUS(EFIAPI* LocateHandle)(UINT32 SearchType, EFI_GUID* Protocol, VOID* SearchKey, UINTN* BufferSize, EFI_HANDLE* Buffer);
+    EFI_STATUS(EFIAPI* LocateDevicePath)(const EFI_GUID* Protocol, EFI_DEVICE_PATH_PROTOCOL** DevicePath, EFI_HANDLE* Device);
+    EFI_STATUS(EFIAPI* InstallConfigurationTable)(EFI_GUID* Guid, VOID* Table);
     EFI_STATUS(EFIAPI* LoadImage)(BOOLEAN BootPolicy, EFI_HANDLE ParentImageHandle, EFI_DEVICE_PATH_PROTOCOL* DevicePath,
                                   VOID* SourceBuffer, UINTN SourceSize, EFI_HANDLE* ImageHandle);
     EFI_STATUS(EFIAPI* StartImage)(EFI_HANDLE ImageHandle, UINTN* ExitDataSize, CHAR16** ExitData);
     EFI_STATUS(EFIAPI* Exit)(EFI_HANDLE ImageHandle, EFI_STATUS ExitStatus, UINTN ExitDataSize, CHAR16* ExitData);
-    VOID* UnloadImage;
+    EFI_STATUS(EFIAPI* UnloadImage)(EFI_HANDLE ImageHandle);
     EFI_STATUS(EFIAPI* ExitBootServices)(EFI_HANDLE ImageHandle, UINTN MapKey);
     EFI_STATUS(EFIAPI* GetNextMonotonicCount)(UINT64* Count);
     EFI_STATUS(EFIAPI* Stall)(UINTN Microseconds);
-    VOID* SetWatchdogTimer;
+    EFI_STATUS(EFIAPI* SetWatchdogTimer)(UINTN Timeout, UINT64 WatchdogCode, UINTN DataSize, const CHAR16* WatchdogData);
     VOID* ConnectController;
     VOID* DisconnectController;
     VOID* OpenProtocol;
@@ -189,31 +203,34 @@ typedef struct
     VOID* ProtocolsPerHandle;
     EFI_STATUS(EFIAPI* LocateHandleBuffer)(UINT32 SearchType, EFI_GUID* Protocol, VOID* SearchKey, UINTN* NoHandles, EFI_HANDLE** Buffer);
     EFI_STATUS(EFIAPI* LocateProtocol)(EFI_GUID* Protocol, VOID* Registration, VOID** Interface);
-    VOID* InstallMultipleProtocolInterfaces;
-    VOID* UninstallMultipleProtocolInterfaces;
+    EFI_STATUS(EFIAPI* InstallMultipleProtocolInterfaces)(EFI_HANDLE* Handle, ...);
+    EFI_STATUS(EFIAPI* UninstallMultipleProtocolInterfaces)(EFI_HANDLE Handle, ...);
     EFI_STATUS(EFIAPI* CalculateCrc32)(VOID* Data, UINTN DataSize, UINT32* Crc32);
     VOID(EFIAPI* CopyMem)(VOID* Destination, VOID* Source, UINTN Length);
     VOID(EFIAPI* SetMem)(VOID* Buffer, UINTN Size, UINT8 Value);
-    VOID* CreateEventEx;
+    EFI_STATUS(EFIAPI* CreateEventEx)(UINT32 Type, EFI_TPL NotifyTpl, EFI_EVENT_NOTIFY NotifyFunction, const VOID* NotifyContext,
+                                      const EFI_GUID* EventGroup, EFI_EVENT* Event);
 } EFI_BOOT_SERVICES;
 
 typedef struct
 {
     EFI_TABLE_HEADER Hdr;
     EFI_STATUS(EFIAPI* GetTime)(EFI_TIME* Time, VOID* Capabilities);
-    VOID* SetTime;
-    VOID* GetWakeupTime;
+    EFI_STATUS(EFIAPI* SetTime)(const EFI_TIME* Time);
+    EFI_STATUS(EFIAPI* GetWakeupTime)(BOOLEAN* Enabled, BOOLEAN* Pending, EFI_TIME* Time);
     VOID* SetWakeupTime;
-    VOID* SetVirtualAddressMap;
-    VOID* ConvertPointer;
+    EFI_STATUS(EFIAPI* SetVirtualAddressMap)(UINTN MemoryMapSize, UINTN DescriptorSize, UINT32 DescriptorVersion,
+                                             EFI_MEMORY_DESCRIPTOR* VirtualMap);
+    EFI_STATUS(EFIAPI* ConvertPointer)(UINTN DebugDisposition, VOID** Address);
     EFI_STATUS(EFIAPI* GetVariable)(CHAR16* VariableName, EFI_GUID* VendorGuid, UINT32* Attributes, UINTN* DataSize, VOID* Data);
     EFI_STATUS(EFIAPI* GetNextVariableName)(UINTN* VariableNameSize, CHAR16* VariableName, EFI_GUID* VendorGuid);
     EFI_STATUS(EFIAPI* SetVariable)(CHAR16* VariableName, EFI_GUID* VendorGuid, UINT32 Attributes, UINTN DataSize, VOID* Data);
-    VOID* GetNextHighMonotonicCount;
-    VOID* ResetSystem;
+    EFI_STATUS(EFIAPI* GetNextHighMonotonicCount)(UINT32* HighCount);
+    VOID(EFIAPI* ResetSystem)(UINT32 ResetType, EFI_STATUS ResetStatus, UINTN DataSize, const VOID* ResetData);
     VOID* UpdateCapsule;
-    VOID* QueryCapsuleCapabilities;
-    VOID* QueryVariableInfo;
+    EFI_STATUS(EFIAPI* QueryCapsuleCapabilities)(VOID** Capsules, UINTN CapsuleCount, UINT64* MaximumCapsuleSize, UINT32* ResetType);
+    EFI_STATUS(EFIAPI* QueryVariableInfo)(UINT32 Attributes, UINT64* MaximumVariableStorageSize, UINT64* RemainingVariableStorageSize,
+                                          UINT64* MaximumVariableSize);
 } EFI_RUNTIME_SERVICES;
 
 typedef struct
@@ -413,10 +430,6 @@ VOID check_user_mode(VOID (*check)(BOOLEAN condition, const CHAR16* text));
 VOID check_display(VOID (*check)(BOOLEAN condition, const CHAR16* text));
 // The keyboard controller with its keyboard and its mouse; with `given`, also what is done at them meanwhile.
 VOID check_input(VOID (*check)(BOOLEAN condition, const CHAR16* text), BOOLEAN given);
-// What the test program has for an interrupt: the code of a handler that calls a function and returns from the
-// interrupt, which is as far as the code goes that comes back; and a gate of an interrupt table that leads to it.
-UINT8* make_handler(UINT8* code, VOID(EFIAPI* function)(UINT64*), BOOLEAN error_code);
-VOID set_gate(UINT8* table, UINTN vector, const UINT8* handler, UINT16 code_segment);
 // A description table of ACPI by its signature, from the extended system description table.
 const ACPI_TABLE_HEADER* find_description_table(const char* signature);
 // The checks of the processor's virtualization, with a small hypervisor. The caller has a handler on interrupt

@@ -118,6 +118,13 @@ namespace sogen::unicorn
                 uce(uc_x86_run_syscall(*this));
             }
 
+            std::optional<uint64_t> translate_access(const uint64_t address, const bool is_write) override
+            {
+                uint64_t physical{};
+                const auto result = uc_vmem_translate(*this, address, is_write ? UC_PROT_WRITE : UC_PROT_READ, &physical);
+                return result == UC_ERR_OK ? std::optional{physical} : std::nullopt;
+            }
+
             bool in_guest_mode() override
             {
                 int mode{};

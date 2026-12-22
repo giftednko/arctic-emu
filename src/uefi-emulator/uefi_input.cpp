@@ -106,19 +106,19 @@ namespace sogen
             key{"f10", 0x44, 0x09, false, 0, 0, 0x14},
             key{"numlock", 0x45, 0x77, false},
             key{"scrolllock", 0x46, 0x7E, false},
-            key{"kp7", 0x47, 0x6C, false},
-            key{"kp8", 0x48, 0x75, false},
-            key{"kp9", 0x49, 0x7D, false},
+            key{"kp7", 0x47, 0x6C, false, u'7', u'7', 0x05},
+            key{"kp8", 0x48, 0x75, false, u'8', u'8', 0x01},
+            key{"kp9", 0x49, 0x7D, false, u'9', u'9', 0x09},
             key{"kpminus", 0x4A, 0x7B, false, u'-', u'-'},
-            key{"kp4", 0x4B, 0x6B, false},
-            key{"kp5", 0x4C, 0x73, false},
-            key{"kp6", 0x4D, 0x74, false},
+            key{"kp4", 0x4B, 0x6B, false, u'4', u'4', 0x04},
+            key{"kp5", 0x4C, 0x73, false, u'5', u'5'},
+            key{"kp6", 0x4D, 0x74, false, u'6', u'6', 0x03},
             key{"kpplus", 0x4E, 0x79, false, u'+', u'+'},
-            key{"kp1", 0x4F, 0x69, false},
-            key{"kp2", 0x50, 0x72, false},
-            key{"kp3", 0x51, 0x7A, false},
-            key{"kp0", 0x52, 0x70, false},
-            key{"kpperiod", 0x53, 0x71, false},
+            key{"kp1", 0x4F, 0x69, false, u'1', u'1', 0x06},
+            key{"kp2", 0x50, 0x72, false, u'2', u'2', 0x02},
+            key{"kp3", 0x51, 0x7A, false, u'3', u'3', 0x0A},
+            key{"kp0", 0x52, 0x70, false, u'0', u'0', 0x07},
+            key{"kpperiod", 0x53, 0x71, false, u'.', u'.', 0x08},
             key{"f11", 0x57, 0x78, false, 0, 0, 0x15},
             key{"f12", 0x58, 0x07, false, 0, 0, 0x16},
             key{"kpenter", 0x1C, 0x5A, true, u'\r', u'\r'},
@@ -194,8 +194,26 @@ namespace sogen
         }
 
         constexpr auto left_shift_key = *find_key("lshift");
-        constexpr auto right_shift_key = *find_key("rshift");
-        constexpr auto capitals_key = *find_key("capslock");
+        namespace ex = uefi::text_input_ex;
+        constexpr std::array<std::pair<size_t, uint32_t>, 9> shift_keys{{
+            {*find_key("lshift"), ex::left_shift},
+            {*find_key("rshift"), ex::right_shift},
+            {*find_key("lctrl"), ex::left_control},
+            {*find_key("rctrl"), ex::right_control},
+            {*find_key("lalt"), ex::left_alt},
+            {*find_key("ralt"), ex::right_alt},
+            {*find_key("lwin"), ex::left_logo},
+            {*find_key("rwin"), ex::right_logo},
+            {*find_key("menu"), ex::menu},
+        }};
+        constexpr std::array<std::pair<size_t, uint8_t>, 3> lock_keys_of_the_board{{
+            {*find_key("scrolllock"), ex::scroll_lock},
+            {*find_key("numlock"), ex::num_lock},
+            {*find_key("capslock"), ex::caps_lock},
+        }};
+        // The codes of the number pad in the first set, from 7 to the period.
+        constexpr uint8_t first_pad_key = 0x47;
+        constexpr uint8_t last_pad_key = 0x53;
 
         // The keys a chord names, with a plus between them.
         std::vector<size_t> keys_of(std::string_view chord)
@@ -355,12 +373,16 @@ namespace sogen
         }};
         const auto refuse = [text](const std::string_view why) {
             throw std::runtime_error("The input \"" + std::string{text} + "\" " + std::string{why} +
-                                     ": an input is a number of instructions, what is done, and with what, as in "
-                                     "\"80000000000 key win+r\", \"81000000000 type notepad\" or \"82000000000 move 40 -12\"");
+                                     ": an input is a number of instructions or a time, what is done, and with what, as in "
+                                     "\"80000000000 key win+r\", \"3s key f8\" or \"82000000000 move 40 -12\"");
         };
 
         auto rest = text;
-        const auto at = number_of<uint64_t>(take_word(rest));
+        auto when = take_word(rest);
+        const auto unit = when.ends_with("ms") ? millisecond : 1000 * millisecond;
+        const auto is_time = when.ends_with("s");
+        when.remove_suffix(is_time ? (unit == millisecond ? 2 : 1) : 0);
+        const auto at = number_of<uint64_t>(when);
         const auto verb = take_word(rest);
         const auto named = std::ranges::find(verbs, verb, &std::pair<std::string_view, kind>::first);
         if (!at || named == verbs.end())
@@ -368,7 +390,20 @@ namespace sogen
             refuse(at ? "names nothing that can be done" : "does not begin with a number");
         }
 
-        uefi_input action{.at = *at, .what = named->second, .keys = {}, .x = 0, .y = 0};
+        uefi_input action{.what = named->second};
+        if (is_time)
+        {
+            constexpr uint64_t longest = uint64_t{1} << 32;
+            if (*at > longest)
+            {
+                refuse("is for a time no run comes to");
+            }
+            action.time = *at * unit;
+        }
+        else
+        {
+            action.at = *at;
+        }
         if (action.what == kind::text)
         {
             // The text is all that follows the one space behind the word.
@@ -882,7 +917,9 @@ namespace sogen
         using stroke = timed_input::kind;
         constexpr uint64_t between = 20 * millisecond;
         constexpr uint64_t held_for = 60 * millisecond;
-        auto time = std::max(this->machine_time(), this->timed_inputs.empty() ? uint64_t{0} : this->timed_inputs.back().time) + between;
+        // The clock may be past an input's own time by now: what is done begins then all the same.
+        const auto begins = action.time.value_or(this->machine_time());
+        auto time = std::max(begins, this->timed_inputs.empty() ? uint64_t{0} : this->timed_inputs.back().time) + between;
         const auto add = [&](const stroke what, const size_t which, const bool down, const int32_t x = 0, const int32_t y = 0) {
             this->timed_inputs.push_back({.time = time, .what = what, .which = which, .down = down, .x = x, .y = y});
         };
@@ -966,20 +1003,37 @@ namespace sogen
 
     void uefi_emulator::impl::start_due_inputs()
     {
-        const auto& inputs = this->settings.input;
-        while (this->next_input < inputs.size() && inputs[this->next_input].at <= this->executed)
+        const auto counted = this->inputs_by_count();
+        while (this->next_input < counted.size() && counted[this->next_input].at <= this->executed)
         {
-            this->schedule_input(inputs[this->next_input++]);
+            this->schedule_input(counted[this->next_input++]);
         }
+        const auto timed = this->inputs_by_time();
+        while (this->next_input_by_time < timed.size() && *timed[this->next_input_by_time].time <= this->machine_time())
+        {
+            this->schedule_input(timed[this->next_input_by_time++]);
+        }
+    }
+
+    std::span<const uefi_input> uefi_emulator::impl::inputs_by_count() const
+    {
+        const auto& inputs = this->settings.input;
+        return {inputs.begin(), std::ranges::find_if(inputs, [](const uefi_input& input) { return input.time.has_value(); })};
+    }
+
+    std::span<const uefi_input> uefi_emulator::impl::inputs_by_time() const
+    {
+        return std::span{this->settings.input}.subspan(this->inputs_by_count().size());
     }
 
     bool uefi_emulator::impl::start_next_input()
     {
-        if (this->next_input >= this->settings.input.size())
+        const auto inputs = this->inputs_by_count();
+        if (this->next_input >= inputs.size())
         {
             return false;
         }
-        this->schedule_input(this->settings.input[this->next_input++]);
+        this->schedule_input(inputs[this->next_input++]);
         return true;
     }
 
@@ -989,6 +1043,11 @@ namespace sogen
         if (!this->timed_inputs.empty())
         {
             next = this->timed_inputs.front().time;
+        }
+        const auto timed = this->inputs_by_time();
+        if (this->next_input_by_time < timed.size() && (!next || *timed[this->next_input_by_time].time < *next))
+        {
+            next = timed[this->next_input_by_time].time;
         }
         const auto& board = this->input.keyboard;
         if (board.held && board.scanning && (!next || board.repeats_at < *next))
@@ -1067,6 +1126,7 @@ namespace sogen
             const auto byte = this->read_input_port(reg::data_port);
             if (from_mouse)
             {
+                this->take_mouse_byte(byte);
                 continue;
             }
             if (byte == reg::extended_code)
@@ -1092,35 +1152,152 @@ namespace sogen
             }
 
             const auto pressed = static_cast<size_t>(found - keys.begin());
-            if (pressed == left_shift_key || pressed == right_shift_key)
+            const auto shift = std::ranges::find(shift_keys, pressed, &std::pair<size_t, uint32_t>::first);
+            if (shift != shift_keys.end())
             {
-                (pressed == left_shift_key ? console.left_shift : console.right_shift) = !released;
-                continue;
+                const auto before =
+                    std::exchange(console.shifts, released ? console.shifts & ~shift->second : console.shifts | shift->second);
+                if (released || before == console.shifts || !console.exposes_shifts)
+                {
+                    continue;
+                }
             }
             if (released)
             {
                 continue;
             }
-            if (pressed == capitals_key)
+            const auto lock = std::ranges::find(lock_keys_of_the_board, pressed, &std::pair<size_t, uint8_t>::first);
+            if (lock != lock_keys_of_the_board.end())
             {
-                console.capitals = !console.capitals;
-                continue;
+                this->lock_keys(console.locks ^ lock->second);
+                if (!console.exposes_shifts)
+                {
+                    continue;
+                }
+            }
+
+            constexpr uint16_t delete_scan = 0x08;
+            const auto holds = [&](const uint32_t either) { return (console.shifts & either) != 0; };
+            if (found->scan == delete_scan && holds(ex::left_control | ex::right_control) && holds(ex::left_alt | ex::right_alt))
+            {
+                this->fail("Ctrl+Alt+Delete was pressed, which the firmware resets the machine for");
+                return;
+            }
+
+            // The number pad has digits while its lock is on and no shift is held, and is a second set of the keys that
+            // move otherwise; its signs are the same always.
+            const auto shifted = (console.shifts & (ex::left_shift | ex::right_shift)) != 0;
+            const auto letter = found->plain >= u'a' && found->plain <= u'z';
+            const auto upper = shifted != (letter && (console.locks & ex::caps_lock) != 0);
+            const auto on_pad = !found->extended && found->first_set >= first_pad_key && found->first_set <= last_pad_key &&
+                                found->plain != u'-' && found->plain != u'+';
+            const auto digits = (console.locks & ex::num_lock) != 0 && !shifted;
+
+            auto key = console.state();
+            key.character = upper ? found->shifted : found->plain;
+            key.scan = found->scan;
+            if (on_pad && digits)
+            {
+                key.scan = 0;
+            }
+            else if (on_pad)
+            {
+                key.character = 0;
+            }
+            if (found->plain != found->shifted && key.character != 0)
+            {
+                // The shift is in the character already.
+                key.shift_state &= ~(ex::left_shift | ex::right_shift);
             }
 
             constexpr size_t room = 32;
-            const auto letter = found->plain >= u'a' && found->plain <= u'z';
-            const auto upper = (console.left_shift || console.right_shift) != (letter && console.capitals);
-            const auto character = upper ? found->shifted : found->plain;
-            if (console.keys.size() < room && (found->scan != 0 || character != 0))
+            const auto is_state = shift != shift_keys.end() || lock != lock_keys_of_the_board.end();
+            if (key.is_partial() && !is_state)
             {
-                console.keys.emplace_back(found->scan, found->scan != 0 ? char16_t{0} : character);
+                continue;
+            }
+            if (console.keys.size() < room)
+            {
+                console.keys.push_back(key);
+            }
+            for (auto& [handle, entry] : this->events)
+            {
+                const auto& wanted = entry.wanted_key;
+                if (wanted && wanted->scan == key.scan && wanted->character == key.character &&
+                    (wanted->shift_state == 0 || wanted->shift_state == key.shift_state) &&
+                    (wanted->toggle_state == 0 || wanted->toggle_state == key.toggle_state))
+                {
+                    entry.keys.push_back(key);
+                    this->queue_notification(handle);
+                }
             }
         }
-
-        if (!console.keys.empty() && this->key_event != 0)
+        if (!console.keys.empty() || this->console_pointer.changed)
         {
-            this->events[this->key_event].signaled = true;
+            this->signal_keys();
         }
+    }
+
+    void uefi_emulator::impl::signal_keys()
+    {
+        if (this->key_event == 0)
+        {
+            return;
+        }
+        this->events[this->pointer_event].signaled = this->console_pointer.changed;
+        const auto& waiting = this->console_keys.keys;
+        this->events[this->key_event].signaled = std::ranges::any_of(waiting, [](const auto& key) { return !key.is_partial(); });
+        this->events[this->extended_key_event].signaled = !waiting.empty();
+    }
+
+    void uefi_emulator::impl::start_pointer()
+    {
+        if (this->exited_boot_services || std::exchange(this->console_pointer.in_use, true))
+        {
+            return;
+        }
+        auto& mouse = this->input.mouse;
+        mouse = {.reporting = true, .identity = reg::wheel_mouse, .buttons = mouse.buttons};
+        this->input.configuration &= static_cast<uint8_t>(~reg::mouse_disabled);
+    }
+
+    void uefi_emulator::impl::take_mouse_byte(const uint8_t byte)
+    {
+        auto& pointer = this->console_pointer;
+        if (!pointer.in_use || (pointer.report.empty() && (byte & reg::report_mark) == 0))
+        {
+            return;
+        }
+        pointer.report.push_back(byte);
+        const auto has_wheel = this->input.mouse.identity == reg::wheel_mouse;
+        if (pointer.report.size() < (has_wheel ? 4U : 3U))
+        {
+            return;
+        }
+
+        const auto report = std::exchange(pointer.report, {});
+        const auto moved = [&](const size_t place, const uint8_t sign) { return report[place] - ((report[0] & sign) != 0 ? 0x100 : 0); };
+        const auto before = pointer.state;
+        // What the mouse counts away from the person is up on the screen, and the wheel counts the other way around.
+        pointer.state.right += moved(1, reg::moved_left);
+        pointer.state.down -= moved(2, reg::moved_down);
+        pointer.state.turned -= has_wheel ? static_cast<int8_t>(report[3]) : 0;
+        pointer.state.left_button = (report[0] & reg::left_button) != 0 ? 1 : 0;
+        pointer.state.right_button = (report[0] & reg::right_button) != 0 ? 1 : 0;
+        pointer.changed = pointer.changed || std::memcmp(&before, &pointer.state, sizeof(before)) != 0;
+    }
+
+    void uefi_emulator::impl::lock_keys(const uint8_t locks)
+    {
+        this->console_keys.locks = locks;
+        this->input.keyboard.lights = locks;
+    }
+
+    uefi::text_input_ex::key_data uefi_emulator::impl::console_keyboard::state() const
+    {
+        const auto exposed = this->exposes_shifts ? ex::state_exposed : uint8_t{0};
+        return {.shift_state = this->shifts | ex::shift_state_valid,
+                .toggle_state = static_cast<uint8_t>(this->locks | exposed | ex::toggle_state_valid)};
     }
 
     // --[ From the host ]---------------------------------------------------------------------------------------------

@@ -7,7 +7,7 @@ that put themselves in front of a boot loader - in an emulated UEFI firmware:
 arctic.exe [--esp <directory>] [--data-partition] [--ntfs] [--disk-free <MiB>] [--disk <file>]
            [--processor intel|amd] [--secure-boot] [--power-button <instructions>]
            [--load-options <text>] [--dump-disk <file>] [--dump-screen <file>] [--screen-every <instructions>]
-           [--window] [--input "<instructions> <what>"]
+           [--display <width>x<height>] [--window] [--input "<when> <what>"]
            [--dump-memory <file>] [--memory <MiB>] [--clock <seconds since 1970>] [--watch <address>]
            [--watch-after <instructions>] [--watch-bytes <bytes>] [--watch-if <register>=<value>]
            [--watch-also <register>+<offset>] [--watch-text <register>+<offset>+<offset>...]
@@ -18,30 +18,31 @@ arctic.exe [--esp <directory>] [--data-partition] [--ntfs] [--disk-free <MiB>] [
 An argument that names an EFI image selects the firmware by itself; `--efi` or the environment variable
 `EMULATOR_UEFI=1` select it outright. The image is loaded as the firmware loads a boot option, handed the system
 table, and run until it returns, calls `Exit`, resets the machine or cannot go on. What it prints through the
-console protocol is printed. Every call of a service is logged (`UEFI BootServices.LoadImage called from
+console protocol is printed, and is on the machine's display. Every call of a service is logged (`UEFI BootServices.LoadImage called from
 boot.efi+0x1234`) - the first 16 calls of a service from one place each, and then every time their number doubles
 - and at the end the firmware lists the images that were loaded and what the program did to the firmware and to
 other images. `-s` leaves the log out and prints only the program's own output and that summary.
 
 `--esp` names the directory of the host that is served as the EFI system partition the image was started from.
-Without it the partition is the directory above the `EFI` directory in the image's path, or else the directory of
-the image. Through the file protocol the partition is read-only: a program reads and loads files from it and
-cannot write them.
+Without it the partition is the directory above the `EFI` directory in the image's path, or else the directory
+of the image. A program reads, makes, writes, renames and deletes files on it through the file protocol, and
+what it did is said in the summary; the files of the host stay as they are.
 
 The same directory is the disk the image was started from. The disk has a protective MBR and a GUID partition
-table with one EFI system partition, formatted FAT32, that holds the directory's files under their long and their
-8.3 names. It is laid out when the firmware starts (at most 200,000 files, and none of 4 GiB), and a file's
-sectors are read from the host when a program reads them - by whatever path the file has there, also one of more
-than 260 characters, which Windows opens only when it is asked to in a way of its own. A file the host does not
-hand out when its sectors are wanted is an error of the disk, for Block I/O and as a sector the SATA controller's
-disk cannot read, and the log names the file; it is not sectors of zeros. What a program writes to the disk is
-kept in memory: the files of the host stay as they are. `--dump-disk` writes the disk, with what was written to
-it, to a file when the program is over. The partition has free space of an eighth of its files' size;
-`--disk-free <MiB>` gives it that much more, for a system that lives there and writes - a paging file, profiles,
-logs. And `--disk <file>` serves a disk that `--dump-disk` wrote in place of one made from the directory, so a
-system goes on from what it wrote the last time - a second start in place of a first one again. The directory
-is still given: it says where on the partition the boot program is. The file is only read; to keep what this run
-writes, dump the disk to another file.
+table with one EFI system partition, formatted FAT32, that holds the directory's files under their long and
+their 8.3 names. It is laid out when the firmware starts (at most 200,000 files, and none of 4 GiB), and a
+file's sectors are read from the host when a program reads them - by whatever path the file has there, also one
+of more than 260 characters, which Windows opens only when it is asked to in a way of its own. A file the host
+does not hand out when its sectors are wanted is an error of the disk, for Block I/O and as a sector the SATA
+controller's disk cannot read, and the log names the file; it is not sectors of zeros. What a program writes to
+the disk, by its sectors or by the file protocol, which is a FAT32 driver on the same sectors, is kept in
+memory. `--dump-disk` writes the disk, with what was written to it, to a file when the program is over. The
+partition has free space of an eighth of its files' size; `--disk-free <MiB>` gives it that much more, for a
+system that lives there and writes - a paging file, profiles, logs. And `--disk <file>` serves a disk that
+`--dump-disk` wrote in place of one made from the directory, so a system goes on from what it wrote the last
+time - a second start in place of a first one again. The directory is still given: it says where on the
+partition the boot program is. The file is only read; to keep what this run writes, dump the disk to another
+file.
 
 The machine has the power button of ACPI's fixed hardware, and the one state of sleep S5, off.
 `--power-button <instructions>` presses the button once the program has run for so long: a system that has
@@ -70,8 +71,9 @@ by 768 pixels, 6566 of them not black`). `--dump-screen <file>` writes the pictu
 beside that one, which shows a system coming up. And `--window` shows the display in a window of the host while
 the program runs.
 
-The machine has a keyboard and a mouse, on the keyboard controller of a PC. `--input "<instructions> <what>"`
-does something at them once the program has run for so many instructions, and may be given more than once:
+The machine has a keyboard and a mouse, on the keyboard controller of a PC. `--input "<when> <what>"`
+does something at them once the program has run for so many instructions, or at a time of the machine since it was
+started, and may be given more than once:
 
 ```
 --input "80000000000 key win+r"     keys pressed together and let go again
@@ -79,6 +81,7 @@ does something at them once the program has run for so many instructions, and ma
 --input "82000000000 move 40 -12"   the mouse, so many counts to the right and down
 --input "83000000000 click left"    a button: left, right or middle
 --input "84000000000 wheel -2"      the wheel, away from the hand for a number above zero
+--input "3s key f8"                 the same at a time, in seconds or milliseconds (1500ms)
 ```
 
 `press` and `release` are the two halves of a key's stroke, `button-down` and `button-up` those of a click. The
@@ -89,13 +92,16 @@ keys are `a` to `z`, `0` to `9`, `f1` to `f12`, `enter`, `esc`, `tab`, `space`, 
 pad `kp0` to `kp9`, `kpenter`, `kpplus`, `kpminus`, `kpstar`, `kpslash` and `kpperiod`. A stroke takes the time a
 hand takes, a few hundredths of a second of the machine's time, and the mouse moves a few counts with each of the
 hundred reports it makes a second. A program that waits with nothing else to wake it - its processor halted, or
-in `WaitForEvent` for a key - gets the next input at once, whatever its number of instructions.
+in `WaitForEvent` for a key - gets the next input at once, whatever its number of instructions. A program that counts
+down runs next to no instructions while it waits, so a key for the third second of a countdown is given by its time.
 
 With `--window` the keyboard and the mouse are the host's. What is typed in the window is typed at the machine. A
 click in the window takes the host's mouse for the machine, which is told how far a mouse moved and not where a
 pointer is, and the right Ctrl key gives it back - the one key the machine does not get; held with Delete it is
-Ctrl+Alt+Delete for the machine, which the host keeps to itself. Closing the window ends the run. A machine with a window waits by the host's clock: a halted processor comes to its next event when that
-is due and not at once, so that a click is as long for the machine as it was for the hand. What the processor
+Ctrl+Alt+Delete for the machine, which the host keeps to itself. Closing the window ends the run.
+A machine with a window waits by the host's clock: a halted processor comes to its next event when that is due and not
+at once, and the firmware's `Stall`, `WaitForEvent` and the services a program asks again and again take their time as
+well, so that a click is as long for the machine as it was for the hand, and ten seconds to press a key are ten seconds. What the processor
 runs it runs at some tens of millions of instructions a second, and a system at the window answers accordingly.
 
 The machine's clock starts at the host's time. `--clock <seconds since 1970>` starts it at a given time, and two
@@ -114,27 +120,69 @@ its processes, their threads, and what each of them waits for.
   three tables carry their signature, the revision of the specification (2.10) and their CRC32.
 - The boot services: memory (`AllocatePages` from the top down as firmware does, `AllocatePool`, `GetMemoryMap`
   with a map key that changes with the map), events and timers, the handle database with every protocol service,
-  `LoadImage` from the system partition or from memory, `StartImage`, `Exit`, `UnloadImage`, `ExitBootServices`,
+  `LoadImage` from memory or from the device its path leads to - through the file system or the loader a program
+  has installed there, or put its own functions into, as well -, `StartImage`, `Exit`, `UnloadImage`, `ExitBootServices`,
   `InstallConfigurationTable`, and the small ones (`Stall`, `CalculateCrc32`, `CopyMem`, `SetMem`, the monotonic
-  count, the watchdog).
-- The runtime services: the time of the host, variables (`GetVariable`, `GetNextVariableName`, `SetVariable`,
-  `QueryVariableInfo`), `SetVirtualAddressMap`, `ResetSystem`.
+  count). The groups of events are signalled that are the firmware's to signal: before and at the exit from the boot
+  services, at a change of the memory map, for a new configuration table and before a reset.
+- A watchdog, which a program has five minutes to stop, as a boot option has, and which it can set itself. When it is
+  not stopped in time, it ends the run and says so. It is looked at when a service is called.
+- The driver model: the firmware knows who has a protocol of a handle open, for which controller and how
+  (`OpenProtocol` with every attribute, `CloseProtocol`, `OpenProtocolInformation`), brings the drivers a program
+  has installed to the controllers they support (`ConnectController`, by the caller's list, the platform's and the
+  bus's overrides, and the version of the driver binding) and stops them again (`DisconnectController`, an open that
+  wants the protocol alone, a protocol that is taken away or replaced). A protocol whose driver does not let go of it
+  stays. What an image installed while it ran is connected when it is over. The devices of the firmware's own have
+  no driver binding: their protocols are there from the start.
+- The runtime services: the time of the host, or the one a program sets, variables (`GetVariable`,
+  `GetNextVariableName`, `SetVariable`, `QueryVariableInfo`), `SetVirtualAddressMap`, and `ResetSystem`, which ends the run
+  and hands on what the program said of it. A configuration table tells a system which runtime services there are: all
+  but the wakeup time and capsules.
 - Protocols: the loaded image protocol and the device path of each image, text output and input on the console
   (`ReadKeyStroke` and the event to wait on hand out what the firmware's driver reads from the machine's keyboard:
-  a character, with shift and the capitals lock, or the scan code of a cursor or function key), and on the boot
-  device a device path
-  (`PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)/HD(1,GPT,...)`) and the simple file system with its file
-  protocol.
+  a character, with shift, Ctrl and the locks, or the scan code of a cursor or function key; the extended input
+  beside it tells which of those keys are held, has them as keys of their own if asked to, and calls the functions
+  registered for a key), the simple pointer on the same handle, which is the machine's mouse with its two buttons and
+  its wheel, and on the boot device a device path
+  (`PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)/HD(1,GPT,...)`) and the simple file system. The firmware leaves the
+  mouse alone until a program asks for the pointer.
+- Files, through the file protocol: read, made, written, cut off, renamed, moved, given attributes and deleted,
+  each by its long or its short name, with the volume's label and free space. A file that is written is on the
+  disk's sectors at once, and sectors that are written are in the file. A disk of `--disk` whose partition is not
+  FAT32 has the files of the directory instead, and those to be read only. `OpenEx`, `ReadEx`, `WriteEx` and `FlushEx`
+  do the same at once and signal the event of their token. The files are read from the disk itself:
+  functions a program puts into Block I/O are not asked.
+- A firmware's library: device paths put together and taken apart, their texts both ways
+  (`DevicePathUtilities`, `DevicePathToText`, `DevicePathFromText`), the processors (`MpServices`, which has one),
+  random numbers (`Rng`; the same ones in every run with the same `--clock`), and names compared without their case
+  (`UnicodeCollation`). The partition's handle carries the GUID of the partition's type.
+- Data compressed as in a firmware's volume, unpacked (`Decompress`); ACPI tables a program adds to the machine's and
+  takes away again (`AcpiTable`), which the summary tells of; and pages of memory that are not to be read, written or
+  executed (`MemoryAttribute`), which the firmware's page tables hold the program to.
 - A display, through the Graphics Output Protocol: on a device of its own, whose device path ends at an output
   of a display adapter (`PciRoot(0x0)/Pci(0x2,0x0)/AcpiAdr(0x80010100)`), and on the handle of the console. It
-  has four modes - 640 by 480, 800 by 600, 1024 by 768, which is the one it starts in, and 1280 by 1024 -, each
-  of 32 bits a pixel with blue first. `QueryMode` describes a mode in memory the caller frees, `SetMode` changes
+  has eleven modes, from 640 by 480 to 1920 by 1080, each of 32 bits a pixel with blue first. It starts in 1024 by 768,
+  or in the one `--display` names, and its EDID says that this is its native picture. `QueryMode` describes a mode in memory the caller frees, `SetMode` changes
   the mode and blanks the screen, and `Blt` fills a rectangle, draws a buffer, reads the screen into one and moves
   a part of the screen, also onto itself. The frame buffer is 16 MiB of memory right behind the machine's own,
   below 4 GiB (`0x80000000`, or `0xC0000000` on a machine of more than 2 GiB), and in no memory map: what a
   program writes there is on the screen, and a system that takes the frame buffer over from its loader goes on
-  drawing into it once the boot services are gone. The text of the console is not drawn onto the display.
-- Block I/O and disk I/O on the whole disk and on its partition, each a device with its device path.
+  drawing into it once the boot services are gone.
+- The console's text is on the display as well as in the program's output: characters of 8 by 19 pixels in the middle
+  of the screen, in the sixteen colours of `SetAttribute`, with the cursor, and moved up by a row where the last one is
+  full. It has 80 by 25 characters, or as many as fit: at 1024 by 768 pixels also 100 by 31 and 128 by 40. The font has
+  Latin and its supplement, and the lines, blocks, triangles and arrows the specification asks for; `TestString` and
+  `OutputString` say so when a program wants others.
+- Block I/O and disk I/O on the whole disk and on its partition, each a device with its device path, and the second
+  revision of both, which signals the event of a token. A request is over when its service returns. The disk says what
+  it is (`DiskInfo`), and the partition has its entry of the table of partitions (`PartitionInfo`).
+- The PCI bus for drivers: a handle for the root bridge (`PciRootBridgeIo`) and one for each function of the bus
+  (`PciIo`), with its device path, its configuration space, the registers behind its base addresses, and memory its
+  device reads and writes. A driver finds its device by them and works it as on a PC.
+- The database of the human interface (`HiiDatabase`, `HiiString`), where a program made with EDK II's libraries keeps
+  its strings: lists of packages that are put in, changed, exported and announced to whoever asked, strings by number
+  and language, and keyboard layouts. An image that has such a list among its resources gets it as a protocol
+  (`HiiPackageList`) when it is loaded.
 - Variables: `SecureBoot` (1 with `--secure-boot`), `SetupMode`, `BootCurrent`, `BootOrder`, `Timeout`,
   `PlatformLang`, `PlatformLangCodes`, `OsIndicationsSupported`. With `--secure-boot` the firmware refuses writes
   to the variables of secure boot.
@@ -160,7 +208,8 @@ its processes, their threads, and what each of them waits for.
   timer in the one-shot, the periodic and the deadline mode; an I/O APIC of 24 lines at `0xFEC00000`; and a high
   precision event timer of three timers at `0xFED00000`, which interrupts through the I/O APIC. A line whose entry
   takes it as a level interrupts for as long as its device holds it: again after each end of interrupt. Between
-  640 KiB and 1 MiB nothing answers: a read finds every bit set.
+  640 KiB and 1 MiB nothing answers: a read finds every bit set. So it is behind the machine's memory wherever no
+  device is, up to the 40 bits an address of the processor has, and the log names the place.
 - The power management registers of ACPI at the ports `0x1800` to `0x180B`, where the chipset of a PC has them:
   the events that have happened and the events that interrupt, the control register, and the power management
   timer, which counts 3.579545 MHz in 32 bits. The control register says that ACPI has the machine, and a write
@@ -228,7 +277,8 @@ wait for a timer take no time of the host, and the clock jumps to when the wait 
 and again - for a key, for an event, for the time - is taken to be waiting, and each asking takes a millisecond.
 So a program that shows a screen and waits half a minute for a key is over at once.
 
-The machine's time is what the devices and the time stamp counter (3 GHz) count. It is the firmware's clock, and
+The machine's time is what the devices and the time stamp counter (3 GHz) count and what the time of day goes by. It
+is the firmware's clock, and
 on top of it: a nanosecond for every instruction the processor runs while a device counts time or once the boot
 services are left; what the processor waits in a `HLT`, which is over at once; and 30 ns for every reading of a
 counter, so that a program that reads one in a loop sees time pass. A program that measures one counter against
@@ -327,15 +377,25 @@ as it happens, with the image and the offset of the code that did it:
 
 - a pointer of a service table or of a protocol is written - the program has put a function of its own in the
   place of a service (`boot.efi+0x1080 replaced BootServices.LoadImage: it leads to boot.efi+0x1010 now`);
-- a field of the system table is written;
+- a field of the system table is written, the number of configuration tables among them;
 - an image writes into another image, with the section it wrote into and how many bytes
   (`boot.efi+0x11b9 wrote 16 bytes into next.efi+0x500e (.text)`);
 - an entry of the interrupt descriptor table is written;
 - memory is allocated that outlives the boot services (runtime services code or data, ACPI NVS, reserved);
 - a variable is written or deleted;
-- sectors of the disk are written;
+- sectors are written, of the disk or of its partition, with the file they belong to, or that the boot record or the
+  partition table is there
+  (`boot.efi+0x14c9 wrote 1 sector of the system partition from sector 139277 on, where \efi\boot\bootx64.efi is`);
 - an image is loaded through `LoadImage`;
-- `ExitBootServices` is called.
+- `ExitBootServices` is called;
+- a service is called after it that went with it. The system table names no boot services and no console anymore, and a
+  program that kept the address of one is still answered here, where a PC would do anything at all.
+
+It makes no difference how a program writes there: by a store of its own, by a service that writes where it is told -
+`CopyMem`, `SetMem`, a read of the disk or of a file, a pointer a service gives back -, or through the disk's controller,
+which reads into the memory a command names. Who wrote is whoever called the service or gave the command. A pointer
+that is written over with itself has not changed, and what the firmware changes in its own tables is not listed. The
+sectors a system writes through the controller once it has left the boot services are only on the log: that is its work.
 
 An image a program puts into memory itself, as a boot manager does with the loader it starts and a loader with
 the kernel, is no image the firmware knows. When code of such an image calls a service or the run ends in it, the
@@ -411,10 +471,12 @@ a PC: the program's function is called by whoever calls the service, and calls t
 
 ## What is not there
 
-- No TPM (TCG, TCG2), no random number generator, no network, and no SMBIOS tables.
+- No TPM (TCG, TCG2), no network, and no SMBIOS tables.
+- No set-up pages: the database of the human interface keeps packages of forms, images and fonts and hands them out
+  again, but nothing shows them, and there is no protocol for the settings behind them.
 - The display is a frame buffer and the firmware's protocol for it, and no device of the PCI bus: no display
-  adapter is at the place its device path names, and none with registers of its own. It has no EDID, and the
-  console's text is not drawn onto it. The picture is seen as files, or in a window.
+  adapter is at the place its device path names, and none with registers of its own. The picture is seen as files, or
+  in a window.
 - No devices but the interrupt hardware, the power management registers, the keyboard controller and the PCI bus
   with its SATA controller: no real-time clock, and none of the chipset's other functions. The keyboard has no
   third set of codes and no Pause key, the mouse no fourth and fifth button, and neither is there as a USB
@@ -425,7 +487,8 @@ a PC: the program's function is called by whoever calls the service, and calls t
 - A Windows boot application (`winload.efi`, `memtest.efi`: PE subsystem 16) is started by the Windows Boot
   Manager with parameters of its own. The firmware says so and does not start it.
 - Secure boot is a variable: images are not verified, and there are no keys (`PK`, `KEK`, `db`, `dbx`).
-- `SetVirtualAddressMap` moves nothing. An exception the program has no handler for - nor for the general
+- `SetVirtualAddressMap` moves the runtime services, their tables and their arguments to the addresses the system
+  names, but does not relocate the images of runtime drivers. An exception the program has no handler for - nor for the general
   protection fault or the double fault that the processor makes of a missing gate - stops the run and is
   reported, a page fault with the address that no page is mapped at and the entries of the page tables on the way
   to it. A processor that is halted with its interrupts off, or with no device that will ever wake it and no
@@ -692,11 +755,13 @@ by catalog.
 
 ## Trying it
 
-`src/samples/efi-samples` has three EFI images built with the regular MSVC toolchain, without the C runtime:
+`src/samples/efi-samples` has EFI images built with the regular MSVC toolchain, without the C runtime:
 
 - `efi-test-app.efi` asks the firmware for what the specification says a boot program gets and prints `PASS` or
   `FAIL` for each of its answers.
 - `efi-test-child.efi` is the image the others load.
+- Each `efi-test-<subject>.efi` of `checks/` asks about one subject: the services, the images and their paths, the
+  console, the files, the runtime services, the devices, the processor, and what a program must not be able to do.
 - `efi-hook-sample.efi` does, harmlessly, what a boot program does to take hold of the next one: it replaces
   `LoadImage` and `ExitBootServices` with functions of its own that count their calls and pass them on, loads the
   child and writes into its code section before starting it, allocates runtime memory, writes a variable and
@@ -754,8 +819,9 @@ and expects its 153 and its 130 answers. More tests hold the firmware to what it
 of the two copies of the child are watched and must be come to once each, in the order the copies are started; the
 sector of the disk that begins as a file of the host does must be that file's, the root directory's sector the
 root's, and the sectors in front of the partition and of its file system nobody's; and the display must show 1024
-by 768 black pixels after a program that draws nothing, and after the test program, in the mode that one set, the
-1200 pixels of the rectangle it filled through the firmware and the one pixel it wrote into the frame buffer.
+by 768 pixels that are black but for a line of text after a program that writes one, and after the test program, in the
+mode that one set, the 1200 pixels of the rectangle it filled through the firmware and the one pixel it wrote into the
+frame buffer.
 Three more are about what a run can be asked: the machine's memory, read at the address an image was loaded at,
 begins as the image's file does, has every bit set where a PC has no memory, and ends where the machine's does; a
 watched place ends the run the first time the processor comes to it, or - at the entry point of an image, where

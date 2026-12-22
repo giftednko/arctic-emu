@@ -1,14 +1,21 @@
 #pragma once
 
 #include "uefi_emulator.hpp"
+#include "uefi_task.hpp"
+#include "uefi_device.hpp"
 #include "uefi_disk.hpp"
+#include "uefi_volume.hpp"
 
 #include <posix_memory_manager.hpp>
+#include <scoped_hook.hpp>
+#include <utils/finally.hpp>
 
+#include <array>
 #include <bitset>
 #include <chrono>
 #include <cstring>
 #include <deque>
+#include <list>
 #include <map>
 #include <set>
 #include <span>
@@ -33,6 +40,8 @@ namespace sogen
         {
             std::string name{};
             handler function{};
+            // There after ExitBootServices as well.
+            bool runtime{};
         };
 
         struct region
@@ -61,10 +70,17 @@ namespace sogen
         // result.
         struct frame
         {
-            std::vector<std::byte> registers{};
+            // What a function gives back to its caller by the calling convention. Whatever else the program does to the
+            // processor meanwhile - its tables, its control registers, a hypervisor of its own - is there to stay.
+            std::array<uint64_t, 10> registers{};
+            std::array<std::array<uint64_t, 2>, 10> vectors{};
+            uint32_t vector_control{};
+            uint16_t float_control{};
             std::function<void(uint64_t)> on_return{};
-            // The image whose entry point the call is, for Exit.
+            // The image whose entry point the call is, for Exit, and the task priority level it was started at.
             uint64_t image{};
+            uint64_t task_priority{};
+            uint64_t writer{};
         };
 
         struct image_section
@@ -86,12 +102,21 @@ namespace sogen
             uint16_t subsystem{};
             bool started{};
             std::optional<uefi::status> exit_status{};
+            // What Exit hands to whoever started the image: memory of the pool, and how much of it.
+            uint64_t exit_data{};
+            uint64_t exit_data_size{};
+            // The firmware's copies of the path the image was loaded with, and of the part of it behind the device.
+            std::array<uint64_t, 2> paths{};
+            // The how manieth image it is.
+            uint64_t order{};
             std::vector<image_section> sections{};
+            // Notices what other images write into this one.
         };
 
         struct event
         {
             uint32_t type{};
+            uint64_t notify_level{};
             uint64_t notify_function{};
             uint64_t notify_context{};
             std::optional<uefi::guid> group{};
@@ -99,6 +124,10 @@ namespace sogen
             // In 100 ns of the firmware's clock; 0 when no timer is set.
             uint64_t due{};
             uint64_t period{};
+            // For an event that is a program's wish to hear of a key: the key, and those its function has yet to be told
+            // of, each in a call of its own. The function gets the event itself, which is the place of a key's data.
+            std::optional<uefi::text_input_ex::key_data> wanted_key{};
+            std::deque<uefi::text_input_ex::key_data> keys{};
         };
 
         struct variable
@@ -109,10 +138,14 @@ namespace sogen
 
         struct open_file
         {
-            std::filesystem::path host{};
-            bool directory{};
+            uefi::volume_file file{};
+            bool for_writing{};
+            // It was deleted through another handle.
+            bool gone{};
+            bool written{};
             uint64_t position{};
-            std::vector<std::filesystem::path> entries{};
+            // What a directory has, from the first read on.
+            std::optional<std::vector<uefi::file_details>> entries{};
             size_t next_entry{};
         };
 
@@ -120,6 +153,9 @@ namespace sogen
         {
             uefi::guid protocol{};
             uint64_t event{};
+            // What the program names the registration by, and the handles the protocol came to that it has not asked for.
+            uint64_t key{};
+            std::deque<uint64_t> handles{};
         };
 
         using variable_key = std::pair<uefi::guid, std::u16string>;
@@ -144,6 +180,8 @@ namespace sogen
         std::map<uint64_t, region> regions{};
         std::map<uint64_t, pool_block> pool{};
         std::map<uefi::memory_type, pool_chunk> pool_chunks{};
+        // The small blocks that were given back, by their type and size, for the next one that asks for such.
+        std::map<std::pair<uefi::memory_type, uint64_t>, std::vector<uint64_t>> free_blocks{};
 
         uint64_t allocate_pages(uefi::memory_type type, uint64_t pages, uint32_t how = uefi::allocate_any_pages, uint64_t address = 0);
         bool free_pages(uint64_t address, uint64_t pages);
@@ -151,20 +189,51 @@ namespace sogen
         bool free_pool(uint64_t address);
         // Memory of the firmware's own, zeroed.
         uint64_t allocate_firmware(uint64_t size, uefi::memory_type type = uefi::boot_services_data);
+        // What a device reads and writes by itself: the machine's memory and the frame buffer, and no registers.
+        bool is_device_reachable(uint64_t address, uint64_t size) const;
+        bool read_for_device(uint64_t address, std::span<uint8_t> data) const;
+        bool write_for_device(uint64_t address, std::span<const uint8_t> data);
 
         template <typename T>
         T read(const uint64_t address) const
         {
             T value{};
-            this->emu.read_memory(address, &value, sizeof(value));
+            this->read_memory(address, &value, sizeof(value));
             return value;
         }
 
         template <typename T>
         void write(const uint64_t address, const T& value)
         {
-            this->emu.write_memory(address, &value, sizeof(value));
+            this->write_memory(address, &value, sizeof(value));
         }
+
+        // The memory a service is called with. A system that has left the boot services names it as its own page tables have
+        // it, SetVirtualAddressMap's map too; until then those have every address where it is.
+        void read_memory(uint64_t address, void* data, size_t size) const;
+        void write_memory(uint64_t address, const void* data, size_t size);
+
+        // SetVirtualAddressMap: the memory of the runtime services, where it is and where the system has it now.
+        struct moved_range
+        {
+            uint64_t start{};
+            uint64_t size{};
+            uint64_t moved_to{};
+        };
+
+        std::vector<moved_range> moved_ranges{};
+        // Only while the events of the change are told of it a program may have its pointers converted.
+        bool converts_pointers{};
+        // Whether a variable is there for whoever asks now: a system that has left the boot services sees those alone that
+        // were made for it.
+        bool is_visible(const variable& entry) const;
+
+        // The service that is being called reaches what its caller names through the page tables that are loaded.
+        bool serves_system{};
+        std::optional<uint64_t> moved_address(uint64_t address) const;
+        void move_tables();
+        // The stub at an address of the program: at its own, or where the system has it.
+        uint64_t stub_at(uint64_t address);
 
         template <typename T>
         bool try_read(const uint64_t address, T& value) const
@@ -190,20 +259,32 @@ namespace sogen
 
         // Services
         std::vector<service> services{};
-        uint64_t stub_base{};
-        uint64_t stub_capacity{};
+        std::map<uint64_t, size_t> service_at{};
+
+        // The code the services are called at. That of the runtime services is there as long as they are.
+        struct stub_area
+        {
+            uint64_t next{};
+            uint64_t end{};
+        };
+
+        stub_area boot_stubs{};
+        stub_area runtime_stubs{};
         uint64_t return_stub{};
         std::vector<std::string> calls{};
         // How often each service was called from each place, so that a loop of calls does not fill the log.
         std::map<std::pair<uint64_t, uint64_t>, uint64_t> call_counts{};
 
-        uint64_t add_service(std::string name, handler function);
+        stub_area make_stubs(uefi::memory_type type, uint64_t pages);
+        uint64_t add_service(std::string name, handler function, bool runtime = false);
         instruction_hook_continuation dispatch();
         void fill_table(uint64_t table, uint64_t first_slot, std::string_view table_name, std::span<const std::string_view> names,
                         const std::map<std::string_view, handler>& handlers);
 
         // Calls into the program
         std::vector<frame> frames{};
+        frame keep_registers() const;
+        void give_back_registers(const frame& kept);
         void call_guest(uint64_t function, std::span<const uint64_t> arguments, std::function<void(uint64_t)> on_return,
                         uint64_t image = 0);
         // After a call into the program: the service that made it goes on behind its trap with this result.
@@ -215,12 +296,19 @@ namespace sogen
         uint64_t runtime_services{};
         uint64_t configuration_tables{};
         uint64_t configuration_table_count{};
+        // Where the root pointer of the ACPI tables is.
+        uint64_t platform_tables{};
         void update_crc(uint64_t table);
         void build_tables();
         // Address 0 takes the table out.
         void set_configuration_table(const uefi::guid& id, uint64_t address);
         bool has_configuration_table(const uefi::guid& id) const;
         void build_platform_tables();
+        // The tables a program adds. The root tables have room for them where they stand.
+        void build_table_protocol();
+        // The addresses the two root tables name, those the program added last.
+        std::vector<uint64_t> read_root_tables() const;
+        void write_root_tables(const std::vector<uint64_t>& described);
 
         // The interrupt hardware
         struct local_apic
@@ -410,13 +498,25 @@ namespace sogen
         // What the firmware's own keyboard driver has made of the keyboard's codes while the boot services are there.
         struct console_keyboard
         {
-            // The scan code and the character of a key, as ReadKeyStroke hands them out.
-            std::deque<std::pair<uint16_t, char16_t>> keys{};
+            std::deque<uefi::text_input_ex::key_data> keys{};
             bool extended{};
             bool released{};
-            bool left_shift{};
-            bool right_shift{};
-            bool capitals{};
+            // The keys of the shift state that are down, the locks, and whether they count as keys themselves.
+            uint32_t shifts{};
+            uint8_t locks{};
+            bool exposes_shifts{};
+
+            uefi::text_input_ex::key_data state() const;
+        };
+
+        // The mouse as the firmware's driver knows it, which leaves it alone until a program asks for a pointer.
+        struct console_mouse
+        {
+            bool in_use{};
+            // The bytes of a report that is not complete yet.
+            std::vector<uint8_t> report{};
+            uefi::simple_pointer::pointer_state state{};
+            bool changed{};
         };
 
         local_apic apic{};
@@ -424,8 +524,10 @@ namespace sogen
         keyboard_controller input{};
         std::deque<timed_input> timed_inputs{};
         size_t next_input{};
+        size_t next_input_by_time{};
         bool waits_for_input{};
         console_keyboard console_keys{};
+        console_mouse console_pointer{};
         power_management power{};
         // The lines of the I/O APIC that a device holds, for as long as it wants the processor.
         std::bitset<uefi::io_apic::lines> held_lines{};
@@ -441,6 +543,19 @@ namespace sogen
         uint64_t device_memory_base{};
         uint64_t pci_memory_base{};
         event_timer event_timer_block{};
+
+        // The lower half of a register of the event timer that was written last, where that was and by which instruction,
+        // and the timer before it: the upper half by the same instruction makes one write of both.
+        struct half_write
+        {
+            uint64_t offset{};
+            uint64_t from{};
+            uint32_t value{};
+            event_timer before{};
+        };
+
+        std::optional<half_write> event_timer_half{};
+        void write_event_timer_part(uint64_t offset, uint32_t value);
         uint64_t delivered{};
         // The processor ran a HLT and has not been woken since.
         bool halted{};
@@ -475,8 +590,27 @@ namespace sogen
         uint64_t read_event_timer(uint64_t offset);
         void write_event_timer(uint64_t offset, uint64_t value);
         void raise_interrupt_line(uint32_t line);
+        // Whether a message of the interrupt hardware is for this processor.
+        bool reaches_processor(uint32_t destination, bool logical) const;
+        // The registers of a device in memory: where they answer, and by whom. A place that nobody took before may be one a
+        // program looked for a device at in vain.
+        using register_read = std::function<void(uint64_t offset, void* data, size_t length)>;
+        using register_write = std::function<void(uint64_t offset, const void* data, size_t length)>;
+        std::map<uint64_t, uint64_t> register_ranges{};
+        std::map<uint64_t, uint64_t> unanswered{};
+        void map_registers(uint64_t address, uint64_t size, register_read read, register_write write);
+        void unmap_registers(uint64_t address);
+        // Has an address behind the memory answer as one no device claims.
+        bool leave_unanswered(uint64_t address);
         // The ports of the machine. One no device answers reads as every bit set, and a write to it is lost.
         std::set<uint32_t> seen_ports{};
+        // The devices that keep to a file of their own, and by their first port the ranges of ports they answer at.
+        std::vector<std::unique_ptr<uefi_device>> devices{};
+        std::map<uint16_t, std::pair<uint16_t, uefi_device*>> device_ports{};
+        void add_devices();
+        void add_device(std::unique_ptr<uefi_device> device);
+        // The device at a port, if there is one, and the port's place in the device's range.
+        std::pair<uefi_device*, uint16_t> device_at(uint16_t port) const;
         uint32_t read_port(uint16_t port, size_t size);
         void write_port(uint16_t port, size_t size, uint32_t value);
         std::optional<uint8_t> read_power_register(uint16_t offset, uint64_t now) const;
@@ -498,12 +632,19 @@ namespace sogen
         // An input becomes the strokes it is made of, each at its time.
         void schedule_input(const uefi_input& action);
         void start_due_inputs();
+        std::span<const uefi_input> inputs_by_count() const;
+        std::span<const uefi_input> inputs_by_time() const;
         // The next input that is not yet due begins now. False when none is left.
         bool start_next_input();
         void service_input(uint64_t now);
         std::optional<uint64_t> next_input_event() const;
         // The firmware's driver takes what the keyboard has sent and makes keys for the console of it.
         void read_console_keys();
+        void take_mouse_byte(uint8_t byte);
+        void start_pointer();
+        // Whether a key waits for a reader that does not know of keys that are only shift, Ctrl and the like.
+        void signal_keys();
+        void lock_keys(uint8_t locks);
         // The machine waits for what only a key or a movement can end: the next input begins at once, or a person
         // at the host is given a moment. False when neither can come.
         bool await_input();
@@ -515,6 +656,86 @@ namespace sogen
         void deliver_levels();
         void build_pci_bus();
         pci_function* addressed_pci_function();
+
+        // The database of the human interface: lists of packages, of which those of strings are taken apart.
+        struct hii_block
+        {
+            enum class kind : uint8_t
+            {
+                text,
+                // The string of another number once more.
+                duplicate,
+                // So many numbers without a string.
+                skip,
+                other,
+            };
+
+            kind what{};
+            uint8_t font{};
+            uint16_t number{};
+            std::u16string text{};
+            std::vector<uint8_t> bytes{};
+        };
+
+        struct hii_package
+        {
+            uint8_t type{};
+            // The whole package, or what is in front of its strings.
+            std::vector<uint8_t> bytes{};
+            std::string language{};
+            std::vector<hii_block> blocks{};
+        };
+
+        struct hii_list
+        {
+            uefi::guid id{};
+            uint64_t driver{};
+            std::vector<hii_package> packages{};
+        };
+
+        struct hii_registration
+        {
+            uint8_t type{};
+            std::optional<uefi::guid> id{};
+            uint64_t function{};
+            uint64_t what{};
+        };
+
+        std::map<uint64_t, hii_list> hii_lists{};
+        std::map<uint64_t, hii_registration> hii_registrations{};
+        std::optional<uefi::guid> hii_layout{};
+        std::optional<hii_list> read_package_list(uint64_t address);
+        static std::vector<uint8_t> write_package_list(const hii_list& list);
+        guest_task<uefi::status> announce_package(uint64_t list, hii_package entry, uint64_t what);
+        guest_task<uefi::status> announce_packages(uint64_t list, std::vector<hii_package> packages, uint64_t what);
+        guest_task<uefi::status> remove_package_list(uint64_t handle);
+        guest_task<uefi::status> update_package_list(uint64_t handle, std::vector<hii_package> added);
+        guest_task<uefi::status> export_package_lists(std::vector<uint64_t> wanted, uint64_t size_place, uint64_t buffer);
+        void build_package_database();
+        void build_strings(uint64_t& handle);
+        // The address of the list of packages an image brings along among its resources, or 0.
+        uint64_t find_image_packages(uint64_t base, uint64_t size, uint32_t resources);
+
+        // The bus as drivers reach it: the device and the function behind each protocol, and the pages they took for a
+        // device to read and write.
+        enum class bus_space : uint8_t
+        {
+            memory,
+            ports,
+            configuration,
+        };
+
+        std::map<uint64_t, std::pair<uint8_t, uint8_t>> pci_protocols{};
+        std::map<uint64_t, uint64_t> bus_buffers{};
+        uint64_t access_bus(bus_space space, uint64_t address, uint64_t size, std::optional<uint64_t> written = {});
+        uefi::status move_on_bus(bus_space space, uint32_t width, uint64_t address, uint64_t count, uint64_t buffer, bool writes);
+        uefi::status poll_bus(call& c, bus_space space, uint64_t address, size_t first_argument);
+        uefi::status copy_on_bus(uint32_t width, uint64_t to, uint64_t from, uint64_t count);
+        void add_bus_memory_services(std::map<std::string_view, handler>& handlers, uint32_t operations);
+        uint64_t add_bus_path(std::optional<std::pair<uint8_t, uint8_t>> function);
+        pci_function* function_of(uint64_t protocol);
+        void build_root_bridge();
+        void build_pci_protocols();
         uint32_t read_pci_port(uint16_t port, size_t size);
         void write_reset_control(uint8_t value);
         // Says once of a file of the host that the disk could not read it, and whether the last read failed by one.
@@ -553,9 +774,56 @@ namespace sogen
         void wait_if_halted();
 
         // Handles and protocols
+        // Somebody who has a protocol of a handle open: the image or driver, the controller it does so for, and how often.
+        struct protocol_open
+        {
+            uint64_t handle{};
+            uefi::guid protocol{};
+            uint64_t agent{};
+            uint64_t controller{};
+            uint32_t attributes{};
+            uint32_t count{1};
+
+            bool is_of(const uint64_t other, const uefi::guid& id) const
+            {
+                return this->handle == other && this->protocol == id;
+            }
+        };
+
+        std::vector<protocol_open> opens{};
+        // When a handle was made or got or lost a protocol, by the number of such changes.
+        std::map<uint64_t, uint64_t> handle_changes{};
+        uint64_t change_count{};
+        using protocol_list = std::vector<std::pair<uefi::guid, uint64_t>>;
+
+        // Work that calls the program's functions, and the services that are over once it is.
+        struct guest_call;
+        std::list<guest_task<uefi::status>> tasks{};
+        guest_task<uefi::status> conclude(guest_task<uefi::status> task);
+        void run_task(guest_task<uefi::status> task);
+        uefi::status run_task(call& c, guest_task<uefi::status> task);
+        void end_tasks();
+
+        guest_task<uefi::status> open_protocol(protocol_open wanted, uint64_t result, std::string caller);
+        uefi::status close_protocol(const protocol_open& closed);
+        // Has the drivers that manage a protocol stopped, and all who only looked at it forgotten.
+        guest_task<bool> stop_drivers(uint64_t handle, uefi::guid protocol);
+        guest_task<bool> free_protocol(uint64_t handle, uefi::guid protocol);
+        guest_task<uefi::status> take_protocols_away(uint64_t handle, protocol_list wanted);
+        guest_task<uefi::status> replace_protocol(uint64_t handle, uefi::guid protocol, uint64_t interface);
+        guest_task<std::vector<uint64_t>> drivers_for(uint64_t controller, std::vector<uint64_t> preferred);
+        guest_task<uefi::status> connect_drivers(uint64_t controller, std::vector<uint64_t> preferred, uint64_t remaining_path);
+        guest_task<uefi::status> connect_controller(uint64_t controller, std::vector<uint64_t> preferred, uint64_t remaining_path,
+                                                    bool recursive);
+        guest_task<uefi::status> disconnect_controller(uint64_t controller, uint64_t driver, uint64_t child);
+        // The drivers for the handles that were made or changed since, behind a service that ends with a status.
+        guest_task<uefi::status> connect_changed(uint64_t since, uefi::status status);
+
         std::vector<uint64_t> handle_order{};
         std::map<uint64_t, std::vector<std::pair<uefi::guid, uint64_t>>> handles{};
         std::vector<protocol_notify> protocol_notifies{};
+        void announce_protocol(uint64_t handle, const uefi::guid& protocol);
+        protocol_notify* find_registration(uint64_t key);
 
         uint64_t create_handle();
         uefi::status install_protocol(uint64_t& handle, const uefi::guid& protocol, uint64_t interface);
@@ -585,8 +853,40 @@ namespace sogen
         uint64_t next_sample{};
         uint64_t next_progress{};
         bool power_button_pressed{};
-        uefi::status load_image(std::span<const std::byte> data, std::string name, uint64_t parent, uint64_t device, uint64_t file_path,
-                                uint64_t& handle);
+
+        // Where an image comes from: who loaded it, the device, and the nodes of its path without the end of the path, of
+        // which so many bytes are the device's.
+        struct image_origin
+        {
+            uint64_t parent{};
+            uint64_t device{};
+            std::optional<std::vector<std::byte>> path{};
+            size_t device_part{};
+        };
+
+        uefi::status load_image(std::span<const std::byte> data, std::string name, const image_origin& origin, uint64_t& handle);
+        // The file a path names, through the protocols of the device it leads to, as the program finds them there.
+        using image_reader = std::function<void(std::optional<std::vector<std::byte>>, image_origin)>;
+        void fetch_image(image_origin origin, uint64_t path, bool boot_policy, image_reader then);
+        void fetch_from_file_system(uint64_t file_system, std::vector<std::u16string> names,
+                                    std::function<void(std::optional<std::vector<std::byte>>)> then);
+        void fetch_from_loader(uint64_t loader, uint64_t path, bool boot_policy,
+                               std::function<void(std::optional<std::vector<std::byte>>)> then);
+
+        // The nodes of a device path, without its end.
+        std::vector<std::byte> read_device_path(uint64_t path) const;
+        // The handle with a protocol whose device path is the longest beginning of a path, and how long that is.
+        std::optional<std::pair<uint64_t, size_t>> locate_device(const uefi::guid& protocol, std::span<const std::byte> path) const;
+        uint64_t boot_file_system{};
+        uint64_t boot_open_volume{};
+        // An image that is over: its memory and what the firmware installed for it go.
+        void unload_image(uint64_t handle);
+        uefi_image_info describe_image(const image& entry) const;
+        // The images that were unloaded, by their order, for whoever asks afterwards what ran.
+        std::map<uint64_t, uefi_image_info> unloaded_images{};
+        uint64_t image_count{};
+        uefi::status put_image(std::span<const std::byte> data, std::string name, const image_origin& origin, uint64_t& handle,
+                               uint64_t& base, region& place);
         void start_image(image& target, uint64_t parent, std::function<void(uefi::status)> done);
 
         // What the program does to the firmware and to other images
@@ -594,12 +894,53 @@ namespace sogen
         std::map<uint64_t, std::string> watched_slots{};
         void watch_pointers(uint64_t address, uint64_t size, std::string_view table_name, uint64_t first_slot,
                             std::span<const std::string_view> names);
+
+        // A write as whoever watches the memory is told of it, before it is there. It is the processor's own, a service's that
+        // writes where its caller says, or a device's that was given the address.
+        struct memory_write
+        {
+            uint64_t address{};
+            std::span<const std::byte> data{};
+            // The instruction that wrote, called the service or gave the device its command.
+            uint64_t writer{};
+        };
+
+        struct write_watch
+        {
+            uint64_t size{};
+            std::function<void(const memory_write&)> notice{};
+            scoped_hook hook{};
+        };
+
+        std::map<uint64_t, write_watch> write_watches{};
+        // Whom the service that is being called writes for, or 0 for the firmware's own writes.
+        uint64_t writer{};
+
+        void watch_writes(uint64_t address, uint64_t size, std::function<void(const memory_write&)> notice);
+        void notice_write(const memory_write& write);
+        void notice_pointer(uint64_t slot, const memory_write& write);
+        void notice_patch(const image& target, uint64_t address, uint64_t size, uint64_t whose);
+        void notice_gates(uint64_t table, const memory_write& write);
+        // What eight bytes hold when a write that reaches into them is done.
+        uint64_t value_after(uint64_t slot, const memory_write& write) const;
+
+        // What the firmware changes in its own tables is nothing a program did to them.
+        [[nodiscard]] auto write_as_firmware()
+        {
+            return utils::finally([this, whose = std::exchange(this->writer, 0)] { this->writer = whose; });
+        }
+
         void watch_field(uint64_t address, std::string name);
         void observe(uefi_observation observation);
 
         // Events
         std::map<uint64_t, event> events{};
-        std::deque<uint64_t> pending_notifications{};
+        // The level the program runs at, and by their level, the highest first, the events whose functions are to be
+        // called once it runs below that.
+        uint64_t task_priority{uefi::tpl_application};
+        std::map<uint64_t, std::deque<uint64_t>, std::greater<>> pending_notifications{};
+        void queue_notification(uint64_t handle);
+        bool has_due_notification() const;
         uint64_t clock{};
         uint64_t monotonic_count{};
 
@@ -627,17 +968,63 @@ namespace sogen
 
         // The firmware's clock began when the firmware did, and goes on by what the program waits, not by the host's.
         std::chrono::system_clock::time_point started{std::chrono::system_clock::now()};
+        // What SetTime was told of the clock, which GetTime hands out again.
+        int16_t time_zone{};
+        uint8_t daylight{};
+        uefi::status set_time_of_day(const uefi::time& wanted);
+
+        // The timer that resets the machine when the program does not stop it: the machine's time it is over at, or 0.
+        struct watchdog_timer
+        {
+            uint64_t due{};
+            uint64_t code{};
+            std::string text{};
+        };
+
+        watchdog_timer watchdog{};
+        void start_watchdog(uint64_t seconds, uint64_t code = 0, std::string text = {});
+        // The system table without what is gone with the boot services.
+        void leave_boot_services();
 
         // A program that asks again and again - for a key, for an event, for the time - is waiting: each asking
         // takes a millisecond.
         void pass_a_moment()
         {
-            this->clock += 10'000;
+            this->advance_clock(this->clock + 10'000);
         }
+
+        // The clock goes on to a time, or by the first step towards it where waits take their time.
+        void advance_clock(const uint64_t until)
+        {
+            constexpr uint64_t nanoseconds_per_clock_unit = 100;
+            constexpr uint64_t second = 10'000'000;
+            if (!this->settings.real_time)
+            {
+                this->clock = std::max(until, this->clock);
+            }
+            else if (until > this->clock)
+            {
+                const auto away = std::min(until - this->clock, second) * nanoseconds_per_clock_unit;
+                this->clock += this->wait_on_host(away) / nanoseconds_per_clock_unit;
+            }
+        }
+
+        // The machine waits for so many nanoseconds. With uefi_settings::real_time the host does as well, and only for the
+        // first few milliseconds; the time that has passed is returned.
+        uint64_t wait_on_host(uint64_t time);
+        std::chrono::nanoseconds owed_to_host{};
 
         void signal_event(uint64_t handle);
         void signal_group(const uefi::guid& group);
         void fire_due_timers();
+        // The clock goes on to a time, and the functions of the timers that come due on the way run each at its own.
+        void pass_time(uint64_t until, std::function<void()> then);
+        // The next time a timer changes something for a program that waits for these events: one of theirs is due, or one
+        // with a function that can signal them.
+        std::optional<uint64_t> next_timer_for(std::span<const uint64_t> waited) const;
+        // WaitForEvent, one look at the events after the other. `polled` says that the functions of events that are asked
+        // for their state were called since time passed last.
+        void wait_for_event(std::vector<uint64_t> waited, uint64_t index, std::string caller, bool polled);
         // Calls the notification functions that are due, one after the other, and then goes on.
         void run_notifications(std::function<void()> then);
 
@@ -646,9 +1033,17 @@ namespace sogen
         void seed_variables();
 
         // Files
+        std::unique_ptr<uefi::file_volume> volume{};
         std::map<uint64_t, open_file> files{};
+        // The objects of files that were closed, for the next ones.
+        std::vector<uint64_t> free_file_objects{};
         uint64_t file_services{};
         uint64_t open_guest_file(open_file state);
+        void close_guest_file(uint64_t object);
+        void build_file_system();
+        uefi::time time_of_day() const;
+        // The bytes of a file of the partition, or nothing where there is none.
+        std::optional<std::vector<std::byte>> read_boot_file(std::u16string_view path);
 
         // The disk: the whole of it and its partition are a block device each, known by the address of the
         // protocol a program calls them through.
@@ -662,14 +1057,62 @@ namespace sogen
         std::map<uint64_t, block_device> block_devices{};
         uint64_t block_services{};
         uint64_t disk_services{};
+        uint64_t block_services2{};
+        uint64_t disk_services2{};
+
+        struct disk_request
+        {
+            uint32_t media{};
+            uint64_t start{};
+            uint64_t size{};
+            uint64_t buffer{};
+            // The start counts blocks and not bytes, and so many of them are moved.
+            bool in_blocks{};
+            bool writes{};
+        };
+
+        uefi::status move_disk_data(const call& c, const disk_request& request);
+        // Sectors of the disk, or of its partition, that are about to be written.
+        void note_disk_write(uint64_t whose, uint64_t sector, uint64_t count, uint64_t first_of_device);
+        // Ends a service whose caller may have given a token: its event is told how the request went.
+        uefi::status complete_token(call& c, uint64_t token, uefi::status result);
         void add_block_device(uint64_t& handle, uint64_t first_sector, uint64_t sectors, bool is_partition);
+        void describe_disk(uint64_t& handle);
+        void describe_partition();
+        std::array<uint16_t, 256> identify_disk() const;
         void build_disk_services();
         std::string last_owner_read{};
 
-        // Console
+        // The console's text, which is on the display too: its size in each mode, and the cursor while it is to be seen.
+        struct text_size
+        {
+            uint32_t columns{};
+            uint32_t rows{};
+
+            bool operator==(const text_size&) const = default;
+        };
+
+        struct text_place
+        {
+            int32_t x{};
+            int32_t y{};
+            uint32_t color{};
+        };
+
         uint64_t console_out{};
+        uint64_t text_state{};
+        std::vector<text_size> text_modes{};
+        uint32_t text_mode{};
+        uint32_t text_display_mode{};
+        std::optional<text_place> text_cursor{};
+        void build_text_output();
+        void fit_text_modes();
+
+        // Console
         uint64_t console_in{};
         uint64_t key_event{};
+        uint64_t extended_key_event{};
+        uint64_t pointer_event{};
         void build_console();
 
         // The display
@@ -680,24 +1123,46 @@ namespace sogen
         uint32_t display_mode{};
         // The places the graphics output was asked for from, and got.
         std::set<std::string> display_users{};
-        void note_display_user(const uefi::guid& protocol, const std::string& user);
+        void note_protocol_user(const uefi::guid& protocol, const std::string& user);
         void build_graphics();
         void write_mode_information(uint64_t information, uint32_t mode);
         void set_display_mode(uint32_t mode);
+        uefi_display_size display_size() const;
         uefi_screen screen() const;
         void build_boot_device();
+        void build_utilities();
+        void build_decompression();
+
+        // The entry of the page tables that maps an address, and what the tables above it take away.
+        struct page_entry
+        {
+            uint64_t place{};
+            uint64_t value{};
+            int level{};
+            uint64_t above{};
+        };
+
+        std::optional<page_entry> find_page_entry(uint64_t address) const;
+        uefi::status change_page_attributes(uint64_t start, uint64_t size, uint64_t set, uint64_t clear);
+        void build_memory_attributes();
         void register_boot_services(std::map<std::string_view, handler>& handlers);
         void register_runtime_services(std::map<std::string_view, handler>& handlers);
 
         // The run
         bool should_stop{};
         bool exited_boot_services{};
+        // The events in front of the exit are told of it once, however often the exit is asked for.
+        bool announced_exit{};
         std::optional<uefi::status> exit_status{};
         std::string stop_reason{};
         uint64_t executed{};
         void fail(std::string reason);
         void setup_hooks();
         void watch(uint64_t address);
+        // The watched addresses, each once however many images have been there.
+        std::map<uint64_t, emulator_hook*> watch_hooks{};
+        // The places of an image that are watched by their name, where the image is.
+        std::vector<uint64_t> named_places(std::string_view image, uint64_t base) const;
         // The firmware has come to know of an image: the places that are watched in it have their addresses now.
         void watch_places_in(std::string_view image, uint64_t base);
         void fail_with_state(std::string reason);
@@ -714,7 +1179,44 @@ namespace sogen
         bool deferred{};
 
         uint64_t arg(size_t index) const;
+
+        // A parameter that is narrower than a register: what is above it in there is no part of it.
+        template <typename T>
+        T arg(const size_t index) const
+        {
+            return static_cast<T>(this->arg(index));
+        }
+
         std::string caller() const;
+    };
+
+    // A function of the program that a task of the firmware calls: co_await it for what it returns.
+    struct uefi_emulator::impl::guest_call
+    {
+        impl& firmware;
+        uint64_t function{};
+        std::vector<uint64_t> arguments{};
+        uefi::status result{};
+
+        bool await_ready() const noexcept
+        {
+            return false;
+        }
+
+        void await_suspend(const std::coroutine_handle<> waiting)
+        {
+            this->firmware.call_guest(this->function, this->arguments, [this, waiting](const uint64_t returned) {
+                auto& owner = this->firmware;
+                this->result = returned;
+                waiting.resume();
+                owner.end_tasks();
+            });
+        }
+
+        uefi::status await_resume() const noexcept
+        {
+            return this->result;
+        }
     };
 
     namespace uefi
@@ -726,5 +1228,16 @@ namespace sogen
         std::string format_guid(const guid& id);
         std::string name_of(const guid& id);
         time to_time(std::chrono::system_clock::time_point point);
+
+        // The letters of the first 256 characters that have a capital, 0x20 below them.
+        constexpr bool is_small(const char16_t unit)
+        {
+            return (unit >= u'a' && unit <= u'z') || (unit >= 0xE0 && unit <= 0xFE && unit != 0xF7);
+        }
+
+        constexpr char16_t to_capital(const char16_t unit)
+        {
+            return is_small(unit) ? static_cast<char16_t>(unit - 0x20) : unit;
+        }
     }
 }

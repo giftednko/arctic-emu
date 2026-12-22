@@ -49,13 +49,17 @@ namespace sogen::uefi
     constexpr status no_media = error_bit | 12;
     constexpr status media_changed = error_bit | 13;
     constexpr status not_found = error_bit | 14;
+    constexpr status volume_corrupted = error_bit | 10;
+    constexpr status volume_full = error_bit | 11;
     constexpr status access_denied = error_bit | 15;
+    constexpr status no_mapping = error_bit | 17;
     constexpr status timeout = error_bit | 18;
     constexpr status not_started = error_bit | 19;
     constexpr status already_started = error_bit | 20;
     constexpr status aborted = error_bit | 21;
     constexpr status security_violation = error_bit | 26;
     constexpr status end_of_file = error_bit | 31;
+    constexpr status invalid_language = error_bit | 32;
 
     constexpr uint64_t page_size = 0x1000;
 
@@ -99,6 +103,10 @@ namespace sogen::uefi
         constexpr uint32_t version = 1;
     }
 
+    // What memory can be: uncached, write-combined, write-through and write-back.
+    constexpr uint64_t memory_uc = 0x1;
+    constexpr uint64_t memory_wc = 0x2;
+    constexpr uint64_t memory_wt = 0x4;
     constexpr uint64_t memory_wb = 0x8;
     constexpr uint64_t memory_runtime = 0x8000000000000000ULL;
 
@@ -539,6 +547,7 @@ namespace sogen::uefi
         constexpr size_t interrupt_line = 0x3C;
         constexpr size_t interrupt_pin = 0x3D;
         // The command register: ports, memory, bus mastering, and the interrupt pin off.
+        constexpr uint16_t ports_enabled = 0x1;
         constexpr uint16_t memory_enabled = 0x2;
         constexpr uint16_t master_enabled = 0x4;
         constexpr uint16_t interrupt_disabled = 0x400;
@@ -829,9 +838,6 @@ namespace sogen::uefi
         constexpr uint64_t mode_cursor_row = 0x10;
         constexpr uint64_t mode_cursor_visible = 0x14;
         constexpr uint64_t mode_size = 0x18;
-
-        constexpr uint64_t columns = 80;
-        constexpr uint64_t rows = 25;
     }
 
     // EFI_GRAPHICS_OUTPUT_PROTOCOL, its EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE and the EFI_GRAPHICS_OUTPUT_MODE_INFORMATION
@@ -880,6 +886,81 @@ namespace sogen::uefi
         constexpr uint64_t size = 0x18;
     }
 
+    // EFI_SIMPLE_POINTER_PROTOCOL, its state and its mode
+    namespace simple_pointer
+    {
+        constexpr std::array<std::string_view, 2> names{"Reset", "GetState"};
+        constexpr uint64_t wait_for_input = 0x10;
+        constexpr uint64_t mode = 0x18;
+        constexpr uint64_t size = 0x20;
+
+        struct pointer_state
+        {
+            int32_t right{};
+            int32_t down{};
+            int32_t turned{};
+            uint8_t left_button{};
+            uint8_t right_button{};
+            std::array<uint8_t, 2> padding{};
+        };
+
+        // The counts the device tells for a millimeter, or none in a direction it does not know.
+        struct pointer_mode
+        {
+            std::array<uint64_t, 3> resolution{};
+            uint8_t left_button{};
+            uint8_t right_button{};
+            std::array<uint8_t, 6> padding{};
+        };
+    }
+
+    // EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL and the EFI_KEY_DATA it hands out
+    namespace text_input_ex
+    {
+        constexpr std::array<std::string_view, 2> first_names{"Reset", "ReadKeyStrokeEx"};
+        constexpr uint64_t wait_for_key = 0x10;
+        constexpr uint64_t second_services = 0x18;
+        constexpr std::array<std::string_view, 3> second_names{"SetState", "RegisterKeyNotify", "UnregisterKeyNotify"};
+        constexpr uint64_t size = 0x30;
+
+        constexpr uint32_t right_shift = 0x001;
+        constexpr uint32_t left_shift = 0x002;
+        constexpr uint32_t right_control = 0x004;
+        constexpr uint32_t left_control = 0x008;
+        constexpr uint32_t right_alt = 0x010;
+        constexpr uint32_t left_alt = 0x020;
+        constexpr uint32_t right_logo = 0x040;
+        constexpr uint32_t left_logo = 0x080;
+        constexpr uint32_t menu = 0x100;
+        constexpr uint32_t shift_state_valid = 0x80000000;
+
+        constexpr uint8_t scroll_lock = 0x01;
+        constexpr uint8_t num_lock = 0x02;
+        constexpr uint8_t caps_lock = 0x04;
+        constexpr uint8_t locks = scroll_lock | num_lock | caps_lock;
+        constexpr uint8_t state_exposed = 0x40;
+        constexpr uint8_t toggle_state_valid = 0x80;
+
+        struct key_data
+        {
+            uint16_t scan{};
+            char16_t character{};
+            uint32_t shift_state{};
+            uint8_t toggle_state{};
+            std::array<uint8_t, 3> padding{};
+
+            // A key that is only shift, Ctrl and the like.
+            constexpr bool is_partial() const
+            {
+                return this->scan == 0 && this->character == 0;
+            }
+
+            friend bool operator==(const key_data&, const key_data&) = default;
+        };
+
+        static_assert(sizeof(key_data) == 12);
+    }
+
     // EFI_SIMPLE_FILE_SYSTEM_PROTOCOL
     namespace file_system
     {
@@ -891,11 +972,15 @@ namespace sogen::uefi
     // EFI_FILE_PROTOCOL, EFI_FILE_INFO and EFI_FILE_SYSTEM_INFO
     namespace file
     {
-        constexpr uint64_t revision_value = 0x00010000;
+        constexpr uint64_t revision_value = 0x00020000;
         constexpr uint64_t first_service = 0x08;
-        constexpr std::array<std::string_view, 10> names{
-            "Open", "Close", "Delete", "Read", "Write", "GetPosition", "SetPosition", "GetInfo", "SetInfo", "Flush",
+        constexpr std::array<std::string_view, 14> names{
+            "Open",    "Close",   "Delete", "Read",   "Write",  "GetPosition", "SetPosition",
+            "GetInfo", "SetInfo", "Flush",  "OpenEx", "ReadEx", "WriteEx",     "FlushEx",
         };
+        // Where the size and the address of the buffer are in EFI_FILE_IO_TOKEN.
+        constexpr uint64_t token_size = 0x10;
+        constexpr uint64_t token_buffer = 0x18;
         constexpr uint64_t size = first_service + names.size() * 8;
 
         constexpr uint64_t mode_read = 0x1;
@@ -905,6 +990,7 @@ namespace sogen::uefi
         constexpr uint64_t attribute_read_only = 0x01;
         constexpr uint64_t attribute_directory = 0x10;
         constexpr uint64_t attribute_archive = 0x20;
+        constexpr uint64_t valid_attributes = 0x37;
 
         constexpr uint64_t info_size = 0x00;
         constexpr uint64_t info_file_size = 0x08;
@@ -930,7 +1016,6 @@ namespace sogen::uefi
         constexpr uint64_t media = 0x08;
         constexpr uint64_t first_service = 0x10;
         constexpr std::array<std::string_view, 4> names{"Reset", "ReadBlocks", "WriteBlocks", "FlushBlocks"};
-        constexpr uint64_t size = 0x30;
 
         constexpr uint32_t the_media_id = 1;
         constexpr uint64_t media_id = 0x00;
@@ -948,7 +1033,85 @@ namespace sogen::uefi
         constexpr uint64_t revision_value = 0x00010000;
         constexpr uint64_t first_service = 0x08;
         constexpr std::array<std::string_view, 2> names{"ReadDisk", "WriteDisk"};
-        constexpr uint64_t size = 0x18;
+    }
+
+    // EFI_BLOCK_IO2_PROTOCOL, whose media are in front
+    namespace block_io2
+    {
+        constexpr uint64_t first_service = 0x08;
+        constexpr std::array<std::string_view, 4> names{"Reset", "ReadBlocksEx", "WriteBlocksEx", "FlushBlocksEx"};
+    }
+
+    // EFI_DISK_IO2_PROTOCOL
+    namespace disk_io2
+    {
+        constexpr uint64_t revision_value = 0x00020000;
+        constexpr uint64_t first_service = 0x08;
+        constexpr std::array<std::string_view, 4> names{"Cancel", "ReadDiskEx", "WriteDiskEx", "FlushDiskEx"};
+    }
+
+    // EFI_HII_DATABASE_PROTOCOL and EFI_HII_STRING_PROTOCOL, the types of packages and what is told of them
+    namespace hii
+    {
+        constexpr std::array<std::string_view, 11> database_names{
+            "NewPackageList",     "RemovePackageList",     "UpdatePackageList",       "ListPackageLists",
+            "ExportPackageLists", "RegisterPackageNotify", "UnregisterPackageNotify", "FindKeyboardLayouts",
+            "GetKeyboardLayout",  "SetKeyboardLayout",     "GetPackageListHandle",
+        };
+        constexpr std::array<std::string_view, 5> string_names{"NewString", "GetString", "SetString", "GetLanguages",
+                                                               "GetSecondaryLanguages"};
+
+        constexpr uint8_t all = 0x00;
+        constexpr uint8_t of_guid = 0x01;
+        constexpr uint8_t strings = 0x04;
+        constexpr uint8_t device_path = 0x08;
+        constexpr uint8_t keyboard_layouts = 0x09;
+        constexpr uint8_t end = 0xDF;
+
+        constexpr uint64_t made = 0x1;
+        constexpr uint64_t removed = 0x2;
+        constexpr uint64_t exported = 0x4;
+        constexpr uint64_t added = 0x8;
+    }
+
+    // EFI_PCI_IO_PROTOCOL, behind whose services are the size and the address of the device's ROM, which none has
+    namespace pci_io
+    {
+        constexpr std::array<std::string_view, 18> names{
+            "PollMem",    "PollIo",           "Mem.Read",         "Mem.Write", "Io.Read",
+            "Io.Write",   "Pci.Read",         "Pci.Write",        "CopyMem",   "Map",
+            "Unmap",      "AllocateBuffer",   "FreeBuffer",       "Flush",     "GetLocation",
+            "Attributes", "GetBarAttributes", "SetBarAttributes",
+        };
+        constexpr uint64_t size = names.size() * 8 + 0x10;
+
+        constexpr uint64_t write_combined = 0x80;
+        constexpr uint64_t cached = 0x800;
+        constexpr uint64_t dual_address = 0x8000;
+    }
+
+    // EFI_PCI_ROOT_BRIDGE_IO_PROTOCOL, between the handle it is a child of, which it is of none, and its segment's number
+    namespace pci_root_bridge_io
+    {
+        constexpr uint64_t first_service = 0x08;
+        constexpr std::array<std::string_view, 17> names{
+            "PollMem", "PollIo", "Mem.Read",       "Mem.Write",  "Io.Read", "Io.Write",      "Pci.Read",      "Pci.Write",     "CopyMem",
+            "Map",     "Unmap",  "AllocateBuffer", "FreeBuffer", "Flush",   "GetAttributes", "SetAttributes", "Configuration",
+        };
+        constexpr uint64_t size = first_service + names.size() * 8 + 0x08;
+    }
+
+    // EFI_PARTITION_INFO_PROTOCOL
+    namespace partition_info
+    {
+        constexpr uint64_t revision = 0x00;
+        constexpr uint32_t revision_value = 0x00001000;
+        constexpr uint64_t type = 0x04;
+        constexpr uint32_t type_gpt = 2;
+        constexpr uint64_t system = 0x08;
+        constexpr uint64_t entry = 0x10;
+        constexpr uint64_t entry_size = 128;
+        constexpr uint64_t size = entry + entry_size;
     }
 
     // EFI_TIME
@@ -968,6 +1131,33 @@ namespace sogen::uefi
     };
 
     static_assert(sizeof(time) == 16);
+
+    constexpr int16_t unspecified_time_zone = 2047;
+
+    // EFI_RT_PROPERTIES_TABLE, and the bits of the runtime services in it
+    struct runtime_properties
+    {
+        uint16_t version{1};
+        uint16_t length{8};
+        uint32_t supported{};
+    };
+
+    constexpr std::array<std::pair<std::string_view, uint32_t>, 14> runtime_service_bits{{
+        {"GetTime", 0x0001},
+        {"SetTime", 0x0002},
+        {"GetWakeupTime", 0x0004},
+        {"SetWakeupTime", 0x0008},
+        {"GetVariable", 0x0010},
+        {"GetNextVariableName", 0x0020},
+        {"SetVariable", 0x0040},
+        {"SetVirtualAddressMap", 0x0080},
+        {"ConvertPointer", 0x0100},
+        {"GetNextHighMonotonicCount", 0x0200},
+        {"ResetSystem", 0x0400},
+        {"UpdateCapsule", 0x0800},
+        {"QueryCapsuleCapabilities", 0x1000},
+        {"QueryVariableInfo", 0x2000},
+    }};
 
     // Device path nodes
     namespace device_path
@@ -999,9 +1189,21 @@ namespace sogen::uefi
     constexpr uint32_t timer_relative = 2;
 
     constexpr uint64_t tpl_application = 4;
+    constexpr uint64_t tpl_high_level = 31;
+    // The control word of the x87 and of the vector unit an image starts with (UEFI 2.10, 2.3.4): every exception masked.
+    constexpr uint16_t initial_float_control = 0x037F;
+    constexpr uint32_t initial_vector_control = 0x1F80;
 
     // OpenProtocol
-    constexpr uint32_t open_protocol_test_protocol = 0x04;
+    namespace open_protocol
+    {
+        constexpr uint32_t by_handle_protocol = 0x01;
+        constexpr uint32_t get = 0x02;
+        constexpr uint32_t test = 0x04;
+        constexpr uint32_t by_child_controller = 0x08;
+        constexpr uint32_t by_driver = 0x10;
+        constexpr uint32_t exclusive = 0x20;
+    }
 
     // LocateHandle
     constexpr uint32_t locate_all_handles = 0;
@@ -1012,7 +1214,11 @@ namespace sogen::uefi
     constexpr uint32_t variable_non_volatile = 0x1;
     constexpr uint32_t variable_bootservice_access = 0x2;
     constexpr uint32_t variable_runtime_access = 0x4;
+    constexpr uint32_t variable_hardware_error_record = 0x8;
+    // Deprecated: a variable that asks for it is not supported (UEFI 2.10, 8.2.3).
+    constexpr uint32_t variable_counter_authentication = 0x10;
     constexpr uint32_t variable_append_write = 0x40;
+    constexpr uint32_t variable_attributes = 0x7F;
 
     namespace guids
     {
@@ -1024,9 +1230,28 @@ namespace sogen::uefi
         constexpr guid simple_text_output{0x387477C2, 0x69C7, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid simple_file_system{0x964E5B22, 0x6459, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid file_info{0x09576E92, 0x6D3F, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid driver_binding{0x18A031AB, 0xB443, 0x4D1A, {0xA5, 0xC0, 0x0C, 0x09, 0x26, 0x1E, 0x9F, 0x71}};
+        constexpr guid platform_driver_override{0x6B30C738, 0xA391, 0x11D4, {0x9A, 0x3B, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
+        constexpr guid bus_specific_driver_override{0x3BC1B285, 0x8A15, 0x4A82, {0xAA, 0xBF, 0x4D, 0x7D, 0x13, 0xFB, 0x32, 0x65}};
+        constexpr guid load_file{0x56EC3091, 0x954C, 0x11D2, {0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid load_file2{0x4006C0C1, 0xFCB3, 0x403E, {0x99, 0x6D, 0x4A, 0x6C, 0x87, 0x24, 0xE0, 0x6D}};
+        constexpr guid file_system_volume_label{0xDB47D7D3, 0xFE81, 0x11D3, {0x9A, 0x35, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
         constexpr guid file_system_info{0x09576E93, 0x6D3F, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid block_io{0x964E5B21, 0x6459, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid disk_io{0xCE345171, 0xBA0B, 0x11D2, {0x8E, 0x4F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid system_partition_type{0xC12A7328, 0xF81F, 0x11D2, {0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B}};
+        constexpr guid simple_pointer{0x31878C87, 0x0B75, 0x11D5, {0x9A, 0x4F, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
+        constexpr guid pci_io{0x4CF5B200, 0x68B8, 0x4CA5, {0x9E, 0xEC, 0xB2, 0x3E, 0x3F, 0x50, 0x02, 0x9A}};
+        constexpr guid pci_root_bridge_io{0x2F707EBB, 0x4A1A, 0x11D4, {0x9A, 0x38, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
+        constexpr guid hii_database{0xEF9FC172, 0xA1B2, 0x4693, {0xB3, 0x27, 0x6D, 0x32, 0xFC, 0x41, 0x60, 0x42}};
+        constexpr guid hii_string{0x0FD96974, 0x23AA, 0x4CDC, {0xB9, 0xCB, 0x98, 0xD1, 0x77, 0x50, 0x32, 0x2A}};
+        constexpr guid hii_package_list{0x6A1EE763, 0xD47A, 0x43B4, {0xAA, 0xBE, 0xEF, 0x1D, 0xE2, 0xAB, 0x56, 0xFC}};
+        constexpr guid keyboard_layout_event{0x14982A4F, 0xB0ED, 0x45B8, {0xA8, 0x11, 0x5A, 0x7A, 0x9B, 0xC2, 0x32, 0xDF}};
+        constexpr guid block_io2{0xA77B2472, 0xE282, 0x4E9F, {0xA2, 0x45, 0xC2, 0xC0, 0xE2, 0x7B, 0xBC, 0xC1}};
+        constexpr guid disk_io2{0x151C8EAE, 0x7F2C, 0x472C, {0x9E, 0x54, 0x98, 0x28, 0x19, 0x4F, 0x6A, 0x88}};
+        constexpr guid partition_info{0x8CF2F62C, 0xBC9B, 0x4821, {0x80, 0x8D, 0xEC, 0x9E, 0xC4, 0x21, 0xA1, 0xA0}};
+        constexpr guid disk_info{0xD432A67F, 0x14DC, 0x484B, {0xB3, 0xBB, 0x3F, 0x02, 0x91, 0x84, 0x93, 0x27}};
+        constexpr guid disk_info_ahci{0x9E498932, 0x4ABC, 0x45AF, {0xA3, 0x4D, 0x02, 0x47, 0x78, 0x7B, 0xE7, 0xC6}};
         constexpr guid graphics_output{0x9042A9DE, 0x23DC, 0x4A38, {0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A}};
         constexpr guid global_variable{0x8BE4DF61, 0x93CA, 0x11D2, {0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C}};
         constexpr guid image_security_database{0xD719B2CB, 0x3D3A, 0x4596, {0xA3, 0xBC, 0xDA, 0xD0, 0x0E, 0x67, 0x65, 0x6F}};
@@ -1037,19 +1262,33 @@ namespace sogen::uefi
         constexpr guid tcg2{0x607F766C, 0x7455, 0x42BE, {0x93, 0x0B, 0xE4, 0xD7, 0x6D, 0xB2, 0x72, 0x0F}};
         constexpr guid tcg{0xF541796D, 0xA62E, 0x4954, {0xA7, 0x75, 0x95, 0x84, 0xF6, 0x1B, 0x9C, 0xDD}};
         constexpr guid device_path_to_text{0x8B843E20, 0x8132, 0x4852, {0x90, 0xCC, 0x55, 0x1A, 0x4E, 0x4A, 0x7F, 0x1C}};
+        constexpr guid device_path_from_text{0x05C99A21, 0xC70F, 0x4AD2, {0x8A, 0x5F, 0x35, 0xDF, 0x33, 0x43, 0xF5, 0x1E}};
+        constexpr guid device_path_utilities{0x0379BE4E, 0xD706, 0x437D, {0xB0, 0x37, 0xED, 0xB8, 0x2F, 0xB7, 0x72, 0xA4}};
+        constexpr guid mp_services{0x3FDDA605, 0xA76E, 0x4F46, {0xAD, 0x29, 0x12, 0xF4, 0x53, 0x1B, 0x3D, 0x08}};
+        constexpr guid rng_ctr_256{0x44F0DE6E, 0x4D8C, 0x4045, {0xA8, 0xC7, 0x4D, 0xD1, 0x68, 0x85, 0x6B, 0x9E}};
+        constexpr guid rng_raw{0xE43176D7, 0xB6E8, 0x4827, {0xB7, 0x84, 0x7F, 0xFD, 0xC4, 0xB6, 0x85, 0x61}};
+        constexpr guid edid_discovered{0x1C0C34F6, 0xD380, 0x41FA, {0xA0, 0x49, 0x8A, 0xD0, 0x6C, 0x1A, 0x66, 0xAA}};
+        constexpr guid edid_active{0xBD8C1056, 0x9F36, 0x44EC, {0x92, 0xA8, 0xA6, 0x33, 0x7F, 0x81, 0x79, 0x86}};
+        constexpr guid decompress{0xD8117CFE, 0x94A6, 0x11D4, {0x9A, 0x3A, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
+        constexpr guid acpi_table_protocol{0xFFE06BDD, 0x6107, 0x46A6, {0x7B, 0xB2, 0x5A, 0x9C, 0x7E, 0xC5, 0x27, 0x5C}};
+        constexpr guid memory_attribute{0xF4560CF6, 0x40EC, 0x4B4A, {0xA1, 0x92, 0xBF, 0x1D, 0x57, 0xD0, 0xB1, 0x89}};
+        constexpr guid unicode_collation{0x1D85CD7F, 0xF43D, 0x11D2, {0x9A, 0x0C, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
         constexpr guid unicode_collation2{0xA4C751FC, 0x23AE, 0x4C3E, {0x92, 0xE9, 0x49, 0x64, 0xCF, 0x63, 0xF3, 0x49}};
-        constexpr guid pci_io{0x4CF5B200, 0x68B8, 0x4CA5, {0x9E, 0xEC, 0xB2, 0x3E, 0x3F, 0x50, 0x02, 0x9A}};
         constexpr guid security_arch{0xA46423E3, 0x4617, 0x49F1, {0xB9, 0xFF, 0xD1, 0xBF, 0xA9, 0x11, 0x58, 0x39}};
         constexpr guid security2_arch{0x94AB2F58, 0x1438, 0x4EF1, {0x91, 0x52, 0x18, 0x94, 0x1A, 0x3A, 0x0E, 0x68}};
+        constexpr guid event_before_exit_boot_services{0x8BE0E274, 0x3970, 0x4B44, {0x80, 0xC5, 0x1A, 0xB9, 0x50, 0x2F, 0x3B, 0xFC}};
         constexpr guid event_exit_boot_services{0x27ABF055, 0xB1B8, 0x4C26, {0x80, 0x48, 0x74, 0x8F, 0x37, 0xBA, 0xA2, 0xDF}};
         constexpr guid event_virtual_address_change{0x13FA7698, 0xC831, 0x49C7, {0x87, 0xEA, 0x8F, 0x43, 0xFC, 0xC2, 0x51, 0x96}};
+        constexpr guid event_memory_map_change{0x78BEE926, 0x692F, 0x48FD, {0x9E, 0xDB, 0x01, 0x42, 0x2E, 0xF0, 0xD7, 0xAB}};
+        constexpr guid event_reset_system{0x62DA6A56, 0x13FB, 0x485A, {0xA8, 0xDA, 0xA3, 0xDD, 0x79, 0x12, 0xCB, 0x6B}};
+        constexpr guid runtime_properties_table{0xEB66918A, 0x7EEF, 0x402A, {0x84, 0x2E, 0x93, 0x1D, 0x21, 0xC3, 0x8A, 0xE9}};
         constexpr guid event_ready_to_boot{0x7CE88FB3, 0x4BD7, 0x4679, {0x87, 0xA8, 0xA8, 0xD8, 0xDE, 0xE5, 0x0D, 0x2B}};
     }
 
     // The name the specification gives a protocol or table, for the log.
     constexpr std::string_view known_name(const guid& id)
     {
-        constexpr std::array<std::pair<guid, std::string_view>, 27> names{{
+        constexpr std::array<std::pair<guid, std::string_view>, 49> names{{
             {guids::loaded_image, "LoadedImage"},
             {guids::loaded_image_device_path, "LoadedImageDevicePath"},
             {guids::device_path, "DevicePath"},
@@ -1061,6 +1300,16 @@ namespace sogen::uefi
             {guids::file_system_info, "FileSystemInfo"},
             {guids::block_io, "BlockIo"},
             {guids::disk_io, "DiskIo"},
+            {guids::simple_pointer, "SimplePointer"},
+            {guids::pci_io, "PciIo"},
+            {guids::pci_root_bridge_io, "PciRootBridgeIo"},
+            {guids::hii_database, "HiiDatabase"},
+            {guids::hii_string, "HiiString"},
+            {guids::hii_package_list, "HiiPackageList"},
+            {guids::block_io2, "BlockIo2"},
+            {guids::disk_io2, "DiskIo2"},
+            {guids::partition_info, "PartitionInfo"},
+            {guids::disk_info, "DiskInfo"},
             {guids::graphics_output, "GraphicsOutput"},
             {guids::global_variable, "EfiGlobalVariable"},
             {guids::image_security_database, "ImageSecurityDatabase"},
@@ -1071,8 +1320,20 @@ namespace sogen::uefi
             {guids::tcg2, "Tcg2"},
             {guids::tcg, "Tcg"},
             {guids::device_path_to_text, "DevicePathToText"},
+            {guids::device_path_from_text, "DevicePathFromText"},
+            {guids::device_path_utilities, "DevicePathUtilities"},
+            {guids::mp_services, "MpServices"},
+            {guids::edid_discovered, "EdidDiscovered"},
+            {guids::edid_active, "EdidActive"},
+            {guids::memory_attribute, "MemoryAttribute"},
+            {guids::decompress, "Decompress"},
+            {guids::acpi_table_protocol, "AcpiTable"},
+            {guids::load_file, "LoadFile"},
+            {guids::load_file2, "LoadFile2"},
+            {guids::file_system_volume_label, "FileSystemVolumeLabel"},
+            {guids::event_before_exit_boot_services, "EventBeforeExitBootServices"},
+            {guids::unicode_collation, "UnicodeCollation"},
             {guids::unicode_collation2, "UnicodeCollation2"},
-            {guids::pci_io, "PciIo"},
             {guids::security_arch, "SecurityArch"},
             {guids::security2_arch, "Security2Arch"},
             {guids::event_exit_boot_services, "EventExitBootServices"},

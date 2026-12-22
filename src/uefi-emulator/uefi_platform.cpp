@@ -1,9 +1,6 @@
 #include "uefi_internal.hpp"
 
 #include <algorithm>
-#include <array>
-#include <cstring>
-#include <numeric>
 #include <span>
 #include <vector>
 
@@ -14,190 +11,6 @@
 
 namespace sogen
 {
-    namespace
-    {
-        using table = std::vector<uint8_t>;
-
-        template <typename T>
-        void put(table& bytes, const size_t offset, const T value)
-        {
-            std::memcpy(bytes.data() + offset, &value, sizeof(value));
-        }
-
-        void put_text(table& bytes, const size_t offset, const std::string_view text)
-        {
-            std::memcpy(bytes.data() + offset, text.data(), text.size());
-        }
-
-        // The byte that makes the bytes add up to zero.
-        uint8_t checksum_of(const std::span<const uint8_t> bytes)
-        {
-            return static_cast<uint8_t>(0U - std::accumulate(bytes.begin(), bytes.end(), 0U));
-        }
-
-        table description_table(const std::string_view signature, const size_t length, const uint8_t revision)
-        {
-            table bytes(length);
-            put_text(bytes, uefi::acpi::header::signature, signature);
-            put(bytes, uefi::acpi::header::length, static_cast<uint32_t>(length));
-            bytes[uefi::acpi::header::revision] = revision;
-            put_text(bytes, uefi::acpi::header::oem_id, uefi::acpi::oem_id);
-            put_text(bytes, uefi::acpi::header::oem_table_id, uefi::acpi::oem_table_id);
-            put(bytes, uefi::acpi::header::oem_revision, uint32_t{1});
-            put_text(bytes, uefi::acpi::header::creator_id, uefi::acpi::creator_id);
-            put(bytes, uefi::acpi::header::creator_revision, uint32_t{1});
-            return bytes;
-        }
-
-        // ACPI's machine language (ACPI 6.5, 20.2), as far as the namespace of this machine needs it.
-        namespace aml
-        {
-            using code = std::vector<uint8_t>;
-
-            code join(const std::initializer_list<code> parts)
-            {
-                code all{};
-                for (const auto& part : parts)
-                {
-                    all.insert(all.end(), part.begin(), part.end());
-                }
-                return all;
-            }
-
-            // A name of four characters, filled up with underscores, behind the root's backslash where it has one.
-            code name(std::string_view text)
-            {
-                code result{};
-                if (!text.empty() && text.front() == '\\')
-                {
-                    result.push_back('\\');
-                    text.remove_prefix(1);
-                }
-                for (size_t i = 0; i < 4; ++i)
-                {
-                    result.push_back(i < text.size() ? static_cast<uint8_t>(text[i]) : uint8_t{'_'});
-                }
-                return result;
-            }
-
-            code integer(const uint64_t value)
-            {
-                const auto sized = [value](const uint8_t prefix, const size_t size) {
-                    code result{prefix};
-                    for (size_t i = 0; i < size; ++i)
-                    {
-                        result.push_back(static_cast<uint8_t>(value >> (8 * i)));
-                    }
-                    return result;
-                };
-                if (value <= 1)
-                {
-                    return {static_cast<uint8_t>(value)};
-                }
-                if (value <= 0xFF)
-                {
-                    return sized(0x0A, 1);
-                }
-                if (value <= 0xFFFF)
-                {
-                    return sized(0x0B, 2);
-                }
-                return value <= 0xFFFFFFFF ? sized(0x0C, 4) : sized(0x0E, 8);
-            }
-
-            // An operation that says in front of what it holds how long it is, the length's own bytes counted.
-            code block(const std::initializer_list<uint8_t> operation, const code& body)
-            {
-                code result{operation};
-                if (body.size() + 1 < 0x40)
-                {
-                    result.push_back(static_cast<uint8_t>(body.size() + 1));
-                }
-                else if (body.size() + 2 < 0x1000)
-                {
-                    const auto length = body.size() + 2;
-                    result.push_back(static_cast<uint8_t>(0x40 | (length & 0xF)));
-                    result.push_back(static_cast<uint8_t>(length >> 4));
-                }
-                else
-                {
-                    const auto length = body.size() + 3;
-                    result.push_back(static_cast<uint8_t>(0x80 | (length & 0xF)));
-                    result.push_back(static_cast<uint8_t>(length >> 4));
-                    result.push_back(static_cast<uint8_t>(length >> 12));
-                }
-                result.insert(result.end(), body.begin(), body.end());
-                return result;
-            }
-
-            code named(const std::string_view text, const code& value)
-            {
-                return join({{0x08}, name(text), value});
-            }
-
-            code buffer(const code& data)
-            {
-                return block({0x11}, join({integer(data.size()), data}));
-            }
-
-            code package(const std::initializer_list<code> elements)
-            {
-                return block({0x12}, join({{static_cast<uint8_t>(elements.size())}, join(elements)}));
-            }
-
-            code scope(const std::string_view text, const code& body)
-            {
-                return block({0x10}, join({name(text), body}));
-            }
-
-            code device(const std::string_view text, const code& body)
-            {
-                return block({0x5B, 0x82}, join({name(text), body}));
-            }
-
-            // The compressed form of an identifier of three letters and four hexadecimal digits.
-            uint32_t eisa_id(const std::string_view id)
-            {
-                const auto letter = [id](const size_t i) { return static_cast<uint32_t>(id[i] - 0x40); };
-                const auto digit = [id](const size_t i) { return static_cast<uint32_t>(id[i] <= '9' ? id[i] - '0' : id[i] - 'A' + 10); };
-                return ((letter(0) << 2) | (letter(1) >> 3)) | ((((letter(1) & 7) << 5) | letter(2)) << 8) |
-                       (((digit(3) << 4) | digit(4)) << 16) | (((digit(5) << 4) | digit(6)) << 24);
-            }
-
-            // The resources of a bus (ACPI 6.5, 6.4.3): a range of an address space of 16 bits - of bus numbers or
-            // of ports - and one of memory of 32 bits, each with its length, that the bus hands on to its devices.
-            code word_range(const uint8_t kind, const uint8_t kind_flags, const uint16_t first, const uint16_t last)
-            {
-                code result{0x88, 0x0D, 0x00, kind, 0x0C, kind_flags, 0, 0};
-                for (const auto value : {first, last, uint16_t{0}, static_cast<uint16_t>(last - first + 1)})
-                {
-                    result.push_back(static_cast<uint8_t>(value));
-                    result.push_back(static_cast<uint8_t>(value >> 8));
-                }
-                return result;
-            }
-
-            code memory_range(const uint32_t first, const uint32_t last)
-            {
-                code result{0x87, 0x17, 0x00, 0x00, 0x0C, 0x01};
-                for (const auto value : {uint32_t{0}, first, last, uint32_t{0}, last - first + 1})
-                {
-                    for (size_t i = 0; i < sizeof(value); ++i)
-                    {
-                        result.push_back(static_cast<uint8_t>(value >> (8 * i)));
-                    }
-                }
-                return result;
-            }
-        }
-
-        void seal(table& bytes)
-        {
-            bytes[uefi::acpi::header::checksum] = 0;
-            bytes[uefi::acpi::header::checksum] = checksum_of(bytes);
-        }
-    }
-
     void uefi_emulator::impl::set_configuration_table(const uefi::guid& id, const uint64_t address)
     {
         std::vector<std::pair<uefi::guid, uint64_t>> tables{};
@@ -225,6 +38,7 @@ namespace sogen
             tables.emplace_back(id, address);
         }
 
+        const auto own = this->write_as_firmware();
         this->configuration_tables =
             tables.empty() ? 0 : this->allocate_firmware(tables.size() * uefi::configuration_table::size, uefi::runtime_services_data);
         this->configuration_table_count = tables.size();
@@ -251,9 +65,131 @@ namespace sogen
         return false;
     }
 
+    namespace
+    {
+        constexpr size_t added_tables = 64;
+
+        struct root_tables
+        {
+            uint64_t extended{};
+            uint64_t root{};
+        };
+
+        root_tables find_root_tables(const uefi_emulator::impl& firmware)
+        {
+            namespace rsdp = uefi::acpi::rsdp;
+            const auto pointer = firmware.platform_tables;
+            return {.extended = firmware.read<uint64_t>(pointer + rsdp::xsdt_address),
+                    .root = firmware.read<uint32_t>(pointer + rsdp::rsdt_address)};
+        }
+    }
+
+    std::vector<uint64_t> uefi_emulator::impl::read_root_tables() const
+    {
+        namespace header = uefi::acpi::header;
+        const auto extended = find_root_tables(*this).extended;
+        std::vector<uint64_t> described((this->read<uint32_t>(extended + header::length) - header::size) / sizeof(uint64_t));
+        this->emu.read_memory(extended + header::size, described.data(), described.size() * sizeof(uint64_t));
+        return described;
+    }
+
+    void uefi_emulator::impl::write_root_tables(const std::vector<uint64_t>& described)
+    {
+        namespace header = uefi::acpi::header;
+        const auto [extended, root] = find_root_tables(*this);
+        const auto rewrite = [&]<typename Address>(const uint64_t place, Address) {
+            uefi::acpi::table bytes(header::size + described.size() * sizeof(Address));
+            this->emu.read_memory(place, bytes.data(), header::size);
+            uefi::acpi::put(bytes, header::length, static_cast<uint32_t>(bytes.size()));
+            for (size_t i = 0; i < described.size(); ++i)
+            {
+                uefi::acpi::put(bytes, header::size + i * sizeof(Address), static_cast<Address>(described[i]));
+            }
+            uefi::acpi::seal(bytes);
+            this->emu.write_memory(place, bytes.data(), bytes.size());
+        };
+        rewrite(extended, uint64_t{});
+        rewrite(root, uint32_t{});
+        this->set_configuration_table(uefi::guids::acpi_table, this->platform_tables);
+    }
+
+    void uefi_emulator::impl::build_table_protocol()
+    {
+        namespace header = uefi::acpi::header;
+        const auto signature_at = [this](const uint64_t place) {
+            const auto letters = this->read<std::array<char, 4>>(place);
+            return std::string{letters.begin(), letters.end()};
+        };
+        const auto firmwares_own = this->read_root_tables().size();
+
+        std::map<std::string_view, handler> handlers{};
+        handlers["InstallAcpiTable"] = [this, signature_at, firmwares_own](call& c) {
+            const auto size = c.arg(2);
+            if (c.arg(1) == 0 || c.arg(3) == 0 || size < header::size || size != this->read<uint32_t>(c.arg(1) + header::length))
+            {
+                return uefi::invalid_parameter;
+            }
+            const auto signature = signature_at(c.arg(1));
+            if (signature == "FACP" || signature == "DSDT" || signature == "FACS")
+            {
+                return uefi::access_denied;
+            }
+            auto described = this->read_root_tables();
+            uefi::acpi::table bytes(size);
+            if (!this->emu.try_read_memory(c.arg(1), bytes.data(), bytes.size()))
+            {
+                return uefi::invalid_parameter;
+            }
+            const auto address = described.size() < firmwares_own + added_tables ? this->allocate_pool(uefi::acpi_reclaim_memory, size) : 0;
+            if (address == 0)
+            {
+                return uefi::out_of_resources;
+            }
+            uefi::acpi::seal(bytes);
+            this->emu.write_memory(address, bytes.data(), bytes.size());
+            described.push_back(address);
+            this->write_root_tables(described);
+            this->write<uint64_t>(c.arg(3), address);
+            this->observe({.what = uefi_observation::kind::acpi_table_installed,
+                           .actor = c.caller(),
+                           .target = signature,
+                           .address = address,
+                           .size = size});
+            return uefi::success;
+        };
+        // The key of a table is where it is.
+        handlers["UninstallAcpiTable"] = [this, signature_at, firmwares_own](call& c) {
+            auto described = this->read_root_tables();
+            const auto added = std::span{described}.subspan(std::min(firmwares_own, described.size()));
+            const auto found = std::ranges::find(added, c.arg(1));
+            if (found == added.end())
+            {
+                return uefi::not_found;
+            }
+            described.erase(described.begin() + static_cast<ptrdiff_t>(firmwares_own) + std::distance(added.begin(), found));
+            this->write_root_tables(described);
+            this->observe({.what = uefi_observation::kind::acpi_table_installed,
+                           .actor = c.caller(),
+                           .target = signature_at(c.arg(1)),
+                           .address = c.arg(1)});
+            this->free_pool(c.arg(1));
+            return uefi::success;
+        };
+        constexpr std::array<std::string_view, 2> names{"InstallAcpiTable", "UninstallAcpiTable"};
+        const auto protocol = this->allocate_firmware(names.size() * sizeof(uint64_t));
+        this->fill_table(protocol, 0, "AcpiTable", names, handlers);
+        uint64_t handle{};
+        this->install_protocol(handle, uefi::guids::acpi_table_protocol, protocol);
+    }
+
     void uefi_emulator::impl::build_platform_tables()
     {
         namespace acpi = uefi::acpi;
+        namespace aml = uefi::aml;
+        using acpi::description_table;
+        using acpi::put;
+        using acpi::put_text;
+        using acpi::table;
 
         // The firmware's control structure is the one table a system writes to, and it stays where it is for good.
         const auto facs_address = this->allocate_pages(uefi::acpi_memory_nvs, 1);
@@ -268,13 +204,12 @@ namespace sogen
         constexpr uint8_t bus_numbers = 2;
         constexpr uint8_t ports = 1;
         constexpr uint8_t whole_range = 3;
-        const auto resources = aml::join({
+        const auto resources = aml::resources({
             aml::word_range(bus_numbers, 0, 0, 0xFF),
             {0x47, 0x01, 0xF8, 0x0C, 0xF8, 0x0C, 0x01, 0x08},
             aml::word_range(ports, whole_range, 0, uefi::pci::address_port - 1),
             aml::word_range(ports, whole_range, uefi::pci::data_port + 4, 0xFFFF),
             aml::memory_range(static_cast<uint32_t>(this->pci_memory_base), static_cast<uint32_t>(uefi::pci::memory_window_top)),
-            {0x79, 0x00},
         });
         const auto routing = aml::package({aml::package({
             aml::integer((uint64_t{uefi::pci::storage_device} << 16) | 0xFFFF),
@@ -285,40 +220,29 @@ namespace sogen
         // Below the bus the two devices of the keyboard controller, as a PC names them: the keyboard with the
         // controller's two ports and its line, and the mouse with a line of its own (ACPI 6.5, 6.4.2: a port
         // descriptor that decodes 16 bits, and an interrupt descriptor without flags, an edge that is high).
-        const auto port_of = [](const uint16_t port) {
-            return aml::code{0x47,
-                             0x01,
-                             static_cast<uint8_t>(port),
-                             static_cast<uint8_t>(port >> 8),
-                             static_cast<uint8_t>(port),
-                             static_cast<uint8_t>(port >> 8),
-                             0x01,
-                             0x01};
-        };
-        const auto line_of = [](const uint32_t line) {
-            const auto lines = uint32_t{1} << line;
-            return aml::code{0x22, static_cast<uint8_t>(lines), static_cast<uint8_t>(lines >> 8)};
-        };
-        const aml::code end_of_resources{0x79, 0x00};
         const auto keyboard = aml::device(
-            "KBD", aml::join({
-                       aml::named("_HID", aml::integer(aml::eisa_id("PNP0303"))),
-                       aml::named("_CRS", aml::buffer(aml::join({port_of(uefi::input::data_port), port_of(uefi::input::command_port),
-                                                                 line_of(uefi::input::keyboard_line), end_of_resources}))),
-                   }));
-        const auto mouse =
-            aml::device("MOU", aml::join({
-                                   aml::named("_HID", aml::integer(aml::eisa_id("PNP0F13"))),
-                                   aml::named("_CRS", aml::buffer(aml::join({line_of(uefi::input::mouse_line), end_of_resources}))),
-                               }));
+            "KBD",
+            aml::join({
+                aml::named("_HID", aml::integer(aml::eisa_id("PNP0303"))),
+                aml::named("_CRS", aml::resources({aml::ports_at(uefi::input::data_port, 1), aml::ports_at(uefi::input::command_port, 1),
+                                                   aml::interrupt_line(uefi::input::keyboard_line)})),
+            }));
+        const auto mouse = aml::device("MOU", aml::join({
+                                                  aml::named("_HID", aml::integer(aml::eisa_id("PNP0F13"))),
+                                                  aml::named("_CRS", aml::resources({aml::interrupt_line(uefi::input::mouse_line)})),
+                                              }));
+        auto below_the_bus = aml::join({keyboard, mouse});
+        for (const auto& device : this->devices)
+        {
+            below_the_bus = aml::join({below_the_bus, device->namespace_entry()});
+        }
         const auto space = aml::scope("\\_SB", aml::device("PCI0", aml::join({
                                                                        aml::named("_HID", aml::integer(aml::eisa_id("PNP0A03"))),
                                                                        aml::named("_UID", aml::integer(0)),
                                                                        aml::named("_BBN", aml::integer(0)),
-                                                                       aml::named("_CRS", aml::buffer(resources)),
+                                                                       aml::named("_CRS", resources),
                                                                        aml::named("_PRT", routing),
-                                                                       keyboard,
-                                                                       mouse,
+                                                                       below_the_bus,
                                                                    })));
         // And the one state of sleep the machine has: S5, off, by the type a system writes to the control register
         // for it.
@@ -389,18 +313,27 @@ namespace sogen
         block(acpi::fadt::pm_timer_block, acpi::fadt::pm_timer_length, acpi::fadt::x_pm_timer_block, uefi::power::timer, 4,
               acpi::generic_address::double_words);
 
-        auto extended = description_table("XSDT", acpi::header::size + 3 * sizeof(uint64_t), 1);
-        auto root = description_table("RSDT", acpi::header::size + 3 * sizeof(uint32_t), 1);
+        // The tables the root tables name, the fixed one first.
+        std::vector<table> descriptions{std::move(fixed), std::move(processors), std::move(event_timer)};
+        for (const auto& device : this->devices)
+        {
+            std::ranges::move(device->description_tables(), std::back_inserter(descriptions));
+        }
+        auto extended = description_table("XSDT", acpi::header::size + descriptions.size() * sizeof(uint64_t), 1);
+        auto root = description_table("RSDT", acpi::header::size + descriptions.size() * sizeof(uint32_t), 1);
         table pointer(acpi::rsdp::size);
 
-        // The tables stand one behind the other in memory the system may take back once it has read them.
-        const std::array<table*, 7> order{&pointer, &extended, &root, &fixed, &processors, &event_timer, &differentiated};
-        std::array<uint64_t, 7> addresses{};
+        // The tables stand one behind the other in memory the system may take back once it has read them, with room behind the
+        // two root tables for what a program adds.
+        std::vector<table*> order{&pointer, &extended, &root, &differentiated};
+        std::ranges::transform(descriptions, std::back_inserter(order), [](table& description) { return &description; });
+        std::vector<uint64_t> addresses{};
         uint64_t total{};
-        for (size_t i = 0; i < order.size(); ++i)
+        for (const auto* bytes : order)
         {
-            addresses[i] = total;
-            total += (order[i]->size() + 15) & ~size_t{15};
+            addresses.push_back(total);
+            const auto more = bytes == &extended ? added_tables * sizeof(uint64_t) : bytes == &root ? added_tables * sizeof(uint32_t) : 0;
+            total += (bytes->size() + more + 15) & ~size_t{15};
         }
 
         const auto base = this->allocate_pages(uefi::acpi_reclaim_memory, (total + uefi::page_size - 1) / uefi::page_size);
@@ -408,19 +341,21 @@ namespace sogen
         {
             address += base;
         }
-        const auto [pointer_address, extended_address, root_address, fixed_address, processors_address, event_timer_address,
-                    differentiated_address] = addresses;
+        const auto pointer_address = addresses[0];
+        const auto extended_address = addresses[1];
+        const auto root_address = addresses[2];
+        const auto differentiated_address = addresses[3];
+        const auto described = std::span{addresses}.subspan(4);
 
-        put(fixed, acpi::fadt::firmware_ctrl, static_cast<uint32_t>(facs_address));
-        put(fixed, acpi::fadt::dsdt, static_cast<uint32_t>(differentiated_address));
-        put(fixed, acpi::fadt::x_dsdt, differentiated_address);
-
-        put(extended, acpi::header::size, fixed_address);
-        put(extended, acpi::header::size + sizeof(uint64_t), processors_address);
-        put(extended, acpi::header::size + 2 * sizeof(uint64_t), event_timer_address);
-        put(root, acpi::header::size, static_cast<uint32_t>(fixed_address));
-        put(root, acpi::header::size + sizeof(uint32_t), static_cast<uint32_t>(processors_address));
-        put(root, acpi::header::size + 2 * sizeof(uint32_t), static_cast<uint32_t>(event_timer_address));
+        auto& fixed_table = descriptions.front();
+        put(fixed_table, acpi::fadt::firmware_ctrl, static_cast<uint32_t>(facs_address));
+        put(fixed_table, acpi::fadt::dsdt, static_cast<uint32_t>(differentiated_address));
+        put(fixed_table, acpi::fadt::x_dsdt, differentiated_address);
+        for (size_t i = 0; i < described.size(); ++i)
+        {
+            put(extended, acpi::header::size + i * sizeof(uint64_t), described[i]);
+            put(root, acpi::header::size + i * sizeof(uint32_t), static_cast<uint32_t>(described[i]));
+        }
 
         put_text(pointer, acpi::rsdp::signature, "RSD PTR ");
         put_text(pointer, acpi::rsdp::oem_id, acpi::oem_id);
@@ -428,12 +363,12 @@ namespace sogen
         put(pointer, acpi::rsdp::rsdt_address, static_cast<uint32_t>(root_address));
         put(pointer, acpi::rsdp::length, static_cast<uint32_t>(acpi::rsdp::size));
         put(pointer, acpi::rsdp::xsdt_address, extended_address);
-        pointer[acpi::rsdp::checksum] = checksum_of(std::span{pointer}.first(acpi::rsdp::first_size));
-        pointer[acpi::rsdp::extended_checksum] = checksum_of(pointer);
+        pointer[acpi::rsdp::checksum] = acpi::checksum_of(std::span{pointer}.first(acpi::rsdp::first_size));
+        pointer[acpi::rsdp::extended_checksum] = acpi::checksum_of(pointer);
 
-        for (auto* description : {&extended, &root, &fixed, &processors, &event_timer, &differentiated})
+        for (auto* description : std::span{order}.subspan(1))
         {
-            seal(*description);
+            acpi::seal(*description);
         }
         for (size_t i = 0; i < order.size(); ++i)
         {
@@ -441,6 +376,7 @@ namespace sogen
         }
         this->emu.write_memory(facs_address, facs.data(), facs.size());
 
+        this->platform_tables = pointer_address;
         this->set_configuration_table(uefi::guids::acpi_table, pointer_address);
     }
 }

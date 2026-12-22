@@ -194,6 +194,13 @@ namespace sogen
         {
         }
 
+        // Where an access of the processor to a linear address ends up in memory, by the page tables it has loaded and by
+        // those of a hypervisor under them. None where the access is a fault.
+        virtual std::optional<uint64_t> translate_access(uint64_t /*address*/, bool /*is_write*/)
+        {
+            return std::nullopt;
+        }
+
         // Whether the processor runs the guest of a hypervisor, between the hypervisor's entry and the exit to it.
         virtual bool in_guest_mode()
         {

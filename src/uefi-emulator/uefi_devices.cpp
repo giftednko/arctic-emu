@@ -27,6 +27,7 @@ namespace sogen
         constexpr uint32_t lvt_deadline = 0x40000;
 
         constexpr uint64_t redirection_masked = 0x10000;
+        constexpr uint64_t redirection_logical = 0x800;
         // An entry for a level, and the mark that its vector was sent and not yet ended.
         constexpr uint64_t redirection_level = 0x8000;
         constexpr uint64_t redirection_sent = 0x4000;
@@ -41,6 +42,7 @@ namespace sogen
         constexpr uint64_t hpet_timer_interrupts = 0x4;
         constexpr uint64_t hpet_timer_periodic = 0x8;
         constexpr uint64_t hpet_timer_set_value = 0x40;
+        constexpr uint64_t hpet_timer_of_32_bits = 0x100;
 
         // The exceptions that push an error code.
         bool has_error_code(const int vector)
@@ -221,11 +223,12 @@ namespace sogen
             unit.command_low = value & ~uint32_t{0x1000};
             // A fixed interrupt that reaches this processor - by its number, by the broadcast, or by a shorthand that
             // includes the sender - is requested here. There is no other processor for anything else to go to.
+            constexpr uint32_t logical_destination = 1U << 11;
             const auto mode = (value >> 8) & 7;
             const auto shorthand = (value >> 18) & 3;
-            const auto destination = unit.command_high >> 24;
-            const auto to_self = shorthand == 1 || shorthand == 2 || (shorthand == 0 && (destination == unit.id || destination == 0xFF));
-            if (mode == 0 && to_self)
+            const auto to_self = shorthand == 1 || shorthand == 2 ||
+                                 (shorthand == 0 && this->reaches_processor(unit.command_high >> 24, (value & logical_destination) != 0));
+            if (mode <= 1 && to_self)
             {
                 unit.requested.set(value & 0xFF);
             }
@@ -329,6 +332,24 @@ namespace sogen
         }
     }
 
+    bool uefi_emulator::impl::reaches_processor(const uint32_t destination, const bool logical) const
+    {
+        constexpr uint32_t everybody = 0xFF;
+        const auto& unit = this->apic;
+        if (destination == everybody)
+        {
+            return true;
+        }
+        if (!logical)
+        {
+            return destination == unit.id;
+        }
+
+        const auto own = unit.logical_destination >> 24;
+        const auto flat = unit.destination_format >> 28 == 0xF;
+        return flat ? (own & destination) != 0 : own >> 4 == destination >> 4 && (own & destination & 0xF) != 0;
+    }
+
     void uefi_emulator::impl::set_interrupt_level(const uint32_t line, const bool held)
     {
         if (line >= this->held_lines.size() || this->held_lines.test(line) == held)
@@ -357,7 +378,7 @@ namespace sogen
         {
             auto& entry = this->io_apic.redirection[line];
             if (this->held_lines.test(line) && (entry & redirection_level) != 0 && (entry & (redirection_masked | redirection_sent)) == 0 &&
-                ((entry >> 8) & 7) <= 1)
+                ((entry >> 8) & 7) <= 1 && this->reaches_processor(static_cast<uint32_t>(entry >> 56), (entry & redirection_logical) != 0))
             {
                 entry |= redirection_sent;
                 this->apic.requested.set(entry & 0xFF);
@@ -377,7 +398,8 @@ namespace sogen
         // processor's non-maskable interrupt; only the delivery to the one processor there is has a meaning here.
         const auto entry = this->io_apic.redirection[line];
         const auto mode = (entry >> 8) & 7;
-        if ((entry & redirection_masked) != 0)
+        if ((entry & redirection_masked) != 0 ||
+            !this->reaches_processor(static_cast<uint32_t>(entry >> 56), (entry & redirection_logical) != 0))
         {
             return;
         }
@@ -470,12 +492,18 @@ namespace sogen
         }
         const auto first = static_cast<int>(port) - reg::base;
         const auto last = first + static_cast<int>(size) - 1;
-        const auto place = this->describe_address(this->emu.read_instruction_pointer());
         if (last < 0 || first >= reg::size)
         {
+            if (const auto [device, offset] = this->device_at(port); device != nullptr)
+            {
+                const auto value = device->read_port(port, size);
+                this->note_device_access(device->name(), offset, false, value);
+                return value;
+            }
             if (this->seen_ports.insert(port).second)
             {
-                this->log.print(color::dark_gray, "UEFI: %s read port 0x%X, which no device answers\n", place.c_str(), port);
+                this->log.print(color::dark_gray, "UEFI: %s read port 0x%X, which no device answers\n",
+                                this->describe_address(this->emu.read_instruction_pointer()).c_str(), port);
             }
             return static_cast<uint32_t>(~uint64_t{0} >> (64 - 8 * size));
         }
@@ -511,12 +539,19 @@ namespace sogen
         }
         const auto first = static_cast<int>(port) - reg::base;
         const auto last = first + static_cast<int>(size) - 1;
-        const auto place = this->describe_address(this->emu.read_instruction_pointer());
         if (last < 0 || first >= reg::size)
         {
+            if (const auto [device, offset] = this->device_at(port); device != nullptr)
+            {
+                this->note_device_access(device->name(), offset, true, value);
+                device->write_port(port, size, value);
+                this->update_interrupt_line();
+                return;
+            }
             if (this->seen_ports.insert(port | 0x10000U).second)
             {
-                this->log.print(color::dark_gray, "UEFI: %s wrote 0x%X to port 0x%X, which no device takes\n", place.c_str(), value, port);
+                this->log.print(color::dark_gray, "UEFI: %s wrote 0x%X to port 0x%X, which no device takes\n",
+                                this->describe_address(this->emu.read_instruction_pointer()).c_str(), value, port);
             }
             return;
         }
@@ -535,12 +570,12 @@ namespace sogen
         auto& control = this->power.control;
         if ((control & reg::sleep_enable) != 0 && ((control >> reg::sleep_type_shift) & 7) == reg::off_type)
         {
-            this->fail("The program switched the machine off, at " + place);
+            this->fail("The program switched the machine off, at " + this->describe_address(this->emu.read_instruction_pointer()));
         }
         else if ((control & reg::sleep_enable) != 0)
         {
             this->fail("The program put the machine to sleep, with the type " + std::to_string((control >> reg::sleep_type_shift) & 7) +
-                       " in the power management control register, at " + place);
+                       " in the power management control register, at " + this->describe_address(this->emu.read_instruction_pointer()));
         }
         control &= reg::control_bits;
         this->settle_power_events(this->machine_time());
@@ -582,7 +617,7 @@ namespace sogen
             case reg::timer_configuration:
                 return comparator.configuration | reg::timer_capabilities;
             case reg::timer_comparator:
-                return comparator.comparator;
+                return (comparator.configuration & hpet_timer_of_32_bits) != 0 ? comparator.comparator & 0xFFFFFFFF : comparator.comparator;
             default:
                 break;
             }
@@ -624,30 +659,61 @@ namespace sogen
         case reg::timer_configuration:
             comparator.configuration = value & reg::timer_writable;
             break;
-        case reg::timer_comparator:
-            // A periodic timer takes its period with the write that follows the comparator's, or with this one.
-            if ((comparator.configuration & hpet_timer_periodic) != 0)
+        case reg::timer_comparator: {
+            // A periodic timer has its next match set where the program says so first. Any other write is the period, which
+            // counts from the next match on (IA-PC HPET 1.0a, 2.3.9.2.2).
+            const auto periodic = (comparator.configuration & hpet_timer_periodic) != 0;
+            if (periodic)
             {
-                if ((comparator.configuration & hpet_timer_set_value) != 0)
-                {
-                    comparator.comparator = value;
-                    comparator.configuration &= ~hpet_timer_set_value;
-                }
-                else
-                {
-                    comparator.period = value;
-                    comparator.comparator = timer.counter(now) + value;
-                }
+                comparator.period = value;
             }
-            else
+            if (!periodic || (comparator.configuration & hpet_timer_set_value) != 0)
             {
-                comparator.comparator = value;
+                // Of 32 bits only the lower half of the counter is compared: the next time it comes to the value.
+                const auto counter = timer.counter(now);
+                comparator.comparator =
+                    (comparator.configuration & hpet_timer_of_32_bits) != 0 ? counter + static_cast<uint32_t>(value - counter) : value;
+                comparator.configuration &= ~hpet_timer_set_value;
             }
             comparator.passed = false;
             break;
+        }
         default:
             break;
         }
+    }
+
+    void uefi_emulator::impl::write_event_timer_part(const uint64_t offset, const uint32_t value)
+    {
+        namespace reg = uefi::hpet;
+        const auto from = this->emu.read_instruction_pointer();
+        const auto whole = offset & ~uint64_t{7};
+        if ((offset & 4) != 0 && this->event_timer_half && this->event_timer_half->offset == whole && this->event_timer_half->from == from)
+        {
+            this->event_timer_block = this->event_timer_half->before;
+            const auto lower = this->event_timer_half->value;
+            this->event_timer_half.reset();
+            this->write_event_timer(whole, (uint64_t{value} << 32) | lower);
+            return;
+        }
+
+        this->event_timer_half.reset();
+        if ((offset & 4) == 0)
+        {
+            this->event_timer_half = half_write{.offset = whole, .from = from, .value = value, .before = this->event_timer_block};
+        }
+        // The other half stays what it is; of a periodic timer that is the half of what was written, not of the next match.
+        auto kept = this->read_event_timer(whole);
+        if (whole >= reg::first_timer && (whole - reg::first_timer) % reg::timer_size == reg::timer_comparator)
+        {
+            const auto index = (whole - reg::first_timer) / reg::timer_size;
+            if (index < reg::timers && (this->event_timer_block.timers[index].configuration & hpet_timer_periodic) != 0)
+            {
+                kept = this->event_timer_block.timers[index].period;
+            }
+        }
+        this->write_event_timer(whole,
+                                (offset & 4) != 0 ? (kept & 0xFFFFFFFF) | (uint64_t{value} << 32) : (kept & ~uint64_t{0xFFFFFFFF}) | value);
     }
 
     // --[ Time and delivery ]-----------------------------------------------------------------------------------------
@@ -704,6 +770,13 @@ namespace sogen
         {
             sooner(*stroke);
         }
+        for (const auto& device : this->devices)
+        {
+            if (const auto event = device->next_event())
+            {
+                sooner(*event);
+            }
+        }
         return next;
     }
 
@@ -711,14 +784,20 @@ namespace sogen
     {
         return this->exited_boot_services || this->apic.requested.any() || this->apic.timer_armed || this->apic.deadline != 0 ||
                (this->event_timer_block.configuration & hpet_enabled) != 0 || (this->power.enable & uefi::power::timer_event) != 0 ||
-               this->emu.processor_deadline().has_value() || this->next_input_event().has_value();
+               this->emu.processor_deadline().has_value() || this->next_input_event().has_value() ||
+               std::ranges::any_of(this->devices, [](const auto& device) { return device->next_event().has_value(); });
     }
 
     size_t uefi_emulator::impl::next_slice() const
     {
         constexpr size_t shortest = 1'000;
         const auto asked = this->settings.poll_interval;
-        const auto longest = asked == 0 ? size_t{10'000'000} : static_cast<size_t>(std::clamp<uint64_t>(asked, shortest, 10'000'000));
+        auto longest = asked == 0 ? size_t{10'000'000} : static_cast<size_t>(std::clamp<uint64_t>(asked, shortest, 10'000'000));
+        const auto inputs = this->inputs_by_count();
+        if (this->next_input < inputs.size() && inputs[this->next_input].at > this->executed)
+        {
+            longest = static_cast<size_t>(std::clamp<uint64_t>(inputs[this->next_input].at - this->executed, shortest, longest));
+        }
         const auto next = this->next_device_event();
         if (!next)
         {
@@ -899,6 +978,7 @@ namespace sogen
 
         while (!this->should_stop && !this->apic.requested.any())
         {
+            this->start_due_inputs();
             const auto next = this->next_device_event();
             const auto now = this->machine_time();
             if (next && *next <= now)
@@ -915,22 +995,38 @@ namespace sogen
             {
                 continue;
             }
+            this->idled += this->wait_on_host(*next - now);
             if (!this->settings.real_time)
             {
-                this->idled += *next - now;
                 return;
             }
+        }
+    }
 
-            // The wait takes its time, a little at a time, so that a person at the host is looked after meanwhile.
-            constexpr uint64_t longest = 5'000'000;
-            const auto step = std::min(*next - now, longest);
-            std::this_thread::sleep_for(std::chrono::nanoseconds{step});
-            this->idled += step;
+    uint64_t uefi_emulator::impl::wait_on_host(const uint64_t time)
+    {
+        if (!this->settings.real_time)
+        {
+            return time;
+        }
+
+        // A little at a time, so that a person at the host is looked after meanwhile. The host sleeps as long as it likes,
+        // but the waits together take the time they say.
+        using std::chrono::nanoseconds;
+        constexpr nanoseconds longest = std::chrono::milliseconds{5};
+        const auto step = std::min<uint64_t>(time, longest.count());
+        this->owed_to_host += nanoseconds{step};
+        if (this->owed_to_host >= longest)
+        {
+            const auto before = std::chrono::steady_clock::now();
+            std::this_thread::sleep_for(this->owed_to_host);
+            this->owed_to_host = std::max(this->owed_to_host - nanoseconds{std::chrono::steady_clock::now() - before}, -4 * longest);
             if (this->callbacks.on_poll)
             {
                 this->callbacks.on_poll();
             }
         }
+        return step;
     }
 
     void uefi_emulator::impl::service_devices()
@@ -985,6 +1081,10 @@ namespace sogen
                 {
                     comparator.comparator += ((counter - comparator.comparator) / comparator.period + 1) * comparator.period;
                 }
+                else if ((comparator.configuration & hpet_timer_of_32_bits) != 0)
+                {
+                    comparator.comparator += uint64_t{1} << 32;
+                }
                 else
                 {
                     comparator.passed = true;
@@ -1010,6 +1110,10 @@ namespace sogen
         }
 
         this->service_input(now);
+        for (const auto& device : this->devices)
+        {
+            device->service(now);
+        }
         this->settle_power_events(now);
         if (this->storage.placement_is_stale)
         {
@@ -1170,8 +1274,8 @@ namespace sogen
         // The registers of the two APICs are 32 bits wide.
         const auto registers_of = [this](const uint64_t address, const std::string_view device, std::function<uint32_t(uint64_t)> read,
                                          std::function<void(uint64_t, uint32_t)> write) {
-            this->memory.allocate_mmio(
-                address, static_cast<size_t>(uefi::page_size),
+            this->map_registers(
+                address, uefi::page_size,
                 [this, device, read = std::move(read)](const uint64_t offset, void* data, const size_t length) {
                     const auto value = uint64_t{read(offset & ~uint64_t{3})} >> ((offset & 3) * 8);
                     std::memcpy(data, &value, std::min(length, sizeof(value)));
@@ -1194,8 +1298,8 @@ namespace sogen
             [this](const uint64_t offset, const uint32_t value) { this->write_io_apic(offset, value); });
 
         // The event timer's registers are 64 bits wide and may be used in halves of 32.
-        this->memory.allocate_mmio(
-            uefi::hpet::address, static_cast<size_t>(uefi::page_size),
+        this->map_registers(
+            uefi::hpet::address, uefi::page_size,
             [this](const uint64_t offset, void* data, const size_t length) {
                 const auto value = this->read_event_timer(offset & ~uint64_t{7}) >> ((offset & 7) * 8);
                 std::memcpy(data, &value, std::min(length, sizeof(value)));
@@ -1207,11 +1311,10 @@ namespace sogen
                 this->note_device_access("the event timer", offset, true, value);
                 if (length < sizeof(uint64_t))
                 {
-                    const auto whole = this->read_event_timer(offset & ~uint64_t{7});
-                    value =
-                        (offset & 4) != 0 ? (whole & 0xFFFFFFFF) | (value << 32) : (whole & ~uint64_t{0xFFFFFFFF}) | (value & 0xFFFFFFFF);
+                    this->write_event_timer_part(offset & ~uint64_t{3}, static_cast<uint32_t>(value));
+                    return;
                 }
-                this->write_event_timer(offset & ~uint64_t{7}, value);
+                this->write_event_timer(offset, value);
             });
 
         for (auto& entry : this->io_apic.redirection)
@@ -1221,8 +1324,8 @@ namespace sogen
 
         // Between 640 KiB and 1 MiB a PC has the memory of its display adapter and its ROMs. This machine has
         // neither, and where nothing answers a read finds every bit set and a write is lost.
-        this->memory.allocate_mmio(
-            low_memory_top, static_cast<size_t>(high_memory_base - low_memory_top),
+        this->map_registers(
+            low_memory_top, high_memory_base - low_memory_top,
             [](const uint64_t, void* data, const size_t length) { std::memset(data, 0xFF, length); },
             [](const uint64_t, const void*, const size_t) {});
 
@@ -1241,5 +1344,6 @@ namespace sogen
             return instruction_hook_continuation::run_instruction;
         });
         this->build_pci_bus();
+        this->add_devices();
     }
 }

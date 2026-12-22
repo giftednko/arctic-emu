@@ -1,4 +1,4 @@
-#include "efi.h"
+#include "efi_checks.h"
 
 #include <intrin.h>
 

@@ -79,7 +79,9 @@ namespace sogen
 
         std::u16string to_string() const
         {
-            return this->hive.get().u16string() + u"\\" + this->path.get().u16string();
+            auto key_name = this->hive.get().u16string() + u"\\" + this->path.get().u16string();
+            std::ranges::replace(key_name, u'/', u'\\');
+            return key_name;
         }
     };
 
@@ -128,7 +130,7 @@ namespace sogen
     struct exposed_hive_key
     {
         hive_key& key;
-        std::ifstream& file;
+        const hive_backing& file;
     };
 
     struct registry_profile_value

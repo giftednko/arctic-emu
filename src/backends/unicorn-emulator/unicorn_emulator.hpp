@@ -479,19 +479,23 @@ namespace sogen::unicorn
         void map_mmio(const uint64_t address, const size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb) override
         {
             const auto writable = static_cast<bool>(write_cb);
-            auto read_wrapper = [c = std::move(read_cb)](uc_engine*, const uint64_t addr, const uint32_t s) {
-                detail::assert_64bit_limit(s);
+            auto read_wrapper = [this, c = std::move(read_cb)](uc_engine*, const uint64_t addr, const uint32_t s) {
                 uint64_t value{};
-                c(addr, &value, s);
+                this->run_register_access([&] {
+                    detail::assert_64bit_limit(s);
+                    c(addr, &value, s);
+                });
                 return value;
             };
 
-            auto write_wrapper = [c = std::move(write_cb)](uc_engine*, const uint64_t addr, const uint32_t s, const uint64_t value) {
-                detail::assert_64bit_limit(s);
-                if (c)
-                {
-                    c(addr, &value, s);
-                }
+            auto write_wrapper = [this, c = std::move(write_cb)](uc_engine*, const uint64_t addr, const uint32_t s, const uint64_t value) {
+                this->run_register_access([&] {
+                    detail::assert_64bit_limit(s);
+                    if (c)
+                    {
+                        c(addr, &value, s);
+                    }
+                });
             };
 
             detail::mmio_callbacks cb{
@@ -562,7 +566,6 @@ namespace sogen::unicorn
                 return false;
             }
 
-            this->invalidate_translations(address, size);
             if (this->host_write_observer_)
             {
                 this->host_write_observer_(address, size);
@@ -578,7 +581,6 @@ namespace sogen::unicorn
                 throw guest_memory_fault(address, size, true);
             }
             uce(result);
-            this->invalidate_translations(address, size);
             if (this->host_write_observer_)
             {
                 this->host_write_observer_(address, size);
@@ -939,6 +941,19 @@ namespace sogen::unicorn
                 this->hook_exception_ = std::current_exception();
                 (void)uc_emu_stop(*this);
             }
+        }
+
+        // The host reads and writes registers too, and hears of a failure itself: nothing of the engine's generated code
+        // is on its stack.
+        template <typename F>
+        void run_register_access(F&& function)
+        {
+            if (this->in_emulation_)
+            {
+                this->run_hook_guarded(std::forward<F>(function));
+                return;
+            }
+            std::forward<F>(function)();
         }
 
       private:

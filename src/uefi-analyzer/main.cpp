@@ -2,9 +2,10 @@
 #include <cstdio>
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -14,6 +15,7 @@
 #include <backend_selection.hpp>
 
 #include "machine_window.hpp"
+#include "output_file.hpp"
 
 #include <CLI/CLI.hpp>
 
@@ -41,6 +43,7 @@ namespace sogen
             std::vector<std::string> watch_also{};
             uint64_t clock_start{};
             uint64_t memory_megabytes{};
+            std::string display{};
             std::vector<std::string> watched{};
             x86_processor processor{x86_processor::intel};
             bool secure_boot{};
@@ -80,7 +83,7 @@ namespace sogen
         }
 
         // A picture as a Windows bitmap of 32 bits a pixel, its rows from the top.
-        void write_bitmap(const std::filesystem::path& file, const uefi_screen& screen)
+        void write_bitmap(output_file& file, const uefi_screen& screen)
         {
             constexpr size_t file_header = 14;
             constexpr size_t information = 40;
@@ -104,12 +107,68 @@ namespace sogen
             put(file_header + 14, 32, 2);
             put(file_header + 20, pixels, 4);
 
-            std::ofstream image(file, std::ios::binary);
-            image.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
-            for (const auto pixel : screen.pixels)
+            std::vector<std::byte> bytes(header.size() + screen.pixels.size() * sizeof(uint32_t));
+            std::memcpy(bytes.data(), header.data(), header.size());
+            std::memcpy(bytes.data() + header.size(), screen.pixels.data(), screen.pixels.size() * sizeof(uint32_t));
+            file.write(bytes);
+        }
+
+        std::unique_ptr<output_file> open_output(const std::filesystem::path& file)
+        {
+            return file.empty() ? nullptr : std::make_unique<output_file>(file);
+        }
+
+        bool finish_output(output_file& file)
+        {
+            if (file.finish())
             {
-                const std::array<char, 4> bytes{static_cast<char>(pixel), static_cast<char>(pixel >> 8), static_cast<char>(pixel >> 16), 0};
-                image.write(bytes.data(), bytes.size());
+                return true;
+            }
+            fprintf(stderr, "%s could not be written completely, and is not there\n", file.path().string().c_str());
+            return false;
+        }
+
+        // The disk as it is, with what the program wrote to it. What cannot be read of it - sectors of a file of the host
+        // that is not handed out - is zeros in the file; the number of these sectors comes back.
+        uint64_t write_disk(output_file& file, const uefi_emulator& firmware)
+        {
+            constexpr size_t sector_size = 512;
+            std::vector<std::byte> sectors(0x100000);
+            uint64_t unreadable{};
+            for (uint64_t sector = 0; sector < firmware.disk_sectors();)
+            {
+                const auto count = std::min<uint64_t>(sectors.size() / sector_size, firmware.disk_sectors() - sector);
+                const auto part = std::span{sectors}.first(static_cast<size_t>(count * sector_size));
+                if (!firmware.read_disk(sector, part))
+                {
+                    for (uint64_t i = 0; i < count; ++i)
+                    {
+                        const auto single = part.subspan(static_cast<size_t>(i * sector_size), sector_size);
+                        if (!firmware.read_disk(sector + i, single))
+                        {
+                            std::ranges::fill(single, std::byte{});
+                            ++unreadable;
+                        }
+                    }
+                }
+                file.write(part);
+                sector += count;
+            }
+            return unreadable;
+        }
+
+        // The memory as it is, byte for byte at its address. Where the machine has none, a read finds every bit set, and
+        // so does the file.
+        void write_memory(output_file& file, const uefi_emulator& firmware)
+        {
+            std::vector<std::byte> page(0x1000);
+            for (uint64_t address = 0; address < firmware.memory_size(); address += page.size())
+            {
+                if (!firmware.read_memory(address, page))
+                {
+                    std::ranges::fill(page, std::byte{0xFF});
+                }
+                file.write(page);
             }
         }
 
@@ -119,6 +178,10 @@ namespace sogen
             settings.image = options.image;
             settings.system_partition = options.system_partition;
             settings.secure_boot = options.secure_boot;
+            if (!options.display.empty())
+            {
+                settings.display = parse_uefi_display_size(options.display);
+            }
             settings.data_partition = options.data_partition;
             settings.ntfs = options.ntfs;
             settings.disk_free_megabytes = options.disk_free_megabytes;
@@ -252,7 +315,9 @@ namespace sogen
                         auto file = options.screen_image;
                         file.replace_filename(file.stem().string() + "-" + std::to_string(executed / options.screen_interval) +
                                               file.extension().string());
-                        write_bitmap(file, running->screen());
+                        output_file picture{file};
+                        write_bitmap(picture, running->screen());
+                        finish_output(picture);
                     }
                 };
             }
@@ -274,49 +339,35 @@ namespace sogen
                 };
             }
 
+            auto disk_image = open_output(options.disk_image);
+            auto memory_image = open_output(options.memory_image);
+            auto screen_image = open_output(options.screen_image);
+
             uefi_emulator firmware{create_x86_64_emulator(options.processor), std::move(settings), std::move(callbacks)};
             running = &firmware;
             firmware.log.disable_output(options.silent);
             firmware.start();
 
-            if (!options.disk_image.empty())
+            bool complete = true;
+            if (disk_image)
             {
-                // The disk as it is at the end, with what the program wrote to it.
-                std::ofstream image(options.disk_image, std::ios::binary);
-                std::vector<std::byte> sectors(0x100000);
-                for (uint64_t sector = 0; sector < firmware.disk_sectors();)
+                const auto unreadable = write_disk(*disk_image, firmware);
+                if (unreadable != 0)
                 {
-                    const auto count = std::min<uint64_t>(sectors.size() / 512, firmware.disk_sectors() - sector);
-                    const auto part = std::span{sectors}.first(static_cast<size_t>(count * 512));
-                    if (!firmware.read_disk(sector, part))
-                    {
-                        break;
-                    }
-                    image.write(reinterpret_cast<const char*>(part.data()), static_cast<std::streamsize>(part.size()));
-                    sector += count;
+                    fprintf(stderr, "%" PRIu64 " sectors of the disk could not be read from the files of the host, and are zeros in %s\n",
+                            unreadable, options.disk_image.string().c_str());
                 }
+                complete = finish_output(*disk_image) && unreadable == 0;
             }
-
-            if (!options.screen_image.empty())
+            if (screen_image)
             {
-                // What the display shows at the end.
-                write_bitmap(options.screen_image, firmware.screen());
+                write_bitmap(*screen_image, firmware.screen());
+                complete = finish_output(*screen_image) && complete;
             }
-
-            if (!options.memory_image.empty())
+            if (memory_image)
             {
-                // The memory as it is at the end, byte for byte at its address. Where the machine has none, a read
-                // finds every bit set, and so does the file.
-                std::ofstream image(options.memory_image, std::ios::binary);
-                std::vector<std::byte> page(0x1000);
-                for (uint64_t address = 0; address < firmware.memory_size(); address += page.size())
-                {
-                    if (!firmware.read_memory(address, page))
-                    {
-                        std::ranges::fill(page, std::byte{0xFF});
-                    }
-                    image.write(reinterpret_cast<const char*>(page.data()), static_cast<std::streamsize>(page.size()));
-                }
+                write_memory(*memory_image, firmware);
+                complete = finish_output(*memory_image) && complete;
             }
 
             printf("\n--- The boot program is over ---\n");
@@ -357,7 +408,7 @@ namespace sogen
                 printf("  %s\n", observation.describe().c_str());
             }
 
-            return firmware.exit_status().value_or(uefi::aborted) == uefi::success ? 0 : 1;
+            return complete && firmware.exit_status().value_or(uefi::aborted) == uefi::success ? 0 : 1;
         }
     }
 
@@ -426,6 +477,8 @@ namespace sogen
         app.add_option("--power-button", options.power_button_at,
                        "Press the machine's power button once the program has run for so many instructions: a system with "
                        "ACPI shuts itself down and switches the machine off, which ends the run");
+        app.add_option("--display", options.display,
+                       "The size the machine's display was made for and starts in, as in 1920x1080 (default: 1024x768)");
         app.add_flag("--window", options.window,
                      "Show the machine's display in a window, and do at the machine's keyboard and mouse what is done in it: a "
                      "click takes the mouse, the right Ctrl key gives it back and with Delete is Ctrl+Alt+Delete, and closing the "

@@ -1,4 +1,4 @@
-#include "efi.h"
+#include "efi_checks.h"
 
 #include <intrin.h>
 
@@ -19,18 +19,9 @@ static EFI_GUID g_own_protocol = {0xA7C1E5D0, 0x1234, 0x4B6F, {0x91, 0x02, 0x33,
 static EFI_GUID g_unknown_protocol = {0xA7C1E5D1, 0x1234, 0x4B6F, {0x91, 0x02, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}};
 static EFI_GUID g_own_vendor = {0xA7C1E5D2, 0x1234, 0x4B6F, {0x91, 0x02, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}};
 
-static UINTN g_failures;
 static UINTN g_notified;
 static VOID* g_notify_context;
 static UINT8 g_buffer[0x4000];
-
-static VOID check(BOOLEAN condition, const CHAR16* text)
-{
-    print(condition ? L"PASS: " : L"FAIL: ");
-    print(text);
-    print(L"\r\n");
-    g_failures += condition ? 0 : 1;
-}
 
 static VOID EFIAPI on_notify(EFI_EVENT event, VOID* context)
 {
@@ -401,62 +392,6 @@ static VOID EFIAPI on_invalid_opcode(UINT64* frame)
     ++g_invalid_opcodes;
     g_invalid_place = frame[0];
     frame[0] += 2;
-}
-
-// The code of a handler: it keeps the registers a function may change, calls the function with the address of what
-// the processor pushed - the error code where the exception has one, then the instruction pointer - and returns
-// from the interrupt, past the error code.
-UINT8* make_handler(UINT8* code, VOID(EFIAPI* function)(UINT64*), BOOLEAN error_code)
-{
-    // push rax, rcx, rdx, r8, r9, r10, r11; lea rcx, [rsp + 0x38]; sub rsp, 0x20 or 0x28; mov rax, function
-    static const UINT8 before[] = {0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53,
-                                   0x48, 0x8D, 0x4C, 0x24, 0x38, 0x48, 0x83, 0xEC, 0x20, 0x48, 0xB8};
-    // call rax; add rsp, 0x20 or 0x28; pop r11, r10, r9, r8, rdx, rcx, rax
-    static const UINT8 after[] = {0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x20, 0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x58};
-    // add rsp, 8
-    static const UINT8 drop_error_code[] = {0x48, 0x83, 0xC4, 0x08};
-    // iretq
-    static const UINT8 leave[] = {0x48, 0xCF};
-    EFI_BOOT_SERVICES* boot = g_system->BootServices;
-    UINT8* at = code;
-    boot->CopyMem(at, (VOID*)before, sizeof(before));
-    at += sizeof(before);
-    boot->CopyMem(at, (VOID*)&function, sizeof(function));
-    at += sizeof(function);
-    boot->CopyMem(at, (VOID*)after, sizeof(after));
-    at += sizeof(after);
-    if (error_code)
-    {
-        // The error code makes the stack 8 bytes deeper, and the stack of a call is a multiple of 16.
-        code[19] = 0x28;
-        at[-12] = 0x28;
-        boot->CopyMem(at, (VOID*)drop_error_code, sizeof(drop_error_code));
-        at += sizeof(drop_error_code);
-    }
-    boot->CopyMem(at, (VOID*)leave, sizeof(leave));
-    return at + sizeof(leave);
-}
-
-VOID set_gate(UINT8* table, UINTN vector, const UINT8* handler, UINT16 code_segment)
-{
-    UINT8* gate = table + vector * 16;
-    const UINT64 address = (UINT64)handler;
-    g_system->BootServices->SetMem(gate, 16, 0);
-    if (handler == NULL)
-    {
-        return;
-    }
-    gate[0] = (UINT8)address;
-    gate[1] = (UINT8)(address >> 8);
-    gate[2] = (UINT8)code_segment;
-    gate[3] = (UINT8)(code_segment >> 8);
-    gate[5] = 0x8E;
-    gate[6] = (UINT8)(address >> 16);
-    gate[7] = (UINT8)(address >> 24);
-    for (UINTN i = 0; i < 4; ++i)
-    {
-        gate[8 + i] = (UINT8)(address >> (32 + 8 * i));
-    }
 }
 
 static VOID wait_for(volatile UINTN* counter)
@@ -983,7 +918,7 @@ static VOID check_files(EFI_LOADED_IMAGE_PROTOCOL* loaded)
         check(file->SetPosition(file, 0xFFFFFFFFFFFFFFFFULL) == EFI_SUCCESS && file->GetPosition(file, &position) == EFI_SUCCESS &&
                   position == file_size && file->Read(file, &size, g_buffer) == EFI_SUCCESS && size == 0,
               L"a file's position can be set to its end, where nothing is read");
-        check(file->Write(file, &size, g_buffer) == EFI_WRITE_PROTECTED, L"the system partition is read-only");
+        check(file->Write(file, &size, g_buffer) == EFI_ACCESS_DENIED, L"a file that was opened to be read is not written");
         file->Close(file);
     }
 
@@ -1126,9 +1061,9 @@ static VOID check_images(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check(said, L"INT 0x2D with the service of a loaded image goes to the program's handler like any other");
 }
 
-EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* system)
+VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* started)
 {
-    g_system = system;
+    (VOID) started;
     print(L"Arctic EFI test\r\n");
 
     EFI_LOADED_IMAGE_PROTOCOL* loaded = NULL;
@@ -1152,7 +1087,4 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* system)
         check_input(check, loaded->LoadOptionsSize >= 5 * sizeof(CHAR16) && same_bytes(loaded->LoadOptions, L"input", 5 * sizeof(CHAR16)));
         check_images(image, loaded);
     }
-
-    print(g_failures == 0 ? L"ALL PASSED\r\n" : L"SOME FAILED\r\n");
-    return g_failures == 0 ? EFI_SUCCESS : EFI_ABORTED;
 }

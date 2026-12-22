@@ -36,8 +36,10 @@ namespace sogen
             wheel,
         };
 
-        // The number of instructions the program has run for when this is done.
+        // The number of instructions the program has run for when this is done, or the machine's time since it began, in
+        // nanoseconds: a program that waits runs no instructions.
         uint64_t at{};
+        std::optional<uint64_t> time{};
         kind what{};
         // The names of the keys, the text, or the button: "left", "right" or "middle".
         std::string keys{};
@@ -45,10 +47,22 @@ namespace sogen
         int32_t y{};
     };
 
-    // An input as a command line has it: the number of instructions, what is done, and with what - "80000000000 key
-    // win+r", "81000000000 type notepad", "82000000000 move 40 -12", "83000000000 click left", "84000000000 wheel -2",
-    // and press, release, button-down and button-up for one half of a stroke. Throws for what it cannot read.
+    // An input as a command line has it: the number of instructions, or the time as "3s" or "1500ms", what is done, and with what -
+    // "80000000000 key win+r", "81000000000 type notepad", "82000000000 move 40 -12", "83000000000 click left", "84000000000 wheel -2", and
+    // press, release, button-down and button-up for one half of a stroke. Throws for what it cannot read.
     uefi_input parse_uefi_input(std::string_view text);
+
+    // A size of the machine's display in pixels, and one as a command line has it: "1920x1080". Throws for what is none, or none
+    // the display has.
+    struct uefi_display_size
+    {
+        uint32_t width{};
+        uint32_t height{};
+
+        bool operator==(const uefi_display_size&) const = default;
+    };
+
+    uefi_display_size parse_uefi_display_size(std::string_view text);
 
     struct uefi_settings
     {
@@ -73,6 +87,8 @@ namespace sogen
         // written out at the end - to serve in place of a disk made from the directory: a system goes on from
         // what it wrote the last time. The directory still says where on the partition the boot program is.
         std::filesystem::path disk_image{};
+        // The size the display was made for: the firmware starts it so, and says so in what the display tells of itself.
+        uefi_display_size display{.width = 1024, .height = 768};
         // The machine's memory, from address 0 on: at least 64 MiB, and at most the 3 GiB below which its devices
         // have their registers.
         uint64_t memory_size{0x20000000};
@@ -136,8 +152,8 @@ namespace sogen
         // uefi_callbacks::on_poll is called at least every so many instructions. 0: the 10,000,000 a stretch of the
         // run has at most.
         uint64_t poll_interval{};
-        // A processor that is halted waits for its next event for as long as that is away by the host's clock, and
-        // does not come to it at once: what a person does at a window takes the time it takes for the machine too.
+        // What waits - a halted processor for its next event, a program in the firmware's services - waits as long by the
+        // host's clock: what a person does at a window takes the time it takes for the machine too.
         bool real_time{};
     };
 
@@ -177,6 +193,12 @@ namespace sogen
             interrupt_vector_set,
             // Sectors of the disk were written.
             disk_written,
+            // A file or directory of the partition was created, written, renamed, resized or deleted.
+            file_changed,
+            // A description table was given to the system that is started next, or taken away again.
+            acpi_table_installed,
+            // A service of the boot services was called after ExitBootServices, when a PC has none anymore.
+            boot_service_called_late,
         };
 
         kind what{};

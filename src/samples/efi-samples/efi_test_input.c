@@ -1,4 +1,4 @@
-#include "efi.h"
+#include "efi_checks.h"
 
 // The keyboard controller of a PC (the 8042 of the AT) behind ports 0x60 and 0x64, with the keyboard on its first
 // port and the mouse on its second: what each answers when it is told something, and the way of a byte of either

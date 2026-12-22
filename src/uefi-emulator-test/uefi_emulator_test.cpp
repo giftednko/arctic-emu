@@ -1,7 +1,6 @@
-#include <gtest/gtest.h>
+#include "firmware_run.hpp"
 
-#include <uefi_emulator.hpp>
-#include <backend_selection.hpp>
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <chrono>
@@ -16,99 +15,6 @@ namespace sogen::test
     namespace
     {
         using kind = uefi_observation::kind;
-
-        // The EFI samples are built next to the test binary (MSVC x64 builds only).
-        std::filesystem::path get_artifacts_directory()
-        {
-            return std::filesystem::absolute(::testing::internal::GetArgvs().front()).parent_path();
-        }
-
-        bool has_samples()
-        {
-            const auto artifacts = get_artifacts_directory();
-            return std::ranges::all_of(std::array{"efi-test-app.efi", "efi-test-child.efi", "efi-hook-sample.efi"},
-                                       [&](const char* sample) { return std::filesystem::exists(artifacts / sample); });
-        }
-
-        struct firmware_run
-        {
-            std::string console{};
-            std::optional<uefi::status> status{};
-            std::string stop_reason{};
-            std::vector<uefi_observation> observations{};
-            std::vector<uefi_image_info> images{};
-            std::vector<std::string> calls{};
-            std::vector<uint64_t> watch_hits{};
-            uefi_screen screen{};
-            bool boot_services_exited{};
-        };
-
-        uefi_settings settings_for(const std::string_view image)
-        {
-            uefi_settings settings{};
-            settings.image = get_artifacts_directory() / image;
-            settings.system_partition = get_artifacts_directory();
-            settings.instruction_limit = 2'000'000'000;
-            return settings;
-        }
-
-        firmware_run run_image(const std::string_view image, const bool secure_boot = false, std::vector<uint64_t> watched = {},
-                               const x86_processor processor = x86_processor::intel,
-                               std::vector<std::pair<std::string, uint64_t>> places = {}, std::u16string options = {})
-        {
-            auto settings = settings_for(image);
-            settings.load_options = std::move(options);
-            settings.secure_boot = secure_boot;
-            settings.watched_addresses = std::move(watched);
-            settings.watched_places = std::move(places);
-
-            firmware_run result{};
-            uefi_callbacks callbacks{};
-            callbacks.on_console = [&result](const std::string_view text) { result.console += text; };
-
-            uefi_emulator firmware{create_x86_64_emulator(processor), std::move(settings), std::move(callbacks)};
-            firmware.log.disable_output(true);
-            firmware.start();
-
-            result.status = firmware.exit_status();
-            result.stop_reason = firmware.stop_reason();
-            result.observations = firmware.observations();
-            result.images = firmware.images();
-            result.calls = firmware.calls();
-            result.watch_hits = firmware.watch_hits();
-            result.screen = firmware.screen();
-            result.boot_services_exited = firmware.boot_services_exited();
-            return result;
-        }
-
-        size_t count_of(const std::string_view text, const std::string_view part)
-        {
-            size_t count{};
-            for (auto position = text.find(part); position != std::string_view::npos; position = text.find(part, position + part.size()))
-            {
-                ++count;
-            }
-            return count;
-        }
-
-        // The place of the first observation of a kind whose target has a text in it, or the number of observations.
-        size_t place_of(const firmware_run& run, const kind what, const std::string_view target)
-        {
-            const auto found = std::ranges::find_if(run.observations, [&](const uefi_observation& observation) {
-                return observation.what == what && observation.target.find(target) != std::string::npos;
-            });
-            return static_cast<size_t>(std::distance(run.observations.begin(), found));
-        }
-
-        std::string describe(const firmware_run& run)
-        {
-            auto text = run.console + "\n" + run.stop_reason + "\n";
-            for (const auto& observation : run.observations)
-            {
-                text += observation.describe() + "\n";
-            }
-            return text;
-        }
     }
 
     TEST(UefiEmulatorTest, FirmwareAnswersAsTheSpecificationSays)
@@ -230,6 +136,83 @@ namespace sogen::test
         ASSERT_LT(time_replaced, count) << describe(run);
         EXPECT_LT(exited, time_replaced);
         EXPECT_TRUE(run.observations[time_replaced].value_location.starts_with("efi-hook-sample.efi+"));
+    }
+
+    TEST(UefiEmulatorTest, EveryActIsNoticedWhicheverWayItIsDone)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        struct act
+        {
+            kind what;
+            std::string_view target;
+            // How many bytes, sectors or pages' bytes, or 0 where the act says nothing of it.
+            uint64_t size{};
+            // Where a pointer leads or what was on the sectors.
+            std::string_view leads_to{};
+        };
+
+        constexpr std::string_view own = "efi-test-notice.efi+";
+        std::vector<act> acts{};
+        const auto replaced_and_restored = [&](const std::string_view name, const std::string_view first, const std::string_view restored) {
+            acts.push_back({.what = kind::service_replaced, .target = name, .leads_to = first});
+            acts.push_back({.what = kind::service_replaced, .target = name, .leads_to = restored});
+        };
+        // The order and the ways are those of checks/efi_test_notice.c.
+        replaced_and_restored("BootServices.CreateEventEx", own, "the firmware's BootServices.CreateEventEx");
+        replaced_and_restored("BootServices.GetNextMonotonicCount", own, "the firmware's BootServices.GetNextMonotonicCount");
+        replaced_and_restored("BootServices.UnloadImage", own, "the firmware's BootServices.UnloadImage");
+        replaced_and_restored("BootServices.ProtocolsPerHandle", "0x", "the firmware's BootServices.ProtocolsPerHandle");
+        replaced_and_restored("the partition's BlockIo.ReadBlocks", own, "the firmware's BlockIo.ReadBlocks");
+        replaced_and_restored("the partition's DiskIo.ReadDisk", own, "the firmware's DiskIo.ReadDisk");
+        replaced_and_restored("File.Read", own, "the firmware's File.Read");
+        replaced_and_restored("SimpleFileSystem.OpenVolume", own, "the firmware's SimpleFileSystem.OpenVolume");
+        replaced_and_restored("GraphicsOutput.Blt", own, "the firmware's GraphicsOutput.Blt");
+        acts.push_back({.what = kind::service_replaced, .target = "File.Write", .leads_to = own});
+        for (const auto field :
+             {"SystemTable.FirmwareVendor", "SystemTable.ConsoleInHandle", "SystemTable.ConIn", "SystemTable.ConsoleOutHandle",
+              "SystemTable.ConOut", "SystemTable.StandardErrorHandle", "SystemTable.StdErr", "SystemTable.RuntimeServices",
+              "SystemTable.BootServices", "SystemTable.NumberOfTableEntries", "SystemTable.ConfigurationTable"})
+        {
+            acts.push_back({.what = kind::table_changed, .target = field, .size = 8});
+            acts.push_back({.what = kind::table_changed, .target = field, .size = 8});
+        }
+        acts.push_back({.what = kind::table_changed, .target = "SystemTable.FirmwareRevision", .size = 4});
+        acts.push_back({.what = kind::image_loaded, .target = "efi-test-child.efi"});
+        acts.push_back({.what = kind::image_patched, .target = "efi-test-child.efi+0x1200 (.text)", .size = 1});
+        acts.push_back({.what = kind::image_patched, .target = "efi-test-child.efi+0x1010 (.text)", .size = 16});
+        acts.push_back({.what = kind::image_patched, .target = "efi-test-child.efi+0x1100 (.text)", .size = 16});
+        acts.push_back({.what = kind::image_patched, .target = "efi-test-child.efi+0x400", .size = 512});
+        acts.push_back({.what = kind::image_patched, .target = "efi-test-child.efi+0x200", .size = 512});
+        for (const auto vector : {"interrupt vector 112", "interrupt vector 113", "interrupt vector 115"})
+        {
+            acts.push_back({.what = kind::interrupt_vector_set, .target = vector});
+        }
+        acts.push_back({.what = kind::disk_written, .target = "the system partition", .size = 1});
+        acts.push_back({.what = kind::disk_written, .target = "the disk", .size = 3, .leads_to = "the partition table"});
+        acts.push_back({.what = kind::disk_written, .target = "the disk", .size = 1, .leads_to = "the boot record"});
+        acts.push_back({.what = kind::disk_written, .target = "the system partition", .size = 1, .leads_to = "\\efi-test-child.efi"});
+        acts.push_back({.what = kind::runtime_memory_allocated, .target = "RuntimeServicesData", .size = 0x2000});
+        acts.push_back({.what = kind::runtime_memory_allocated, .target = "ACPIMemoryNVS", .size = 0x1000});
+        acts.push_back({.what = kind::variable_written, .target = "Noticed", .size = 4});
+        acts.push_back({.what = kind::variable_written, .target = "Noticed"});
+
+        const auto run = run_image("efi-test-notice.efi");
+        expect_all_passed(run, 8);
+        ASSERT_EQ(run.observations.size(), acts.size()) << describe(run);
+        for (size_t i = 0; i < acts.size(); ++i)
+        {
+            const auto& seen = run.observations[i];
+            const auto& done = acts[i];
+            EXPECT_EQ(seen.what, done.what) << seen.describe();
+            EXPECT_TRUE(seen.actor.starts_with(own)) << seen.describe();
+            EXPECT_TRUE(seen.target.starts_with(done.target)) << seen.describe() << " and not " << done.target;
+            EXPECT_TRUE(done.size == 0 || seen.size == done.size) << seen.describe();
+            EXPECT_TRUE(seen.value_location.starts_with(done.leads_to)) << seen.describe() << " and not " << done.leads_to;
+        }
     }
 
     TEST(UefiEmulatorTest, AHypervisorRunsItsGuestOnTheProcessorOfEitherMake)
@@ -359,12 +342,22 @@ namespace sogen::test
             GTEST_SKIP() << "The EFI samples are not built";
         }
 
-        // A program that draws nothing leaves the display as the firmware set it up.
-        const auto untouched = run_image("efi-test-child.efi");
-        EXPECT_EQ(untouched.screen.width, 1024U);
-        EXPECT_EQ(untouched.screen.height, 768U);
-        ASSERT_EQ(untouched.screen.pixels.size(), size_t{1024} * 768);
-        EXPECT_TRUE(std::ranges::all_of(untouched.screen.pixels, [](const uint32_t pixel) { return pixel == 0; }));
+        // What a program only writes is on the display the firmware set up: a line of text in the corner of the console, which is
+        // 80 by 25 characters of 8 by 19 pixels in the middle of the screen.
+        const auto written = run_image("efi-test-child.efi");
+        EXPECT_EQ(written.screen.width, 1024U);
+        EXPECT_EQ(written.screen.height, 768U);
+        ASSERT_EQ(written.screen.pixels.size(), size_t{1024} * 768);
+        size_t lit = 0;
+        for (size_t i = 0; i < written.screen.pixels.size(); ++i)
+        {
+            const auto x = i % 1024;
+            const auto y = i / 1024;
+            const auto of_the_text = x >= 192 && x < 192 + 15 * 8 && y >= 146 && y < 146 + 2 * 19;
+            ASSERT_TRUE(written.screen.pixels[i] == 0 || (of_the_text && written.screen.pixels[i] == 0x989898)) << x << ", " << y;
+            lit += written.screen.pixels[i] != 0 ? 1 : 0;
+        }
+        EXPECT_GT(lit, 200U);
 
         // The test program sets another mode, fills a rectangle of 30 by 40 pixels at (10, 20) through the firmware
         // and writes a pixel at (200, 50) into the frame buffer.
@@ -1306,8 +1299,13 @@ namespace sogen::test
         EXPECT_EQ(parse_uefi_input("1 press f12").what, stroke::key_down);
         EXPECT_EQ(parse_uefi_input("1 release shift").what, stroke::key_up);
 
-        for (const auto* refused : {"key a", "5", "5 dance", "5 key", "5 key nokey", "5 key a b", "5 move 3", "5 move 3 x", "5 wheel",
-                                    "5 wheel 1 2", "5 click fourth", "5 type caf\xC3\xA9"})
+        EXPECT_EQ(parse_uefi_input("3s key f8").time, 3'000'000'000U);
+        EXPECT_EQ(parse_uefi_input("1500ms key f8").time, 1'500'000'000U);
+        EXPECT_FALSE(chord.time.has_value());
+
+        for (const auto* refused :
+             {"s key a", "ms key a", "3m key a", "99999999999999s key a", "key a", "5", "5 dance", "5 key", "5 key nokey", "5 key a b",
+              "5 move 3", "5 move 3 x", "5 wheel", "5 wheel 1 2", "5 click fourth", "5 type caf\xC3\xA9"})
         {
             EXPECT_THROW(parse_uefi_input(refused), std::runtime_error) << refused;
         }

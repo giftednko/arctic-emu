@@ -256,6 +256,37 @@ namespace sogen
         }
     };
 
+    struct window_message_text
+    {
+        uint64_t scratch_text{};
+        uint64_t scratch_capacity{};
+        bool target_unicode{};
+
+        uint64_t target_w_param(const uint64_t w_param) const
+        {
+            return this->scratch_capacity != 0 ? this->scratch_capacity : w_param;
+        }
+
+        uint64_t target_l_param(const uint64_t l_param) const
+        {
+            return this->scratch_text != 0 ? this->scratch_text : l_param;
+        }
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->scratch_text);
+            buffer.write(this->scratch_capacity);
+            buffer.write(this->target_unicode);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->scratch_text);
+            buffer.read(this->scratch_capacity);
+            buffer.read(this->target_unicode);
+        }
+    };
+
     struct sent_window_message
     {
         uint32_t sender_thread_id{};
@@ -264,7 +295,7 @@ namespace sogen
         UINT message{};
         uint64_t w_param{};
         uint64_t l_param{};
-        uint64_t scratch_text{};
+        window_message_text text{};
         BOOL ansi{};
         bool replied{};
 
@@ -276,7 +307,7 @@ namespace sogen
             buffer.write(this->message);
             buffer.write(this->w_param);
             buffer.write(this->l_param);
-            buffer.write(this->scratch_text);
+            buffer.write(this->text);
             buffer.write(this->ansi);
             buffer.write(this->replied);
         }
@@ -289,7 +320,7 @@ namespace sogen
             buffer.read(this->message);
             buffer.read(this->w_param);
             buffer.read(this->l_param);
-            buffer.read(this->scratch_text);
+            buffer.read(this->text);
             buffer.read(this->ansi);
             buffer.read(this->replied);
         }
@@ -711,6 +742,8 @@ namespace sogen
         // (KeAlertThread), which its next alertable wait, NtTestAlert or NtContinue's test-alert takes. `alerted` above is
         // NtAlertThreadByThreadId's own state.
         bool user_alerted{false};
+        // KeAlertResumeThread sets KTHREAD.Alerted[KernelMode], which user-mode test-alert does not consume.
+        bool kernel_alerted{false};
         // KTHREAD.Queue: the port the thread's last NtRemoveIoCompletion(Ex) or NtWaitForWorkViaWorkerFactory joined
         // (KiSwitchQueue), which it stays with after the call. KeRemoveQueueEx gives such a thread what is queued before it
         // tests for an alert.
@@ -836,6 +869,16 @@ namespace sogen
         // Ends the thread's alertable wait with STATUS_ALERTED, as KeAlertThread (KiSignalThread) or the alert test at the
         // start of a wait does.
         void end_wait_with_alert();
+
+        bool has_wait_alert() const
+        {
+            return this->user_alerted || (this->kernel_alerted && this->pending_apcs.empty());
+        }
+
+        void consume_wait_alert()
+        {
+            (this->user_alerted ? this->user_alerted : this->kernel_alerted) = false;
+        }
 
         void set_impersonation_token(const handle token)
         {
@@ -1023,6 +1066,7 @@ namespace sogen
             buffer.write(this->waiting_for_alert);
             buffer.write(this->alerted);
             buffer.write(this->user_alerted);
+            buffer.write(this->kernel_alerted);
             buffer.write(this->associated_io_completion);
             buffer.write(this->user_apc_ended_wait);
 
@@ -1134,6 +1178,7 @@ namespace sogen
             buffer.read(this->waiting_for_alert);
             buffer.read(this->alerted);
             buffer.read(this->user_alerted);
+            buffer.read(this->kernel_alerted);
             buffer.read(this->associated_io_completion);
             buffer.read(this->user_apc_ended_wait);
 

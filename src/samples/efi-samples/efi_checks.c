@@ -1,0 +1,81 @@
+#include "efi_checks.h"
+
+static EFI_GUID g_loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+static UINTN g_failures;
+
+VOID check(BOOLEAN condition, const CHAR16* text)
+{
+    print(condition ? L"PASS: " : L"FAIL: ");
+    print(text);
+    print(L"\r\n");
+    g_failures += condition ? 0 : 1;
+}
+
+// The code of a handler: it keeps the registers a function may change, calls the function with the address of what
+// the processor pushed - the error code where the exception has one, then the instruction pointer - and returns
+// from the interrupt, past the error code.
+UINT8* make_handler(UINT8* code, VOID(EFIAPI* function)(UINT64*), BOOLEAN error_code)
+{
+    // push rax, rcx, rdx, r8, r9, r10, r11; lea rcx, [rsp + 0x38]; sub rsp, 0x20 or 0x28; mov rax, function
+    static const UINT8 before[] = {0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53,
+                                   0x48, 0x8D, 0x4C, 0x24, 0x38, 0x48, 0x83, 0xEC, 0x20, 0x48, 0xB8};
+    // call rax; add rsp, 0x20 or 0x28; pop r11, r10, r9, r8, rdx, rcx, rax
+    static const UINT8 after[] = {0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x20, 0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x58};
+    // add rsp, 8
+    static const UINT8 drop_error_code[] = {0x48, 0x83, 0xC4, 0x08};
+    // iretq
+    static const UINT8 leave[] = {0x48, 0xCF};
+    EFI_BOOT_SERVICES* boot = g_system->BootServices;
+    UINT8* at = code;
+    boot->CopyMem(at, (VOID*)before, sizeof(before));
+    at += sizeof(before);
+    boot->CopyMem(at, (VOID*)&function, sizeof(function));
+    at += sizeof(function);
+    boot->CopyMem(at, (VOID*)after, sizeof(after));
+    at += sizeof(after);
+    if (error_code)
+    {
+        // The error code makes the stack 8 bytes deeper, and the stack of a call is a multiple of 16.
+        code[19] = 0x28;
+        at[-12] = 0x28;
+        boot->CopyMem(at, (VOID*)drop_error_code, sizeof(drop_error_code));
+        at += sizeof(drop_error_code);
+    }
+    boot->CopyMem(at, (VOID*)leave, sizeof(leave));
+    return at + sizeof(leave);
+}
+
+VOID set_gate(UINT8* table, UINTN vector, const UINT8* handler, UINT16 code_segment)
+{
+    UINT8* gate = table + vector * 16;
+    const UINT64 address = (UINT64)handler;
+    g_system->BootServices->SetMem(gate, 16, 0);
+    if (handler == NULL)
+    {
+        return;
+    }
+    gate[0] = (UINT8)address;
+    gate[1] = (UINT8)(address >> 8);
+    gate[2] = (UINT8)code_segment;
+    gate[3] = (UINT8)(code_segment >> 8);
+    gate[5] = 0x8E;
+    gate[6] = (UINT8)(address >> 16);
+    gate[7] = (UINT8)(address >> 24);
+    for (UINTN i = 0; i < 4; ++i)
+    {
+        gate[8 + i] = (UINT8)(address >> (32 + 8 * i));
+    }
+}
+
+EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* system)
+{
+    g_system = system;
+    // The console is kept for the answers that come after the boot services.
+    print(L"");
+    EFI_LOADED_IMAGE_PROTOCOL* loaded = NULL;
+    system->BootServices->HandleProtocol(image, &g_loaded_image, (VOID**)&loaded);
+    run_checks(image, loaded);
+
+    print(g_failures == 0 ? L"ALL PASSED\r\n" : L"SOME FAILED\r\n");
+    return g_failures == 0 ? EFI_SUCCESS : EFI_ABORTED;
+}
