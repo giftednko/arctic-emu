@@ -2235,6 +2235,7 @@ namespace sogen
         {
             const auto length = this->next_slice();
             this->unfinished = stretch{.length = length, .left = length, .counts_time = this->devices_are_awake()};
+            this->emu.forget_translations();
         }
 
         auto& current = *this->unfinished;
@@ -2247,7 +2248,6 @@ namespace sogen
             if (current.left != 0 && !this->should_stop)
             {
                 this->in_stretch = true;
-                this->emu.forget_translations();
                 this->emu.start(static_cast<size_t>(current.left));
             }
         }
@@ -2453,6 +2453,7 @@ namespace sogen
         this->build_memory_attributes();
         this->build_table_protocol();
         this->build_pci_protocols();
+        this->build_network();
         this->build_package_database();
         this->seed_variables();
 

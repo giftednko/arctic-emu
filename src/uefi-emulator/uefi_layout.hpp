@@ -918,6 +918,101 @@ namespace sogen::uefi
         };
     }
 
+    // EFI_SIMPLE_NETWORK_PROTOCOL, its mode and what it counts
+    namespace simple_network
+    {
+        constexpr uint64_t revision_value = 0x00010000;
+        constexpr uint64_t first_service = 0x08;
+        constexpr std::array<std::string_view, 13> names{"Start",          "Stop",           "Initialize", "Reset",        "Shutdown",
+                                                         "ReceiveFilters", "StationAddress", "Statistics", "MCastIpToMac", "NvData",
+                                                         "GetStatus",      "Transmit",       "Receive"};
+        constexpr uint64_t wait_for_packet = 0x70;
+        constexpr uint64_t mode = 0x78;
+        constexpr uint64_t size = 0x80;
+
+        constexpr uint32_t stopped = 0;
+        constexpr uint32_t started = 1;
+        constexpr uint32_t initialized = 2;
+
+        constexpr uint32_t receive_unicast = 0x01;
+        constexpr uint32_t receive_multicast = 0x02;
+        constexpr uint32_t receive_broadcast = 0x04;
+        constexpr uint32_t receive_promiscuous = 0x08;
+        constexpr uint32_t receive_promiscuous_multicast = 0x10;
+        constexpr uint32_t all_filters = 0x1F;
+
+        constexpr uint32_t receive_interrupt = 0x1;
+        constexpr uint32_t transmit_interrupt = 0x2;
+
+        // RFC 3232's number for Ethernet.
+        constexpr uint8_t ethernet_interface = 1;
+
+        constexpr uint32_t most_groups = 16;
+        using hardware_address = std::array<uint8_t, 32>;
+
+        struct mode_data
+        {
+            uint32_t state{};
+            uint32_t hardware_address_size{};
+            uint32_t media_header_size{};
+            uint32_t max_packet_size{};
+            uint32_t settings_size{};
+            uint32_t settings_access_size{};
+            uint32_t receive_filter_mask{};
+            uint32_t receive_filter_setting{};
+            uint32_t max_multicast_count{};
+            uint32_t multicast_count{};
+            std::array<hardware_address, most_groups> multicast{};
+            hardware_address current{};
+            hardware_address broadcast{};
+            hardware_address permanent{};
+            uint8_t interface_type{};
+            uint8_t address_changeable{};
+            uint8_t multiple_transmits{};
+            uint8_t media_present_supported{};
+            uint8_t media_present{};
+            std::array<uint8_t, 3> padding{};
+        };
+
+        static_assert(sizeof(mode_data) == 0x290);
+
+        // The counters of EFI_NETWORK_STATISTICS by their place there.
+        enum statistic : size_t
+        {
+            received_total = 0,
+            received_good = 1,
+            received_undersize = 2,
+            received_oversize = 3,
+            received_dropped = 4,
+            received_unicast = 5,
+            received_broadcast = 6,
+            received_multicast = 7,
+            received_wrong_sum = 8,
+            received_bytes = 9,
+            sent_total = 10,
+            sent_good = 11,
+            sent_undersize = 12,
+            sent_oversize = 13,
+            sent_dropped = 14,
+            sent_unicast = 15,
+            sent_broadcast = 16,
+            sent_multicast = 17,
+            sent_wrong_sum = 18,
+            sent_bytes = 19,
+            collisions = 20,
+            unsupported_protocol = 21,
+            received_twice = 22,
+            received_undecipherable = 23,
+            sent_with_error = 24,
+            sent_again = 25,
+        };
+
+        using statistics = std::array<uint64_t, 26>;
+        constexpr std::array unknown_statistics{received_undersize, received_wrong_sum,      sent_undersize,  sent_oversize,
+                                                sent_dropped,       sent_wrong_sum,          collisions,      unsupported_protocol,
+                                                received_twice,     received_undecipherable, sent_with_error, sent_again};
+    }
+
     // EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL and the EFI_KEY_DATA it hands out
     namespace text_input_ex
     {
@@ -1174,6 +1269,7 @@ namespace sogen::uefi
 
         constexpr uint8_t subtype_pci = 0x01;
         constexpr uint8_t subtype_acpi = 0x01;
+        constexpr uint8_t subtype_mac_address = 0x0B;
         constexpr uint8_t subtype_sata = 0x12;
         constexpr uint8_t subtype_hard_drive = 0x01;
         constexpr uint8_t subtype_file_path = 0x04;
@@ -1244,6 +1340,7 @@ namespace sogen::uefi
         constexpr guid block_io{0x964E5B21, 0x6459, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid disk_io{0xCE345171, 0xBA0B, 0x11D2, {0x8E, 0x4F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid system_partition_type{0xC12A7328, 0xF81F, 0x11D2, {0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B}};
+        constexpr guid simple_network{0xA19832B9, 0xAC25, 0x11D3, {0x9A, 0x2D, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
         constexpr guid simple_pointer{0x31878C87, 0x0B75, 0x11D5, {0x9A, 0x4F, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
         constexpr guid pci_io{0x4CF5B200, 0x68B8, 0x4CA5, {0x9E, 0xEC, 0xB2, 0x3E, 0x3F, 0x50, 0x02, 0x9A}};
         constexpr guid pci_root_bridge_io{0x2F707EBB, 0x4A1A, 0x11D4, {0x9A, 0x38, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
@@ -1292,7 +1389,7 @@ namespace sogen::uefi
     // The name the specification gives a protocol or table, for the log.
     constexpr std::string_view known_name(const guid& id)
     {
-        constexpr std::array<std::pair<guid, std::string_view>, 49> names{{
+        constexpr std::array<std::pair<guid, std::string_view>, 50> names{{
             {guids::loaded_image, "LoadedImage"},
             {guids::loaded_image_device_path, "LoadedImageDevicePath"},
             {guids::device_path, "DevicePath"},
@@ -1305,6 +1402,7 @@ namespace sogen::uefi
             {guids::block_io, "BlockIo"},
             {guids::disk_io, "DiskIo"},
             {guids::simple_pointer, "SimplePointer"},
+            {guids::simple_network, "SimpleNetwork"},
             {guids::pci_io, "PciIo"},
             {guids::pci_root_bridge_io, "PciRootBridgeIo"},
             {guids::hii_database, "HiiDatabase"},

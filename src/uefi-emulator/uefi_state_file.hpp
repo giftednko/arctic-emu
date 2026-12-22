@@ -44,6 +44,9 @@ namespace sogen::uefi
         std::vector<std::byte> table_{};
         uint32_t sections_{};
         bool finished_{};
+
+        // Where the bytes begin in the file.
+        uint64_t write(std::span<const std::byte> bytes);
     };
 
     // Throws for a file that is no state, that is cut short or damaged, or of another version of the format.

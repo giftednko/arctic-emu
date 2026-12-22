@@ -14,6 +14,31 @@
 // The firmware of that run is made by the same code with the same settings - the functions behind the services, the
 // hooks, the disk - and what changes while a machine runs goes on top.
 
+#define TEXT_OF_ALL(...) #__VA_ARGS__
+#define TEXT_OF(names)   TEXT_OF_ALL(names)
+
+// The members of the firmware in their order. The compiler asks for one that is new.
+#define MEMBERS_OF_FIRMWARE                                                                                                                \
+    owner_, emu_, memory_, log_, settings_, callbacks_, ram_base_, ram_top_, host_memory_, map_key_, regions_, pool_, pool_chunks_,        \
+        free_blocks_, moved_ranges_, converts_pointers_, serves_system_, services_, service_at_, boot_stubs_, runtime_stubs_,              \
+        return_stub_, calls_, call_counts_, frames_, interrupted_, system_table_, boot_services_, runtime_services_,                       \
+        configuration_tables_, configuration_table_count_, platform_tables_, apic_, io_apic_, input_, timed_inputs_, next_input_,          \
+        next_input_by_time_, inputs_begun_, begun_early_, waits_for_input_, console_keys_, console_pointer_, power_, held_lines_,          \
+        pci_functions_, pci_address_, reset_control_, unreadable_files_, missed_pci_functions_, storage_, device_memory_base_,             \
+        pci_memory_base_, event_timer_block_, event_timer_half_, halted_, handled_exceptions_, handled_software_interrupts_, gate_faults_, \
+        interrupts_taken_, last_fault_, seen_registers_, device_accesses_, register_ranges_, unanswered_, seen_ports_, devices_,           \
+        device_ports_, pci_devices_, names_of_functions_, pci_placement_is_stale_, hii_lists_, hii_registrations_, hii_layout_,            \
+        pci_protocols_, bus_buffers_, packet_driver_, opens_, handle_changes_, change_count_, tasks_, handle_order_, handles_,             \
+        protocol_notifies_, images_, boot_device_, partition_, mapped_images_, watch_hits_, samples_, imageless_pages_, imageless_since_,  \
+        looked_after_, boot_file_system_, boot_open_volume_, unloaded_images_, image_count_, observations_, watched_slots_,                \
+        write_watches_, writer_, events_, task_priority_, pending_notifications_, clock_, monotonic_count_, random_state_, run_time_,      \
+        idled_, read_time_, started_, first_started_, time_zone_, daylight_, watchdog_, owed_to_host_, variables_, volume_, files_,        \
+        free_file_objects_, file_services_, disk_, block_devices_, block_services_, disk_services_, block_services2_, disk_services2_,     \
+        last_owner_read_, console_out_, text_state_, text_modes_, text_mode_, text_display_mode_, text_cursor_, console_in_, key_event_,   \
+        extended_key_event_, pointer_event_, frame_buffer_, graphics_protocol_, graphics_mode_, graphics_information_, display_mode_,      \
+        display_users_, unfinished_, told_place_, in_stretch_, paused_, incomplete_, names_from_state_, program_fingerprint_, next_state_, \
+        should_stop_, exited_boot_services_, announced_exit_, exit_status_, stop_reason_, executed_, watch_hooks_
+
 namespace sogen::uefi
 {
     using archive::is;
@@ -299,6 +324,12 @@ namespace sogen
         return std::tie(x, y, color);
     }
 
+    static auto fields_of(is<impl::network_driver> auto& value)
+    {
+        auto& [protocol, mode, packet_event, memory, next_received, next_sent, next_recycled, interrupts, statistics] = value;
+        return std::tie(protocol, mode, packet_event, memory, next_received, next_sent, next_recycled, interrupts, statistics);
+    }
+
     static auto fields_of(is<impl::watchdog_timer> auto& value)
     {
         auto& [due, code, text] = value;
@@ -397,44 +428,35 @@ namespace sogen
 
     // --[ The parts of a state ]--------------------------------------------------------------------------------------
 
+    // Every member is in a part of a state, or it is known why not: one that is forgotten would only be missed where a machine
+    // goes on wrongly. A new member is missed here, by whatever saves a state.
+    void uefi_emulator::impl::expect_every_member(const impl& firmware, const std::set<const void*>& known)
+    {
+        const auto& [MEMBERS_OF_FIRMWARE] = firmware;
+        const auto places = [](const auto&... members) { return std::array<const void*, sizeof...(members)>{std::addressof(members)...}; };
+        const auto all = places(MEMBERS_OF_FIRMWARE);
+        const auto forgotten = std::ranges::find_if(all, [&](const void* member) { return !known.contains(member); });
+        if (forgotten != all.end())
+        {
+            auto names = std::string_view{TEXT_OF(MEMBERS_OF_FIRMWARE)} | std::views::split(std::string_view{", "});
+            const auto name = *std::ranges::next(names.begin(), forgotten - all.begin());
+            throw std::logic_error("The member " + std::string{name.begin(), name.end()} + " of the firmware is in no part of a state");
+        }
+    }
+
     std::vector<uefi_emulator::impl::state_part> uefi_emulator::impl::state_parts()
     {
         std::vector<state_part> parts{};
-        const auto part = [&parts](std::string name, auto&... members) {
+        std::set<const void*> known{};
+        const auto know = [&known](const auto&... members) { (known.insert(std::addressof(members)), ...); };
+        const auto part = [&](std::string name, auto&... members) {
+            know(members...);
             parts.push_back(state_part{
                 .name = std::move(name),
                 .write = [members = std::tie(members...)](utils::buffer_serializer& buffer) { archive::write(buffer, members); },
                 .read = [members = std::tie(members...)](utils::buffer_deserializer& buffer) mutable { archive::read(buffer, members); },
             });
         };
-
-        // Every member of the firmware is counted here, so that the compiler asks about one that is new: what a run changes
-        // belongs to a part below, and what the constructor makes, the same each time, or what is of the host, does not.
-        const auto count_members = [](impl& firmware) {
-            auto& [owner_, emu_, memory_, log_, settings_, callbacks_, ram_base_, ram_top_, host_memory_, map_key_, regions_, pool_,
-                   pool_chunks_, free_blocks_, moved_ranges_, converts_pointers_, serves_system_, services_, service_at_, boot_stubs_,
-                   runtime_stubs_, return_stub_, calls_, call_counts_, frames_, interrupted_, system_table_, boot_services_,
-                   runtime_services_, configuration_tables_, configuration_table_count_, platform_tables_, apic_, io_apic_, input_,
-                   timed_inputs_, next_input_, next_input_by_time_, inputs_begun_, begun_early_, waits_for_input_, console_keys_,
-                   console_pointer_, power_, held_lines_, pci_functions_, pci_protocols_, bus_buffers_, pci_address_, reset_control_,
-                   unreadable_files_, missed_pci_functions_, hii_lists_, hii_registrations_, hii_layout_, storage_, device_memory_base_,
-                   pci_memory_base_, event_timer_block_, event_timer_half_, halted_, handled_exceptions_, handled_software_interrupts_,
-                   gate_faults_, interrupts_taken_, last_fault_, seen_registers_, device_accesses_, register_ranges_, unanswered_,
-                   seen_ports_, devices_, device_ports_, pci_devices_, names_of_functions_, pci_placement_is_stale_, opens_,
-                   handle_changes_, change_count_, tasks_, handle_order_, handles_, protocol_notifies_, images_, boot_device_, partition_,
-                   mapped_images_, watch_hits_, samples_, imageless_pages_, imageless_since_, looked_after_, boot_file_system_,
-                   boot_open_volume_, unloaded_images_, image_count_, observations_, watched_slots_, write_watches_, writer_, events_,
-                   task_priority_, pending_notifications_, clock_, owed_to_host_, monotonic_count_, random_state_, run_time_, idled_,
-                   read_time_, started_, first_started_, time_zone_, daylight_, watchdog_, variables_, volume_, files_, free_file_objects_,
-                   file_services_, disk_, block_devices_, block_services_, disk_services_, block_services2_, disk_services2_,
-                   last_owner_read_, console_out_, text_state_, text_modes_, text_mode_, text_display_mode_, text_cursor_, console_in_,
-                   key_event_, extended_key_event_, pointer_event_, frame_buffer_, graphics_protocol_, graphics_mode_,
-                   graphics_information_, display_mode_, display_users_, unfinished_, told_place_, in_stretch_, paused_, incomplete_,
-                   names_from_state_, program_fingerprint_, next_state_, should_stop_, exited_boot_services_, announced_exit_, exit_status_,
-                   stop_reason_, executed_, watch_hooks_] = firmware;
-            (void)owner_;
-        };
-        count_members(*this);
 
         part("the run", this->executed, this->unfinished, this->told_place, this->halted, this->exited_boot_services, this->announced_exit);
         part("the clock", this->started, this->first_started, this->time_zone, this->daylight, this->watchdog, this->clock,
@@ -456,6 +478,7 @@ namespace sogen
         part("the power management", this->power, this->reset_control);
         part("the keyboard and the mouse", this->input, this->timed_inputs, this->inputs_begun, this->begun_early, this->console_keys,
              this->console_pointer);
+        part("the driver of the network card", this->packet_driver);
         part("the log", this->calls, this->call_counts, this->unreadable_files, this->missed_pci_functions, this->handled_exceptions,
              this->handled_software_interrupts, this->gate_faults, this->interrupts_taken, this->last_fault, this->seen_registers,
              this->seen_ports, this->mapped_images, this->watch_hits, this->samples, this->imageless_pages, this->imageless_since,
@@ -479,6 +502,24 @@ namespace sogen
                              .write = [&device](utils::buffer_serializer& buffer) { device->serialize(buffer); },
                              .read = [&device](utils::buffer_deserializer& buffer) { device->deserialize(buffer); }});
         }
+
+        // These are written in a way of their own.
+        know(this->host_memory, this->unanswered, this->pci_address, this->bus_buffers, this->storage, this->pci_functions,
+             this->pci_devices, this->pci_placement_is_stale, this->device_accesses, this->disk, this->devices);
+        // These the constructor makes, the same each time, and loading what is watched in the memory.
+        know(this->memory, this->ram_base, this->ram_top, this->services, this->service_at, this->boot_stubs, this->runtime_stubs,
+             this->return_stub, this->system_table, this->boot_services, this->runtime_services, this->platform_tables, this->pci_protocols,
+             this->device_memory_base, this->pci_memory_base, this->register_ranges, this->device_ports, this->names_of_functions,
+             this->boot_device, this->partition, this->boot_file_system, this->boot_open_volume, this->volume, this->file_services,
+             this->block_devices, this->block_services, this->disk_services, this->block_services2, this->disk_services2, this->console_out,
+             this->text_state, this->console_in, this->key_event, this->extended_key_event, this->pointer_event, this->frame_buffer,
+             this->graphics_protocol, this->graphics_mode, this->graphics_information, this->program_fingerprint, this->watched_slots,
+             this->write_watches, this->watch_hooks);
+        // These are of the run and its host and not of the machine.
+        know(this->owner, this->emu, this->log, this->settings, this->callbacks, this->next_input, this->next_input_by_time,
+             this->waits_for_input, this->tasks, this->looked_after, this->owed_to_host, this->in_stretch, this->paused, this->incomplete,
+             this->names_from_state, this->next_state, this->should_stop, this->exit_status, this->stop_reason);
+        expect_every_member(*this, known);
         return parts;
     }
 

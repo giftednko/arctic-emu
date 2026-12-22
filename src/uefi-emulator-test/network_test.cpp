@@ -268,6 +268,20 @@ namespace sogen::test
         }
     }
 
+    TEST(NetworkTest, TheFirmwareDrivesTheCard)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        auto settings = settings_for("efi-test-snp.efi");
+        settings.network = true;
+        for (const auto processor : {x86_processor::intel, x86_processor::amd})
+        {
+            expect_all_passed(run_firmware(settings, processor), 50);
+        }
+    }
+
     TEST(NetworkTest, AMachineHasNoCardUnlessItIsAskedFor)
     {
         if (!has_samples())
@@ -277,6 +291,7 @@ namespace sogen::test
         const auto run = run_image("efi-test-network.efi");
         expect_all_passed(run, 1);
         EXPECT_NE(run.console.find("this machine has no network card"), std::string::npos) << describe(run);
+        expect_all_passed(run_image("efi-test-snp.efi"), 1);
     }
 
     TEST(NetworkTest, ANameKeepsItsAddress)

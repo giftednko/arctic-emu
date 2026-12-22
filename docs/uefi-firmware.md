@@ -256,8 +256,15 @@ its processes, their threads, and what each of them waits for.
   comes whether they are right, cuts a large packet into segments, puts in and takes out the tag of a virtual network,
   filters by address and by the table of hashes, waits with its interrupts as long as it is told, counts what goes
   through it, and has its memory of settings, readable both ways, and its PHY, whose negotiation takes a tenth of a
-  second. Without the right to be master of the bus it reads and writes no memory. The firmware itself makes no use of it:
-  there is no network protocol among its services.
+  second. Without the right to be master of the bus it reads and writes no memory. A system finds it as a reset leaves it.
+- The firmware's own driver of that card, which a program has as `SimpleNetwork` on a handle of its own, behind the card's
+  on the bus and with the card's address at the end of its path. It works the card by its registers, with rings of 32
+  descriptors for what comes and 16 for what goes, in memory it asks for when the interface is initialized and gives back
+  when it is shut down. A packet is sent from the program's buffer, which `GetStatus` hands back once the card has read it.
+  The filters are the card's, and groups it lets in only because their addresses look like one of the list are left out by
+  the driver. The event for a packet is signaled as long as one waits, and a program that waits for it wakes when the
+  packet comes. The statistics are the card's counters, and those it does not count are told as unknown. Left to a system
+  that ends the boot services, the card neither sends nor receives any more.
 - The network behind the card is a play of the emulator's own, and nothing of it reaches a network of the host. It is
   `10.0.2.0/24`: a router at `10.0.2.2`, which hands out the address `10.0.2.15` (DHCP), and a name server at `10.0.2.3`,
   which knows every name that has a domain and gives each an address of its own out of `198.18.0.0/15`, a range that is
@@ -622,23 +629,26 @@ too. A state belongs to the build that wrote it: another one takes it only as lo
 there, and refuses it when a part of the machine is new. A memory of 3 GB with a Windows in it is a file of some
 hundred megabytes to a gigabyte; pages of zeros take no room.
 
-There are moments at which a machine cannot be put away, because the firmware is in the middle of work of its own
-that a function of the program is a part of: while it connects drivers to controllers (`ConnectController`) or takes
-them away again, while it loads an image through a file system or a loader of the program, and while it tells the
-program of a package of strings that came or went. `--save-state-at` waits until that is over;
-a run that ends in the middle of it says that the machine was not saved. And a run at a window goes by the clock of
-the host: it can be put away and gone on with, but no two of them are the same.
+There are moments at which a machine cannot be put away, because the firmware is in the middle of work of its own that
+a function of the program is a part of: while it connects drivers to controllers (`ConnectController`) or takes them
+away again, while it loads an image through a file system or a loader of the program, and while it tells the program
+of a package of strings that came or went. `--save-state-at` waits until that is over; a run that ends in the middle
+of it says that the machine was not saved. And a run at a window goes by the clock of the host: it can be put away and
+gone on with, but no two of them are the same.
 
-In the code, the parts of a state are in `uefi_state.cpp`. The members of the firmware are counted there, so a new one
-is an error of the compiler until it has been said whether it belongs to a state; a structure whose members changed
-is one too, and so is a service that keeps something in its function in place of the firmware. A device in a file
-of its own (`uefi_device.hpp`) has `serialize` and `deserialize`. The format has a version, which is raised when what
-is in a part gets another meaning.
+In the code, the parts of a state are in `uefi_state.cpp`. The members of the firmware are listed there: a new one is
+an error of the compiler until it is in the list, and no state is written while one is neither in a part nor among
+those that are said to belong to none. A structure whose members changed is an error of the compiler too, and so is a
+service that keeps something in its function in place of the firmware. A device in a file of its own
+(`uefi_device.hpp`) has `serialize` and `deserialize`. The format has a version, which is raised when what is in a
+part gets another meaning.
 
 ## What is not there
 
-- No TPM (TCG, TCG2), no SMBIOS tables, and no network in the firmware: a card is there with `--network-card`, but none
-  of the protocols for it, from `SimpleNetwork` to `Http`, and no start from the network.
+- No TPM (TCG, TCG2) and no SMBIOS tables. Of the network's protocols the firmware has `SimpleNetwork`, with
+  `--network-card`, and none of those above it, from `ManagedNetwork` to `Http` and `PxeBaseCode`; nothing is started from
+  the network. `SimpleNetwork` takes no buffers beyond its own (`Initialize`) and does not write the card's memory of
+  settings (`NvData`).
 - No set-up pages: the database of the human interface keeps packages of forms, images and fonts and hands them out
   again, but nothing shows them, and there is no protocol for the settings behind them.
 - The display is a frame buffer and the firmware's protocol for it, and no device of the PCI bus: no display

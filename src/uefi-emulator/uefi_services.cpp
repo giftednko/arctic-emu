@@ -222,6 +222,7 @@ namespace sogen
     {
         namespace table = uefi::system_table;
         const auto own = this->write_as_firmware();
+        this->stop_network();
         this->exited_boot_services = true;
         this->watchdog = {};
         for (const auto field : {table::console_in_handle, table::con_in, table::console_out_handle, table::con_out,
@@ -610,6 +611,7 @@ namespace sogen
             this->start_due_inputs();
             this->service_input(this->machine_time());
             this->read_console_keys();
+            this->look_for_packets();
             for (size_t i = 0; i < waited.size(); ++i)
             {
                 const auto entry = this->events.find(waited[i]);
@@ -638,18 +640,23 @@ namespace sogen
             }
 
             // Nothing else runs while the program waits: the time of the wait passes at once, to the next stroke of the
-            // keyboard or to the next timer, whichever is first. With neither, a key can still come. Where a person sits at
-            // the machine only a little of it passes, and then the events are looked at again.
+            // keyboard, the next thing the network card does or the next timer, whichever is first. With neither, a key can still come.
+            // Where a person sits at the machine only a little of it passes, and then the events are looked at again.
             constexpr uint64_t nanoseconds_per_clock_unit = 100;
             asked.polled = false;
             const auto now = this->machine_time();
             const auto timer = this->next_timer_for(waited);
             const auto timer_time = timer ? now + (std::max(*timer, this->clock) - this->clock) * nanoseconds_per_clock_unit : now;
-            const auto stroke = this->next_input_event();
-            if (stroke && (!timer || *stroke <= timer_time))
+            auto outside = this->next_input_event();
+            const auto packet = this->next_packet_event(waited);
+            if (packet && (!outside || *packet < *outside))
+            {
+                outside = packet;
+            }
+            if (outside && (!timer || *outside <= timer_time))
             {
                 this->advance_clock(this->clock +
-                                    (std::max(*stroke, now) - now + nanoseconds_per_clock_unit - 1) / nanoseconds_per_clock_unit);
+                                    (std::max(*outside, now) - now + nanoseconds_per_clock_unit - 1) / nanoseconds_per_clock_unit);
             }
             else if (timer)
             {
@@ -880,6 +887,7 @@ namespace sogen
             this->start_due_inputs();
             this->service_input(this->machine_time());
             this->read_console_keys();
+            this->look_for_packets();
             const auto entry = this->events.find(c.arg(0));
             if (entry == this->events.end() || (entry->second.type & uefi::evt_notify_signal) != 0)
             {

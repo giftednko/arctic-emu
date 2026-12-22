@@ -885,10 +885,50 @@ namespace sogen
         uefi::status poll_bus(call& c, bus_space space, uint64_t address, size_t first_argument);
         uefi::status copy_on_bus(uint32_t width, uint64_t to, uint64_t from, uint64_t count);
         void add_bus_memory_services(std::map<std::string_view, handler>& handlers, uint32_t operations);
-        uint64_t add_bus_path(std::optional<std::pair<uint8_t, uint8_t>> function);
+        // The path of a function, and of what is behind it: nodes that are put together already.
+        uint64_t add_bus_path(std::optional<std::pair<uint8_t, uint8_t>> function, std::span<const uint8_t> behind = {});
         pci_function* function_of(uint64_t protocol);
         void build_root_bridge();
         void build_pci_protocols();
+
+        // The firmware's driver of the network card (uefi_simple_network.cpp): where its protocol, the protocol's mode and event
+        // and the card's rings are, the place of the driver in each ring, and what the card told that nobody asked for yet.
+        struct network_driver
+        {
+            uint64_t protocol{};
+            uint64_t mode{};
+            uint64_t packet_event{};
+            // None while the interface is not initialized.
+            uint64_t memory{};
+            uint32_t next_received{};
+            uint32_t next_sent{};
+            uint32_t next_recycled{};
+            uint32_t interrupts{};
+            uefi::simple_network::statistics statistics{};
+        };
+
+        network_driver packet_driver{};
+        // The card, if there is one and its registers answer in memory.
+        uefi_device* driven_card() const;
+        uint32_t read_card(uint32_t offset) const;
+        void write_card(uint32_t offset, uint32_t value) const;
+        void collect_card_counters();
+        void start_card();
+        void filter_received();
+        void stop_network();
+        // The descriptor of the next packet that is for the program; what the card let in for nothing goes back to it.
+        std::optional<uint64_t> find_packet();
+        void return_packet();
+        void look_for_packets();
+        // When the card does something next, for a program that waits for a packet.
+        std::optional<uint64_t> next_packet_event(std::span<const uint64_t> waited) const;
+        uefi::status send_packet(const call& c);
+        uefi::status receive_packet(const call& c);
+        // GetStatus: whether there was anything to tell.
+        bool look_at_card(uint64_t interrupts_place, uint64_t buffer_place);
+        uefi::status set_receive_filters(const call& c);
+        uefi::status tell_statistics(const call& c);
+        void build_network();
         uint32_t read_pci_port(uint16_t port, size_t size);
         void write_reset_control(uint8_t value);
         // Says once of a file of the host that the disk could not read it, and whether the last read failed by one.
@@ -1330,6 +1370,7 @@ namespace sogen
         // The names of devices that came with a state, for the keys of device_accesses.
         std::set<std::string, std::less<>> names_from_state{};
         uint64_t program_fingerprint{};
+        static void expect_every_member(const impl& firmware, const std::set<const void*>& known);
         std::vector<state_part> state_parts();
         void write_pci_state(utils::buffer_serializer& buffer) const;
         void read_pci_state(utils::buffer_deserializer& buffer);

@@ -297,7 +297,8 @@ namespace sogen
 
     // --[ The root bridge ]---------------------------------------------------------------------------------------------
 
-    uint64_t uefi_emulator::impl::add_bus_path(const std::optional<std::pair<uint8_t, uint8_t>> function)
+    uint64_t uefi_emulator::impl::add_bus_path(const std::optional<std::pair<uint8_t, uint8_t>> function,
+                                               const std::span<const uint8_t> behind)
     {
         std::vector<uint8_t> path{};
         constexpr std::array<uint8_t, 8> root{0xD0, 0x41, 0x03, 0x0A, 0x00, 0x00, 0x00, 0x00};
@@ -307,6 +308,7 @@ namespace sogen
             const std::array<uint8_t, 2> place{function->second, function->first};
             uefi::put_node(path, uefi::device_path::type_hardware, uefi::device_path::subtype_pci, place);
         }
+        path.insert(path.end(), behind.begin(), behind.end());
         uefi::put_node(path, uefi::device_path::type_end, uefi::device_path::subtype_end_entire, {});
         const auto address = this->allocate_firmware(path.size());
         this->write_memory(address, path.data(), path.size());

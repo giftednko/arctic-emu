@@ -152,12 +152,8 @@ namespace sogen::uefi
             {
                 if (!compressed[i].empty())
                 {
-                    blocks.push_back({.index = first + i,
-                                      .offset = static_cast<uint64_t>(this->stream_.tellp()),
-                                      .size = compressed[i].size(),
-                                      .checksum = checksums[i]});
-                    this->stream_.write(reinterpret_cast<const char*>(compressed[i].data()),
-                                        static_cast<std::streamsize>(compressed[i].size()));
+                    blocks.push_back(
+                        {.index = first + i, .offset = this->write(compressed[i]), .size = compressed[i].size(), .checksum = checksums[i]});
                 }
             }
         }
@@ -170,19 +166,31 @@ namespace sogen::uefi
         ++this->sections_;
     }
 
-    void state_file_writer::finish()
+    uint64_t state_file_writer::write(const std::span<const std::byte> bytes)
     {
         try
         {
-            const auto table = zstd::compress(this->table_, compression_level);
-            const auto table_offset = static_cast<uint64_t>(this->stream_.tellp());
-            this->stream_.write(reinterpret_cast<const char*>(table.data()), static_cast<std::streamsize>(table.size()));
+            const auto offset = static_cast<uint64_t>(this->stream_.tellp());
+            this->stream_.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            return offset;
+        }
+        catch (const std::ios::failure&)
+        {
+            throw std::runtime_error("The state cannot be written to " + this->file_.string() + ", for which there may be no room");
+        }
+    }
 
-            const file_header header{.sections = this->sections_,
-                                     .file_size = table_offset + table.size(),
-                                     .table_offset = table_offset,
-                                     .table_size = table.size(),
-                                     .table_checksum = checksum_of(table)};
+    void state_file_writer::finish()
+    {
+        const auto table = zstd::compress(this->table_, compression_level);
+        const auto table_offset = this->write(table);
+        const file_header header{.sections = this->sections_,
+                                 .file_size = table_offset + table.size(),
+                                 .table_offset = table_offset,
+                                 .table_size = table.size(),
+                                 .table_checksum = checksum_of(table)};
+        try
+        {
             this->stream_.seekp(0);
             this->stream_.write(reinterpret_cast<const char*>(&header), sizeof(header));
             this->stream_.close();

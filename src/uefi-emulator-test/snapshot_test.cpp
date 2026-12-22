@@ -236,15 +236,16 @@ namespace sogen::test
 
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
-            for (const auto& entry : {program{"efi-test-services.efi", 9'000, 16}, program{"efi-test-images.efi", 1'000, 10},
-                                      program{"efi-test-drivers.efi", 1'000, 10}, program{"efi-test-console.efi", 2'000, 10},
-                                      program{"efi-test-runtime.efi", 1'000, 10}, program{"efi-test-processor.efi", 2'000, 10},
-                                      program{"efi-test-files.efi", 4'000, 5}, program{"efi-test-protocols.efi", 4'000, 5},
-                                      program{"efi-test-library.efi", 5'000, 5}, program{"efi-test-pci.efi", 5'000, 5},
-                                      program{"efi-test-text.efi", 10'000, 5}, program{"efi-test-tokens.efi", 5'000, 5},
-                                      program{"efi-test-hii.efi", 5'000, 5}, program{"efi-test-corners.efi", 2'000, 5},
-                                      program{"efi-test-notice.efi", 2'000, 5}, program{"efi-test-devices.efi", 400'000, 10},
-                                      program{"efi-test-app.efi", 120'000, 35}, program{"efi-test-network.efi", 10'000, 20, true}})
+            for (const auto& entry :
+                 {program{"efi-test-services.efi", 9'000, 16}, program{"efi-test-images.efi", 1'000, 10},
+                  program{"efi-test-drivers.efi", 1'000, 10}, program{"efi-test-console.efi", 2'000, 10},
+                  program{"efi-test-runtime.efi", 1'000, 10}, program{"efi-test-processor.efi", 2'000, 10},
+                  program{"efi-test-files.efi", 4'000, 5}, program{"efi-test-protocols.efi", 4'000, 5},
+                  program{"efi-test-library.efi", 5'000, 5}, program{"efi-test-pci.efi", 5'000, 5}, program{"efi-test-text.efi", 10'000, 5},
+                  program{"efi-test-tokens.efi", 5'000, 5}, program{"efi-test-hii.efi", 5'000, 5},
+                  program{"efi-test-corners.efi", 2'000, 5}, program{"efi-test-notice.efi", 2'000, 5},
+                  program{"efi-test-devices.efi", 400'000, 10}, program{"efi-test-app.efi", 120'000, 35},
+                  program{"efi-test-network.efi", 10'000, 20, true}, program{"efi-test-snp.efi", 2'000, 20, true}})
             {
                 goes_on(entry, processor);
                 ASSERT_FALSE(HasFailure());
@@ -431,6 +432,51 @@ namespace sogen::test
         // There is nothing left to save of a program that is over.
         EXPECT_FALSE(last.firmware->can_go_on());
         EXPECT_THROW(last.firmware->save_state(end), std::runtime_error);
+    }
+
+    TEST(SnapshotTest, AMachineThatStoppedAtAWatchedPlaceGoesOn)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        // A watched place stops the processor in the middle of a stretch, and what is left of the stretch is the next run's.
+        const temporary_directory directory{"arctic-snapshot"};
+        const auto file = directory.path() / "a.state";
+        const auto end = directory.path() / "end.state";
+        const auto end_of_next = directory.path() / "end-of-next.state";
+        for (const auto processor : {x86_processor::intel, x86_processor::amd})
+        {
+            for (const auto at : {uint64_t{20'500}, uint64_t{50'500}, uint64_t{80'500}, uint64_t{110'500}})
+            {
+                auto settings = settings_for_states("efi-test-snapshot.efi");
+                settings.instruction_limit = at;
+                machine first{settings, processor};
+                first.firmware->start();
+
+                settings.watched_addresses = {first.firmware->emu().read_instruction_pointer()};
+                settings.watch_after = at - 2'000;
+                settings.instruction_limit = at + 20'000;
+                machine whole{settings, processor};
+                whole.firmware->start();
+                whole.firmware->save_state(end);
+
+                settings.stop_at_watch = true;
+                machine stopped{settings, processor};
+                stopped.firmware->start();
+                ASSERT_EQ(stopped.firmware->watch_hits().size(), 1U) << at << stopped.firmware->stop_reason();
+                stopped.firmware->save_state(file);
+                EXPECT_LE(read_uefi_state_info(file).instructions, at);
+
+                settings.stop_at_watch = false;
+                machine next{settings, processor};
+                next.firmware->load_state(file);
+                next.firmware->start();
+                next.firmware->save_state(end_of_next);
+                EXPECT_EQ(difference(end_of_next, end), "") << at;
+            }
+        }
     }
 
     TEST(SnapshotTest, AWaitForAKeyGoesOnWithOneThatComes)
