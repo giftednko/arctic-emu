@@ -2,6 +2,7 @@
 #include "uefi_volume.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <ranges>
 
 namespace sogen::uefi
@@ -10,9 +11,10 @@ namespace sogen::uefi
     {
         constexpr uint64_t sector_bytes = virtual_disk::sector_size;
         constexpr uint32_t first_data_cluster = 2;
-        constexpr uint32_t end_of_chain = 0x0FFFFFFF;
-        constexpr uint32_t last_of_chain = 0x0FFFFFF8;
-        constexpr uint32_t cluster_mask = 0x0FFFFFFF;
+        // The root directory of a volume of FAT12 or FAT16, which has a place of its own before the first cluster.
+        constexpr uint32_t fixed_root = 0xFFFFFFFF;
+        // The table of a volume with fewer clusters than this has entries of 12 bits, and of one with fewer than that, 16.
+        constexpr uint32_t clusters_of_fat16 = 4085;
         constexpr size_t long_name_characters = 13;
         constexpr std::array<size_t, long_name_characters> character_places{1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
         constexpr uint8_t last_part = 0x40;
@@ -167,15 +169,25 @@ namespace sogen::uefi
                   sectors_per_cluster_(get<uint8_t>(boot, 13)),
                   reserved_(get<uint16_t>(boot, 14)),
                   tables_(get<uint8_t>(boot, 16)),
-                  table_sectors_(get<uint32_t>(boot, 36)),
-                  root_(get<uint32_t>(boot, 44)),
-                  information_(get<uint16_t>(boot, 48)),
-                  data_start_(uint64_t{reserved_} + uint64_t{tables_} * table_sectors_)
+                  table_sectors_(is_fat32(boot) ? get<uint32_t>(boot, 36) : get<uint16_t>(boot, 22)),
+                  root_(is_fat32(boot) ? get<uint32_t>(boot, 44) : fixed_root),
+                  root_sectors_(is_fat32(boot) ? 0 : (get<uint16_t>(boot, 17) * fat::entry_bytes + sector_bytes - 1) / sector_bytes),
+                  information_(is_fat32(boot) ? get<uint16_t>(boot, 48) : 0),
+                  data_start_(uint64_t{reserved_} + uint64_t{tables_} * table_sectors_ + root_sectors_)
             {
-                const auto sectors = std::min<uint64_t>(get<uint32_t>(boot, 32), disk.partition_sectors());
+                const auto short_count = get<uint16_t>(boot, 19);
+                const auto told = short_count != 0 ? short_count : get<uint32_t>(boot, 32);
+                const auto sectors = std::min<uint64_t>(told, disk.system_partition().sectors);
                 const auto by_data = sectors > this->data_start_ ? (sectors - this->data_start_) / this->sectors_per_cluster_ : 0;
-                const auto by_table = uint64_t{this->table_sectors_} * sector_bytes / sizeof(uint32_t);
+                this->entry_bits_ = is_fat32(boot) ? 32 : (by_data < clusters_of_fat16 ? 12 : 16);
+                const auto by_table = uint64_t{this->table_sectors_} * sector_bytes * 8 / this->entry_bits_;
                 this->end_ = static_cast<uint32_t>(std::min<uint64_t>(by_data + first_data_cluster, by_table));
+            }
+
+            // A volume of FAT32 has the size of its tables in another place, and none in this one.
+            static bool is_fat32(const bytes_view boot)
+            {
+                return get<uint16_t>(boot, 22) == 0;
             }
 
             volume_details details() const override
@@ -420,10 +432,18 @@ namespace sogen::uefi
             uint32_t tables_{};
             uint32_t table_sectors_{};
             uint32_t root_{};
+            uint32_t root_sectors_{};
             uint32_t information_{};
+            uint32_t entry_bits_{};
             uint64_t data_start_{};
             // The cluster behind the last.
             uint32_t end_{};
+
+            // The bits of a table's entry that are the number of a cluster, and all of them set: the end of a chain.
+            uint32_t end_of_chain() const
+            {
+                return this->entry_bits_ == 32 ? 0x0FFFFFFF : (1U << this->entry_bits_) - 1;
+            }
 
             uint64_t cluster_bytes() const
             {
@@ -434,7 +454,7 @@ namespace sogen::uefi
 
             void read_sectors(const uint64_t sector, const std::span<std::byte> data) const
             {
-                if (!this->disk_->read(virtual_disk::partition_start + sector, data))
+                if (!this->disk_->read(this->disk_->system_partition().first_sector + sector, data))
                 {
                     throw volume_error{device_error};
                 }
@@ -442,7 +462,7 @@ namespace sogen::uefi
 
             void write_sectors(const uint64_t sector, const bytes_view data) const
             {
-                if (!this->disk_->write(virtual_disk::partition_start + sector, data))
+                if (!this->disk_->write(this->disk_->system_partition().first_sector + sector, data))
                 {
                     throw volume_error{device_error};
                 }
@@ -455,13 +475,15 @@ namespace sogen::uefi
 
             // --[ The allocation table ]----------------------------------------------------------------------------------
 
-            // The table, a sector of it at a time: what is asked and changed lies close together. It is written when the
-            // next sector is needed and at the end.
+            // The table, a piece of it at a time: what is asked and changed lies close together. It is written when the
+            // next piece is needed and at the end. A piece is a sector, and three where an entry of 12 bits can lie in two.
             class table_window
             {
               public:
                 explicit table_window(const fat_volume& volume)
-                    : volume_(&volume)
+                    : volume_(&volume),
+                      sectors_(volume.entry_bits_ == 12 ? 3 : 1),
+                      entries_(static_cast<uint32_t>(sectors_ * sector_bytes * 8 / volume.entry_bits_))
                 {
                 }
 
@@ -474,14 +496,22 @@ namespace sogen::uefi
                 uint32_t get(const uint32_t cluster)
                 {
                     this->show(cluster);
-                    return uefi::get<uint32_t>(this->bytes_, place_of(cluster)) & cluster_mask;
+                    return (this->unit_of(cluster) >> this->shift_of(cluster)) & this->volume_->end_of_chain();
                 }
 
                 void set(const uint32_t cluster, const uint32_t value)
                 {
                     this->show(cluster);
-                    const auto kept = uefi::get<uint32_t>(this->bytes_, place_of(cluster)) & ~cluster_mask;
-                    uefi::put(std::span{this->bytes_}, place_of(cluster), kept | value);
+                    const auto shift = this->shift_of(cluster);
+                    const auto changed = (this->unit_of(cluster) & ~(this->volume_->end_of_chain() << shift)) | (value << shift);
+                    if (this->volume_->entry_bits_ == 32)
+                    {
+                        uefi::put(std::span{this->bytes_}, this->place_of(cluster), changed);
+                    }
+                    else
+                    {
+                        uefi::put(std::span{this->bytes_}, this->place_of(cluster), static_cast<uint16_t>(changed));
+                    }
                     this->changed_ = true;
                 }
 
@@ -490,31 +520,52 @@ namespace sogen::uefi
                     for (uint32_t table = 0; this->changed_ && table < this->volume_->tables_; ++table)
                     {
                         this->volume_->write_sectors(
-                            this->volume_->reserved_ + uint64_t{table} * this->volume_->table_sectors_ + *this->sector_, this->bytes_);
+                            this->volume_->reserved_ + uint64_t{table} * this->volume_->table_sectors_ + *this->sector_, this->shown());
                     }
                     this->changed_ = false;
                 }
 
               private:
-                static constexpr uint32_t entries = sector_bytes / sizeof(uint32_t);
-
                 const fat_volume* volume_{};
+                uint32_t sectors_{};
+                uint32_t entries_{};
                 std::optional<uint32_t> sector_{};
-                std::array<std::byte, sector_bytes> bytes_{};
+                std::array<std::byte, 3 * sector_bytes> bytes_{};
                 bool changed_{};
 
-                static size_t place_of(const uint32_t cluster)
+                size_t place_of(const uint32_t cluster) const
                 {
-                    return size_t{cluster % entries} * sizeof(uint32_t);
+                    return size_t{cluster % this->entries_} * this->volume_->entry_bits_ / 8;
+                }
+
+                // Of two entries of 12 bits the second begins in the middle of a byte.
+                uint32_t shift_of(const uint32_t cluster) const
+                {
+                    return this->volume_->entry_bits_ == 12 && cluster % 2 != 0 ? 4 : 0;
+                }
+
+                // The bytes an entry is in, as a number.
+                uint32_t unit_of(const uint32_t cluster) const
+                {
+                    const auto place = this->place_of(cluster);
+                    return this->volume_->entry_bits_ == 32 ? uefi::get<uint32_t>(this->bytes_, place)
+                                                            : uefi::get<uint16_t>(this->bytes_, place);
+                }
+
+                std::span<std::byte> shown()
+                {
+                    const auto sectors = std::min(this->sectors_, this->volume_->table_sectors_ - *this->sector_);
+                    return std::span{this->bytes_}.first(static_cast<size_t>(sectors * sector_bytes));
                 }
 
                 void show(const uint32_t cluster)
                 {
-                    if (this->sector_ != cluster / entries)
+                    const auto sector = cluster / this->entries_ * this->sectors_;
+                    if (this->sector_ != sector)
                     {
                         this->write();
-                        this->sector_ = cluster / entries;
-                        this->volume_->read_sectors(uint64_t{this->volume_->reserved_} + *this->sector_, this->bytes_);
+                        this->sector_ = sector;
+                        this->volume_->read_sectors(uint64_t{this->volume_->reserved_} + sector, this->shown());
                     }
                 }
             };
@@ -525,7 +576,7 @@ namespace sogen::uefi
                 std::vector<run> runs{};
                 table_window table{*this};
                 uint32_t count{};
-                for (auto cluster = first; cluster != 0 && cluster < last_of_chain; cluster = table.get(cluster))
+                for (auto cluster = first; cluster != 0 && cluster < this->end_of_chain() - 7; cluster = table.get(cluster))
                 {
                     if (cluster < first_data_cluster || cluster >= this->end_ || ++count > this->end_)
                     {
@@ -550,11 +601,15 @@ namespace sogen::uefi
 
             uint64_t space_of(const uint32_t first) const
             {
+                if (first == fixed_root)
+                {
+                    return uint64_t{this->root_sectors_} * sector_bytes;
+                }
                 return uint64_t{count_of(this->chain(first))} * this->cluster_bytes();
             }
 
             // What the volume's information sector says of the free clusters: a number that may be missing, and the
-            // cluster to look from.
+            // cluster to look from. FAT32 alone has that sector.
             struct information
             {
                 std::array<std::byte, sector_bytes> bytes{};
@@ -566,7 +621,11 @@ namespace sogen::uefi
             information read_information() const
             {
                 constexpr uint32_t signature = 0x61417272;
-                information info{};
+                information info{.next = first_data_cluster};
+                if (this->information_ == 0)
+                {
+                    return info;
+                }
                 this->read_sectors(this->information_, info.bytes);
                 info.free = get<uint32_t>(info.bytes, 488);
                 info.next = get<uint32_t>(info.bytes, 492);
@@ -625,7 +684,7 @@ namespace sogen::uefi
 
                 for (size_t i = 0; i < found.size(); ++i)
                 {
-                    table.set(found[i], i + 1 < found.size() ? found[i + 1] : end_of_chain);
+                    table.set(found[i], i + 1 < found.size() ? found[i + 1] : this->end_of_chain());
                 }
                 if (behind != 0)
                 {
@@ -650,7 +709,7 @@ namespace sogen::uefi
                             --kept;
                             continue;
                         }
-                        table.set(cluster, kept == 1 ? end_of_chain : 0);
+                        table.set(cluster, kept == 1 ? this->end_of_chain() : 0);
                         gone += kept == 1 ? 0 : 1;
                         kept = 0;
                     }
@@ -674,6 +733,19 @@ namespace sogen::uefi
             template <typename Function>
             void for_each_stretch(const uint32_t first, uint64_t offset, uint64_t size, const Function& function) const
             {
+                if (first == fixed_root)
+                {
+                    const auto root_bytes = this->space_of(first);
+                    if (offset > root_bytes || size > root_bytes - offset)
+                    {
+                        throw volume_error{volume_corrupted};
+                    }
+                    if (size != 0)
+                    {
+                        function(this->data_start_ - this->root_sectors_ + offset / sector_bytes, offset % sector_bytes, size);
+                    }
+                    return;
+                }
                 for (const auto& r : this->chain(first))
                 {
                     const auto run_bytes = uint64_t{r.count} * this->cluster_bytes();
@@ -753,9 +825,11 @@ namespace sogen::uefi
                 return file.alias[0] == '.';
             }
 
-            static uint32_t cluster_of(const bytes_view record)
+            uint32_t cluster_of(const bytes_view record) const
             {
-                return ((uint32_t{get<uint16_t>(record, cluster_high_at)} << 16) | get<uint16_t>(record, cluster_low_at)) & cluster_mask;
+                // The upper half is of FAT32 alone.
+                const auto high = this->entry_bits_ == 32 ? get<uint16_t>(record, cluster_high_at) : uint16_t{};
+                return ((uint32_t{high} << 16) | get<uint16_t>(record, cluster_low_at)) & 0x0FFFFFFF;
             }
 
             uint32_t directory_cluster(const volume_file& directory) const
@@ -931,7 +1005,7 @@ namespace sogen::uefi
                 }
 
                 const auto total = there + entries - free;
-                if (total > longest)
+                if (total > longest || directory == fixed_root)
                 {
                     throw volume_error{volume_full};
                 }
@@ -1110,10 +1184,16 @@ namespace sogen::uefi
     std::unique_ptr<file_volume> make_fat_volume(virtual_disk& disk)
     {
         std::array<std::byte, sector_bytes> boot{};
-        constexpr std::string_view kind{"FAT32   "};
-        if (!disk.read(virtual_disk::partition_start, boot) || get<uint16_t>(boot, 510) != 0xAA55 ||
-            std::memcmp(boot.data() + 82, kind.data(), kind.size()) != 0 || get<uint16_t>(boot, 11) != sector_bytes ||
-            get<uint8_t>(boot, 13) == 0 || get<uint32_t>(boot, 44) < first_data_cluster)
+        if (!disk.read(disk.system_partition().first_sector, boot) || get<uint16_t>(boot, 510) != 0xAA55 ||
+            get<uint16_t>(boot, 11) != sector_bytes || !std::has_single_bit(get<uint8_t>(boot, 13)) || get<uint16_t>(boot, 14) == 0 ||
+            get<uint8_t>(boot, 16) == 0)
+        {
+            return nullptr;
+        }
+        // NTFS begins alike, and has zeros where FAT has the size of its tables, or the entries of its root directory.
+        const auto is_fat32 = fat_volume::is_fat32(boot);
+        if (is_fat32 ? get<uint32_t>(boot, 36) == 0 || get<uint16_t>(boot, 17) != 0 || get<uint32_t>(boot, 44) < first_data_cluster
+                     : get<uint16_t>(boot, 17) == 0)
         {
             return nullptr;
         }

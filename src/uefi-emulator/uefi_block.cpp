@@ -83,7 +83,7 @@ namespace sogen
         {
             there = owners.front();
         }
-        else if (on_disk < uefi::virtual_disk::partition_start)
+        else if (on_disk < std::ranges::min(this->disk->partitions(), {}, &uefi::partition::first_sector).first_sector)
         {
             there = on_disk == 0 ? "the boot record" : "the partition table";
         }
@@ -149,7 +149,7 @@ namespace sogen
         }
         if (request.writes)
         {
-            this->emu.read_memory(request.buffer, data.data() + within, static_cast<size_t>(request.size));
+            this->read_memory(request.buffer, data.data() + within, static_cast<size_t>(request.size));
             this->note_disk_write(c.return_address, first, count, device->second.first_sector);
             this->disk->write(on_disk, data);
             return uefi::success;
@@ -216,31 +216,25 @@ namespace sogen
     }
 
     // The partition information protocol (UEFI 2.10, 13.18): the partition's entry in the table of the disk.
-    void uefi_emulator::impl::describe_partition()
+    void uefi_emulator::impl::describe_partition(uint64_t& handle, const uefi::partition& described)
     {
         namespace info = uefi::partition_info;
-        constexpr uint64_t header_sector = 1;
-        constexpr size_t entries_field = 72;
-        std::vector<std::byte> sector(sector_size);
-        uint64_t entries{};
-        if (!this->disk->read(header_sector, sector))
-        {
-            return;
-        }
-        std::memcpy(&entries, sector.data() + entries_field, sizeof(entries));
-        if (!this->disk->read(entries, sector))
-        {
-            return;
-        }
-        uefi::guid type{};
-        std::memcpy(&type, sector.data(), sizeof(type));
-
+        using table = uefi::partition::table;
         const auto protocol = this->allocate_firmware(info::size);
         this->write<uint32_t>(protocol + info::revision, info::revision_value);
-        this->write<uint32_t>(protocol + info::type, info::type_gpt);
-        this->write<uint8_t>(protocol + info::system, type == uefi::guids::system_partition_type ? 1 : 0);
-        this->write_memory(protocol + info::entry, sector.data(), info::entry_size);
-        this->install_protocol(this->boot_device, uefi::guids::partition_info, protocol);
+        this->write<uint8_t>(protocol + info::system, described.is_system() ? 1 : 0);
+        // The catalog of a CD is none of the tables the protocol knows.
+        if (described.kind == table::cd)
+        {
+            this->write<uint32_t>(protocol + info::type, info::type_other);
+        }
+        else
+        {
+            this->write<uint32_t>(protocol + info::type, described.kind == table::gpt ? info::type_gpt : info::type_mbr);
+            this->write_memory(protocol + info::entry, described.entry.data(),
+                               std::min<size_t>(described.entry.size(), static_cast<size_t>(info::entry_size)));
+        }
+        this->install_protocol(handle, uefi::guids::partition_info, protocol);
     }
 
     // The disk information protocol (UEFI Platform Initialization, volume 5, 9.2): what the disk answers when it is asked what

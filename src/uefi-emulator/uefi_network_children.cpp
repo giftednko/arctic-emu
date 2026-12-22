@@ -337,7 +337,7 @@ namespace sogen
             }
             const auto before = data.size();
             data.resize(before + piece.length);
-            this->emu.read_memory(piece.buffer, data.data() + before, piece.length);
+            this->read_memory(piece.buffer, data.data() + before, piece.length);
         }
         return data.size() == length ? std::optional{std::move(data)} : std::nullopt;
     }

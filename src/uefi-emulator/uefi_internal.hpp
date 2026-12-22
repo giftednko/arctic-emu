@@ -42,6 +42,15 @@ namespace sogen
         // Throws for an input that names a key or a button the machine does not have.
         void check_inputs(std::span<const uefi_input> inputs);
 
+        // What a service of the firmware ends with where the machine has no memory for it: EFI_OUT_OF_RESOURCES.
+        struct no_memory_left : std::runtime_error
+        {
+            no_memory_left()
+                : std::runtime_error("The firmware has no memory left")
+            {
+            }
+        };
+
         // An image of which LoadImage says EFI_LOAD_ERROR.
         struct damaged_image : std::runtime_error
         {
@@ -392,10 +401,13 @@ namespace sogen
             this->write_memory(address, &value, sizeof(value));
         }
 
-        // The memory a service is called with. A system that has left the boot services names it as its own page tables have
-        // it, SetVirtualAddressMap's map too; until then those have every address where it is.
+        // The memory a service is called with, which its caller names as the page tables have it that are loaded.
         void read_memory(uint64_t address, void* data, size_t size) const;
         void write_memory(uint64_t address, const void* data, size_t size);
+        // False where a page of it is not there. What lies in front of that page is read or written.
+        bool try_read_memory(uint64_t address, void* data, size_t size) const;
+        bool try_write_memory(uint64_t address, const void* data, size_t size);
+        std::optional<std::pair<uint64_t, size_t>> find_memory(uint64_t address, size_t size, bool is_write) const;
 
         // SetVirtualAddressMap: the memory of the runtime services, where it is and where the system has it now.
         struct moved_range
@@ -412,8 +424,15 @@ namespace sogen
         // were made for it.
         bool is_visible(const variable& entry) const;
 
-        // The service that is being called reaches what its caller names through the page tables that are loaded.
-        bool serves_system{};
+        // The firmware's code is what runs, and reaches memory through the page tables that are loaded. Otherwise the emulator
+        // looks at the machine from outside, where an address is that of the memory.
+        bool uses_page_tables{};
+
+        [[nodiscard]] auto reach_through_page_tables(const bool on)
+        {
+            return utils::finally([this, before = std::exchange(this->uses_page_tables, on)] { this->uses_page_tables = before; });
+        }
+
         std::optional<uint64_t> moved_address(uint64_t address) const;
         void move_tables();
         // The stub at an address of the program: at its own, or where the system has it.
@@ -1366,6 +1385,9 @@ namespace sogen
         instruction_hook_continuation write_model_specific_register();
         // When the next timer of a device fires, in the machine's time.
         std::optional<uint64_t> next_device_event() const;
+        // The next time a device other than the keyboard and the firmware's clock may interrupt the processor.
+        std::optional<uint64_t> next_interrupt_event() const;
+        bool has_interrupt_for_processor() const;
         // A device counts time, so the time the processor runs is the machine's.
         bool devices_are_awake() const;
         // How many instructions the processor runs before the devices are looked after again.
@@ -1401,6 +1423,11 @@ namespace sogen
         };
 
         std::vector<protocol_open> opens{};
+        void note_open(const protocol_open& wanted);
+        // The handle of the firmware's own image: the parent of what it starts itself, and who has a protocol open that
+        // HandleProtocol gave out.
+        uint64_t own_image{};
+        void build_own_image();
         // When a handle was made or got or lost a protocol, by the number of such changes.
         std::map<uint64_t, uint64_t> handle_changes{};
         uint64_t change_count{};
@@ -1481,6 +1508,13 @@ namespace sogen
         static std::u16string file_of(const image_origin& origin);
         // Where the image of the settings is on the partition.
         image_origin first_image_origin();
+        // Whether the machine was given a disk and no image: it starts what the disk is started by.
+        bool starts_from_disk() const;
+        // The file of the host the machine was given to start, for what is said of it.
+        const std::filesystem::path& given_file() const;
+        std::vector<std::byte> read_given_image();
+        // Where it is on the partition the firmware serves.
+        std::u16string path_of_given_image() const;
         uefi::status load_image(std::span<const std::byte> data, std::string name, const image_origin& origin, uint64_t& handle);
         // The file a path names, through the protocols of the device it leads to, as the program finds them there.
         using image_reader = std::function<void(std::optional<std::vector<std::byte>>, image_origin)>;
@@ -1609,7 +1643,7 @@ namespace sogen
         {
             constexpr uint64_t nanoseconds_per_reading = 30;
             this->read_time += nanoseconds_per_reading;
-            this->look_for_event_at_a_reading();
+            this->look_for_due_event();
             return this->machine_time();
         }
 
@@ -1680,6 +1714,11 @@ namespace sogen
         std::optional<uint64_t> next_tick_for_halted() const;
         void take_timer_interrupt();
         void turn_interrupts(bool on);
+
+        // The interrupts of the devices a program has set up come while a service waits, too.
+        bool can_be_interrupted() const;
+        std::optional<uint64_t> next_interrupt_in_service() const;
+        bool take_interrupts(steps& then);
 
         void advance_time(uint64_t until);
         // The clock goes on to a time, and the functions of the timers that come due on the way run each at its own.
@@ -1853,7 +1892,7 @@ namespace sogen
         uefi::status complete_token(call& c, uint64_t token, uefi::status result);
         void add_block_device(uint64_t& handle, uint64_t first_sector, uint64_t sectors, bool is_partition);
         void describe_disk(uint64_t& handle);
-        void describe_partition();
+        void describe_partition(uint64_t& handle, const uefi::partition& described);
         std::array<uint16_t, 256> identify_disk() const;
         void build_disk_services();
         std::string last_owner_read{};
@@ -1944,8 +1983,11 @@ namespace sogen
         uint64_t run_of_stretch() const;
         // A timer is due before what the stretch was measured by.
         void end_stretch_for_timers();
-        // The readings of a counter take time as well, and what is due comes no later for them while the firmware is there.
-        void look_for_event_at_a_reading();
+        // A program of the firmware's has set up a device that is due before that.
+        void end_stretch_for_devices();
+        // The readings of a counter and what a service waits take time as well, and what is due comes no later for them while the
+        // firmware is there.
+        void look_for_due_event();
         // The run stands at a watched place that has been told of.
         std::optional<uint64_t> told_place{};
         // The processor is running: nothing of the machine stands still.

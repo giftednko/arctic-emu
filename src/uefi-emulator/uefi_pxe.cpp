@@ -825,8 +825,8 @@ namespace sogen
                                        .to = address_at(c.arg(2)),
                                        .to_port = this->read<uint16_t>(c.arg(3)),
                                        .data = std::vector<uint8_t>(static_cast<size_t>(header_size + size))};
-            this->emu.read_memory(c.arg(8), message.data.data(), static_cast<size_t>(header_size));
-            this->emu.read_memory(c.arg(10), message.data.data() + header_size, static_cast<size_t>(size));
+            this->read_memory(c.arg(8), message.data.data(), static_cast<size_t>(header_size));
+            this->read_memory(c.arg(10), message.data.data() + header_size, static_cast<size_t>(size));
             message.from_port = picks_port ? this->network_stack.free_port() : this->read<uint16_t>(c.arg(6));
             if (picks_port && c.arg(6) != 0)
             {

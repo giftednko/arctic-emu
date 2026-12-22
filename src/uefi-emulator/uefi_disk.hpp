@@ -2,6 +2,7 @@
 
 #include "uefi_layout.hpp"
 #include "uefi_ntfs.hpp"
+#include "uefi_partitions.hpp"
 
 #include <utils/serialization.hpp>
 
@@ -30,14 +31,15 @@ namespace sogen::uefi
     {
       public:
         static constexpr uint64_t sector_size = 512;
+        // Where the partition of a disk begins that is made here.
         static constexpr uint64_t partition_start = 0x800;
 
         virtual_disk(const std::filesystem::path& directory, const guid& partition_id, bool data_partition = false,
                      uint64_t free_megabytes = 0, bool ntfs = false);
 
-        // A disk that was written out to a file - the whole of it, sector for sector, as this class serves one - is
-        // served again from the file: what a system wrote to its disk in one run is there in the next. The file is
-        // left as it is; what is written is kept in memory here too.
+        // A disk that is in a file, the whole of it, sector for sector: one that was written out here, so that what a system
+        // wrote to its disk in one run is there in the next, or that of another machine, a drive or a CD. The file is left as
+        // it is; what is written is kept in memory here too.
         explicit virtual_disk(const std::filesystem::path& image);
 
         uint64_t sectors() const
@@ -45,14 +47,15 @@ namespace sogen::uefi
             return this->sectors_;
         }
 
-        const guid& partition_type() const
+        const std::vector<partition>& partitions() const
         {
-            return this->partition_type_;
+            return this->partitions_;
         }
 
-        uint64_t partition_sectors() const
+        // The one the firmware looks for what it starts on.
+        const partition& system_partition() const
         {
-            return this->partition_sectors_;
+            return this->partitions_[this->system_];
         }
 
         // Whole sectors, from a sector of the disk on. False when they are not all on the disk, or when the host does
@@ -87,8 +90,8 @@ namespace sogen::uefi
         };
 
         uint64_t sectors_{};
-        uint64_t partition_sectors_{};
-        guid partition_type_{};
+        std::vector<partition> partitions_{};
+        size_t system_{};
         // What the firmware made itself - the partition tables, the boot sector, the allocation tables, the
         // directories - by the sector it begins at.
         std::map<uint64_t, std::vector<std::byte>> made_{};
@@ -102,7 +105,9 @@ namespace sogen::uefi
         mutable std::filesystem::path unreadable_{};
 
         bool read_sector(uint64_t sector, std::span<std::byte> data) const;
-        void make_fat_volume(const std::filesystem::path& directory, const guid& partition_id, uint64_t free_megabytes);
-        void take_volume(ntfs::volume volume);
+        // Each makes the volume and says how many sectors it has.
+        uint64_t make_fat_volume(const std::filesystem::path& directory, const guid& partition_id, uint64_t free_megabytes);
+        uint64_t take_volume(ntfs::volume volume);
+        void find_partitions();
     };
 }

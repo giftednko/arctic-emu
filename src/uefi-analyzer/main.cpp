@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <uefi_emulator.hpp>
@@ -225,6 +226,18 @@ namespace sogen
         // What the command line leaves open of the machine is as the state it goes on from has it.
         cli_options complete(cli_options options)
         {
+            if (is_disk_image(options.image))
+            {
+                if (!options.disk_source.empty())
+                {
+                    throw std::runtime_error("The machine has one disk, and " + utf8_path_string(options.image) + " is one beside --disk");
+                }
+                options.disk_source = std::exchange(options.image, {});
+            }
+            if (options.image.empty() && options.disk_source.empty())
+            {
+                throw std::runtime_error("There is nothing to start: name an EFI image or a disk");
+            }
             if (options.loaded_state.empty())
             {
                 return options;
@@ -490,7 +503,8 @@ namespace sogen
             if (options.window)
             {
                 constexpr uint64_t between_looks = 1'000'000;
-                window = std::make_unique<machine_window>("Arctic - " + utf8_path_string(options.image.filename()));
+                window = std::make_unique<machine_window>(
+                    "Arctic - " + utf8_path_string((options.image.empty() ? options.disk_source : options.image).filename()));
                 settings.poll_interval = between_looks;
                 settings.real_time = true;
                 callbacks.on_poll = [&window, &running] {
@@ -579,7 +593,7 @@ namespace sogen
         }
     }
 
-    // Whether the command line names an EFI image, or asks for the firmware outright.
+    // Whether the command line names an EFI image or a disk, or asks for the firmware outright.
     bool is_uefi_command_line(const int argc, char** argv)
     {
         CLI::App app{};
@@ -593,7 +607,7 @@ namespace sogen
             }
 
             const auto file = path_from_utf8(argument);
-            if (!argument.starts_with("-") && (is_efi_image(file) || is_windows_boot_application(file)))
+            if (!argument.starts_with("-") && (is_efi_image(file) || is_windows_boot_application(file) || is_disk_image(file)))
             {
                 return true;
             }
@@ -673,7 +687,8 @@ namespace sogen
                        "down), \"83000000000 click left\", \"84000000000 wheel -2\", press, release, button-down and button-up "
                        "for half a stroke, and power for the machine's button; may be given more than once");
         app.add_option("--disk", options.disk_source,
-                       "Serve this disk image, as --dump-disk wrote it, in place of a disk made from the directory");
+                       "Serve this disk image, as --dump-disk wrote it or of another machine, in place of a disk made from the "
+                       "directory; without an EFI image the machine starts what the disk is started by");
         app.add_option("--disk-free", options.disk_free_megabytes,
                        "More free space on the partition, in MiB, for a system that lives there and writes")
             ->check(CLI::Range(uint64_t{0}, uint64_t{65536}));
@@ -710,7 +725,16 @@ namespace sogen
         app.add_option("--screen-every", options.screen_interval,
                        "With --dump-screen: write the display to a numbered file beside it every so many instructions as well");
         app.add_flag("-s,--silent", options.silent, "Print only what the program prints and the summary");
-        app.add_option("image", options.image, "The EFI image to start")->required();
+        app.add_option(
+            "image", options.image,
+            "The EFI image to start, or a disk to start from: the image of a drive or of a CD, such as the ISO file of a system");
+
+        // An option that may be given more than once has one value each time: what comes behind it is the next argument.
+        for (auto* option : app.get_options(
+                 [](const CLI::Option* candidate) { return !candidate->get_positional() && candidate->get_expected_max() > 1; }))
+        {
+            option->allow_extra_args(false);
+        }
 
         CLI11_PARSE(app, argc, argv);
 

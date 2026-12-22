@@ -139,7 +139,7 @@ static VOID check_code_from_the_disk(EFI_BLOCK_IO_PROTOCOL* disk, UINT8* pages)
                    disk->WriteBlocks(disk, disk->Media->MediaId, last, disk->Media->BlockSize, sector) == EFI_SUCCESS;
     __writecr3((UINT64)level4);
     const UINT32 before = ((UINT32(EFIAPI*)(void))elsewhere)();
-    read = read && disk->ReadBlocks(disk, disk->Media->MediaId, last, disk->Media->BlockSize, code) == EFI_SUCCESS;
+    read = read && disk->ReadBlocks(disk, disk->Media->MediaId, last, disk->Media->BlockSize, (VOID*)elsewhere) == EFI_SUCCESS;
     const UINT32 after = ((UINT32(EFIAPI*)(void))elsewhere)();
     __writecr3(tables);
     disk->WriteBlocks(disk, disk->Media->MediaId, last, disk->Media->BlockSize, kept);

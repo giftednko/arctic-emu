@@ -77,6 +77,22 @@ namespace sogen
 
     // --[ Who has what open ]-----------------------------------------------------------------------------------------
 
+    void uefi_emulator::impl::note_open(const protocol_open& wanted)
+    {
+        const auto same = std::ranges::find_if(this->opens, [&](const protocol_open& entry) {
+            return entry.is_of(wanted.handle, wanted.protocol) && entry.agent == wanted.agent && entry.controller == wanted.controller &&
+                   entry.attributes == wanted.attributes;
+        });
+        if (same != this->opens.end())
+        {
+            ++same->count;
+        }
+        else if (wanted.agent != 0)
+        {
+            this->opens.push_back(wanted);
+        }
+    }
+
     guest_task<uefi::status> uefi_emulator::impl::open_protocol(protocol_open wanted, const uint64_t result, std::string caller)
     {
         const auto test = wanted.attributes == opened::test;
@@ -148,7 +164,7 @@ namespace sogen
         }
         if (same != users.end() && !exclusive)
         {
-            ++same->count;
+            this->note_open(wanted);
             hand_out();
             co_return uefi::success;
         }
@@ -166,10 +182,7 @@ namespace sogen
             co_return uefi::access_denied;
         }
 
-        if (wanted.agent != 0)
-        {
-            this->opens.push_back(wanted);
-        }
+        this->note_open(wanted);
         hand_out();
         co_return uefi::success;
     }
@@ -273,7 +286,8 @@ namespace sogen
             }
         }
 
-        // Then the drivers the platform and the bus name for the controller, by the handles of their images.
+        // Then the drivers the platform names for the controller, those of a family, which says which of them comes first, and
+        // the ones the bus names. The platform and the bus have the handles of images.
         const auto place = this->allocate_pool(uefi::boot_services_data, sizeof(uint64_t));
         const auto add_named = [&] {
             for (const auto handle : this->handles_with(uefi::guids::driver_binding))
@@ -289,24 +303,35 @@ namespace sogen
         const auto platform =
             platforms.empty() ? std::nullopt : this->find_protocol(platforms.front(), uefi::guids::platform_driver_override);
         const auto bus = this->find_protocol(controller, uefi::guids::bus_specific_driver_override);
-        for (const auto& names : {platform, bus})
+        if (platform && place != 0)
         {
-            if (!names || place == 0)
-            {
-                continue;
-            }
             this->write<uint64_t>(place, 0);
-            for (size_t i = 0; i < most_names; ++i)
+            for (size_t i = 0;
+                 i < most_names && !failed(co_await guest_call{*this, this->read<uint64_t>(*platform), {*platform, controller, place}});
+                 ++i)
             {
-                guest_call next{*this, this->read<uint64_t>(*names), {*names, place}};
-                if (names == platform)
-                {
-                    next.arguments = {*names, controller, place};
-                }
-                if (failed(co_await next))
-                {
-                    break;
-                }
+                add_named();
+            }
+        }
+
+        std::vector<std::pair<uint32_t, uint64_t>> families{};
+        for (const auto handle : this->handles_with(uefi::guids::driver_family_override))
+        {
+            const auto family = this->find_protocol(handle, uefi::guids::driver_family_override);
+            if (family && binding_of(handle))
+            {
+                const auto version = co_await guest_call{*this, this->read<uint64_t>(*family), {*family}};
+                families.emplace_back(static_cast<uint32_t>(version), handle);
+            }
+        }
+        std::ranges::stable_sort(families, std::ranges::greater{}, &std::pair<uint32_t, uint64_t>::first);
+        std::ranges::for_each(families, [&](const auto& driver) { add_once(order, driver.second); });
+
+        if (bus && place != 0)
+        {
+            this->write<uint64_t>(place, 0);
+            for (size_t i = 0; i < most_names && !failed(co_await guest_call{*this, this->read<uint64_t>(*bus), {*bus, place}}); ++i)
+            {
                 add_named();
             }
         }

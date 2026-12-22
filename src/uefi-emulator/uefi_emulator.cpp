@@ -14,8 +14,12 @@ namespace sogen
 {
     namespace
     {
-        constexpr uint64_t stub_size = 16;
-        constexpr uint64_t stub_pages = 4;
+        // A program that hooks a service in its code moves the first instructions elsewhere and comes back behind them. They
+        // are two that do nothing, so that the trap, which the firmware knows by its address, stays where it is.
+        constexpr uint64_t stub_size = 32;
+        constexpr uint64_t trap_offset = 16;
+        constexpr uint64_t trap_size = 2;
+        constexpr uint64_t stub_pages = 8;
         constexpr uint64_t stack_pages = 0x80;
         constexpr uint64_t pool_chunk_pages = 0x40;
 
@@ -25,7 +29,6 @@ namespace sogen
         constexpr uint16_t subsystem_efi_application = 10;
         constexpr uint16_t subsystem_efi_boot_service_driver = 11;
         constexpr uint16_t subsystem_efi_runtime_driver = 12;
-        constexpr uint16_t subsystem_efi_rom = 13;
         constexpr uint16_t subsystem_windows_boot_application = 16;
 
         constexpr uint32_t section_executable = 0x20000000;
@@ -75,7 +78,7 @@ namespace sogen
 
         bool is_efi_subsystem(const uint16_t subsystem)
         {
-            return subsystem >= subsystem_efi_application && subsystem <= subsystem_efi_rom;
+            return subsystem >= subsystem_efi_application && subsystem <= subsystem_efi_runtime_driver;
         }
 
         std::string_view memory_type_name(const uefi::memory_type type)
@@ -556,7 +559,7 @@ namespace sogen
         const auto address = this->try_allocate_firmware(size, type);
         if (address == 0)
         {
-            throw std::runtime_error("The firmware has no memory left");
+            throw uefi::no_memory_left{};
         }
         return address;
     }
@@ -625,58 +628,74 @@ namespace sogen
         return true;
     }
 
-    void uefi_emulator::impl::read_memory(uint64_t address, void* data, size_t size) const
+    // Where the first bytes of a stretch are in the machine's memory, and how many of them lie there together.
+    std::optional<std::pair<uint64_t, size_t>> uefi_emulator::impl::find_memory(const uint64_t address, const size_t size,
+                                                                                const bool is_write) const
     {
-        if (!this->serves_system)
+        if (!this->uses_page_tables)
         {
-            this->emu.read_memory(address, data, size);
-            return;
+            return std::pair{address, size};
         }
+        const auto physical = this->emu.translate_access(address, is_write);
+        const auto up_to_next_page = static_cast<size_t>(uefi::page_size - (address & (uefi::page_size - 1)));
+        return physical ? std::optional{std::pair{*physical, std::min(size, up_to_next_page)}} : std::nullopt;
+    }
 
+    bool uefi_emulator::impl::try_read_memory(uint64_t address, void* data, size_t size) const
+    {
         auto* rest = static_cast<std::byte*>(data);
         while (size != 0)
         {
-            const auto part = std::min(size, static_cast<size_t>(uefi::page_size - (address & (uefi::page_size - 1))));
-            const auto physical = this->emu.translate_access(address, false);
-            if (!physical)
+            const auto place = this->find_memory(address, size, false);
+            if (!place || !this->emu.try_read_memory(place->first, rest, place->second))
             {
-                throw guest_memory_fault(address, part, false);
+                return false;
             }
-            this->emu.read_memory(*physical, rest, part);
-            address += part;
-            rest += part;
-            size -= part;
+            address += place->second;
+            rest += place->second;
+            size -= place->second;
+        }
+        return true;
+    }
+
+    bool uefi_emulator::impl::try_write_memory(uint64_t address, const void* data, size_t size)
+    {
+        const auto* rest = static_cast<const std::byte*>(data);
+        while (size != 0)
+        {
+            const auto place = this->find_memory(address, size, true);
+            if (!place)
+            {
+                return false;
+            }
+            if (this->writer != 0)
+            {
+                this->notice_write({.address = place->first, .data = {rest, place->second}, .writer = this->writer});
+            }
+            if (!this->emu.try_write_memory(place->first, rest, place->second))
+            {
+                return false;
+            }
+            address += place->second;
+            rest += place->second;
+            size -= place->second;
+        }
+        return true;
+    }
+
+    void uefi_emulator::impl::read_memory(const uint64_t address, void* data, const size_t size) const
+    {
+        if (!this->try_read_memory(address, data, size))
+        {
+            throw guest_memory_fault(address, size, false);
         }
     }
 
-    void uefi_emulator::impl::write_memory(uint64_t address, const void* data, size_t size)
+    void uefi_emulator::impl::write_memory(const uint64_t address, const void* data, const size_t size)
     {
-        const auto* rest = static_cast<const std::byte*>(data);
-        const auto write = [&](const uint64_t place, const size_t count) {
-            if (this->writer != 0)
-            {
-                this->notice_write({.address = place, .data = {rest, count}, .writer = this->writer});
-            }
-            this->emu.write_memory(place, rest, count);
-        };
-        if (!this->serves_system)
+        if (!this->try_write_memory(address, data, size))
         {
-            write(address, size);
-            return;
-        }
-
-        while (size != 0)
-        {
-            const auto part = std::min(size, static_cast<size_t>(uefi::page_size - (address & (uefi::page_size - 1))));
-            const auto physical = this->emu.translate_access(address, true);
-            if (!physical)
-            {
-                throw guest_memory_fault(address, part, true);
-            }
-            write(*physical, part);
-            address += part;
-            rest += part;
-            size -= part;
+            throw guest_memory_fault(address, size, true);
         }
     }
 
@@ -690,15 +709,7 @@ namespace sogen
 
         for (size_t i = 0; i < max_length; ++i)
         {
-            char16_t unit{};
-            if (this->serves_system)
-            {
-                unit = this->read<char16_t>(address + i * sizeof(char16_t));
-            }
-            else if (!this->try_read(address + i * sizeof(char16_t), unit))
-            {
-                break;
-            }
+            const auto unit = this->read<char16_t>(address + i * sizeof(char16_t));
             if (unit == 0)
             {
                 break;
@@ -737,9 +748,10 @@ namespace sogen
 
     uefi_emulator::impl::stub_area uefi_emulator::impl::make_stubs(const uefi::memory_type type, const uint64_t pages)
     {
-        // A stub is the trap the firmware answers and the return to the caller.
-        constexpr std::array<uint8_t, stub_size> stub{0x0F, 0x05, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
-                                                      0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
+        // nop word [rax + rax]; nop dword [rax]; and then the trap the firmware answers and the return to the caller.
+        constexpr std::array<uint8_t, stub_size> stub{0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x1F,
+                                                      0x80, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x05, 0xC3, 0xCC, 0xCC, 0xCC,
+                                                      0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
         const auto base = this->allocate_pages(type, pages);
         const auto end = base + pages * uefi::page_size;
         for (auto address = base; address < end; address += stub_size)
@@ -828,8 +840,8 @@ namespace sogen
 
     instruction_hook_continuation uefi_emulator::impl::dispatch()
     {
-        const auto called_at = this->emu.read_instruction_pointer();
-        const auto address = this->stub_at(called_at);
+        const auto through_page_tables = this->reach_through_page_tables(true);
+        const auto address = this->stub_at(this->emu.read_instruction_pointer() - trap_offset);
         if (address == this->return_stub)
         {
             if (this->frames.empty())
@@ -862,10 +874,14 @@ namespace sogen
         }
 
         this->idle_ticks = 0;
-        this->serves_system = this->exited_boot_services;
-        const auto over = utils::finally([this] { this->serves_system = false; });
         const auto& target = this->services[found->second];
-        call current{.firmware = *this, .stub = address, .return_address = this->read<uint64_t>(this->emu.read_stack_pointer())};
+        call current{.firmware = *this, .stub = address};
+        const auto stack = this->emu.read_stack_pointer();
+        if (!this->try_read_memory(stack, &current.return_address, sizeof(current.return_address)))
+        {
+            this->fail(target.name + " was called with its stack at " + hex(stack) + ", where no page is mapped");
+            return instruction_hook_continuation::skip_instruction;
+        }
         // The first calls of a service from a place are logged each, and then every time their number doubles.
         constexpr uint64_t logged_each = 16;
         this->writer = current.return_address;
@@ -904,13 +920,20 @@ namespace sogen
         }
         catch (const guest_memory_fault& e)
         {
-            if (!this->serves_system)
+            const auto what = target.name + " was called with an address that no page is mapped at: " + e.what() + ", " + hex(e.address);
+            if (!this->exited_boot_services)
             {
-                this->fail(target.name + ": " + e.what());
+                this->fail(what);
                 return instruction_hook_continuation::skip_instruction;
             }
-            this->log.warn("UEFI: %s was called with an address that no page is mapped at: %s\n", target.name.c_str(), e.what());
+            this->log.warn("UEFI: %s\n", what.c_str());
             result = uefi::invalid_parameter;
+            current.deferred = false;
+        }
+        catch (const uefi::no_memory_left&)
+        {
+            result = uefi::out_of_resources;
+            current.deferred = false;
         }
         catch (const std::exception& e)
         {
@@ -983,7 +1006,6 @@ namespace sogen
         kept.then = std::move(then);
         kept.image = image;
         kept.task_priority = this->task_priority;
-        this->frames.push_back(std::move(kept));
 
         constexpr std::array registers{x86_register::rcx, x86_register::rdx, x86_register::r8, x86_register::r9};
         const auto on_stack = arguments.size() > registers.size() ? arguments.size() - registers.size() : 0;
@@ -993,23 +1015,41 @@ namespace sogen
         {
             this->write<uint64_t>(stack + 0x20 + i * 8, arguments[registers.size() + i]);
         }
+        stack -= 8;
+        this->write<uint64_t>(stack, this->return_stub);
+
+        this->frames.push_back(std::move(kept));
         for (size_t i = 0; i < registers.size(); ++i)
         {
             this->emu.reg(registers[i], i < arguments.size() ? arguments[i] : uint64_t{0});
         }
-
-        stack -= 8;
-        this->write<uint64_t>(stack, this->return_stub);
         this->emu.reg(x86_register::rsp, stack);
         this->emu.reg(x86_register::rip, function);
+    }
+
+    bool uefi_emulator::impl::take_interrupts(steps& then)
+    {
+        if (!this->can_be_interrupted())
+        {
+            return false;
+        }
+        this->service_devices();
+        if (!this->has_interrupt_for_processor())
+        {
+            return false;
+        }
+        // The processor takes it before the return it is sent to.
+        this->call_guest(this->return_stub + trap_offset + trap_size, {}, std::move(then));
+        return true;
     }
 
     void uefi_emulator::impl::finish_service(const uefi::status result)
     {
         this->keep_system_tables();
         this->emu.reg(x86_register::rax, result);
+        this->look_for_due_event();
         // Behind the trap of the service is its return.
-        this->emu.reg(x86_register::rip, this->emu.read_instruction_pointer() + 2);
+        this->emu.reg(x86_register::rip, this->emu.read_instruction_pointer() + trap_size);
     }
 
     // --[ Tables ]----------------------------------------------------------------------------------------------------
@@ -1048,6 +1088,7 @@ namespace sogen
         this->fill_table(this->runtime_services, uefi::runtime_services::first_service, "RuntimeServices", uefi::runtime_services::names,
                          runtime);
 
+        this->build_own_image();
         this->build_console();
         this->build_graphics();
 
@@ -1090,6 +1131,19 @@ namespace sogen
         const auto table = this->allocate_firmware(sizeof(properties), uefi::runtime_services_data);
         this->write(table, properties);
         this->set_configuration_table(uefi::guids::runtime_properties_table, table);
+    }
+
+    void uefi_emulator::impl::build_own_image()
+    {
+        constexpr uint64_t size = stub_pages * uefi::page_size;
+        const auto protocol = this->allocate_firmware(uefi::loaded_image::size);
+        this->write<uint32_t>(protocol + uefi::loaded_image::revision, uefi::loaded_image::revision_value);
+        this->write<uint64_t>(protocol + uefi::loaded_image::system_table, this->system_table);
+        this->write<uint64_t>(protocol + uefi::loaded_image::image_base, this->boot_stubs.end - size);
+        this->write<uint64_t>(protocol + uefi::loaded_image::image_size, size);
+        this->write<uint32_t>(protocol + uefi::loaded_image::image_code_type, static_cast<uint32_t>(uefi::boot_services_code));
+        this->write<uint32_t>(protocol + uefi::loaded_image::image_data_type, static_cast<uint32_t>(uefi::boot_services_data));
+        this->install_protocol(this->own_image, uefi::guids::loaded_image, protocol);
     }
 
     // --[ Handles and protocols ]-------------------------------------------------------------------------------------
@@ -1143,13 +1197,7 @@ namespace sogen
     uefi_emulator::impl::protocol_notify* uefi_emulator::impl::find_registration(const uint64_t key)
     {
         const auto found = std::ranges::find(this->protocol_notifies, key, &protocol_notify::key);
-        if (key == 0 || found == this->protocol_notifies.end())
-        {
-            return nullptr;
-        }
-        // A handle that lost the protocol since is not there to be found.
-        std::erase_if(found->handles, [&](const uint64_t handle) { return !this->find_protocol(handle, found->protocol); });
-        return &*found;
+        return found == this->protocol_notifies.end() ? nullptr : &*found;
     }
 
     uefi::status uefi_emulator::impl::uninstall_protocol(const uint64_t handle, const uefi::guid& protocol, const uint64_t interface)
@@ -1168,12 +1216,20 @@ namespace sogen
 
         entry->second.erase(installed);
         std::erase_if(this->opens, [&](const protocol_open& open) { return open.is_of(handle, protocol); });
+        for (auto& notify : this->protocol_notifies)
+        {
+            if (notify.protocol == protocol)
+            {
+                std::erase(notify.handles, handle);
+            }
+        }
         this->handle_changes[handle] = ++this->change_count;
         if (entry->second.empty())
         {
             this->handles.erase(entry);
             this->handle_changes.erase(handle);
             std::erase(this->handle_order, handle);
+            this->free_pool(handle);
         }
         return uefi::success;
     }
@@ -1705,7 +1761,7 @@ namespace sogen
             return uefi::out_of_resources;
         }
         this->write<uint32_t>(protocol + uefi::loaded_image::revision, uefi::loaded_image::revision_value);
-        this->write<uint64_t>(protocol + uefi::loaded_image::parent_handle, origin.parent);
+        this->write<uint64_t>(protocol + uefi::loaded_image::parent_handle, origin.parent != 0 ? origin.parent : this->own_image);
         this->write<uint64_t>(protocol + uefi::loaded_image::system_table, this->system_table);
         this->write<uint64_t>(protocol + uefi::loaded_image::device_handle, origin.device);
         if (origin.path)
@@ -1793,6 +1849,7 @@ namespace sogen
         this->free_pages(ended.base, ended.size / uefi::page_size);
         this->write_watches.erase(ended.base);
         std::ranges::for_each(ended.paths, [this](const uint64_t path) { this->free_pool(path); });
+        this->free_pool(ended.loaded_image);
         for (const auto place : this->named_places(ended.name, ended.base))
         {
             // One that is watched by its address stays, whatever is there.
@@ -2267,6 +2324,7 @@ namespace sogen
         {
             if (!this->interrupted.empty())
             {
+                const auto through_page_tables = this->reach_through_page_tables(true);
                 this->go_on(std::exchange(this->interrupted, {}));
             }
             if (current.left != 0 && !this->should_stop)
@@ -2384,8 +2442,38 @@ namespace sogen
         }
     }
 
-    uefi_emulator::impl::image_origin uefi_emulator::impl::first_image_origin()
+    bool uefi_emulator::impl::starts_from_disk() const
     {
+        return this->settings.image.empty();
+    }
+
+    const std::filesystem::path& uefi_emulator::impl::given_file() const
+    {
+        return this->starts_from_disk() ? this->settings.disk_image : this->settings.image;
+    }
+
+    std::vector<std::byte> uefi_emulator::impl::read_given_image()
+    {
+        if (!this->starts_from_disk())
+        {
+            return uefi::read_file(this->settings.image);
+        }
+        auto data = this->read_boot_file(uefi::file_of_a_drive);
+        if (!data)
+        {
+            throw std::runtime_error("The disk in " + utf8_path_string(this->settings.disk_image) +
+                                     " starts no machine like this one: " + uefi::to_utf8(uefi::file_of_a_drive) + " is not on it");
+        }
+        return std::move(*data);
+    }
+
+    std::u16string uefi_emulator::impl::path_of_given_image() const
+    {
+        if (this->starts_from_disk())
+        {
+            return std::u16string{uefi::file_of_a_drive};
+        }
+
         std::error_code error{};
         auto relative = std::filesystem::relative(this->settings.image, this->partition, error);
         if (error || relative.empty() || relative.native().starts_with(std::filesystem::path{".."}.native()))
@@ -2399,12 +2487,16 @@ namespace sogen
 
         auto file = u"\\" + relative.generic_u16string();
         std::ranges::replace(file, u'/', u'\\');
+        return file;
+    }
 
+    uefi_emulator::impl::image_origin uefi_emulator::impl::first_image_origin()
+    {
         // The path of the image is the one of its device and a node with the file's.
         image_origin origin{.device = this->boot_device};
         auto& path = origin.path.emplace(this->read_device_path(*this->find_protocol(this->boot_device, uefi::guids::device_path)));
         origin.device_part = path.size();
-        const auto node = uefi::file_path_node(file);
+        const auto node = uefi::file_path_node(this->path_of_given_image());
         path.insert(path.end(), node.begin(), node.end());
         return origin;
     }
@@ -2533,7 +2625,7 @@ namespace sogen
         {
             given = this->option_of_given_image();
             uefi::fingerprint program{};
-            program.add(std::span<const std::byte>{uefi::read_file(this->settings.image)});
+            program.add(std::span<const std::byte>{this->read_given_image()});
             this->program_fingerprint = program.value();
         }
         if (is_restart || !this->settings.variable_file.empty())

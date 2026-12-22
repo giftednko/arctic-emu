@@ -294,7 +294,7 @@ namespace sogen
             return std::nullopt;
         }
         std::vector<uint8_t> data(length);
-        this->emu.read_memory(address, data.data(), data.size());
+        this->read_memory(address, data.data(), data.size());
         const std::span<const uint8_t> bytes{data};
 
         hii_list list{.id = part_of<uefi::guid>(bytes, 0)};

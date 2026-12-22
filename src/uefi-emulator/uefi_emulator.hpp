@@ -72,7 +72,8 @@ namespace sogen
 
     struct uefi_settings
     {
-        // The EFI image of the host that the firmware starts.
+        // The EFI image of the host that the firmware starts. Empty: it starts what a drive is started by, the file
+        // \EFI\BOOT\BOOTX64.EFI on the system partition of the disk image, without which there is none then.
         std::filesystem::path image{};
         // The directory of the host that the firmware serves as the EFI system partition the image was started
         // from. Empty: the directory above the EFI directory in the image's path, or else the image's directory.
@@ -107,9 +108,9 @@ namespace sogen
         bool network_boot{};
         // It does so by HTTP, and is told the address of a page in place of a name.
         bool http_boot{};
-        // A file that holds a whole disk as the firmware serves one, sector for sector - a run's disk as it was
-        // written out at the end - to serve in place of a disk made from the directory: a system goes on from
-        // what it wrote the last time. The directory still says where on the partition the boot program is.
+        // A file that holds a whole disk, sector for sector, to serve in place of a disk made from the directory: a run's
+        // disk as it was written out at the end, so that a system goes on from what it wrote the last time - the directory
+        // still says where on the partition the boot program is then -, or that of another machine, a drive or a CD.
         std::filesystem::path disk_image{};
         // The size the display was made for: the firmware starts it so, and says so in what the display tells of itself.
         uefi_display_size display{.width = 1024, .height = 768};
@@ -395,6 +396,8 @@ namespace sogen
     // Whether a file is a PE image for the UEFI environment (subsystem EFI application, boot service driver, runtime
     // driver or ROM).
     bool is_efi_image(const std::filesystem::path& file);
+    // Whether a file holds a disk with partitions, or that of a CD a machine with this firmware can start from.
+    bool is_disk_image(const std::filesystem::path& file);
 
     // Whether a file is a Windows boot application (winload.efi, memtest.efi): an image the Windows Boot Manager
     // starts, with its own parameters, and the firmware cannot.

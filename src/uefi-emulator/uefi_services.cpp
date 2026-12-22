@@ -15,6 +15,9 @@ namespace sogen
         using call = uefi_emulator::impl::call;
 
         constexpr uint64_t descriptor_size = uefi::memory_descriptor::reported_size;
+        // An event and a registration are places in memory, and nothing a program could look at.
+        constexpr uint64_t event_size = 0x10;
+        constexpr uint64_t registration_size = 0x10;
 
         // Free memory and persistent memory are types the memory map has and nobody allocates.
         bool may_be_allocated(const uint64_t type)
@@ -78,6 +81,60 @@ namespace sogen
             }
             add(cursor, (firmware.ram_top - cursor) / uefi::page_size, uefi::conventional_memory);
             return map;
+        }
+
+        // The ranges of the runtime services in the map a system hands over, with the addresses it has for them.
+        std::vector<impl::moved_range> read_address_map(const impl& firmware, const uint64_t map, const uint64_t count, const uint64_t size)
+        {
+            namespace descriptor = uefi::memory_descriptor;
+            std::vector<impl::moved_range> ranges{};
+            for (uint64_t i = 0; i < count; ++i)
+            {
+                const auto entry = map + i * size;
+                if ((firmware.read<uint64_t>(entry + descriptor::attribute) & uefi::memory_runtime) != 0)
+                {
+                    ranges.push_back({.start = firmware.read<uint64_t>(entry + descriptor::physical_start),
+                                      .size = firmware.read<uint64_t>(entry + descriptor::number_of_pages) * uefi::page_size,
+                                      .moved_to = firmware.read<uint64_t>(entry + descriptor::virtual_start)});
+                }
+            }
+            std::ranges::sort(ranges, {}, &impl::moved_range::start);
+            return ranges;
+        }
+
+        // Whether ranges in the order of their addresses leave nothing of a stretch out.
+        bool are_all_of(const std::span<const impl::moved_range> ranges, uint64_t start, const uint64_t end)
+        {
+            for (const auto& range : ranges)
+            {
+                if (range.start <= start && start - range.start < range.size)
+                {
+                    start = range.start + range.size;
+                }
+            }
+            return start >= end;
+        }
+
+        uefi::status check_address_map(const impl& firmware, const std::span<const impl::moved_range> ranges)
+        {
+            std::vector<impl::moved_range> memory{};
+            std::vector<impl::moved_range> addressed{};
+            const auto map = memory_map(firmware);
+            std::ranges::transform(map, std::back_inserter(memory), [](const descriptor& part) {
+                return impl::moved_range{.start = part.start, .size = part.pages * uefi::page_size};
+            });
+            std::ranges::copy_if(ranges, std::back_inserter(addressed), [](const auto& range) { return range.moved_to != 0; });
+
+            if (!std::ranges::all_of(addressed, [&](const impl::moved_range& range) {
+                    return range.start + range.size > range.start && are_all_of(memory, range.start, range.start + range.size);
+                }))
+            {
+                return uefi::not_found;
+            }
+            const auto has_address = [&](const descriptor& part) {
+                return !uefi::is_runtime(part.type) || are_all_of(addressed, part.start, part.start + part.pages * uefi::page_size);
+            };
+            return std::ranges::all_of(map, has_address) ? uefi::success : uefi::no_mapping;
         }
 
         std::vector<std::byte> read_bytes(const impl& firmware, const uint64_t address, const uint64_t size)
@@ -545,7 +602,10 @@ namespace sogen
                 const auto valid = entry != this->events.end() && (entry->second.type & uefi::evt_notify_signal) == 0;
                 if (!valid || std::exchange(entry->second.signaled, false))
                 {
-                    this->write<uint64_t>(asked.index, i);
+                    if (asked.index != 0)
+                    {
+                        this->write<uint64_t>(asked.index, i);
+                    }
                     then.emplace_back(answer{valid ? uefi::success : uefi::invalid_parameter});
                     this->run_notifications(std::move(then));
                     return;
@@ -567,15 +627,20 @@ namespace sogen
             }
 
             // Nothing else runs while the program waits: the time of the wait passes at once, to the next stroke of the
-            // keyboard, the next thing the network card does or the next timer, whichever is first. With neither, a key can still come.
+            // keyboard, the next thing the network card does, the next interrupt of a device of the program's or the next timer,
+            // whichever is first. With none, a key can still come.
             // Where a person sits at the machine only a little of it passes, and then the events are looked at again.
             asked.polled = false;
             const auto timer = this->next_timer_for(waited);
             auto outside = this->next_input_event();
             const auto packet = this->next_packet_event(waited);
-            if (packet && (!outside || *packet < *outside))
+            const auto interrupt = this->next_interrupt_in_service();
+            for (const auto& other : {packet, interrupt})
             {
-                outside = packet;
+                if (other && (!outside || *other < *outside))
+                {
+                    outside = other;
+                }
             }
             if (outside && (!timer || *outside <= *timer))
             {
@@ -593,6 +658,13 @@ namespace sogen
             {
                 this->pause("The program waits for an event that nothing signals, such as a key, at " + asked.caller);
             }
+
+            then.emplace_back(asked);
+            if (interrupt && this->take_interrupts(then))
+            {
+                return;
+            }
+            then.pop_back();
         }
         // A run that goes on from here goes on with the wait.
         then.emplace_back(std::move(asked));
@@ -676,6 +748,10 @@ namespace sogen
             const auto needed = map.size() * descriptor_size;
             const auto available = this->read<uint64_t>(size_pointer);
             this->write<uint64_t>(size_pointer, needed);
+            if (c.arg(2) != 0)
+            {
+                this->write<uint64_t>(c.arg(2), this->map_key);
+            }
             if (c.arg(3) != 0)
             {
                 this->write<uint64_t>(c.arg(3), descriptor_size);
@@ -688,7 +764,7 @@ namespace sogen
             {
                 return uefi::buffer_too_small;
             }
-            if (buffer == 0 || c.arg(2) == 0)
+            if (buffer == 0)
             {
                 return uefi::invalid_parameter;
             }
@@ -705,7 +781,6 @@ namespace sogen
                 constexpr auto every_kind = uefi::memory_uc | uefi::memory_wc | uefi::memory_wt | uefi::memory_wb;
                 this->write<uint64_t>(entry + uefi::memory_descriptor::attribute, every_kind | (runtime ? uefi::memory_runtime : 0));
             }
-            this->write<uint64_t>(c.arg(2), this->map_key);
             return uefi::success;
         };
 
@@ -742,8 +817,8 @@ namespace sogen
             // The two types that stand for a group of their own are types as a whole.
             const auto of_group = type == uefi::evt_signal_exit_boot_services || type == uefi::evt_signal_virtual_address_change;
             constexpr auto flags = uefi::evt_timer | uefi::evt_runtime | uefi::evt_notify_wait | uefi::evt_notify_signal;
-            if (result == 0 || (of_group ? group != 0 : (type & ~flags) != 0) ||
-                (notifies && (function == 0 || level <= uefi::tpl_application || level >= uefi::tpl_high_level)) ||
+            const auto has_level = level == uefi::tpl_callback || level == uefi::tpl_notify;
+            if (result == 0 || (of_group ? group != 0 : (type & ~flags) != 0) || (notifies && (function == 0 || !has_level)) ||
                 (type & (uefi::evt_notify_signal | uefi::evt_notify_wait)) == (uefi::evt_notify_signal | uefi::evt_notify_wait))
             {
                 return uefi::invalid_parameter;
@@ -763,7 +838,12 @@ namespace sogen
                 created.group = uefi::guids::event_virtual_address_change;
             }
 
-            const auto handle = this->allocate_firmware(0x10);
+            const auto handle = this->try_allocate_firmware(event_size, (type & uefi::evt_runtime) != 0 ? uefi::runtime_services_data
+                                                                                                        : uefi::boot_services_data);
+            if (handle == 0)
+            {
+                return uefi::out_of_resources;
+            }
             this->events[handle] = created;
             this->write<uint64_t>(result, handle);
             return uefi::success;
@@ -811,10 +891,21 @@ namespace sogen
         };
 
         handlers["CloseEvent"] = [this](call& c) {
-            std::erase_if(this->protocol_notifies, [&](const protocol_notify& notify) { return notify.event == c.arg(0); });
-            const auto closed = this->events.erase(c.arg(0)) != 0;
+            if (this->events.erase(c.arg(0)) == 0)
+            {
+                return uefi::invalid_parameter;
+            }
+            // Its memory can be the next event's, which must not get what was meant for this one.
+            std::ranges::for_each(this->pending_notifications | std::views::values, [&](auto& queue) { std::erase(queue, c.arg(0)); });
+            const auto is_for_it = [&](const protocol_notify& notify) { return notify.event == c.arg(0); };
+            for (const auto& notify : this->protocol_notifies | std::views::filter(is_for_it))
+            {
+                this->free_pool(notify.key);
+            }
+            std::erase_if(this->protocol_notifies, is_for_it);
+            this->free_pool(c.arg(0));
             this->update_interrupt_line();
-            return closed ? uefi::success : uefi::invalid_parameter;
+            return uefi::success;
         };
 
         handlers["CheckEvent"] = [this](call& c) {
@@ -843,18 +934,25 @@ namespace sogen
             const auto count = c.arg(0);
             const auto list = c.arg(1);
             const auto index = c.arg(2);
-            if (count == 0 || list == 0 || index == 0)
-            {
-                return uefi::invalid_parameter;
-            }
-
             if (this->task_priority != uefi::tpl_application)
             {
                 return uefi::unsupported;
             }
+            if (count == 0 || list == 0)
+            {
+                return uefi::invalid_parameter;
+            }
 
-            std::vector<uint64_t> waited(static_cast<size_t>(count));
-            this->emu.read_memory(list, waited.data(), waited.size() * sizeof(uint64_t));
+            // An event that cannot be waited for ends the wait, so those behind it are not looked at.
+            std::vector<uint64_t> waited{};
+            const auto can_be_waited_for = [this](const uint64_t handle) {
+                const auto entry = this->events.find(handle);
+                return entry != this->events.end() && (entry->second.type & uefi::evt_notify_signal) == 0;
+            };
+            while (waited.size() < count && (waited.empty() || can_be_waited_for(waited.back())))
+            {
+                waited.push_back(this->read<uint64_t>(list + waited.size() * sizeof(uint64_t)));
+            }
             c.deferred = true;
             this->wait_for_event(wait{.waited = std::move(waited), .index = index, .caller = c.caller()}, {});
             return uefi::success;
@@ -929,6 +1027,10 @@ namespace sogen
                                uefi::name_of(protocol).c_str());
                 return uefi::unsupported;
             }
+            this->note_open({.handle = c.arg(0),
+                             .protocol = protocol,
+                             .agent = this->own_image,
+                             .attributes = uefi::open_protocol::by_handle_protocol});
             this->note_protocol_user(protocol, c.caller());
             return uefi::success;
         };
@@ -1041,7 +1143,11 @@ namespace sogen
                 return uefi::invalid_parameter;
             }
 
-            const auto key = this->allocate_firmware(0x10);
+            const auto key = this->try_allocate_firmware(registration_size);
+            if (key == 0)
+            {
+                return uefi::out_of_resources;
+            }
             this->protocol_notifies.push_back(protocol_notify{.protocol = this->read<uefi::guid>(c.arg(0)), .event = c.arg(1), .key = key});
             this->write<uint64_t>(c.arg(2), key);
             return uefi::success;
@@ -1190,7 +1296,7 @@ namespace sogen
         handlers["LoadImage"] = [this](call& c) {
             const auto path = c.arg(2);
             const auto source = c.arg(3);
-            if (c.arg(5) == 0 || !this->find_image(c.arg(1)))
+            if (c.arg(5) == 0 || (c.arg(1) != this->own_image && !this->find_image(c.arg(1))))
             {
                 return uefi::invalid_parameter;
             }
@@ -1341,7 +1447,7 @@ namespace sogen
             auto* target = this->find_image(c.arg(0));
             if (!target)
             {
-                return uefi::invalid_parameter;
+                return c.arg(0) == this->own_image ? uefi::unsupported : uefi::invalid_parameter;
             }
 
             const auto unload = this->read<uint64_t>(target->loaded_image + uefi::loaded_image::unload);
@@ -1592,17 +1698,14 @@ namespace sogen
             {
                 return uefi::invalid_parameter;
             }
-            for (uint64_t i = 0; i < c.arg(0) / size; ++i)
+            auto ranges = read_address_map(*this, c.arg(3), c.arg(0) / size, size);
+            if (const auto status = check_address_map(*this, ranges); status != uefi::success)
             {
-                const auto entry = c.arg(3) + i * size;
-                if ((this->read<uint64_t>(entry + descriptor::attribute) & uefi::memory_runtime) != 0)
-                {
-                    this->moved_ranges.push_back(
-                        moved_range{.start = this->read<uint64_t>(entry + descriptor::physical_start),
-                                    .size = this->read<uint64_t>(entry + descriptor::number_of_pages) * uefi::page_size,
-                                    .moved_to = this->read<uint64_t>(entry + descriptor::virtual_start)});
-                }
+                this->log.warn("UEFI: %s set a virtual address map that is not one of the memory of the runtime services: %s\n",
+                               c.caller().c_str(), uefi::hex(status).c_str());
+                return status;
             }
+            this->moved_ranges = std::move(ranges);
 
             this->signal_group(uefi::guids::event_virtual_address_change);
             this->log.info("UEFI: %s set the virtual address map, with %zu ranges of the runtime services\n", c.caller().c_str(),
@@ -1677,13 +1780,20 @@ namespace sogen
             return uefi::success;
         };
 
-        handlers["GetNextVariableName"] = [this, read_key](call& c) {
+        handlers["GetNextVariableName"] = [this](call& c) {
             if (c.arg(0) == 0 || c.arg(1) == 0 || c.arg(2) == 0)
             {
                 return uefi::invalid_parameter;
             }
 
-            const auto key = read_key(c.arg(1), c.arg(2));
+            // The name to go on from has to end within the room it is said to have.
+            constexpr uint64_t longest = 0x1000;
+            const auto room = std::min(this->read<uint64_t>(c.arg(0)) / sizeof(char16_t), longest);
+            const variable_key key{this->read<uefi::guid>(c.arg(2)), this->read_string(c.arg(1), static_cast<size_t>(room))};
+            if (key.second.size() == room)
+            {
+                return uefi::invalid_parameter;
+            }
             auto next = this->variables.begin();
             if (!key.second.empty())
             {
@@ -1735,6 +1845,12 @@ namespace sogen
             {
                 this->log.info("UEFI: %s could not write the variable %s (attributes 0x%X, %" PRIu64 " bytes, status %s)\n",
                                c.caller().c_str(), name.c_str(), attributes, size, uefi::hex(status).c_str());
+                return status;
+            }
+
+            const auto adds_nothing = size == 0 && (attributes & uefi::variable_append_write) != 0;
+            if (adds_nothing)
+            {
                 return status;
             }
 

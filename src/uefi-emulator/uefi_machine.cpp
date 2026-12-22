@@ -334,7 +334,12 @@ namespace sogen
         auto& shared = this->settings.network_files;
         const auto boots = this->settings.network_boot || this->settings.http_boot;
         this->settings.network_boot = boots;
-        const auto image = std::filesystem::absolute(this->settings.image).lexically_normal();
+        if (this->starts_from_disk() && (boots || this->settings.disk_image.empty()))
+        {
+            throw std::runtime_error(boots ? "A machine that starts from the network is given an EFI image, and no disk"
+                                           : "There is nothing to start: neither an EFI image nor a disk");
+        }
+        const auto image = std::filesystem::absolute(this->given_file()).lexically_normal();
         if (boots && shared.empty())
         {
             shared = image.parent_path();

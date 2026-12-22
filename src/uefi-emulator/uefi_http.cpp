@@ -214,7 +214,7 @@ namespace sogen
         add(web.unsent, std::string_view{"\r\n"});
         const auto head_end = web.unsent.size();
         web.unsent.resize(head_end + static_cast<size_t>(message.body_length));
-        this->emu.read_memory(message.body, web.unsent.data() + head_end, static_cast<size_t>(message.body_length));
+        this->read_memory(message.body, web.unsent.data() + head_end, static_cast<size_t>(message.body_length));
         this->service_children();
         return uefi::success;
     }
@@ -312,7 +312,7 @@ namespace sogen
         {
             return is_over ? std::optional{uefi::connection_fin} : std::nullopt;
         }
-        this->emu.write_memory(message.body, web.came.data(), size);
+        this->write_memory(message.body, web.came.data(), size);
         web.came.erase(web.came.begin(), web.came.begin() + static_cast<std::ptrdiff_t>(size));
         web.left -= size;
         message.body_length = size;

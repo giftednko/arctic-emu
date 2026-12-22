@@ -63,7 +63,7 @@ namespace sogen
         }
     }
 
-    void uefi_emulator::impl::look_for_event_at_a_reading()
+    void uefi_emulator::impl::look_for_due_event()
     {
         if (this->in_stretch && !this->exited_boot_services && this->unfinished->next_event &&
             this->machine_time() >= *this->unfinished->next_event)
@@ -114,6 +114,18 @@ namespace sogen
         this->emu.reg<uint64_t>(x86_register::rflags, on ? flags | uefi::interrupt_flag : flags & ~uefi::interrupt_flag);
     }
 
+    bool uefi_emulator::impl::can_be_interrupted() const
+    {
+        return !this->exited_boot_services && !this->emu.in_guest_mode() &&
+               (this->emu.reg<uint64_t>(x86_register::rflags) & uefi::interrupt_flag) != 0;
+    }
+
+    std::optional<uint64_t> uefi_emulator::impl::next_interrupt_in_service() const
+    {
+        const auto next = this->can_be_interrupted() ? this->next_interrupt_event() : std::nullopt;
+        return next ? std::optional{std::max(*next, this->machine_time() + clock_unit)} : std::nullopt;
+    }
+
     void uefi_emulator::impl::take_timer_interrupt()
     {
         this->fire_due_timers();
@@ -144,6 +156,15 @@ namespace sogen
         }
     }
 
+    void uefi_emulator::impl::end_stretch_for_devices()
+    {
+        const auto next = this->in_stretch && !this->exited_boot_services ? this->next_device_event() : std::nullopt;
+        if (next && (!this->unfinished->next_event || *next < *this->unfinished->next_event))
+        {
+            this->end_stretch();
+        }
+    }
+
     void uefi_emulator::impl::advance_time(const uint64_t until)
     {
         const auto now = this->machine_time();
@@ -162,6 +183,10 @@ namespace sogen
             {
                 next = std::min(next, std::max(*timer, this->machine_time() + uefi::firmware_timer::tick));
             }
+            if (const auto interrupt = this->next_interrupt_in_service())
+            {
+                next = std::min(next, *interrupt);
+            }
             this->advance_time(next);
             this->fire_due_timers();
             if (this->has_due_notification())
@@ -175,6 +200,12 @@ namespace sogen
                 this->go_on(std::move(then));
                 return;
             }
+            then.emplace_back(time_to_pass{until});
+            if (this->take_interrupts(then))
+            {
+                return;
+            }
+            then.pop_back();
         }
         // A run that goes on from here lets the rest of the time pass.
         then.emplace_back(time_to_pass{until});

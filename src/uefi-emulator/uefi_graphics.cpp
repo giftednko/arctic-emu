@@ -240,7 +240,7 @@ namespace sogen
             if (operation == gop::fill)
             {
                 std::array<std::byte, gop::bytes_per_pixel> pixel{};
-                if (!this->emu.try_read_memory(buffer, pixel.data(), pixel.size()))
+                if (!this->try_read_memory(buffer, pixel.data(), pixel.size()))
                 {
                     return uefi::invalid_parameter;
                 }
@@ -252,7 +252,7 @@ namespace sogen
             for (uint64_t line = 0; line < height && operation != gop::fill; ++line)
             {
                 const auto from = reads_video ? on_screen(source_x, source_y + line) : in_buffer(source_x, source_y + line);
-                if (!this->emu.try_read_memory(from, pixels.data() + line * row_size, static_cast<size_t>(row_size)))
+                if (!this->try_read_memory(from, pixels.data() + line * row_size, static_cast<size_t>(row_size)))
                 {
                     return uefi::invalid_parameter;
                 }
@@ -260,7 +260,7 @@ namespace sogen
             for (uint64_t line = 0; line < height; ++line)
             {
                 const auto to = writes_video ? on_screen(x, y + line) : in_buffer(x, y + line);
-                if (!this->emu.try_write_memory(to, pixels.data() + line * row_size, static_cast<size_t>(row_size)))
+                if (!this->try_write_memory(to, pixels.data() + line * row_size, static_cast<size_t>(row_size)))
                 {
                     return uefi::invalid_parameter;
                 }

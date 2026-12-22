@@ -1260,10 +1260,17 @@ namespace sogen
         {
             return;
         }
-        this->events[this->pointer_event].signaled = this->console_pointer.changed;
+        // A program may have closed one of them.
+        const auto show = [this](const uint64_t handle, const bool signaled) {
+            if (const auto entry = this->events.find(handle); entry != this->events.end())
+            {
+                entry->second.signaled = signaled;
+            }
+        };
         const auto& waiting = this->console_keys.keys;
-        this->events[this->key_event].signaled = std::ranges::any_of(waiting, [](const auto& key) { return !key.is_partial(); });
-        this->events[this->extended_key_event].signaled = !waiting.empty();
+        show(this->pointer_event, this->console_pointer.changed);
+        show(this->key_event, std::ranges::any_of(waiting, [](const auto& key) { return !key.is_partial(); }));
+        show(this->extended_key_event, !waiting.empty());
     }
 
     void uefi_emulator::impl::start_pointer()

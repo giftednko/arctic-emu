@@ -1,4 +1,5 @@
 #include "uefi_device_path.hpp"
+#include "uefi_layout.hpp"
 
 #include <algorithm>
 #include <array>
@@ -581,6 +582,24 @@ namespace sogen::uefi
         auto node = make_node(media, file_path, header_size + (text.size() + 1) * sizeof(char16_t));
         std::memcpy(node.data() + header_size, text.data(), text.size() * sizeof(char16_t));
         return node;
+    }
+
+    bool is_device_path(std::span<const std::byte> data)
+    {
+        while (data.size() >= header_size)
+        {
+            const auto length = std::to_integer<size_t>(data[2]) | std::to_integer<size_t>(data[3]) << 8;
+            if (length < header_size || length > data.size())
+            {
+                return false;
+            }
+            if (data[0] == std::byte{device_path::type_end} && data[1] == std::byte{device_path::subtype_end_entire})
+            {
+                return true;
+            }
+            data = data.subspan(length);
+        }
+        return false;
     }
 
     std::vector<std::byte> text_to_device_path(const std::u16string_view text)

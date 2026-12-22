@@ -20,7 +20,7 @@
 // The members of the firmware in their order. The compiler asks for one that is new.
 #define MEMBERS_OF_FIRMWARE                                                                                                                \
     owner_, emu_, memory_, log_, settings_, callbacks_, ram_base_, ram_top_, host_memory_, map_key_, regions_, pool_, pool_chunks_,        \
-        free_blocks_, moved_ranges_, converts_pointers_, serves_system_, services_, service_at_, boot_stubs_, runtime_stubs_,              \
+        free_blocks_, moved_ranges_, converts_pointers_, uses_page_tables_, services_, service_at_, boot_stubs_, runtime_stubs_,           \
         return_stub_, calls_, call_counts_, frames_, interrupted_, system_table_, boot_services_, runtime_services_,                       \
         configuration_tables_, configuration_table_count_, platform_tables_, logo_table_, boot_times_, first_moment_, apic_, io_apic_,     \
         input_, timed_inputs_, next_input_, next_input_by_time_, inputs_begun_, begun_early_, waits_for_input_, console_keys_,             \
@@ -40,7 +40,7 @@
         logo_fingerprint_, image_records_, image_record_table_, hash_children_, begun_digests_, image_security_, own_file_authentication_, \
         volume_, files_, free_file_objects_, file_services_, disk_, block_devices_, block_services_, disk_services_, block_services2_,     \
         disk_services2_, last_owner_read_, console_out_, text_state_, text_modes_, text_mode_, text_display_mode_, text_cursor_,           \
-        console_in_, keyboard_handle_, key_event_, extended_key_event_, pointer_event_, frame_buffer_, display_handle_,                    \
+        console_in_, own_image_, keyboard_handle_, key_event_, extended_key_event_, pointer_event_, frame_buffer_, display_handle_,        \
         graphics_protocol_, graphics_mode_, graphics_information_, display_mode_, display_users_, unfinished_, stretch_is_over_,           \
         told_place_, in_stretch_, paused_, incomplete_, names_from_state_, program_fingerprint_, next_state_, should_stop_,                \
         exited_boot_services_, announced_exit_, exit_status_, stop_reason_, executed_, was_reset_, watch_hooks_
@@ -581,7 +581,7 @@ namespace sogen
              this->monotonic_count, this->random_state, this->run_time, this->idled, this->read_time, this->first_moment);
         part("the calls into the program", this->frames, this->interrupted, this->writer);
         part("the memory map", this->map_key, this->regions, this->pool, this->pool_chunks, this->free_blocks, this->moved_ranges,
-             this->converts_pointers, this->serves_system);
+             this->converts_pointers, this->uses_page_tables);
         part("the handles", this->handle_order, this->handles, this->protocol_notifies, this->opens, this->handle_changes,
              this->change_count);
         part("the events", this->events, this->timer_in_service, this->task_priority, this->pending_notifications);
@@ -640,7 +640,7 @@ namespace sogen
              this->platform_tables, this->boot_times, this->pci_protocols, this->base_code, this->child_tables, this->child_bindings,
              this->address_settings, this->network_handle, this->device_memory_base, this->pci_memory_base, this->register_ranges,
              this->device_ports, this->names_of_functions, this->boot_device, this->partition, this->boot_file_system,
-             this->boot_open_volume, this->volume, this->file_services, this->keys_fingerprint, this->logo_fingerprint,
+             this->boot_open_volume, this->own_image, this->volume, this->file_services, this->keys_fingerprint, this->logo_fingerprint,
              this->image_security, this->own_file_authentication, this->block_devices, this->block_services, this->disk_services,
              this->block_services2, this->disk_services2, this->console_out, this->text_state, this->console_in, this->keyboard_handle,
              this->display_handle, this->key_event, this->extended_key_event, this->pointer_event, this->frame_buffer,
@@ -768,7 +768,7 @@ namespace sogen
               this->disk_services2,     this->console_out,       this->text_state,       this->console_in,           this->key_event,
               this->extended_key_event, this->pointer_event,     this->platform_tables,  this->boot_times,           this->frame_buffer,
               this->pci_memory_base,    this->graphics_protocol, this->graphics_mode,    this->graphics_information, this->image_security,
-              this->image_table})
+              this->image_table,        this->own_image})
         {
             firmware.add(address);
         }
@@ -794,7 +794,7 @@ namespace sogen
             .disk_free_megabytes = this->settings.disk_free_megabytes,
             .display = this->settings.display,
             .network = this->settings.network,
-            .image = utf8_path_string(this->settings.image.filename()),
+            .image = utf8_path_string(this->given_file().filename()),
             .load_options = this->settings.load_options,
             .image_fingerprint = this->program_fingerprint,
             .keys_fingerprint = this->keys_fingerprint,

@@ -15,10 +15,10 @@ arctic.exe [--esp <directory>] [--data-partition] [--ntfs] [--disk-free <MiB>] [
            [--watch-also <register>+<offset>] [--watch-text <register>+<offset>+<offset>...]
            [--stop-at-watch] [--sample <instructions>]
            [--save-state <file>] [--save-state-at <instructions>] [--load-state <file>]
-           [--max-instructions <instructions>] [-s] <image.efi>
+           [--max-instructions <instructions>] [-s] <image.efi or image of a disk>
 ```
 
-An argument that names an EFI image selects the firmware by itself; `--efi` or the environment variable
+An argument that names an EFI image, or the image of a disk, selects the firmware by itself; `--efi` or the environment variable
 `EMULATOR_UEFI=1` select it outright. The image is loaded as the firmware loads a boot option, handed the system
 table, and run until it returns, calls `Exit`, resets the machine or cannot go on. What it prints through the
 console protocol is printed, and is on the machine's display. Every call of a service is logged (`UEFI BootServices.LoadImage called from
@@ -46,6 +46,15 @@ system that lives there and writes - a paging file, profiles, logs. And `--disk 
 time - a second start in place of a first one again. The directory is still given: it says where on the
 partition the boot program is. The file is only read; to keep what this run writes, dump the disk to another
 file.
+
+The disk may also be one of another machine: the image of a drive, or the ISO file of a system. Named in place of
+the EFI image - `arctic.exe linux.iso` -, or with `--disk` and no image, it is started from as a PC starts from a
+stick it is written to: by `\EFI\BOOT\BOOTX64.EFI` on its EFI system partition. Where that is the disk says itself:
+in a GUID partition table, which counts where the boot record says that there is one, with its second copy where the
+first is damaged; in the boot record's own four entries; or in the boot catalog of a CD (El Torito), by its entry for
+machines with EFI. The partition is read as FAT12, FAT16 or FAT32, whichever it is by the number of its clusters. A
+disk without partitions, a partition without a FAT file system and one without that program are each refused with
+what is missing. The machine has it as a drive with sectors of 512 bytes on its SATA controller, not as a CD.
 
 The variables of the firmware last as long as the run. With `--variables <file>` those that are not volatile are
 read from the file at the start and written to it whenever one changes, and the file is made if it is not there: a
@@ -183,27 +192,32 @@ error of the run. Each image has five minutes of the machine's time to stop the 
 
 - The system table with the firmware's vendor and revision, the console handles and the two service tables; the
   three tables carry their signature, the revision of the specification (2.10) and their CRC32.
-- The boot services: memory (`AllocatePages` from the top down as firmware does, `AllocatePool`, `GetMemoryMap`
-  with a map key that changes with the map), events and timers, the handle database with every protocol service,
-  `LoadImage` from memory or from the device its path leads to - through the file system or the loader a program
-  has installed there, or put its own functions into, as well -, `StartImage`, `Exit`, `UnloadImage`, `ExitBootServices`,
+- The boot services: memory (`AllocatePages` from the top down as firmware does, `AllocatePool`, `GetMemoryMap` with a
+  map key that changes with the map), events and timers, the handle database with every protocol service, `LoadImage`
+  from memory or from the device its path leads to - through the file system or the loader a program has installed
+  there, or put its own functions into, as well -, `StartImage`, `Exit`, `UnloadImage`, `ExitBootServices`,
   `InstallConfigurationTable`, and the small ones (`Stall`, `CalculateCrc32`, `CopyMem`, `SetMem`, the monotonic
   count). The groups of events are signalled that are the firmware's to signal: before and at the exit from the boot
-  services, at a change of the memory map, for a new configuration table and before a reset.
+  services, at a change of the memory map, for a new configuration table and before a reset. A service has the
+  statuses the specification gives it, also `EFI_OUT_OF_RESOURCES` on a machine whose memory is used up, and what is
+  closed, uninstalled or unloaded gives its memory back.
+- An image of the firmware's own, which has the services in it: the parent of the images its boot manager starts, and
+  the agent that has open what `HandleProtocol` gives out.
 - A watchdog, which a program has five minutes to stop, as a boot option has, and which it can set itself. When it is
   not stopped in time, it ends the run and says so. It is looked at when a service is called.
 - The driver model: the firmware knows who has a protocol of a handle open, for which controller and how
   (`OpenProtocol` with every attribute, `CloseProtocol`, `OpenProtocolInformation`), brings the drivers a program
-  has installed to the controllers they support (`ConnectController`, by the caller's list, the platform's and the
-  bus's overrides, and the version of the driver binding) and stops them again (`DisconnectController`, an open that
-  wants the protocol alone, a protocol that is taken away or replaced). A protocol whose driver does not let go of it
-  stays. What an image installed while it ran is connected when it is over. The devices of the firmware's own have
-  no driver binding: their protocols are there from the start.
+  has installed to the controllers they support (`ConnectController`, by the caller's list, the overrides of the
+  platform, of a family of drivers and of the bus, and the version of the driver binding) and stops them again
+  (`DisconnectController`, an open that wants the protocol alone, a protocol that is taken away or replaced). A
+  protocol whose driver does not let go of it stays. What an image installed while it ran is connected when it is over.
+  The devices of the firmware's own have no driver binding: their protocols are there from the start.
 - The runtime services: the time of the host, or the one a program sets, variables (`GetVariable`,
-  `GetNextVariableName`, `SetVariable`, `QueryVariableInfo`), `SetVirtualAddressMap`, which moves the services, their tables and
-  the addresses in the images of runtime drivers to where the system has them, and `ResetSystem`, which ends the run
-  and hands on what the program said of it. A configuration table tells a system which runtime services there are: all
-  but the wakeup time.
+  `GetNextVariableName`, `SetVariable`, `QueryVariableInfo`), `SetVirtualAddressMap`, which moves the services, their
+  tables and the addresses in the images of runtime drivers to where the system has them - unless the map leaves out
+  memory of the runtime services (`EFI_NO_MAPPING`) or has an address for memory there is not (`EFI_NOT_FOUND`), and
+  then nothing has changed -, and `ResetSystem`, which ends the run and hands on what the program said of it. A
+  configuration table tells a system which runtime services there are: all but the wakeup time.
 - Capsules (`UpdateCapsule`, `QueryCapsuleCapabilities`) that a system leaves for itself over a warm reset
   (`CAPSULE_FLAGS_POPULATE_SYSTEM_TABLE`), up to 16 MiB of them, from the blocks their list names. With `--restarts` the
   machine that starts again has them in memory of the runtime services, under the identifier of each kind in the
@@ -231,7 +245,7 @@ error of the run. Each image has five minutes of the machine's time to stop the 
 - Files, through the file protocol: read, made, written, cut off, renamed, moved, given attributes and deleted,
   each by its long or its short name, with the volume's label and free space. A file that is written is on the
   disk's sectors at once, and sectors that are written are in the file. A disk of `--disk` whose partition is not
-  FAT32 has the files of the directory instead, and those to be read only. `OpenEx`, `ReadEx`, `WriteEx` and `FlushEx`
+  FAT has the files of the directory instead, and those to be read only. `OpenEx`, `ReadEx`, `WriteEx` and `FlushEx`
   do the same at once and signal the event of their token. The files are read from the disk itself:
   functions a program puts into Block I/O are not asked.
 - A firmware's library: device paths put together and taken apart, their texts both ways
@@ -256,7 +270,7 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   full. It has 80 by 25 characters, or as many as fit: at 1024 by 768 pixels also 100 by 31 and 128 by 40. The font has
   Latin and its supplement, and the lines, blocks, triangles and arrows the specification asks for; `TestString` and
   `OutputString` say so when a program wants others.
-- Block I/O and disk I/O on the whole disk and on its partition, each a device with its device path, and the second
+- Block I/O and disk I/O on the whole disk and on its partitions, each a device with its device path, and the second
   revision of both, which signals the event of a token. A request is over when its service returns. The disk says what
   it is (`DiskInfo`), and the partition has its entry of the table of partitions (`PartitionInfo`).
 - The PCI bus for drivers: a handle for the root bridge (`PciRootBridgeIo`) and one for each function of the bus
@@ -268,12 +282,14 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   (`HiiPackageList`) when it is loaded.
 - Variables: `BootCurrent`, `BootOrder` and the boot option `Boot0000` they name, which leads to the image of the
   command line, the consoles in use (`ConIn`, `ConOut`, `ErrOut`) and those there are (`ConInDev` and so on), each the
-  device path of the keyboard or the display, `Timeout`, `PlatformLang`, `PlatformLangCodes`, `OsIndicationsSupported`,
-  and those of secure boot, which has a section of its own below. `SetVariable` holds a write to the rules of the
-  specification: the attributes a variable can have and those it has, the names under the firmware's own
-  identifiers, 64 KiB for a variable and 256 KiB for all of a kind, volatile or not - its name and the nonce and the
-  authority an authenticated one is kept with count like its value -, and once the boot services are left no write of
-  a variable that is volatile and no new one that is not there at runtime.
+  device path of the keyboard or the display, `Timeout`, `PlatformLang`, `PlatformLangCodes`,
+  `OsIndicationsSupported`, and those of secure boot, which has a section of its own below. `SetVariable` holds a
+  write to the rules of the specification: the attributes a variable can have and those it has, the names under the
+  firmware's own identifiers with the attributes, the size and the form each of them has there - a `Boot####` is a
+  load option with a device path that has an end, a `BootOrder` a list of whole numbers -, 64 KiB for a variable and
+  256 KiB for all of a kind, volatile or not - its name and the nonce and the authority an authenticated one is kept
+  with count like its value -, and once the boot services are left no write of a variable that is volatile and no new
+  one that is not there at runtime.
 - The processor in long mode and ring 0 with paging on: the firmware's page tables map the first 4 GiB to
   themselves in 2 MiB pages, and tables a program makes itself are obeyed once it loads them into CR3, which is
   what a loader does before it runs at addresses of its own. Flat segments and a table of interrupt handlers of
@@ -436,6 +452,11 @@ higher task priority level comes while one of a lower level works; the program h
 afterwards. A level that is kept out comes with `RestoreTPL`, the highest level is without interrupts, and `HLT` ends with
 the next tick. A program that loads an interrupt table without that gate, or puts one of its own in its place, has the tick
 no more: its timers come due when it asks for an event or waits. `ExitBootServices` ends the tick and turns interrupts off.
+
+The interrupts of a device a program has set up itself - the local APIC's timer, the event timer, a device of the PCI
+bus - come on time as well, while the program computes and while `Stall` and `WaitForEvent` wait, where the caller has
+interrupts on. The handler of one can signal the event the program waits for. Where the caller has them off, one that
+waited is there once it turns them on.
 
 The machine's time is what the devices and the time stamp counter (3 GHz) count and what the time of day goes by. It
 is the firmware's clock, and
@@ -883,8 +904,15 @@ nothing for an hour is found to be checking a registry hive of 200 MB, and not t
 instructions of `--sample`, `--watch-after` and `--max-instructions` are those the processor was given the time
 for: a processor that is halted uses the count up without running any, as the time it waits is over at once.
 
-The tables are ordinary memory of the machine and the services are addresses in it, so a hook works as it does on
-a PC: the program's function is called by whoever calls the service, and calls the firmware's.
+The tables are ordinary memory of the machine and the services are addresses in it, so a hook works as it does on a
+PC: the program's function is called by whoever calls the service, and calls the firmware's. A hook in the code of a
+service works too: each begins with two instructions of 9 and 7 bytes that do nothing, and a program that moves them
+into a trampoline of its own and jumps back behind them has the service as before.
+
+What a service is given it finds where the caller's page tables have it: the arguments, the buffers they lead to and
+the stack, before `ExitBootServices` as behind it, and for the guest of a hypervisor behind the hypervisor's tables
+too. An address no page is mapped at ends the run with a message, where a PC would have a page fault, or an exit to
+the hypervisor whose tables lack the page; once the boot services are left it is `EFI_INVALID_PARAMETER`.
 
 ## A machine that is put away and gone on with
 
@@ -969,6 +997,10 @@ gets another meaning and stays of the same type.
   and does not write the card's memory of settings (`NvData`). `PxeBaseCode` has no IPv6, no servers that are looked for
   besides the one the address came with (`Discover`), and no boot integrity services; of `Mtftp` it has what reads, by TFTP,
   and nothing that writes, lists a directory or takes a file that is sent to many at once.
+- Of disks: the machine has one, and a CD is a drive to it, without the sectors of 2048 bytes a CD has. Every partition
+  has a handle with Block I/O and its entry of the table, but the simple file system is on the one the machine starts
+  from alone, and FAT is all the firmware reads: no ISO 9660, no UDF, no NTFS. The partitions inside an extended one are
+  not looked for.
 - Of the boot manager: options lead to the partition the machine starts from and to a device that loads its program
   itself, as the network card does, and `OsRecovery####` and `Key####`
   are kept and not acted on. A reset leaves nothing of the memory, also a warm one, but the capsules a system has handed
@@ -976,6 +1008,10 @@ gets another meaning and stays of the same type.
 - No capsules for the firmware itself, which has nothing they could replace: they are `EFI_UNSUPPORTED`, and there is no
   table of what could be brought up to date (`EFI_SYSTEM_RESOURCE_TABLE`). There is no table of conformance profiles either,
   which means the whole of what the specification asks for.
+- Of the services: `SetWatchdogTimer` takes every code, also those the specification keeps for the firmware, as EDK II
+  does. The boot services still answer a program that calls them after `ExitBootServices`, and the summary tells of
+  it. A guest of a program's hypervisor that waits in `Stall` or `WaitForEvent` gets no interrupts of the machine's
+  devices meanwhile.
 - No set-up pages: the database of the human interface keeps packages of forms, images and fonts and hands them out
   again, but nothing shows them, and there is no protocol for the settings behind them.
 - The display is a frame buffer and the firmware's protocol for it, and no device of the PCI bus: no display
@@ -1425,6 +1461,13 @@ signatures the tests make for good. By hand, the firmware was also given what wa
 of a Windows 11 for `db` and `dbx` are accepted with the certificates of Microsoft's key exchange keys enrolled, and
 not with one byte changed or without the append they were signed for; and Windows' boot manager is authorized by the
 certificate it is signed under, and refused once the update that revokes that certificate is applied.
+
+The disks of other machines are made in the tests, by the specifications of their tables: a boot record, a GUID
+partition table whole and with its first copy damaged, and a CD with and without a boot record, each with a volume of
+FAT12 or FAT16 behind other data. From each the machine starts `efi-test-disk.efi`, which reads the table with a reader
+of its own and holds the paths, the descriptions and the sectors of all partitions to it, and `efi-test-files.efi`,
+which makes, grows, renames and deletes files and finds them again by the clusters of the volume; and the file with the
+image is byte for byte what it was.
 
 The disk was also held to readers not written here: 7-Zip reads the partition table and the FAT32 volume of a
 dumped disk and extracts its files, long names and all, byte for byte as they are on the host, and the Windows

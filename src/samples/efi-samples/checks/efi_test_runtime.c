@@ -99,6 +99,24 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     VOID* unconverted = (VOID*)runtime;
     const EFI_STATUS outside = runtime->ConvertPointer(0, &unconverted);
     const EFI_STATUS wrong = runtime->SetVirtualAddressMap(size, each, version + 1, (EFI_MEMORY_DESCRIPTOR*)g_map);
+    // One range of the runtime services without an address, and an address for memory the machine does not have.
+    EFI_MEMORY_DESCRIPTOR* some = (EFI_MEMORY_DESCRIPTOR*)g_map;
+    while ((some->Attribute & EFI_MEMORY_RUNTIME) == 0)
+    {
+        some = (EFI_MEMORY_DESCRIPTOR*)((UINT8*)some + each);
+    }
+    const UINT64 its_address = some->VirtualStart;
+    some->VirtualStart = 0;
+    const EFI_STATUS without = runtime->SetVirtualAddressMap(size, each, version, (EFI_MEMORY_DESCRIPTOR*)g_map);
+    some->VirtualStart = its_address;
+    EFI_MEMORY_DESCRIPTOR* const behind = (EFI_MEMORY_DESCRIPTOR*)(g_map + size);
+    behind->Type = EfiRuntimeServicesData;
+    behind->PhysicalStart = 1ULL << 46;
+    behind->VirtualStart = g_everything + behind->PhysicalStart;
+    behind->NumberOfPages = 1;
+    behind->Attribute = EFI_MEMORY_RUNTIME;
+    const EFI_STATUS nowhere = runtime->SetVirtualAddressMap(size + each, each, version, (EFI_MEMORY_DESCRIPTOR*)g_map);
+    const BOOLEAN untouched = g_system->RuntimeServices == runtime && g_pointer == NULL;
     // The map too is where the system has it.
     const EFI_STATUS moved = runtime->SetVirtualAddressMap(size, each, version, (EFI_MEMORY_DESCRIPTOR*)(g_everything + (UINT64)g_map));
     const EFI_STATUS again = runtime->SetVirtualAddressMap(size, each, version, (EFI_MEMORY_DESCRIPTOR*)g_map);
@@ -160,6 +178,8 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
           L"the exit is told of once in front of it, and then by the levels of the events");
     check(early == EFI_UNSUPPORTED && left == EFI_SUCCESS && wrong == EFI_INVALID_PARAMETER,
           L"SetVirtualAddressMap is for a system that has left the boot services, and for a map it knows");
+    check(without == EFI_NO_MAPPING && nowhere == EFI_NOT_FOUND && untouched,
+          L"a map has to have an address for all the memory of the runtime services, and for none there is not");
     check(moved == EFI_SUCCESS && again == EFI_UNSUPPORTED, L"a system names its addresses once");
     check(outside == EFI_UNSUPPORTED && g_converted == EFI_SUCCESS && (UINT64)g_pointer == g_everything + (UINT64)runtime,
           L"ConvertPointer gives the new address while the change is told of, and only then");

@@ -89,7 +89,7 @@ namespace sogen
             const auto piece = place + data_table + i * sizeof(ip4::fragment);
             const auto [length, padding, buffer] = this->read<ip4::fragment>(piece);
             const auto part = std::min<size_t>(length, data.size() - taken);
-            this->emu.write_memory(buffer, data.data() + taken, part);
+            this->write_memory(buffer, data.data() + taken, part);
             this->write(piece + offsetof(ip4::fragment, length), static_cast<uint32_t>(part));
             taken += part;
         }

@@ -20,7 +20,7 @@ namespace sogen
                 return std::nullopt;
             }
             std::vector<uint8_t> data(static_cast<size_t>(size));
-            if (size != 0 && !firmware.emu.try_read_memory(address, data.data(), data.size()))
+            if (size != 0 && !firmware.try_read_memory(address, data.data(), data.size()))
             {
                 return std::nullopt;
             }
@@ -63,10 +63,10 @@ namespace sogen
             program_lists result{};
             uint64_t total{};
             uint64_t list{};
-            for (auto pointer = pointers; pointers != 0 && firmware.try_read(pointer, list) && list != 0; pointer += sizeof(list))
+            for (auto pointer = pointers; pointers != 0 && firmware.try_read_memory(pointer, &list, sizeof(list)) && list != 0; pointer += sizeof(list))
             {
                 uint32_t size{};
-                const auto has_size = firmware.try_read(list + uefi::signature_list::list_size, size);
+                const auto has_size = firmware.try_read_memory(list + uefi::signature_list::list_size, &size, sizeof(size));
                 total += size;
                 auto data = has_size && total <= most_bytes ? read_octets(firmware, list, size) : std::nullopt;
                 const auto signatures = data ? uefi::read_signatures(*data) : std::nullopt;

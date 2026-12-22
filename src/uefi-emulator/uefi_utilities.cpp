@@ -43,7 +43,7 @@ namespace sogen
                 }
                 const auto start = nodes.size();
                 nodes.resize(start + length);
-                if (!firmware.emu.try_read_memory(node, nodes.data() + start, length))
+                if (!firmware.try_read_memory(node, nodes.data() + start, length))
                 {
                     return std::nullopt;
                 }
@@ -182,7 +182,7 @@ namespace sogen
             if (c.arg(1) != 0)
             {
                 std::vector<std::byte> node(this->read<uint16_t>(c.arg(1) + 2));
-                this->emu.read_memory(c.arg(1), node.data(), node.size());
+                this->read_memory(c.arg(1), node.data(), node.size());
                 append(nodes, node);
             }
             return give_path(*this, std::move(nodes));
@@ -252,7 +252,7 @@ namespace sogen
                 return uint64_t{0};
             }
             std::vector<std::byte> node(length);
-            this->emu.read_memory(c.arg(0), node.data(), node.size());
+            this->read_memory(c.arg(0), node.data(), node.size());
             return give_text(*this, uefi::device_node_to_text(node));
         };
         texts["ConvertDevicePathToText"] = [this](call& c) {
@@ -476,6 +476,9 @@ namespace sogen
 
         // --[ What the disk's partition is, for who looks for its kind ]---------------------------------------------
 
-        this->install_protocol(this->boot_device, this->disk->partition_type(), 0);
+        if (const auto& own = this->disk->system_partition(); own.kind == uefi::partition::table::gpt)
+        {
+            this->install_protocol(this->boot_device, own.type, 0);
+        }
     }
 }

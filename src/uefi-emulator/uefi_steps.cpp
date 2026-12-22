@@ -79,9 +79,11 @@ namespace sogen
     void uefi_emulator::impl::take(const addresses_converted& /*step*/, const steps& /*then*/, uint64_t /*returned*/)
     {
         this->converts_pointers = false;
-        this->serves_system = false;
-        this->move_runtime_drivers();
-        this->move_tables();
+        {
+            const auto physical = this->reach_through_page_tables(false);
+            this->move_runtime_drivers();
+            this->move_tables();
+        }
         this->finish_service(uefi::success);
     }
 

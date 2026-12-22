@@ -138,11 +138,14 @@ static EFI_STATUS delete (EFI_FILE_PROTOCOL* file)
     return ((DELETE_FILE)file->Delete)(file);
 }
 
-// --[ The volume by its sectors: Microsoft's FAT32 specification ]---------------------------------------------------------------
+// --[ The volume by its sectors: Microsoft's FAT specification ]-----------------------------------------------------------------
 
 static EFI_BLOCK_IO_PROTOCOL* g_blocks;
 static UINT8 g_boot[SECTOR];
 static UINT8 g_sector[SECTOR];
+static UINT32 g_entry_bits;
+static UINT32 g_table_sectors;
+static UINT32 g_root_sectors;
 
 static UINT32 number(const UINT8* bytes, UINTN size)
 {
@@ -154,47 +157,87 @@ static UINT32 number(const UINT8* bytes, UINTN size)
     return value;
 }
 
+static VOID read_sector(UINT64 sector, UINT8* data)
+{
+    g_blocks->ReadBlocks(g_blocks, g_blocks->Media->MediaId, sector, SECTOR, data);
+}
+
+// The number of its clusters alone says how wide the entries of a volume's table are.
+static VOID read_volume(VOID)
+{
+    read_sector(0, g_boot);
+    const UINT32 sectors = number(g_boot + 19, 2) != 0 ? number(g_boot + 19, 2) : number(g_boot + 32, 4);
+    g_table_sectors = number(g_boot + 22, 2) != 0 ? number(g_boot + 22, 2) : number(g_boot + 36, 4);
+    g_root_sectors = (number(g_boot + 17, 2) * 32 + SECTOR - 1) / SECTOR;
+    const UINT32 clusters = (sectors - number(g_boot + 14, 2) - g_boot[16] * g_table_sectors - g_root_sectors) / g_boot[13];
+    g_entry_bits = clusters < 4085 ? 12 : clusters < 65525 ? 16 : 32;
+}
+
 static UINT64 sector_of(UINT32 cluster)
 {
-    return number(g_boot + 14, 2) + (UINT64)g_boot[16] * number(g_boot + 36, 4) + (UINT64)(cluster - 2) * g_boot[13];
+    return number(g_boot + 14, 2) + (UINT64)g_boot[16] * g_table_sectors + g_root_sectors + (UINT64)(cluster - 2) * g_boot[13];
 }
 
 static UINT32 next_cluster(UINT32 cluster, UINT32 table)
 {
-    static UINT8 entries[SECTOR];
-    g_blocks->ReadBlocks(g_blocks, g_blocks->Media->MediaId,
-                         number(g_boot + 14, 2) + (UINT64)table * number(g_boot + 36, 4) + cluster / 128, SECTOR, entries);
-    return number(entries + (cluster % 128) * 4, 4) & 0x0FFFFFFF;
+    static UINT8 entries[2 * SECTOR];
+    const UINT32 place = cluster * g_entry_bits / 8;
+    const UINT64 sector = number(g_boot + 14, 2) + (UINT64)table * g_table_sectors + place / SECTOR;
+    read_sector(sector, entries);
+    read_sector(sector + 1, entries + SECTOR);
+    const UINT8* entry = entries + place % SECTOR;
+    if (g_entry_bits == 12)
+    {
+        return (number(entry, 2) >> (cluster % 2 * 4)) & 0xFFF;
+    }
+    return g_entry_bits == 16 ? number(entry, 2) : number(entry, 4) & 0x0FFFFFFF;
 }
 
-// The entry of a file of the root by its 8.3 name, which leaves its bytes in the last sector that was read.
-static const UINT8* find_on_disk(const char* name)
+static BOOLEAN is_end(UINT32 cluster)
 {
-    for (UINT32 cluster = number(g_boot + 44, 4); cluster < 0x0FFFFFF8; cluster = next_cluster(cluster, 0))
+    return (cluster | 0xF0000007 | (0xFFFFFFFFU << (g_entry_bits == 32 ? 28 : g_entry_bits))) == 0xFFFFFFFF;
+}
+
+// The entry of a file by its 8.3 name in sectors of a directory, which leaves its bytes in the last sector that was read.
+static const UINT8* find_in(UINT64 first, UINT32 count, const char* name)
+{
+    for (UINT32 i = 0; i < count; ++i)
     {
-        for (UINT32 i = 0; i < g_boot[13]; ++i)
+        read_sector(first + i, g_sector);
+        for (UINTN offset = 0; offset < SECTOR; offset += 32)
         {
-            g_blocks->ReadBlocks(g_blocks, g_blocks->Media->MediaId, sector_of(cluster) + i, SECTOR, g_sector);
-            for (UINTN offset = 0; offset < SECTOR; offset += 32)
+            UINTN same = 0;
+            while (same < 11 && g_sector[offset + same] == (UINT8)name[same])
             {
-                UINTN same = 0;
-                while (same < 11 && g_sector[offset + same] == (UINT8)name[same])
-                {
-                    ++same;
-                }
-                if (same == 11 && (g_sector[offset + 11] & 0x3F) != 0x0F)
-                {
-                    return g_sector + offset;
-                }
+                ++same;
+            }
+            if (same == 11 && (g_sector[offset + 11] & 0x3F) != 0x0F)
+            {
+                return g_sector + offset;
             }
         }
     }
     return NULL;
 }
 
+// The same in the root directory, which has sectors of its own before the clusters where the table is a narrow one.
+static const UINT8* find_on_disk(const char* name)
+{
+    if (g_entry_bits != 32)
+    {
+        return find_in(sector_of(2) - g_root_sectors, g_root_sectors, name);
+    }
+    const UINT8* entry = NULL;
+    for (UINT32 cluster = number(g_boot + 44, 4); !entry && !is_end(cluster); cluster = next_cluster(cluster, 0))
+    {
+        entry = find_in(sector_of(cluster), g_boot[13], name);
+    }
+    return entry;
+}
+
 static VOID check_sectors(EFI_FILE_PROTOCOL* file)
 {
-    g_blocks->ReadBlocks(g_blocks, g_blocks->Media->MediaId, 0, SECTOR, g_boot);
+    read_volume();
     const UINT8* entry = find_on_disk("MADE    TXT");
     const UINT32 size = entry ? number(entry + 28, 4) : 0;
     const UINT32 cluster = entry ? (number(entry + 20, 2) << 16) | number(entry + 26, 2) : 0;
@@ -202,7 +245,7 @@ static VOID check_sectors(EFI_FILE_PROTOCOL* file)
     UINT32 current = cluster;
     for (UINT32 position = 0; same && position < FIRST_SIZE; position += SECTOR)
     {
-        g_blocks->ReadBlocks(g_blocks, g_blocks->Media->MediaId, sector_of(current), SECTOR, g_sector);
+        read_sector(sector_of(current), g_sector);
         for (UINT32 i = 0; i < SECTOR && position + i < FIRST_SIZE; ++i)
         {
             same = same && g_sector[i] == g_pattern[position + i];
@@ -210,9 +253,9 @@ static VOID check_sectors(EFI_FILE_PROTOCOL* file)
         same = same && next_cluster(current, 0) == next_cluster(current, 1);
         current = next_cluster(current, 0);
     }
-    check(same && current >= 0x0FFFFFF8, L"the disk has the file, in the clusters its entry and both tables say");
+    check(same && is_end(current), L"the disk has the file, in the clusters its entry and both tables say");
 
-    g_blocks->ReadBlocks(g_blocks, g_blocks->Media->MediaId, sector_of(cluster), SECTOR, g_sector);
+    read_sector(sector_of(cluster), g_sector);
     g_sector[1] = 0xEE;
     g_blocks->WriteBlocks(g_blocks, g_blocks->Media->MediaId, sector_of(cluster), SECTOR, g_sector);
     check(has(file, 1, g_sector + 1, 1) && put(file, 1, g_pattern + 1, 1) == EFI_SUCCESS,

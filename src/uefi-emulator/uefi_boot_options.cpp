@@ -227,7 +227,7 @@ namespace sogen
 
     void uefi_emulator::impl::start_given_image()
     {
-        if (is_windows_boot_application(this->settings.image))
+        if (!this->starts_from_disk() && is_windows_boot_application(this->settings.image))
         {
             throw std::runtime_error(utf8_path_string(this->settings.image) +
                                      " is a Windows boot application: the Windows Boot Manager starts it, with parameters of its "
@@ -235,7 +235,8 @@ namespace sogen
         }
 
         const auto option = this->option_at(this->manager.given.value(), option_kind::boot);
-        boot_entry entry{.name = utf8_path_string(this->settings.image.filename())};
+        const auto path = this->path_of_given_image();
+        boot_entry entry{.name = uefi::to_utf8(path.substr(path.find_last_of(u'\\') + 1))};
         if (const auto& given = this->settings.load_options; !given.empty())
         {
             const auto text = std::as_bytes(std::span{given.c_str(), given.size() + 1});
@@ -269,11 +270,12 @@ namespace sogen
         }
 
         entry.origin = this->first_image_origin();
-        const auto status = this->start_boot_entry(entry, uefi::read_file(this->settings.image));
+        const auto status = this->start_boot_entry(entry, this->read_given_image());
         if (is_let_in(status) && status != uefi::success)
         {
-            throw std::runtime_error(utf8_path_string(this->settings.image) + " is not an EFI image for x64 (status " + uefi::hex(status) +
-                                     ")");
+            const auto file = utf8_path_string(this->given_file());
+            throw std::runtime_error((this->starts_from_disk() ? "What the disk in " + file + " is started by" : file) +
+                                     " is not an EFI image for x64 (status " + uefi::hex(status) + ")");
         }
     }
 

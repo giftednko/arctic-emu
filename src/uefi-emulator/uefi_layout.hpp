@@ -1362,6 +1362,8 @@ namespace sogen::uefi
         constexpr uint64_t revision = 0x00;
         constexpr uint32_t revision_value = 0x00001000;
         constexpr uint64_t type = 0x04;
+        constexpr uint32_t type_other = 0;
+        constexpr uint32_t type_mbr = 1;
         constexpr uint32_t type_gpt = 2;
         constexpr uint64_t system = 0x08;
         constexpr uint64_t entry = 0x10;
@@ -1431,6 +1433,7 @@ namespace sogen::uefi
         constexpr uint8_t subtype_dns = 0x1F;
         constexpr uint8_t subtype_sata = 0x12;
         constexpr uint8_t subtype_hard_drive = 0x01;
+        constexpr uint8_t subtype_cd_rom = 0x02;
         constexpr uint8_t subtype_file_path = 0x04;
         constexpr uint8_t subtype_end_entire = 0xFF;
     }
@@ -1448,6 +1451,8 @@ namespace sogen::uefi
     constexpr uint32_t timer_relative = 2;
 
     constexpr uint64_t tpl_application = 4;
+    constexpr uint64_t tpl_callback = 8;
+    constexpr uint64_t tpl_notify = 16;
     constexpr uint64_t tpl_high_level = 31;
     // The control word of the x87 and of the vector unit an image starts with (UEFI 2.10, 2.3.4): every exception masked.
     constexpr uint16_t initial_float_control = 0x037F;
@@ -1491,6 +1496,7 @@ namespace sogen::uefi
         constexpr guid simple_file_system{0x964E5B22, 0x6459, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid file_info{0x09576E92, 0x6D3F, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid driver_binding{0x18A031AB, 0xB443, 0x4D1A, {0xA5, 0xC0, 0x0C, 0x09, 0x26, 0x1E, 0x9F, 0x71}};
+        constexpr guid driver_family_override{0xB1EE129E, 0xDA36, 0x4181, {0x91, 0xF8, 0x04, 0xA4, 0x92, 0x37, 0x66, 0xA7}};
         constexpr guid platform_driver_override{0x6B30C738, 0xA391, 0x11D4, {0x9A, 0x3B, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
         constexpr guid bus_specific_driver_override{0x3BC1B285, 0x8A15, 0x4A82, {0xAA, 0xBF, 0x4D, 0x7D, 0x13, 0xFB, 0x32, 0x65}};
         constexpr guid load_file{0x56EC3091, 0x954C, 0x11D2, {0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};

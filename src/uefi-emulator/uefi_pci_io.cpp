@@ -177,7 +177,7 @@ namespace sogen
             uint64_t value{};
             if (writes)
             {
-                this->emu.read_memory(buffer, &value, static_cast<size_t>(unit->size));
+                this->read_memory(buffer, &value, static_cast<size_t>(unit->size));
                 this->access_bus(space, address, unit->size, value);
             }
             else

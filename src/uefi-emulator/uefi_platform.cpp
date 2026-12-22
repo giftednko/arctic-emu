@@ -144,7 +144,7 @@ namespace sogen
             }
             auto described = this->read_root_tables();
             uefi::acpi::table bytes(size);
-            if (!this->emu.try_read_memory(c.arg(1), bytes.data(), bytes.size()))
+            if (!this->try_read_memory(c.arg(1), bytes.data(), bytes.size()))
             {
                 return uefi::invalid_parameter;
             }

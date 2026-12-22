@@ -253,6 +253,32 @@ namespace sogen
         this->write<uint64_t>(this->system_table + uefi::system_table::std_err, this->console_out);
     }
 
+    namespace
+    {
+        // Where a partition is on its disk, and what tells it from another (UEFI 2.10, 10.3.5.1 and 10.3.5.2).
+        void put_partition_node(std::vector<uint8_t>& path, const uefi::partition& partition)
+        {
+            std::vector<uint8_t> body{};
+            put_value<uint32_t>(body, partition.number);
+            put_value<uint64_t>(body, partition.first_sector);
+            put_value<uint64_t>(body, partition.sectors);
+            if (partition.kind == uefi::partition::table::cd)
+            {
+                put_node(path, uefi::device_path::type_media, uefi::device_path::subtype_cd_rom, body);
+                return;
+            }
+
+            constexpr uint8_t of_boot_record = 1;
+            constexpr uint8_t of_guid_table = 2;
+            const auto kind = partition.kind == uefi::partition::table::gpt ? of_guid_table : of_boot_record;
+            put_value(body, kind == of_guid_table ? partition.id : uefi::guid{partition.disk_signature, 0, 0, {}});
+            // The kind of the table and the kind of the signature have the same numbers.
+            body.push_back(kind);
+            body.push_back(kind);
+            put_node(path, uefi::device_path::type_media, uefi::device_path::subtype_hard_drive, body);
+        }
+    }
+
     std::filesystem::path uefi::served_directory(const uefi_settings& settings)
     {
         auto directory = settings.system_partition;
@@ -276,8 +302,11 @@ namespace sogen
 
     void uefi_emulator::impl::build_boot_device()
     {
-        this->partition = uefi::served_directory(this->settings);
-        this->settings.image = std::filesystem::absolute(this->settings.image).lexically_normal();
+        this->partition = this->starts_from_disk() ? this->settings.disk_image : uefi::served_directory(this->settings);
+        if (!this->starts_from_disk())
+        {
+            this->settings.image = std::filesystem::absolute(this->settings.image).lexically_normal();
+        }
 
         constexpr uefi::guid partition_id{0x6A1B3C2D, 0x4E5F, 0x4A6B, {0x8C, 0x7D, 0x9E, 0x0F, 0x1A, 0x2B, 0x3C, 0x4D}};
         if (!this->disk)
@@ -288,8 +317,7 @@ namespace sogen
                              : std::make_unique<uefi::virtual_disk>(this->settings.disk_image);
         }
 
-        // PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)/HD(1,GPT,...): the first partition of a disk on the chipset's
-        // SATA controller.
+        // PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)/HD(1,GPT,...): a partition of a disk on the chipset's SATA controller.
         std::vector<uint8_t> path{};
         std::vector<uint8_t> body{};
         put_value<uint32_t>(body, 0x0A0341D0);
@@ -316,25 +344,32 @@ namespace sogen
         this->install_protocol(disk_handle, uefi::guids::device_path, disk_device_path);
         this->add_block_device(disk_handle, 0, this->disk->sectors(), false);
 
-        body.clear();
-        put_value<uint32_t>(body, 1);
-        put_value<uint64_t>(body, uefi::virtual_disk::partition_start);
-        put_value<uint64_t>(body, this->disk->partition_sectors());
-        put_value(body, partition_id);
-        body.push_back(2);
-        body.push_back(2);
-        put_node(path, uefi::device_path::type_media, uefi::device_path::subtype_hard_drive, body);
-        put_node(path, uefi::device_path::type_end, uefi::device_path::subtype_end_entire, {});
-
-        const auto device_path = this->allocate_firmware(path.size());
-        this->emu.write_memory(device_path, path.data(), path.size());
-
         this->build_file_system();
-        this->boot_device = 0;
-        this->install_protocol(this->boot_device, uefi::guids::device_path, device_path);
-        this->install_protocol(this->boot_device, uefi::guids::simple_file_system, this->boot_file_system);
-        this->add_block_device(this->boot_device, uefi::virtual_disk::partition_start, this->disk->partition_sectors(), true);
-        this->describe_partition();
+        const auto add_partition = [&](const uefi::partition& own) {
+            auto own_path = path;
+            put_partition_node(own_path, own);
+            put_node(own_path, uefi::device_path::type_end, uefi::device_path::subtype_end_entire, {});
+            const auto device_path = this->allocate_firmware(own_path.size());
+            this->emu.write_memory(device_path, own_path.data(), own_path.size());
+
+            uint64_t handle{};
+            this->install_protocol(handle, uefi::guids::device_path, device_path);
+            if (&own == &this->disk->system_partition())
+            {
+                this->install_protocol(handle, uefi::guids::simple_file_system, this->boot_file_system);
+            }
+            this->add_block_device(handle, own.first_sector, own.sectors, true);
+            this->describe_partition(handle, own);
+            return handle;
+        };
+        this->boot_device = add_partition(this->disk->system_partition());
+        for (const auto& other : this->disk->partitions())
+        {
+            if (&other != &this->disk->system_partition())
+            {
+                add_partition(other);
+            }
+        }
         this->log.info("UEFI: the system partition is %s\n", utf8_path_string(this->partition).c_str());
     }
 }

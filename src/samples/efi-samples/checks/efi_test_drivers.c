@@ -16,6 +16,21 @@ typedef struct
     EFI_STATUS(EFIAPI* GetDriver)(VOID* This, EFI_HANDLE* driver);
 } BUS_OVERRIDE;
 
+typedef struct
+{
+    EFI_STATUS(EFIAPI* GetDriver)(VOID* This, EFI_HANDLE controller, EFI_HANDLE* driver);
+    VOID* GetDriverPath;
+    VOID* DriverLoaded;
+} PLATFORM_OVERRIDE;
+
+typedef struct FAMILY_OVERRIDE FAMILY_OVERRIDE;
+
+struct FAMILY_OVERRIDE
+{
+    UINT32(EFIAPI* GetVersion)(FAMILY_OVERRIDE* This);
+    UINT32 Version;
+};
+
 typedef EFI_STATUS(EFIAPI* INFORMATION)(EFI_HANDLE handle, EFI_GUID* protocol, OPEN_ENTRY** entries, UINTN* count);
 typedef EFI_STATUS(EFIAPI* DISCONNECT)(EFI_HANDLE controller, EFI_HANDLE driver, EFI_HANDLE child);
 typedef EFI_STATUS(EFIAPI* REINSTALL)(EFI_HANDLE handle, EFI_GUID* protocol, VOID* old, VOID* replacement);
@@ -25,6 +40,8 @@ typedef EFI_STATUS(EFIAPI* REINSTALL)(EFI_HANDLE handle, EFI_GUID* protocol, VOI
 #define DEVICE_ERROR    (EFI_ERROR_BIT | 7)
 
 static EFI_GUID g_bus_id = {0x3BC1B285, 0x8A15, 0x4A82, {0xAA, 0xBF, 0x4D, 0x7D, 0x13, 0xFB, 0x32, 0x65}};
+static EFI_GUID g_platform_id = {0x6B30C738, 0xA391, 0x11D4, {0x9A, 0x3B, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
+static EFI_GUID g_family_id = {0xB1EE129E, 0xDA36, 0x4181, {0x91, 0xF8, 0x04, 0xA4, 0x92, 0x37, 0x66, 0xA7}};
 static EFI_GUID g_device_id = {0x7B1D6A01, 0x1111, 0x4222, {0x83, 0x33, 1, 2, 3, 4, 5, 6}};
 static EFI_GUID g_child_id = {0x7B1D6A02, 0x1111, 0x4222, {0x83, 0x33, 1, 2, 3, 4, 5, 6}};
 
@@ -157,6 +174,24 @@ static EFI_STATUS EFIAPI name_driver(VOID* This, EFI_HANDLE* driver)
     return EFI_NOT_FOUND;
 }
 
+static EFI_HANDLE g_platforms_driver;
+
+static EFI_STATUS EFIAPI name_for_controller(VOID* This, EFI_HANDLE controller, EFI_HANDLE* driver)
+{
+    (VOID) This;
+    if (controller != NULL && *driver == NULL)
+    {
+        *driver = g_platforms_driver;
+        return EFI_SUCCESS;
+    }
+    return EFI_NOT_FOUND;
+}
+
+static UINT32 EFIAPI version_in_family(FAMILY_OVERRIDE* This)
+{
+    return This->Version;
+}
+
 static VOID check_opens(EFI_HANDLE image, EFI_HANDLE controller, EFI_HANDLE other)
 {
     EFI_BOOT_SERVICES* boot = g_system->BootServices;
@@ -260,6 +295,25 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     connect(controller, wanted, NULL, FALSE);
     disconnect(controller, child_driver, NULL);
     check(by_bus && story_is(L"S2B2S1c2E2"), L"unless the bus or the caller names another");
+
+    // In front of the bus comes the driver whose family has the highest version, and in front of that the platform's.
+    static FAMILY_OVERRIDE of_bus_driver = {version_in_family, 5};
+    static FAMILY_OVERRIDE of_child_driver = {version_in_family, 0x80000000U};
+    static PLATFORM_OVERRIDE platform = {name_for_controller, NULL, NULL};
+    boot->InstallProtocolInterface(&bus_driver, &g_family_id, 0, &of_bus_driver);
+    boot->InstallProtocolInterface(&child_driver, &g_family_id, 0, &of_child_driver);
+    connect(controller, NULL, NULL, FALSE);
+    disconnect(controller, NULL, NULL);
+    const BOOLEAN by_family = story_is(L"S2B2S1c2E2");
+    EFI_HANDLE maker_of_choice = NULL;
+    g_platforms_driver = image;
+    boot->InstallProtocolInterface(&maker_of_choice, &g_platform_id, 0, &platform);
+    connect(controller, NULL, NULL, FALSE);
+    disconnect(controller, NULL, NULL);
+    check(by_family && story_is(L"S1B1S2c1E1"), L"a family of drivers goes before the bus, and the platform before both");
+    boot->UninstallProtocolInterface(maker_of_choice, &g_platform_id, &platform);
+    boot->UninstallProtocolInterface(bus_driver, &g_family_id, &of_bus_driver);
+    boot->UninstallProtocolInterface(child_driver, &g_family_id, &of_child_driver);
     boot->UninstallProtocolInterface(controller, &g_bus_id, &bus);
     g_child_driver.Supported = child_supported;
     g_child_driver.Start = child_start;

@@ -740,6 +740,22 @@ namespace sogen
 
     std::optional<uint64_t> uefi_emulator::impl::next_device_event() const
     {
+        auto next = this->next_interrupt_event();
+        const auto sooner = [&](const uint64_t time) { next = std::min(next.value_or(time), time); };
+        if (const auto stroke = this->next_input_event())
+        {
+            sooner(*stroke);
+        }
+        // One that waits is on the processor's line, and nothing has to happen for it.
+        if (const auto tick = this->next_timer_interrupt(); tick && *tick > this->machine_time())
+        {
+            sooner(*tick);
+        }
+        return next;
+    }
+
+    std::optional<uint64_t> uefi_emulator::impl::next_interrupt_event() const
+    {
         std::optional<uint64_t> next{};
         const auto sooner = [&](const uint64_t time) {
             if (!next || time < *next)
@@ -786,15 +802,6 @@ namespace sogen
             }
         }
 
-        if (const auto stroke = this->next_input_event())
-        {
-            sooner(*stroke);
-        }
-        // One that waits is on the processor's line, and nothing has to happen for it.
-        if (const auto tick = this->next_timer_interrupt(); tick && *tick > this->machine_time())
-        {
-            sooner(*tick);
-        }
         for (const auto& device : this->devices)
         {
             if (const auto event = device->next_event())
@@ -1217,6 +1224,13 @@ namespace sogen
         this->emu.set_interrupt_line(this->timer_interrupt_waits() ? above_every_task : waits ? vector >> 4 : -1);
     }
 
+    bool uefi_emulator::impl::has_interrupt_for_processor() const
+    {
+        const auto vector = highest_of(this->apic.requested);
+        const auto task = static_cast<int>(this->emu.reg<uint64_t>(x86_register::cr8));
+        return vector >= 0 && (vector >> 4) > std::max(task, highest_of(this->apic.in_service) >> 4);
+    }
+
     int uefi_emulator::impl::acknowledge_interrupt()
     {
         this->idle_ticks = 0;
@@ -1236,10 +1250,9 @@ namespace sogen
             this->update_interrupt_line();
             return -1;
         }
-        const auto task = static_cast<int>(this->emu.reg<uint64_t>(x86_register::cr8));
         // What waited when the line was asserted may be gone or masked by now. The APIC then answers with its
         // spurious vector, which is in service for no one.
-        if (vector < 0 || (vector >> 4) <= std::max(task, highest_of(unit.in_service) >> 4))
+        if (!this->has_interrupt_for_processor())
         {
             this->update_interrupt_line();
             return static_cast<int>(unit.spurious & 0xFF);
@@ -1344,6 +1357,7 @@ namespace sogen
             return instruction_hook_continuation::skip_instruction;
         case uefi::msr::timestamp_deadline:
             this->apic.deadline = value;
+            this->end_stretch_for_devices();
             return instruction_hook_continuation::skip_instruction;
         default:
             if (this->seen_registers.insert(index | 0x100000000ULL).second)
@@ -1390,6 +1404,7 @@ namespace sogen
                     this->note_device_access(device, offset, true, value);
                     write(offset & ~uint64_t{3}, value);
                     this->update_interrupt_line();
+                    this->end_stretch_for_devices();
                 });
         };
 
@@ -1415,9 +1430,12 @@ namespace sogen
                 if (length < sizeof(uint64_t))
                 {
                     this->write_event_timer_part(offset & ~uint64_t{3}, static_cast<uint32_t>(value));
-                    return;
                 }
-                this->write_event_timer(offset, value);
+                else
+                {
+                    this->write_event_timer(offset, value);
+                }
+                this->end_stretch_for_devices();
             });
 
         for (auto& entry : this->io_apic.redirection)

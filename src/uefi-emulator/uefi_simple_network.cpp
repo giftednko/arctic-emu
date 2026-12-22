@@ -397,7 +397,7 @@ namespace sogen
         std::array<uint8_t, 16> group{};
         if (place != 0)
         {
-            this->emu.read_memory(place, group.data(), ipv6 ? group.size() : 4);
+            this->read_memory(place, group.data(), ipv6 ? group.size() : 4);
         }
         if (ipv6 ? group[0] != 0xFF : (group[0] & 0xF0) != 0xE0)
         {
@@ -552,7 +552,7 @@ namespace sogen
                 return uefi::invalid_parameter;
             }
             std::vector<snp::hardware_address> list(static_cast<size_t>(count));
-            this->emu.read_memory(groups, list.data(), list.size() * sizeof(list.front()));
+            this->read_memory(groups, list.data(), list.size() * sizeof(list.front()));
             if (!std::ranges::all_of(list, [](const auto& address) { return is_for_many(address); }))
             {
                 return uefi::invalid_parameter;
@@ -693,7 +693,7 @@ namespace sogen
             snp::hardware_address next{};
             if (!resets)
             {
-                this->emu.read_memory(c.arg(2), next.data(), address_size);
+                this->read_memory(c.arg(2), next.data(), address_size);
                 if (is_for_many(next))
                 {
                     return uefi::invalid_parameter;

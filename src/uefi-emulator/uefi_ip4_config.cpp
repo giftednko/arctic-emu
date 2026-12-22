@@ -199,7 +199,7 @@ namespace sogen
                 return c.arg(3) == 0 ? uefi::invalid_parameter : uefi::bad_buffer_size;
             }
             std::vector<uint8_t> data(static_cast<size_t>(c.arg(2)));
-            this->emu.read_memory(c.arg(3), data.data(), data.size());
+            this->read_memory(c.arg(3), data.data(), data.size());
             return this->set_address_setting(static_cast<settings_of::data_type>(c.arg<uint32_t>(1)), data);
         });
         handlers["GetData"] = with_network([this](call& c) {
@@ -228,7 +228,7 @@ namespace sogen
                 const auto table = c.arg(3) + sizeof(settings_of::interface_info);
                 std::memcpy(data->data() + offsetof(settings_of::interface_info, route_table), &table, sizeof(table));
             }
-            this->emu.write_memory(c.arg(3), data->data(), data->size());
+            this->write_memory(c.arg(3), data->data(), data->size());
             return uefi::success;
         });
         handlers["RegisterDataNotify"] = with_network([this](call& c) {

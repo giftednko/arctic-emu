@@ -679,6 +679,8 @@ static VOID check_power_management(void)
         return;
     }
 
+    // A button that was pressed when the program began is an event by now.
+    boot->Stall(30000);
     __outword((UINT16)(events + 2), 0x0020);
     const UINT16 enabled = __inword((UINT16)(events + 2));
     __outword((UINT16)(events + 2), 0);
@@ -989,11 +991,11 @@ static VOID check_images(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
               boot->HandleProtocol(child, &g_loaded_image, (VOID**)&child_image) == EFI_SUCCESS && child_image->ParentHandle == image &&
               child_image->DeviceHandle == loaded->DeviceHandle,
           L"LoadImage loads an image from the device, with this image as its parent");
+    EFI_HANDLE second = NULL;
+    EFI_STATUS status = path != NULL ? boot->LoadImage(FALSE, image, path, NULL, 0, &second) : EFI_ABORTED;
     check(child != NULL && boot->StartImage(child, NULL, NULL) == CHILD_RETURNED, L"StartImage gives back what the image returns");
     check(child != NULL && boot->StartImage(child, NULL, NULL) == EFI_INVALID_PARAMETER, L"an image is started once");
 
-    EFI_HANDLE second = NULL;
-    EFI_STATUS status = path != NULL ? boot->LoadImage(FALSE, image, path, NULL, 0, &second) : EFI_ABORTED;
     if (status == EFI_SUCCESS && boot->HandleProtocol(second, &g_loaded_image, (VOID**)&child_image) == EFI_SUCCESS)
     {
         child_image->LoadOptions = exit_option;

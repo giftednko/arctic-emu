@@ -265,7 +265,7 @@ namespace sogen
         static constexpr uint32_t scratch_size = 0x3500;
         const auto source_of = [this](const call& c) {
             std::vector<uint8_t> source(c.arg(1) != 0 ? std::min<uint64_t>(c.arg<uint32_t>(2), this->ram_top) : 0);
-            if (!source.empty() && !this->emu.try_read_memory(c.arg(1), source.data(), source.size()))
+            if (!source.empty() && !this->try_read_memory(c.arg(1), source.data(), source.size()))
             {
                 source.clear();
             }
@@ -291,7 +291,7 @@ namespace sogen
                 return uefi::invalid_parameter;
             }
             const auto data = uefi::decompress(source);
-            if (!data || !this->emu.try_write_memory(c.arg(3), data->data(), data->size()))
+            if (!data || !this->try_write_memory(c.arg(3), data->data(), data->size()))
             {
                 return uefi::invalid_parameter;
             }

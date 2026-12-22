@@ -150,6 +150,11 @@ namespace sogen
         this->volume = uefi::make_fat_volume(*this->disk);
         if (!this->volume)
         {
+            if (this->starts_from_disk())
+            {
+                throw std::runtime_error("The partition to start from on the disk in " + utf8_path_string(this->partition) +
+                                         " has no FAT file system, which is the one a firmware reads");
+            }
             this->volume = uefi::make_host_volume(this->partition);
         }
 
@@ -341,7 +346,7 @@ namespace sogen
             }
 
             std::vector<std::byte> bytes(static_cast<size_t>(size));
-            this->emu.read_memory(buffer, bytes.data(), bytes.size());
+            this->read_memory(buffer, bytes.data(), bytes.size());
             this->volume->write(state.file, state.position, bytes, this->time_of_day());
             state.position += size;
             if (!std::exchange(state.written, true))
@@ -534,7 +539,7 @@ namespace sogen
             }
 
             std::vector<std::byte> info(static_cast<size_t>(c.arg(2)));
-            this->emu.read_memory(c.arg(3), info.data(), info.size());
+            this->read_memory(c.arg(3), info.data(), info.size());
             if (of_file)
             {
                 return set_file_info(c, state, info);

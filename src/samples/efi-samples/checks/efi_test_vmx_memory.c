@@ -687,6 +687,29 @@ static VOID check_virtual_registers(VMX_HOST* host)
                  L"a write with virtual interrupts also where they are ended and sent, and both only at the register's first byte");
 }
 
+// A service of the firmware's that a guest calls, with what it is given at the end of a page that is elsewhere and at the
+// beginning of the next.
+static VOID check_service(VMX_HOST* host)
+{
+    // sub rsp, 0x28; call rbx; vmcall
+    static const UINT8 calls[] = {0x48, 0x83, 0xEC, 0x28, 0xFF, 0xD3, 0x0F, 0x01, 0xC1};
+
+    memory_guest(host, calls, sizeof(calls), 0);
+    UINT8* const page = page_at(PAGE_TARGET);
+    UINT8* const elsewhere = page_at(PAGE_OTHER);
+    *entry_of(PAGE_EXTENDED, PAGE_TARGET) = (UINT64)elsewhere | EXTENDED_LEAF;
+    g_system->BootServices->SetMem(page, 0x1000, 0);
+    copy(elsewhere + 0xFFC, "1234", 4);
+    copy(page + 0x1000, "56789", 5);
+    host->state[STATE_RBX] = (UINT64)g_system->BootServices->CalculateCrc32;
+    host->state[STATE_RCX] = (UINT64)page + 0xFFC;
+    host->state[STATE_RDX] = 9;
+    host->state[STATE_R8] = (UINT64)page + 0x100;
+    check(run_guest(host) == REASON_VMCALL && host->state[STATE_RAX] == EFI_SUCCESS && *(UINT32*)(elsewhere + 0x100) == 0xCBF43926 &&
+              *(UINT32*)(page + 0x100) == 0,
+          L"a service that a guest calls finds what it is given where the hypervisor's tables have it");
+}
+
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 {
     // invept rcx, [rdx]; pushfq; pop rax; ret
@@ -727,6 +750,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_pae(&host);
     check_apic_page(&host);
     check_virtual_registers(&host);
+    check_service(&host);
 
     __writemsr(EFER, efer);
     _enable();

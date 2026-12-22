@@ -355,6 +355,8 @@ namespace sogen::test
                   program{.image = "efi-test-tokens.efi", .interval = 5'000, .count = 5},
                   program{.image = "efi-test-hii.efi", .interval = 5'000, .count = 5},
                   program{.image = "efi-test-corners.efi", .interval = 2'000, .count = 5},
+                  program{.image = "efi-test-statuses.efi", .interval = 5'000, .count = 10},
+                  program{.image = "efi-test-callers.efi", .interval = 2'000, .count = 30},
                   program{.image = "efi-test-timer.efi", .interval = 1'000, .count = 60},
                   program{.image = "efi-test-notice.efi", .interval = 2'000, .count = 5},
                   program{.image = "efi-test-tables.efi", .interval = 1'000, .count = 5},

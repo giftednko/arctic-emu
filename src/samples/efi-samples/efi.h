@@ -38,6 +38,7 @@ typedef UINTN EFI_TPL;
 #define EFI_MEDIA_CHANGED     (EFI_ERROR_BIT | 13)
 #define EFI_OUT_OF_RESOURCES  (EFI_ERROR_BIT | 9)
 #define EFI_NOT_FOUND         (EFI_ERROR_BIT | 14)
+#define EFI_NO_MAPPING        (EFI_ERROR_BIT | 17)
 #define EFI_NOT_STARTED       (EFI_ERROR_BIT | 19)
 #define EFI_ALREADY_STARTED   (EFI_ERROR_BIT | 20)
 #define EFI_TIMEOUT           (EFI_ERROR_BIT | 18)

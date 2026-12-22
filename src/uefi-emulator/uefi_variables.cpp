@@ -1,5 +1,7 @@
 #include "uefi_variables.hpp"
 #include "uefi_authenticated_variables.hpp"
+#include "uefi_boot_options.hpp"
+#include "uefi_device_path.hpp"
 
 #include <algorithm>
 
@@ -23,52 +25,104 @@ namespace sogen::uefi
                                        [](const char16_t c) { return (c >= u'0' && c <= u'9') || (c >= u'A' && c <= u'F'); });
         }
 
-        // The specification has a list of the variables under its own identifiers (3.3), and there are no others.
-        bool is_documented(const std::u16string_view name)
+        bool is_terminated(const bytes text)
         {
-            constexpr std::array<std::u16string_view, 38> single{
-                u"AuditMode",
-                u"BootCurrent",
-                u"BootNext",
-                u"BootOrder",
-                u"BootOptionSupport",
-                u"ConIn",
-                u"ConInDev",
-                u"ConOut",
-                u"ConOutDev",
-                u"CryptoIndications",
-                u"CryptoIndicationsSupported",
-                u"CryptoIndicationsActivated",
-                u"dbDefault",
-                u"dbrDefault",
-                u"dbtDefault",
-                u"dbxDefault",
-                u"DeployedMode",
-                u"DriverOrder",
-                u"ErrOut",
-                u"ErrOutDev",
-                u"HwErrRecSupport",
-                u"KEK",
-                u"KEKDefault",
-                u"Lang",
-                u"LangCodes",
-                u"OsIndications",
-                u"OsIndicationsSupported",
-                u"OsRecoveryOrder",
-                u"PK",
-                u"PKDefault",
-                u"PlatformLang",
-                u"PlatformLangCodes",
-                u"SecureBoot",
-                u"SetupMode",
-                u"SignatureSupport",
-                u"SysPrepOrder",
-                u"Timeout",
-                u"VendorKeys",
-            };
-            constexpr std::array<std::u16string_view, 5> numbered{u"Boot", u"Driver", u"SysPrep", u"Key", u"PlatformRecovery"};
-            return std::ranges::find(single, name) != single.end() ||
-                   std::ranges::any_of(numbered, [&](const std::u16string_view beginning) { return is_numbered(name, beginning); });
+            return std::ranges::find(text, uint8_t{0}) != text.end();
+        }
+
+        bool is_list_of_numbers(const bytes list)
+        {
+            return list.size() % sizeof(uint16_t) == 0;
+        }
+
+        bool is_path(const bytes path)
+        {
+            return is_device_path(std::as_bytes(path));
+        }
+
+        bool is_option(const bytes data)
+        {
+            const auto option = read_load_option(std::as_bytes(data));
+            return option && is_device_path(option->path);
+        }
+
+        // A key of the boot manager's: what is pressed, up to three strokes, and the option they lead to.
+        bool is_key_option(const bytes data)
+        {
+            constexpr size_t fixed = 10;
+            constexpr size_t stroke = 4;
+            return data.size() >= fixed && data.size() <= fixed + 3 * stroke && (data.size() - fixed) % stroke == 0;
+        }
+
+        // The specification has a list of the variables under its own identifiers (3.3), and there are no others. They have the
+        // attributes it gives them, and what their readers rely on: a size, or a form.
+        struct documented_variable
+        {
+            std::u16string_view name{};
+            uint32_t attributes{};
+            size_t size{};
+            bool (*has_form)(bytes){};
+        };
+
+        constexpr auto stored = variable_non_volatile | access_bits;
+
+        constexpr std::array<documented_variable, 38> single_variables{{
+            {.name = u"AuditMode"},
+            {.name = u"BootCurrent", .attributes = access_bits, .size = sizeof(uint16_t)},
+            {.name = u"BootNext", .attributes = stored, .size = sizeof(uint16_t)},
+            {.name = u"BootOrder", .attributes = stored, .has_form = is_list_of_numbers},
+            {.name = u"BootOptionSupport", .attributes = access_bits, .size = sizeof(uint32_t)},
+            {.name = u"ConIn", .attributes = stored, .has_form = is_path},
+            {.name = u"ConInDev", .attributes = access_bits, .has_form = is_path},
+            {.name = u"ConOut", .attributes = stored, .has_form = is_path},
+            {.name = u"ConOutDev", .attributes = access_bits, .has_form = is_path},
+            {.name = u"CryptoIndications", .attributes = stored},
+            {.name = u"CryptoIndicationsSupported", .attributes = access_bits},
+            {.name = u"CryptoIndicationsActivated", .attributes = access_bits},
+            {.name = u"dbDefault"},
+            {.name = u"dbrDefault"},
+            {.name = u"dbtDefault"},
+            {.name = u"dbxDefault"},
+            {.name = u"DeployedMode"},
+            {.name = u"DriverOrder", .attributes = stored, .has_form = is_list_of_numbers},
+            {.name = u"ErrOut", .attributes = stored, .has_form = is_path},
+            {.name = u"ErrOutDev", .attributes = access_bits, .has_form = is_path},
+            {.name = u"HwErrRecSupport", .attributes = stored, .size = sizeof(uint16_t)},
+            {.name = u"KEK"},
+            {.name = u"KEKDefault"},
+            {.name = u"Lang", .attributes = stored, .has_form = is_terminated},
+            {.name = u"LangCodes", .attributes = access_bits, .has_form = is_terminated},
+            {.name = u"OsIndications", .attributes = stored, .size = sizeof(uint64_t)},
+            {.name = u"OsIndicationsSupported", .attributes = access_bits, .size = sizeof(uint64_t)},
+            {.name = u"OsRecoveryOrder"},
+            {.name = u"PK"},
+            {.name = u"PKDefault"},
+            {.name = u"PlatformLang", .attributes = stored, .has_form = is_terminated},
+            {.name = u"PlatformLangCodes", .attributes = access_bits, .has_form = is_terminated},
+            {.name = u"SecureBoot"},
+            {.name = u"SetupMode"},
+            {.name = u"SignatureSupport"},
+            {.name = u"SysPrepOrder", .attributes = stored, .has_form = is_list_of_numbers},
+            {.name = u"Timeout", .attributes = stored, .size = sizeof(uint16_t)},
+            {.name = u"VendorKeys"},
+        }};
+        constexpr std::array<documented_variable, 5> numbered_variables{{
+            {.name = u"Boot", .attributes = stored, .has_form = is_option},
+            {.name = u"Driver", .attributes = stored, .has_form = is_option},
+            {.name = u"SysPrep", .attributes = stored, .has_form = is_option},
+            {.name = u"Key", .attributes = stored, .has_form = is_key_option},
+            {.name = u"PlatformRecovery"},
+        }};
+
+        const documented_variable* find_documented(const std::u16string_view name)
+        {
+            if (const auto single = std::ranges::find(single_variables, name, &documented_variable::name); single != single_variables.end())
+            {
+                return &*single;
+            }
+            const auto numbered =
+                std::ranges::find_if(numbered_variables, [&](const auto& candidate) { return is_numbered(name, candidate.name); });
+            return numbered != numbered_variables.end() ? &*numbered : nullptr;
         }
 
         bool is_signature_database_name(const std::u16string_view name)
@@ -164,7 +218,7 @@ namespace sogen::uefi
 
         status check_name(const variable_key& key, const uint32_t attributes)
         {
-            const auto unknown = (key.first == guids::global_variable && !is_documented(key.second)) ||
+            const auto unknown = (key.first == guids::global_variable && !find_documented(key.second)) ||
                                  (key.first == guids::image_security_database && !is_signature_database_name(key.second));
             const auto is_record = key.first == guids::hardware_error_variable || (attributes & variable_hardware_error_record) != 0;
             if (key.second.empty() || unknown || (is_record && attributes != 0 && !is_hardware_error_record(key, attributes)))
@@ -172,6 +226,18 @@ namespace sogen::uefi
                 return invalid_parameter;
             }
             return success;
+        }
+
+        status check_form(const variable_key& key, const uint32_t attributes, const bytes data)
+        {
+            const auto* wanted = key.first == guids::global_variable ? find_documented(key.second) : nullptr;
+            if (!wanted || is_deletion(attributes, data))
+            {
+                return success;
+            }
+            const auto fits = data.empty() || ((wanted->size == 0 || data.size() == wanted->size) && (!wanted->has_form || wanted->has_form(data)));
+            const auto may_be_so = wanted->attributes == 0 || (attributes & ~variable_append_write) == wanted->attributes;
+            return fits && may_be_so ? success : invalid_parameter;
         }
 
         std::vector<std::byte> to_data(const bytes value)
@@ -265,6 +331,11 @@ namespace sogen::uefi
         if (is_secure_boot_policy(key) && (attributes & ~variable_append_write) != key_attributes)
         {
             return invalid_parameter;
+        }
+
+        if (const auto refused = check_form(key, attributes, data); refused != success)
+        {
+            return refused;
         }
 
         const auto* existing = this->find(key);

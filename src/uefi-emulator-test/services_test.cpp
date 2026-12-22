@@ -29,6 +29,29 @@ namespace sogen::test
             << describe(run);
     }
 
+    TEST(ServicesTest, AServiceHasTheStatusesOfTheSpecification)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        const auto run = run_image("efi-test-statuses.efi");
+        expect_all_passed(run, 22);
+        // What was appended to it was nothing, and it was not there before.
+        EXPECT_EQ(place_of(run, uefi_observation::kind::variable_written, "Missing"), run.observations.size()) << describe(run);
+    }
+
+    TEST(ServicesTest, AServiceIsThereForCallersOfEveryKind)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        expect_all_passed(run_image("efi-test-callers.efi", false, {}, x86_processor::intel), 12);
+        // The guest of a hypervisor is one of SVM's; the one of VMX is in efi-test-vmx-memory.efi.
+        expect_all_passed(run_image("efi-test-callers.efi", false, {}, x86_processor::amd), 13);
+    }
+
     TEST(ServicesTest, TimersInterruptWhateverTheProgramDoes)
     {
         if (!has_samples())
