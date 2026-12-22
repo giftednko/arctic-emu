@@ -1114,6 +1114,18 @@ UNICORN_EXPORT
 uc_err uc_emu_stop(uc_engine *uc);
 
 /*
+ Sogen: how many instructions a run with a @count (uc_emu_start) has come to so
+ far, or had when it ended: one that was stopped from the hook of an
+ instruction has come to that instruction and not run it.
+
+ @instructions: receives the number.
+
+ @return UC_ERR_OK on success.
+*/
+UNICORN_EXPORT
+uc_err uc_emu_counted(uc_engine *uc, size_t *instructions);
+
+/*
  Register callback for a hook event.
  The callback will be run when the hook event is hit.
 
@@ -1457,6 +1469,32 @@ uc_err uc_x86_physical_memory(uc_engine *uc, uc_cb_x86_physical_t access,
 UNICORN_EXPORT
 uc_err uc_x86_processor_state(uc_engine *uc, void *save, const void *load,
                               size_t *size);
+
+/*
+ Sogen: the whole of an x86 processor between two runs, for a machine that is
+ written to a file and goes on in another process. A context has the registers
+ of what runs; this has the processor's virtualization as well, the interrupts
+ and exceptions that wait and what holds them back. The memory is the
+ embedder's to keep.
+
+ @state: receives the state, or NULL to ask for its size alone.
+ @size: the size of @state, and receives that of the state.
+
+ @return UC_ERR_OK on success, UC_ERR_ARG when @state is too small, UC_ERR_ARCH
+ for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_save_state(uc_engine *uc, void *state, size_t *size);
+
+/*
+ Sogen: the processor becomes what uc_x86_save_state had saved. What the engine
+ remembers of the memory - translated code and addresses - is forgotten.
+
+ @return UC_ERR_OK on success, UC_ERR_ARG for a state of another processor or
+ of another build of the engine, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_load_state(uc_engine *uc, const void *state, size_t size);
 
 /*
  Retrieve all memory regions mapped by uc_mem_map() and uc_mem_map_ptr()

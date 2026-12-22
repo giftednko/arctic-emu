@@ -490,6 +490,10 @@ struct uc_struct {
     uc_cb_x86_time_stamp_t x86_time_stamp;
     void *x86_time_stamp_data;
     bool (*x86_timer_deadline)(struct uc_struct *uc, uint64_t *time_stamp);
+
+    // Sogen: the whole of the processor as bytes (uc_x86_save_state).
+    size_t (*x86_save_state)(struct uc_struct *uc, void *state);
+    bool (*x86_load_state)(struct uc_struct *uc, const void *state, size_t size);
 };
 
 // Metadata stub for the variable-size cpu context used with uc_context_*()

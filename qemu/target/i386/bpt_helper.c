@@ -172,6 +172,32 @@ void cpu_x86_update_dr7(CPUX86State *env, uint32_t new_dr7)
     env->hflags = (env->hflags & ~HF_IOBPT_MASK) | iobpt;
 }
 
+/* Sogen: the breakpoints and watchpoints the debug registers have set are
+   objects of the host. These say which there are, by register, and leave
+   exactly the asked ones, made anew for what the registers have. */
+uint8_t x86_breakpoints(const CPUX86State *env)
+{
+    uint8_t set = 0;
+    int i;
+
+    for (i = 0; i < DR7_MAX_BP; i++) {
+        set |= (env->cpu_breakpoint[i] != NULL) << i;
+    }
+    return set;
+}
+
+void x86_set_breakpoints(CPUX86State *env, uint8_t wanted)
+{
+    int i;
+
+    for (i = 0; i < DR7_MAX_BP; i++) {
+        hw_breakpoint_remove(env, i);
+        if (wanted & (1 << i)) {
+            hw_breakpoint_insert(env, i);
+        }
+    }
+}
+
 // Sogen: the global interrupt flag has changed.
 void x86_renew_breakpoints(CPUX86State *env)
 {

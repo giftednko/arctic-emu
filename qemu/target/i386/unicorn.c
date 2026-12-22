@@ -2188,12 +2188,26 @@ static bool x86_timer_deadline(struct uc_struct *uc, uint64_t *time_stamp)
 
 // Sogen: a context has the registers of what runs, and VMX operation is the
 // processor's: after a context is put back the processor is in its guest, or
-// not, as it was before.
+// not, as it was before. The breakpoints are objects of the host and stay
+// the processor's too: a context can come from another process.
+static uc_err x86_context_save(struct uc_struct *uc, uc_context *context)
+{
+    CPUX86State *saved = (CPUX86State *)context->data;
+
+    memcpy(context->data, uc->cpu->env_ptr, context->context_size);
+    memset(saved->cpu_breakpoint, 0, sizeof(saved->cpu_breakpoint));
+    saved->retaddr = 0;
+    return UC_ERR_OK;
+}
+
 static uc_err x86_context_restore(struct uc_struct *uc, uc_context *context)
 {
     CPUX86State *env = uc->cpu->env_ptr;
+    struct CPUBreakpoint *breakpoints[ARRAY_SIZE(env->cpu_breakpoint)];
 
+    memcpy(breakpoints, env->cpu_breakpoint, sizeof(breakpoints));
     memcpy(env, context->data, context->context_size);
+    memcpy(env->cpu_breakpoint, breakpoints, sizeof(breakpoints));
     vmx_apply_processor_state(env);
     return UC_ERR_OK;
 }
@@ -2215,7 +2229,10 @@ static size_t x86_processor_state(struct uc_struct *uc, void *save, const void *
 DEFAULT_VISIBILITY
 void uc_init(struct uc_struct *uc)
 {
+    uc->context_save = x86_context_save;
     uc->context_restore = x86_context_restore;
+    uc->x86_save_state = x86_save_state;
+    uc->x86_load_state = x86_load_state;
     uc->x86_processor_state = x86_processor_state;
     uc->x86_timer_deadline = x86_timer_deadline;
     uc->x86_interrupt_priority = -1;

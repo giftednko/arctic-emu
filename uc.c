@@ -1265,6 +1265,14 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until,
 }
 
 UNICORN_EXPORT
+uc_err uc_emu_counted(uc_engine *uc, size_t *instructions)
+{
+    UC_INIT(uc);
+    *instructions = uc->emu_counter;
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
 uc_err uc_emu_stop(uc_engine *uc)
 {
     UC_INIT(uc);
@@ -1958,6 +1966,44 @@ uc_err uc_x86_processor_state(uc_engine *uc, void *save, const void *load,
         *size = state_size;
     }
     return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_save_state(uc_engine *uc, void *state, size_t *size)
+{
+    size_t needed;
+
+    UC_INIT(uc);
+
+    if (!uc->x86_save_state) {
+        return UC_ERR_ARCH;
+    }
+
+    needed = uc->x86_save_state(uc, NULL);
+    if (state) {
+        if (*size < needed) {
+            return UC_ERR_ARG;
+        }
+        uc->x86_save_state(uc, state);
+    }
+    *size = needed;
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_load_state(uc_engine *uc, const void *state, size_t size)
+{
+    bool loaded;
+
+    UC_INIT(uc);
+
+    if (!uc->x86_load_state) {
+        return UC_ERR_ARCH;
+    }
+
+    loaded = uc->x86_load_state(uc, state, size);
+    restore_jit_state(uc);
+    return loaded ? UC_ERR_OK : UC_ERR_ARG;
 }
 
 UNICORN_EXPORT

@@ -80,10 +80,9 @@ static inline size_t sizeof_tlb(CPUTLBDescFast *fast)
     return fast->mask + (1 << CPU_TLB_ENTRY_BITS);
 }
 
-static void tlb_window_reset(CPUTLBDesc *desc, int64_t ns,
-                             size_t max_entries)
+static void tlb_window_reset(CPUTLBDesc *desc, size_t max_entries)
 {
-    desc->window_begin_ns = ns;
+    desc->window_flushes = 0;
     desc->window_max_entries = max_entries;
 }
 
@@ -127,15 +126,13 @@ static void tlb_window_reset(CPUTLBDesc *desc, int64_t ns,
  * high), since otherwise we are likely to have a significant amount of
  * conflict misses.
  */
-static void tlb_mmu_resize_locked(struct uc_struct *uc, CPUTLBDesc *desc, CPUTLBDescFast *fast,
-                                  int64_t now)
+static void tlb_mmu_resize_locked(struct uc_struct *uc, CPUTLBDesc *desc, CPUTLBDescFast *fast)
 {
     size_t old_size = tlb_n_entries(fast);
     size_t rate;
     size_t new_size = old_size;
-    int64_t window_len_ms = 100;
-    int64_t window_len_ns = window_len_ms * 1000 * 1000;
-    bool window_expired = now > desc->window_begin_ns + window_len_ns;
+    size_t window_len = 128;
+    bool window_expired = ++desc->window_flushes >= window_len;
 
     if (desc->n_used_entries > desc->window_max_entries) {
         desc->window_max_entries = desc->n_used_entries;
@@ -166,7 +163,7 @@ static void tlb_mmu_resize_locked(struct uc_struct *uc, CPUTLBDesc *desc, CPUTLB
 
     if (new_size == old_size) {
         if (window_expired) {
-            tlb_window_reset(desc, now, desc->n_used_entries);
+            tlb_window_reset(desc, desc->n_used_entries);
         }
         return;
     }
@@ -174,7 +171,7 @@ static void tlb_mmu_resize_locked(struct uc_struct *uc, CPUTLBDesc *desc, CPUTLB
     g_free(fast->table);
     g_free(desc->iotlb);
 
-    tlb_window_reset(desc, now, 0);
+    tlb_window_reset(desc, 0);
     /* desc->n_used_entries is cleared by the caller */
     fast->mask = (new_size - 1) << CPU_TLB_ENTRY_BITS;
     fast->table = g_try_new(CPUTLBEntry, new_size);
@@ -215,21 +212,20 @@ static void tlb_mmu_flush_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast)
     memset(desc->vtable, -1, sizeof(desc->vtable));
 }
 
-static void tlb_flush_one_mmuidx_locked(CPUArchState *env, int mmu_idx,
-                                        int64_t now)
+static void tlb_flush_one_mmuidx_locked(CPUArchState *env, int mmu_idx)
 {
     CPUTLBDesc *desc = &env_tlb(env)->d[mmu_idx];
     CPUTLBDescFast *fast = &env_tlb(env)->f[mmu_idx];
 
-    tlb_mmu_resize_locked(env->uc, desc, fast, now);
+    tlb_mmu_resize_locked(env->uc, desc, fast);
     tlb_mmu_flush_locked(desc, fast);
 }
 
-static void tlb_mmu_init(CPUTLBDesc *desc, CPUTLBDescFast *fast, int64_t now)
+static void tlb_mmu_init(CPUTLBDesc *desc, CPUTLBDescFast *fast)
 {
     size_t n_entries = 1 << CPU_TLB_DYN_DEFAULT_BITS;
 
-    tlb_window_reset(desc, now, 0);
+    tlb_window_reset(desc, 0);
     desc->n_used_entries = 0;
     fast->mask = (n_entries - 1) << CPU_TLB_ENTRY_BITS;
     fast->table = g_new(CPUTLBEntry, n_entries);
@@ -250,16 +246,67 @@ static inline void tlb_n_used_entries_dec(CPUArchState *env, uintptr_t mmu_idx)
 void tlb_init(CPUState *cpu)
 {
     CPUArchState *env = cpu->env_ptr;
-    int64_t now = get_clock_realtime();
     int i;
 
     /* All tlbs are initialized flushed. */
     env_tlb(env)->c.dirty = 0;
 
     for (i = 0; i < NB_MMU_MODES; i++) {
-        tlb_mmu_init(&env_tlb(env)->d[i], &env_tlb(env)->f[i], now);
+        tlb_mmu_init(&env_tlb(env)->d[i], &env_tlb(env)->f[i]);
     }
 }
+
+#if defined(TARGET_I386)
+/* Sogen: what decides how large the next flush makes the TLB, for a machine
+ * that goes on in another process (saved_state.c). */
+void tlb_save_shape(CPUState *cpu, struct tlb_shape *shape)
+{
+    CPUTLB *tlb = env_tlb((CPUArchState *)cpu->env_ptr);
+    int i;
+
+    shape->dirty = tlb->c.dirty;
+    for (i = 0; i < NB_MMU_MODES; i++) {
+        shape->modes[i].entries = tlb_n_entries(&tlb->f[i]);
+        shape->modes[i].window_flushes = tlb->d[i].window_flushes;
+        shape->modes[i].window_max_entries = tlb->d[i].window_max_entries;
+        shape->modes[i].used_entries = tlb->d[i].n_used_entries;
+    }
+}
+
+/* The TLB is empty, as large as the shape says, and counts as much used as
+ * there. */
+bool tlb_load_shape(CPUState *cpu, const struct tlb_shape *shape)
+{
+    CPUTLB *tlb = env_tlb((CPUArchState *)cpu->env_ptr);
+    int i;
+
+    for (i = 0; i < NB_MMU_MODES; i++) {
+        uint64_t entries = shape->modes[i].entries;
+
+        if (!is_power_of_2(entries) || entries < 1 << CPU_TLB_DYN_MIN_BITS ||
+            entries > 1ULL << CPU_TLB_DYN_MAX_BITS) {
+            return false;
+        }
+    }
+
+    tlb_flush(cpu);
+    tlb->c.dirty = shape->dirty;
+    for (i = 0; i < NB_MMU_MODES; i++) {
+        size_t entries = shape->modes[i].entries;
+
+        g_free(tlb->f[i].table);
+        g_free(tlb->d[i].iotlb);
+        tlb->f[i].mask = (entries - 1) << CPU_TLB_ENTRY_BITS;
+        tlb->f[i].table = g_new(CPUTLBEntry, entries);
+        tlb->d[i].iotlb = g_new0(CPUIOTLBEntry, entries);
+        tlb_mmu_flush_locked(&tlb->d[i], &tlb->f[i]);
+        tlb->d[i].window_flushes = shape->modes[i].window_flushes;
+        tlb->d[i].window_max_entries = shape->modes[i].window_max_entries;
+        tlb->d[i].n_used_entries = shape->modes[i].used_entries;
+    }
+    return true;
+}
+#endif
 
 /* flush_all_helper: run fn across all cpus
  *
@@ -288,7 +335,6 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
     CPUArchState *env = cpu->env_ptr;
     uint16_t asked = data.host_int;
     uint16_t all_dirty, work, to_clean;
-    int64_t now = get_clock_realtime();
 
     all_dirty = env_tlb(env)->c.dirty;
     to_clean = asked & all_dirty;
@@ -297,7 +343,7 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
 
     for (work = to_clean; work != 0; work &= work - 1) {
         int mmu_idx = ctz32(work);
-        tlb_flush_one_mmuidx_locked(env, mmu_idx, now);
+        tlb_flush_one_mmuidx_locked(env, mmu_idx);
     }
 
     cpu_tb_jmp_cache_clear(cpu);
@@ -403,7 +449,7 @@ static void tlb_flush_page_locked(CPUArchState *env, int midx,
 
     /* Check if we need to flush due to large pages.  */
     if ((page & lp_mask) == lp_addr) {
-        tlb_flush_one_mmuidx_locked(env, midx, get_clock_realtime());
+        tlb_flush_one_mmuidx_locked(env, midx);
     } else {
         if (tlb_flush_entry_locked(env->uc, tlb_entry(env, midx, page), page)) {
             tlb_n_used_entries_dec(env, midx);

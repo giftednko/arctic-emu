@@ -1,0 +1,182 @@
+/*
+ * Sogen: the whole of the emulated x86 processor as bytes, for a machine
+ * that is written to a file and goes on in another process.
+ *
+ * A context (uc_context_save) has the registers of what runs. This has what
+ * is the processor's as well: its virtualization, the interrupts and the
+ * exceptions that wait, the interrupts that are held back, and the lazy
+ * flags. What the host made for the processor is left out, and so is its
+ * model, which has to be the same. Of the TLB it has the size and how much
+ * it was used: with an embedder that flushes it at the same places of every
+ * run (uc_ctl_flush_tlb) it is the same from the next of them on.
+ */
+
+#include "qemu/osdep.h"
+#include "cpu.h"
+#include "exec/exec-all.h"
+#include "uc_priv.h"
+
+/* To be raised when a field gets another meaning in the same place. */
+#define SAVED_STATE_VERSION 2
+
+struct piece {
+    size_t offset;
+    size_t size;
+};
+
+#define FROM_TO(first, end)                                                                                            \
+    {                                                                                                                  \
+        offsetof(CPUX86State, first), offsetof(CPUX86State, end) - offsetof(CPUX86State, first)                        \
+    }
+
+/* Everything but the breakpoints the debug registers have set, which are
+   objects of the host and are set again; the host's return address of a
+   helper; and the features and the caches of the processor's model. */
+static const struct piece pieces[] = {
+    FROM_TO(regs, cpu_breakpoint),
+    FROM_TO(old_exception, retaddr),
+    FROM_TO(rdrand_state, cpuid_level_func7),
+    FROM_TO(mtrr_fixed, uc),
+};
+
+struct saved_header {
+    uint32_t version;
+    uint32_t state_size;
+    uint32_t vmx_size;
+    uint32_t cpuid_version;
+    uint32_t cpuid_vendor[3];
+    uint32_t interrupt_request;
+    FeatureWordArray features;
+    /* What the processor is told and asked from outside. */
+    uint32_t next_block_flags;
+    int32_t interrupt_priority;
+    uint8_t interrupt_wake;
+    uint8_t deliver_exception;
+    uint8_t run_syscall;
+    uint8_t halted;
+    /* The debug registers that have a breakpoint or a watchpoint set. */
+    uint8_t breakpoints;
+    struct tlb_shape tlb;
+};
+
+static size_t saved_size(void)
+{
+    size_t size = sizeof(struct saved_header);
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(pieces); ++i) {
+        size += pieces[i].size;
+    }
+    return size;
+}
+
+static void describe(struct uc_struct *uc, struct saved_header *header)
+{
+    CPUX86State *env = uc->cpu->env_ptr;
+
+    memset(header, 0, sizeof(*header));
+    header->version = SAVED_STATE_VERSION;
+    header->state_size = sizeof(CPUX86State);
+    header->vmx_size = sizeof(env->vmx);
+    header->cpuid_version = env->cpuid_version;
+    header->cpuid_vendor[0] = env->cpuid_vendor1;
+    header->cpuid_vendor[1] = env->cpuid_vendor2;
+    header->cpuid_vendor[2] = env->cpuid_vendor3;
+    memcpy(header->features, env->features, sizeof(header->features));
+}
+
+static bool is_this_processor(struct uc_struct *uc, const struct saved_header *header)
+{
+    struct saved_header own;
+
+    describe(uc, &own);
+    return header->version == own.version && header->state_size == own.state_size && header->vmx_size == own.vmx_size &&
+           header->cpuid_version == own.cpuid_version &&
+           !memcmp(header->cpuid_vendor, own.cpuid_vendor, sizeof(own.cpuid_vendor)) &&
+           !memcmp(header->features, own.features, sizeof(own.features));
+}
+
+/* A number of 80 bits has a hole behind it, with whatever the host left there:
+ * the same processor is always the same bytes. */
+static void clear_hole(floatx80 *number)
+{
+    uint8_t *bytes = (uint8_t *)number;
+    size_t end = offsetof(floatx80, high) + sizeof(number->high);
+
+    memset(bytes + end, 0, sizeof(*number) - end);
+}
+
+size_t x86_save_state(struct uc_struct *uc, void *state)
+{
+    CPUState *cs = uc->cpu;
+    CPUX86State *env = cs->env_ptr;
+    uint8_t *target = state;
+    struct saved_header header;
+    size_t i;
+
+    if (!state) {
+        return saved_size();
+    }
+
+    describe(uc, &header);
+    header.interrupt_request = cs->interrupt_request;
+    header.next_block_flags = cs->cflags_next_tb;
+    header.halted = cs->halted != 0;
+    header.interrupt_priority = uc->x86_interrupt_priority;
+    header.interrupt_wake = uc->x86_interrupt_wake;
+    header.deliver_exception = uc->x86_deliver_exception;
+    header.run_syscall = uc->x86_run_syscall;
+    header.breakpoints = x86_breakpoints(env);
+    tlb_save_shape(cs, &header.tlb);
+    memcpy(target, &header, sizeof(header));
+    target += sizeof(header);
+
+    clear_hole(&env->ft0);
+    for (i = 0; i < ARRAY_SIZE(env->fpregs); ++i) {
+        clear_hole(&env->fpregs[i].d);
+    }
+    for (i = 0; i < ARRAY_SIZE(pieces); ++i) {
+        memcpy(target, (const uint8_t *)env + pieces[i].offset, pieces[i].size);
+        target += pieces[i].size;
+    }
+    return saved_size();
+}
+
+bool x86_load_state(struct uc_struct *uc, const void *state, size_t size)
+{
+    CPUState *cs = uc->cpu;
+    CPUX86State *env = cs->env_ptr;
+    const uint8_t *source = state;
+    struct saved_header header;
+    size_t i;
+
+    if (size != saved_size()) {
+        return false;
+    }
+    memcpy(&header, source, sizeof(header));
+    source += sizeof(header);
+    if (!is_this_processor(uc, &header) || !tlb_load_shape(cs, &header.tlb)) {
+        return false;
+    }
+
+    x86_set_breakpoints(env, 0);
+    for (i = 0; i < ARRAY_SIZE(pieces); ++i) {
+        memcpy((uint8_t *)env + pieces[i].offset, source, pieces[i].size);
+        source += pieces[i].size;
+    }
+    env->retaddr = 0;
+
+    cs->interrupt_request = header.interrupt_request;
+    cs->cflags_next_tb = header.next_block_flags;
+    cs->halted = header.halted;
+    uc->x86_interrupt_priority = header.interrupt_priority;
+    uc->x86_interrupt_wake = header.interrupt_wake;
+    uc->x86_deliver_exception = header.deliver_exception;
+    uc->x86_run_syscall = header.run_syscall;
+
+    /* The memory is another one than the code and the translations are of. */
+    tb_flush(cs);
+    cpu_tb_jmp_cache_clear(cs);
+    x86_set_breakpoints(env, header.breakpoints);
+    return true;
+}

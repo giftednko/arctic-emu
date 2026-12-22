@@ -2416,6 +2416,26 @@ hwaddr vmx_ept_address(CPUState *cs, hwaddr gphys,
                        MMUAccessType access_type, int *prot);
 void vmx_apply_processor_state(CPUX86State *env);
 
+/* saved_state.c */
+struct tlb_shape {
+    struct {
+        uint32_t entries;
+        uint32_t window_flushes;
+        uint32_t window_max_entries;
+        uint32_t used_entries;
+    } modes[NB_MMU_MODES];
+    uint32_t dirty;
+};
+
+void tlb_save_shape(CPUState *cpu, struct tlb_shape *shape);
+bool tlb_load_shape(CPUState *cpu, const struct tlb_shape *shape);
+size_t x86_save_state(struct uc_struct *uc, void *state);
+bool x86_load_state(struct uc_struct *uc, const void *state, size_t size);
+
+/* bpt_helper.c */
+uint8_t x86_breakpoints(const CPUX86State *env);
+void x86_set_breakpoints(CPUX86State *env, uint8_t wanted);
+
 /* seg_helper.c */
 void do_interrupt_x86_hardirq(CPUX86State *env, int intno, int is_hw);
 void x86_deliver_event(CPUX86State *env, int intno, int is_int, int error_code,

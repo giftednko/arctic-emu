@@ -156,8 +156,11 @@ typedef struct CPUTLBDesc {
      */
     target_ulong large_page_addr;
     target_ulong large_page_mask;
-    /* host time (in ns) at the beginning of the time window */
-    int64_t window_begin_ns;
+    /* Sogen: how many times the TLB was flushed in the window, which is as
+     * long as so many flushes and not by the clock of the host: the size of
+     * the TLB decides which accesses walk the page tables, and mark a page
+     * there, and a run is to be the same run every time. */
+    size_t window_flushes;
     /* maximum number of entries observed in the window */
     size_t window_max_entries;
     size_t n_used_entries;
