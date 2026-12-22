@@ -1,4 +1,5 @@
 #include "uefi_disk.hpp"
+#include "uefi_fingerprint.hpp"
 #include "uefi_internal.hpp"
 #include "uefi_ntfs.hpp"
 #include "uefi_volume.hpp"
@@ -517,6 +518,74 @@ namespace sogen::uefi
             ++i;
         }
         return true;
+    }
+
+    uint64_t virtual_disk::fingerprint() const
+    {
+        class fingerprint result{};
+        result.add(this->sectors_);
+        for (const auto& [sector, made] : this->made_)
+        {
+            result.add(sector);
+            result.add(std::span<const std::byte>{made});
+        }
+        for (const auto& [sector, file] : this->files_)
+        {
+            std::error_code error{};
+            result.add(sector);
+            result.add(file.size);
+            result.add(static_cast<int64_t>(std::filesystem::last_write_time(openable(file.host), error).time_since_epoch().count()));
+        }
+
+        // A disk image is a single file, and too large to be read whole.
+        if (this->made_.empty())
+        {
+            constexpr uint64_t samples = 64;
+            std::vector<std::byte> content(static_cast<size_t>(std::min<uint64_t>(0x10000, this->sectors_ * sector_bytes)));
+            const auto last = this->sectors_ - content.size() / sector_bytes;
+            for (uint64_t i = 0; i < samples; ++i)
+            {
+                const auto& image = this->files_.begin()->second;
+                if (!read_host(image.host, last * i / (samples - 1) * sector_bytes, content))
+                {
+                    throw std::runtime_error("The disk image " + image.host.string() + " cannot be read");
+                }
+                result.add(std::span<const std::byte>{content});
+            }
+        }
+        return result.value();
+    }
+
+    void virtual_disk::serialize(utils::buffer_serializer& buffer) const
+    {
+        buffer.write<uint64_t>(this->written_.size());
+        for (auto entry = this->written_.begin(); entry != this->written_.end();)
+        {
+            // Sectors one behind the other, together.
+            const auto first = entry->first;
+            std::vector<std::byte> run{};
+            for (auto next = first; entry != this->written_.end() && entry->first == next; ++entry, ++next)
+            {
+                run.insert(run.end(), entry->second.begin(), entry->second.end());
+            }
+            buffer.write(first);
+            buffer.write_vector(run);
+        }
+    }
+
+    void virtual_disk::deserialize(utils::buffer_deserializer& buffer)
+    {
+        this->written_.clear();
+        const auto count = buffer.read<uint64_t>();
+        while (this->written_.size() < count)
+        {
+            const auto first = buffer.read<uint64_t>();
+            const auto run = buffer.read_vector<std::byte>();
+            if (run.empty() || !this->write(first, run))
+            {
+                throw std::runtime_error("The disk has no such sectors as were written to it");
+            }
+        }
     }
 
     std::vector<std::string_view> virtual_disk::owners_of(const uint64_t sector, const uint64_t count) const

@@ -9,6 +9,7 @@
 #include <posix_memory_manager.hpp>
 #include <scoped_hook.hpp>
 #include <utils/finally.hpp>
+#include <utils/shared_host_buffer.hpp>
 
 #include <array>
 #include <bitset>
@@ -20,6 +21,7 @@
 #include <set>
 #include <span>
 #include <tuple>
+#include <variant>
 
 namespace sogen
 {
@@ -34,7 +36,20 @@ namespace sogen
     struct uefi_emulator::impl
     {
         struct call;
-        using handler = std::function<uefi::status(call&)>;
+
+        // The function behind a service. It has no memory of its own: what is to be known at the next call is a member of
+        // the firmware, where a saved machine has it.
+        struct handler : std::function<uefi::status(call&)>
+        {
+            handler() = default;
+
+            template <typename F>
+                requires(!std::same_as<F, handler> && std::invocable<const F&, call&>)
+            handler(F function)
+                : std::function<uefi::status(call&)>(std::move(function))
+            {
+            }
+        };
 
         struct service
         {
@@ -66,8 +81,100 @@ namespace sogen
             uint64_t end{};
         };
 
-        // A call of the firmware into the program: the registers to go back to, and what the firmware does with the
-        // result.
+        // What the firmware does when a function of the program has returned to it, or when nothing is left that the program
+        // has to be told before. It is data, so that a state of the machine has it, and is told in uefi_steps.cpp.
+        // The service that called the program is over.
+        struct answer
+        {
+            uefi::status result{};
+        };
+
+        // A notification function is over: the level goes back, and the next one is called.
+        struct notified
+        {
+            uint64_t interrupted{};
+        };
+
+        struct time_to_pass
+        {
+            uint64_t until{};
+        };
+
+        // WaitForEvent, one look at the events after the other. `polled` says that the functions of events that are asked
+        // for their state were called since time passed last.
+        struct wait
+        {
+            std::vector<uint64_t> waited{};
+            uint64_t index{};
+            std::string caller{};
+            bool polled{};
+        };
+
+        // CheckEvent, once the event's function was asked.
+        struct event_asked
+        {
+            uint64_t event{};
+        };
+
+        // ExitBootServices, once it was announced, and once everybody heard of it.
+        struct exit_announced
+        {
+            uint64_t map_key{};
+            std::string caller{};
+        };
+
+        struct exit_told
+        {
+            std::string caller{};
+        };
+
+        // ResetSystem, once everybody heard of it.
+        struct reset_asked
+        {
+            std::string reason{};
+        };
+
+        // SetVirtualAddressMap, once everybody has converted his pointers.
+        struct addresses_converted
+        {
+        };
+
+        struct image_over
+        {
+            uint64_t handle{};
+        };
+
+        // StartImage, once the image it started is over: where the exit data goes, and how many changes of the handles there
+        // were before.
+        struct started_image_over
+        {
+            uint64_t handle{};
+            uint64_t exit_data_size{};
+            uint64_t exit_data{};
+            uint64_t changes{};
+        };
+
+        struct boot_program_over
+        {
+        };
+
+        struct unload_answered
+        {
+            uint64_t handle{};
+        };
+
+        // Work of the firmware itself between its calls into the program: no data, and over after a few of them.
+        struct own_work
+        {
+            std::function<void(uint64_t)> go_on{};
+        };
+
+        using step = std::variant<answer, notified, time_to_pass, wait, event_asked, exit_announced, exit_told, reset_asked,
+                                  addresses_converted, image_over, started_image_over, boot_program_over, unload_answered, own_work>;
+        // The last one is the next.
+        using steps = std::vector<step>;
+
+        // A call of the firmware into the program: the registers to go back to, and what comes then.
         struct frame
         {
             // What a function gives back to its caller by the calling convention. Whatever else the program does to the
@@ -76,7 +183,7 @@ namespace sogen
             std::array<std::array<uint64_t, 2>, 10> vectors{};
             uint32_t vector_control{};
             uint16_t float_control{};
-            std::function<void(uint64_t)> on_return{};
+            steps then{};
             // The image whose entry point the call is, for Exit, and the task priority level it was started at.
             uint64_t image{};
             uint64_t task_priority{};
@@ -110,7 +217,6 @@ namespace sogen
             // The how manieth image it is.
             uint64_t order{};
             std::vector<image_section> sections{};
-            // Notices what other images write into this one.
         };
 
         struct event
@@ -176,6 +282,9 @@ namespace sogen
         static constexpr uint64_t four_gigabytes = 0x100000000;
         uint64_t ram_base{};
         uint64_t ram_top{};
+        // The memory is the host's, and mapped into the machine: by address, what a state of the machine has of it.
+        std::map<uint64_t, utils::shared_host_buffer> host_memory{};
+        void map_machine_memory(uint64_t address, uint64_t size, memory_permission permissions);
         uint64_t map_key{1};
         std::map<uint64_t, region> regions{};
         std::map<uint64_t, pool_block> pool{};
@@ -285,8 +394,24 @@ namespace sogen
         std::vector<frame> frames{};
         frame keep_registers() const;
         void give_back_registers(const frame& kept);
-        void call_guest(uint64_t function, std::span<const uint64_t> arguments, std::function<void(uint64_t)> on_return,
-                        uint64_t image = 0);
+        void call_guest(uint64_t function, std::span<const uint64_t> arguments, steps then, uint64_t image = 0);
+        void go_on(steps then, uint64_t returned = 0);
+        void take(const answer& step, steps then, uint64_t returned);
+        void take(const notified& step, steps then, uint64_t returned);
+        void take(const time_to_pass& step, steps then, uint64_t returned);
+        void take(const wait& step, steps then, uint64_t returned);
+        void take(const event_asked& step, steps then, uint64_t returned);
+        void take(const exit_announced& step, steps then, uint64_t returned);
+        void take(const exit_told& step, steps then, uint64_t returned);
+        void take(const reset_asked& step, steps then, uint64_t returned);
+        void take(const addresses_converted& step, steps then, uint64_t returned);
+        void take(const image_over& step, steps then, uint64_t returned);
+        void take(const started_image_over& step, steps then, uint64_t returned);
+        void take(const boot_program_over& step, steps then, uint64_t returned);
+        void take(const unload_answered& step, steps then, uint64_t returned);
+        void take(const own_work& step, steps then, uint64_t returned);
+        // What the firmware was at where the run was stopped while the program waited for an event.
+        steps interrupted{};
         // After a call into the program: the service that made it goes on behind its trap with this result.
         void finish_service(uefi::status result);
 
@@ -525,6 +650,10 @@ namespace sogen
         std::deque<timed_input> timed_inputs{};
         size_t next_input{};
         size_t next_input_by_time{};
+        // Up to which number of instructions and which time the inputs have begun, and which of the later ones have because
+        // the machine had nothing else to wait for: a run that goes on from here does not do them again.
+        std::optional<std::pair<uint64_t, uint64_t>> inputs_begun{};
+        std::vector<uefi_input> begun_early{};
         bool waits_for_input{};
         console_keyboard console_keys{};
         console_mouse console_pointer{};
@@ -556,7 +685,6 @@ namespace sogen
 
         std::optional<half_write> event_timer_half{};
         void write_event_timer_part(uint64_t offset, uint32_t value);
-        uint64_t delivered{};
         // The processor ran a HLT and has not been woken since.
         bool halted{};
         // By vector: the exceptions, and the INT n instructions, that went to a handler; and by the gate they name
@@ -602,6 +730,7 @@ namespace sogen
         void unmap_registers(uint64_t address);
         // Has an address behind the memory answer as one no device claims.
         bool leave_unanswered(uint64_t address);
+        void map_unanswered(uint64_t address, uint64_t size);
         // The ports of the machine. One no device answers reads as every bit set, and a write to it is lost.
         std::set<uint32_t> seen_ports{};
         // The devices that keep to a file of their own, and by their first port the ranges of ports they answer at.
@@ -743,6 +872,8 @@ namespace sogen
         void note_pci_access(uint16_t port, size_t size, bool write, uint32_t value);
         void write_pci_port(uint16_t port, size_t size, uint32_t value);
         void place_storage_registers();
+        // The controller's registers answer at this address, or nowhere.
+        void map_storage_registers(std::optional<uint64_t> address);
         void reset_storage_port(size_t index);
         uint32_t storage_port_status(size_t index) const;
         void update_storage_interrupt();
@@ -850,9 +981,11 @@ namespace sogen
         // The pages no image was found in front of, and the number of instructions since when they are remembered.
         std::set<uint64_t> imageless_pages{};
         uint64_t imageless_since{};
-        uint64_t next_sample{};
-        uint64_t next_progress{};
-        bool power_button_pressed{};
+        // The number of instructions when what is done every so many of them, or after so many, was seen to last.
+        uint64_t looked_after{};
+        // An image that another image writes into is being patched, which is how a boot program takes hold of the
+        // next one.
+        void watch_writes_into(const image& target);
 
         // Where an image comes from: who loaded it, the device, and the nodes of its path without the end of the path, of
         // which so many bytes are the device's.
@@ -887,7 +1020,7 @@ namespace sogen
         uint64_t image_count{};
         uefi::status put_image(std::span<const std::byte> data, std::string name, const image_origin& origin, uint64_t& handle,
                                uint64_t& base, region& place);
-        void start_image(image& target, uint64_t parent, std::function<void(uefi::status)> done);
+        void start_image(image& target, step then);
 
         // What the program does to the firmware and to other images
         std::vector<uefi_observation> observations{};
@@ -943,6 +1076,7 @@ namespace sogen
         bool has_due_notification() const;
         uint64_t clock{};
         uint64_t monotonic_count{};
+        uint64_t random_state{};
 
         // The time of the machine in nanoseconds: the firmware's clock; what the processor ran while a device was
         // counting, an instruction taking a nanosecond; what it waited halted; and a little for every reading of a
@@ -968,6 +1102,8 @@ namespace sogen
 
         // The firmware's clock began when the firmware did, and goes on by what the program waits, not by the host's.
         std::chrono::system_clock::time_point started{std::chrono::system_clock::now()};
+        // The same before a program set the clock.
+        std::chrono::system_clock::time_point first_started{};
         // What SetTime was told of the clock, which GetTime hands out again.
         int16_t time_zone{};
         uint8_t daylight{};
@@ -1018,15 +1154,13 @@ namespace sogen
         void signal_group(const uefi::guid& group);
         void fire_due_timers();
         // The clock goes on to a time, and the functions of the timers that come due on the way run each at its own.
-        void pass_time(uint64_t until, std::function<void()> then);
+        void pass_time(uint64_t until, steps then);
         // The next time a timer changes something for a program that waits for these events: one of theirs is due, or one
         // with a function that can signal them.
         std::optional<uint64_t> next_timer_for(std::span<const uint64_t> waited) const;
-        // WaitForEvent, one look at the events after the other. `polled` says that the functions of events that are asked
-        // for their state were called since time passed last.
-        void wait_for_event(std::vector<uint64_t> waited, uint64_t index, std::string caller, bool polled);
+        void wait_for_event(wait asked, steps then);
         // Calls the notification functions that are due, one after the other, and then goes on.
-        void run_notifications(std::function<void()> then);
+        void run_notifications(steps then);
 
         // Variables
         std::map<variable_key, variable> variables{};
@@ -1040,6 +1174,9 @@ namespace sogen
         uint64_t file_services{};
         uint64_t open_guest_file(open_file state);
         void close_guest_file(uint64_t object);
+        void watch_file_object(uint64_t object);
+        // Those of the open files and those that wait for the next one.
+        std::vector<uint64_t> file_objects() const;
         void build_file_system();
         uefi::time time_of_day() const;
         // The bytes of a file of the partition, or nothing where there is none.
@@ -1149,6 +1286,52 @@ namespace sogen
         void register_runtime_services(std::map<std::string_view, handler>& handlers);
 
         // The run
+        // A stretch of the run: how many instructions it has, how many of them are still to come where the run was
+        // stopped in the middle of it, and whether the machine's time passes with them.
+        struct stretch
+        {
+            uint64_t length{};
+            uint64_t left{};
+            bool counts_time{};
+        };
+
+        std::optional<stretch> unfinished{};
+        // The run stands at a watched place that has been told of.
+        std::optional<uint64_t> told_place{};
+        // The processor is running: nothing of the machine stands still.
+        bool in_stretch{};
+        // The run was stopped where it can go on.
+        bool paused{};
+
+        // A state of the machine (uefi_state.cpp)
+        struct state_part
+        {
+            std::string name{};
+            std::function<void(utils::buffer_serializer&)> write{};
+            std::function<void(utils::buffer_deserializer&)> read{};
+        };
+
+        // A state was not loaded to its end: the machine is none.
+        bool incomplete{};
+        // The names of devices that came with a state, for the keys of device_accesses.
+        std::set<std::string, std::less<>> names_from_state{};
+        uint64_t program_fingerprint{};
+        std::vector<state_part> state_parts();
+        void write_pci_state(utils::buffer_serializer& buffer) const;
+        void read_pci_state(utils::buffer_deserializer& buffer);
+        void write_device_accesses(utils::buffer_serializer& buffer) const;
+        void read_device_accesses(utils::buffer_deserializer& buffer);
+        void read_unanswered(utils::buffer_deserializer& buffer);
+        // Work of the firmware's own that waits for a function of the program is no data: the machine is saved behind it.
+        bool can_be_saved() const;
+        // The next of the numbers of instructions the machine is to be saved after.
+        size_t next_state{};
+        uefi_state_info describe_state() const;
+        void check_state(const uefi_state_info& state) const;
+        void save_state(const std::filesystem::path& file);
+        void load_state(const std::filesystem::path& file);
+        void finish_loading();
+
         bool should_stop{};
         bool exited_boot_services{};
         // The events in front of the exit are told of it once, however often the exit is asked for.
@@ -1157,10 +1340,16 @@ namespace sogen
         std::string stop_reason{};
         uint64_t executed{};
         void fail(std::string reason);
+        // The run ends, and the machine is as it has to be to go on.
+        void pause(std::string reason);
+        void run_stretch();
+        void look_after_the_run();
         void setup_hooks();
+        void log_state();
         void watch(uint64_t address);
+        void watch_addresses();
         // The watched addresses, each once however many images have been there.
-        std::map<uint64_t, emulator_hook*> watch_hooks{};
+        std::map<uint64_t, scoped_hook> watch_hooks{};
         // The places of an image that are watched by their name, where the image is.
         std::vector<uint64_t> named_places(std::string_view image, uint64_t base) const;
         // The firmware has come to know of an image: the places that are watched in it have their addresses now.
@@ -1205,12 +1394,13 @@ namespace sogen
 
         void await_suspend(const std::coroutine_handle<> waiting)
         {
-            this->firmware.call_guest(this->function, this->arguments, [this, waiting](const uint64_t returned) {
+            const auto resume = [this, waiting](const uint64_t returned) {
                 auto& owner = this->firmware;
                 this->result = returned;
                 waiting.resume();
                 owner.end_tasks();
-            });
+            };
+            this->firmware.call_guest(this->function, this->arguments, {own_work{resume}});
         }
 
         uefi::status await_resume() const noexcept

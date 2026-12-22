@@ -46,7 +46,7 @@ namespace sogen
         // The functions a program registered for a key run before the service that saw the key is over.
         const auto after_notifications = [this](call& c, const uefi::status status) {
             c.deferred = true;
-            this->run_notifications([this, status] { this->finish_service(status); });
+            this->run_notifications({answer{status}});
             return status;
         };
         std::map<std::string_view, handler> reading{};

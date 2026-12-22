@@ -73,6 +73,10 @@ namespace sogen
         // Allocate and map a region
         bool allocate_memory(uint64_t address, size_t size, memory_permission permissions);
 
+        // The same with memory of the host, which stays the caller's: page-aligned, and there for as long as the
+        // region is. False where the region overlaps another, or the backend cannot take the memory.
+        bool allocate_host_memory(uint64_t address, size_t size, void* host_pointer, memory_permission permissions);
+
         // The registers of a device, at an address nothing else is at: every read and write of them is a call.
         void allocate_mmio(uint64_t address, size_t size, std::function<void(uint64_t, void*, size_t)> read_cb,
                            std::function<void(uint64_t, const void*, size_t)> write_cb)

@@ -12,6 +12,7 @@ arctic.exe [--esp <directory>] [--data-partition] [--ntfs] [--disk-free <MiB>] [
            [--watch-after <instructions>] [--watch-bytes <bytes>] [--watch-if <register>=<value>]
            [--watch-also <register>+<offset>] [--watch-text <register>+<offset>+<offset>...]
            [--stop-at-watch] [--sample <instructions>]
+           [--save-state <file>] [--save-state-at <instructions>] [--load-state <file>]
            [--max-instructions <instructions>] [-s] <image.efi>
 ```
 
@@ -113,6 +114,9 @@ place that was found in one run - in a memory dump, say - can be watched in the 
 address and with every bit set where the machine has none, and the summary says where the processor's page tables
 are. What a system was doing when the run ended is in that file, for whoever reads the system's own structures:
 its processes, their threads, and what each of them waits for.
+
+`--save-state <file>` writes the whole machine to a file when the run ends before the program does, and
+`--load-state <file>` goes on from it in another run: see "A machine that is put away and gone on with".
 
 ## What a program gets
 
@@ -508,6 +512,56 @@ for: a processor that is halted uses the count up without running any, as the ti
 
 The tables are ordinary memory of the machine and the services are addresses in it, so a hook works as it does on
 a PC: the program's function is called by whoever calls the service, and calls the firmware's.
+
+## A machine that is put away and gone on with
+
+A system takes half an hour to its desktop, and what is of interest often begins there. A run writes its whole
+machine to a file, and another run goes on from the file as if there had been no end in between:
+
+```
+arctic.exe --esp <directory> --disk <file> --memory 3072 --clock 1797507200 --max-instructions 70000000000
+           --save-state desktop.state <directory>\EFI\Microsoft\Boot\bootmgfw.efi
+arctic.exe --esp <directory> --disk <file> --load-state desktop.state --input "70500000000 key win+r"
+           <directory>\EFI\Microsoft\Boot\bootmgfw.efi
+```
+
+`--save-state` writes the machine when the run ends while the program could go on: after `--max-instructions`, at
+the place of `--stop-at-watch`, when the window is closed, or where the program waits for a key and no input is
+left. With `--save-state-at <instructions>` it is written once the program has run for so many, and the run goes
+on. The file is there under its name only when it is whole.
+
+The run that goes on is the one that was never interrupted, bit for bit: its memory, its screen, its disk and what
+it prints at any later point are the same, for as long as nothing else is done at the machine. Its numbers of
+instructions go on as well, so those of `--max-instructions`, `--input`, `--watch-after`, `--save-state-at`,
+`--sample` and `--screen-every` count from the start of the program in both. The inputs, the watched places, the
+samples and the pictures are those of the run that goes on and may be others; an input that lies before the state is
+not done, and the log says how many were left out.
+
+The file has what the run has made of the machine: the processor with what it does not show - the guest of a
+hypervisor it is in, a preemption timer that counts, an interrupt that waits, the instruction behind an `STI` -,
+the memory and the frame buffer, the devices, the sectors written to the disk, and what the firmware remembers:
+its handles, protocols, events, variables, images and open files, the memory map, what it is in the middle of
+while a function of the program runs, and what the summary will say. It does not have the disk image or the
+directory, the image that was started, or the settings: they are given again, and a file that does not fit them
+is refused with what differs: the size of the memory, the make of the processor, the boot program, the disk, the
+display, the clock, the build where its firmware lies elsewhere. The memory, the processor, the display, the clock
+and the kind of partition need not be given: they are then those of the state. A file that is cut short or damaged is refused
+too. A state belongs to the build that wrote it: another one takes it only as long as the machine is the same
+there, and refuses it when a part of the machine is new. A memory of 3 GB with a Windows in it is a file of some
+hundred megabytes to a gigabyte; pages of zeros take no room.
+
+There are moments at which a machine cannot be put away, because the firmware is in the middle of work of its own
+that a function of the program is a part of: while it connects drivers to controllers (`ConnectController`) or takes
+them away again, while it loads an image through a file system or a loader of the program, and while it tells the
+program of a package of strings that came or went. `--save-state-at` waits until that is over;
+a run that ends in the middle of it says that the machine was not saved. And a run at a window goes by the clock of
+the host: it can be put away and gone on with, but no two of them are the same.
+
+In the code, the parts of a state are in `uefi_state.cpp`. The members of the firmware are counted there, so a new one
+is an error of the compiler until it has been said whether it belongs to a state; a structure whose members changed
+is one too, and so is a service that keeps something in its function in place of the firmware. A device in a file
+of its own (`uefi_device.hpp`) has `serialize` and `deserialize`. The format has a version, which is raised when what
+is in a part gets another meaning.
 
 ## What is not there
 

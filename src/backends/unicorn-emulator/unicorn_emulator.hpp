@@ -886,6 +886,13 @@ namespace sogen::unicorn
             return this->in_emulation_;
         }
 
+        // The registers become others than the last run left: where that was to go on is of no meaning any more.
+        void forget_run()
+        {
+            this->callback_ip_.reset();
+            this->violation_ip_.reset();
+        }
+
         // For the x86-64 guest: ring 0 reaches the kernel half of the address space, which the fork of Unicorn backs
         // with the upper half of the 48-bit physical address space (UC_X86_KERNEL_PHYSICAL_MASK).
         void enable_kernel_half()

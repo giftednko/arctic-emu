@@ -140,6 +140,21 @@ namespace sogen
         return true;
     }
 
+    bool posix_memory_manager::allocate_host_memory(const uint64_t address, const size_t size, void* host_pointer,
+                                                    const memory_permission permissions)
+    {
+        if (size == 0 || address > std::numeric_limits<uint64_t>::max() - size || this->overlaps_mapped_region(address, size) ||
+            !this->memory_->map_host_memory(address, size, host_pointer, permissions))
+        {
+            return false;
+        }
+
+        this->mapped_regions_[address] = mapped_region{.length = size, .permissions = permissions};
+        this->notify_memory_allocate(address, size, permissions, true);
+
+        return true;
+    }
+
     uint64_t posix_memory_manager::allocate_memory(const size_t size, const memory_permission permissions, const uint64_t start)
     {
         const auto base = this->find_free_allocation_base(size, start);

@@ -1,6 +1,8 @@
 #include "uefi_internal.hpp"
 
 #include <algorithm>
+#include <iterator>
+#include <ranges>
 
 // The file system of the partition the firmware started from: EFI_SIMPLE_FILE_SYSTEM_PROTOCOL and EFI_FILE_PROTOCOL on top of the
 // volume, with the statuses of the driver a PC's firmware has.
@@ -81,13 +83,25 @@ namespace sogen
         }
     }
 
+    void uefi_emulator::impl::watch_file_object(const uint64_t object)
+    {
+        this->watch_pointers(object, uefi::file::size, "File", uefi::file::first_service, uefi::file::names);
+    }
+
+    std::vector<uint64_t> uefi_emulator::impl::file_objects() const
+    {
+        auto objects = this->free_file_objects;
+        std::ranges::copy(this->files | std::views::keys, std::back_inserter(objects));
+        return objects;
+    }
+
     uint64_t uefi_emulator::impl::open_guest_file(open_file state)
     {
         uint64_t object{};
         if (this->free_file_objects.empty())
         {
             object = this->allocate_firmware(uefi::file::size);
-            this->watch_pointers(object, uefi::file::size, "File", uefi::file::first_service, uefi::file::names);
+            this->watch_file_object(object);
         }
         else
         {

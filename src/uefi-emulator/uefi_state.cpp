@@ -1,0 +1,784 @@
+#include "uefi_internal.hpp"
+#include "uefi_archive.hpp"
+#include "uefi_fingerprint.hpp"
+#include "uefi_state_file.hpp"
+
+#include <sogen_version.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cinttypes>
+#include <iterator>
+
+// The whole machine in a file, between two stretches of its run, for a run that goes on from there in another process.
+// The firmware of that run is made by the same code with the same settings - the functions behind the services, the
+// hooks, the disk - and what changes while a machine runs goes on top.
+
+namespace sogen::uefi
+{
+    using archive::is;
+
+    static auto fields_of(is<volume_file> auto& value)
+    {
+        auto& [path, directory, entry_directory, entry] = value;
+        return std::tie(path, directory, entry_directory, entry);
+    }
+
+    static auto fields_of(is<file_details> auto& value)
+    {
+        auto& [name, size, space, attributes, created, accessed, modified] = value;
+        return std::tie(name, size, space, attributes, created, accessed, modified);
+    }
+}
+
+namespace sogen
+{
+    using impl = uefi_emulator::impl;
+    using uefi::archive::is;
+
+    // --[ What the structures are made of ]---------------------------------------------------------------------------
+
+    static auto fields_of(is<impl::answer> auto& value)
+    {
+        auto& [result] = value;
+        return std::tie(result);
+    }
+
+    static auto fields_of(is<impl::notified> auto& value)
+    {
+        auto& [interrupted] = value;
+        return std::tie(interrupted);
+    }
+
+    static auto fields_of(is<impl::time_to_pass> auto& value)
+    {
+        auto& [until] = value;
+        return std::tie(until);
+    }
+
+    static auto fields_of(is<impl::wait> auto& value)
+    {
+        auto& [waited, index, caller, polled] = value;
+        return std::tie(waited, index, caller, polled);
+    }
+
+    static auto fields_of(is<impl::event_asked> auto& value)
+    {
+        auto& [event] = value;
+        return std::tie(event);
+    }
+
+    static auto fields_of(is<impl::exit_announced> auto& value)
+    {
+        auto& [map_key, caller] = value;
+        return std::tie(map_key, caller);
+    }
+
+    static auto fields_of(is<impl::exit_told> auto& value)
+    {
+        auto& [caller] = value;
+        return std::tie(caller);
+    }
+
+    static auto fields_of(is<impl::reset_asked> auto& value)
+    {
+        auto& [reason] = value;
+        return std::tie(reason);
+    }
+
+    static auto fields_of(is<impl::image_over> auto& value)
+    {
+        auto& [handle] = value;
+        return std::tie(handle);
+    }
+
+    static auto fields_of(is<impl::started_image_over> auto& value)
+    {
+        auto& [handle, exit_data_size, exit_data, changes] = value;
+        return std::tie(handle, exit_data_size, exit_data, changes);
+    }
+
+    static auto fields_of(is<impl::unload_answered> auto& value)
+    {
+        auto& [handle] = value;
+        return std::tie(handle);
+    }
+
+    // The firmware's own work is not in a state: a machine that is at it is not saved (can_be_saved).
+    template <typename T>
+        requires(is<T, impl::addresses_converted> || is<T, impl::boot_program_over> || is<T, impl::own_work>)
+    static std::tuple<> fields_of(T& /*value*/)
+    {
+        return {};
+    }
+
+    static auto fields_of(is<impl::frame> auto& value)
+    {
+        auto& [registers, vectors, vector_control, float_control, then, image, task_priority, writer] = value;
+        return std::tie(registers, vectors, vector_control, float_control, then, image, task_priority, writer);
+    }
+
+    static auto fields_of(is<impl::region> auto& value)
+    {
+        auto& [pages, type, fixed] = value;
+        return std::tie(pages, type, fixed);
+    }
+
+    static auto fields_of(is<impl::pool_block> auto& value)
+    {
+        auto& [size, type, own_pages] = value;
+        return std::tie(size, type, own_pages);
+    }
+
+    static auto fields_of(is<impl::pool_chunk> auto& value)
+    {
+        auto& [next, end] = value;
+        return std::tie(next, end);
+    }
+
+    static auto fields_of(is<impl::image_section> auto& value)
+    {
+        auto& [name, rva, size, executable] = value;
+        return std::tie(name, rva, size, executable);
+    }
+
+    // The hook on the image's memory is made again (finish_loading).
+    static auto fields_of(is<impl::image> auto& value)
+    {
+        auto& [name, handle, base, size, entry_point, loaded_image, subsystem, started, exit_status, exit_data, exit_data_size, paths,
+               order, sections] = value;
+        return std::tie(name, handle, base, size, entry_point, loaded_image, subsystem, started, exit_status, exit_data, exit_data_size,
+                        paths, order, sections);
+    }
+
+    static auto fields_of(is<impl::event> auto& value)
+    {
+        auto& [type, notify_level, notify_function, notify_context, group, signaled, due, period, wanted_key, keys] = value;
+        return std::tie(type, notify_level, notify_function, notify_context, group, signaled, due, period, wanted_key, keys);
+    }
+
+    static auto fields_of(is<impl::variable> auto& value)
+    {
+        auto& [attributes, data] = value;
+        return std::tie(attributes, data);
+    }
+
+    static auto fields_of(is<impl::open_file> auto& value)
+    {
+        auto& [file, for_writing, gone, written, position, entries, next_entry] = value;
+        return std::tie(file, for_writing, gone, written, position, entries, next_entry);
+    }
+
+    static auto fields_of(is<impl::protocol_notify> auto& value)
+    {
+        auto& [protocol, event, key, handles] = value;
+        return std::tie(protocol, event, key, handles);
+    }
+
+    static auto fields_of(is<impl::protocol_open> auto& value)
+    {
+        auto& [handle, protocol, agent, controller, attributes, count] = value;
+        return std::tie(handle, protocol, agent, controller, attributes, count);
+    }
+
+    static auto fields_of(is<impl::moved_range> auto& value)
+    {
+        auto& [start, size, moved_to] = value;
+        return std::tie(start, size, moved_to);
+    }
+
+    static auto fields_of(is<uefi_image_info> auto& value)
+    {
+        auto& [name, handle, base, size, entry_point, subsystem, started, exit_status, mapped] = value;
+        return std::tie(name, handle, base, size, entry_point, subsystem, started, exit_status, mapped);
+    }
+
+    static auto fields_of(is<impl::local_apic> auto& value)
+    {
+        auto& [id, task_priority_low, logical_destination, destination_format, spurious, command_low, command_high, lvt_timer, lvt_thermal,
+               lvt_performance, lvt_lint0, lvt_lint1, lvt_error, lvt_machine_check, initial_count, divide, timer_started, timer_armed,
+               deadline, requested, in_service] = value;
+        return std::tie(id, task_priority_low, logical_destination, destination_format, spurious, command_low, command_high, lvt_timer,
+                        lvt_thermal, lvt_performance, lvt_lint0, lvt_lint1, lvt_error, lvt_machine_check, initial_count, divide,
+                        timer_started, timer_armed, deadline, requested, in_service);
+    }
+
+    static auto fields_of(is<impl::io_apic_state> auto& value)
+    {
+        auto& [selected, id, redirection] = value;
+        return std::tie(selected, id, redirection);
+    }
+
+    static auto fields_of(is<impl::event_timer::comparator_state> auto& value)
+    {
+        auto& [configuration, comparator, period, passed] = value;
+        return std::tie(configuration, comparator, period, passed);
+    }
+
+    static auto fields_of(is<impl::event_timer> auto& value)
+    {
+        auto& [configuration, interrupt_status, counter_base, counted_from, timers] = value;
+        return std::tie(configuration, interrupt_status, counter_base, counted_from, timers);
+    }
+
+    static auto fields_of(is<impl::half_write> auto& value)
+    {
+        auto& [offset, from, half, before] = value;
+        return std::tie(offset, from, half, before);
+    }
+
+    static auto fields_of(is<impl::power_management> auto& value)
+    {
+        auto& [status, enable, control, timer_turns] = value;
+        return std::tie(status, enable, control, timer_turns);
+    }
+
+    static auto fields_of(is<impl::storage_port> auto& value)
+    {
+        auto& [present, halted, resetting, command_list, command_list_high, received, received_high, status, enable, command, task_file,
+               signature, link_status, link_control, link_error, active, issued] = value;
+        return std::tie(present, halted, resetting, command_list, command_list_high, received, received_high, status, enable, command,
+                        task_file, signature, link_status, link_control, link_error, active, issued);
+    }
+
+    static auto fields_of(is<impl::storage_controller> auto& value)
+    {
+        auto& [control, interrupt_status, ports, registers_at, placement_is_stale, writes, unknown_commands] = value;
+        return std::tie(control, interrupt_status, ports, registers_at, placement_is_stale, writes, unknown_commands);
+    }
+
+    static auto fields_of(is<impl::keyboard_device> auto& value)
+    {
+        auto& [bytes, scanning, code_set, lights, rate, expects, held, repeats_at] = value;
+        return std::tie(bytes, scanning, code_set, lights, rate, expects, held, repeats_at);
+    }
+
+    static auto fields_of(is<impl::mouse_device> auto& value)
+    {
+        auto& [bytes, reporting, remote, wraps, scales, identity, rate, resolution, buttons, expects, last_rates, right, up, turned] =
+            value;
+        return std::tie(bytes, reporting, remote, wraps, scales, identity, rate, resolution, buttons, expects, last_rates, right, up,
+                        turned);
+    }
+
+    static auto fields_of(is<impl::keyboard_controller> auto& value)
+    {
+        auto& [configuration, output, output_is_mouse, last_output, command_written, expects, release_seen, keyboard, mouse,
+               unknown_commands] = value;
+        return std::tie(configuration, output, output_is_mouse, last_output, command_written, expects, release_seen, keyboard, mouse,
+                        unknown_commands);
+    }
+
+    static auto fields_of(is<impl::timed_input> auto& value)
+    {
+        auto& [time, what, which, down, x, y] = value;
+        return std::tie(time, what, which, down, x, y);
+    }
+
+    static auto fields_of(is<impl::console_keyboard> auto& value)
+    {
+        auto& [keys, extended, released, shifts, locks, exposes_shifts] = value;
+        return std::tie(keys, extended, released, shifts, locks, exposes_shifts);
+    }
+
+    static auto fields_of(is<impl::console_mouse> auto& value)
+    {
+        auto& [in_use, report, state, changed] = value;
+        return std::tie(in_use, report, state, changed);
+    }
+
+    static auto fields_of(is<impl::text_size> auto& value)
+    {
+        auto& [columns, rows] = value;
+        return std::tie(columns, rows);
+    }
+
+    static auto fields_of(is<impl::text_place> auto& value)
+    {
+        auto& [x, y, color] = value;
+        return std::tie(x, y, color);
+    }
+
+    static auto fields_of(is<impl::watchdog_timer> auto& value)
+    {
+        auto& [due, code, text] = value;
+        return std::tie(due, code, text);
+    }
+
+    static auto fields_of(is<impl::hii_block> auto& value)
+    {
+        auto& [what, font, number, text, bytes] = value;
+        return std::tie(what, font, number, text, bytes);
+    }
+
+    static auto fields_of(is<impl::hii_package> auto& value)
+    {
+        auto& [type, bytes, language, blocks] = value;
+        return std::tie(type, bytes, language, blocks);
+    }
+
+    static auto fields_of(is<impl::hii_list> auto& value)
+    {
+        auto& [id, driver, packages] = value;
+        return std::tie(id, driver, packages);
+    }
+
+    static auto fields_of(is<impl::hii_registration> auto& value)
+    {
+        auto& [type, id, function, what] = value;
+        return std::tie(type, id, function, what);
+    }
+
+    static auto fields_of(is<impl::repeated_fault> auto& value)
+    {
+        auto& [vector, from, address, count] = value;
+        return std::tie(vector, from, address, count);
+    }
+
+    static auto fields_of(is<impl::stretch> auto& value)
+    {
+        auto& [length, left, counts_time] = value;
+        return std::tie(length, left, counts_time);
+    }
+
+    static auto fields_of(is<uefi_observation> auto& value)
+    {
+        auto& [what, actor, target, address, size, seen, location] = value;
+        return std::tie(what, actor, target, address, size, seen, location);
+    }
+
+    static auto fields_of(is<uefi_input> auto& value)
+    {
+        auto& [at, time, what, keys, x, y] = value;
+        return std::tie(at, time, what, keys, x, y);
+    }
+
+    static auto fields_of(is<uefi_display_size> auto& value)
+    {
+        auto& [width, height] = value;
+        return std::tie(width, height);
+    }
+
+    static auto fields_of(is<uefi_state_info> auto& value)
+    {
+        auto& [build, instructions, clock_start, processor, memory_size, secure_boot, data_partition, ntfs, disk_free_megabytes, display,
+               image, image_fingerprint, disk_fingerprint, firmware_fingerprint] = value;
+        return std::tie(build, instructions, clock_start, processor, memory_size, secure_boot, data_partition, ntfs, disk_free_megabytes,
+                        display, image, image_fingerprint, disk_fingerprint, firmware_fingerprint);
+    }
+
+    namespace
+    {
+        namespace archive = uefi::archive;
+
+        constexpr std::string_view description_section{"the description"};
+        constexpr std::string_view processor_section{"the processor"};
+
+        std::string memory_section(const uint64_t address)
+        {
+            return "the memory at " + uefi::hex(address);
+        }
+
+        template <typename T>
+        std::vector<std::byte> bytes_of(const T& value)
+        {
+            utils::buffer_serializer buffer{};
+            archive::write(buffer, value);
+            return buffer.move_buffer();
+        }
+
+        template <typename T>
+        T value_of(const std::vector<std::byte>& bytes)
+        {
+            utils::buffer_deserializer buffer{bytes};
+            return archive::read<T>(buffer);
+        }
+    }
+
+    // --[ The parts of a state ]--------------------------------------------------------------------------------------
+
+    std::vector<uefi_emulator::impl::state_part> uefi_emulator::impl::state_parts()
+    {
+        std::vector<state_part> parts{};
+        const auto part = [&parts](std::string name, auto&... members) {
+            parts.push_back(state_part{
+                .name = std::move(name),
+                .write = [members = std::tie(members...)](utils::buffer_serializer& buffer) { archive::write(buffer, members); },
+                .read = [members = std::tie(members...)](utils::buffer_deserializer& buffer) mutable { archive::read(buffer, members); },
+            });
+        };
+
+        // Every member of the firmware is counted here, so that the compiler asks about one that is new: what a run changes
+        // belongs to a part below, and what the constructor makes, the same each time, or what is of the host, does not.
+        const auto count_members = [](impl& firmware) {
+            auto& [owner_, emu_, memory_, log_, settings_, callbacks_, ram_base_, ram_top_, host_memory_, map_key_, regions_, pool_,
+                   pool_chunks_, free_blocks_, moved_ranges_, converts_pointers_, serves_system_, services_, service_at_, boot_stubs_,
+                   runtime_stubs_, return_stub_, calls_, call_counts_, frames_, interrupted_, system_table_, boot_services_,
+                   runtime_services_, configuration_tables_, configuration_table_count_, platform_tables_, apic_, io_apic_, input_,
+                   timed_inputs_, next_input_, next_input_by_time_, inputs_begun_, begun_early_, waits_for_input_, console_keys_,
+                   console_pointer_, power_, held_lines_, pci_functions_, pci_protocols_, bus_buffers_, pci_address_, reset_control_,
+                   unreadable_files_, missed_pci_functions_, hii_lists_, hii_registrations_, hii_layout_, storage_, device_memory_base_,
+                   pci_memory_base_, event_timer_block_, event_timer_half_, halted_, handled_exceptions_, handled_software_interrupts_,
+                   gate_faults_, interrupts_taken_, last_fault_, seen_registers_, device_accesses_, register_ranges_, unanswered_,
+                   seen_ports_, devices_, device_ports_, opens_, handle_changes_, change_count_, tasks_, handle_order_, handles_,
+                   protocol_notifies_, images_, boot_device_, partition_, mapped_images_, watch_hits_, samples_, imageless_pages_,
+                   imageless_since_, looked_after_, boot_file_system_, boot_open_volume_, unloaded_images_, image_count_, observations_,
+                   watched_slots_, write_watches_, writer_, events_, task_priority_, pending_notifications_, clock_, owed_to_host_,
+                   monotonic_count_, random_state_, run_time_, idled_, read_time_, started_, first_started_, time_zone_, daylight_,
+                   watchdog_, variables_, volume_, files_, free_file_objects_, file_services_, disk_, block_devices_, block_services_,
+                   disk_services_, block_services2_, disk_services2_, last_owner_read_, console_out_, text_state_, text_modes_, text_mode_,
+                   text_display_mode_, text_cursor_, console_in_, key_event_, extended_key_event_, pointer_event_, frame_buffer_,
+                   graphics_protocol_, graphics_mode_, graphics_information_, display_mode_, display_users_, unfinished_, told_place_,
+                   in_stretch_, paused_, incomplete_, names_from_state_, program_fingerprint_, next_state_, should_stop_,
+                   exited_boot_services_, announced_exit_, exit_status_, stop_reason_, executed_, watch_hooks_] = firmware;
+            (void)owner_;
+        };
+        count_members(*this);
+
+        part("the run", this->executed, this->unfinished, this->told_place, this->halted, this->exited_boot_services, this->announced_exit);
+        part("the clock", this->started, this->first_started, this->time_zone, this->daylight, this->watchdog, this->clock,
+             this->monotonic_count, this->random_state, this->run_time, this->idled, this->read_time);
+        part("the calls into the program", this->frames, this->interrupted, this->writer);
+        part("the memory map", this->map_key, this->regions, this->pool, this->pool_chunks, this->free_blocks, this->moved_ranges,
+             this->converts_pointers, this->serves_system);
+        part("the handles", this->handle_order, this->handles, this->protocol_notifies, this->opens, this->handle_changes,
+             this->change_count);
+        part("the events", this->events, this->task_priority, this->pending_notifications);
+        part("the variables", this->variables);
+        part("the images", this->images, this->unloaded_images, this->image_count);
+        part("the configuration table", this->configuration_tables, this->configuration_table_count);
+        part("the display", this->display_mode, this->text_modes, this->text_mode, this->text_display_mode, this->text_cursor);
+        part("the packages of strings", this->hii_lists, this->hii_registrations, this->hii_layout);
+        part("the open files", this->files, this->free_file_objects);
+        part("the interrupt controllers", this->apic, this->io_apic, this->held_lines);
+        part("the timers", this->event_timer_block, this->event_timer_half);
+        part("the power management", this->power, this->reset_control);
+        part("the keyboard and the mouse", this->input, this->timed_inputs, this->inputs_begun, this->begun_early, this->console_keys,
+             this->console_pointer);
+        part("the log", this->calls, this->call_counts, this->unreadable_files, this->missed_pci_functions, this->handled_exceptions,
+             this->handled_software_interrupts, this->gate_faults, this->interrupts_taken, this->last_fault, this->seen_registers,
+             this->seen_ports, this->mapped_images, this->watch_hits, this->samples, this->imageless_pages, this->imageless_since,
+             this->observations, this->last_owner_read, this->display_users);
+
+        parts.push_back({.name = "the places no device answers at",
+                         .write = [this](utils::buffer_serializer& buffer) { archive::write(buffer, this->unanswered); },
+                         .read = [this](utils::buffer_deserializer& buffer) { this->read_unanswered(buffer); }});
+        parts.push_back({.name = "the PCI bus",
+                         .write = [this](utils::buffer_serializer& buffer) { this->write_pci_state(buffer); },
+                         .read = [this](utils::buffer_deserializer& buffer) { this->read_pci_state(buffer); }});
+        parts.push_back({.name = "the accesses of the devices",
+                         .write = [this](utils::buffer_serializer& buffer) { this->write_device_accesses(buffer); },
+                         .read = [this](utils::buffer_deserializer& buffer) { this->read_device_accesses(buffer); }});
+        parts.push_back({.name = "the sectors written to the disk",
+                         .write = [this](utils::buffer_serializer& buffer) { this->disk->serialize(buffer); },
+                         .read = [this](utils::buffer_deserializer& buffer) { this->disk->deserialize(buffer); }});
+        for (const auto& device : this->devices)
+        {
+            parts.push_back({.name = "the device " + std::string{device->name()},
+                             .write = [&device](utils::buffer_serializer& buffer) { device->serialize(buffer); },
+                             .read = [&device](utils::buffer_deserializer& buffer) { device->deserialize(buffer); }});
+        }
+        return parts;
+    }
+
+    void uefi_emulator::impl::write_pci_state(utils::buffer_serializer& buffer) const
+    {
+        archive::write(buffer, this->pci_address);
+        archive::write(buffer, this->bus_buffers);
+        archive::write(buffer, this->storage);
+        for (const auto& function : this->pci_functions)
+        {
+            archive::write(buffer, std::tie(function.device, function.function, function.space));
+        }
+    }
+
+    void uefi_emulator::impl::read_pci_state(utils::buffer_deserializer& buffer)
+    {
+        archive::read(buffer, this->pci_address);
+        archive::read(buffer, this->bus_buffers);
+        const auto mapped_at = this->storage.registers_at;
+        archive::read(buffer, this->storage);
+        const auto registers_at = std::exchange(this->storage.registers_at, mapped_at);
+        this->map_storage_registers(registers_at);
+        for (auto& function : this->pci_functions)
+        {
+            const auto device = archive::read<uint8_t>(buffer);
+            const auto number = archive::read<uint8_t>(buffer);
+            if (device != function.device || number != function.function)
+            {
+                throw std::runtime_error("The PCI bus has other functions");
+            }
+            archive::read(buffer, function.space);
+        }
+    }
+
+    bool uefi_emulator::impl::can_be_saved() const
+    {
+        const auto is_own_work = [](const step& next) { return std::holds_alternative<own_work>(next); };
+        return this->tasks.empty() &&
+               std::ranges::none_of(this->frames, [&](const frame& call) { return std::ranges::any_of(call.then, is_own_work); });
+    }
+
+    void uefi_emulator::impl::read_unanswered(utils::buffer_deserializer& buffer)
+    {
+        for (const auto& [address, size] : std::exchange(this->unanswered, {}))
+        {
+            this->memory.release_mmio(address, static_cast<size_t>(size));
+        }
+        for (const auto& [address, size] : archive::read<decltype(this->unanswered)>(buffer))
+        {
+            this->map_unanswered(address, size);
+        }
+    }
+
+    void uefi_emulator::impl::write_device_accesses(utils::buffer_serializer& buffer) const
+    {
+        archive::write(buffer, static_cast<uint64_t>(this->device_accesses.size()));
+        for (const auto& [access, count] : this->device_accesses)
+        {
+            const auto& [device, offset, write] = access;
+            archive::write(buffer, std::string{device});
+            archive::write(buffer, std::tie(offset, write, count));
+        }
+    }
+
+    void uefi_emulator::impl::read_device_accesses(utils::buffer_deserializer& buffer)
+    {
+        this->device_accesses.clear();
+        const auto accesses = archive::read<uint64_t>(buffer);
+        for (uint64_t i = 0; i < accesses; ++i)
+        {
+            const auto device = this->names_from_state.insert(archive::read<std::string>(buffer)).first;
+            const auto offset = archive::read<uint64_t>(buffer);
+            const auto write = archive::read<bool>(buffer);
+            this->device_accesses[{*device, offset, write}] = archive::read<uint64_t>(buffer);
+        }
+    }
+
+    // --[ The file ]--------------------------------------------------------------------------------------------------
+
+    uefi_state_info uefi_emulator::impl::describe_state() const
+    {
+        // Where the firmware's tables lie and which functions are behind its services is what the program of a state has
+        // seen, and what is made again and not in the state.
+        uefi::fingerprint firmware{};
+        for (const auto address :
+             {this->return_stub,      this->system_table,       this->boot_services, this->runtime_services,    this->boot_device,
+              this->boot_file_system, this->boot_open_volume,   this->file_services, this->block_services,      this->disk_services,
+              this->block_services2,  this->disk_services2,     this->console_out,   this->text_state,          this->console_in,
+              this->key_event,        this->extended_key_event, this->pointer_event, this->platform_tables,     this->frame_buffer,
+              this->pci_memory_base,  this->graphics_protocol,  this->graphics_mode, this->graphics_information})
+        {
+            firmware.add(address);
+        }
+        for (const auto& [address, function] : this->pci_protocols)
+        {
+            firmware.add(address);
+        }
+        for (const auto& [address, service] : this->service_at)
+        {
+            firmware.add(address);
+            firmware.add(std::as_bytes(std::span{this->services[service].name}));
+        }
+
+        return uefi_state_info{
+            .build = std::string{version::build_id} + (version::modified ? " with changes" : ""),
+            .instructions = this->executed,
+            .clock_start = std::chrono::duration_cast<std::chrono::nanoseconds>(this->first_started.time_since_epoch()).count(),
+            .processor = this->emu.processor_make(),
+            .memory_size = this->ram_top,
+            .secure_boot = this->settings.secure_boot,
+            .data_partition = this->settings.data_partition,
+            .ntfs = this->settings.ntfs,
+            .disk_free_megabytes = this->settings.disk_free_megabytes,
+            .display = this->settings.display,
+            .image = this->settings.image.filename().string(),
+            .image_fingerprint = this->program_fingerprint,
+            .disk_fingerprint = this->disk->fingerprint(),
+            .firmware_fingerprint = firmware.value(),
+        };
+    }
+
+    void uefi_emulator::impl::check_state(const uefi_state_info& state) const
+    {
+        const auto own = this->describe_state();
+        const auto fits = [](const bool fit, const std::string& what) {
+            if (!fit)
+            {
+                throw std::runtime_error("The state is of another machine: " + what);
+            }
+        };
+        const auto with = [](const bool has, const std::string& what) { return (has ? "with " : "without ") + what; };
+        constexpr uint64_t megabyte = 0x100000;
+
+        fits(state.memory_size == own.memory_size, "it has " + std::to_string(state.memory_size / megabyte) +
+                                                       " MiB of memory, and this one " + std::to_string(own.memory_size / megabyte));
+        fits(state.processor == own.processor, "its processor is one of the other make");
+        fits(state.display == own.display,
+             "its display was made for " + std::to_string(state.display.width) + "x" + std::to_string(state.display.height) + " pixels");
+        fits(state.secure_boot == own.secure_boot, "it was started " + with(state.secure_boot, "secure boot"));
+        fits(state.image_fingerprint == own.image_fingerprint,
+             "its boot program is " + state.image + ", and " + own.image + " is another one or has changed since");
+        fits(state.disk_fingerprint == own.disk_fingerprint,
+             this->settings.disk_image.empty()
+                 ? "its disk was made from another directory, or from this one before something in it changed, or otherwise (" +
+                       with(state.data_partition, "a partition of basic data") + ", " + with(state.ntfs, "NTFS") + ", " +
+                       std::to_string(state.disk_free_megabytes) + " MiB more of free space)"
+                 : std::string{"its disk is another one than the disk image, or the disk image has changed since"});
+        fits(state.firmware_fingerprint == own.firmware_fingerprint, "its firmware is that of another build, " + state.build);
+        fits(!this->settings.clock_start || state.clock_start == own.clock_start,
+             "its clock began at " + std::to_string(state.clock_start / 1'000'000'000) + " seconds since 1970");
+    }
+
+    void uefi_emulator::impl::save_state(const std::filesystem::path& file)
+    {
+        if (this->in_stretch)
+        {
+            throw std::runtime_error("The machine cannot be saved in the middle of an instruction");
+        }
+        if (this->incomplete || (this->should_stop && !this->paused))
+        {
+            throw std::runtime_error("The program is over, and the machine has nothing to go on with");
+        }
+        if (!this->can_be_saved())
+        {
+            throw std::runtime_error("The machine cannot be saved while the firmware waits for a function of the program");
+        }
+
+        uefi::state_file_writer output{file};
+        output.add(description_section, bytes_of(this->describe_state()));
+        output.add(processor_section, this->emu.save_processor());
+        for (const auto& [address, memory_of_host] : this->host_memory)
+        {
+            output.add(memory_section(address), std::as_bytes(std::span{memory_of_host.data(), memory_of_host.size()}));
+        }
+        for (const auto& part : this->state_parts())
+        {
+            utils::buffer_serializer buffer{};
+            part.write(buffer);
+            output.add(part.name, buffer.get_buffer());
+        }
+        output.finish();
+    }
+
+    void uefi_emulator::impl::load_state(const std::filesystem::path& file)
+    {
+        if (this->in_stretch)
+        {
+            throw std::runtime_error("The machine cannot become another in the middle of an instruction");
+        }
+        if (!this->can_be_saved())
+        {
+            throw std::runtime_error("The machine cannot become another while the firmware waits for a function of the program");
+        }
+
+        uefi::state_file_reader reader{file};
+        this->check_state(value_of<uefi_state_info>(reader.read(description_section)));
+
+        const auto parts = this->state_parts();
+        auto expected = std::set<std::string>{std::string{description_section}, std::string{processor_section}};
+        std::ranges::transform(this->host_memory, std::inserter(expected, expected.end()),
+                               [](const auto& entry) { return memory_section(entry.first); });
+        std::ranges::transform(parts, std::inserter(expected, expected.end()), &state_part::name);
+        for (const auto& name : reader.sections())
+        {
+            if (expected.erase(name) == 0)
+            {
+                throw std::runtime_error("The state has " + name + ", which this build knows nothing of");
+            }
+        }
+        if (!expected.empty())
+        {
+            throw std::runtime_error("The state does not have " + *expected.begin() + ", which this build keeps in one");
+        }
+
+        // From here on the machine is neither what it was nor what it is to be, until all of it is there.
+        this->incomplete = true;
+        std::ranges::for_each(this->images, [this](const auto& loaded) { this->write_watches.erase(loaded->base); });
+        std::ranges::for_each(this->file_objects(), [this](const uint64_t object) {
+            this->write_watches.erase(object);
+            this->watched_slots.erase(this->watched_slots.lower_bound(object), this->watched_slots.lower_bound(object + uefi::file::size));
+        });
+        this->images.clear();
+        this->watch_hooks.clear();
+        for (const auto& part : parts)
+        {
+            const auto bytes = reader.read(part.name);
+            utils::buffer_deserializer buffer{bytes};
+            part.read(buffer);
+            if (buffer.get_remaining_size() != 0)
+            {
+                throw std::runtime_error("The state has more of " + part.name + " than this build keeps");
+            }
+        }
+        if (this->frames.empty() || !this->can_be_saved())
+        {
+            throw std::runtime_error("The state's calls into the program are none a machine is saved with");
+        }
+        for (auto& [address, memory_of_host] : this->host_memory)
+        {
+            memory_of_host.clear();
+            reader.read(memory_section(address), std::as_writable_bytes(std::span{memory_of_host.data(), memory_of_host.size()}));
+        }
+        if (!this->emu.restore_processor(reader.read(processor_section)))
+        {
+            throw std::runtime_error("The state's processor is one of another build");
+        }
+        this->finish_loading();
+        this->incomplete = false;
+    }
+
+    // What is not in a state, because it is of the host or follows from the settings, for the machine that came from one.
+    void uefi_emulator::impl::finish_loading()
+    {
+        for (const auto& loaded : this->images)
+        {
+            this->watch_writes_into(*loaded);
+            this->watch_places_in(loaded->name, loaded->base);
+        }
+        std::ranges::for_each(this->file_objects(), [this](const uint64_t object) { this->watch_file_object(object); });
+        for (const auto& [base, mapped] : this->mapped_images)
+        {
+            this->watch_places_in(mapped.second, base);
+        }
+        this->watch_addresses();
+
+        this->should_stop = false;
+        this->paused = false;
+        this->stop_reason.clear();
+        this->exit_status.reset();
+        this->looked_after = this->executed;
+        this->next_state =
+            static_cast<size_t>(std::ranges::upper_bound(this->settings.state_at, this->executed) - this->settings.state_at.begin());
+
+        const auto before = std::erase_if(this->settings.input, [this](const uefi_input& action) {
+            const auto has_begun =
+                this->inputs_begun && (action.time ? *action.time <= this->inputs_begun->second : action.at <= this->inputs_begun->first);
+            return has_begun ||
+                   std::ranges::any_of(this->begun_early, [&](const uefi_input& begun) { return bytes_of(begun) == bytes_of(action); });
+        });
+        this->next_input = 0;
+        this->next_input_by_time = 0;
+        if (before != 0)
+        {
+            this->log.warn("UEFI: %zu of the inputs lie before the %" PRIu64 " instructions the machine goes on from, and are not done\n",
+                           before, this->executed);
+        }
+    }
+
+    void uefi_emulator::save_state(const std::filesystem::path& file) const
+    {
+        this->impl_->save_state(file);
+    }
+
+    void uefi_emulator::load_state(const std::filesystem::path& file)
+    {
+        this->impl_->load_state(file);
+    }
+
+    uefi_state_info read_uefi_state_info(const std::filesystem::path& file)
+    {
+        uefi::state_file_reader reader{file};
+        return value_of<uefi_state_info>(reader.read(description_section));
+    }
+}

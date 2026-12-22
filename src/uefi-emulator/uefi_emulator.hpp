@@ -149,6 +149,8 @@ namespace sogen
         uint64_t power_button_at{};
         // What is done at the machine's keyboard and mouse, and when.
         std::vector<uefi_input> input{};
+        // uefi_callbacks::on_state is called when the program has run for each of these numbers of instructions.
+        std::vector<uint64_t> state_at{};
         // uefi_callbacks::on_poll is called at least every so many instructions. 0: the 10,000,000 a stretch of the
         // run has at most.
         uint64_t poll_interval{};
@@ -164,6 +166,8 @@ namespace sogen
         // Called between two stretches of the run every uefi_settings::progress_interval instructions, with the
         // number of instructions so far: the machine stands still meanwhile and can be looked at.
         std::function<void(uint64_t)> on_progress{};
+        // The same for each number of uefi_settings::state_at, which is handed over: a time to save the machine.
+        std::function<void(uint64_t)> on_state{};
         // Called between two stretches of the run, and again and again while the machine waits for a key or a
         // movement that only a person can give it: the host shows the display and hands on what was done at it,
         // through set_key, move_mouse, set_mouse_button and turn_wheel.
@@ -230,6 +234,31 @@ namespace sogen
         bool mapped{};
     };
 
+    // What a file says of the state of a machine that is in it (uefi_emulator::save_state).
+    struct uefi_state_info
+    {
+        // The build that wrote it.
+        std::string build{};
+        // How many instructions the program had run for.
+        uint64_t instructions{};
+        // When the machine's clock started, in nanoseconds since 1970.
+        int64_t clock_start{};
+        std::optional<x86_processor> processor{};
+        uint64_t memory_size{};
+        bool secure_boot{};
+        bool data_partition{};
+        bool ntfs{};
+        uint64_t disk_free_megabytes{};
+        uefi_display_size display{};
+        std::string image{};
+        // What tells the boot program, the disk and the firmware from others.
+        uint64_t image_fingerprint{};
+        uint64_t disk_fingerprint{};
+        uint64_t firmware_fingerprint{};
+    };
+
+    uefi_state_info read_uefi_state_info(const std::filesystem::path& file);
+
     // What the machine's display shows: the rows of the picture from the top, a pixel as 0x00RRGGBB.
     struct uefi_screen
     {
@@ -249,10 +278,23 @@ namespace sogen
         uefi_emulator(const uefi_emulator&) = delete;
         uefi_emulator& operator=(const uefi_emulator&) = delete;
 
+        // Runs the program until it is over or the run is stopped. One that was stopped goes on with the next call.
         void start();
         void stop();
         // The run ends, and this is why.
         void stop(std::string reason);
+        // Whether there is something left to run: the program has not come to its end, by itself or by a fault.
+        bool can_go_on() const;
+
+        // The whole machine as it is between two stretches of the run - before the start, in one of the callbacks that
+        // are called there, or after a run that can go on - to a file, for a run that goes on from there in another
+        // process as this one would. The disk image, or the directory the disk is made from, is not in the file.
+        void save_state(const std::filesystem::path& file) const;
+        // The machine becomes the one in the file. It has to have been made with the same settings: the memory, the
+        // processor, the boot program, the disk. What is watched, sampled and done at it may be others; inputs that
+        // lie before the state are not done. Throws where the file does not fit or is damaged; if it is damaged where
+        // only the loading shows it, the machine cannot run any more.
+        void load_state(const std::filesystem::path& file);
 
         // What a person does at the machine's keyboard and mouse, from uefi_callbacks::on_poll. A key is named as
         // uefi_input names it, and false comes back for a name no key has; a movement is in counts to the right

@@ -33,6 +33,9 @@ namespace sogen
             std::filesystem::path screen_image{};
             uint64_t screen_interval{};
             std::filesystem::path memory_image{};
+            std::filesystem::path saved_state{};
+            uint64_t save_state_at{};
+            std::filesystem::path loaded_state{};
             uint64_t instruction_limit{};
             uint64_t sample_interval{};
             uint64_t watch_after{};
@@ -45,7 +48,7 @@ namespace sogen
             uint64_t memory_megabytes{};
             std::string display{};
             std::vector<std::string> watched{};
-            x86_processor processor{x86_processor::intel};
+            std::optional<x86_processor> processor{};
             bool secure_boot{};
             bool data_partition{};
             bool ntfs{};
@@ -172,8 +175,32 @@ namespace sogen
             }
         }
 
-        int run(const cli_options& options)
+        // What the command line leaves open of the machine is as the state it goes on from has it.
+        cli_options complete(cli_options options)
         {
+            if (options.loaded_state.empty())
+            {
+                return options;
+            }
+
+            constexpr uint64_t megabyte = 0x100000;
+            const auto state = read_uefi_state_info(options.loaded_state);
+            options.processor = options.processor ? options.processor : state.processor;
+            options.memory_megabytes = options.memory_megabytes != 0 ? options.memory_megabytes : state.memory_size / megabyte;
+            options.secure_boot |= state.secure_boot;
+            options.data_partition |= state.data_partition;
+            options.ntfs |= state.ntfs;
+            options.disk_free_megabytes = options.disk_free_megabytes != 0 ? options.disk_free_megabytes : state.disk_free_megabytes;
+            if (options.display.empty())
+            {
+                options.display = std::to_string(state.display.width) + "x" + std::to_string(state.display.height);
+            }
+            return options;
+        }
+
+        int run(const cli_options& given)
+        {
+            const auto options = complete(given);
             uefi_settings settings{};
             settings.image = options.image;
             settings.system_partition = options.system_partition;
@@ -322,6 +349,26 @@ namespace sogen
                 };
             }
 
+            std::string saved{"not saved: the program was over before the time for it"};
+            bool is_saved = options.saved_state.empty();
+            const auto save = [&](const uefi_emulator& machine) {
+                try
+                {
+                    machine.save_state(options.saved_state);
+                    saved = "in " + options.saved_state.string();
+                    is_saved = true;
+                }
+                catch (const std::exception& e)
+                {
+                    saved = "not saved: " + std::string{e.what()};
+                }
+            };
+            if (!options.saved_state.empty() && options.save_state_at != 0)
+            {
+                settings.state_at.push_back(options.save_state_at);
+                callbacks.on_state = [&save, &running](uint64_t) { save(*running); };
+            }
+
             // A window for the display, with a person at it: the host is looked after often, and a machine that waits
             // takes the time of its wait.
             std::unique_ptr<machine_window> window{};
@@ -343,10 +390,19 @@ namespace sogen
             auto memory_image = open_output(options.memory_image);
             auto screen_image = open_output(options.screen_image);
 
-            uefi_emulator firmware{create_x86_64_emulator(options.processor), std::move(settings), std::move(callbacks)};
+            uefi_emulator firmware{create_x86_64_emulator(options.processor.value_or(x86_processor::intel)), std::move(settings),
+                                   std::move(callbacks)};
             running = &firmware;
             firmware.log.disable_output(options.silent);
+            if (!options.loaded_state.empty())
+            {
+                firmware.load_state(options.loaded_state);
+            }
             firmware.start();
+            if (!options.saved_state.empty() && options.save_state_at == 0 && firmware.can_go_on())
+            {
+                save(firmware);
+            }
 
             bool complete = true;
             if (disk_image)
@@ -380,6 +436,11 @@ namespace sogen
                 printf("It did not come to its end: %s\n", firmware.stop_reason().c_str());
             }
 
+            if (!options.saved_state.empty())
+            {
+                printf("The state of the machine is %s\n", saved.c_str());
+            }
+
             const auto screen = firmware.screen();
             const auto lit = std::ranges::count_if(screen.pixels, [](const uint32_t pixel) { return pixel != 0; });
             printf("The display has %u by %u pixels, %s\n", screen.width, screen.height,
@@ -408,7 +469,7 @@ namespace sogen
                 printf("  %s\n", observation.describe().c_str());
             }
 
-            return complete && firmware.exit_status().value_or(uefi::aborted) == uefi::success ? 0 : 1;
+            return complete && is_saved && firmware.exit_status().value_or(uefi::aborted) == uefi::success ? 0 : 1;
         }
     }
 
@@ -502,6 +563,16 @@ namespace sogen
                        "Write the machine's memory, byte for byte at its address, to a file when the program is over");
         app.add_option("--dump-screen", options.screen_image,
                        "Write what the machine's display shows to a bitmap file when the program is over");
+        app.add_option("--save-state", options.saved_state,
+                       "Write the whole machine to a file when the run ends before the program does - after its instructions, at a "
+                       "watched place, with the window closed -, to go on from there later (--load-state)");
+        app.add_option("--save-state-at", options.save_state_at,
+                       "With --save-state: write the machine once the program has run for so many instructions instead, and go on")
+            ->needs("--save-state");
+        app.add_option("--load-state", options.loaded_state,
+                       "Go on from the machine --save-state has written, with the same image, directory and disk: the numbers of "
+                       "instructions go on as well, and inputs, watched places and the like may be others")
+            ->check(CLI::ExistingFile);
         app.add_option("--screen-every", options.screen_interval,
                        "With --dump-screen: write the display to a numbered file beside it every so many instructions as well");
         app.add_flag("-s,--silent", options.silent, "Print only what the program prints and the summary");

@@ -2,7 +2,6 @@
 #include "uefi_device_path.hpp"
 
 #include <algorithm>
-#include <random>
 #include <ranges>
 
 // The protocols that are no device of the machine: a firmware's library for the programs it starts.
@@ -14,6 +13,16 @@ namespace sogen
         constexpr std::array<uint8_t, 4> end_of_path{uefi::device_path::type_end, uefi::device_path::subtype_end_entire, 4, 0};
         constexpr std::array<uint8_t, 4> end_of_instance{uefi::device_path::type_end, 0x01, 4, 0};
         constexpr size_t node_header = 4;
+
+        // SplitMix64.
+        uint64_t next_random(uint64_t& state)
+        {
+            state += 0x9E3779B97F4A7C15;
+            auto number = state;
+            number = (number ^ (number >> 30)) * 0xBF58476D1CE4E5B9;
+            number = (number ^ (number >> 27)) * 0x94D049BB133111EB;
+            return number ^ (number >> 31);
+        }
 
         // The nodes of a path up to its end, those between two of its instances among them.
         std::optional<std::vector<std::byte>> whole_path(const uefi_emulator::impl& firmware, const uint64_t path)
@@ -349,8 +358,8 @@ namespace sogen
             return uefi::success;
         };
         // A run whose clock is given is the same each time, and so are its random numbers.
-        random["GetRNG"] = [this,
-                            generator = std::mt19937_64{static_cast<uint64_t>(this->started.time_since_epoch().count())}](call& c) mutable {
+        this->random_state = static_cast<uint64_t>(this->started.time_since_epoch().count());
+        random["GetRNG"] = [this](call& c) {
             constexpr uint64_t least_raw = 32;
             const auto length = c.arg(2);
             if (length == 0 || c.arg(3) == 0)
@@ -367,7 +376,7 @@ namespace sogen
                 return uefi::invalid_parameter;
             }
             std::vector<uint64_t> numbers((length + 7) / 8);
-            std::ranges::generate(numbers, std::ref(generator));
+            std::ranges::generate(numbers, [this] { return next_random(this->random_state); });
             this->write_memory(c.arg(3), numbers.data(), length);
             return uefi::success;
         };

@@ -218,7 +218,7 @@ namespace sogen
         this->fire_due_timers();
         const auto status = looks() ? uefi::success : uefi::timeout;
         c.deferred = true;
-        this->run_notifications([this, status] { this->finish_service(status); });
+        this->run_notifications({answer{status}});
         return status;
     }
 

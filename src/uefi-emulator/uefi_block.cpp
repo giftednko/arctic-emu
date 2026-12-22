@@ -29,7 +29,7 @@ namespace sogen
         this->write<uint64_t>(token + token_status, result);
         this->signal_event(event);
         c.deferred = true;
-        this->run_notifications([this] { this->finish_service(uefi::success); });
+        this->run_notifications({answer{uefi::success}});
         return uefi::success;
     }
 

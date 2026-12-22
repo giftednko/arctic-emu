@@ -3,6 +3,8 @@
 #include "uefi_layout.hpp"
 #include "uefi_ntfs.hpp"
 
+#include <utils/serialization.hpp>
+
 #include <cstddef>
 #include <filesystem>
 #include <map>
@@ -54,6 +56,14 @@ namespace sogen::uefi
         // not hand out the bytes of a file they belong to.
         bool read(uint64_t sector, std::span<std::byte> data) const;
         bool write(uint64_t sector, std::span<const std::byte> data);
+
+        // What tells this disk from another, but for what was written to it: what the firmware made, and when the files of
+        // the host were written that the rest is read from; and of a disk image some of its content.
+        uint64_t fingerprint() const;
+
+        // The sectors that were written, for a machine that goes on later with the same disk.
+        void serialize(utils::buffer_serializer& buffer) const;
+        void deserialize(utils::buffer_deserializer& buffer);
 
         // The file of the host that the last read could not get the bytes of. Empty when the read did not fail by
         // that.

@@ -389,7 +389,7 @@ namespace sogen
 
         const auto call_file = [this, state](const uint64_t slot, std::vector<uint64_t> arguments, std::function<void(uint64_t)> next) {
             arguments.insert(arguments.begin(), state->file);
-            this->call_guest(this->read<uint64_t>(state->file + slot), arguments, std::move(next));
+            this->call_guest(this->read<uint64_t>(state->file + slot), arguments, {own_work{std::move(next)}});
         };
         const auto finish = [this, state] {
             this->free_pool(state->scratch);
@@ -454,17 +454,17 @@ namespace sogen
                       });
         };
         const std::array arguments{file_system, state->scratch};
-        this->call_guest(this->read<uint64_t>(file_system + uefi::file_system::open_volume), arguments,
-                         [this, state, finish](const uint64_t status) {
-                             state->file = status == uefi::success ? this->read<uint64_t>(state->scratch) : 0;
-                             if (state->file == 0)
-                             {
-                                 finish();
-                                 return;
-                             }
-                             const auto next = state->go_on;
-                             next();
-                         });
+        const auto opened_volume = [this, state, finish](const uint64_t status) {
+            state->file = status == uefi::success ? this->read<uint64_t>(state->scratch) : 0;
+            if (state->file == 0)
+            {
+                finish();
+                return;
+            }
+            const auto next = state->go_on;
+            next();
+        };
+        this->call_guest(this->read<uint64_t>(file_system + uefi::file_system::open_volume), arguments, {own_work{opened_volume}});
     }
 
     void uefi_emulator::impl::fetch_from_loader(const uint64_t loader, const uint64_t path, const bool boot_policy,
@@ -479,7 +479,7 @@ namespace sogen
         this->write<uint64_t>(size_place, 0);
         const auto call_loader = [this, loader, path, boot_policy, size_place](const uint64_t buffer, std::function<void(uint64_t)> next) {
             const std::array<uint64_t, 5> arguments{loader, path, boot_policy ? 1U : 0U, size_place, buffer};
-            this->call_guest(this->read<uint64_t>(loader), arguments, std::move(next));
+            this->call_guest(this->read<uint64_t>(loader), arguments, {own_work{std::move(next)}});
         };
         call_loader(0, [this, call_loader, size_place, then = std::move(then)](const uint64_t asked) {
             const auto size = this->read<uint64_t>(size_place);
@@ -505,7 +505,7 @@ namespace sogen
         });
     }
 
-    void uefi_emulator::impl::pass_time(const uint64_t until, std::function<void()> then)
+    void uefi_emulator::impl::pass_time(const uint64_t until, steps then)
     {
         // A firmware looks for timers that are due with each tick of its own, so there is a shortest time between two.
         constexpr uint64_t shortest_step = 10'000;
@@ -523,15 +523,19 @@ namespace sogen
             this->fire_due_timers();
             if (this->has_due_notification())
             {
-                this->run_notifications([this, until, then = std::move(then)]() mutable { this->pass_time(until, std::move(then)); });
+                then.emplace_back(time_to_pass{until});
+                this->run_notifications(std::move(then));
                 return;
             }
             if (this->clock >= until)
             {
-                break;
+                this->go_on(std::move(then));
+                return;
             }
         }
-        then();
+        // A run that goes on from here lets the rest of the time pass.
+        then.emplace_back(time_to_pass{until});
+        this->interrupted = std::move(then);
     }
 
     void uefi_emulator::impl::fire_due_timers()
@@ -548,7 +552,7 @@ namespace sogen
         }
     }
 
-    void uefi_emulator::impl::run_notifications(std::function<void()> then)
+    void uefi_emulator::impl::run_notifications(steps then)
     {
         while (this->has_due_notification())
         {
@@ -575,15 +579,12 @@ namespace sogen
                 }
             }
 
-            const auto interrupted = std::exchange(this->task_priority, level);
+            then.emplace_back(notified{std::exchange(this->task_priority, level)});
             const std::array<uint64_t, 2> arguments{handle, entry->second.notify_context};
-            this->call_guest(entry->second.notify_function, arguments, [this, interrupted, then = std::move(then)](uint64_t) mutable {
-                this->task_priority = interrupted;
-                this->run_notifications(std::move(then));
-            });
+            this->call_guest(entry->second.notify_function, arguments, std::move(then));
             return;
         }
-        then();
+        this->go_on(std::move(then));
     }
 
     std::optional<uint64_t> uefi_emulator::impl::next_timer_for(const std::span<const uint64_t> waited) const
@@ -600,11 +601,9 @@ namespace sogen
         return next;
     }
 
-    void uefi_emulator::impl::wait_for_event(std::vector<uint64_t> waited, const uint64_t index, std::string caller, bool polled)
+    void uefi_emulator::impl::wait_for_event(wait asked, steps then)
     {
-        const auto finish = [this](const uefi::status result) {
-            this->run_notifications([this, result] { this->finish_service(result); });
-        };
+        const auto& waited = asked.waited;
         while (!this->should_stop)
         {
             this->fire_due_timers();
@@ -617,24 +616,24 @@ namespace sogen
                 const auto valid = entry != this->events.end() && (entry->second.type & uefi::evt_notify_signal) == 0;
                 if (!valid || std::exchange(entry->second.signaled, false))
                 {
-                    this->write<uint64_t>(index, i);
-                    finish(valid ? uefi::success : uefi::invalid_parameter);
+                    this->write<uint64_t>(asked.index, i);
+                    then.emplace_back(answer{valid ? uefi::success : uefi::invalid_parameter});
+                    this->run_notifications(std::move(then));
                     return;
                 }
             }
 
-            const auto asked = [this](const uint64_t handle) { return (this->events.at(handle).type & uefi::evt_notify_wait) != 0; };
-            const auto asks = std::ranges::any_of(waited, asked);
-            if (asks && !std::exchange(polled, true))
+            const auto is_asked = [this](const uint64_t handle) { return (this->events.at(handle).type & uefi::evt_notify_wait) != 0; };
+            const auto asks = std::ranges::any_of(waited, is_asked);
+            if (asks && !std::exchange(asked.polled, true))
             {
-                std::ranges::for_each(waited | std::views::filter(asked),
+                std::ranges::for_each(waited | std::views::filter(is_asked),
                                       [this](const uint64_t handle) { this->queue_notification(handle); });
             }
             if (this->has_due_notification())
             {
-                this->run_notifications([this, waited = std::move(waited), index, caller = std::move(caller), polled] {
-                    this->wait_for_event(waited, index, caller, polled);
-                });
+                then.emplace_back(std::move(asked));
+                this->run_notifications(std::move(then));
                 return;
             }
 
@@ -642,7 +641,7 @@ namespace sogen
             // keyboard or to the next timer, whichever is first. With neither, a key can still come. Where a person sits at
             // the machine only a little of it passes, and then the events are looked at again.
             constexpr uint64_t nanoseconds_per_clock_unit = 100;
-            polled = false;
+            asked.polled = false;
             const auto now = this->machine_time();
             const auto timer = this->next_timer_for(waited);
             const auto timer_time = timer ? now + (std::max(*timer, this->clock) - this->clock) * nanoseconds_per_clock_unit : now;
@@ -662,10 +661,12 @@ namespace sogen
             }
             else if (!this->await_input())
             {
-                this->fail("The program waits for an event that nothing signals, such as a key, at " + caller);
+                this->pause("The program waits for an event that nothing signals, such as a key, at " + asked.caller);
             }
         }
-        this->finish_service(uefi::not_ready);
+        // A run that goes on from here goes on with the wait.
+        then.emplace_back(std::move(asked));
+        this->interrupted = std::move(then);
     }
 
     // --[ Boot services ]---------------------------------------------------------------------------------------------
@@ -675,7 +676,7 @@ namespace sogen
         // A service that may call the program's notification functions ends through this.
         const auto after_notifications = [this](call& c, const uefi::status result) {
             c.deferred = true;
-            this->run_notifications([this, result] { this->finish_service(result); });
+            this->run_notifications({answer{result}});
             return result;
         };
 
@@ -890,11 +891,7 @@ namespace sogen
                 this->queue_notification(entry->first);
             }
             c.deferred = true;
-            this->run_notifications([this, handle = entry->first] {
-                const auto asked = this->events.find(handle);
-                const auto signaled = asked != this->events.end() && std::exchange(asked->second.signaled, false);
-                this->finish_service(signaled ? uefi::success : uefi::not_ready);
-            });
+            this->run_notifications({event_asked{entry->first}});
             return uefi::success;
         };
 
@@ -915,7 +912,7 @@ namespace sogen
             std::vector<uint64_t> waited(static_cast<size_t>(count));
             this->emu.read_memory(list, waited.data(), waited.size() * sizeof(uint64_t));
             c.deferred = true;
-            this->wait_for_event(std::move(waited), index, c.caller(), false);
+            this->wait_for_event(wait{.waited = std::move(waited), .index = index, .caller = c.caller()}, {});
             return uefi::success;
         };
 
@@ -1323,29 +1320,8 @@ namespace sogen
 
             c.deferred = true;
             this->start_image(
-                *target, 0,
-                [this, handle = target->handle, size = c.arg(1), data = c.arg(2), since = this->change_count](const uefi::status result) {
-                    // The program that is over may have unloaded itself by its handle.
-                    if (const auto* ended = this->find_image(handle))
-                    {
-                        if (size != 0 && data != 0)
-                        {
-                            this->write<uint64_t>(size, ended->exit_data_size);
-                            this->write<uint64_t>(data, ended->exit_data);
-                        }
-                        else if (ended->exit_data != 0)
-                        {
-                            this->free_pool(ended->exit_data);
-                        }
-                        // An application is over with its entry point, and a driver that failed is not there to stay.
-                        constexpr uint16_t application = 10;
-                        if (ended->subsystem == application || (result & uefi::error_bit) != 0)
-                        {
-                            this->unload_image(handle);
-                        }
-                    }
-                    this->run_task(this->connect_changed(since, result));
-                });
+                *target, started_image_over{
+                             .handle = target->handle, .exit_data_size = c.arg(1), .exit_data = c.arg(2), .changes = this->change_count});
             return uefi::success;
         };
 
@@ -1382,7 +1358,7 @@ namespace sogen
             this->frames.erase(this->frames.begin() + static_cast<ptrdiff_t>(index), this->frames.end());
             this->give_back_registers(ended);
             c.deferred = true;
-            ended.on_return(status);
+            this->go_on(std::move(ended.then), status);
             return uefi::success;
         };
 
@@ -1399,47 +1375,26 @@ namespace sogen
                 return uefi::unsupported;
             }
 
-            const auto release = [this, handle = target->handle] { this->unload_image(handle); };
-
             if (!target->started)
             {
-                release();
+                this->unload_image(target->handle);
                 return uefi::success;
             }
 
             c.deferred = true;
             const std::array<uint64_t, 1> arguments{target->handle};
-            this->call_guest(unload, arguments, [this, release](const uint64_t result) {
-                if (result == uefi::success)
-                {
-                    release();
-                }
-                this->finish_service(result);
-            });
+            this->call_guest(unload, arguments, {unload_answered{target->handle}});
             return uefi::success;
         };
 
         handlers["ExitBootServices"] = [this](call& c) {
-            const auto leave = [this, key = c.arg(1), actor = c.caller()] {
-                if (key != this->map_key)
-                {
-                    this->finish_service(uefi::invalid_parameter);
-                    return;
-                }
-                this->signal_group(uefi::guids::event_exit_boot_services);
-                this->run_notifications([this, actor] {
-                    this->leave_boot_services();
-                    this->observe(uefi_observation{.what = uefi_observation::kind::boot_services_exited, .actor = actor});
-                    this->finish_service(uefi::success);
-                });
-            };
             c.deferred = true;
             if (!this->announced_exit)
             {
                 this->announced_exit = true;
                 this->signal_group(uefi::guids::event_before_exit_boot_services);
             }
-            this->run_notifications(leave);
+            this->run_notifications({exit_announced{.map_key = c.arg(1), .caller = c.caller()}});
             return uefi::success;
         };
 
@@ -1455,7 +1410,7 @@ namespace sogen
         handlers["Stall"] = [this](call& c) {
             constexpr uint64_t longest = uint64_t{1} << 56;
             c.deferred = true;
-            this->pass_time(this->clock + std::min(c.arg(0), longest) * 10, [this] { this->finish_service(uefi::success); });
+            this->pass_time(this->clock + std::min(c.arg(0), longest) * 10, {answer{uefi::success}});
             return uefi::success;
         };
 
@@ -1642,12 +1597,7 @@ namespace sogen
                            this->moved_ranges.size());
             c.deferred = true;
             this->converts_pointers = true;
-            this->run_notifications([this] {
-                this->converts_pointers = false;
-                this->serves_system = false;
-                this->move_tables();
-                this->finish_service(uefi::success);
-            });
+            this->run_notifications({addresses_converted{}});
             return uefi::success;
         };
 
@@ -1861,7 +1811,7 @@ namespace sogen
                 this->signal_group(uefi::guids::event_reset_system);
             }
             c.deferred = true;
-            this->run_notifications([this, reason = std::move(reason)] { this->fail(reason); });
+            this->run_notifications({reset_asked{std::move(reason)}});
             return uefi::success;
         };
 

@@ -958,7 +958,7 @@ namespace sogen
 
     void uefi_emulator::impl::wait_if_halted()
     {
-        if (!std::exchange(this->halted, false))
+        if (!this->halted)
         {
             return;
         }
@@ -971,36 +971,41 @@ namespace sogen
             this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
             return;
         }
-        if (this->apic.requested.any())
-        {
-            return;
-        }
 
-        while (!this->should_stop && !this->apic.requested.any())
+        // Where the run is stopped meanwhile the processor stays halted, for a run that goes on from here.
+        while (!this->apic.requested.any())
         {
             this->start_due_inputs();
             const auto next = this->next_device_event();
             const auto now = this->machine_time();
             if (next && *next <= now)
             {
-                return;
+                break;
             }
-            if (!next && !this->await_input())
+            if (!next && this->await_input())
             {
-                this->fail("The processor was halted at " + this->describe_address(place - 1) + ", and no device will wake it");
-                this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
-                return;
+                continue;
             }
             if (!next)
             {
-                continue;
+                if (!this->should_stop)
+                {
+                    this->pause("The processor was halted at " + this->describe_address(place - 1) + ", and no device will wake it");
+                    this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
+                }
+                return;
             }
             this->idled += this->wait_on_host(*next - now);
             if (!this->settings.real_time)
             {
+                break;
+            }
+            if (this->should_stop)
+            {
                 return;
             }
         }
+        this->halted = false;
     }
 
     uint64_t uefi_emulator::impl::wait_on_host(const uint64_t time)

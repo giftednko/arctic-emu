@@ -6,6 +6,7 @@
 #include <mutex>
 #include <new>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -60,6 +61,19 @@ namespace sogen::utils
 #else
             void* data = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
             return data == MAP_FAILED ? nullptr : static_cast<uint8_t*>(data);
+#endif
+        }
+
+        // The addresses stay the buffer's: a backend has them.
+        bool renew(uint8_t* data, const size_t size)
+        {
+#ifdef _WIN32
+            return ::VirtualFree(data, size, MEM_DECOMMIT) != 0 && ::VirtualAlloc(data, size, MEM_COMMIT, PAGE_READWRITE) == data;
+#elif defined(__EMSCRIPTEN__)
+            std::memset(data, 0, size);
+            return true;
+#else
+            return ::mmap(data, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == data;
 #endif
         }
 
@@ -427,6 +441,14 @@ namespace sogen::utils
         }
 
         return *this;
+    }
+
+    void shared_host_buffer::clear()
+    {
+        if (!this->name_.empty() || !renew(this->data_, this->size_))
+        {
+            throw std::runtime_error("The host's memory cannot be cleared");
+        }
     }
 
     void shared_host_buffer::release()

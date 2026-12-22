@@ -1013,6 +1013,7 @@ namespace sogen
         {
             this->schedule_input(timed[this->next_input_by_time++]);
         }
+        this->inputs_begun = {this->executed, this->machine_time()};
     }
 
     std::span<const uefi_input> uefi_emulator::impl::inputs_by_count() const
@@ -1033,7 +1034,9 @@ namespace sogen
         {
             return false;
         }
-        this->schedule_input(inputs[this->next_input++]);
+        const auto& next = inputs[this->next_input++];
+        this->begun_early.push_back(next);
+        this->schedule_input(next);
         return true;
     }
 
@@ -1304,7 +1307,7 @@ namespace sogen
 
     void uefi_emulator::stop(std::string reason)
     {
-        this->impl_->fail(std::move(reason));
+        this->impl_->pause(std::move(reason));
     }
 
     bool uefi_emulator::set_key(const std::string_view key, const bool down)

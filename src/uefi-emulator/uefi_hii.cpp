@@ -622,7 +622,7 @@ namespace sogen
             this->hii_layout = wanted;
             this->signal_group(uefi::guids::keyboard_layout_event);
             c.deferred = true;
-            this->run_notifications([this] { this->finish_service(uefi::success); });
+            this->run_notifications({answer{uefi::success}});
             return uefi::success;
         };
         handlers["GetPackageListHandle"] = [this](call& c) {

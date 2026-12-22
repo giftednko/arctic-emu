@@ -37,6 +37,9 @@ namespace sogen::utils
             return this->size_;
         }
 
+        // The memory is zero again, and the host has back what it was made of. For a buffer without a name.
+        void clear();
+
         // Empty unless the buffer can be opened by another process.
         const std::string& name() const
         {

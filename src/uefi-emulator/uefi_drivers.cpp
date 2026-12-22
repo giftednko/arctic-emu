@@ -38,7 +38,7 @@ namespace sogen
     guest_task<uefi::status> uefi_emulator::impl::conclude(guest_task<uefi::status> task)
     {
         const auto status = co_await task;
-        this->run_notifications([this, status] { this->finish_service(status); });
+        this->run_notifications({answer{status}});
         co_return status;
     }
 

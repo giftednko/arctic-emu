@@ -1,4 +1,5 @@
 #include "uefi_internal.hpp"
+#include "uefi_fingerprint.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -828,7 +829,7 @@ namespace sogen
             this->frames.pop_back();
             const auto result = this->emu.reg<uint64_t>(x86_register::rax);
             this->give_back_registers(current);
-            current.on_return(result);
+            this->go_on(std::move(current.then), result);
             return instruction_hook_continuation::finalized_instruction_pointer;
         }
 
@@ -874,7 +875,7 @@ namespace sogen
             if (!current.deferred && !this->exited_boot_services && this->has_due_notification())
             {
                 current.deferred = true;
-                this->run_notifications([this, result] { this->finish_service(result); });
+                this->run_notifications({answer{result}});
             }
         }
         catch (const guest_memory_fault& e)
@@ -950,11 +951,11 @@ namespace sogen
         }
     }
 
-    void uefi_emulator::impl::call_guest(const uint64_t function, const std::span<const uint64_t> arguments,
-                                         std::function<void(uint64_t)> on_return, const uint64_t image)
+    void uefi_emulator::impl::call_guest(const uint64_t function, const std::span<const uint64_t> arguments, steps then,
+                                         const uint64_t image)
     {
         auto kept = this->keep_registers();
-        kept.on_return = std::move(on_return);
+        kept.then = std::move(then);
         kept.image = image;
         kept.task_priority = this->task_priority;
         this->frames.push_back(std::move(kept));
@@ -1756,9 +1757,7 @@ namespace sogen
 
         // An image that another image writes into is being patched, which is how a boot program takes hold of the
         // next one.
-        this->watch_writes(base, loaded->size, [this, target = loaded.get()](const memory_write& write) {
-            this->notice_patch(*target, write.address, write.data.size(), write.writer);
-        });
+        this->watch_writes_into(*loaded);
 
         this->log.info("Loaded %s at 0x%" PRIx64 " (entry point 0x%" PRIx64 ")\n", loaded->name.c_str(), loaded->base, loaded->entry_point);
         this->watch_places_in(loaded->name, loaded->base);
@@ -1808,27 +1807,17 @@ namespace sogen
             if (entry_of != this->watch_hooks.end() &&
                 std::ranges::find(this->settings.watched_addresses, place) == this->settings.watched_addresses.end())
             {
-                this->emu.delete_hook(entry_of->second);
                 this->watch_hooks.erase(entry_of);
             }
         }
         this->images.erase(entry);
     }
 
-    void uefi_emulator::impl::start_image(image& target, const uint64_t /*parent*/, std::function<void(uefi::status)> done)
+    void uefi_emulator::impl::start_image(image& target, step then)
     {
         target.started = true;
         const std::array<uint64_t, 2> arguments{target.handle, this->system_table};
-        this->call_guest(
-            target.entry_point, arguments,
-            [this, handle = target.handle, done = std::move(done)](const uint64_t result) {
-                if (auto* finished = this->find_image(handle))
-                {
-                    finished->exit_status = result;
-                }
-                done(result);
-            },
-            target.handle);
+        this->call_guest(target.entry_point, arguments, {std::move(then), image_over{target.handle}}, target.handle);
     }
 
     // --[ What the program does to the firmware ]---------------------------------------------------------------------
@@ -1872,6 +1861,13 @@ namespace sogen
                                                         .writer = this->emu.read_instruction_pointer()});
             });
         this->write_watches[address] = {.size = size, .notice = std::move(notice), .hook = scoped_hook{this->emu, hook}};
+    }
+
+    void uefi_emulator::impl::watch_writes_into(const image& target)
+    {
+        this->watch_writes(target.base, target.size, [this, target = &target](const memory_write& write) {
+            this->notice_patch(*target, write.address, write.data.size(), write.writer);
+        });
     }
 
     void uefi_emulator::impl::notice_write(const memory_write& write)
@@ -2028,6 +2024,18 @@ namespace sogen
         this->emu.stop();
     }
 
+    void uefi_emulator::impl::pause(std::string reason)
+    {
+        this->paused = this->paused || !this->should_stop;
+        this->fail(std::move(reason));
+    }
+
+    void uefi_emulator::impl::log_state()
+    {
+        this->log.info("UEFI: the registers:%s\n", this->describe_registers().c_str());
+        this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
+    }
+
     // The end of a run by a fault of the program: where the processor stood goes into the log with it.
     void uefi_emulator::impl::fail_with_state(std::string reason)
     {
@@ -2035,8 +2043,7 @@ namespace sogen
         this->fail(std::move(reason));
         if (!already_stopping)
         {
-            this->log.info("UEFI: the registers:%s\n", this->describe_registers().c_str());
-            this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
+            this->log_state();
         }
     }
 
@@ -2098,6 +2105,11 @@ namespace sogen
             return memory_violation_continuation::stop;
         });
 
+        this->watch_addresses();
+    }
+
+    void uefi_emulator::impl::watch_addresses()
+    {
         for (const auto watched : this->settings.watched_addresses)
         {
             this->watch(watched);
@@ -2106,12 +2118,11 @@ namespace sogen
 
     void uefi_emulator::impl::watch(const uint64_t address)
     {
-        auto& hook = this->watch_hooks[address];
-        if (hook)
+        if (this->watch_hooks.contains(address))
         {
             return;
         }
-        hook = this->emu.hook_memory_execution(address, [this](cpu_interface&, const uint64_t place) {
+        auto* hook = this->emu.hook_memory_execution(address, [this](cpu_interface&, const uint64_t place) {
             const auto holds = [this](const uefi_settings::watch_condition& condition) {
                 auto value = this->emu.reg<uint64_t>(condition.base);
                 if (condition.offset)
@@ -2125,7 +2136,9 @@ namespace sogen
                 }
                 return (value == condition.value) != condition.differs;
             };
-            if (this->executed < this->settings.watch_after || !std::ranges::all_of(this->settings.watch_if, holds))
+            // A run that goes on from the watched place it was stopped at has told of it already.
+            const auto told = std::exchange(this->told_place, std::nullopt) == place && this->emu.counted_instructions() == 1;
+            if (told || this->executed < this->settings.watch_after || !std::ranges::all_of(this->settings.watch_if, holds))
             {
                 return;
             }
@@ -2136,9 +2149,11 @@ namespace sogen
 
             if (this->settings.stop_at_watch)
             {
-                this->fail("The processor came to " + this->describe_address(place) + ", a watched place the run was to end at");
+                this->told_place = place;
+                this->pause("The processor came to " + this->describe_address(place) + ", a watched place the run was to end at");
             }
         });
+        this->watch_hooks.emplace(address, scoped_hook{this->emu, hook});
     }
 
     std::vector<uint64_t> uefi_emulator::impl::named_places(const std::string_view image, const uint64_t base) const
@@ -2212,28 +2227,119 @@ namespace sogen
                                         uefi::msr::ranges_enabled | uefi::msr::fixed_ranges_enabled | uefi::msr::write_back);
     }
 
+    void uefi_emulator::impl::run_stretch()
+    {
+        // The processor runs up to the next event of a device, and while a device counts time the time it runs is the
+        // machine's.
+        if (!this->unfinished)
+        {
+            const auto length = this->next_slice();
+            this->unfinished = stretch{.length = length, .left = length, .counts_time = this->devices_are_awake()};
+        }
+
+        auto& current = *this->unfinished;
+        try
+        {
+            if (!this->interrupted.empty())
+            {
+                this->go_on(std::exchange(this->interrupted, {}));
+            }
+            if (current.left != 0 && !this->should_stop)
+            {
+                this->in_stretch = true;
+                this->emu.forget_translations();
+                this->emu.start(static_cast<size_t>(current.left));
+            }
+        }
+        catch (const std::exception& e)
+        {
+            this->fail(e.what());
+        }
+        this->in_stretch = false;
+
+        if (this->paused)
+        {
+            // The instruction at a watched place is counted, and has not run.
+            current.left -= std::min<uint64_t>(this->emu.counted_instructions() - (this->told_place ? 1 : 0), current.left);
+            return;
+        }
+        this->executed += current.length;
+        this->run_time += current.counts_time ? current.length : 0;
+        this->unfinished.reset();
+    }
+
+    // What is done between two stretches of the run, besides what the devices do.
+    void uefi_emulator::impl::look_after_the_run()
+    {
+        this->start_due_inputs();
+
+        const auto before = std::exchange(this->looked_after, this->executed);
+        const auto has_come_to = [&](const uint64_t instructions) { return before < instructions && instructions <= this->executed; };
+        const auto has_passed = [&](const uint64_t interval) { return interval != 0 && before / interval < this->executed / interval; };
+
+        if (has_passed(this->settings.sample_interval))
+        {
+            // Where a program is that has gone quiet: the place, the ring, and the return addresses on its stack.
+            this->samples.push_back(this->executed);
+            constexpr uint64_t ring_bits = 3;
+            this->log.info("UEFI: after %" PRIu64 " instructions the processor is at %s in ring %d%s, called from: %s\n", this->executed,
+                           this->describe_address(this->emu.read_instruction_pointer()).c_str(),
+                           static_cast<int>(this->emu.reg<uint64_t>(x86_register::cs) & ring_bits),
+                           this->emu.in_guest_mode() ? ", as the guest of the program's hypervisor" : "", this->describe_stack().c_str());
+        }
+
+        if (has_come_to(this->settings.power_button_at))
+        {
+            this->power.status |= uefi::power::power_button_event;
+            this->settle_power_events(this->machine_time());
+            this->update_interrupt_line();
+            this->log.info("UEFI: the power button is pressed, after %" PRIu64 " instructions\n", this->executed);
+        }
+
+        if (has_passed(this->settings.progress_interval) && this->callbacks.on_progress)
+        {
+            this->callbacks.on_progress(this->executed);
+        }
+        const auto& states = this->settings.state_at;
+        while (this->next_state < states.size() && states[this->next_state] <= this->executed && this->can_be_saved())
+        {
+            const auto at = states[this->next_state++];
+            if (this->callbacks.on_state)
+            {
+                this->callbacks.on_state(at);
+            }
+        }
+        if (this->callbacks.on_poll)
+        {
+            this->callbacks.on_poll();
+        }
+    }
+
     void uefi_emulator::impl::run()
     {
+        if (this->incomplete)
+        {
+            throw std::runtime_error("The machine cannot run: the state it was to go on from was not loaded to its end");
+        }
+        if (std::exchange(this->paused, false))
+        {
+            this->should_stop = false;
+            this->stop_reason.clear();
+        }
+
         while (!this->should_stop)
         {
-            // The processor runs up to the next event of a device, and while a device counts time the time it runs
-            // is the machine's.
-            const auto awake = this->devices_are_awake();
-            const auto slice = this->next_slice();
-            try
+            if (this->settings.instruction_limit != 0 && this->executed >= this->settings.instruction_limit)
             {
-                this->emu.start(slice);
-                this->executed += slice;
-                if (awake)
-                {
-                    this->run_time += slice;
-                }
+                this->pause("The program ran for the " + std::to_string(this->settings.instruction_limit) + " instructions it was given");
+                this->log_state();
+                break;
             }
-            catch (const std::exception& e)
+            // A run that was stopped while the processor waited, halted, goes on with the wait.
+            if (!this->halted)
             {
-                this->fail(e.what());
+                this->run_stretch();
             }
-
             if (!this->should_stop)
             {
                 this->wait_if_halted();
@@ -2244,50 +2350,17 @@ namespace sogen
             }
             if (!this->should_stop)
             {
-                this->start_due_inputs();
-                if (this->callbacks.on_poll)
-                {
-                    this->callbacks.on_poll();
-                }
+                this->look_after_the_run();
             }
+        }
+    }
 
-            if (!this->should_stop && this->settings.sample_interval != 0 && this->executed >= this->next_sample)
-            {
-                // Where a program is that has gone quiet: the place, the ring, and the return addresses on its stack.
-                this->next_sample = this->executed + this->settings.sample_interval;
-                this->samples.push_back(this->executed);
-                constexpr uint64_t ring_bits = 3;
-                this->log.info("UEFI: after %" PRIu64 " instructions the processor is at %s in ring %d%s, called from: %s\n",
-                               this->executed, this->describe_address(this->emu.read_instruction_pointer()).c_str(),
-                               static_cast<int>(this->emu.reg<uint64_t>(x86_register::cs) & ring_bits),
-                               this->emu.in_guest_mode() ? ", as the guest of the program's hypervisor" : "",
-                               this->describe_stack().c_str());
-            }
-
-            if (!this->should_stop && !this->power_button_pressed && this->settings.power_button_at != 0 &&
-                this->executed >= this->settings.power_button_at)
-            {
-                this->power_button_pressed = true;
-                this->power.status |= uefi::power::power_button_event;
-                this->settle_power_events(this->machine_time());
-                this->update_interrupt_line();
-                this->log.info("UEFI: the power button is pressed, after %" PRIu64 " instructions\n", this->executed);
-            }
-
-            if (!this->should_stop && this->settings.progress_interval != 0 && this->executed >= this->next_progress)
-            {
-                this->next_progress = this->executed + this->settings.progress_interval;
-                if (this->callbacks.on_progress)
-                {
-                    this->callbacks.on_progress(this->executed);
-                }
-            }
-
-            if (!this->should_stop && this->settings.instruction_limit != 0 && this->executed >= this->settings.instruction_limit)
-            {
-                this->fail_with_state("The program ran for the " + std::to_string(this->settings.instruction_limit) +
-                                      " instructions it was given");
-            }
+    void uefi_emulator::impl::map_machine_memory(const uint64_t address, const uint64_t size, const memory_permission permissions)
+    {
+        const auto& buffer = this->host_memory.emplace(address, utils::shared_host_buffer{static_cast<size_t>(size)}).first->second;
+        if (!this->memory.allocate_host_memory(address, buffer.size(), buffer.data(), permissions))
+        {
+            throw std::runtime_error("The machine's memory cannot be made");
         }
     }
 
@@ -2305,19 +2378,16 @@ namespace sogen
         constexpr uint64_t least_memory = 0x4000000;
         constexpr uint64_t most_memory = 0xC0000000;
         this->ram_top = std::clamp<uint64_t>(this->settings.memory_size & ~(uefi::page_size - 1), least_memory, most_memory);
-        this->next_sample = this->settings.sample_interval;
-        this->next_progress = this->settings.progress_interval;
         uefi::check_inputs(this->settings.input);
         std::ranges::stable_sort(this->settings.input, {}, [](const uefi_input& input) { return std::pair{input.time, input.at}; });
+        std::ranges::sort(this->settings.state_at);
         if (this->settings.clock_start)
         {
             this->started = std::chrono::system_clock::time_point{std::chrono::seconds{*this->settings.clock_start}};
         }
-        if (!this->memory.allocate_memory(0, static_cast<size_t>(low_memory_top), memory_permission::all) ||
-            !this->memory.allocate_memory(high_memory_base, static_cast<size_t>(this->ram_top - high_memory_base), memory_permission::all))
-        {
-            throw std::runtime_error("The machine's memory cannot be made");
-        }
+        this->first_started = this->started;
+        this->map_machine_memory(0, low_memory_top, memory_permission::all);
+        this->map_machine_memory(high_memory_base, this->ram_top - high_memory_base, memory_permission::all);
         // The first page is the firmware's for good, so that no allocation is at address 0.
         this->regions[0] = region{.pages = 1, .type = uefi::boot_services_data, .fixed = true};
         this->regions[low_memory_top] =
@@ -2331,11 +2401,7 @@ namespace sogen
         this->device_memory_base = four_gigabytes - hole;
         this->frame_buffer = this->device_memory_base;
         this->pci_memory_base = this->frame_buffer + uefi::graphics::frame_buffer_size;
-        if (!this->memory.allocate_memory(this->frame_buffer, static_cast<size_t>(uefi::graphics::frame_buffer_size),
-                                          memory_permission::read_write))
-        {
-            throw std::runtime_error("The display's memory cannot be made");
-        }
+        this->map_machine_memory(this->frame_buffer, uefi::graphics::frame_buffer_size, memory_permission::read_write);
         this->setup_hooks();
         this->build_devices();
 
@@ -2401,6 +2467,9 @@ namespace sogen
         }
 
         const auto data = read_file(this->settings.image);
+        uefi::fingerprint program{};
+        program.add(std::span<const std::byte>{data});
+        this->program_fingerprint = program.value();
         uint64_t handle{};
         std::error_code error{};
         auto relative = std::filesystem::relative(this->settings.image, this->partition, error);
@@ -2447,11 +2516,7 @@ namespace sogen
         // The time a boot manager gives a boot option to stop the watchdog or to leave the boot services (UEFI 2.10, 3.1.2).
         constexpr uint64_t boot_option_seconds = 5 * 60;
         this->start_watchdog(boot_option_seconds);
-        this->start_image(main_image, 0, [this](const uefi::status result) {
-            this->exit_status = result;
-            this->should_stop = true;
-            this->emu.stop();
-        });
+        this->start_image(main_image, boot_program_over{});
     }
 
     uefi_emulator::uefi_emulator(std::unique_ptr<x86_64_emulator> emu, uefi_settings settings, uefi_callbacks callbacks)
@@ -2469,8 +2534,14 @@ namespace sogen
 
     void uefi_emulator::stop()
     {
+        this->impl_->paused = this->impl_->paused || !this->impl_->should_stop;
         this->impl_->should_stop = true;
         this->emu_->stop();
+    }
+
+    bool uefi_emulator::can_go_on() const
+    {
+        return this->impl_->paused || !this->impl_->should_stop;
     }
 
     std::optional<uefi::status> uefi_emulator::exit_status() const

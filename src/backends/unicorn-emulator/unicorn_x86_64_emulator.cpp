@@ -69,7 +69,8 @@ namespace sogen::unicorn
             // no AVX, and with it none of the VEX-coded extensions.
             explicit unicorn_x86_64_emulator(const x86_processor processor)
                 : unicorn_emulator(UC_ARCH_X86, UC_MODE_64,
-                                   processor == x86_processor::amd ? UC_CPU_X86_EPYC_GENOA : UC_CPU_X86_PENTIUM_GOLD_G5400)
+                                   processor == x86_processor::amd ? UC_CPU_X86_EPYC_GENOA : UC_CPU_X86_PENTIUM_GOLD_G5400),
+                  make_(processor)
             {
                 this->enable_kernel_half();
             }
@@ -205,6 +206,45 @@ namespace sogen::unicorn
                 entering.resize(size);
                 uce(uc_x86_processor_state(*this, leaving.data(), entering.data(), &size));
                 this->processor_ = index;
+            }
+
+            std::optional<x86_processor> processor_make() const override
+            {
+                return this->make_;
+            }
+
+            std::vector<std::byte> save_processor() const override
+            {
+                size_t size{};
+                uce(uc_x86_save_state(*this, nullptr, &size));
+                std::vector<std::byte> state(size);
+                uce(uc_x86_save_state(*this, state.data(), &size));
+                return state;
+            }
+
+            bool restore_processor(const std::span<const std::byte> state) override
+            {
+                this->forget_run();
+                // The state has the interrupt line, but not who acknowledges the interrupt that waits at it.
+                this->set_interrupt_line(-1);
+                const auto result = uc_x86_load_state(*this, state.data(), state.size());
+                if (result != UC_ERR_ARG)
+                {
+                    uce(result);
+                }
+                return result == UC_ERR_OK;
+            }
+
+            void forget_translations() override
+            {
+                uce(uc_ctl_flush_tlb(static_cast<uc_engine*>(*this)));
+            }
+
+            size_t counted_instructions() const override
+            {
+                size_t instructions{};
+                uce(uc_emu_counted(*this, &instructions));
+                return instructions;
             }
 
             bool has_emulated_processor() const override
@@ -394,6 +434,7 @@ namespace sogen::unicorn
                 return true;
             }
 
+            x86_processor make_{};
             x86_physical_memory physical_memory_{};
             x86_ports ports_{};
             bool ports_hooked_{};

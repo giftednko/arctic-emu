@@ -74,12 +74,16 @@ namespace sogen
         {
             size = uefi::page_size;
         }
-        const auto base = address & ~(size - 1);
-        this->memory.allocate_mmio(
-            base, static_cast<size_t>(size), [](const uint64_t, void* data, const size_t length) { std::memset(data, 0xFF, length); },
-            [](const uint64_t, const void*, const size_t) {});
-        this->unanswered[base] = size;
+        this->map_unanswered(address & ~(size - 1), size);
         return true;
+    }
+
+    void uefi_emulator::impl::map_unanswered(const uint64_t address, const uint64_t size)
+    {
+        this->memory.allocate_mmio(
+            address, static_cast<size_t>(size), [](const uint64_t, void* data, const size_t length) { std::memset(data, 0xFF, length); },
+            [](const uint64_t, const void*, const size_t) {});
+        this->unanswered[address] = size;
     }
 
     void uefi_emulator::impl::add_devices()

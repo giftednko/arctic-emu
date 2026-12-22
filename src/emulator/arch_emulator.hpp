@@ -30,7 +30,9 @@ real per-vCPU objects (docs/multi-vcpu-design.md).
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace sogen
 {
@@ -108,6 +110,14 @@ namespace sogen
         {
             return *this;
         }
+    };
+
+    // The make of the processor a backend with a model of its own plays, which decides what the processor has of
+    // virtualization: VMX on Intel's, SVM on AMD's.
+    enum class x86_processor
+    {
+        intel,
+        amd,
     };
 
     template <typename Traits>
@@ -239,6 +249,38 @@ namespace sogen
             return false;
         }
 
+        // The make of the processor, where the backend interprets instructions for a model of its own.
+        virtual std::optional<x86_processor> processor_make() const
+        {
+            return std::nullopt;
+        }
+
+        // The whole of the backend's processor between two runs, for a machine that is written to a file and goes on in
+        // another process: what save_registers has, and what is the processor's and not of the code that runs - its
+        // virtualization, the interrupts that wait, and what holds them back.
+        virtual std::vector<std::byte> save_processor() const
+        {
+            throw std::runtime_error("This backend cannot save its processor");
+        }
+
+        // False for the state of another processor, or one that another build of the backend has saved.
+        virtual bool restore_processor(std::span<const std::byte> /*state*/)
+        {
+            return false;
+        }
+
+        // The processor looks every page up again. What it still knows of the page tables decides when a page counts as
+        // accessed: runs in which it forgets that at the same places are the same, wherever one of them was begun.
+        virtual void forget_translations()
+        {
+        }
+
+        // How many instructions a counted run has come to, the one it was stopped in front of among them.
+        virtual size_t counted_instructions() const
+        {
+            return 0;
+        }
+
         // Seeds what RDRAND and RDSEED return, on a backend that generates it.
         virtual void seed_random_instructions(uint64_t /*seed*/)
         {
@@ -326,14 +368,6 @@ namespace sogen
     template <typename Traits>
     struct EMULATOR_INTERFACE arm_emulator : arch_emulator<Traits, arm_cpu<Traits>>
     {
-    };
-
-    // The make of the processor a backend with a model of its own plays, which decides what the processor has of
-    // virtualization: VMX on Intel's, SVM on AMD's.
-    enum class x86_processor
-    {
-        intel,
-        amd,
     };
 
     enum class x86_hookable_instructions

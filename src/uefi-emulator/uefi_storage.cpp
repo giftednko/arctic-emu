@@ -341,7 +341,14 @@ namespace sogen
         const auto wanted = enabled && base >= this->pci_memory_base && base + pci::storage_registers_size - 1 <= pci::memory_window_top
                                 ? std::optional{base}
                                 : std::nullopt;
-        if (wanted == hba.registers_at)
+        this->map_storage_registers(wanted);
+    }
+
+    void uefi_emulator::impl::map_storage_registers(const std::optional<uint64_t> address)
+    {
+        namespace pci = uefi::pci;
+        auto& hba = this->storage;
+        if (address == hba.registers_at)
         {
             return;
         }
@@ -350,16 +357,16 @@ namespace sogen
         {
             this->unmap_registers(*hba.registers_at & ~(uefi::page_size - 1));
         }
-        hba.registers_at = wanted;
-        if (!wanted)
+        hba.registers_at = address;
+        if (!address)
         {
             return;
         }
 
         // The registers are 32 bits wide, in 2 KiB of the page they are mapped with.
-        const auto first = *wanted & (uefi::page_size - 1);
+        const auto first = *address & (uefi::page_size - 1);
         this->map_registers(
-            *wanted - first, uefi::page_size,
+            *address - first, uefi::page_size,
             [this, first](const uint64_t offset, void* data, const size_t length) {
                 uint64_t value = ~uint64_t{0};
                 if (offset >= first && offset - first < pci::storage_registers_size)
