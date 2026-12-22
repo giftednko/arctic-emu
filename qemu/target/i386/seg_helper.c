@@ -292,6 +292,13 @@ static void switch_tss_ra(CPUX86State *env, int tss_selector,
         tss_limit < tss_limit_max) {
         raise_exception_err_ra(env, EXCP0A_TSS, tss_selector & 0xfffc, retaddr);
     }
+    // Sogen: a VMX guest does not switch tasks. Its host is told instead, once
+    // the new task is one there could be a switch to.
+    if (env->vmx.guest) {
+        static const uint32_t sources[] = {2, 1, 0};
+
+        vmx_task_switch(env, tss_selector & 0xffff, sources[source], retaddr);
+    }
     // Sogen: an SVM host is asked once the incoming task has been checked,
     // and before anything is switched (AMD64 APM 2, 15.14.1).
     if (svm_in_guest(env)) {
@@ -549,13 +556,16 @@ static inline unsigned int get_sp_mask(unsigned int e2)
 }
 
 /* Sogen: an event an SVM host hands its guest has an error code where the host
-   says so, and any other where the exception has one. */
+   says so, and any other where the exception has one. The exceptions behind
+   the alignment check have none on a processor with VMX, whose control-flow
+   enforcement would bring the first of them. */
 static int exception_has_error_code(CPUX86State *env, int intno)
 {
     if (env->svm.event_injected) {
         return (env->svm.event & SVM_EVTINJ_VALID_ERR) != 0;
     }
-    return x86_exception_has_error_code(intno);
+    return x86_exception_has_error_code(intno) &&
+           (intno <= EXCP11_ALGN || !(env->features[FEAT_1_ECX] & CPUID_EXT_VMX));
 }
 
 #ifdef TARGET_X86_64
@@ -1265,6 +1275,12 @@ static void do_interrupt_all(X86CPU *cpu, int intno, int is_int,
     }
 #endif
 
+    // Sogen: the handler of a debug exception may use the debug registers
+    // (Intel SDM 3B 17.2.4).
+    if (intno == EXCP01_DB && !is_int) {
+        env->dr[7] &= ~(target_ulong)DR7_GD;
+    }
+
     // Sogen: should the processor have to leave a guest before the event is
     // delivered, the exit says what was under way.
     if (env->vmx.guest) {
@@ -1378,9 +1394,9 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         if (env->vmx.guest && (env->vmx.pin & 1)) {
             break;
         }
-        // Sogen: for a VMX guest the other request is its host's wait for
-        // the guest to let interrupts in, which this interrupt does not end.
-        // An SVM guest's own virtual interrupt waits on, too.
+        // Sogen: for a VMX guest the other request stands for all its
+        // processor and its host do between two instructions. An SVM guest's
+        // own virtual interrupt waits on, too.
         cs->interrupt_request &= ~CPU_INTERRUPT_HARD;
         // Sogen: the embedder is the interrupt controller. It answers the
         // acknowledge with the vector, and asserts the line again from the
@@ -1396,14 +1412,21 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         do_interrupt_x86_hardirq(env, intno, 1);
         break;
     case CPU_INTERRUPT_VIRQ:
-        // Sogen: a VMX guest that is not left goes on, and what its host
-        // waits for stays asked for.
+        // Sogen: a VMX guest that is not left goes on, and is looked at
+        // again.
         if (env->vmx.guest) {
             cpu_svm_check_intercept_param(env, SVM_EXIT_VINTR, 0, 0);
         } else {
             svm_serve_request(env);
         }
         break;
+    }
+
+    // Sogen: what one event of a VMX guest has let in comes before the guest's
+    // next instruction as well - but for the one instruction that is to be run
+    // by itself now.
+    if (env->vmx.guest && cs->cflags_next_tb == -1) {
+        x86_cpu_exec_interrupt(cs, cs->interrupt_request);
     }
 
     /* Ensure that no TB jump will be modified as the program flow was changed.  */
@@ -2164,12 +2187,35 @@ void helper_lcall_protected(CPUX86State *env, int new_cs, target_ulong new_eip,
     }
 }
 
+// Sogen: IRET lets NMIs in again, on Intel's processors also where it faults on
+// its way (Intel SDM 3A 6.7.1). In a guest the blocking it ends is as the host
+// has set it up.
+static void iret_begins(CPUX86State *env)
+{
+    if (env->vmx.guest) {
+        vmx_iret(env);
+    } else if (!cpu_has_svm(env)) {
+        env->hflags2 &= ~HF2_NMI_MASK;
+    }
+}
+
+static void iret_done(CPUX86State *env)
+{
+    if (env->vmx.guest) {
+        vmx_iret_done(env);
+    } else {
+        svm_iret(env);
+    }
+}
+
 /* real and vm86 mode iret */
 void helper_iret_real(CPUX86State *env, int shift)
 {
     uint32_t sp, new_cs, new_eip, new_eflags, sp_mask;
     target_ulong ssp;
     int eflags_mask;
+
+    iret_begins(env);
 
     sp_mask = 0xffff; /* XXXX: use SS segment size? */
     sp = env->regs[R_ESP];
@@ -2201,13 +2247,7 @@ void helper_iret_real(CPUX86State *env, int shift)
         eflags_mask &= 0xffff;
     }
     cpu_load_eflags(env, new_eflags, eflags_mask);
-    // Sogen: in the guest of a VMX host the blocking IRET ends is as the host
-    // has set it up.
-    if (env->vmx.guest) {
-        vmx_iret(env);
-    } else {
-        svm_iret(env);
-    }
+    iret_done(env);
 }
 
 /*
@@ -2316,6 +2356,7 @@ void helper_iret_virtual(CPUX86State *env, int shift)
     target_ulong ssp = env->segs[R_SS].base;
     uint32_t new_eip, new_cs, flags;
 
+    iret_begins(env);
     if (!(env->cr[4] & CR4_VME_MASK) || shift != 0) {
         virtual_fault(env);
     }
@@ -2330,11 +2371,7 @@ void helper_iret_virtual(CPUX86State *env, int shift)
     env->segs[R_CS].base = (new_cs << 4);
     env->eip = new_eip;
     virtual_flags_load(env, flags);
-    if (env->vmx.guest) {
-        vmx_iret(env);
-    } else {
-        svm_iret(env);
-    }
+    iret_done(env);
 }
 
 /* INT n of a virtual-8086 task. */
@@ -2629,6 +2666,8 @@ void helper_iret_protected(CPUX86State *env, int shift, int next_eip)
     int tss_selector, type;
     uint32_t e1, e2;
 
+    iret_begins(env);
+
     /* specific case for TSS */
     if (env->eflags & NT_MASK) {
 #ifdef TARGET_X86_64
@@ -2652,12 +2691,7 @@ void helper_iret_protected(CPUX86State *env, int shift, int next_eip)
     } else {
         helper_ret_protected(env, shift, 1, 0, GETPC());
     }
-    // Sogen: see helper_iret_real.
-    if (env->vmx.guest) {
-        vmx_iret(env);
-    } else {
-        svm_iret(env);
-    }
+    iret_done(env);
 }
 
 void helper_lret_protected(CPUX86State *env, int shift, int addend)

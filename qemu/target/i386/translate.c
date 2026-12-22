@@ -158,6 +158,7 @@ typedef struct DisasContext {
     int repz_opt; /* optimize jumps within repz instructions */
     int mem_index; /* select memory access functions */
     uint64_t flags; /* all execution flags */
+    bool paging; /* Sogen: CR0.PG, which is not among the flags */
     int popl_esp_hack; /* for correct popl with esp base handling */
     int rip_offset; /* only used in x86_64, but left for simplicity */
     int cpuid_features;
@@ -625,8 +626,9 @@ static void gen_lea_v_seg(DisasContext *s, MemOp aflag, TCGv a0,
         // libraries. Those read the thread's environment block through GS,
         // which a kernel keeps in KERNEL_GS_BASE while GS itself is on its
         // processor control region. No processor that Windows runs on fetches
-        // ring 0 code from the user half (SMEP).
-        if (ovr_seg == R_GS && CODE64(s) && s->cpl == 0 &&
+        // ring 0 code from the user half (SMEP). A machine with paging is one
+        // of its own, where GS is GS.
+        if (ovr_seg == R_GS && CODE64(s) && s->cpl == 0 && !s->paging &&
             !(s->pc_start >> 63)) {
             seg = tcg_temp_new(tcg_ctx);
             tcg_gen_ld_tl(tcg_ctx, seg, tcg_ctx->cpu_env,
@@ -766,6 +768,26 @@ static void gen_helper_out_func(TCGContext *tcg_ctx, MemOp ot, TCGv_i32 v, TCGv_
     }
 }
 
+// Sogen: a VMX host is told the address of the string INS or OUTS is about to
+// write or read, the width of the address and its segment (Intel SDM 3C
+// 27.2.4, table 27-8).
+static void gen_string_operand(DisasContext *s, bool in)
+{
+    TCGContext *tcg_ctx = s->uc->tcg_ctx;
+    int segment = in ? R_ES : s->override >= 0 ? s->override : R_DS;
+
+    if (in) {
+        gen_string_movl_A0_EDI(s);
+    } else {
+        gen_string_movl_A0_ESI(s);
+    }
+    tcg_gen_st_tl(tcg_ctx, s->A0, tcg_ctx->cpu_env,
+                  offsetof(CPUX86State, vmx.insn_linear));
+    tcg_gen_movi_i32(tcg_ctx, s->tmp2_i32, ((s->aflag - MO_16) << 7) | (segment << 15));
+    tcg_gen_st_i32(tcg_ctx, s->tmp2_i32, tcg_ctx->cpu_env,
+                   offsetof(CPUX86State, vmx.insn_info));
+}
+
 static void gen_check_io(DisasContext *s, MemOp ot, target_ulong cur_eip,
                          uint32_t svm_flags)
 {
@@ -801,6 +823,9 @@ static void gen_check_io(DisasContext *s, MemOp ot, target_ulong cur_eip,
     if(s->flags & HF_GUEST_MASK) {
         gen_update_cc_op(s);
         gen_jmp_im(s, cur_eip);
+        if (svm_flags & 4) {
+            gen_string_operand(s, svm_flags & SVM_IOIO_TYPE_MASK);
+        }
         svm_flags |= (1 << (4 + ot)) |
                      (1 << (SVM_IOIO_ASIZE_SHIFT - MO_16 + s->aflag));
         next_eip = s->pc - s->cs_base;
@@ -4911,17 +4936,39 @@ static void gen_sse(CPUX86State *env, DisasContext *s, int b,
     }
 }
 
-// Sogen: a VMX host that asks for the instructions on the descriptor tables is
-// told the operand of the one its guest was left at: the parts of the address
-// (or the register) in the instruction information, the displacement in the
-// qualification - which for an address relative to the instruction pointer is
-// the address. The instruction says so before the check that may leave the
-// guest, and the operand is decoded twice for it.
-static void gen_vmx_descriptor_operand(CPUX86State *env, DisasContext *s,
-                                       int modrm, int identity, MemOp dflag)
+// Sogen: the instructions of VMX are none in real mode, in virtual-8086 mode and
+// in compatibility mode, whoever runs them.
+static bool vmx_mode(DisasContext *s)
+{
+    return (s->cpuid_ext_features & CPUID_EXT_VMX) && s->pe && !s->vm86 &&
+           (!s->lma || CODE64(s));
+}
+
+static bool in_vmx_guest(DisasContext *s)
+{
+    return (s->flags & HF_GUEST_MASK) &&
+           (s->cpuid_ext_features & CPUID_EXT_VMX);
+}
+
+static void gen_store_u32(DisasContext *s, uint32_t value, target_long offset)
 {
     TCGContext *tcg_ctx = s->uc->tcg_ctx;
-    uint32_t info = (uint32_t)identity << 28;
+
+    tcg_gen_movi_i32(tcg_ctx, s->tmp2_i32, (int32_t)value);
+    tcg_gen_st_i32(tcg_ctx, s->tmp2_i32, tcg_ctx->cpu_env, offset);
+}
+
+// Sogen: a VMX host whose guest is left at an instruction with an operand is
+// told the operand (Intel SDM 3C 27.2.4): the parts of the address (or the
+// register) in the instruction information, the displacement in the
+// qualification - which for an address relative to the instruction pointer is
+// the address. The instruction says so before the check that may leave the
+// guest, and the operand is decoded twice for it. info has what else the
+// information is to say.
+static void gen_vmx_operand(CPUX86State *env, DisasContext *s, int modrm,
+                            uint32_t info)
+{
+    TCGContext *tcg_ctx = s->uc->tcg_ctx;
     int64_t displacement = 0;
 
     if (!(s->flags & HF_GUEST_MASK)) {
@@ -4935,18 +4982,32 @@ static void gen_vmx_descriptor_operand(CPUX86State *env, DisasContext *s,
 
         s->pc = pc;
         info |= (uint32_t)a.scale | ((uint32_t)(s->aflag - MO_16) << 7) |
-                (dflag == MO_16 ? 0 : 1U << 11) |
                 ((uint32_t)(s->override >= 0 ? s->override : a.def_seg) << 15) |
                 (a.index >= 0 ? (uint32_t)a.index << 18 : 1U << 22) |
                 (a.base >= 0 ? (uint32_t)a.base << 23 : 1U << 27);
         displacement = a.disp;
     }
-    tcg_gen_movi_i32(tcg_ctx, s->tmp2_i32, (int32_t)info);
-    tcg_gen_st_i32(tcg_ctx, s->tmp2_i32, tcg_ctx->cpu_env,
-                   offsetof(CPUX86State, vmx.insn_info));
+    gen_store_u32(s, info, offsetof(CPUX86State, vmx.insn_info));
     tcg_gen_movi_i64(tcg_ctx, s->tmp1_i64, displacement);
     tcg_gen_st_i64(tcg_ctx, s->tmp1_i64, tcg_ctx->cpu_env,
                    offsetof(CPUX86State, vmx.insn_displacement));
+}
+
+// Sogen: the four instructions on a pair of tables or registers, by their
+// number, with the size of the operand.
+static void gen_vmx_descriptor_operand(CPUX86State *env, DisasContext *s,
+                                       int modrm, int identity, MemOp dflag)
+{
+    gen_vmx_operand(env, s, modrm,
+                    ((uint32_t)identity << 28) | (dflag == MO_16 ? 0 : 1U << 11));
+}
+
+// Sogen: what holds the next interrupt back is MOV or POP to SS, or STI.
+static void gen_note_shadow(DisasContext *s, bool mov_ss)
+{
+    if (s->cpuid_ext_features & CPUID_EXT_VMX) {
+        gen_store_u32(s, mov_ss, offsetof(CPUX86State, vmx.mov_ss));
+    }
 }
 
 // Sogen: the check behind the hook of an instruction, before the instruction
@@ -5706,6 +5767,11 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         do_lcall:
             if (s->pe && !s->vm86) {
                 tcg_gen_trunc_tl_i32(tcg_ctx, s->tmp2_i32, s->T0);
+                if (in_vmx_guest(s)) {
+                    // Sogen: an exit for a task switch is at the instruction.
+                    gen_update_cc_op(s);
+                    gen_jmp_im(s, pc_start - s->cs_base);
+                }
                 gen_helper_lcall_protected(tcg_ctx, tcg_ctx->cpu_env, s->tmp2_i32, s->T1,
                                            tcg_const_i32(tcg_ctx, dflag - 1),
                                            tcg_const_tl(tcg_ctx, s->pc - s->cs_base));
@@ -5738,6 +5804,11 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         do_ljmp:
             if (s->pe && !s->vm86) {
                 tcg_gen_trunc_tl_i32(tcg_ctx, s->tmp2_i32, s->T0);
+                if (in_vmx_guest(s)) {
+                    // Sogen: an exit for a task switch is at the instruction.
+                    gen_update_cc_op(s);
+                    gen_jmp_im(s, pc_start - s->cs_base);
+                }
                 gen_helper_ljmp_protected(tcg_ctx, tcg_ctx->cpu_env, s->tmp2_i32, s->T1,
                                           tcg_const_tl(tcg_ctx, s->pc - s->cs_base));
             } else {
@@ -6004,6 +6075,35 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             set_cc_op(s, CC_OP_EFLAGS);
             break;
 
+        case 3: /* xrstors */
+        case 4: /* xsavec */
+        case 5: /* xsaves */
+            op = (modrm >> 3) & 7;
+            if (mod == 3 || !(s->cpuid_ext_features & CPUID_EXT_XSAVE) ||
+                !(s->cpuid_xsave_features & (op == 4 ? CPUID_XSAVE_XSAVEC : CPUID_XSAVE_XSAVES)) ||
+                (prefixes & (PREFIX_LOCK | PREFIX_DATA | PREFIX_REPZ | PREFIX_REPNZ))) {
+                goto illegal_op;
+            }
+            gen_update_cc_op(s);
+            gen_jmp_im(s, pc_start - s->cs_base);
+            if (op != 4) {
+                gen_vmx_operand(env, s, modrm, 0);
+            }
+            gen_lea_modrm(env, s, modrm);
+            tcg_gen_concat_tl_i64(tcg_ctx, s->tmp1_i64, tcg_ctx->cpu_regs[R_EAX],
+                                  tcg_ctx->cpu_regs[R_EDX]);
+            if (op == 4) {
+                gen_helper_xsavec(tcg_ctx, tcg_ctx->cpu_env, s->A0, s->tmp1_i64);
+            } else if (op == 5) {
+                gen_helper_xsaves(tcg_ctx, tcg_ctx->cpu_env, s->A0, s->tmp1_i64);
+            } else {
+                gen_helper_xrstors(tcg_ctx, tcg_ctx->cpu_env, s->A0, s->tmp1_i64);
+                // As behind XRSTOR.
+                gen_jmp_im(s, s->pc - s->cs_base);
+                gen_eob(s);
+            }
+            break;
+
         case 7: /* RDSEED */
         case 6: /* RDRAND */
             // Sogen: with an operand in memory the two are VMX's. /6 is
@@ -6011,12 +6111,14 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             if (mod != 3 && (s->cpuid_ext_features & CPUID_EXT_VMX)) {
                 int vmx_op = (modrm >> 3) & 7;
 
-                if ((s->prefix & (PREFIX_LOCK | PREFIX_REPNZ)) ||
+                if (!vmx_mode(s) ||
+                    (s->prefix & (PREFIX_LOCK | PREFIX_REPNZ)) ||
                     (vmx_op == 7 && (s->prefix & (PREFIX_DATA | PREFIX_REPZ)))) {
                     goto illegal_op;
                 }
                 gen_update_cc_op(s);
                 gen_jmp_im(s, pc_start - s->cs_base);
+                gen_vmx_operand(env, s, modrm, 0);
                 gen_lea_modrm(env, s, modrm);
                 if (vmx_op == 7) {
                     gen_helper_vmptrst(tcg_ctx, tcg_ctx->cpu_env, s->A0);
@@ -6167,6 +6269,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             gen_jmp_im(s, s->pc - s->cs_base);
             if (reg == R_SS) {
                 s->tf = 0;
+                gen_note_shadow(s, true);
                 gen_eob_inhibit_irq(s, true);
             } else {
                 gen_eob(s);
@@ -6239,6 +6342,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             gen_jmp_im(s, s->pc - s->cs_base);
             if (reg == R_SS) {
                 s->tf = 0;
+                gen_note_shadow(s, true);
                 gen_eob_inhibit_irq(s, true);
             } else {
                 gen_eob(s);
@@ -8055,10 +8159,13 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         break;
     case 0xfb: /* sti */
         if (s->vm86 ? s->iopl == 3 : s->cpl <= s->iopl) {
+            // Sogen: whether the next instruction is one interrupts are held
+            // back from, only the flag tells that is there now.
+            gen_reset_hflag(s, HF_INHIBIT_IRQ_MASK);
+            gen_note_shadow(s, false);
             gen_helper_sti(tcg_ctx, tcg_ctx->cpu_env);
-            /* interruptions are enabled only the first insn after sti */
             gen_jmp_im(s, s->pc - s->cs_base);
-            gen_eob_inhibit_irq(s, true);
+            gen_eob(s);
         } else {
             // Sogen: see cli.
             gen_update_cc_op(s);
@@ -8447,8 +8554,8 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         case 0xc2: /* VMLAUNCH */
         case 0xc3: /* VMRESUME */
         case 0xc4: /* VMXOFF */
-            // Sogen: VMX (vmx_helper.c).
-            if (!(s->cpuid_ext_features & CPUID_EXT_VMX) ||
+            // Sogen: VMX (vmx_helper.c). VMCALL is a guest's in any mode.
+            if ((modrm == 0xc1 ? !(s->cpuid_ext_features & CPUID_EXT_VMX) : !vmx_mode(s)) ||
                 (s->prefix & (PREFIX_LOCK | PREFIX_DATA | PREFIX_REPZ | PREFIX_REPNZ))) {
                 goto illegal_op;
             }
@@ -8505,6 +8612,10 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             if (processor_has_svm(s)) {
                 gen_svm_check_intercept(s, pc_start, SVM_EXIT_XSETBV);
             }
+            // Sogen: without CR4.OSXSAVE it is no instruction, for the host
+            // of a VMX guest as well.
+            tcg_gen_movi_i32(tcg_ctx, s->tmp2_i32, CR4_OSXSAVE_MASK);
+            gen_helper_cr4_testbit(tcg_ctx, tcg_ctx->cpu_env, s->tmp2_i32);
             if (s->cpl != 0) {
                 gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
                 break;
@@ -8714,6 +8825,16 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             gen_svm_check_intercept(s, pc_start, SVM_EXIT_WRITE_CR0);
             gen_svm_check_intercept(s, pc_start, SVM_EXIT_CR0_SEL_WRITE);
             gen_ldst_modrm(env, s, modrm, MO_16, OR_TMP0, 0);
+            if (in_vmx_guest(s)) {
+                bool in_memory = (modrm >> 6) != 3;
+
+                // Sogen: whether the operand is in memory, and where.
+                gen_store_u32(s, in_memory, offsetof(CPUX86State, vmx.insn_info));
+                if (in_memory) {
+                    tcg_gen_st_tl(tcg_ctx, s->A0, tcg_ctx->cpu_env,
+                                  offsetof(CPUX86State, vmx.insn_linear));
+                }
+            }
             gen_helper_lmsw(tcg_ctx, tcg_ctx->cpu_env, s->T0);
             gen_jmp_im(s, s->pc - s->cs_base);
             gen_eob(s);
@@ -8755,6 +8876,9 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             }
             gen_update_cc_op(s);
             gen_jmp_im(s, pc_start - s->cs_base);
+            if (in_vmx_guest(s)) {
+                gen_helper_vmx_check_rdtscp(tcg_ctx, tcg_ctx->cpu_env);
+            }
             if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
                 gen_io_start(tcg_ctx);
             }
@@ -9155,6 +9279,12 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
     case 0x121: /* mov reg, drN */
     case 0x123: /* mov drN, reg */
         if (s->cpl != 0) {
+            // Sogen: a VMX host that asked for the instruction gets it from
+            // any ring (Intel SDM 3C 25.1.3).
+            if (in_vmx_guest(s)) {
+                modrm = x86_ldub_code(env, s);
+                gen_svm_check_intercept(s, pc_start, ((b & 2) ? SVM_EXIT_WRITE_DR0 : SVM_EXIT_READ_DR0) + ((modrm >> 3) & 7));
+            }
             gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
         } else {
             modrm = x86_ldub_code(env, s);
@@ -9324,7 +9454,8 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                 if (!(s->cpuid_7_0_ebx_features & CPUID_7_0_EBX_CLWB)) {
                     goto illegal_op;
                 }
-                gen_nop_modrm(env, s, modrm);
+                gen_lea_modrm(env, s, modrm);
+                gen_helper_probe_line(tcg_ctx, tcg_ctx->cpu_env, s->A0);
             } else {
                 /* xsaveopt */
                 if ((s->cpuid_ext_features & CPUID_EXT_XSAVE) == 0
@@ -9355,7 +9486,8 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                     goto illegal_op;
                 }
             }
-            gen_nop_modrm(env, s, modrm);
+            gen_lea_modrm(env, s, modrm);
+            gen_helper_probe_line(tcg_ctx, tcg_ctx->cpu_env, s->A0);
             break;
 
         case 0xc0: /* rdfsbase (f3 0f ae /0) */
@@ -9564,29 +9696,30 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         // Sogen: VMREAD and VMWRITE are 0F 78 and 0F 79 without a prefix,
         // which with one are SSE4a's. The field is named by the register of
         // the ModRM byte, and the other operand is its value.
-        if ((b == 0x178 || b == 0x179) && (s->cpuid_ext_features & CPUID_EXT_VMX) &&
+        if ((b == 0x178 || b == 0x179) && vmx_mode(s) &&
             !(prefixes & (PREFIX_LOCK | PREFIX_DATA | PREFIX_REPZ | PREFIX_REPNZ))) {
             modrm = x86_ldub_code(env, s);
             mod = (modrm >> 6) & 3;
             reg = ((modrm >> 3) & 7) | rex_r;
             ot = CODE64(s) ? MO_64 : MO_32;
+            // Bit 0: an operand in memory; bit 1: one of 64 bits.
+            val = (mod != 3) | (CODE64(s) ? 2 : 0);
             gen_update_cc_op(s);
             gen_jmp_im(s, pc_start - s->cs_base);
-            if (b == 0x178) {
-                gen_op_mov_v_reg(s, ot, s->T0, reg);
-                if (mod == 3) {
-                    gen_helper_vmread(tcg_ctx, tcg_ctx->cpu_env, s->T0,
-                                      tcg_const_i32(tcg_ctx, (modrm & 7) | REX_B(s)), s->T0,
-                                      tcg_const_i32(tcg_ctx, CODE64(s) ? 2 : 0));
-                } else {
-                    gen_lea_modrm(env, s, modrm);
-                    gen_helper_vmread(tcg_ctx, tcg_ctx->cpu_env, s->T0, tcg_const_i32(tcg_ctx, 0), s->A0,
-                                      tcg_const_i32(tcg_ctx, CODE64(s) ? 3 : 1));
-                }
+            gen_vmx_operand(env, s, modrm, (uint32_t)reg << 28);
+            if (mod != 3) {
+                gen_lea_modrm(env, s, modrm);
             } else {
-                gen_ldst_modrm(env, s, modrm, ot, OR_TMP0, 0);
-                gen_op_mov_v_reg(s, ot, s->T1, reg);
-                gen_helper_vmwrite(tcg_ctx, tcg_ctx->cpu_env, s->T1, s->T0);
+                gen_op_mov_v_reg(s, ot, s->A0, (modrm & 7) | REX_B(s));
+            }
+            gen_op_mov_v_reg(s, ot, s->T0, reg);
+            if (b == 0x178) {
+                gen_helper_vmread(tcg_ctx, tcg_ctx->cpu_env, s->T0,
+                                  tcg_const_i32(tcg_ctx, (modrm & 7) | REX_B(s)), s->A0,
+                                  tcg_const_i32(tcg_ctx, val));
+            } else {
+                gen_helper_vmwrite(tcg_ctx, tcg_ctx->cpu_env, s->T0, s->A0,
+                                   tcg_const_i32(tcg_ctx, val));
             }
             set_cc_op(s, CC_OP_EFLAGS);
             break;
@@ -9595,7 +9728,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         if (b == 0x138) {
             // Sogen: INVEPT and INVVPID are 66 0F 38 80 and 81, among the
             // opcodes of three bytes that are SSE's otherwise.
-            if ((s->cpuid_ext_features & CPUID_EXT_VMX) && (prefixes & PREFIX_DATA) &&
+            if (vmx_mode(s) && (prefixes & PREFIX_DATA) &&
                 !(prefixes & (PREFIX_LOCK | PREFIX_REPZ | PREFIX_REPNZ))) {
                 int third = translator_ldub(tcg_ctx, env, s->pc);
 
@@ -9608,13 +9741,35 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                     reg = ((modrm >> 3) & 7) | rex_r;
                     gen_update_cc_op(s);
                     gen_jmp_im(s, pc_start - s->cs_base);
+                    gen_vmx_operand(env, s, modrm, (uint32_t)reg << 28);
                     gen_lea_modrm(env, s, modrm);
                     gen_op_mov_v_reg(s, CODE64(s) ? MO_64 : MO_32, s->T0, reg);
-                    gen_helper_vmx_invalidate(tcg_ctx, tcg_ctx->cpu_env, s->T0,
+                    gen_helper_vmx_invalidate(tcg_ctx, tcg_ctx->cpu_env, s->T0, s->A0,
                                               tcg_const_i32(tcg_ctx, third == 0x81));
                     set_cc_op(s, CC_OP_EFLAGS);
                     break;
                 }
+            }
+            // Sogen: INVPCID is the one behind them.
+            if ((s->cpuid_7_0_ebx_features & CPUID_7_0_EBX_INVPCID) &&
+                (prefixes & PREFIX_DATA) &&
+                !(prefixes & (PREFIX_LOCK | PREFIX_REPZ | PREFIX_REPNZ)) &&
+                translator_ldub(tcg_ctx, env, s->pc) == 0x82) {
+                x86_ldub_code(env, s);
+                modrm = x86_ldub_code(env, s);
+                if (((modrm >> 6) & 3) == 3) {
+                    goto illegal_op;
+                }
+                reg = ((modrm >> 3) & 7) | rex_r;
+                gen_update_cc_op(s);
+                gen_jmp_im(s, pc_start - s->cs_base);
+                gen_vmx_operand(env, s, modrm, (uint32_t)reg << 28);
+                gen_lea_modrm(env, s, modrm);
+                gen_op_mov_v_reg(s, CODE64(s) ? MO_64 : MO_32, s->T0, reg);
+                gen_helper_invpcid(tcg_ctx, tcg_ctx->cpu_env, s->T0, s->A0);
+                gen_jmp_im(s, s->pc - s->cs_base);
+                gen_eob(s);
+                break;
             }
             gen_sse(env, s, b, pc_start, rex_r);
             gen_sse_exception_check(s);
@@ -9793,6 +9948,7 @@ static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu)
     dc->code64 = (flags >> HF_CS64_SHIFT) & 1;
 #endif
     dc->flags = flags;
+    dc->paging = (env->cr[0] & CR0_PG_MASK) != 0;
     dc->jmp_opt = !(dc->tf || dc->base.singlestep_enabled ||
                     (flags & HF_INHIBIT_IRQ_MASK));
     /* Do not optimize repz jumps at all in icount mode, because
@@ -9805,7 +9961,10 @@ static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu)
        record/replay modes and there will always be an
        additional step for ecx=0 when icount is enabled.
      */
-    dc->repz_opt = !dc->jmp_opt && !(tb_cflags(dc->base.tb) & CF_USE_ICOUNT);
+    /* Sogen: the monitor trap flag of a VMX host runs one instruction, and
+       the last round of a repeated one ends it (vmx_run_one_instruction). */
+    dc->repz_opt = (!dc->jmp_opt || dc->base.max_insns == 1) &&
+                   !(tb_cflags(dc->base.tb) & CF_USE_ICOUNT);
 #if 0
     /* check addseg logic */
     if (!dc->addseg && (dc->vm86 || !dc->pe || !dc->code32))
@@ -9884,6 +10043,9 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
            If current instruction already crossed the bound - it's ok,
            because an exception hasn't stopped this code.
          */
+        // Sogen: the host of a VMX guest is told which instruction could not
+        // be fetched, and may never let the guest have a page it does not
+        // come to.
         dc->base.is_jmp = DISAS_TOO_MANY;
     } else if ((pc_next - dc->base.pc_first) >= (TARGET_PAGE_SIZE - 32)) {
         dc->base.is_jmp = DISAS_TOO_MANY;

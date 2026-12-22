@@ -606,11 +606,11 @@ static CPUCacheInfo legacy_l3_cache = {
           CPUID_EXT_SSE41 | CPUID_EXT_SSE42 | CPUID_EXT_POPCNT | \
           CPUID_EXT_XSAVE | /* CPUID_EXT_OSXSAVE is dynamic */   \
           CPUID_EXT_MOVBE | CPUID_EXT_AES | CPUID_EXT_HYPERVISOR | \
-          CPUID_EXT_RDRAND | CPUID_EXT_VMX)
+          CPUID_EXT_RDRAND | CPUID_EXT_VMX | CPUID_EXT_PCID)
           /* missing:
           CPUID_EXT_DTES64, CPUID_EXT_DSCPL, CPUID_EXT_SMX,
           CPUID_EXT_EST, CPUID_EXT_TM2, CPUID_EXT_CID, CPUID_EXT_FMA,
-          CPUID_EXT_XTPR, CPUID_EXT_PDCM, CPUID_EXT_PCID, CPUID_EXT_DCA,
+          CPUID_EXT_XTPR, CPUID_EXT_PDCM, CPUID_EXT_DCA,
           CPUID_EXT_X2APIC, CPUID_EXT_TSC_DEADLINE_TIMER, CPUID_EXT_AVX,
           CPUID_EXT_F16C */
 
@@ -639,10 +639,10 @@ static CPUCacheInfo legacy_l3_cache = {
           CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ADX | \
           CPUID_7_0_EBX_PCOMMIT | CPUID_7_0_EBX_CLFLUSHOPT |            \
           CPUID_7_0_EBX_CLWB | CPUID_7_0_EBX_MPX | CPUID_7_0_EBX_FSGSBASE | \
-          CPUID_7_0_EBX_ERMS | CPUID_7_0_EBX_RDSEED)
+          CPUID_7_0_EBX_ERMS | CPUID_7_0_EBX_RDSEED | CPUID_7_0_EBX_INVPCID)
           /* missing:
           CPUID_7_0_EBX_HLE, CPUID_7_0_EBX_AVX2,
-          CPUID_7_0_EBX_INVPCID, CPUID_7_0_EBX_RTM */
+          CPUID_7_0_EBX_RTM */
 #define TCG_7_0_ECX_FEATURES (CPUID_7_0_ECX_PKU | \
           /* CPUID_7_0_ECX_OSPKE is dynamic */ \
           CPUID_7_0_ECX_LA57)
@@ -652,9 +652,8 @@ static CPUCacheInfo legacy_l3_cache = {
 #define TCG_8000_0008_EBX_FEATURES (CPUID_8000_0008_EBX_RDPRU | \
           CPUID_8000_0008_EBX_WBNOINVD)
 #define TCG_6_EAX_FEATURES CPUID_6_EAX_ARAT
-#define TCG_XSAVE_FEATURES (CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1)
-          /* missing:
-          CPUID_XSAVE_XSAVEC, CPUID_XSAVE_XSAVES */
+#define TCG_XSAVE_FEATURES (CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1 | \
+          CPUID_XSAVE_XSAVEC | CPUID_XSAVE_XSAVES)
 
 typedef enum FeatureWordType {
    CPUID_FEATURE_WORD,
@@ -1265,6 +1264,22 @@ static uint32_t xsave_area_size(uint64_t mask)
         }
     }
     return ret;
+}
+
+/* Sogen: where a component is in an area of the compacted format: the ones
+   the area has room for follow one another behind the header, and none of
+   them asks for an alignment (Intel SDM 1 13.4.3). */
+uint32_t x86_xsave_compacted_offset(uint64_t components, int component)
+{
+    uint32_t offset = sizeof(X86LegacyXSaveArea) + sizeof(X86XSaveHeader);
+    int i;
+
+    for (i = XSTATE_YMM_BIT; i < component && i < ARRAY_SIZE(x86_ext_save_areas); ++i) {
+        if ((components >> i) & 1) {
+            offset += x86_ext_save_areas[i].size;
+        }
+    }
+    return offset;
 }
 
 static inline bool accel_uses_host_cpuid(void)
@@ -3797,7 +3812,7 @@ static X86CPUDefinition builtin_x86_defs[] = {
          * is one the translator implements, and every one it implements for
          * such a processor is listed: what CPUID reports is what the
          * instructions do. The embedder answers CPUID itself and adds what is
-         * only reported (PCID, x2APIC and so on). VMX is the processor's own
+         * only reported (x2APIC and so on). VMX is the processor's own
          * (vmx_helper.c).
          */
         .name = "Pentium-Gold-G5400",
@@ -3816,7 +3831,8 @@ static X86CPUDefinition builtin_x86_defs[] = {
             CPUID_EXT_XSAVE | CPUID_EXT_AES | CPUID_EXT_POPCNT |
             CPUID_EXT_SSE42 | CPUID_EXT_SSE41 | CPUID_EXT_CX16 |
             CPUID_EXT_SSSE3 | CPUID_EXT_MONITOR | CPUID_EXT_PCLMULQDQ |
-            CPUID_EXT_SSE3 | CPUID_EXT_MOVBE | CPUID_EXT_RDRAND | CPUID_EXT_VMX,
+            CPUID_EXT_SSE3 | CPUID_EXT_MOVBE | CPUID_EXT_RDRAND | CPUID_EXT_VMX |
+            CPUID_EXT_PCID,
         .features[FEAT_8000_0001_EDX] =
             CPUID_EXT2_LM | CPUID_EXT2_PDPE1GB | CPUID_EXT2_RDTSCP |
             CPUID_EXT2_NX | CPUID_EXT2_SYSCALL,
@@ -3825,9 +3841,11 @@ static X86CPUDefinition builtin_x86_defs[] = {
         .features[FEAT_7_0_EBX] =
             CPUID_7_0_EBX_FSGSBASE | CPUID_7_0_EBX_SMEP | CPUID_7_0_EBX_ERMS |
             CPUID_7_0_EBX_MPX | CPUID_7_0_EBX_RDSEED | CPUID_7_0_EBX_ADX |
-            CPUID_7_0_EBX_SMAP | CPUID_7_0_EBX_CLFLUSHOPT,
+            CPUID_7_0_EBX_SMAP | CPUID_7_0_EBX_CLFLUSHOPT |
+            CPUID_7_0_EBX_INVPCID,
         .features[FEAT_XSAVE] =
-            CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1,
+            CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1 | CPUID_XSAVE_XSAVEC |
+            CPUID_XSAVE_XSAVES,
         .features[FEAT_6_EAX] =
             CPUID_6_EAX_ARAT,
         .xlevel = 0x80000008,
@@ -3871,7 +3889,8 @@ static X86CPUDefinition builtin_x86_defs[] = {
             CPUID_7_0_EBX_SMAP | CPUID_7_0_EBX_CLFLUSHOPT |
             CPUID_7_0_EBX_CLWB,
         .features[FEAT_XSAVE] =
-            CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1,
+            CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XSAVEC | CPUID_XSAVE_XGETBV1 |
+            CPUID_XSAVE_XSAVES,
         .features[FEAT_6_EAX] =
             CPUID_6_EAX_ARAT,
         .features[FEAT_8000_0007_EDX] =
@@ -4351,6 +4370,10 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count,
             *ebx = xsave_area_size(env->xcr0);
         } else if (count == 1) {
             *eax = env->features[FEAT_XSAVE];
+            // Sogen: what XSAVES needs for the components that are on.
+            if (*eax & CPUID_XSAVE_XSAVES) {
+                *ebx = x86_xsave_compacted_offset(env->xcr0, ARRAY_SIZE(x86_ext_save_areas));
+            }
         } else if (count < ARRAY_SIZE(x86_ext_save_areas)) {
             if ((x86_cpu_xsave_components(cpu) >> count) & 1) {
                 const ExtSaveArea *esa = &x86_ext_save_areas[count];
@@ -5090,14 +5113,14 @@ int x86_cpu_pending_interrupt(CPUState *cs, int interrupt_request)
         return CPU_INTERRUPT_SIPI;
     }
 
-    // Sogen: what the processor does of its own between two instructions of
-    // a VMX guest, whatever the guest holds back: its preemption timer has
-    // counted down, the monitor trap flag is set, or the guest has written
-    // the task priority of its virtual APIC.
-    // And an SVM guest may have written to its interrupt controller.
-    if ((interrupt_request & CPU_INTERRUPT_VIRQ) &&
-        (env->vmx.guest ? vmx_request_pending(env)
-                        : svm_request_pending(env))) {
+    // Sogen: what comes between two instructions of a VMX guest, and in which
+    // order, is for its host to have a say in.
+    if (env->vmx.guest) {
+        return vmx_pending_interrupt(env, interrupt_request);
+    }
+
+    // Sogen: an SVM guest may have written to its interrupt controller.
+    if ((interrupt_request & CPU_INTERRUPT_VIRQ) && svm_request_pending(env)) {
         return CPU_INTERRUPT_VIRQ;
     }
 
@@ -5115,29 +5138,20 @@ int x86_cpu_pending_interrupt(CPUState *cs, int interrupt_request)
         } else if (interrupt_request & CPU_INTERRUPT_MCE) {
             return CPU_INTERRUPT_MCE;
         } else if ((interrupt_request & CPU_INTERRUPT_VIRQ) &&
-                   // Sogen: a VMX host that waits for its guest to be able
-                   // to take an NMI comes before the machine's interrupts.
-                   (env->vmx.guest ? vmx_window_open(env, true)
-                                   : svm_virtual_nmi_ready(env))) {
+                   svm_virtual_nmi_ready(env)) {
             return CPU_INTERRUPT_VIRQ;
         } else if ((interrupt_request & CPU_INTERRUPT_HARD) &&
                    // Sogen: the interrupt controller holds back what the
                    // task priority masks. CR8 is that priority here; a
                    // guest whose interrupts are virtual has its own.
                    env->uc->x86_interrupt_priority > (int)(env->cr[8] & 0xf) &&
-                   // Sogen: a VMX host that takes the machine's interrupts
-                   // takes them whatever its guest's interrupt flag says.
-                   ((env->vmx.guest && (env->vmx.pin & 1)) ||
-                    (svm_in_guest(env)
-                         ? svm_interrupt_open(env)
-                         : (env->eflags & IF_MASK &&
-                            !(env->hflags & HF_INHIBIT_IRQ_MASK))))) {
+                   (svm_in_guest(env)
+                        ? svm_interrupt_open(env)
+                        : (env->eflags & IF_MASK &&
+                           !(env->hflags & HF_INHIBIT_IRQ_MASK)))) {
             return CPU_INTERRUPT_HARD;
         } else if ((interrupt_request & CPU_INTERRUPT_VIRQ) &&
-                   // Sogen: for a VMX guest the request stands for both of
-                   // its host's windows, and this is the one for interrupts.
-                   (env->vmx.guest ? vmx_window_open(env, false)
-                                   : svm_virtual_interrupt_ready(env))) {
+                   svm_virtual_interrupt_ready(env)) {
             return CPU_INTERRUPT_VIRQ;
         }
     }

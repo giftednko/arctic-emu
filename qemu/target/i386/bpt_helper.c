@@ -251,16 +251,33 @@ static bool check_hw_breakpoints(CPUX86State *env, bool force_dr6_update)
     return hit_enabled;
 }
 
+// Sogen: a debug exception of a VMX guest may be its host's, or have to wait
+// (vmx_debug_exception). DR6 has what it is already.
+static void tell_vmx_host(CPUX86State *env, target_ulong old_dr6,
+                          uint32_t cause, bool trap)
+{
+    uint32_t breakpoints = env->dr[6] & 0xf;
+
+    if (env->vmx.guest) {
+        vmx_debug_exception(env, old_dr6,
+                            cause | breakpoints | (breakpoints ? 1U << 12 : 0),
+                            trap);
+    }
+}
+
 void breakpoint_handler(CPUState *cs)
 {
     X86CPU *cpu = X86_CPU(cs);
     CPUX86State *env = &cpu->env;
     CPUBreakpoint *bp;
 
+    target_ulong old_dr6 = env->dr[6];
+
     if (cs->watchpoint_hit) {
         if (cs->watchpoint_hit->flags & BP_CPU) {
             cs->watchpoint_hit = NULL;
             if (check_hw_breakpoints(env, false)) {
+                tell_vmx_host(env, old_dr6, 0, true);
                 raise_exception(env, EXCP01_DB);
             } else {
                 cpu_loop_exit_noexc(cs);
@@ -271,6 +288,7 @@ void breakpoint_handler(CPUState *cs)
             if (bp->pc == env->eip) {
                 if (bp->flags & BP_CPU) {
                     check_hw_breakpoints(env, true);
+                    tell_vmx_host(env, old_dr6, 0, false);
                     raise_exception(env, EXCP01_DB);
                 }
                 break;
@@ -281,8 +299,11 @@ void breakpoint_handler(CPUState *cs)
 
 void helper_single_step(CPUX86State *env)
 {
+    target_ulong old_dr6 = env->dr[6];
+
     check_hw_breakpoints(env, true);
     env->dr[6] |= DR6_BS;
+    tell_vmx_host(env, old_dr6, DR6_BS, true);
     raise_exception(env, EXCP01_DB);
 }
 
@@ -293,8 +314,25 @@ void helper_rechecking_single_step(CPUX86State *env)
     }
 }
 
+// Sogen: with DR7.GD set an access to a debug register is a debug exception in
+// front of the instruction (Intel SDM 3B 17.2.4). The bit is cleared where the
+// exception is delivered.
+static void check_general_detect(CPUX86State *env, uintptr_t retaddr)
+{
+    target_ulong old_dr6 = env->dr[6];
+
+    if (!(env->dr[7] & DR7_GD)) {
+        return;
+    }
+    cpu_restore_state(env_cpu(env), retaddr, true);
+    env->dr[6] = (old_dr6 & ~(target_ulong)0xf) | DR6_BD;
+    tell_vmx_host(env, old_dr6, DR6_BD, false);
+    raise_exception(env, EXCP01_DB);
+}
+
 void helper_set_dr(CPUX86State *env, int reg, target_ulong t0)
 {
+    check_general_detect(env, GETPC());
     switch (reg) {
     case 0: case 1: case 2: case 3:
         if (hw_breakpoint_enabled(env->dr[7], reg)
@@ -328,6 +366,7 @@ void helper_set_dr(CPUX86State *env, int reg, target_ulong t0)
 
 target_ulong helper_get_dr(CPUX86State *env, int reg)
 {
+    check_general_detect(env, GETPC());
     switch (reg) {
     case 0: case 1: case 2: case 3: case 6: case 7:
         return env->dr[reg];
@@ -366,8 +405,11 @@ void helper_bpt_io(CPUX86State *env, uint32_t port,
     }
 
     if (hit) {
+        target_ulong old_dr6 = env->dr[6];
+
         env->dr[6] = (env->dr[6] & ~0xf) | hit;
         env->eip = next_eip;
+        tell_vmx_host(env, old_dr6, 0, true);
         raise_exception(env, EXCP01_DB);
     }
 }

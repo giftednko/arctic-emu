@@ -356,8 +356,13 @@ void helper_cli(CPUX86State *env)
     env->eflags &= ~IF_MASK;
 }
 
+// Sogen: interrupts begin behind the next instruction where STI lets them in,
+// and are not held back where they were let in already (Intel SDM 2B, STI).
 void helper_sti(CPUX86State *env)
 {
+    if (!(env->eflags & IF_MASK)) {
+        env->hflags |= HF_INHIBIT_IRQ_MASK;
+    }
     env->eflags |= IF_MASK;
 }
 

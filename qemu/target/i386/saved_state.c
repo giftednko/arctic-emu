@@ -56,6 +56,8 @@ struct saved_header {
     uint8_t halted;
     /* The debug registers that have a breakpoint or a watchpoint set. */
     uint8_t breakpoints;
+    /* What the processor has run, which times a guest's loop of PAUSE. */
+    uint64_t instructions;
     struct tlb_shape tlb;
 };
 
@@ -127,6 +129,7 @@ size_t x86_save_state(struct uc_struct *uc, void *state)
     header.deliver_exception = uc->x86_deliver_exception;
     header.run_syscall = uc->x86_run_syscall;
     header.breakpoints = x86_breakpoints(env);
+    header.instructions = uc->emu_counted + uc->emu_counter;
     tlb_save_shape(cs, &header.tlb);
     memcpy(target, &header, sizeof(header));
     target += sizeof(header);
@@ -173,6 +176,8 @@ bool x86_load_state(struct uc_struct *uc, const void *state, size_t size)
     uc->x86_interrupt_wake = header.interrupt_wake;
     uc->x86_deliver_exception = header.deliver_exception;
     uc->x86_run_syscall = header.run_syscall;
+    /* The next run adds the count of the last one. */
+    uc->emu_counted = header.instructions - uc->emu_counter;
 
     /* The memory is another one than the code and the translations are of. */
     tb_flush(cs);

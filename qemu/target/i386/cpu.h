@@ -231,6 +231,11 @@ typedef enum X86Seg {
 #define CR0_CD_MASK  (1U << 30)
 #define CR0_PG_MASK  (1U << 31)
 
+/* Sogen: what MOV to CR3 is told in the uppermost bit of its operand while
+   there are process context identifiers: that translations may stay. */
+#define CR3_KEEP_TRANSLATIONS (1ULL << 63)
+#define CR3_PCID_MASK 0xFFFULL
+
 #define CR4_VME_MASK  (1U << 0)
 #define CR4_PVI_MASK  (1U << 1)
 #define CR4_TSD_MASK  (1U << 2)
@@ -478,6 +483,7 @@ typedef enum X86Seg {
 #define MSR_LAST_INT_FROM               0x000001dd
 #define MSR_LAST_INT_TO                 0x000001de
 #define DEBUGCTL_LBR                    (1ULL << 0)
+#define DEBUGCTL_BTF                    (1ULL << 1)
 
 #define MSR_IA32_BNDCFGS                0x00000d90
 #define MSR_IA32_XSS                    0x00000da0
@@ -1032,6 +1038,7 @@ typedef uint64_t FeatureWordArray[FEATURE_WORDS];
 #define EXCP11_ALGN	17
 #define EXCP12_MCHK	18
 #define EXCP13_XM	19 /* Sogen: SIMD floating-point exception */
+#define EXCP14_VE	20 /* Sogen: virtualization exception */
 #define EXCP15_CP	21 /* Sogen: control protection exception */
 #define EXCP1D_VC	29 /* Sogen: AMD's VMM communication exception */
 #define EXCP1E_SX	30 /* Sogen: AMD's security exception */
@@ -1698,6 +1705,19 @@ typedef struct CPUX86State {
         uint32_t tpr_threshold;
         /* Whether the guest's virtual NMIs are held back. */
         bool virtual_nmi_blocked;
+        /* Whether NMIs were held back when the guest was entered, and whether
+           the IRET that runs has ended the holding back of NMIs, the guest's
+           own or the processor's. */
+        bool host_nmi_blocked;
+        bool nmi_unblocked;
+        /* What the guest waits for that runs no instructions (its activity
+           state), and the debug exceptions that wait for it. */
+        uint32_t activity;
+        uint32_t pending_debug;
+        /* What holds events back for one instruction (HF_INHIBIT_IRQ_MASK) is
+           a MOV or POP to SS, and not STI: the translator says it, for a host
+           as well as for a guest. */
+        uint32_t mov_ss;
         /* The VMX-preemption timer of the guest: the time stamp at which
            it has counted down. */
         bool timer_armed;
@@ -1717,9 +1737,18 @@ typedef struct CPUX86State {
         bool apic_step;
         uint64_t apic_step_eip;
         /* The monitor trap flag: the guest is left behind one instruction,
-           which it still has to run while monitor_step is set. */
+           which it still has to run while monitor_step is set, and which is
+           over once monitor_pending is. */
         bool monitor_trap;
         bool monitor_step;
+        bool monitor_pending;
+        /* A loop of PAUSE: how far apart two of them may be, how long it may
+           last, and when its first and its last were run. */
+        uint32_t ple_gap;
+        uint32_t ple_window;
+        bool pause_seen;
+        uint64_t pause_first;
+        uint64_t pause_last;
         /* The virtual interrupts the processor delivers: the highest that
            is requested and the highest in service (the guest interrupt
            status), whether one waits that the guest's priority lets in,
@@ -1738,12 +1767,28 @@ typedef struct CPUX86State {
         /* The functions the guest has been given (VMFUNC). */
         uint64_t functions;
         uint64_t eptp_list;
+        uint16_t eptp_index;
         uint64_t tsc_offset;
+        /* The time stamp counter of the guest runs at another rate: it is the
+           machine's times this, of which 48 bits are behind the point. */
+        bool tsc_scaled;
+        uint64_t tsc_multiplier;
         /* The root of the extended page tables. nested_cr3 is SVM's and in
            the context. */
         uint64_t ept_root;
         /* Whether those tables have accessed and dirty flags. */
         bool ept_flags;
+        /* The log of the pages that became dirty, and its next entry. */
+        uint64_t pml_address;
+        uint16_t pml_index;
+        /* The page for what a virtualization exception has to say. */
+        uint64_t ve_information;
+        /* The four entries PAE paging has loaded. */
+        uint64_t pdptes[4];
+        /* The entry of the guest's page tables that was read last, and what
+           the tables say of the linear address they lead from. */
+        uint64_t walked_entry;
+        uint32_t linear_rights;
         uint64_t fault_address;
         uint64_t exit_qualification;
         uint64_t exit_guest_physical;
@@ -1757,12 +1802,17 @@ typedef struct CPUX86State {
         uint32_t insn_info;
         uint32_t exit_insn_info;
         uint64_t insn_displacement;
+        uint64_t insn_linear;
         uint32_t exit_intr_info;
         uint32_t exit_intr_error;
         uint32_t vectoring_info;
         uint32_t vectoring_error;
         /* The length of the INT n, INT3 or INTO that is being delivered. */
         uint32_t vectoring_length;
+        /* An event that is more than its vector says, until its delivery
+           begins: one the entry hands the guest, and INT1. */
+        uint32_t injected;
+        uint32_t injected_length;
     } vmx;
 
     /* Fields after this point are preserved across CPU reset. */
@@ -2091,6 +2141,7 @@ int cpu_x86_signal_handler(int host_signum, void *pinfo,
 void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count,
                    uint32_t *eax, uint32_t *ebx,
                    uint32_t *ecx, uint32_t *edx);
+uint32_t x86_xsave_compacted_offset(uint64_t components, int component);
 void cpu_clear_apic_feature(CPUX86State *env);
 void host_cpuid(uint32_t function, uint32_t count,
                 uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx);
@@ -2337,6 +2388,18 @@ static inline void cpu_set_fpuc(CPUX86State *env, uint16_t fpuc)
 /* mem_helper.c */
 void helper_lock_init(void);
 
+/* misc_helper.c */
+/* Sogen: the registers a VMX host loads and stores for itself and its guest:
+   what they can hold, and RDMSR and WRMSR as the processor does them itself.
+   What comes back is whether the instruction would not have faulted. */
+uint64_t cpu_x86_efer_bits(CPUX86State *env);
+uint64_t cpu_x86_debugctl_bits(CPUX86State *env);
+bool cpu_x86_pat_valid(uint64_t value);
+bool cpu_x86_bndcfgs_valid(uint64_t value);
+bool cpu_x86_read_msr(CPUX86State *env, uint32_t index, uint64_t *value);
+bool cpu_x86_write_msr(CPUX86State *env, uint32_t index, uint64_t value);
+void cpu_x86_notify_halt(CPUX86State *env);
+
 /* svm_helper.c */
 static inline bool cpu_has_svm(CPUX86State *env)
 {
@@ -2387,33 +2450,48 @@ void x86_record_interrupt(CPUX86State *env, int vector, target_ulong from);
 #define VMX_EXIT_INDEX 0x800
 #define VMX_EXIT_TRIPLE_FAULT 2
 bool vmx_read_capability(CPUX86State *env, uint32_t index, uint64_t *value);
-void QEMU_NORETURN vmx_vmexit(CPUX86State *env, uint32_t reason,
-                              uint64_t qualification, uintptr_t retaddr);
 void do_vmx_vmexit(CPUX86State *env, uint32_t reason);
 void vmx_begin_delivery(CPUX86State *env, int vector, int is_int,
                         int error_code, target_ulong next_eip, int is_hw);
 void vmx_end_delivery(CPUX86State *env);
+int vmx_nested_error_code(CPUX86State *env, int vector, int error_code);
+void vmx_debug_exception(CPUX86State *env, target_ulong old_dr6,
+                         uint32_t cause, bool trap);
+void vmx_check_double_fault(CPUX86State *env, uintptr_t retaddr);
+void QEMU_NORETURN vmx_triple_fault(CPUX86State *env, uintptr_t retaddr);
+void QEMU_NORETURN vmx_task_switch(CPUX86State *env, uint32_t selector,
+                                   uint32_t source, uintptr_t retaddr);
 bool vmx_intercepts_page_fault(CPUX86State *env, uint32_t error_code);
 void vmx_check_intercept(CPUX86State *env, uint32_t type, uint64_t param,
                          uintptr_t retaddr);
 void vmx_check_software_exception(CPUX86State *env, int vector, int length);
 void vmx_check_io(CPUX86State *env, uint32_t port, uint32_t param,
                   uintptr_t retaddr);
+void vmx_check_fixed_bits(CPUX86State *env, int reg, target_ulong value,
+                          uintptr_t retaddr);
 target_ulong vmx_read_cr(CPUX86State *env, int reg, target_ulong value,
                          uintptr_t retaddr);
 target_ulong vmx_write_cr(CPUX86State *env, int reg, target_ulong value,
                           uintptr_t retaddr);
 target_ulong vmx_lmsw(CPUX86State *env, target_ulong value, uintptr_t retaddr);
+void vmx_check_invpcid(CPUX86State *env, uintptr_t retaddr);
+void vmx_check_xsaves(CPUX86State *env, uintptr_t retaddr);
 bool vmx_clts(CPUX86State *env, uintptr_t retaddr);
 bool vmx_write_tpr(CPUX86State *env, target_ulong value);
-bool vmx_window_open(CPUX86State *env, bool nmi);
-bool vmx_request_pending(CPUX86State *env);
+int vmx_pending_interrupt(CPUX86State *env, int request);
 hwaddr vmx_apic_access(CPUState *cs, hwaddr paddr, int size,
                        MMUAccessType access_type, int *prot, int *page_size);
 bool vmx_x2apic_msr(CPUX86State *env, bool write, uintptr_t retaddr);
 void vmx_iret(CPUX86State *env);
+void vmx_iret_done(CPUX86State *env);
+void vmx_halt(CPUX86State *env);
 hwaddr vmx_ept_address(CPUState *cs, hwaddr gphys,
                        MMUAccessType access_type, int *prot);
+void vmx_write_walked_entry(CPUState *cs);
+void vmx_note_linear_rights(CPUX86State *env, bool user, bool writable,
+                            bool no_execute);
+void vmx_load_pdptes(CPUX86State *env, uint64_t cr0, uint64_t cr3,
+                     uint64_t cr4, uintptr_t retaddr);
 void vmx_apply_processor_state(CPUX86State *env);
 
 /* saved_state.c */

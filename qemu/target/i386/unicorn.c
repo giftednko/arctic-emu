@@ -121,6 +121,7 @@ static void reg_reset(struct uc_struct *uc)
     env->mcg_status = 0;
     env->msr_ia32_misc_enable = 0;
     env->msr_ia32_feature_control = 0;
+    env->debugctl = 0;
     memset(&env->vmx, 0, sizeof(env->vmx));
 
     env->msr_fixed_ctr_ctrl = 0;
@@ -2162,6 +2163,13 @@ static void x86_raise_nmi(struct uc_struct *uc)
     uc->x86_interrupt_wake = true;
 }
 
+// Sogen: the INIT pin (uc_x86_init), looked at as the INTR line is.
+static void x86_raise_init(struct uc_struct *uc)
+{
+    uc->cpu->interrupt_request |= CPU_INTERRUPT_INIT;
+    uc->x86_interrupt_wake = true;
+}
+
 static int x86_guest_mode(struct uc_struct *uc)
 {
     CPUX86State *env = uc->cpu->env_ptr;
@@ -2238,6 +2246,7 @@ void uc_init(struct uc_struct *uc)
     uc->x86_interrupt_priority = -1;
     uc->x86_set_interrupt_request = x86_set_interrupt_request;
     uc->x86_raise_nmi = x86_raise_nmi;
+    uc->x86_raise_init = x86_raise_init;
     uc->x86_guest_mode = x86_guest_mode;
     uc->reg_read = reg_read;
     uc->reg_write = reg_write;

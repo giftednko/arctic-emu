@@ -1379,6 +1379,17 @@ UNICORN_EXPORT
 uc_err uc_x86_nmi(uc_engine *uc);
 
 /*
+ Sogen: the INIT pin of an x86 processor: it is reset, but for its caches and
+ its floating-point state, and goes on at its reset vector. In VMX operation it
+ is not: the guest of a hypervisor is left with the INIT, and for the
+ hypervisor itself it waits until it leaves VMX operation or enters a guest.
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_init(uc_engine *uc);
+
+/*
  Sogen: from an interrupt hook (UC_HOOK_INTR) of an x86 processor, or from a
  hook of an invalid instruction (UC_HOOK_INSN_INVALID) that says it has
  handled it: the

@@ -386,6 +386,9 @@ struct uc_struct {
 
     size_t emu_counter; // current counter of uc_emu_start()
     size_t emu_count;   // save counter of uc_emu_start()
+    // Sogen: what emu_counter came to in the runs before this one, so that the
+    // two together count the instructions of all of them.
+    uint64_t emu_counted;
 
     int size_recur_mem; // size for mem access when in a recursive call
 
@@ -476,6 +479,7 @@ struct uc_struct {
     bool x86_interrupt_wake;
     void (*x86_set_interrupt_request)(struct uc_struct *uc, bool asserted);
     void (*x86_raise_nmi)(struct uc_struct *uc);
+    void (*x86_raise_init)(struct uc_struct *uc);
     int (*x86_guest_mode)(struct uc_struct *uc);
 
     // Sogen: physical memory that is the embedder's, and the state of one

@@ -1244,6 +1244,9 @@ void helper_frstor(CPUX86State *env, target_ulong ptr, int data32)
 
 #define XO(X)  offsetof(X86XSaveArea, X)
 
+/* The bit of XCOMP_BV that says that an area has the compacted format. */
+#define XCOMP_BV_COMPACTED (1ULL << 63)
+
 static void do_xsave_fpu(CPUX86State *env, target_ulong ptr, uintptr_t ra)
 {
     int fpus, fptag, i;
@@ -1360,20 +1363,54 @@ static uint64_t get_xinuse(CPUX86State *env)
     return inuse;
 }
 
+// Sogen: what every instruction of the family asks for first.
+static void check_xsave_operand(CPUX86State *env, target_ulong ptr,
+                                uintptr_t ra)
+{
+    /* The OS must have enabled XSAVE.  */
+    if (!(env->cr[4] & CR4_OSXSAVE_MASK)) {
+        raise_exception_ra(env, EXCP06_ILLOP, ra);
+    }
+    if (env->cr[0] & CR0_TS_MASK) {
+        raise_exception_ra(env, EXCP07_PREX, ra);
+    }
+
+    /* The operand must be 64 byte aligned.  */
+    if (ptr & 63) {
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, ra);
+    }
+}
+
+// Sogen: where a component is in an area: at its own place, or, in the
+// compacted format, behind those that are in the area before it. The layout is
+// XCOMP_BV without the bit that says so, and has the x87 state always.
+static target_ulong component_offset(uint64_t layout, int component,
+                                     target_ulong standard)
+{
+    return layout ? x86_xsave_compacted_offset(layout, component) : standard;
+}
+
+static void do_xsave_extended(CPUX86State *env, target_ulong ptr,
+                              uint64_t components, uint64_t layout,
+                              uintptr_t ra)
+{
+    if (components & XSTATE_BNDREGS_MASK) {
+        do_xsave_bndregs(env, ptr + component_offset(layout, XSTATE_BNDREGS_BIT, XO(bndreg_state)), ra);
+    }
+    if (components & XSTATE_BNDCSR_MASK) {
+        do_xsave_bndcsr(env, ptr + component_offset(layout, XSTATE_BNDCSR_BIT, XO(bndcsr_state)), ra);
+    }
+    if (components & XSTATE_PKRU_MASK) {
+        do_xsave_pkru(env, ptr + component_offset(layout, XSTATE_PKRU_BIT, XO(pkru_state)), ra);
+    }
+}
+
 static void do_xsave(CPUX86State *env, target_ulong ptr, uint64_t rfbm,
                      uint64_t inuse, uint64_t opt, uintptr_t ra)
 {
     uint64_t old_bv, new_bv;
 
-    /* The OS must have enabled XSAVE.  */
-    if (!(env->cr[4] & CR4_OSXSAVE_MASK)) {
-        raise_exception_ra(env, EXCP06_ILLOP, ra);
-    }
-
-    /* The operand must be 64 byte aligned.  */
-    if (ptr & 63) {
-        raise_exception_ra(env, EXCP0D_GPF, ra);
-    }
+    check_xsave_operand(env, ptr, ra);
 
     /* Never save anything not enabled by XCR0.  */
     rfbm &= env->xcr0;
@@ -1389,15 +1426,7 @@ static void do_xsave(CPUX86State *env, target_ulong ptr, uint64_t rfbm,
     if (opt & XSTATE_SSE_MASK) {
         do_xsave_sse(env, ptr, ra);
     }
-    if (opt & XSTATE_BNDREGS_MASK) {
-        do_xsave_bndregs(env, ptr + XO(bndreg_state), ra);
-    }
-    if (opt & XSTATE_BNDCSR_MASK) {
-        do_xsave_bndcsr(env, ptr + XO(bndcsr_state), ra);
-    }
-    if (opt & XSTATE_PKRU_MASK) {
-        do_xsave_pkru(env, ptr + XO(pkru_state), ra);
-    }
+    do_xsave_extended(env, ptr, opt, 0, ra);
 
     /* Update the XSTATE_BV field.  */
     old_bv = cpu_ldq_data_ra(env, ptr + XO(header.xstate_bv), ra);
@@ -1414,6 +1443,38 @@ void helper_xsaveopt(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
 {
     uint64_t inuse = get_xinuse(env);
     do_xsave(env, ptr, rfbm, inuse, inuse, GETPC());
+}
+
+// Sogen: XSAVEC, and XSAVES, which can do more only where IA32_XSS has a bit.
+static void do_xsave_compacted(CPUX86State *env, target_ulong ptr,
+                               uint64_t rfbm, uintptr_t ra)
+{
+    uint64_t saved;
+
+    check_xsave_operand(env, ptr, ra);
+    rfbm &= env->xcr0 | env->xss;
+    saved = rfbm & get_xinuse(env);
+    if (saved & XSTATE_FP_MASK) {
+        do_xsave_fpu(env, ptr, ra);
+    }
+    if (saved & XSTATE_SSE_MASK) {
+        do_xsave_mxcsr(env, ptr, ra);
+        do_xsave_sse(env, ptr, ra);
+    }
+    do_xsave_extended(env, ptr, saved, rfbm | XSTATE_FP_MASK, ra);
+    cpu_stq_data_ra(env, ptr + XO(header.xstate_bv), saved, ra);
+    cpu_stq_data_ra(env, ptr + XO(header.xcomp_bv), rfbm | XCOMP_BV_COMPACTED, ra);
+}
+
+void helper_xsavec(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
+{
+    do_xsave_compacted(env, ptr, rfbm, GETPC());
+}
+
+void helper_xsaves(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
+{
+    vmx_check_xsaves(env, GETPC());
+    do_xsave_compacted(env, ptr, rfbm, GETPC());
 }
 
 static void do_xrstor_fpu(CPUX86State *env, target_ulong ptr, uintptr_t ra)
@@ -1511,46 +1572,48 @@ void helper_fxrstor(CPUX86State *env, target_ulong ptr)
     }
 }
 
-void helper_xrstor(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
+// Sogen: what the header of a compacted area has to be, and the components
+// there is room for in the area (Intel SDM 1 13.8.2, 13.12).
+static uint64_t compacted_layout(CPUX86State *env, target_ulong ptr,
+                                 uint64_t xstate_bv, uint64_t xcomp_bv,
+                                 uint64_t enabled, uintptr_t ra)
 {
-    uintptr_t ra = GETPC();
-    uint64_t xstate_bv, xcomp_bv, reserve0;
+    uint64_t layout = xcomp_bv & ~XCOMP_BV_COMPACTED;
+    bool fits = xcomp_bv != layout && (env->features[FEAT_XSAVE] & CPUID_XSAVE_XSAVEC) &&
+                !(layout & ~enabled) && !(xstate_bv & ~layout);
+    int i;
 
-    rfbm &= env->xcr0;
-
-    /* The OS must have enabled XSAVE.  */
-    if (!(env->cr[4] & CR4_OSXSAVE_MASK)) {
-        raise_exception_ra(env, EXCP06_ILLOP, ra);
+    for (i = 0; fits && i < 6; ++i) {
+        fits = cpu_ldq_data_ra(env, ptr + XO(header.reserve0) + i * 8, ra) == 0;
     }
-
-    /* The operand must be 64 byte aligned.  */
-    if (ptr & 63) {
-        raise_exception_ra(env, EXCP0D_GPF, ra);
+    if (!fits) {
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, ra);
     }
+    return layout | XSTATE_FP_MASK;
+}
+
+static void do_xrstor(CPUX86State *env, target_ulong ptr, uint64_t rfbm,
+                      bool supervisor, uintptr_t ra)
+{
+    uint64_t enabled = env->xcr0 | (supervisor ? env->xss : 0);
+    uint64_t xstate_bv, xcomp_bv, layout = 0;
+
+    check_xsave_operand(env, ptr, ra);
+    rfbm &= enabled;
 
     xstate_bv = cpu_ldq_data_ra(env, ptr + XO(header.xstate_bv), ra);
-
-    if ((int64_t)xstate_bv < 0) {
-        /* FIXME: Compact form.  */
-        raise_exception_ra(env, EXCP0D_GPF, ra);
-    }
-
-    /* Standard form.  */
-
-    /* The XSTATE_BV field must not set bits not present in XCR0.  */
-    if (xstate_bv & ~env->xcr0) {
-        raise_exception_ra(env, EXCP0D_GPF, ra);
-    }
-
-    /* The XCOMP_BV field must be zero.  Note that, as of the April 2016
-       revision, the description of the XSAVE Header (Vol 1, Sec 13.4.2)
-       describes only XCOMP_BV, but the description of the standard form
-       of XRSTOR (Vol 1, Sec 13.8.1) checks bytes 23:8 for zero, which
-       includes the next 64-bit field.  */
     xcomp_bv = cpu_ldq_data_ra(env, ptr + XO(header.xcomp_bv), ra);
-    reserve0 = cpu_ldq_data_ra(env, ptr + XO(header.reserve0), ra);
-    if (xcomp_bv || reserve0) {
-        raise_exception_ra(env, EXCP0D_GPF, ra);
+    if (supervisor || (xcomp_bv & XCOMP_BV_COMPACTED)) {
+        layout = compacted_layout(env, ptr, xstate_bv, xcomp_bv, enabled, ra);
+    } else if (xstate_bv & ~env->xcr0 || xcomp_bv ||
+               cpu_ldq_data_ra(env, ptr + XO(header.reserve0), ra)) {
+        /* The XSTATE_BV field must not set bits not present in XCR0.
+           The XCOMP_BV field must be zero.  Note that, as of the April 2016
+           revision, the description of the XSAVE Header (Vol 1, Sec 13.4.2)
+           describes only XCOMP_BV, but the description of the standard form
+           of XRSTOR (Vol 1, Sec 13.8.1) checks bytes 23:8 for zero, which
+           includes the next 64-bit field.  */
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, ra);
     }
 
     if (rfbm & XSTATE_FP_MASK) {
@@ -1564,7 +1627,11 @@ void helper_xrstor(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
     if (rfbm & XSTATE_SSE_MASK) {
         /* Note that the standard form of XRSTOR loads MXCSR from memory
            whether or not the XSTATE_BV bit is set.  */
-        do_xrstor_mxcsr(env, ptr, ra);
+        if (layout && !(xstate_bv & XSTATE_SSE_MASK)) {
+            cpu_set_mxcsr(env, 0x1f80);
+        } else {
+            do_xrstor_mxcsr(env, ptr, ra);
+        }
         if (xstate_bv & XSTATE_SSE_MASK) {
             do_xrstor_sse(env, ptr, ra);
         } else {
@@ -1575,7 +1642,7 @@ void helper_xrstor(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
     }
     if (rfbm & XSTATE_BNDREGS_MASK) {
         if (xstate_bv & XSTATE_BNDREGS_MASK) {
-            do_xrstor_bndregs(env, ptr + XO(bndreg_state), ra);
+            do_xrstor_bndregs(env, ptr + component_offset(layout, XSTATE_BNDREGS_BIT, XO(bndreg_state)), ra);
             env->hflags |= HF_MPX_IU_MASK;
         } else {
             memset(env->bnd_regs, 0, sizeof(env->bnd_regs));
@@ -1584,7 +1651,7 @@ void helper_xrstor(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
     }
     if (rfbm & XSTATE_BNDCSR_MASK) {
         if (xstate_bv & XSTATE_BNDCSR_MASK) {
-            do_xrstor_bndcsr(env, ptr + XO(bndcsr_state), ra);
+            do_xrstor_bndcsr(env, ptr + component_offset(layout, XSTATE_BNDCSR_BIT, XO(bndcsr_state)), ra);
         } else {
             memset(&env->bndcs_regs, 0, sizeof(env->bndcs_regs));
         }
@@ -1593,7 +1660,7 @@ void helper_xrstor(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
     if (rfbm & XSTATE_PKRU_MASK) {
         uint64_t old_pkru = env->pkru;
         if (xstate_bv & XSTATE_PKRU_MASK) {
-            do_xrstor_pkru(env, ptr + XO(pkru_state), ra);
+            do_xrstor_pkru(env, ptr + component_offset(layout, XSTATE_PKRU_BIT, XO(pkru_state)), ra);
         } else {
             env->pkru = 0;
         }
@@ -1602,6 +1669,17 @@ void helper_xrstor(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
             tlb_flush(cs);
         }
     }
+}
+
+void helper_xrstor(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
+{
+    do_xrstor(env, ptr, rfbm, false, GETPC());
+}
+
+void helper_xrstors(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
+{
+    vmx_check_xsaves(env, GETPC());
+    do_xrstor(env, ptr, rfbm, true, GETPC());
 }
 
 #undef XO

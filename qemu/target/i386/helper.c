@@ -164,7 +164,7 @@ void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4)
 #endif
     if ((new_cr4 ^ env->cr[4]) &
         (CR4_PGE_MASK | CR4_PAE_MASK | CR4_PSE_MASK |
-         CR4_SMEP_MASK | CR4_SMAP_MASK | CR4_LA57_MASK)) {
+         CR4_SMEP_MASK | CR4_SMAP_MASK | CR4_LA57_MASK | CR4_PCIDE_MASK)) {
         tlb_flush(env_cpu(env));
     }
 
@@ -188,6 +188,9 @@ void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4)
 
     if (!(env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_PKU)) {
         new_cr4 &= ~CR4_PKE_MASK;
+    }
+    if (!(env->features[FEAT_1_ECX] & CPUID_EXT_PCID)) {
+        new_cr4 &= ~CR4_PCIDE_MASK;
     }
 
     env->cr[4] = new_cr4;
@@ -380,7 +383,7 @@ void do_cpu_init(X86CPU *cpu)
     if (!(env->vm_cr & SVM_VM_CR_LOCK)) {
         env->vm_cr &= ~SVM_VM_CR_SVMDIS;
     }
-    if (env->debugctl & DEBUGCTL_LBR) {
+    if (cpu_has_svm(env) && (env->debugctl & DEBUGCTL_LBR)) {
         env->hflags |= HF_LBR_MASK;
     }
 

@@ -520,9 +520,12 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
         }
 #if defined(TARGET_I386)
         // Sogen: INIT waits for the global interrupt flag of SVM as every
-        // other interrupt does.
+        // other interrupt does. A processor in VMX operation is not reset by
+        // it: a guest is left with it, and for a host it waits (Intel SDM 3C
+        // 23.8).
         else if ((interrupt_request & CPU_INTERRUPT_INIT) &&
-                 (X86_CPU(cpu)->env.hflags2 & HF2_GIF_MASK)) {
+                 (X86_CPU(cpu)->env.hflags2 & HF2_GIF_MASK) &&
+                 !X86_CPU(cpu)->env.vmx.on) {
             X86CPU *x86_cpu = X86_CPU(cpu);
             CPUArchState *env = &x86_cpu->env;
             //replay_interrupt();

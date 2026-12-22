@@ -36,6 +36,13 @@ void helper_raise_exception(CPUX86State *env, int exception_index)
     raise_exception(env, exception_index);
 }
 
+// Sogen: a virtualization exception of a VMX guest weighs as much as a page
+// fault (Intel SDM 3C 25.5.6.3).
+static bool is_page_fault_class(int intno)
+{
+    return intno == EXCP0E_PAGE || intno == EXCP14_VE;
+}
+
 /* The exceptions that push an error code. */
 bool x86_exception_has_error_code(int vector)
 {
@@ -98,7 +105,7 @@ static int check_exception(CPUX86State *env, int intno, int *error_code,
 
     if (env->old_exception == EXCP08_DBLE) {
         if (env->vmx.guest) {
-            vmx_vmexit(env, VMX_EXIT_TRIPLE_FAULT, 0, retaddr);
+            vmx_triple_fault(env, retaddr); /* does not return */
         }
         cpu_svm_check_intercept_param(env, SVM_EXIT_SHUTDOWN, 0, retaddr);
 
@@ -108,13 +115,13 @@ static int check_exception(CPUX86State *env, int intno, int *error_code,
     }
 
     if ((first_contributory && second_contributory)
-        || (env->old_exception == EXCP0E_PAGE &&
-            (second_contributory || (intno == EXCP0E_PAGE)))) {
+        || (is_page_fault_class(env->old_exception) &&
+            (second_contributory || is_page_fault_class(intno)))) {
         intno = EXCP08_DBLE;
         *error_code = 0;
     }
 
-    if (second_contributory || (intno == EXCP0E_PAGE) ||
+    if (second_contributory || is_page_fault_class(intno) ||
         (intno == EXCP08_DBLE)) {
         env->old_exception = intno;
     }
@@ -138,6 +145,9 @@ static void QEMU_NORETURN raise_interrupt2(CPUX86State *env, int intno,
     if (!is_int) {
         int raised = intno;
 
+        if (env->vmx.guest) {
+            error_code = vmx_nested_error_code(env, intno, error_code);
+        }
         // Sogen: the debug exception of an ICEBP is not one an SVM host can
         // ask for by its vector (helper_svm_software_event).
         if (env->svm.event_unchecked) {
@@ -147,11 +157,16 @@ static void QEMU_NORETURN raise_interrupt2(CPUX86State *env, int intno,
                                           error_code, retaddr);
         }
         intno = check_exception(env, intno, &error_code, retaddr);
-        // Sogen: what two exceptions make together is asked for by itself
-        // (AMD64 APM 2, 15.7.3).
-        if (intno == EXCP08_DBLE && raised != intno && svm_in_guest(env)) {
-            cpu_svm_check_intercept_param(env, SVM_EXIT_EXCP_BASE + intno,
-                                          error_code, retaddr);
+        // Sogen: a host is asked again for the double fault that has become
+        // of two exceptions it did not want (Intel SDM 3C 25.2, AMD64 APM 2
+        // 15.7.3).
+        if (intno == EXCP08_DBLE && raised != intno) {
+            if (env->vmx.guest) {
+                vmx_check_double_fault(env, retaddr);
+            } else {
+                cpu_svm_check_intercept_param(env, SVM_EXIT_EXCP_BASE + intno,
+                                              error_code, retaddr);
+            }
         }
     } else if (env->vmx.guest) {
         vmx_check_software_exception(env, intno, next_eip_addend);
@@ -210,6 +225,17 @@ static hwaddr get_hphys(CPUState *cs, hwaddr gphys, MMUAccessType access_type,
     return svm_nested_address(cs, gphys, access_type, prot);
 }
 
+// Sogen: an accessed or dirty flag that is set in an entry of the page tables.
+// In a guest with extended page tables that is a write of its own to the place
+// the entry was read from, which its host may not allow.
+static void update_guest_entry(CPUState *cs, hwaddr addr, uint32_t entry)
+{
+    if (X86_CPU(cs)->env.vmx.ept) {
+        vmx_write_walked_entry(cs);
+    }
+    x86_stl_phys_notdirty(cs, addr, entry);
+}
+
 /* return value:
  * -1 = cannot handle fault
  * 0  = nothing more to do
@@ -237,6 +263,8 @@ static int handle_mmu_fault(CPUState *cs, vaddr addr, int size,
 #endif
     is_write = is_write1 & 1;
     env->vmx.fault_address = addr;
+    // Sogen: without paging every address counts as the user's.
+    vmx_note_linear_rights(env, true, true, false);
     env->svm.fetches = is_write1 == MMU_INST_FETCH;
     env->svm.from_user = is_user;
 
@@ -318,7 +346,7 @@ static int handle_mmu_fault(CPUState *cs, vaddr addr, int size,
                 }
                 if (!(pml5e & PG_ACCESSED_MASK)) {
                     pml5e |= PG_ACCESSED_MASK;
-                    x86_stl_phys_notdirty(cs, pml5e_addr, pml5e);
+                    update_guest_entry(cs, pml5e_addr, pml5e);
                 }
                 ptep = pml5e ^ PG_NX_MASK;
             } else {
@@ -338,7 +366,7 @@ static int handle_mmu_fault(CPUState *cs, vaddr addr, int size,
             }
             if (!(pml4e & PG_ACCESSED_MASK)) {
                 pml4e |= PG_ACCESSED_MASK;
-                x86_stl_phys_notdirty(cs, pml4e_addr, pml4e);
+                update_guest_entry(cs, pml4e_addr, pml4e);
             }
             ptep &= pml4e ^ PG_NX_MASK;
             pdpe_addr = ((pml4e & PG_ADDRESS_MASK) + (((addr >> 30) & 0x1ff) << 3)) &
@@ -354,7 +382,7 @@ static int handle_mmu_fault(CPUState *cs, vaddr addr, int size,
             ptep &= pdpe ^ PG_NX_MASK;
             if (!(pdpe & PG_ACCESSED_MASK)) {
                 pdpe |= PG_ACCESSED_MASK;
-                x86_stl_phys_notdirty(cs, pdpe_addr, pdpe);
+                update_guest_entry(cs, pdpe_addr, pdpe);
             }
             if (pdpe & PG_PSE_MASK) {
                 /* 1 GB page */
@@ -367,10 +395,16 @@ static int handle_mmu_fault(CPUState *cs, vaddr addr, int size,
 #endif
         {
             /* XXX: load them when cr3 is loaded ? */
-            pdpe_addr = ((env->cr[3] & ~0x1f) + ((addr >> 27) & 0x18)) &
-                a20_mask;
-            pdpe_addr = get_hphys(cs, pdpe_addr, MMU_DATA_STORE, false);
-            pdpe = x86_ldq_phys(cs, pdpe_addr);
+            // Sogen: a guest with extended page tables has them loaded, and
+            // its host sees which.
+            if (env->vmx.ept) {
+                pdpe = env->vmx.pdptes[(addr >> 30) & 3];
+            } else {
+                pdpe_addr = ((env->cr[3] & ~0x1f) + ((addr >> 27) & 0x18)) &
+                    a20_mask;
+                pdpe_addr = get_hphys(cs, pdpe_addr, MMU_DATA_STORE, false);
+                pdpe = x86_ldq_phys(cs, pdpe_addr);
+            }
             if (!(pdpe & PG_PRESENT_MASK)) {
                 goto do_fault;
             }
@@ -402,7 +436,7 @@ static int handle_mmu_fault(CPUState *cs, vaddr addr, int size,
         /* 4 KB page */
         if (!(pde & PG_ACCESSED_MASK)) {
             pde |= PG_ACCESSED_MASK;
-            x86_stl_phys_notdirty(cs, pde_addr, pde);
+            update_guest_entry(cs, pde_addr, pde);
         }
         pte_addr = ((pde & PG_ADDRESS_MASK) + (((addr >> 12) & 0x1ff) << 3)) &
             a20_mask;
@@ -445,7 +479,7 @@ static int handle_mmu_fault(CPUState *cs, vaddr addr, int size,
 
         if (!(pde & PG_ACCESSED_MASK)) {
             pde |= PG_ACCESSED_MASK;
-            x86_stl_phys_notdirty(cs, pde_addr, pde);
+            update_guest_entry(cs, pde_addr, pde);
         }
 
         /* page directory entry */
@@ -469,6 +503,8 @@ do_check_protect_pse36:
         goto do_fault_rsvd;
     }
     ptep ^= PG_NX_MASK;
+    vmx_note_linear_rights(env, ptep & PG_USER_MASK, ptep & PG_RW_MASK,
+                           ptep & PG_NX_MASK);
 
     /* can the page can be put in the TLB?  prot will tell us */
     if (is_user && !(ptep & PG_USER_MASK)) {
@@ -519,7 +555,7 @@ do_check_protect_pse36:
         if (is_dirty) {
             pte |= PG_DIRTY_MASK;
         }
-        x86_stl_phys_notdirty(cs, pte_addr, pte);
+        update_guest_entry(cs, pte_addr, pte);
     }
 
     if (!(pte & PG_DIRTY_MASK)) {

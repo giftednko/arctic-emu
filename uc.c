@@ -1090,6 +1090,7 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until,
     uc_err err;
 
     // reset the counter
+    uc->emu_counted += uc->emu_counter;
     uc->emu_counter = 0;
     uc->invalid_error = UC_ERR_OK;
     uc->emulation_done = false;
@@ -1903,6 +1904,19 @@ uc_err uc_x86_nmi(uc_engine *uc)
     }
 
     uc->x86_raise_nmi(uc);
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_init(uc_engine *uc)
+{
+    UC_INIT(uc);
+
+    if (!uc->x86_raise_init) {
+        return UC_ERR_ARCH;
+    }
+
+    uc->x86_raise_init(uc);
     return UC_ERR_OK;
 }
 
