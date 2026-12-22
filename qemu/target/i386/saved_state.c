@@ -6,9 +6,8 @@
  * is the processor's as well: its virtualization, the interrupts and the
  * exceptions that wait, the interrupts that are held back, and the lazy
  * flags. What the host made for the processor is left out, and so is its
- * model, which has to be the same. Of the TLB it has the size and how much
- * it was used: with an embedder that flushes it at the same places of every
- * run (uc_ctl_flush_tlb) it is the same from the next of them on.
+ * model, which has to be the same. The translations of the TLB are in it:
+ * they decide when the page tables are walked, and marked.
  */
 
 #include "qemu/osdep.h"
@@ -17,26 +16,30 @@
 #include "uc_priv.h"
 
 /* To be raised when a field gets another meaning in the same place. */
-#define SAVED_STATE_VERSION 2
+#define SAVED_STATE_VERSION 3
 
 struct piece {
     size_t offset;
     size_t size;
 };
 
-#define FROM_TO(first, end)                                                                                            \
+#define START_OF(field) offsetof(CPUX86State, field)
+#define END_OF(field) (START_OF(field) + sizeof(((CPUX86State *)0)->field))
+#define BETWEEN(start, end)                                                                                            \
     {                                                                                                                  \
-        offsetof(CPUX86State, first), offsetof(CPUX86State, end) - offsetof(CPUX86State, first)                        \
+        start, (end) - (start)                                                                                         \
     }
 
 /* Everything but the breakpoints the debug registers have set, which are
    objects of the host and are set again; the host's return address of a
-   helper; and the features and the caches of the processor's model. */
+   helper; the features and the caches of the processor's model; and the
+   engine. A new field is in a state unless it is put among those. */
 static const struct piece pieces[] = {
-    FROM_TO(regs, cpu_breakpoint),
-    FROM_TO(old_exception, retaddr),
-    FROM_TO(rdrand_state, cpuid_level_func7),
-    FROM_TO(mtrr_fixed, uc),
+    BETWEEN(0, START_OF(cpu_breakpoint)),
+    BETWEEN(END_OF(cpu_breakpoint), START_OF(retaddr)),
+    BETWEEN(END_OF(retaddr), START_OF(cpuid_level_func7)),
+    BETWEEN(END_OF(cache_info_amd), START_OF(uc)),
+    BETWEEN(END_OF(uc), sizeof(CPUX86State)),
 };
 
 struct saved_header {
@@ -59,11 +62,12 @@ struct saved_header {
     /* What the processor has run, which times a guest's loop of PAUSE. */
     uint64_t instructions;
     struct tlb_shape tlb;
+    uint32_t translations;
 };
 
-static size_t saved_size(void)
+static size_t saved_size(size_t translations)
 {
-    size_t size = sizeof(struct saved_header);
+    size_t size = sizeof(struct saved_header) + translations * sizeof(struct tlb_translation);
     size_t i;
 
     for (i = 0; i < ARRAY_SIZE(pieces); ++i) {
@@ -114,10 +118,11 @@ size_t x86_save_state(struct uc_struct *uc, void *state)
     CPUX86State *env = cs->env_ptr;
     uint8_t *target = state;
     struct saved_header header;
+    size_t translations = tlb_save_translations(cs, NULL);
     size_t i;
 
     if (!state) {
-        return saved_size();
+        return saved_size(translations);
     }
 
     describe(uc, &header);
@@ -131,8 +136,11 @@ size_t x86_save_state(struct uc_struct *uc, void *state)
     header.breakpoints = x86_breakpoints(env);
     header.instructions = uc->emu_counted + uc->emu_counter;
     tlb_save_shape(cs, &header.tlb);
+    header.translations = translations;
     memcpy(target, &header, sizeof(header));
     target += sizeof(header);
+    tlb_save_translations(cs, (struct tlb_translation *)target);
+    target += translations * sizeof(struct tlb_translation);
 
     clear_hole(&env->ft0);
     for (i = 0; i < ARRAY_SIZE(env->fpregs); ++i) {
@@ -142,7 +150,7 @@ size_t x86_save_state(struct uc_struct *uc, void *state)
         memcpy(target, (const uint8_t *)env + pieces[i].offset, pieces[i].size);
         target += pieces[i].size;
     }
-    return saved_size();
+    return saved_size(translations);
 }
 
 bool x86_load_state(struct uc_struct *uc, const void *state, size_t size)
@@ -150,17 +158,20 @@ bool x86_load_state(struct uc_struct *uc, const void *state, size_t size)
     CPUState *cs = uc->cpu;
     CPUX86State *env = cs->env_ptr;
     const uint8_t *source = state;
+    const struct tlb_translation *translations;
     struct saved_header header;
     size_t i;
 
-    if (size != saved_size()) {
+    if (size < sizeof(header)) {
         return false;
     }
     memcpy(&header, source, sizeof(header));
     source += sizeof(header);
-    if (!is_this_processor(uc, &header) || !tlb_load_shape(cs, &header.tlb)) {
+    if (!is_this_processor(uc, &header) || size != saved_size(header.translations)) {
         return false;
     }
+    translations = (const struct tlb_translation *)source;
+    source += header.translations * sizeof(struct tlb_translation);
 
     x86_set_breakpoints(env, 0);
     for (i = 0; i < ARRAY_SIZE(pieces); ++i) {
@@ -183,5 +194,5 @@ bool x86_load_state(struct uc_struct *uc, const void *state, size_t size)
     tb_flush(cs);
     cpu_tb_jmp_cache_clear(cs);
     x86_set_breakpoints(env, header.breakpoints);
-    return true;
+    return tlb_load(cs, &header.tlb, translations, header.translations);
 }

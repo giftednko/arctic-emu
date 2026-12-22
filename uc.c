@@ -2582,6 +2582,11 @@ void helper_uc_tracecode(int32_t size, uc_hook_idx index, void *handle,
         if (not_allow_stop && uc->stop_request) {
             revert_uc_emu_stop(uc);
         } else if (!not_allow_stop && uc->stop_request) {
+            // Sogen: the instruction that is stopped here was counted and does
+            // not run: the next run counts it.
+            if (index == UC_HOOK_CODE_IDX && uc->count_hook) {
+                uc->emu_counted--;
+            }
             break;
         }
     }

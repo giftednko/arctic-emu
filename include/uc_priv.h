@@ -387,7 +387,7 @@ struct uc_struct {
     size_t emu_counter; // current counter of uc_emu_start()
     size_t emu_count;   // save counter of uc_emu_start()
     // Sogen: what emu_counter came to in the runs before this one, so that the
-    // two together count the instructions of all of them.
+    // two together count the instructions all of them have run.
     uint64_t emu_counted;
 
     int size_recur_mem; // size for mem access when in a recursive call

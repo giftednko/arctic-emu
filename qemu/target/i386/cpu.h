@@ -2501,12 +2501,29 @@ struct tlb_shape {
         uint32_t window_flushes;
         uint32_t window_max_entries;
         uint32_t used_entries;
+        uint64_t next_victim;
+        uint64_t large_page_addr;
+        uint64_t large_page_mask;
     } modes[NB_MMU_MODES];
     uint32_t dirty;
 };
 
+/* Where the translation is, 0 for the table or the place among the victims,
+   and whether each access is to walk the page tables again. */
+struct tlb_translation {
+    uint64_t vaddr;
+    uint64_t paddr;
+    uint32_t attrs;
+    uint32_t prot;
+    uint8_t mode;
+    uint8_t victim;
+    uint8_t every_access;
+};
+
 void tlb_save_shape(CPUState *cpu, struct tlb_shape *shape);
-bool tlb_load_shape(CPUState *cpu, const struct tlb_shape *shape);
+size_t tlb_save_translations(CPUState *cpu, struct tlb_translation *target);
+bool tlb_load(CPUState *cpu, const struct tlb_shape *shape,
+              const struct tlb_translation *translations, size_t count);
 size_t x86_save_state(struct uc_struct *uc, void *state);
 bool x86_load_state(struct uc_struct *uc, const void *state, size_t size);
 

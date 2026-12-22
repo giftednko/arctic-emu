@@ -256,58 +256,6 @@ void tlb_init(CPUState *cpu)
     }
 }
 
-#if defined(TARGET_I386)
-/* Sogen: what decides how large the next flush makes the TLB, for a machine
- * that goes on in another process (saved_state.c). */
-void tlb_save_shape(CPUState *cpu, struct tlb_shape *shape)
-{
-    CPUTLB *tlb = env_tlb((CPUArchState *)cpu->env_ptr);
-    int i;
-
-    shape->dirty = tlb->c.dirty;
-    for (i = 0; i < NB_MMU_MODES; i++) {
-        shape->modes[i].entries = tlb_n_entries(&tlb->f[i]);
-        shape->modes[i].window_flushes = tlb->d[i].window_flushes;
-        shape->modes[i].window_max_entries = tlb->d[i].window_max_entries;
-        shape->modes[i].used_entries = tlb->d[i].n_used_entries;
-    }
-}
-
-/* The TLB is empty, as large as the shape says, and counts as much used as
- * there. */
-bool tlb_load_shape(CPUState *cpu, const struct tlb_shape *shape)
-{
-    CPUTLB *tlb = env_tlb((CPUArchState *)cpu->env_ptr);
-    int i;
-
-    for (i = 0; i < NB_MMU_MODES; i++) {
-        uint64_t entries = shape->modes[i].entries;
-
-        if (!is_power_of_2(entries) || entries < 1 << CPU_TLB_DYN_MIN_BITS ||
-            entries > 1ULL << CPU_TLB_DYN_MAX_BITS) {
-            return false;
-        }
-    }
-
-    tlb_flush(cpu);
-    tlb->c.dirty = shape->dirty;
-    for (i = 0; i < NB_MMU_MODES; i++) {
-        size_t entries = shape->modes[i].entries;
-
-        g_free(tlb->f[i].table);
-        g_free(tlb->d[i].iotlb);
-        tlb->f[i].mask = (entries - 1) << CPU_TLB_ENTRY_BITS;
-        tlb->f[i].table = g_new(CPUTLBEntry, entries);
-        tlb->d[i].iotlb = g_new0(CPUIOTLBEntry, entries);
-        tlb_mmu_flush_locked(&tlb->d[i], &tlb->f[i]);
-        tlb->d[i].window_flushes = shape->modes[i].window_flushes;
-        tlb->d[i].window_max_entries = shape->modes[i].window_max_entries;
-        tlb->d[i].n_used_entries = shape->modes[i].used_entries;
-    }
-    return true;
-}
-#endif
-
 /* flush_all_helper: run fn across all cpus
  *
  * If the wait flag is set then the src cpu's helper will be queued as
@@ -2724,3 +2672,167 @@ uint64_t cpu_ldq_code(CPUArchState *env, abi_ptr addr)
     TCGMemOpIdx oi = make_memop_idx(MO_TEQ, cpu_mmu_index(env, true));
     return full_ldq_code(env, addr, oi, 0);
 }
+
+#if defined(TARGET_I386)
+/* Sogen: the TLB of a machine that goes on in another process (saved_state.c):
+ * how large it is and how much it was used, which decides how large the next
+ * flush makes it, and its translations, which decide what walks the page
+ * tables until then. */
+void tlb_save_shape(CPUState *cpu, struct tlb_shape *shape)
+{
+    CPUTLB *tlb = env_tlb((CPUArchState *)cpu->env_ptr);
+    int i;
+
+    shape->dirty = tlb->c.dirty;
+    for (i = 0; i < NB_MMU_MODES; i++) {
+        shape->modes[i].entries = tlb_n_entries(&tlb->f[i]);
+        shape->modes[i].window_flushes = tlb->d[i].window_flushes;
+        shape->modes[i].window_max_entries = tlb->d[i].window_max_entries;
+        shape->modes[i].used_entries = tlb->d[i].n_used_entries;
+        shape->modes[i].next_victim = tlb->d[i].vindex;
+        shape->modes[i].large_page_addr = tlb->d[i].large_page_addr;
+        shape->modes[i].large_page_mask = tlb->d[i].large_page_mask;
+    }
+}
+
+/* The compiler puts the bits of the attributes behind one another. */
+#define TLB_ATTRS_BITS 23
+
+static size_t tlb_save_translation(const CPUTLBEntry *entry,
+                                   const CPUIOTLBEntry *io, int mode,
+                                   int victim, struct tlb_translation *target)
+{
+    target_ulong address;
+    uint32_t attrs;
+
+    if (tlb_entry_is_empty(entry)) {
+        return 0;
+    }
+    if (!target) {
+        return 1;
+    }
+
+    address = entry->addr_read != (target_ulong)-1   ? entry->addr_read
+              : entry->addr_code != (target_ulong)-1 ? entry->addr_code
+                                                     : entry->addr_write;
+    memset(target, 0, sizeof(*target));
+    target->vaddr = address & TARGET_PAGE_MASK;
+    target->paddr = entry->paddr;
+    memcpy(&attrs, &io->attrs, sizeof(attrs));
+    target->attrs = attrs & MAKE_64BIT_MASK(0, TLB_ATTRS_BITS);
+    target->mode = mode;
+    target->victim = victim;
+    if (entry->addr_read != (target_ulong)-1) {
+        target->prot |= PAGE_READ;
+    }
+    if (entry->addr_code != (target_ulong)-1) {
+        target->prot |= PAGE_EXEC;
+    }
+    if (entry->addr_write != (target_ulong)-1) {
+        target->prot |= PAGE_WRITE;
+        if (entry->addr_write & TLB_INVALID_MASK) {
+            target->prot |= PAGE_WRITE_INV;
+        }
+    }
+    target->every_access = (target->prot & (PAGE_READ | PAGE_EXEC)) && (address & TLB_INVALID_MASK);
+    return 1;
+}
+
+/* How many translations there are, and all of them if there is a place for
+ * them: of each mode the victims first, which have to be put back while their
+ * places in the table are free. */
+size_t tlb_save_translations(CPUState *cpu, struct tlb_translation *target)
+{
+    CPUTLB *tlb = env_tlb((CPUArchState *)cpu->env_ptr);
+    size_t count = 0;
+    size_t k;
+    int i;
+
+    for (i = 0; i < NB_MMU_MODES; i++) {
+        for (k = 0; k < CPU_VTLB_SIZE; k++) {
+            count += tlb_save_translation(&tlb->d[i].vtable[k], &tlb->d[i].viotlb[k], i, k + 1,
+                                          target ? target + count : NULL);
+        }
+        for (k = 0; k < tlb_n_entries(&tlb->f[i]); k++) {
+            count += tlb_save_translation(&tlb->f[i].table[k], &tlb->d[i].iotlb[k], i, 0,
+                                          target ? target + count : NULL);
+        }
+    }
+    return count;
+}
+
+static bool tlb_load_translation(CPUState *cpu, const struct tlb_translation *saved)
+{
+    CPUArchState *env = cpu->env_ptr;
+    CPUTLBDesc *desc;
+    CPUTLBEntry *entry;
+    MemTxAttrs attrs;
+    uintptr_t index;
+
+    if (saved->mode >= NB_MMU_MODES || saved->victim > CPU_VTLB_SIZE) {
+        return false;
+    }
+    desc = &env_tlb(env)->d[saved->mode];
+    index = tlb_index(env, saved->mode, saved->vaddr);
+    entry = tlb_entry(env, saved->mode, saved->vaddr);
+    if (!tlb_entry_is_empty(entry)) {
+        return false;
+    }
+
+    memcpy(&attrs, &saved->attrs, sizeof(attrs));
+    tlb_set_page_with_attrs(cpu, saved->vaddr, saved->paddr, attrs, saved->prot, saved->mode,
+                            saved->every_access ? 1 : TARGET_PAGE_SIZE);
+    if (saved->victim) {
+        desc->vtable[saved->victim - 1] = *entry;
+        desc->viotlb[saved->victim - 1] = desc->iotlb[index];
+        memset(entry, -1, sizeof(*entry));
+    }
+    return true;
+}
+
+bool tlb_load(CPUState *cpu, const struct tlb_shape *shape,
+              const struct tlb_translation *translations, size_t count)
+{
+    CPUTLB *tlb = env_tlb((CPUArchState *)cpu->env_ptr);
+    size_t k;
+    int i;
+
+    for (i = 0; i < NB_MMU_MODES; i++) {
+        uint64_t entries = shape->modes[i].entries;
+
+        if (!is_power_of_2(entries) || entries < 1 << CPU_TLB_DYN_MIN_BITS ||
+            entries > 1ULL << CPU_TLB_DYN_MAX_BITS) {
+            return false;
+        }
+    }
+
+    tlb_flush(cpu);
+    for (i = 0; i < NB_MMU_MODES; i++) {
+        size_t entries = shape->modes[i].entries;
+
+        g_free(tlb->f[i].table);
+        g_free(tlb->d[i].iotlb);
+        tlb->f[i].mask = (entries - 1) << CPU_TLB_ENTRY_BITS;
+        tlb->f[i].table = g_new(CPUTLBEntry, entries);
+        tlb->d[i].iotlb = g_new0(CPUIOTLBEntry, entries);
+        tlb_mmu_flush_locked(&tlb->d[i], &tlb->f[i]);
+    }
+
+    for (k = 0; k < count; k++) {
+        if (!tlb_load_translation(cpu, &translations[k])) {
+            return false;
+        }
+    }
+
+    tlb->c.dirty = shape->dirty;
+    for (i = 0; i < NB_MMU_MODES; i++) {
+        tlb->d[i].window_flushes = shape->modes[i].window_flushes;
+        tlb->d[i].window_max_entries = shape->modes[i].window_max_entries;
+        tlb->d[i].n_used_entries = shape->modes[i].used_entries;
+        tlb->d[i].vindex = shape->modes[i].next_victim;
+        tlb->d[i].large_page_addr = shape->modes[i].large_page_addr;
+        tlb->d[i].large_page_mask = shape->modes[i].large_page_mask;
+    }
+    return true;
+}
+#endif
