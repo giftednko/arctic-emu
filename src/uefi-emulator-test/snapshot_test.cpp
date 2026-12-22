@@ -366,6 +366,7 @@ namespace sogen::test
                   program{.image = "efi-test-snp.efi", .interval = 2'000, .count = 20, .network = true},
                   program{.image = "efi-test-pxe.efi", .interval = 2'000, .count = 20, .network = true},
                   program{.image = "efi-test-sockets.efi", .interval = 3'000, .count = 25, .network = true},
+                  program{.image = "efi-test-managed.efi", .interval = 500, .count = 15, .network = true},
                   program{.image = "efi-test-http-boot.efi", .interval = 100, .count = 10, .network = true, .from_page = true}})
             {
                 goes_on(entry, processor);

@@ -16,11 +16,12 @@ namespace sogen
         using uefi::ip_stack;
         using namespace uefi::packets;
 
-        constexpr std::array<uefi::guid, 4> bindings{uefi::guids::udp4_binding, uefi::guids::tcp4_binding, uefi::guids::dns4_binding,
-                                                     uefi::guids::http_binding};
-        constexpr std::array<uefi::guid, 4> protocols{uefi::guids::udp4, uefi::guids::tcp4, uefi::guids::dns4, uefi::guids::http};
-        constexpr std::array<size_t, 4> function_counts{ip4::udp_names.size(), ip4::tcp_names.size(), uefi::dns::names.size(),
-                                                        uefi::http::names.size()};
+        constexpr std::array bindings{uefi::guids::udp4_binding, uefi::guids::tcp4_binding, uefi::guids::dns4_binding,
+                                      uefi::guids::http_binding, uefi::guids::managed_network_binding};
+        constexpr std::array protocols{uefi::guids::udp4, uefi::guids::tcp4, uefi::guids::dns4, uefi::guids::http,
+                                       uefi::guids::managed_network};
+        constexpr std::array function_counts{ip4::udp_names.size(), ip4::tcp_names.size(), uefi::dns::names.size(),
+                                             uefi::http::names.size(), uefi::managed_network::names.size()};
 
         constexpr uint64_t token_status = 8;
 
@@ -50,6 +51,7 @@ namespace sogen
         this->build_tcp();
         this->build_dns();
         this->build_http();
+        this->build_managed_network();
         this->build_address_settings();
     }
 
@@ -118,6 +120,10 @@ namespace sogen
         }
         this->settle_child(*child);
         this->network_children.erase(*protocol);
+        if (kind == child_kind::managed && this->packet_driver.memory != 0)
+        {
+            this->open_card_for_children();
+        }
         this->free_pool(*protocol);
         this->close_own_network();
         this->service_children();
@@ -246,6 +252,8 @@ namespace sogen
             return this->look_at_dns(child, token);
         case child_kind::http:
             return this->look_at_http(child, token);
+        case child_kind::managed:
+            return this->look_at_managed(child, token);
         }
         return uefi::aborted;
     }

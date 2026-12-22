@@ -360,9 +360,10 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   `SetIpFilter`, `SetParameters`, `SetStationIp` and `SetPackets` do what they are for. A program that has put a callback on
   the handle hears of the packets of an address, of a file and of its datagrams, and can end each. While one of these waits,
   the machine's time passes and its timers fire.
-- Beside that handle there is one for the start by HTTP, whose path ends with a node for the page's address. The node is
-  empty until `LoadFile` was told the address and has loaded what is there: the program that is started finds in the path of
-  its device where it came from.
+- Beside that handle there is one for the start by HTTP, whose path ends with nodes for the machine's place on the network
+  and for the page's address. They are empty until `LoadFile` was told the address and has loaded what is there: the program
+  that is started finds in the path of its device where it came from, with the server of names between the two. The address
+  has a zero behind it, which the specification leaves open: Windows' boot manager takes the last byte for one.
 - What lies between those two, on the card's handle as service bindings that make children: `Udp4`, `Tcp4`, `Dns4` and
   `Http` (UEFI 2.10, 28.1, 29.3, 29.6 and 30.1), and `Ip4Config2` (28.5) for the card's address. What a child is asked for is
   under way until its token says how it ended, and the token's event wakes a program that waits for it; a program that
@@ -373,6 +374,10 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   of `http://`, gives the head of the answer with its fields, and the page in as many parts as the program wants. So a boot
   program that loads something from a server does it here to the end, from the files of `--network-files`, and the log says what
   it asked for.
+- `ManagedNetwork` (UEFI 2.10, 25.1), made the same way, for a program that has a network of its own above the frames, as
+  iPXE does: each child says which it wants - of one type, those for the card, for everybody, for the groups it has joined, or
+  all of them -, gets each in memory of its own that it gives back with an event, and sends one with its header or without. The
+  firmware's own side and all the children have the card at the same time.
 - The network behind the card is a play of the emulator's own, and nothing of it reaches a network of the host. It is
   `10.0.2.0/24`: a router at `10.0.2.2`, which hands out the address `10.0.2.15` (DHCP), and a name server at `10.0.2.3`,
   which knows every name that has a domain and gives each an address of its own out of `198.18.0.0/15`, a range that is
@@ -956,7 +961,7 @@ gets another meaning and stays of the same type.
 
 ## What is not there
 
-- No TPM (TCG, TCG2). Of the network's protocols there are no `ManagedNetwork`, `Arp`, `Ip4`, `Dhcp4` and `Mtftp4`, none for IPv6,
+- No TPM (TCG, TCG2). Of the network's protocols there are no `Arp`, `Ip4`, `Dhcp4` and `Mtftp4`, none for IPv6,
   and no TLS, without which `Http` refuses an address of `https://`. The machine has one address at a time. `Tcp4` can listen,
   and nobody of the network ever calls. `Udp4` joins no groups. `Dns4` keeps no answers and finds no name for an address, and
   `Http` sends no page in parts and is no server. A start by HTTP loads an EFI image and no image of a disk, and asks for no
@@ -1027,8 +1032,21 @@ that desktop is used: Windows' own driver finds the machine's keyboard and mouse
 is moved, a click with the right button opens the desktop's menu, and what is typed is typed - into the Run box
 that Windows+R opens, and into the command prompt started from there. With `--processor amd` the same disk comes to
 the same desktop, after about as many instructions: the hypervisor is `hvax64.exe` then, and the kernel its guest
-under SVM with nested paging. What stood in the way is below, as the Intel processor met it, in the order
-it did; where Windows ends in a bug check, the screen it draws for that is on the display:
+under SVM with nested paging.
+
+A restart asked for in that Windows (`shutdown /r /t 0`) is one, with `--restarts 1`: Windows ends its session and its
+services, its hypervisor resets the machine through port `0xCF9`, and the machine starts again from its disk with the
+variables and the clock it had. The boot manager takes the option Windows' own is in, the loader leaves the firmware a
+second time, and the second Windows comes to its logo with the ring turning below it, where the run that was made of this
+ended at the number of instructions it was given; its desktop was not waited for.
+
+With `--http-boot` and the partition's directory as `--network-files`, Windows' boot manager starts from a page and gets the
+rest the same way, with `Http` and `Ip4Config2`: its store, its fonts and `winload.efi`, which it starts. There it ends, with
+the boot manager's error `0xc00000bb` (not supported) for `\windows\system32\config\system`. No request for that file
+reaches the server, so the loader refuses before it asks. A ramdisk, from which Windows' install media start, was not tried.
+
+What stood in the way is below, as the Intel processor met it, in the order it did; where Windows ends in a bug check,
+the screen it draws for that is on the display:
 
 - The Windows Boot Manager (`bootmgfw.efi`) starts, sets up its interrupt handlers, finds the disk it was started
   from, reads the system partition with its own FAT driver and writes its policy variables. On a partition without

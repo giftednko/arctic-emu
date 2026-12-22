@@ -1044,6 +1044,8 @@ namespace sogen
         void take_back_own_buffers();
         bool send_own_frame(std::span<const uint8_t> frame);
         std::optional<std::vector<uint8_t>> take_own_frame();
+        // The card's address for the packets to a group (RFC 1112, 6.4, and RFC 2464, 7), or nothing where that is none.
+        std::optional<uefi::simple_network::hardware_address> card_of_group(bool ipv6, uint64_t place) const;
         void build_network();
 
         // The machine's own side of the network, which the firmware's protocols above the card share, and the frames of it that
@@ -1132,6 +1134,7 @@ namespace sogen
             tcp,
             dns,
             http,
+            managed,
         };
 
         struct network_token
@@ -1196,6 +1199,8 @@ namespace sogen
             std::vector<uint32_t> name_servers{};
             uefi::http::config http{};
             uefi::http::access_point access{};
+            uefi::ip4::managed_config managed{};
+            std::vector<uefi::hardware_address> groups{};
             uint16_t port{};
             uint32_t connection{};
             uint64_t sent{};
@@ -1226,8 +1231,8 @@ namespace sogen
         // Each by the address of its protocol.
         std::map<uint64_t, network_child> network_children{};
         // The functions of each kind, which its children share.
-        std::array<uint64_t, 4> child_tables{};
-        std::array<uint64_t, 4> child_bindings{};
+        std::array<uint64_t, 5> child_tables{};
+        std::array<uint64_t, 5> child_bindings{};
         address_policy addressing{};
         uint64_t address_settings{};
         uint64_t network_handle{};
@@ -1241,7 +1246,7 @@ namespace sogen
         {
             uint64_t handle{};
             uint64_t protocol{};
-            // The nodes of its path behind the card's place on the bus and before the page's.
+            // The nodes of its path behind the card's place on the bus and before those of the network.
             std::vector<uint8_t> behind{};
             std::string page{};
         };
@@ -1255,7 +1260,7 @@ namespace sogen
 
         web_page_loader web_loader{};
         uint64_t network_loader() const;
-        void build_web_loader(std::vector<uint8_t> behind);
+        void build_web_loader();
         void name_web_loader();
         guest_task<uefi::status> find_page_to_load();
         guest_task<web_answer> fetch_page(std::string address, bool head_only);
@@ -1266,6 +1271,7 @@ namespace sogen
         void build_tcp();
         void build_dns();
         void build_http();
+        void build_managed_network();
         void build_address_settings();
         void build_children_of(child_kind kind, std::string_view name, std::span<const std::string_view> names,
                                const std::map<std::string_view, handler>& handlers);
@@ -1301,6 +1307,14 @@ namespace sogen
         uefi::status set_router(uint32_t router);
         // Memory of the program's with these bytes, or 0 where there is none left.
         uint64_t hand_out_bytes(std::span<const uint8_t> data);
+        // The frames as they come from the card, for the children that share it.
+        void hand_out_frame(const std::vector<uint8_t>& frame);
+        bool takes_frame(const network_child& child, std::span<const uint8_t> frame) const;
+        void open_card_for_children();
+        uefi::status configure_managed(network_child& child, uint64_t place);
+        uefi::status change_groups(network_child& child, bool joins, uint64_t place);
+        uefi::status send_frame_of(network_child& child, uint64_t token);
+        std::optional<uefi::status> look_at_managed(network_child& child, const network_token& token);
         uefi::status configure_udp(network_child& child, uint64_t place);
         uefi::status send_from(network_child& child, uint64_t token);
         uefi::status configure_tcp(network_child& child, uint64_t place);

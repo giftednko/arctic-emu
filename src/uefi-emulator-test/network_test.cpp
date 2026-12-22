@@ -344,6 +344,21 @@ namespace sogen::test
         }
     }
 
+    TEST(NetworkTest, ProgramsShareTheFramesOfTheCard)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        auto settings = settings_for("efi-test-managed.efi");
+        expect_all_passed(run_firmware(settings), 1);
+        settings.network = true;
+        for (const auto processor : {x86_processor::intel, x86_processor::amd})
+        {
+            expect_all_passed(run_firmware(settings, processor), 18);
+        }
+    }
+
     TEST(NetworkTest, AMachineStartsFromTheNetwork)
     {
         if (!has_samples())
@@ -398,12 +413,12 @@ namespace sogen::test
         settings.system_partition = shared.path();
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
-            expect_all_passed(run_firmware(settings, processor), 6);
+            expect_all_passed(run_firmware(settings, processor), 7);
         }
         settings.load_options = u"reset";
         const auto runs = run_firmware_with_restarts(settings, 1);
         ASSERT_EQ(runs.size(), 2U) << describe(runs.back());
-        expect_all_passed(runs[1], 6);
+        expect_all_passed(runs[1], 7);
     }
 
     TEST(NetworkTest, TheServersHandOutTheFilesOfTheirDirectory)

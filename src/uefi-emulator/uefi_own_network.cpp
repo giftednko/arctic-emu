@@ -76,6 +76,7 @@ namespace sogen
         const auto now = this->machine_time();
         while (const auto frame = this->take_own_frame())
         {
+            this->hand_out_frame(*frame);
             this->network_stack.take(*frame, now);
         }
         if (this->network_stack.next_event().value_or(UINT64_MAX) <= now)

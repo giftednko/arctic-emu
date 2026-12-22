@@ -1428,6 +1428,7 @@ namespace sogen::uefi
         constexpr uint8_t subtype_mac_address = 0x0B;
         constexpr uint8_t subtype_ipv4 = 0x0C;
         constexpr uint8_t subtype_uri = 0x18;
+        constexpr uint8_t subtype_dns = 0x1F;
         constexpr uint8_t subtype_sata = 0x12;
         constexpr uint8_t subtype_hard_drive = 0x01;
         constexpr uint8_t subtype_file_path = 0x04;
@@ -1501,6 +1502,8 @@ namespace sogen::uefi
         constexpr guid system_partition_type{0xC12A7328, 0xF81F, 0x11D2, {0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B}};
         constexpr guid pxe_base_code{0x03C4E603, 0xAC28, 0x11D3, {0x9A, 0x2D, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
         constexpr guid pxe_base_code_callback{0x245DCA21, 0xFB7B, 0x11D3, {0x8F, 0x01, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid managed_network_binding{0xF36FF770, 0xA7E1, 0x42CF, {0x9E, 0xD2, 0x56, 0xF0, 0xF2, 0x71, 0xF4, 0x4C}};
+        constexpr guid managed_network{0x7AB33A91, 0xACE5, 0x4326, {0xB5, 0x72, 0xE7, 0xEE, 0x33, 0xD3, 0x9F, 0x16}};
         constexpr guid udp4_binding{0x83F01464, 0x99BD, 0x45E5, {0xB3, 0x83, 0xAF, 0x63, 0x05, 0xD8, 0xE9, 0xE6}};
         constexpr guid udp4{0x3AD9DF29, 0x4501, 0x478D, {0xB1, 0xF8, 0x7F, 0x7F, 0xE7, 0x0E, 0x50, 0xF3}};
         constexpr guid tcp4_binding{0x00720665, 0x67EB, 0x4A99, {0xBA, 0xF7, 0xD3, 0xC3, 0x3A, 0x1C, 0x7C, 0xC9}};
@@ -1568,7 +1571,7 @@ namespace sogen::uefi
     // The name the specification gives a protocol or table, for the log.
     constexpr std::string_view known_name(const guid& id)
     {
-        constexpr std::array<std::pair<guid, std::string_view>, 67> names{{
+        constexpr std::array<std::pair<guid, std::string_view>, 69> names{{
             {guids::loaded_image, "LoadedImage"},
             {guids::loaded_image_device_path, "LoadedImageDevicePath"},
             {guids::device_path, "DevicePath"},
@@ -1583,6 +1586,8 @@ namespace sogen::uefi
             {guids::simple_pointer, "SimplePointer"},
             {guids::pxe_base_code, "PxeBaseCode"},
             {guids::pxe_base_code_callback, "PxeBaseCodeCallback"},
+            {guids::managed_network_binding, "ManagedNetworkServiceBinding"},
+            {guids::managed_network, "ManagedNetwork"},
             {guids::udp4_binding, "Udp4ServiceBinding"},
             {guids::udp4, "Udp4"},
             {guids::tcp4_binding, "Tcp4ServiceBinding"},

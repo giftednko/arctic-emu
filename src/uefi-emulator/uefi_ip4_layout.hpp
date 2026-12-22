@@ -229,3 +229,47 @@ namespace sogen::uefi::ip4
     constexpr uint64_t token_data = 0x10;
     constexpr uint64_t token_abort = 0x10;
 }
+
+// ManagedNetwork (UEFI 2.10, 25.1).
+namespace sogen::uefi::managed_network
+{
+    constexpr std::array<std::string_view, 8> names{"GetModeData", "Configure", "McastIpToMac", "Groups",
+                                                    "Transmit",    "Receive",   "Cancel",       "Poll"};
+
+    struct reception
+    {
+        uefi::time time{};
+        uint64_t recycle{};
+        uint32_t packet_length{};
+        uint32_t header_length{};
+        uint32_t address_length{};
+        uint32_t data_length{};
+        uint8_t is_broadcast{};
+        uint8_t is_multicast{};
+        uint8_t is_promiscuous{};
+        uint8_t padding_1{};
+        uint16_t protocol{};
+        uint16_t padding_2{};
+        uint64_t destination{};
+        uint64_t source{};
+        uint64_t header{};
+        uint64_t data{};
+    };
+
+    static_assert(sizeof(reception) == 0x50);
+
+    // The table of its pieces is behind it.
+    struct transmission
+    {
+        uint64_t destination{};
+        uint64_t source{};
+        uint16_t protocol{};
+        uint16_t padding{};
+        uint32_t data_length{};
+        uint16_t header_length{};
+        uint16_t count{};
+        uint32_t padding_2{};
+    };
+
+    static_assert(sizeof(transmission) == 0x20);
+}

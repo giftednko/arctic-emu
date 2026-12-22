@@ -8,6 +8,7 @@ enum
     MESSAGING = 3,
     MAC_NODE = 11,
     IPV4_NODE = 12,
+    DNS_NODE = 31,
     URI_NODE = 24,
     END = 0x7F,
 };
@@ -35,17 +36,30 @@ static const UINT8* node_of(const UINT8* path, UINT8 subtype)
     return NULL;
 }
 
+static BOOLEAN same(const UINT8* a, const UINT8* b, UINTN size)
+{
+    for (UINTN i = 0; i < size; ++i)
+    {
+        if (a[i] != b[i])
+        {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+// The address stands in the node with the zero at its end.
 static BOOLEAN names(const UINT8* node, const char* page)
 {
     const UINTN size = (UINTN)(node[2] | node[3] << 8) - 4;
     for (UINTN i = 0; i < size; ++i)
     {
-        if (page[i] == 0 || node[4 + i] != (UINT8)page[i])
+        if (node[4 + i] != (UINT8)page[i])
         {
             return FALSE;
         }
     }
-    return page[size] == 0;
+    return page[size - 1] == 0;
 }
 
 static UINT8* path_of(EFI_HANDLE handle)
@@ -74,6 +88,10 @@ static VOID check_start(EFI_LOADED_IMAGE_PROTOCOL* loaded, LOAD_FILE* loader, UI
     check(loaded->DeviceHandle != NULL && path_of(loaded->DeviceHandle) == path &&
               names(node_of(path, URI_NODE), "http://10.0.2.2/boot/efi-test-http-boot.efi"),
           L"the program was started from a page, and the path of its device has the address");
+    static const UINT8 place[] = {10, 0, 2, 15, 0, 0, 0, 0, 0, 0, 80, 0, 6, 0, 0, 10, 0, 2, 2, 255, 255, 255, 0};
+    static const UINT8 name_server[] = {0, 10, 0, 2, 3};
+    check(same(node_of(path, IPV4_NODE) + 4, place, sizeof(place)) && same(node_of(path, DNS_NODE) + 4, name_server, sizeof(name_server)),
+          L"the machine's place on the network, and who knows names there");
     UINTN size = 0;
     const EFI_STATUS status = loader->LoadFile(loader, path, TRUE, &size, NULL);
     check(status == EFI_BUFFER_TOO_SMALL && size > 0x1000, L"the size of the page is told");

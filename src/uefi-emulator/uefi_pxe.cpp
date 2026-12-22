@@ -879,6 +879,7 @@ namespace sogen
 
         // The card with IPv4 whose addresses are yet to be told by DHCP.
         constexpr size_t addresses_and_ports = 23;
+        this->web_loader.behind = behind;
         uefi::put_node(behind, uefi::device_path::type_messaging, uefi::device_path::subtype_ipv4,
                        std::array<uint8_t, addresses_and_ports>{});
         this->install_protocol(driver.handle, uefi::guids::device_path,
@@ -887,6 +888,6 @@ namespace sogen
         this->install_protocol(driver.handle, uefi::guids::load_file, driver.loader);
         // Boot programs look for the card where they were loaded from.
         this->install_protocol(driver.handle, uefi::guids::simple_network, this->packet_driver.protocol);
-        this->build_web_loader(std::move(behind));
+        this->build_web_loader();
     }
 }

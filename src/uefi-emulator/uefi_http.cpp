@@ -470,13 +470,46 @@ namespace sogen
         co_return uefi::success;
     }
 
-    // The path of the handle that loads, with the page in it once that is known.
+    // The path of the handle that loads, with the machine's place on the network and the page in it once they are known.
     void uefi_emulator::impl::name_web_loader()
     {
+        constexpr auto messaging = uefi::device_path::type_messaging;
         auto& loader = this->web_loader;
+        const auto is_known = !loader.page.empty();
+        const auto own = is_known ? this->network_stack.configuration() : ip_stack::settings{};
+        const auto wanted = take_apart(loader.page);
+
+        std::vector<uint8_t> place{};
+        add32(place, own.address);
+        add32(place, 0);
+        add(place, std::array<uint8_t, 2>{});
+        for (const auto number : {wanted ? wanted->port : uint16_t{0}, is_known ? uint16_t{protocol_tcp} : uint16_t{0}})
+        {
+            place.push_back(static_cast<uint8_t>(number));
+            place.push_back(static_cast<uint8_t>(number >> 8));
+        }
+        place.push_back(0);
+        add32(place, own.router);
+        add32(place, own.mask);
         auto behind = loader.behind;
-        uefi::put_node(behind, uefi::device_path::type_messaging, uefi::device_path::subtype_uri,
-                       std::vector<uint8_t>{loader.page.begin(), loader.page.end()});
+        uefi::put_node(behind, messaging, uefi::device_path::subtype_ipv4, place);
+
+        if (!own.name_servers.empty())
+        {
+            std::vector<uint8_t> servers(1);
+            for (const auto server : own.name_servers)
+            {
+                add32(servers, server);
+                servers.resize(servers.size() + 12);
+            }
+            uefi::put_node(behind, messaging, uefi::device_path::subtype_dns, servers);
+        }
+
+        // The specification does not say that the address ends with a zero. EDK II writes one, and Windows' boot manager takes
+        // the last byte away.
+        std::vector<uint8_t> page{loader.page.begin(), loader.page.end()};
+        page.resize(is_known ? page.size() + 1 : 0);
+        uefi::put_node(behind, messaging, uefi::device_path::subtype_uri, page);
         if (const auto path = this->find_protocol(loader.handle, uefi::guids::device_path))
         {
             this->uninstall_protocol(loader.handle, uefi::guids::device_path, *path);
@@ -485,10 +518,9 @@ namespace sogen
                                this->add_bus_path(std::pair{network_card::pci_device, uint8_t{0}}, behind));
     }
 
-    void uefi_emulator::impl::build_web_loader(std::vector<uint8_t> behind)
+    void uefi_emulator::impl::build_web_loader()
     {
         auto& loader = this->web_loader;
-        loader.behind = std::move(behind);
         loader.protocol = this->allocate_firmware(sizeof(uint64_t));
         constexpr std::array<std::string_view, 1> loader_names{"LoadFile"};
         std::map<std::string_view, handler> handlers{};

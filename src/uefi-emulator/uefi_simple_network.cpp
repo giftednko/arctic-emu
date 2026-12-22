@@ -392,6 +392,21 @@ namespace sogen
         return frame;
     }
 
+    std::optional<snp::hardware_address> uefi_emulator::impl::card_of_group(const bool ipv6, const uint64_t place) const
+    {
+        std::array<uint8_t, 16> group{};
+        if (place != 0)
+        {
+            this->emu.read_memory(place, group.data(), ipv6 ? group.size() : 4);
+        }
+        if (ipv6 ? group[0] != 0xFF : (group[0] & 0xF0) != 0xE0)
+        {
+            return std::nullopt;
+        }
+        return ipv6 ? snp::hardware_address{0x33, 0x33, group[12], group[13], group[14], group[15]}
+                    : snp::hardware_address{0x01, 0x00, 0x5E, static_cast<uint8_t>(group[1] & 0x7F), group[2], group[3]};
+    }
+
     // --[ The protocol ]------------------------------------------------------------------------------------------------
 
     void uefi_emulator::impl::hand_to_card(const uint64_t buffer, const uint64_t size)
@@ -690,23 +705,12 @@ namespace sogen
         });
         handlers["Statistics"] = in_state(snp::initialized, [this](call& c) { return this->tell_statistics(c); });
         handlers["MCastIpToMac"] = in_state(snp::initialized, [this](call& c) {
-            const auto is_long = c.arg<uint8_t>(1) != 0;
-            if (c.arg(2) == 0 || c.arg(3) == 0)
+            const auto group = c.arg(3) != 0 ? this->card_of_group(c.arg<uint8_t>(1) != 0, c.arg(2)) : std::nullopt;
+            if (group)
             {
-                return uefi::invalid_parameter;
+                this->write(c.arg(3), *group);
             }
-            std::array<uint8_t, 16> group{};
-            this->emu.read_memory(c.arg(2), group.data(), is_long ? group.size() : 4);
-            if (is_long ? group[0] != 0xFF : (group[0] & 0xF0) != 0xE0)
-            {
-                return uefi::invalid_parameter;
-            }
-            // RFC 1112 (6.4) and RFC 2464 (7).
-            const auto address = is_long
-                                     ? snp::hardware_address{0x33, 0x33, group[12], group[13], group[14], group[15]}
-                                     : snp::hardware_address{0x01, 0x00, 0x5E, static_cast<uint8_t>(group[1] & 0x7F), group[2], group[3]};
-            this->write(c.arg(3), address);
-            return uefi::success;
+            return group ? uefi::success : uefi::invalid_parameter;
         });
         handlers["NvData"] = in_state(snp::initialized, [this](call& c) {
             const auto offset = c.arg(2);

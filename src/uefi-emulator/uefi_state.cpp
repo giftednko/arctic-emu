@@ -391,10 +391,10 @@ namespace sogen
 
     static auto fields_of(is<impl::network_child> auto& value)
     {
-        auto& [kind, handle, configured, udp, tcp, options, dns, name_servers, http, access, port, connection, sent, came, web, tokens] =
-            value;
-        return std::tie(kind, handle, configured, udp, tcp, options, dns, name_servers, http, access, port, connection, sent, came, web,
-                        tokens);
+        auto& [kind, handle, configured, udp, tcp, options, dns, name_servers, http, access, managed, groups, port, connection, sent, came,
+               web, tokens] = value;
+        return std::tie(kind, handle, configured, udp, tcp, options, dns, name_servers, http, access, managed, groups, port, connection,
+                        sent, came, web, tokens);
     }
 
     static auto fields_of(is<impl::web_page_loader> auto& value)
