@@ -738,6 +738,30 @@ namespace sogen
         std::map<uint16_t, std::pair<uint16_t, uefi_device*>> device_ports{};
         void add_devices();
         void add_device(std::unique_ptr<uefi_device> device);
+
+        // The devices of these that are functions of the PCI bus, and where the windows of each answer now.
+        struct pci_device
+        {
+            uefi_device* device{};
+            uefi_device::pci_identity identity{};
+            std::vector<std::optional<uint64_t>> windows{};
+            bool holds_interrupt{};
+        };
+
+        std::vector<pci_device> pci_devices{};
+        std::set<std::string> names_of_functions{};
+        bool pci_placement_is_stale{};
+        void add_pci_device(uefi_device& device, uefi_device::pci_identity identity);
+        // The connection to the machine for a device that is to be the function there.
+        pci_connection connect_pci_device(uint8_t device, uint8_t function);
+        pci_function* find_pci_function(uint8_t device, uint8_t function);
+        void place_pci_windows();
+        void map_pci_window(pci_device& device, size_t window, std::optional<uint64_t> address);
+        void update_pci_interrupts();
+        // The device whose ports a program put there, with the number of its window and the place in it.
+        std::tuple<uefi_device*, size_t, uint32_t> pci_window_at(uint16_t port) const;
+        void place_registers();
+        pci_function& add_pci_function(std::string_view name, const uefi_device::pci_identity& identity, uint8_t header);
         // The device at a port, if there is one, and the port's place in the device's range.
         std::pair<uefi_device*, uint16_t> device_at(uint16_t port) const;
         uint32_t read_port(uint16_t port, size_t size);
@@ -1129,21 +1153,11 @@ namespace sogen
             this->advance_clock(this->clock + 10'000);
         }
 
-        // The clock goes on to a time, or by the first step towards it where waits take their time.
-        void advance_clock(const uint64_t until)
-        {
-            constexpr uint64_t nanoseconds_per_clock_unit = 100;
-            constexpr uint64_t second = 10'000'000;
-            if (!this->settings.real_time)
-            {
-                this->clock = std::max(until, this->clock);
-            }
-            else if (until > this->clock)
-            {
-                const auto away = std::min(until - this->clock, second) * nanoseconds_per_clock_unit;
-                this->clock += this->wait_on_host(away) / nanoseconds_per_clock_unit;
-            }
-        }
+        // The clock goes on to a time, or by the first step towards it where waits take their time. What the devices do
+        // meanwhile they do at its time.
+        void advance_clock(uint64_t until);
+        // The same up to the next thing a device does, if that comes first.
+        void advance_clock_to_next_work(uint64_t until);
 
         // The machine waits for so many nanoseconds. With uefi_settings::real_time the host does as well, and only for the
         // first few milliseconds; the time that has passed is returned.

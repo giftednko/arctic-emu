@@ -138,6 +138,16 @@ namespace sogen::uefi::aml
         return block({0x12}, join({{static_cast<uint8_t>(elements.size())}, join(elements)}));
     }
 
+    code package(const std::vector<code>& elements)
+    {
+        code all{static_cast<uint8_t>(elements.size())};
+        for (const auto& element : elements)
+        {
+            all.insert(all.end(), element.begin(), element.end());
+        }
+        return block({0x12}, all);
+    }
+
     code scope(const std::string_view text, const code& body)
     {
         return block({0x10}, join({name(text), body}));

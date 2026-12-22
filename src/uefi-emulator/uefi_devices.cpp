@@ -500,6 +500,12 @@ namespace sogen
                 this->note_device_access(device->name(), offset, false, value);
                 return value;
             }
+            if (const auto [device, window, offset] = this->pci_window_at(port); device != nullptr)
+            {
+                const auto value = device->read_window(window, offset, size);
+                this->note_device_access(device->name(), port, false, value);
+                return value;
+            }
             if (this->seen_ports.insert(port).second)
             {
                 this->log.print(color::dark_gray, "UEFI: %s read port 0x%X, which no device answers\n",
@@ -545,6 +551,13 @@ namespace sogen
             {
                 this->note_device_access(device->name(), offset, true, value);
                 device->write_port(port, size, value);
+                this->update_interrupt_line();
+                return;
+            }
+            if (const auto [device, window, offset] = this->pci_window_at(port); device != nullptr)
+            {
+                this->note_device_access(device->name(), port, true, value);
+                device->write_window(window, offset, size, value);
                 this->update_interrupt_line();
                 return;
             }
@@ -1034,6 +1047,55 @@ namespace sogen
         return step;
     }
 
+    void uefi_emulator::impl::advance_clock_to_next_work(const uint64_t until)
+    {
+        constexpr uint64_t nanoseconds_per_clock_unit = 100;
+        if (until <= this->clock)
+        {
+            return;
+        }
+
+        const auto now = this->machine_time();
+        auto units = until - this->clock;
+        for (const auto& device : this->devices)
+        {
+            if (const auto next = device->next_event())
+            {
+                const auto away = *next <= now ? 1 : (*next - now + nanoseconds_per_clock_unit - 1) / nanoseconds_per_clock_unit;
+                units = std::min(units, away);
+            }
+        }
+        if (this->settings.real_time)
+        {
+            constexpr uint64_t second = 10'000'000;
+            this->clock += this->wait_on_host(std::min(units, second) * nanoseconds_per_clock_unit) / nanoseconds_per_clock_unit;
+        }
+        else
+        {
+            this->clock += units;
+        }
+        for (const auto& device : this->devices)
+        {
+            device->service(this->machine_time());
+        }
+        this->update_interrupt_line();
+    }
+
+    void uefi_emulator::impl::advance_clock(const uint64_t until)
+    {
+        // A device that is never done would keep a wait of years from its end.
+        constexpr size_t most_steps = 1'000'000;
+        for (size_t i = 0; i < most_steps && this->clock < until; ++i)
+        {
+            this->advance_clock_to_next_work(until);
+            if (this->settings.real_time)
+            {
+                return;
+            }
+        }
+        this->clock = std::max(until, this->clock);
+    }
+
     void uefi_emulator::impl::service_devices()
     {
         const auto now = this->machine_time();
@@ -1120,10 +1182,7 @@ namespace sogen
             device->service(now);
         }
         this->settle_power_events(now);
-        if (this->storage.placement_is_stale)
-        {
-            this->place_storage_registers();
-        }
+        this->place_registers();
         this->update_interrupt_line();
     }
 

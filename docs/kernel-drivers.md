@@ -642,13 +642,20 @@ are that hypervisor's and CPUID shows none, as in a partition of Hyper-V.
 - **The preemption timer.** It counts by the emulator's clock, as `RDTSC` does, and the guest is left at the first
   instruction boundary the processor looks at after the timer's time.
 
-Not there: what the firmware's machine has not either; what needs the machine's own paging under the guest - a
-guest without paging, and the page a hypervisor names for its guest's APIC -, because the emulator runs the
-processor without paging, and the capability registers do not name the two here; AMD's SVM, because the emulated
-processor is Intel's; interrupts of the machine for the hypervisor, because the emulator delivers none, and with
-them what a hypervisor does with interrupts for its guest - the APIC's registers in the virtual APIC, virtual
-interrupts the processor delivers and posted interrupts -, which the capability registers do not name here either;
-and a snapshot of a process while a hypervisor has the processor, whose VMX operation is not in it.
+Not there is what the firmware's machine has not either, and what follows. The capability registers do not name the
+parts of the processor among these.
+
+- What needs the machine's own paging under the guest, because the emulator runs the processor without paging: a guest
+  without paging, the page a hypervisor names for its guest's APIC, execute rights by the guest's mode, the
+  virtualization exception, and what a violation says of the guest's own page tables.
+- A guest that waits, and the exit for a loop of `PAUSE`: a processor that waits is given to another thread by the
+  emulator, and a thread that loops too.
+- Interrupts of the machine for the hypervisor, because the emulator delivers none, and with them what a hypervisor
+  does with interrupts for its guest: the APIC's registers in the virtual APIC, virtual interrupts the processor
+  delivers and posted interrupts.
+- The controls for IA32_PERF_GLOBAL_CTRL. CPUID names performance counters here, which count nothing.
+- AMD's SVM, because the emulated processor is Intel's.
+- A snapshot of a process while a hypervisor has the processor, whose VMX operation is not in it.
 
 ## Secure boot, the TPM, VBS and HVCI
 

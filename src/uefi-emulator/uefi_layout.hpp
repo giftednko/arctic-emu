@@ -542,6 +542,10 @@ namespace sogen::uefi
         constexpr size_t cache_line_size = 0x0C;
         constexpr size_t latency_timer = 0x0D;
         constexpr size_t header_type = 0x0E;
+        constexpr size_t first_base_register = 0x10;
+        constexpr size_t base_registers = 6;
+        // The bit of a base address register that says its window is of ports.
+        constexpr uint32_t window_of_ports = 0x1;
         constexpr size_t subsystem_vendor = 0x2C;
         constexpr size_t subsystem = 0x2E;
         constexpr size_t interrupt_line = 0x3C;

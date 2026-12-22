@@ -83,6 +83,9 @@ namespace sogen
         // Free space on the partition beyond the eighth of its files' size it has anyway, in MiB: room for a system
         // that lives there and writes - a paging file, profiles, logs. What is written is kept in memory.
         uint64_t disk_free_megabytes{};
+        // The machine has a network card, with a network at its other end that is played by the emulator: nothing of what a
+        // program sends or asks for gets to one of the host.
+        bool network{};
         // A file that holds a whole disk as the firmware serves one, sector for sector - a run's disk as it was
         // written out at the end - to serve in place of a disk made from the directory: a system goes on from
         // what it wrote the last time. The directory still says where on the partition the boot program is.
@@ -250,6 +253,7 @@ namespace sogen
         bool ntfs{};
         uint64_t disk_free_megabytes{};
         uefi_display_size display{};
+        bool network{};
         std::string image{};
         // What tells the boot program, the disk and the firmware from others.
         uint64_t image_fingerprint{};

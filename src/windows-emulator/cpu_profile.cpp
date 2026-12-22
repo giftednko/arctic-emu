@@ -67,8 +67,8 @@ namespace sogen::cpu_profile
             {
             case 0: // x87, SSE and the two MPX components; 0x240 bytes for what is enabled, 0x440 for all of it
                 return registers(0x1B, 0x240, 0x440, 0);
-            case 1: // XSAVEOPT and XGETBV with ECX = 1
-                return registers(0x5, 0, 0, 0);
+            case 1: // XSAVEOPT, XSAVEC, XGETBV with ECX = 1 and XSAVES, which needs 0x240 bytes for what is enabled
+                return registers(0xF, 0x240, 0, 0);
             case 3: // the MPX bound registers
                 return registers(0x40, 0x3C0, 0, 0);
             case 4: // the MPX configuration and status
@@ -362,6 +362,7 @@ namespace sogen::cpu_profile
         case 0x277: // IA32_PAT
         case 0x2FF: // IA32_MTRR_DEF_TYPE
         case 0xD90: // IA32_BNDCFGS
+        case 0xDA0: // IA32_XSS
             return translator;
         case 0x3A: // IA32_FEATURE_CONTROL: locked, with the virtual machine extensions outside SMX
             return fixed(0x5);

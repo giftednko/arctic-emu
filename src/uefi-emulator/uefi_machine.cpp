@@ -1,6 +1,8 @@
 #include "uefi_internal.hpp"
+#include "uefi_network_card.hpp"
 
-// The devices of the machine that keep to a file of their own (uefi_device.hpp).
+// The devices of the machine that keep to a file of their own (uefi_device.hpp), and what those of them that are functions
+// of the PCI bus have there: a configuration space, windows of registers a program can move, and an interrupt pin.
 
 namespace sogen
 {
@@ -10,6 +12,20 @@ namespace sogen
         {
             return range.first < address + size && address < range.first + range.second;
         }
+
+        template <typename T>
+        T get(const std::span<const uint8_t> bytes, const size_t offset)
+        {
+            T value{};
+            std::memcpy(&value, bytes.data() + offset, sizeof(value));
+            return value;
+        }
+
+        template <typename T>
+        void put(const std::span<uint8_t> bytes, const size_t offset, const T value)
+        {
+            std::memcpy(bytes.data() + offset, &value, sizeof(value));
+        }
     }
 
     void uefi_emulator::impl::add_device(std::unique_ptr<uefi_device> device)
@@ -18,8 +34,234 @@ namespace sogen
         {
             this->device_ports[range.first] = {range.count, device.get()};
         }
+        if (auto identity = device->pci())
+        {
+            this->add_pci_device(*device, std::move(*identity));
+        }
         this->devices.push_back(std::move(device));
     }
+
+    // --[ Functions of the PCI bus ]--------------------------------------------------------------------------------------
+
+    uefi_emulator::impl::pci_function& uefi_emulator::impl::add_pci_function(const std::string_view name,
+                                                                             const uefi_device::pci_identity& identity,
+                                                                             const uint8_t header)
+    {
+        namespace pci = uefi::pci;
+        auto& entry = this->pci_functions.emplace_back();
+        entry.name = name;
+        entry.device = identity.device;
+        entry.function = identity.function;
+        const std::span<uint8_t> space{entry.space};
+        const std::span<uint8_t> writable{entry.writable};
+        put(space, pci::vendor_id, identity.vendor);
+        put(space, pci::device_id, identity.id);
+        entry.space[pci::revision] = identity.revision;
+        entry.space[pci::interface] = identity.interface;
+        entry.space[pci::subclass] = identity.subclass;
+        entry.space[pci::base_class] = identity.base_class;
+        entry.space[pci::header_type] = header;
+        put(space, pci::subsystem_vendor, identity.subsystem_vendor);
+        put(space, pci::subsystem, identity.subsystem);
+        put(writable, pci::command, pci::command_bits);
+        return entry;
+    }
+
+    void uefi_emulator::impl::add_pci_device(uefi_device& device, uefi_device::pci_identity identity)
+    {
+        namespace pci = uefi::pci;
+        const auto name = this->names_of_functions.insert("the configuration of " + std::string{device.name()}).first;
+        auto& function = this->add_pci_function(*name, identity, 0);
+        const std::span<uint8_t> space{function.space};
+        const std::span<uint8_t> writable{function.writable};
+        uint16_t command = pci::master_enabled;
+        for (const auto& window : identity.windows)
+        {
+            const auto place = pci::first_base_register + window.base_register * sizeof(uint32_t);
+            put(space, place, window.address | (window.of_ports ? pci::window_of_ports : 0));
+            put(writable, place, ~(window.size - 1));
+            command |= window.of_ports ? pci::ports_enabled : pci::memory_enabled;
+        }
+        put(space, pci::command, command);
+        if (identity.interrupt_line != 0)
+        {
+            function.space[pci::interrupt_pin] = 1;
+            function.space[pci::interrupt_line] = identity.interrupt_line;
+            function.writable[pci::interrupt_line] = 0xFF;
+        }
+        function.writable[pci::cache_line_size] = 0xFF;
+        function.writable[pci::latency_timer] = 0xFF;
+
+        const auto windows = identity.windows.size();
+        this->pci_devices.push_back(
+            {.device = &device, .identity = std::move(identity), .windows = std::vector<std::optional<uint64_t>>(windows)});
+        this->place_pci_windows();
+    }
+
+    uefi_emulator::impl::pci_function* uefi_emulator::impl::find_pci_function(const uint8_t device, const uint8_t function)
+    {
+        const auto found = std::ranges::find_if(
+            this->pci_functions, [&](const pci_function& entry) { return entry.device == device && entry.function == function; });
+        return found == this->pci_functions.end() ? nullptr : &*found;
+    }
+
+    pci_connection uefi_emulator::impl::connect_pci_device(const uint8_t device, const uint8_t function)
+    {
+        const auto masters_the_bus = [this, device, function] {
+            const auto* entry = this->find_pci_function(device, function);
+            return entry && (get<uint16_t>(entry->space, uefi::pci::command) & uefi::pci::master_enabled) != 0;
+        };
+        return {
+            .read_memory =
+                [this, masters_the_bus](const uint64_t address, const std::span<uint8_t> data) {
+                    return masters_the_bus() && this->read_for_device(address, data);
+                },
+            .write_memory =
+                [this, masters_the_bus](const uint64_t address, const std::span<const uint8_t> data) {
+                    return masters_the_bus() && this->write_for_device(address, data);
+                },
+            .set_interrupt =
+                [this, device, function](const bool held) {
+                    for (auto& entry : this->pci_devices)
+                    {
+                        if (entry.identity.device == device && entry.identity.function == function)
+                        {
+                            entry.holds_interrupt = held;
+                        }
+                    }
+                    this->update_pci_interrupts();
+                },
+            .now = [this] { return this->machine_time(); },
+            .log = [this](const std::string& text) { this->log.print(color::dark_gray, "UEFI: %s\n", text.c_str()); },
+        };
+    }
+
+    void uefi_emulator::impl::place_registers()
+    {
+        if (this->storage.placement_is_stale)
+        {
+            this->place_storage_registers();
+        }
+        if (this->pci_placement_is_stale)
+        {
+            this->place_pci_windows();
+        }
+    }
+
+    void uefi_emulator::impl::place_pci_windows()
+    {
+        namespace pci = uefi::pci;
+        this->pci_placement_is_stale = false;
+        for (auto& device : this->pci_devices)
+        {
+            const std::span<const uint8_t> space{this->find_pci_function(device.identity.device, device.identity.function)->space};
+            const auto command = get<uint16_t>(space, pci::command);
+            for (size_t i = 0; i < device.windows.size(); ++i)
+            {
+                const auto& window = device.identity.windows[i];
+                const auto base =
+                    uint64_t{get<uint32_t>(space, pci::first_base_register + window.base_register * sizeof(uint32_t)) & ~(window.size - 1)};
+                const auto last = base + window.size - 1;
+                const auto enabled = (command & (window.of_ports ? pci::ports_enabled : pci::memory_enabled)) != 0;
+                const auto fits =
+                    window.of_ports ? base != 0 && last <= 0xFFFF : base >= this->pci_memory_base && last <= pci::memory_window_top;
+                this->map_pci_window(device, i, enabled && fits ? std::optional{base} : std::nullopt);
+            }
+        }
+    }
+
+    void uefi_emulator::impl::map_pci_window(pci_device& device, const size_t window, const std::optional<uint64_t> address)
+    {
+        auto& placed = device.windows[window];
+        if (address == placed)
+        {
+            return;
+        }
+        const auto& range = device.identity.windows[window];
+        const auto pages = std::max<uint64_t>(range.size, uefi::page_size);
+        if (placed && !range.of_ports)
+        {
+            this->unmap_registers(*placed & ~(pages - 1));
+        }
+        placed = address;
+        if (!address || range.of_ports)
+        {
+            return;
+        }
+
+        // A window smaller than a page answers in its part of it. An access of eight bytes is two of four.
+        const auto first = *address & (pages - 1);
+        const auto inside = [first, size = range.size](const uint64_t offset, const size_t length) {
+            return offset >= first && offset - first + length <= size;
+        };
+        auto* target = device.device;
+        this->map_registers(
+            *address - first, pages,
+            [this, target, window, first, inside](const uint64_t offset, void* data, const size_t length) {
+                std::memset(data, 0xFF, length);
+                for (size_t done = 0; done < length; done += sizeof(uint32_t))
+                {
+                    const auto size = std::min(length - done, sizeof(uint32_t));
+                    if (!inside(offset + done, size))
+                    {
+                        continue;
+                    }
+                    const auto at = static_cast<uint32_t>(offset + done - first);
+                    const auto value = target->read_window(window, at, size);
+                    std::memcpy(static_cast<uint8_t*>(data) + done, &value, size);
+                    this->note_device_access(target->name(), at, false, value);
+                }
+                this->update_interrupt_line();
+            },
+            [this, target, window, first, inside](const uint64_t offset, const void* data, const size_t length) {
+                for (size_t done = 0; done < length; done += sizeof(uint32_t))
+                {
+                    const auto size = std::min(length - done, sizeof(uint32_t));
+                    if (!inside(offset + done, size))
+                    {
+                        continue;
+                    }
+                    uint32_t value{};
+                    std::memcpy(&value, static_cast<const uint8_t*>(data) + done, size);
+                    const auto at = static_cast<uint32_t>(offset + done - first);
+                    this->note_device_access(target->name(), at, true, value);
+                    target->write_window(window, at, size, value);
+                }
+                this->update_interrupt_line();
+            });
+    }
+
+    std::tuple<uefi_device*, size_t, uint32_t> uefi_emulator::impl::pci_window_at(const uint16_t port) const
+    {
+        for (const auto& device : this->pci_devices)
+        {
+            for (size_t i = 0; i < device.windows.size(); ++i)
+            {
+                const auto& range = device.identity.windows[i];
+                if (range.of_ports && device.windows[i] && port >= *device.windows[i] && port - *device.windows[i] < range.size)
+                {
+                    return {device.device, i, static_cast<uint32_t>(port - *device.windows[i])};
+                }
+            }
+        }
+        return {};
+    }
+
+    void uefi_emulator::impl::update_pci_interrupts()
+    {
+        namespace pci = uefi::pci;
+        for (const auto& device : this->pci_devices)
+        {
+            const std::span<uint8_t> space{this->find_pci_function(device.identity.device, device.identity.function)->space};
+            const auto status = get<uint16_t>(space, pci::status);
+            put(space, pci::status,
+                static_cast<uint16_t>(device.holds_interrupt ? status | pci::interrupt_pending : status & ~pci::interrupt_pending));
+            this->set_interrupt_level(device.identity.interrupt_line,
+                                      device.holds_interrupt && (get<uint16_t>(space, pci::command) & pci::interrupt_disabled) == 0);
+        }
+    }
+
+    // --[ Ports and registers ]---------------------------------------------------------------------------------------------
 
     std::pair<uefi_device*, uint16_t> uefi_emulator::impl::device_at(const uint16_t port) const
     {
@@ -88,5 +330,18 @@ namespace sogen
 
     void uefi_emulator::impl::add_devices()
     {
+        if (this->settings.network)
+        {
+            uefi::virtual_lan::host network{
+                .log = [this](const std::string& text) { this->log.print(color::cyan, "UEFI: the network: %s\n", text.c_str()); },
+                .time_of_day =
+                    [this](const uint64_t now) {
+                        const auto time = this->started.time_since_epoch() + std::chrono::nanoseconds{now};
+                        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(time).count());
+                    },
+                .page = uefi::known_page,
+            };
+            this->add_device(std::make_unique<network_card>(this->connect_pci_device(network_card::pci_device, 0), std::move(network)));
+        }
     }
 }

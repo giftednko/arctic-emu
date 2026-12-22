@@ -362,9 +362,9 @@ namespace sogen
     static auto fields_of(is<uefi_state_info> auto& value)
     {
         auto& [build, instructions, clock_start, processor, memory_size, secure_boot, data_partition, ntfs, disk_free_megabytes, display,
-               image, image_fingerprint, disk_fingerprint, firmware_fingerprint] = value;
+               network, image, image_fingerprint, disk_fingerprint, firmware_fingerprint] = value;
         return std::tie(build, instructions, clock_start, processor, memory_size, secure_boot, data_partition, ntfs, disk_free_megabytes,
-                        display, image, image_fingerprint, disk_fingerprint, firmware_fingerprint);
+                        display, network, image, image_fingerprint, disk_fingerprint, firmware_fingerprint);
     }
 
     namespace
@@ -420,17 +420,18 @@ namespace sogen
                    unreadable_files_, missed_pci_functions_, hii_lists_, hii_registrations_, hii_layout_, storage_, device_memory_base_,
                    pci_memory_base_, event_timer_block_, event_timer_half_, halted_, handled_exceptions_, handled_software_interrupts_,
                    gate_faults_, interrupts_taken_, last_fault_, seen_registers_, device_accesses_, register_ranges_, unanswered_,
-                   seen_ports_, devices_, device_ports_, opens_, handle_changes_, change_count_, tasks_, handle_order_, handles_,
-                   protocol_notifies_, images_, boot_device_, partition_, mapped_images_, watch_hits_, samples_, imageless_pages_,
-                   imageless_since_, looked_after_, boot_file_system_, boot_open_volume_, unloaded_images_, image_count_, observations_,
-                   watched_slots_, write_watches_, writer_, events_, task_priority_, pending_notifications_, clock_, owed_to_host_,
-                   monotonic_count_, random_state_, run_time_, idled_, read_time_, started_, first_started_, time_zone_, daylight_,
-                   watchdog_, variables_, volume_, files_, free_file_objects_, file_services_, disk_, block_devices_, block_services_,
-                   disk_services_, block_services2_, disk_services2_, last_owner_read_, console_out_, text_state_, text_modes_, text_mode_,
-                   text_display_mode_, text_cursor_, console_in_, key_event_, extended_key_event_, pointer_event_, frame_buffer_,
-                   graphics_protocol_, graphics_mode_, graphics_information_, display_mode_, display_users_, unfinished_, told_place_,
-                   in_stretch_, paused_, incomplete_, names_from_state_, program_fingerprint_, next_state_, should_stop_,
-                   exited_boot_services_, announced_exit_, exit_status_, stop_reason_, executed_, watch_hooks_] = firmware;
+                   seen_ports_, devices_, device_ports_, pci_devices_, names_of_functions_, pci_placement_is_stale_, opens_,
+                   handle_changes_, change_count_, tasks_, handle_order_, handles_, protocol_notifies_, images_, boot_device_, partition_,
+                   mapped_images_, watch_hits_, samples_, imageless_pages_, imageless_since_, looked_after_, boot_file_system_,
+                   boot_open_volume_, unloaded_images_, image_count_, observations_, watched_slots_, write_watches_, writer_, events_,
+                   task_priority_, pending_notifications_, clock_, owed_to_host_, monotonic_count_, random_state_, run_time_, idled_,
+                   read_time_, started_, first_started_, time_zone_, daylight_, watchdog_, variables_, volume_, files_, free_file_objects_,
+                   file_services_, disk_, block_devices_, block_services_, disk_services_, block_services2_, disk_services2_,
+                   last_owner_read_, console_out_, text_state_, text_modes_, text_mode_, text_display_mode_, text_cursor_, console_in_,
+                   key_event_, extended_key_event_, pointer_event_, frame_buffer_, graphics_protocol_, graphics_mode_,
+                   graphics_information_, display_mode_, display_users_, unfinished_, told_place_, in_stretch_, paused_, incomplete_,
+                   names_from_state_, program_fingerprint_, next_state_, should_stop_, exited_boot_services_, announced_exit_, exit_status_,
+                   stop_reason_, executed_, watch_hooks_] = firmware;
             (void)owner_;
         };
         count_members(*this);
@@ -490,6 +491,11 @@ namespace sogen
         {
             archive::write(buffer, std::tie(function.device, function.function, function.space));
         }
+        for (const auto& device : this->pci_devices)
+        {
+            archive::write(buffer, std::tie(device.windows, device.holds_interrupt));
+        }
+        archive::write(buffer, this->pci_placement_is_stale);
     }
 
     void uefi_emulator::impl::read_pci_state(utils::buffer_deserializer& buffer)
@@ -510,6 +516,16 @@ namespace sogen
             }
             archive::read(buffer, function.space);
         }
+        for (auto& device : this->pci_devices)
+        {
+            const auto windows = archive::read<decltype(device.windows)>(buffer);
+            for (size_t i = 0; i < device.windows.size(); ++i)
+            {
+                this->map_pci_window(device, i, windows.at(i));
+            }
+            archive::read(buffer, device.holds_interrupt);
+        }
+        archive::read(buffer, this->pci_placement_is_stale);
     }
 
     bool uefi_emulator::impl::can_be_saved() const
@@ -592,6 +608,7 @@ namespace sogen
             .ntfs = this->settings.ntfs,
             .disk_free_megabytes = this->settings.disk_free_megabytes,
             .display = this->settings.display,
+            .network = this->settings.network,
             .image = this->settings.image.filename().string(),
             .image_fingerprint = this->program_fingerprint,
             .disk_fingerprint = this->disk->fingerprint(),
@@ -616,6 +633,7 @@ namespace sogen
         fits(state.processor == own.processor, "its processor is one of the other make");
         fits(state.display == own.display,
              "its display was made for " + std::to_string(state.display.width) + "x" + std::to_string(state.display.height) + " pixels");
+        fits(state.network == own.network, "it was started " + with(state.network, "a network card"));
         fits(state.secure_boot == own.secure_boot, "it was started " + with(state.secure_boot, "secure boot"));
         fits(state.image_fingerprint == own.image_fingerprint,
              "its boot program is " + state.image + ", and " + own.image + " is another one or has changed since");

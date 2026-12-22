@@ -52,6 +52,7 @@ namespace sogen
             bool secure_boot{};
             bool data_partition{};
             bool ntfs{};
+            bool network{};
             uint64_t disk_free_megabytes{};
             uint64_t power_button_at{};
             std::vector<std::string> input{};
@@ -190,6 +191,7 @@ namespace sogen
             options.secure_boot |= state.secure_boot;
             options.data_partition |= state.data_partition;
             options.ntfs |= state.ntfs;
+            options.network |= state.network;
             options.disk_free_megabytes = options.disk_free_megabytes != 0 ? options.disk_free_megabytes : state.disk_free_megabytes;
             if (options.display.empty())
             {
@@ -211,6 +213,7 @@ namespace sogen
             }
             settings.data_partition = options.data_partition;
             settings.ntfs = options.ntfs;
+            settings.network = options.network;
             settings.disk_free_megabytes = options.disk_free_megabytes;
             settings.power_button_at = options.power_button_at;
             for (const auto& action : options.input)
@@ -556,6 +559,9 @@ namespace sogen
             ->check(CLI::Range(uint64_t{0}, uint64_t{65536}));
         app.add_flag("--ntfs", options.ntfs,
                      "Format the partition NTFS in place of FAT32, as a partition of basic data: what a Windows lives on");
+        app.add_flag("--network-card", options.network,
+                     "Give the machine a network card, with a network behind it that the emulator plays: it hands out an address, knows "
+                     "every name and takes connections for web pages, and nothing gets to a network of the host");
         app.add_flag("--data-partition", options.data_partition,
                      "Make the disk's partition one of basic data, as on a removable drive, and no EFI system partition");
         app.add_option("--dump-disk", options.disk_image, "Write the disk the firmware serves to a file when the program is over");

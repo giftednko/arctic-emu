@@ -222,30 +222,41 @@ namespace sogen::test
             const char* image;
             uint64_t interval;
             size_t count;
+            bool network{};
         };
 
         const auto goes_on = [](const program& entry, const x86_processor processor) {
             places seen{};
-            expect_the_same_run(settings_for_states(entry.image), processor, entry.interval, entry.count, seen);
+            auto settings = settings_for_states(entry.image);
+            settings.network = entry.network;
+            expect_the_same_run(std::move(settings), processor, entry.interval, entry.count, seen);
             EXPECT_GE(seen.all, 1U) << entry.image;
             RecordProperty(entry.image, std::to_string(seen.all) + " " + std::to_string(seen.in_a_guest));
         };
 
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
-            for (const auto& entry :
-                 {program{"efi-test-services.efi", 9'000, 16}, program{"efi-test-images.efi", 1'000, 10},
-                  program{"efi-test-drivers.efi", 1'000, 10}, program{"efi-test-console.efi", 2'000, 10},
-                  program{"efi-test-runtime.efi", 1'000, 10}, program{"efi-test-processor.efi", 2'000, 10},
-                  program{"efi-test-files.efi", 4'000, 5}, program{"efi-test-protocols.efi", 4'000, 5},
-                  program{"efi-test-library.efi", 5'000, 5}, program{"efi-test-pci.efi", 5'000, 5}, program{"efi-test-text.efi", 10'000, 5},
-                  program{"efi-test-tokens.efi", 5'000, 5}, program{"efi-test-hii.efi", 5'000, 5},
-                  program{"efi-test-corners.efi", 2'000, 5}, program{"efi-test-notice.efi", 2'000, 5},
-                  program{"efi-test-devices.efi", 400'000, 10}, program{"efi-test-app.efi", 120'000, 35}})
+            for (const auto& entry : {program{"efi-test-services.efi", 9'000, 16}, program{"efi-test-images.efi", 1'000, 10},
+                                      program{"efi-test-drivers.efi", 1'000, 10}, program{"efi-test-console.efi", 2'000, 10},
+                                      program{"efi-test-runtime.efi", 1'000, 10}, program{"efi-test-processor.efi", 2'000, 10},
+                                      program{"efi-test-files.efi", 4'000, 5}, program{"efi-test-protocols.efi", 4'000, 5},
+                                      program{"efi-test-library.efi", 5'000, 5}, program{"efi-test-pci.efi", 5'000, 5},
+                                      program{"efi-test-text.efi", 10'000, 5}, program{"efi-test-tokens.efi", 5'000, 5},
+                                      program{"efi-test-hii.efi", 5'000, 5}, program{"efi-test-corners.efi", 2'000, 5},
+                                      program{"efi-test-notice.efi", 2'000, 5}, program{"efi-test-devices.efi", 400'000, 10},
+                                      program{"efi-test-app.efi", 120'000, 35}, program{"efi-test-network.efi", 10'000, 20, true}})
             {
                 goes_on(entry, processor);
                 ASSERT_FALSE(HasFailure());
             }
+        }
+
+        for (const auto& entry : {program{"efi-test-vmx-entry.efi", 700, 20}, program{"efi-test-vmx-exits.efi", 700, 20},
+                                  program{"efi-test-vmx-memory.efi", 700, 20}, program{"efi-test-vmx-modes.efi", 700, 20},
+                                  program{"efi-test-vmx-instructions.efi", 1'000, 20}, program{"efi-test-vmx-waiting.efi", 1'000, 40}})
+        {
+            goes_on(entry, x86_processor::intel);
+            ASSERT_FALSE(HasFailure());
         }
 
         for (const auto& entry : {program{"efi-test-svm.efi", 1'000, 20}, program{"efi-test-svm-events.efi", 1'000, 20},

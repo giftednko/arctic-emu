@@ -15,4 +15,14 @@ namespace sogen::test
             expect_all_passed(run_image("efi-test-processor.efi", false, {}, processor), 3);
         }
     }
+
+    TEST(ProcessorTest, TheInstructionsCpuidNamesDoWhatTheManualSays)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        expect_all_passed(run_image("efi-test-instructions.efi", false, {}, x86_processor::intel), 10);
+        expect_all_passed(run_image("efi-test-instructions.efi", false, {}, x86_processor::amd), 8);
+    }
 }

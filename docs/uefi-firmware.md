@@ -5,7 +5,7 @@ that put themselves in front of a boot loader - in an emulated UEFI firmware:
 
 ```
 arctic.exe [--esp <directory>] [--data-partition] [--ntfs] [--disk-free <MiB>] [--disk <file>]
-           [--processor intel|amd] [--secure-boot] [--power-button <instructions>]
+           [--processor intel|amd] [--network-card] [--secure-boot] [--power-button <instructions>]
            [--load-options <text>] [--dump-disk <file>] [--dump-screen <file>] [--screen-every <instructions>]
            [--display <width>x<height>] [--window] [--input "<when> <what>"]
            [--dump-memory <file>] [--memory <MiB>] [--clock <seconds since 1970>] [--watch <address>]
@@ -205,8 +205,8 @@ its processes, their threads, and what each of them waits for.
   registers and their timer, and the power button; and it has the keyboard controller, no display adapter and no
   real-time clock. The namespace has `\_SB.PCI0`: a PCI bus (`PNP0A03`) with what it has for its devices
   (`_CRS`) - the bus numbers, the ports, and the memory between the display's frame buffer and the APICs
-  (`0x81000000` to `0xFEBFFFFF`) - and with where the interrupt pin of the SATA controller leads (`_PRT`): line 16
-  of the I/O APIC; and below the bus the keyboard (`PNP0303`, with the two ports of the keyboard controller and
+  (`0x81000000` to `0xFEBFFFFF`) - and with where the interrupt pins of its functions lead (`_PRT`), the SATA controller's
+  to line 16 of the I/O APIC; and below the bus the keyboard (`PNP0303`, with the two ports of the keyboard controller and
   line 1) and the mouse (`PNP0F13`, with line 12). `\_S5` is the state the machine is off in.
 - The interrupt hardware of a PC, where a PC has it: the local APIC of the processor at `0xFEE00000`, with its
   timer in the one-shot, the periodic and the deadline mode; an I/O APIC of 24 lines at `0xFEC00000`; and a high
@@ -249,6 +249,22 @@ its processes, their threads, and what each of them waits for.
   command it does not have it aborts, and the port takes no other until its engine was stopped and started. The
   controller interrupts through its pin A, as a level on line 16 of the I/O APIC that it holds until its status
   is taken back.
+- With `--network-card`, an Intel 82540EM on the PCI bus at `00:03.0` (`8086:100E`), the gigabit card systems have had a
+  driver for the longest: 128 KiB of registers behind its first base address register (`0xFEBC0000`), the same ones
+  through 64 ports behind its third (`0xC000`), and its interrupt pin on line 17 of the I/O APIC. It has the rings of
+  descriptors in both directions with all three kinds of them, puts the checksums of IP, TCP and UDP in and says of what
+  comes whether they are right, cuts a large packet into segments, puts in and takes out the tag of a virtual network,
+  filters by address and by the table of hashes, waits with its interrupts as long as it is told, counts what goes
+  through it, and has its memory of settings, readable both ways, and its PHY, whose negotiation takes a tenth of a
+  second. Without the right to be master of the bus it reads and writes no memory. The firmware itself makes no use of it:
+  there is no network protocol among its services.
+- The network behind the card is a play of the emulator's own, and nothing of it reaches a network of the host. It is
+  `10.0.2.0/24`: a router at `10.0.2.2`, which hands out the address `10.0.2.15` (DHCP), and a name server at `10.0.2.3`,
+  which knows every name that has a domain and gives each an address of its own out of `198.18.0.0/15`, a range that is
+  nobody's. Every address beyond the router answers an echo, tells the machine's own time (NTP) and takes connections at
+  port 80, where it says of every page that it is not there - but for the two pages by which a Windows finds out whether it
+  is connected to the Internet. Connections at any other port are refused, and so are datagrams. The log has each name that
+  is asked for and each request, once. The same run has the same network to the last byte.
 - The memory type range registers on, as firmware leaves them: memory is write-back, the 640 KiB at the bottom by
   fixed ranges as well, and a variable range keeps what lies behind the memory below 4 GiB, where the devices
   answer, out of the caches.
@@ -277,7 +293,8 @@ its processes, their threads, and what each of them waits for.
   LSTAR and the flag mask, with `SYSRET` back.
 
 The firmware's clock is its own. It begins at the time of the host and does not pass by itself: `Stall` and a
-wait for a timer take no time of the host, and the clock jumps to when the wait is over. A program that asks again
+wait for a timer take no time of the host, and the clock jumps to when the wait is over, by way of whatever a device
+does until then. A program that asks again
 and again - for a key, for an event, for the time - is taken to be waiting, and each asking takes a millisecond.
 So a program that shows a screen and waits half a minute for a key is over at once.
 
@@ -297,67 +314,122 @@ processor's virtualization for itself, and the machine's processor has it:
   address of its host save area, fills a virtual machine control block and enters its guest with `VMRUN`. The guest
   runs on the same processor, behind the control block's intercepts, and comes back out with an exit code. What there
   is of it is below, under "SVM".
-- With the default processor, Intel's: VMX. The firmware has allowed it in the feature control register and locked
-that, as the firmware of a machine with virtualization switched on in its setup has. The program sets CR4.VMXE,
-enters VMX operation with `VMXON`, makes a control structure the current one (`VMCLEAR`, `VMPTRLD`), fills it with
-`VMWRITE` and enters its guest with `VMLAUNCH` or `VMRESUME`. The guest comes back out with an exit reason, the
-length of the instruction it was left at and what else the exit has to tell: for `CPUID`, `VMCALL` and the other
-instructions that always leave; for those the hypervisor asked for - `HLT`, `INVLPG`, `RDTSC`, `RDTSCP`, `RDPMC`,
-`MWAIT`, `MONITOR`, `PAUSE`, the moves to and from the control and debug registers, with the masks and shadows of
-CR0 and CR4 and the CR3 targets, `IN` and `OUT` by their bitmaps, `RDMSR` and `WRMSR` by theirs; for the
-exceptions in the exception bitmap; for a violation of the extended page tables (EPT, of four levels, with pages
-of 2 MiB and 1 GiB), with the guest's address; and for an interrupt of the machine, whatever the guest's interrupt
-flag, acknowledged on the way out if the hypervisor says so. A non-maskable interrupt takes the processor out of
-the guest where the hypervisor asked for those, and the processor then holds the next one back until the
-hypervisor's `IRET`; with virtual NMIs the blocking is the guest's own, and the hypervisor gets the processor back
-when the guest can take one again. With the shadow of the task priority the guest's CR8 is in the page of its
-virtual APIC, and a priority below the hypervisor's threshold comes out. `LGDT`, `LIDT`, `SGDT`, `SIDT`, `LLDT`,
-`LTR`, `SLDT` and `STR` come out where the hypervisor asked for the descriptor tables, with their operand in the
-instruction information. There are also the areas of model specific registers to load and to store, the offset of
-the time stamp counter, the event the hypervisor hands the guest with the entry, the exit for when the guest lets
-interrupts in again, what was being delivered to the guest when it had to be left - an `INT n` with the guest
-still at the instruction and with the instruction's length, so that the hypervisor can hand it in again -, and
-`INVEPT` and `INVVPID`.
+- With the default processor, Intel's: VMX, as volume 3 of Intel's manual has it for the processor CPUID names, but
+  for what is named below as not there. The firmware has allowed it in the feature control register and locked that,
+  as the firmware of a machine with virtualization switched on in its setup has.
 
-What a hypervisor does with its guest beyond that:
+### VMX
 
-- The extended page tables have accessed and dirty flags where the pointer to them asks for the flags. A
-  translation sets the accessed flag in every entry it went through, and a write the dirty flag in the last one; a
-  walk of the guest's own page tables is a write to them.
-- The VMX-preemption timer counts down once for every 32 the time stamp counter counts, takes the processor out of
-  the guest at zero - before the guest's first instruction where it starts there - and an exit for something else
-  can keep what was left of it. The counter is the machine's clock, which moves when a slice of the processor's run
-  ends: the exit comes with the first slice that ends behind the timer's time, and a slice ends there.
-- The monitor trap flag leaves the guest behind one instruction, or before the first instruction of the handler
-  where the entry handed the guest an event.
-- `VMFUNC` gives the guest the one function there is, another root of its extended page tables out of the
-  hypervisor's list of 512, without leaving; a function or a number the guest was not given comes out.
-- A shadow of the control structure: the guest's `VMREAD` and `VMWRITE` go to the structure the link of the current
-  one names, without leaving, but for the fields the hypervisor keeps to itself in its two bitmaps. A link has to
-  lead to a shadow exactly when the hypervisor shadows, and no guest is entered from a shadow.
-- An unrestricted guest may be without paging and without protection: it starts in real mode over the extended
-  page tables, as a machine does, and takes itself into protected mode without leaving. An exit leaves the guest's
-  mode in the entry control for it.
-- The virtual APIC beyond the shadow of the task priority. In the page the hypervisor names for its guest's APIC
-  an access comes out with its place in the page and its kind, but for the registers that are the virtual APIC's,
-  which are read and written in its page: the task priority alone, or with the hypervisor's say the APIC's other
-  registers. What a write does is done behind its instruction - a priority below the threshold comes out there,
-  and so does the write of a register the processor does nothing with. Where the hypervisor virtualizes the x2APIC
-  the same registers are those of the x2APIC (`RDMSR` and `WRMSR` of 0x800 to 0x8FF).
-- Virtual interrupts the processor delivers itself. The guest's interrupt status says what the virtual APIC has
+The program sets CR4.VMXE, enters VMX operation with `VMXON`, makes a control structure the current one (`VMCLEAR`,
+`VMPTRLD`), fills it with `VMWRITE` and enters its guest with `VMLAUNCH` or `VMRESUME`. The guest comes back out with
+an exit reason, the length of the instruction it was left at and what else the exit has to tell.
+
+- **The instructions** look at what they are given in the manual's order: the mode of the processor, the privilege
+  level, the feature control register and the bits of CR0 and CR4 that VMX operation wants, the operand, and then the
+  region - its alignment, its bits above the width of a physical address, its revision and whether it is a shadow.
+  What is wrong is the exception, the carry flag or the zero flag with the number of the error, which stays in the
+  control structure. In VMX operation CR0 and CR4 take no value the two pairs of registers for them (0x486 to 0x489)
+  do not allow, and INIT waits until the processor has left it. `INVEPT` and `INVVPID` have every type, with the
+  checks of their operands. A hypervisor may be one of 32 bits as well.
+- **An entry** checks the controls (error 7), the state of the host (error 8) and the state of the guest (reason 33
+  with bit 31), in that order, and then loads the registers of the hypervisor's list (reason 34 with the number of the
+  entry that cannot be loaded). The checks of the guest are the manual's: control registers, debug registers and model
+  specific registers, every segment in each mode - virtual-8086 mode and unrestricted guests among them -, the
+  descriptor tables, RIP and RFLAGS, the activity and the interruptibility against the event that is handed in, the
+  pending debug exceptions, the link pointer and the four entries of a guest with PAE paging. An entry behind `MOV SS`
+  and one from a structure in the wrong launch state are refused with their numbers.
+- **An exit** comes for the instructions that always leave - `CPUID`, `INVD`, `XSETBV`, `VMCALL` and the other
+  instructions of VMX, so that a hypervisor can have a hypervisor for its guest -, for a task switch, a triple fault
+  and INIT, and for what the hypervisor asked for: `HLT`, `INVLPG`, `INVPCID`, `RDTSC`, `RDTSCP`, `RDPMC`, `MWAIT`,
+  `MONITOR`, `PAUSE`, `WBINVD` (and `WBNOINVD`, which is that on this processor), `RDRAND`, `RDSEED`, the instructions
+  of the descriptor tables, the moves to and from the control and debug registers with the masks and shadows of CR0
+  and CR4 and the CR3 targets, `IN` and `OUT` by their bitmaps, `RDMSR` and `WRMSR` by theirs, the exceptions of the
+  exception bitmap with the mask and match of a page fault's error code, and interrupts of the machine, acknowledged
+  on the way out if the hypervisor says so. An instruction the guest may not run at its privilege level is its fault
+  before it is an exit, but for those the manual names. The exit has the qualification, the information on the
+  instruction and its operand, the linear and the physical address where there is one, what was being delivered when
+  the guest had to be left, and a double fault as what it is made of.
+- **What is saved and loaded.** The guest's state is what it was at the instruction, with the resume flag where the
+  processor would have pushed it, blocking by `STI`, by `MOV SS` and by an NMI, debug exceptions that wait, and
+  segments that cannot be used marked as such. The host has its segments with the hidden parts the manual gives them,
+  DR7 of 0x400, no IA32_DEBUGCTL and no blocking. Entry and exit load and save IA32_DEBUGCTL and DR7, PAT, EFER and
+  the bounds configuration register by their controls, and the areas of model specific registers read and write what
+  `RDMSR` and `WRMSR` do - the machine's own registers too, such as the time stamp counter and the base of the APIC. A
+  list of the exit that cannot be done is a VMX abort: its number is in the control structure, and the processor
+  stands still.
+- **The activity states.** A guest that runs `HLT` without the exit for it is halted, and stays the processor's guest:
+  an interrupt, a virtual interrupt, an NMI, a debug exception, the preemption timer or a window of the hypervisor
+  ends the wait or takes the processor out, and the exit says that the guest was halted. It can be entered halted,
+  shut down - where an NMI, INIT or the timer reach it - or waiting for its start, which nothing on a machine of one
+  processor sends it.
+- **Between two instructions** the events come in the order of the manual's priorities: the write to the APIC's page
+  that has still to be carried out, the threshold of the task priority, INIT, the monitor trap flag, a debug exception
+  that waits, the preemption timer, NMIs and their window, interrupts and theirs. The monitor trap flag leaves the
+  guest behind one instruction or one round of a repeated one, or before the first instruction of the handler where
+  the entry handed the guest an event, and can itself be handed in. With virtual NMIs the blocking is the guest's own.
+- **The extended page tables** have four levels with pages of 4 KiB, 2 MiB and 1 GiB, pages that can only be executed,
+  and accessed and dirty flags where the pointer asks for them; a walk of the guest's own page tables then is a write
+  to them. A violation comes out with the guest's address, the rights the entry had and what the guest's page tables
+  say of the address, and an entry no processor takes - a reserved bit, a memory type there is none of, a right to
+  write without one to read - as a misconfiguration. An access over two pages is a violation at the page that is
+  missing. With execute rights by the guest's mode an entry has one for its kernel and one for its programs. A guest
+  with PAE paging has its four entries from the control structure, and only a load of CR3 takes them from memory.
+- **Page-modification logging** writes the address of a page into the hypervisor's list when the page's dirty flag is
+  set, and comes out when the list is full, before the flag is set.
+- **The virtualization exception** gives a violation to the guest itself, as exception 20, where the entry does not
+  suppress it and the guest's information area is free: the area gets what an exit would have said, with the index of
+  the extended page tables. `VMFUNC` gives the guest the one function there is, another root out of the hypervisor's
+  list of 512, without leaving; a function or a number the guest was not given comes out.
+- **The time stamp counter** is multiplied and offset for the guest as the hypervisor says, alike for `RDTSC`,
+  `RDTSCP` and `RDMSR`. The preemption timer goes by the machine's own counter, once for every 32 of it, takes the
+  processor out of the guest at zero - before the guest's first instruction where it starts there - and an exit for
+  something else can keep what was left of it. That counter moves when a slice of the processor's run ends: the exit
+  comes with the first slice that ends behind the timer's time, and a slice ends there.
+- **A loop of `PAUSE`** in the guest's kernel comes out when it goes on for longer than the hypervisor's window, with
+  no more than its gap between two of them. Both are counted in the instructions the processor ran, because the
+  machine's counter stands still inside of a slice.
+- **A shadow of the control structure**: the guest's `VMREAD` and `VMWRITE` go to the structure the link of the
+  current one names, without leaving, but for the fields the hypervisor keeps to itself in its two bitmaps. A link has
+  to lead to a shadow exactly when the hypervisor shadows, and no guest is entered from a shadow. Every field can be
+  written, those of the exits too.
+- **An unrestricted guest** may be without paging and without protection: it starts in real mode over the extended
+  page tables, as a machine does, and takes itself into protected mode and long mode without leaving. An exit leaves
+  the guest's mode in the entry control for it.
+- **The virtual APIC.** With the shadow of the task priority the guest's CR8 is in the page of its virtual APIC, and a
+  priority below the hypervisor's threshold comes out. In the page the hypervisor names for its guest's APIC an access
+  comes out with its place in the page and its kind, but for the registers that are the virtual APIC's, which are read
+  and written in its page: the task priority alone, or with the hypervisor's say the APIC's other registers. What a
+  write does is done behind its instruction - a priority below the threshold comes out there, and so does the write of
+  a register the processor does nothing with. Where the hypervisor virtualizes the x2APIC the same registers are those
+  of the x2APIC (`RDMSR` and `WRMSR` of 0x800 to 0x8FF).
+- **Virtual interrupts** the processor delivers itself. The guest's interrupt status says what the virtual APIC has
   requested and what is in service. An interrupt the guest's priority lets in goes to the guest's handler once the
-  guest lets interrupts in, without the guest being left: at the entry, and behind a write of the task priority,
-  the end of an interrupt or an interrupt the guest sends itself. The end of an interrupt comes out for the vectors
-  the hypervisor names in its four bitmaps.
-- Posted interrupts. The interrupt of the machine with the hypervisor's notification vector does not take the
-  processor out of the guest: the processor acknowledges it, ends it in the machine's APIC, takes the requests of
-  the hypervisor's descriptor into the virtual APIC and delivers what the guest lets in. Any other interrupt of the
+  guest lets interrupts in, without the guest being left: at the entry, and behind a write of the task priority, the
+  end of an interrupt or an interrupt the guest sends itself. The end of an interrupt comes out for the vectors the
+  hypervisor names in its four bitmaps.
+- **Posted interrupts.** The interrupt of the machine with the hypervisor's notification vector does not take the
+  processor out of the guest: the processor acknowledges it, ends it in the machine's APIC, takes the requests of the
+  hypervisor's descriptor into the virtual APIC and delivers what the guest lets in. Any other interrupt of the
   machine comes out with its vector.
 
-The capability registers (0x480 to 0x491) name this and no more. Not there, and not in them: a guest that is entered
-halted, shut down or waiting for its start (the activity states); page modification logging, the virtualization
-exception, the exit for a loop of `PAUSE`, a scale for the time stamp counter and execute rights by the guest's
-mode.
+The capability registers (0x480 to 0x491) name this and no more, and 0x48D to 0x490 say which of the controls that
+were always on can be off. The secondary controls let the guest have `RDTSCP`, `INVPCID` and `XSAVES` with `XRSTORS`,
+which are invalid opcodes without them. Not there, and not in the registers:
+
+- the controls for IA32_PERF_GLOBAL_CTRL, because the machine's processor announces no performance counters;
+- an exit for `XSAVES` and `XRSTORS`: they come out for a state that is in IA32_XSS and in the hypervisor's bitmap,
+  and this processor has no state for IA32_XSS. The bitmap can be read and written;
+- what came with later processors: `RDPID`, `TPAUSE`, `UMONITOR` and `UMWAIT`, which are invalid opcodes in a guest as
+  they are outside of one, the tertiary controls and the secondary exit controls (registers 0x492 and 0x493), and the
+  exits for bus locks and for a guest that lets no interrupt in for too long;
+- SGX, processor trace, write rights for parts of a page, and system-management mode, with its exits and its monitor;
+- a machine check during an entry, which nothing here raises; and more than one processor, so that the exit for a
+  start-up interrupt never comes.
+
+Two things of the processor itself show in a hypervisor. It checks no segment limits outside of its descriptor tables,
+so that a guest of 16 or 32 bits that goes over one is not left with a general protection exception. And an
+instruction that reads and writes a page the extended page tables do not have comes out for the read, and for the
+write when the hypervisor gave it the right to read alone.
 
 This is the firmware's machine, which has physical memory for a control structure to lie in. The Windows emulator
 has that memory through the page tables it keeps for drivers, and a hypervisor that is a driver runs there as well:
@@ -565,14 +637,15 @@ is in a part gets another meaning.
 
 ## What is not there
 
-- No TPM (TCG, TCG2), no network, and no SMBIOS tables.
+- No TPM (TCG, TCG2), no SMBIOS tables, and no network in the firmware: a card is there with `--network-card`, but none
+  of the protocols for it, from `SimpleNetwork` to `Http`, and no start from the network.
 - No set-up pages: the database of the human interface keeps packages of forms, images and fonts and hands them out
   again, but nothing shows them, and there is no protocol for the settings behind them.
 - The display is a frame buffer and the firmware's protocol for it, and no device of the PCI bus: no display
   adapter is at the place its device path names, and none with registers of its own. The picture is seen as files, or
   in a window.
 - No devices but the interrupt hardware, the power management registers, the keyboard controller and the PCI bus
-  with its SATA controller: no real-time clock, and none of the chipset's other functions. The keyboard has no
+  with its SATA controller and, if it is asked for, its network card: no real-time clock, and none of the chipset's other functions. The keyboard has no
   third set of codes and no Pause key, the mouse no fourth and fifth button, and neither is there as a USB
   device. The PCI bus
   has the configuration space of the two ports alone - 256 bytes for a function, no `MCFG` table and no
@@ -910,6 +983,16 @@ register of the x2APIC; a virtual interrupt the processor delivers at the entry,
 the virtual APIC; the APIC's registers in the page of the virtual APIC, with an interrupt the guest sends itself,
 its end and the write of a register coming out; and the notification of posted interrupts, which the processor
 takes without leaving the guest. That makes 130 answers on the AMD processor and 153 on the Intel processor.
+
+The programs `efi-test-vmx-<subject>.efi` go through the manual's chapters on VMX point by point, each with small
+guests whose exits are compared with what the manual says: `entry` every check of an entry, one wrong value at a time;
+`exits` what an exit says and what it saves and loads; `waiting` the activity states, the windows, the monitor trap
+flag and the order of what comes between two instructions; `memory` the extended page tables, page-modification
+logging, the virtualization exception and the page of the APIC; `instructions` what the hypervisor's own instructions
+refuse, the capability registers, the time stamp counter and its timer; and `modes` guests in ring 3, in compatibility
+mode, in real mode, in virtual-8086 mode and in protected mode. `efi-test-instructions.efi` holds what came to the
+processor with them, in and out of a guest: process context identifiers, the compacted extended states, and debug
+registers that are guarded. On the AMD processor, which has no VMX, those of VMX ask nothing and pass.
 
 `uefi-emulator-test` runs them: the first must pass every check with nothing noticed but the two images it loads,
 the one block it writes and the five interrupt vectors it takes, and for the second the firmware must have

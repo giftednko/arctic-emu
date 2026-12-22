@@ -200,7 +200,7 @@ namespace sogen
 
         // The namespace: the PCI bus under the system bus, with what it hands its devices - the bus numbers, the
         // ports but for the two of the configuration space, which are its own, and the memory behind the machine's -
-        // and with the way of the SATA controller's interrupt pin to its line of the I/O APIC.
+        // and with the ways of the devices' interrupt pins to their lines of the I/O APIC.
         constexpr uint8_t bus_numbers = 2;
         constexpr uint8_t ports = 1;
         constexpr uint8_t whole_range = 3;
@@ -211,12 +211,20 @@ namespace sogen
             aml::word_range(ports, whole_range, uefi::pci::data_port + 4, 0xFFFF),
             aml::memory_range(static_cast<uint32_t>(this->pci_memory_base), static_cast<uint32_t>(uefi::pci::memory_window_top)),
         });
-        const auto routing = aml::package({aml::package({
-            aml::integer((uint64_t{uefi::pci::storage_device} << 16) | 0xFFFF),
-            aml::integer(0),
-            aml::integer(0),
-            aml::integer(uefi::pci::storage_interrupt_line),
-        })});
+        std::vector<aml::code> ways{};
+        for (const auto& function : this->pci_functions)
+        {
+            if (const auto pin = function.space[uefi::pci::interrupt_pin]; pin != 0)
+            {
+                ways.push_back(aml::package({
+                    aml::integer((uint64_t{function.device} << 16) | 0xFFFF),
+                    aml::integer(pin - uint64_t{1}),
+                    aml::integer(0),
+                    aml::integer(function.space[uefi::pci::interrupt_line]),
+                }));
+            }
+        }
+        const auto routing = aml::package(ways);
         // Below the bus the two devices of the keyboard controller, as a PC names them: the keyboard with the
         // controller's two ports and its line, and the mouse with a line of its own (ACPI 6.5, 6.4.2: a port
         // descriptor that decodes 16 bits, and an interrupt descriptor without flags, an edge that is high).

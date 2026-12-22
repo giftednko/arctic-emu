@@ -41,6 +41,7 @@ namespace sogen::uefi::aml
     code named(std::string_view text, const code& value);
     code buffer(const code& data);
     code package(std::initializer_list<code> elements);
+    code package(const std::vector<code>& elements);
     code scope(std::string_view text, const code& body);
     code device(std::string_view text, const code& body);
     // The compressed form of an identifier of three letters and four hexadecimal digits.

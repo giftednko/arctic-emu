@@ -1,6 +1,4 @@
-#include "efi_checks.h"
-
-#include <intrin.h>
+#include "efi_vmx.h"
 
 // A small hypervisor, to hold the processor's virtualization to what the manuals say of it: it enters a guest and
 // looks at what brings the processor back out. On an AMD processor that is SVM (AMD64 Architecture Programmer's
@@ -52,16 +50,6 @@ enum
     EXIT_VMMCALL = 0x81,
     EXIT_NESTED_PAGE_FAULT = 0x400,
 };
-
-#pragma pack(push, 1)
-
-typedef struct
-{
-    UINT16 Limit;
-    UINT64 Base;
-} DESCRIPTOR_TABLE;
-
-#pragma pack(pop)
 
 static VOID put32(UINT8* block, UINTN offset, UINT32 value)
 {
@@ -274,217 +262,22 @@ static VOID check_svm(VOID (*check)(BOOLEAN condition, const CHAR16* text), vola
     boot->FreePages(pages, 15);
 }
 
-// The fields of the virtual machine control structure, by their encodings.
-enum
-{
-    VMCS_POSTED_VECTOR = 0x0002,
-    VMCS_GUEST_INTERRUPT_STATUS = 0x0810,
-    VMCS_MSR_BITMAP = 0x2004,
-    VMCS_VIRTUAL_APIC = 0x2012,
-    VMCS_APIC_ACCESS = 0x2014,
-    VMCS_POSTED_DESCRIPTOR = 0x2016,
-    VMCS_VM_FUNCTIONS = 0x2018,
-    VMCS_EPT_POINTER = 0x201A,
-    VMCS_EOI_EXIT = 0x201C,
-    VMCS_EPTP_LIST = 0x2024,
-    VMCS_VMREAD_BITMAP = 0x2026,
-    VMCS_VMWRITE_BITMAP = 0x2028,
-    VMCS_EXIT_MSR_STORE = 0x2006,
-    VMCS_EXIT_MSR_LOAD = 0x2008,
-    VMCS_ENTRY_MSR_LOAD = 0x200A,
-    VMCS_GUEST_PHYSICAL = 0x2400,
-    VMCS_LINK = 0x2800,
-    VMCS_GUEST_EFER = 0x2806,
-    VMCS_GUEST_BOUNDS = 0x2812,
-    VMCS_PIN = 0x4000,
-    VMCS_PROCESSOR = 0x4002,
-    VMCS_EXCEPTIONS = 0x4004,
-    VMCS_EXIT_CONTROLS = 0x400C,
-    VMCS_EXIT_MSR_STORE_COUNT = 0x400E,
-    VMCS_EXIT_MSR_LOAD_COUNT = 0x4010,
-    VMCS_ENTRY_CONTROLS = 0x4012,
-    VMCS_ENTRY_MSR_LOAD_COUNT = 0x4014,
-    VMCS_ENTRY_INTERRUPTION = 0x4016,
-    VMCS_ENTRY_INSTRUCTION_LENGTH = 0x401A,
-    VMCS_TPR_THRESHOLD = 0x401C,
-    VMCS_PROCESSOR_2 = 0x401E,
-    VMCS_INSTRUCTION_ERROR = 0x4400,
-    VMCS_EXIT_REASON = 0x4402,
-    VMCS_EXIT_INTERRUPTION = 0x4404,
-    VMCS_EXIT_INTERRUPTION_ERROR = 0x4406,
-    VMCS_VECTORING = 0x4408,
-    VMCS_EXIT_INSTRUCTION_LENGTH = 0x440C,
-    VMCS_EXIT_INSTRUCTION_INFORMATION = 0x440E,
-    VMCS_EXIT_QUALIFICATION = 0x6400,
-    VMCS_GUEST_SELECTOR = 0x0800,
-    VMCS_GUEST_LIMIT = 0x4800,
-    VMCS_GUEST_GDTR_LIMIT = 0x4810,
-    VMCS_GUEST_IDTR_LIMIT = 0x4812,
-    VMCS_GUEST_ACCESS = 0x4814,
-    VMCS_GUEST_INTERRUPTIBILITY = 0x4824,
-    VMCS_PREEMPTION_TIMER = 0x482E,
-    VMCS_GUEST_CR0 = 0x6800,
-    VMCS_GUEST_CR3 = 0x6802,
-    VMCS_GUEST_CR4 = 0x6804,
-    VMCS_GUEST_BASE = 0x6806,
-    VMCS_GUEST_GDTR_BASE = 0x6816,
-    VMCS_GUEST_IDTR_BASE = 0x6818,
-    VMCS_GUEST_DR7 = 0x681A,
-    VMCS_GUEST_RSP = 0x681C,
-    VMCS_GUEST_RIP = 0x681E,
-    VMCS_GUEST_RFLAGS = 0x6820,
-    VMCS_HOST_SELECTOR = 0x0C00,
-    VMCS_HOST_CR0 = 0x6C00,
-    VMCS_HOST_CR3 = 0x6C02,
-    VMCS_HOST_CR4 = 0x6C04,
-    VMCS_HOST_FS_BASE = 0x6C06,
-    VMCS_HOST_GS_BASE = 0x6C08,
-    VMCS_HOST_TR_BASE = 0x6C0A,
-    VMCS_HOST_GDTR_BASE = 0x6C0C,
-    VMCS_HOST_IDTR_BASE = 0x6C0E,
-    VMCS_NO_SUCH_FIELD = 0x6C7E,
-};
-
-enum
-{
-    REASON_EXCEPTION = 0,
-    REASON_INTERRUPT = 1,
-    REASON_NMI_WINDOW = 8,
-    REASON_CPUID = 10,
-    REASON_HLT = 12,
-    REASON_VMCALL = 18,
-    REASON_VMREAD = 23,
-    REASON_CONTROL_REGISTER = 28,
-    REASON_IO = 30,
-    REASON_RDMSR = 31,
-    REASON_MONITOR_TRAP = 37,
-    REASON_TPR_BELOW_THRESHOLD = 43,
-    REASON_APIC_ACCESS = 44,
-    REASON_VIRTUALIZED_EOI = 45,
-    REASON_DESCRIPTOR_TABLE = 46,
-    REASON_TASK_REGISTER = 47,
-    REASON_EPT_VIOLATION = 48,
-    REASON_PREEMPTION_TIMER = 52,
-    REASON_APIC_WRITE = 56,
-    REASON_RDRAND = 57,
-    REASON_VM_FUNCTION = 59,
-};
-
-typedef struct
-{
-    UINT64* structure;
-    UINT32 revision;
-    BOOLEAN true_controls;
-    UINT16 code_segment;
-    UINT16 data_segment;
-    UINT16 task_segment;
-    UINT64 task_base;
-    UINT8* stack;
-} VMX_HOST;
-
-static UINT64 field(UINT64 encoding)
-{
-    UINT64 value = 0;
-    __vmx_vmread(encoding, &value);
-    return value;
-}
-
-// What the processor makes of the controls a hypervisor wants: the capability register has the bits that must be
-// set in its low half and the bits that may be set in its high half.
-static UINT32 controls(UINT32 wanted, UINT32 capability)
-{
-    const UINT64 allowed = __readmsr(capability);
-    return (wanted | (UINT32)allowed) & (UINT32)(allowed >> 32);
-}
-
-// A guest that is the hypervisor's own world again, as the one for SVM is, in a control structure made new: the
-// structure is cleared, so the guest is entered with VMLAUNCH. The host the processor comes back to is this
-// program; where exactly, and on which stack, the entry says when it is made.
-static BOOLEAN prepare_vmx_guest(const VMX_HOST* host, const UINT8* code, UINT32 pin, UINT32 processor, UINT32 processor_2,
-                                 UINT32 exit_controls)
-{
-    DESCRIPTOR_TABLE table;
-    UINT64 address = (UINT64)host->structure;
-    __vmx_vmclear(&address);
-    g_system->BootServices->SetMem(host->structure, 0x1000, 0);
-    *(UINT32*)host->structure = host->revision;
-    if (__vmx_vmclear(&address) != 0 || __vmx_vmptrld(&address) != 0)
-    {
-        return FALSE;
-    }
-
-    const BOOLEAN real = host->true_controls;
-    __vmx_vmwrite(VMCS_PIN, controls(pin, real ? 0x48D : 0x481));
-    __vmx_vmwrite(VMCS_PROCESSOR, controls(processor | (processor_2 != 0 ? 1U << 31 : 0), real ? 0x48E : 0x482));
-    if (processor_2 != 0)
-    {
-        __vmx_vmwrite(VMCS_PROCESSOR_2, controls(processor_2, 0x48B));
-    }
-    __vmx_vmwrite(VMCS_EXIT_CONTROLS, controls(exit_controls | (1U << 9), real ? 0x48F : 0x483));
-    __vmx_vmwrite(VMCS_ENTRY_CONTROLS, controls(1U << 9, real ? 0x490 : 0x484));
-    __vmx_vmwrite(VMCS_LINK, ~0ULL);
-
-    // ES, CS, SS, DS, FS, GS, then the local descriptor table, which the guest has none of, and the task.
-    for (UINT64 i = 0; i < 8; ++i)
-    {
-        const BOOLEAN is_code = i == 1;
-        const BOOLEAN is_table = i == 6;
-        const BOOLEAN is_task = i == 7;
-        const UINT16 selector = is_code ? host->code_segment : is_task ? host->task_segment : is_table ? 0 : host->data_segment;
-        const UINT32 access = is_code ? 0xA09B : is_task ? 0x8B : is_table ? 0x10000 : 0xC093;
-        __vmx_vmwrite(VMCS_GUEST_SELECTOR + i * 2, selector);
-        __vmx_vmwrite(VMCS_GUEST_BASE + i * 2, is_task ? host->task_base : 0);
-        __vmx_vmwrite(VMCS_GUEST_LIMIT + i * 2, is_task ? 0x67 : is_table ? 0 : 0xFFFFFFFF);
-        __vmx_vmwrite(VMCS_GUEST_ACCESS + i * 2, access);
-        if (i < 6)
-        {
-            __vmx_vmwrite(VMCS_HOST_SELECTOR + i * 2, is_code ? host->code_segment : host->data_segment);
-        }
-    }
-    __vmx_vmwrite(VMCS_HOST_SELECTOR + 12, host->task_segment);
-    __vmx_vmwrite(VMCS_HOST_TR_BASE, host->task_base);
-    __vmx_vmwrite(VMCS_HOST_FS_BASE, __readmsr(0xC0000100));
-    __vmx_vmwrite(VMCS_HOST_GS_BASE, __readmsr(0xC0000101));
-
-    _sgdt(&table);
-    __vmx_vmwrite(VMCS_GUEST_GDTR_BASE, table.Base);
-    __vmx_vmwrite(VMCS_GUEST_GDTR_LIMIT, table.Limit);
-    __vmx_vmwrite(VMCS_HOST_GDTR_BASE, table.Base);
-    __sidt(&table);
-    __vmx_vmwrite(VMCS_GUEST_IDTR_BASE, table.Base);
-    __vmx_vmwrite(VMCS_GUEST_IDTR_LIMIT, table.Limit);
-    __vmx_vmwrite(VMCS_HOST_IDTR_BASE, table.Base);
-
-    __vmx_vmwrite(VMCS_GUEST_CR0, __readcr0());
-    __vmx_vmwrite(VMCS_GUEST_CR3, __readcr3());
-    __vmx_vmwrite(VMCS_GUEST_CR4, __readcr4());
-    __vmx_vmwrite(VMCS_HOST_CR0, __readcr0());
-    __vmx_vmwrite(VMCS_HOST_CR3, __readcr3());
-    __vmx_vmwrite(VMCS_HOST_CR4, __readcr4());
-    __vmx_vmwrite(VMCS_GUEST_DR7, 0x400);
-    __vmx_vmwrite(VMCS_GUEST_RFLAGS, 2);
-    __vmx_vmwrite(VMCS_GUEST_RIP, (UINT64)code);
-    __vmx_vmwrite(VMCS_GUEST_RSP, (UINT64)host->stack);
-    return TRUE;
-}
-
 static VOID check_vmx(VOID (*check)(BOOLEAN condition, const CHAR16* text), volatile UINTN* timer_interrupts, volatile UINTN* non_maskable)
 {
     EFI_BOOT_SERVICES* boot = g_system->BootServices;
-    int features[4] = {0, 0, 0, 0};
-    __cpuid(features, 1);
-    const BOOLEAN present = (features[2] & 0x20) != 0;
-    // The firmware of a machine allows VMX and locks that. Where it has left the register open, the hypervisor does.
-    if (present && (__readmsr(0x3A) & 1) == 0)
+    VMX_HOST host;
+    const BOOLEAN on = start_vmx(&host);
+    check(on, L"the processor has VMX, its firmware has allowed it, and VMXON takes the processor into VMX operation");
+    if (!on)
     {
-        __writemsr(0x3A, __readmsr(0x3A) | 5);
+        return;
     }
-    const BOOLEAN allowed = present && (__readmsr(0x3A) & 5) == 5;
 
     EFI_PHYSICAL_ADDRESS pages = 0;
-    if (!allowed || boot->AllocatePages(AllocateAnyPages, EfiLoaderCode, 32, &pages) != EFI_SUCCESS)
+    if (boot->AllocatePages(AllocateAnyPages, EfiLoaderCode, 32, &pages) != EFI_SUCCESS)
     {
-        check(FALSE, L"the processor has VMX, its firmware has allowed it, and VMXON takes the processor into VMX operation");
+        check(FALSE, L"there is memory for a hypervisor");
+        stop_vmx(&host);
         return;
     }
     boot->SetMem((VOID*)pages, 32 * 0x1000, 0);
@@ -493,24 +286,8 @@ static VOID check_vmx(VOID (*check)(BOOLEAN condition, const CHAR16* text), vola
     UINT8* code = block + 0x3000;
     UINT64* nested = (UINT64*)(block + 0x4000);
     UINT64* test_page = (UINT64*)(block + 0xB000);
-    UINT8* descriptors = block + 0xC000;
-    UINT8* task = block + 0xD000;
     UINT64* areas = (UINT64*)(block + 0xE000);
 
-    // mov ax, cs; ret - mov ax, ss; ret - ltr cx; ret
-    static const UINT8 segments[] = {0x66, 0x8C, 0xC8, 0xC3, 0x66, 0x8C, 0xD0, 0xC3, 0x0F, 0x00, 0xD9, 0xC3};
-    // The entry into the guest. state[0] is the guest's RAX, in and out; state[1] says whether the guest has been
-    // entered before. The processor comes back at "back" on the stack it is entered from, and that the entry tells
-    // the control structure; where the entry is refused, the next instruction runs.
-    // push rbx, rbp, rsi, rdi, r12, r13, r14, r15, rcx; mov eax, 0x6C14; vmwrite rax, rsp; lea rdx, [back];
-    // mov eax, 0x6C16; vmwrite rax, rdx; mov rax, [rcx + 8]; test rax, rax; mov rax, [rcx]; jnz resume; vmlaunch;
-    // jmp refused; resume: vmresume; refused: pop rcx; mov eax, 1; jmp out; back: pop rcx; mov [rcx], rax;
-    // xor eax, eax; out: pop ...; ret
-    static const UINT8 enter[] = {0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x51, 0xB8, 0x14, 0x6C, 0x00,
-                                  0x00, 0x0F, 0x79, 0xC4, 0x48, 0x8D, 0x15, 0x24, 0x00, 0x00, 0x00, 0xB8, 0x16, 0x6C, 0x00, 0x00, 0x0F,
-                                  0x79, 0xC2, 0x48, 0x8B, 0x41, 0x08, 0x48, 0x85, 0xC0, 0x48, 0x8B, 0x01, 0x75, 0x05, 0x0F, 0x01, 0xC2,
-                                  0xEB, 0x03, 0x0F, 0x01, 0xC3, 0x59, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xEB, 0x06, 0x59, 0x48, 0x89, 0x01,
-                                  0x31, 0xC0, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D, 0x5B, 0xC3};
     // mov eax, 0x40000000; cpuid; vmcall; hlt
     static const UINT8 asks[] = {0xB8, 0x00, 0x00, 0x00, 0x40, 0x0F, 0xA2, 0x0F, 0x01, 0xC1, 0xF4};
     // ud2
@@ -522,58 +299,11 @@ static VOID check_vmx(VOID (*check)(BOOLEAN condition, const CHAR16* text), vola
     // jmp to itself
     static const UINT8 spins[] = {0xEB, 0xFE};
 
-    boot->CopyMem(code, (VOID*)segments, sizeof(segments));
-    UINT8* entry = code + 0x10;
     UINT8* guest = code + 0x80;
-    boot->CopyMem(entry, (VOID*)enter, sizeof(enter));
-    UINT64(EFIAPI * run)(UINT64*) = (UINT64(EFIAPI*)(UINT64*))entry;
+    UINT64(EFIAPI * run)(UINT64*) = host.run;
+    const DESCRIPTOR_TABLE firmware_interrupts = host.firmware_interrupts;
 
-    // A hypervisor's host needs a task register, which the firmware has none of: the descriptor table gets a task
-    // state segment behind what it has.
-    DESCRIPTOR_TABLE firmware_descriptors;
-    DESCRIPTOR_TABLE firmware_interrupts;
-    DESCRIPTOR_TABLE table;
-    _sgdt(&firmware_descriptors);
-    __sidt(&firmware_interrupts);
-    const UINT16 used = (UINT16)(firmware_descriptors.Limit + 1);
-    boot->CopyMem(descriptors, (VOID*)firmware_descriptors.Base, used);
-    const UINT64 task_base = (UINT64)task;
-    descriptors[used] = 0x67;
-    descriptors[used + 2] = (UINT8)task_base;
-    descriptors[used + 3] = (UINT8)(task_base >> 8);
-    descriptors[used + 4] = (UINT8)(task_base >> 16);
-    descriptors[used + 5] = 0x89;
-    descriptors[used + 7] = (UINT8)(task_base >> 24);
-    *(UINT32*)(descriptors + used + 8) = (UINT32)(task_base >> 32);
-    table.Limit = (UINT16)(used + 15);
-    table.Base = (UINT64)descriptors;
-    _lgdt(&table);
-    ((VOID(EFIAPI*)(UINT16))(code + 8))(used);
-
-    VMX_HOST host;
-    host.structure = (UINT64*)(block + 0x1000);
-    host.revision = (UINT32)__readmsr(0x480) & 0x7FFFFFFF;
-    host.true_controls = (BOOLEAN)((__readmsr(0x480) >> 55) & 1);
-    host.code_segment = ((UINT16(EFIAPI*)(void))code)();
-    host.data_segment = ((UINT16(EFIAPI*)(void))(code + 4))();
-    host.task_segment = used;
-    host.task_base = task_base;
-    host.stack = block + 0x3000;
-
-    __writecr0(__readcr0() | 0x20);
-    __writecr4(__readcr4() | 0x2000);
-    *(UINT32*)block = host.revision;
-    UINT64 region = (UINT64)block;
-    const BOOLEAN on = __vmx_on(&region) == 0;
-    check(on, L"the processor has VMX, its firmware has allowed it, and VMXON takes the processor into VMX operation");
-    if (!on)
-    {
-        _lgdt(&firmware_descriptors);
-        boot->FreePages(pages, 32);
-        return;
-    }
-
-    UINT64 state[2] = {0, 0};
+    UINT64* state = host.state;
     UINT64 value = 0;
     BOOLEAN made = prepare_vmx_guest(&host, guest, 0, 0, 0, 0);
     const BOOLEAN kept = __vmx_vmwrite(VMCS_GUEST_RSP, 0x1122334455667788ULL) == 0 && field(VMCS_GUEST_RSP) == 0x1122334455667788ULL;
@@ -1268,10 +998,7 @@ static VOID check_vmx(VOID (*check)(BOOLEAN condition, const CHAR16* text), vola
           L"the notification of posted interrupts does not take the processor out of the guest: the processor ends it, takes what "
           L"the descriptor has requested into the virtual APIC, and delivers that to the guest's handler");
 
-    __vmx_off();
-    __writecr4(__readcr4() & ~0x2000ULL);
-    _lgdt(&firmware_descriptors);
-    __lidt(&firmware_interrupts);
+    stop_vmx(&host);
     boot->FreePages(pages, 32);
 }
 

@@ -160,10 +160,7 @@ namespace sogen
         {
             this->pci_address = before;
         }
-        if (this->storage.placement_is_stale)
-        {
-            this->place_storage_registers();
-        }
+        this->place_registers();
         return value;
     }
 
@@ -214,9 +211,16 @@ namespace sogen
             return uefi::success;
         }
         constexpr uint64_t longest = uint64_t{1} << 54;
-        this->advance_clock(this->clock + std::min(delay, longest) * 100);
+        constexpr size_t most_looks = 1'000'000;
+        const auto until = this->clock + std::min(delay, longest);
+        auto found = false;
+        for (size_t i = 0; i < most_looks && !found && this->clock < until && !this->should_stop; ++i)
+        {
+            this->advance_clock_to_next_work(until);
+            found = looks();
+        }
         this->fire_due_timers();
-        const auto status = looks() ? uefi::success : uefi::timeout;
+        const auto status = found ? uefi::success : uefi::timeout;
         c.deferred = true;
         this->run_notifications({answer{status}});
         return status;

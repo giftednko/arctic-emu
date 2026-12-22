@@ -107,22 +107,18 @@ namespace sogen
         const auto add = [this](const std::string_view name, const uint8_t device, const uint8_t function, const uint16_t id,
                                 const uint8_t base_class, const uint8_t subclass, const uint8_t interface,
                                 const uint8_t header) -> pci_function& {
-            auto& entry = this->pci_functions.emplace_back();
-            entry.name = name;
-            entry.device = device;
-            entry.function = function;
-            const std::span<uint8_t> space{entry.space};
-            put(space, pci::vendor_id, pci::intel);
-            put(space, pci::device_id, id);
-            entry.space[pci::revision] = 2;
-            entry.space[pci::interface] = interface;
-            entry.space[pci::subclass] = subclass;
-            entry.space[pci::base_class] = base_class;
-            entry.space[pci::header_type] = header;
-            put(space, pci::subsystem_vendor, pci::intel);
-            put(space, pci::subsystem, id);
-            put(std::span<uint8_t>{entry.writable}, pci::command, pci::command_bits);
-            return entry;
+            return this->add_pci_function(name,
+                                          {.device = device,
+                                           .function = function,
+                                           .vendor = pci::intel,
+                                           .id = id,
+                                           .revision = 2,
+                                           .base_class = base_class,
+                                           .subclass = subclass,
+                                           .interface = interface,
+                                           .subsystem_vendor = pci::intel,
+                                           .subsystem = id},
+                                          header);
         };
 
         constexpr uint8_t multifunction = 0x80;
@@ -158,12 +154,7 @@ namespace sogen
         {
             return nullptr;
         }
-
-        const auto device = (address >> 11) & 0x1F;
-        const auto function = (address >> 8) & 7;
-        const auto found = std::ranges::find_if(
-            this->pci_functions, [&](const pci_function& entry) { return entry.device == device && entry.function == function; });
-        return found == this->pci_functions.end() ? nullptr : &*found;
+        return this->find_pci_function(static_cast<uint8_t>((address >> 11) & 0x1F), static_cast<uint8_t>((address >> 8) & 7));
     }
 
     namespace
@@ -292,7 +283,9 @@ namespace sogen
         }
         const auto placed = [function] {
             const std::span<const uint8_t> space{function->space};
-            return std::pair{get<uint16_t>(space, pci::command) & pci::memory_enabled, get<uint32_t>(space, pci::storage_base_register)};
+            constexpr uint16_t windows_enabled = pci::memory_enabled | pci::ports_enabled;
+            return std::pair{get<uint16_t>(space, pci::command) & windows_enabled,
+                             get<std::array<uint32_t, pci::base_registers>>(space, pci::first_base_register)};
         };
         const auto before = placed();
         for (size_t i = 0; i < size; ++i)
@@ -316,7 +309,14 @@ namespace sogen
                 this->emu.stop();
             }
             this->update_storage_interrupt();
+            return;
         }
+        if (placed() != before)
+        {
+            this->pci_placement_is_stale = true;
+            this->emu.stop();
+        }
+        this->update_pci_interrupts();
     }
 
     // --[ The SATA controller ]---------------------------------------------------------------------------------------
