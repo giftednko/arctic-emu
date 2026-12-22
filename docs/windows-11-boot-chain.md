@@ -47,7 +47,7 @@ What the firmware's machine has now, nearly all of it because some stage of Wind
 - a PCI bus behind ports `0xCF8`/`0xCFC` with a host bridge, an ISA bridge and an AHCI SATA controller;
 - a disk on that controller, which is a directory of the host: it is laid out as a GPT disk with one partition when the firmware starts - FAT32, or NTFS, which comes into this further down -, a file's sectors are read from the host when somebody reads them, and writes stay in memory;
 - a display: the Graphics Output Protocol over a frame buffer, which `--dump-screen` writes to a bitmap when the run is over;
-- a processor with VMX (Intel, the default) or SVM (`--processor amd`).
+- a processor with VMX (Intel, the default) or SVM (`--processor amd`). What follows is the Intel processor's boot; the same disk comes to the same desktop on the AMD one, with `hvax64.exe` for the hypervisor.
 
 ## The boot manager and the loader
 

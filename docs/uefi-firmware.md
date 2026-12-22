@@ -289,14 +289,10 @@ another, or against `Stall`, finds the frequencies they say they have.
 A hypervisor is a program like any other here - an EFI image, or what a boot loader starts - that takes the
 processor's virtualization for itself, and the machine's processor has it:
 
-- With `--processor amd`: SVM. The program sets the enable bit in EFER and the address of its host save area,
-  fills a virtual machine control block and enters its guest with `VMRUN`. The guest runs on the same processor,
-  behind the control block's intercepts, and comes back out with an exit code: for the instructions and the
-  exceptions the hypervisor asked for, for `VMMCALL`, for a nested page fault where the hypervisor's own page
-  tables for the guest have no page (nested paging, with the guest's address), and for an interrupt of the
-  machine, which the hypervisor's handler then gets. `VMLOAD`, `VMSAVE`, `STGI`, `CLGI` and `INVLPGA` are there,
-  the virtual interrupt and its task priority, the injection of an event on entry, and the address behind an
-  intercepted instruction (nRIP).
+- With `--processor amd`: SVM, of a processor of the Zen 4 generation. The program sets the enable bit in EFER and the
+  address of its host save area, fills a virtual machine control block and enters its guest with `VMRUN`. The guest
+  runs on the same processor, behind the control block's intercepts, and comes back out with an exit code. What there
+  is of it is below, under "SVM".
 - With the default processor, Intel's: VMX. The firmware has allowed it in the feature control register and locked
 that, as the firmware of a machine with virtualization switched on in its setup has. The program sets CR4.VMXE,
 enters VMX operation with `VMXON`, makes a control structure the current one (`VMCLEAR`, `VMPTRLD`), fills it with
@@ -354,8 +350,7 @@ What a hypervisor does with its guest beyond that:
   the hypervisor's descriptor into the virtual APIC and delivers what the guest lets in. Any other interrupt of the
   machine comes out with its vector.
 
-The capability registers (0x480 to 0x491) name this and no more. With SVM an exit during the delivery of an event
-names the event only where the hypervisor had handed it in. Not there, and not in them: a guest that is entered
+The capability registers (0x480 to 0x491) name this and no more. Not there, and not in them: a guest that is entered
 halted, shut down or waiting for its start (the activity states); page modification logging, the virtualization
 exception, the exit for a loop of `PAUSE`, a scale for the time stamp counter and execute rights by the guest's
 mode.
@@ -369,6 +364,51 @@ exception went "to the guest of the program's hypervisor" and that an interrupt 
 guest of the program's hypervisor" - whether the guest gets that one or the hypervisor takes the processor back
 for it is between the two -, with addresses as numbers, because the guest's memory lies behind page tables of the
 hypervisor that the firmware does not walk.
+
+### SVM
+
+The processor of `--processor amd` virtualizes as chapter 15 of the second volume of AMD's manual says. Leaf
+0x8000000A of CPUID names what it has beyond the first processors with SVM: nested paging, branch records of the
+guest's own, the lock of SVM, the address behind an intercepted instruction, a ratio for the time stamp counter, clean
+bits, the flush of one address space, the decode assists, the filter of `PAUSE` with its threshold, the virtual
+interrupt controller (AVIC), `VMLOAD` and `VMSAVE` of a guest's own, the guest's own global interrupt flag, the
+execute trap of the guest's mode, and virtual NMIs. For a guest of it that means:
+
+- `VMRUN` refuses what makes no sense, a state of the guest or a control, with the exit code -1, and takes the rest:
+  real mode with paging among it, and an instruction pointer nothing can be fetched from, which is the guest's first
+  exception. What `VMLOAD` and `VMSAVE` carry over is left to them.
+- Everything that can be intercepted comes out with the code and the details the manual has for it: the control and
+  debug registers with the register the instruction names, `INVLPG` with its address, `INT n` with its vector, `IN`
+  and `OUT` with the port, the size, the segment and the address behind them, by a map that is looked at for every
+  port of the access, `RDMSR` and `WRMSR` by theirs, a page fault with the bytes of its instruction, and a task switch
+  with the selector, its cause and its error code. Where one instruction has both an exception and an intercept, the
+  one comes that the manual puts first.
+- Whatever takes the guest out while an event is being delivered to it - an exception, a nested page fault, a task
+  switch, the shutdown - has the event with it, whether the hypervisor handed it in or it was the guest's own, so that
+  it can be handed in again. An event that is handed in may be any the manual allows.
+- Nested paging walks the hypervisor's tables in the hypervisor's paging mode, sets their accessed and dirty flags,
+  and tells of a fault what the access was, what was wrong, and whether it was the guest's own page tables that could
+  not be read. The guest has a page attribute table of its own then.
+- The virtual interrupt with its priority, the virtual masking of the machine's interrupts, and with them the task
+  priority; the global interrupt flag, which also holds back NMIs and the debug registers' breakpoints; virtual NMIs,
+  which wait for the `IRET` of the one before.
+- AVIC. The guest's accesses to its local APIC go to the backing page, and what a write does is done behind its
+  instruction: the task priority, the end of an interrupt, and the interrupts processors send each other, by the
+  tables of the physical and the logical identifiers. A register the processor does nothing with comes out before or
+  behind the access as the manual's table has it, and so does an interrupt for a processor of the guest that does not
+  run or is none. Requests in the backing page are delivered at `VMRUN`, and when the doorbell rings.
+- `SKINIT` starts a secure loader in its block of 64 KiB, on a processor as an INIT leaves it, with the global
+  interrupt flag off.
+- `RDPRU` reads the two counters of the clocks the processor was awake for (MPERF and APERF), and `MONITORX` and
+  `MWAITX` are there beside `MONITOR` and `MWAIT`; each has its intercept.
+
+Not there, and not in the leaf: encrypted guests (SEV and what is built on it), and with them the traps behind a write
+of EFER and of the control registers, which only those have; the check of supervisor shadow stacks in the nested
+tables, a guest's own speculation control, the virtual interrupt controller as an x2APIC, the sampling of instructions
+and the counters of performance as the guest's own, and the exit for a halted processor without work; and the
+instructions `INVLPGB`, `TLBSYNC` and `MCOMMIT`. The secure loader's image is not told to a TPM. An address space and
+the clean bits only say what may be remembered: nothing of a guest's translations is kept over a `VMRUN`, and every
+field of the control block is read each time.
 
 ## What the firmware notices
 
@@ -515,7 +555,9 @@ Windows that lives on a partition of NTFS, and some eighty-five billion instruct
 registers the packages its shell is made of, is some three hundred billion and ends with the power button. And
 that desktop is used: Windows' own driver finds the machine's keyboard and mouse, the pointer goes where the mouse
 is moved, a click with the right button opens the desktop's menu, and what is typed is typed - into the Run box
-that Windows+R opens, and into the command prompt started from there. What stood in the way is below in the order
+that Windows+R opens, and into the command prompt started from there. With `--processor amd` the same disk comes to
+the same desktop, after about as many instructions: the hypervisor is `hvax64.exe` then, and the kernel its guest
+under SVM with nested paging. What stood in the way is below, as the Intel processor met it, in the order
 it did; where Windows ends in a bug check, the screen it draws for that is on the display:
 
 - The Windows Boot Manager (`bootmgfw.efi`) starts, sets up its interrupt handlers, finds the disk it was started
@@ -694,19 +736,19 @@ firmware's services are gone by then - through the registers of the devices it t
 specific registers, the interrupts and the exceptions. The kernel's own data is not looked at, nor what the
 hypervisor keeps of its guest.
 
-The partition this was tried with is not part of Arctic: a directory with the boot manager, a store made as below,
-the `SYSTEM` hive of an installed Windows under `\windows\system32\config`, and from a Windows 11 of the same
-build `winload.efi`, the kernel with what it imports, the files of `System32\CodeIntegrity` with its active
-policies, the code pages, and `System32\drivers`; and for the hypervisor `hvloader.dll`, `hvix64.exe`,
-`kdstub.dll` and what else the loader reads with them. The hive and the files were not of one installation, which
-the loader takes as long as the hive names no driver it cannot do without. For the steps behind the boot disk the
-partition got, one after the other, `ntdll.dll` and `smss.exe`; under `System32\CatRoot` the catalogs of that
-Windows that list its drivers; the other hives of the installation the `SYSTEM` hive is from; all the files of
-`System32`, the fonts and the sorting tables of that Windows, with the catalogs that list them; the drivers the
-`SYSTEM` hive names under `System32\DriverStore\FileRepository`; and the manifests of that Windows'
-side-by-side store, with the winners in a copy of the `SOFTWARE` hive set to them - 40,000 files and 3.9 GiB in
-the end, on a machine of 3 GiB (`--memory 3072`). A run to where the services are up is some sixty-five billion
-instructions and twenty-five minutes.
+The partition this was tried with is not part of Arctic: a directory with the boot manager, a store made as below, the
+`SYSTEM` hive of an installed Windows under `\windows\system32\config`, and from a Windows 11 of the same build
+`winload.efi`, the kernel with what it imports, the files of `System32\CodeIntegrity` with its active policies, the
+code pages, and `System32\drivers`; and for the hypervisor `hvloader.dll`, `hvix64.exe` (`hvax64.exe` for the AMD
+processor), `kdstub.dll` and what else the loader reads with them. The hive and the files were not of one
+installation, which the loader takes as long as the hive names no driver it cannot do without. For the steps behind
+the boot disk the partition got, one after the other, `ntdll.dll` and `smss.exe`; under `System32\CatRoot` the
+catalogs of that Windows that list its drivers; the other hives of the installation the `SYSTEM` hive is from; all the
+files of `System32`, the fonts and the sorting tables of that Windows, with the catalogs that list them; the drivers
+the `SYSTEM` hive names under `System32\DriverStore\FileRepository`; and the manifests of that Windows' side-by-side
+store, with the winners in a copy of the `SOFTWARE` hive set to them - 40,000 files and 3.9 GiB in the end, on a
+machine of 3 GiB (`--memory 3072`). A run to where the services are up is some sixty-five billion instructions and
+twenty-five minutes.
 
 For the desktop it got more: the files of `\Windows` itself, `explorer.exe` among them, with its themes,
 wallpapers and cursors, `SystemResources`, `ShellExperiences`, `ShellComponents`, `SystemApps` and
@@ -762,6 +804,9 @@ by catalog.
 - `efi-test-child.efi` is the image the others load.
 - Each `efi-test-<subject>.efi` of `checks/` asks about one subject: the services, the images and their paths, the
   console, the files, the runtime services, the devices, the processor, and what a program must not be able to do.
+  Four of them are hypervisors for an AMD processor, `efi-test-svm.efi`, `-events`, `-memory` and `-avic`: what
+  `VMRUN` refuses, every intercept, every event and whatever breaks its delivery off, nested paging, the time, and the
+  virtual interrupt controller, 74 answers against the manual. On an Intel processor there is one: SVM is not there.
 - `efi-hook-sample.efi` does, harmlessly, what a boot program does to take hold of the next one: it replaces
   `LoadImage` and `ExitBootServices` with functions of its own that count their calls and pass them on, loads the
   child and writes into its code section before starting it, allocates runtime memory, writes a variable and

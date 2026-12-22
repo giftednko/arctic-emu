@@ -69,7 +69,7 @@ namespace sogen::unicorn
             // no AVX, and with it none of the VEX-coded extensions.
             explicit unicorn_x86_64_emulator(const x86_processor processor)
                 : unicorn_emulator(UC_ARCH_X86, UC_MODE_64,
-                                   processor == x86_processor::amd ? UC_CPU_X86_EPYC : UC_CPU_X86_PENTIUM_GOLD_G5400)
+                                   processor == x86_processor::amd ? UC_CPU_X86_EPYC_GENOA : UC_CPU_X86_PENTIUM_GOLD_G5400)
             {
                 this->enable_kernel_half();
             }

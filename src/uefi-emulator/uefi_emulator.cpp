@@ -2044,20 +2044,14 @@ namespace sogen
     {
         this->emu.hook_instruction(x86_hookable_instructions::syscall, [this](cpu_interface&, uint64_t) { return this->dispatch(); });
 
-        const auto read_counter = [this](const bool with_processor) {
+        const auto read_counter = [this](cpu_interface&, uint64_t) {
             const auto ticks = this->timestamp_counter();
             this->emu.reg(x86_register::rax, uint64_t{static_cast<uint32_t>(ticks)});
             this->emu.reg(x86_register::rdx, ticks >> 32);
-            if (with_processor)
-            {
-                this->emu.reg(x86_register::rcx, uint64_t{0});
-            }
             return instruction_hook_continuation::skip_instruction;
         };
-        this->emu.hook_instruction(x86_hookable_instructions::rdtsc,
-                                   [read_counter](cpu_interface&, uint64_t) { return read_counter(false); });
-        this->emu.hook_instruction(x86_hookable_instructions::rdtscp,
-                                   [read_counter](cpu_interface&, uint64_t) { return read_counter(true); });
+        this->emu.hook_instruction(x86_hookable_instructions::rdtsc, read_counter);
+        this->emu.hook_instruction(x86_hookable_instructions::rdtscp, read_counter);
 
         const auto take_exception = [this](const int raw_interrupt) {
             // An exception goes to the handler the program has for it. One it has none for ends the run.
