@@ -56,6 +56,12 @@ machines with EFI. The partition is read as FAT12, FAT16 or FAT32, whichever it 
 disk without partitions, a partition without a FAT file system and one without that program are each refused with
 what is missing. The machine has it as a drive with sectors of 512 bytes on its SATA controller, not as a CD.
 
+The file is the disk itself, sector for sector, or one a virtual machine keeps its disk in: a VHD or a VHDX, of a fixed
+size or one that grows with what is written, as Hyper-V and Windows make them. It too is only read, and `--dump-disk`
+writes the disk sector for sector. A file that has only what differs from another one, one with changes still in its log -
+it is in use, or was not closed in order - and one with sectors of 4096 bytes are refused with that reason, and so is a
+damaged one; of the parts that are there twice the second is taken where the first is not whole.
+
 The variables of the firmware last as long as the run. With `--variables <file>` those that are not volatile are
 read from the file at the start and written to it whenever one changes, and the file is made if it is not there: a
 second start finds the boot order, the keys of secure boot and what a system has stored, as it does on a PC.
@@ -1000,7 +1006,7 @@ gets another meaning and stays of the same type.
 - Of disks: the machine has one, and a CD is a drive to it, without the sectors of 2048 bytes a CD has. Every partition
   has a handle with Block I/O and its entry of the table, but the simple file system is on the one the machine starts
   from alone, and FAT is all the firmware reads: no ISO 9660, no UDF, no NTFS. The partitions inside an extended one are
-  not looked for.
+  not looked for. Of the files of virtual machines VMDK, VDI and QCOW2 are not read, and the log of a VHDX is not played back.
 - Of the boot manager: options lead to the partition the machine starts from and to a device that loads its program
   itself, as the network card does, and `OsRecovery####` and `Key####`
   are kept and not acted on. A reset leaves nothing of the memory, also a warm one, but the capsules a system has handed
@@ -1467,7 +1473,10 @@ partition table whole and with its first copy damaged, and a CD with and without
 FAT12 or FAT16 behind other data. From each the machine starts `efi-test-disk.efi`, which reads the table with a reader
 of its own and holds the paths, the descriptions and the sectors of all partitions to it, and `efi-test-files.efi`,
 which makes, grows, renames and deletes files and finds them again by the clusters of the volume; and the file with the
-image is byte for byte what it was.
+image is byte for byte what it was. The files of virtual machines are made there by their specifications too, with the
+blocks of the disk in the file from the last to the first, and leave the same disk behind as the plain image. And files
+that Windows wrote (`CreateVirtualDisk`; VHD and VHDX, fixed and growing, 100 MiB and 9 GiB with data on both sides of
+the fourth and the eighth) were read back sector for sector.
 
 The disk was also held to readers not written here: 7-Zip reads the partition table and the FAT32 volume of a
 dumped disk and extracts its files, long names and all, byte for byte as they are on the host, and the Windows

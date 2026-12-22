@@ -37,9 +37,9 @@ namespace sogen::uefi
         virtual_disk(const std::filesystem::path& directory, const guid& partition_id, bool data_partition = false,
                      uint64_t free_megabytes = 0, bool ntfs = false);
 
-        // A disk that is in a file, the whole of it, sector for sector: one that was written out here, so that what a system
-        // wrote to its disk in one run is there in the next, or that of another machine, a drive or a CD. The file is left as
-        // it is; what is written is kept in memory here too.
+        // A disk that is in a file, the whole of it, sector for sector or as a virtual machine keeps it: one that was written
+        // out here, so that what a system wrote to its disk in one run is there in the next, or that of another machine, a
+        // drive or a CD. The file is left as it is; what is written is kept in memory here too.
         explicit virtual_disk(const std::filesystem::path& image);
 
         uint64_t sectors() const
@@ -87,6 +87,8 @@ namespace sogen::uefi
         {
             std::filesystem::path host{};
             uint64_t size{};
+            // Where in the file it begins.
+            uint64_t offset{};
         };
 
         uint64_t sectors_{};

@@ -1,4 +1,5 @@
 #include "uefi_disk.hpp"
+#include "uefi_disk_files.hpp"
 #include "uefi_fingerprint.hpp"
 #include "uefi_internal.hpp"
 #include "uefi_ntfs.hpp"
@@ -60,6 +61,18 @@ namespace sogen::uefi
             stream.seekg(static_cast<std::streamoff>(offset));
             stream.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
             return stream.good() && stream.gcount() == static_cast<std::streamsize>(data.size());
+        }
+
+        // A file that is the disk, sector for sector.
+        disk_layout layout_of_sectors(const std::filesystem::path& file)
+        {
+            std::error_code error{};
+            const auto size = std::filesystem::file_size(openable(file), error);
+            if (error || size == 0 || size % sector_bytes != 0)
+            {
+                throw std::runtime_error(utf8_path_string(file) + " is no image of a disk");
+            }
+            return {.sectors = size / sector_bytes, .stretches = {{.size = size}}};
         }
 
         std::vector<node> scan(const std::filesystem::path& directory, size_t& count)
@@ -412,14 +425,12 @@ namespace sogen::uefi
 
     virtual_disk::virtual_disk(const std::filesystem::path& image)
     {
-        std::error_code error{};
-        const auto size = std::filesystem::file_size(openable(image), error);
-        if (error || size % sector_bytes != 0)
+        const auto layout = is_virtual_disk_file(image) ? read_virtual_disk_file(image) : layout_of_sectors(image);
+        this->sectors_ = layout.sectors;
+        for (const auto& [sector, offset, size] : layout.stretches)
         {
-            throw std::runtime_error(utf8_path_string(image) + " is no image of a disk");
+            this->files_.emplace_hint(this->files_.end(), sector, file_extent{.host = openable(image), .size = size, .offset = offset});
         }
-        this->sectors_ = size / sector_bytes;
-        this->files_.emplace(0, file_extent{.host = openable(image), .size = size});
         this->find_partitions();
         if (this->partitions_.empty())
         {
@@ -463,7 +474,7 @@ namespace sogen::uefi
             --file;
             const auto offset = (sector - file->first) * sector_bytes;
             if (offset < file->second.size &&
-                !read_host(file->second.host, offset,
+                !read_host(file->second.host, file->second.offset + offset,
                            data.first(static_cast<size_t>(std::min<uint64_t>(sector_bytes, file->second.size - offset)))))
             {
                 this->unreadable_ = file->second.host;
@@ -499,7 +510,7 @@ namespace sogen::uefi
                     const auto run = std::min(unwritten, file_sectors);
                     const auto target = data.subspan(static_cast<size_t>(i * sector_bytes), static_cast<size_t>(run * sector_bytes));
                     std::ranges::fill(target, std::byte{});
-                    if (!read_host(file->second.host, offset,
+                    if (!read_host(file->second.host, file->second.offset + offset,
                                    target.first(static_cast<size_t>(std::min<uint64_t>(target.size(), file->second.size - offset)))))
                     {
                         this->unreadable_ = file->second.host;
@@ -528,26 +539,32 @@ namespace sogen::uefi
             result.add(sector);
             result.add(std::span<const std::byte>{made});
         }
+        const std::filesystem::path* last{};
         for (const auto& [sector, file] : this->files_)
         {
-            std::error_code error{};
             result.add(sector);
             result.add(file.size);
-            result.add(static_cast<int64_t>(std::filesystem::last_write_time(openable(file.host), error).time_since_epoch().count()));
+            if (!last || *last != file.host)
+            {
+                std::error_code error{};
+                result.add(static_cast<int64_t>(std::filesystem::last_write_time(openable(file.host), error).time_since_epoch().count()));
+                last = &file.host;
+            }
         }
 
         // A disk image is a single file, and too large to be read whole.
-        if (this->made_.empty())
+        if (this->made_.empty() && last)
         {
             constexpr uint64_t samples = 64;
-            std::vector<std::byte> content(static_cast<size_t>(std::min<uint64_t>(0x10000, this->sectors_ * sector_bytes)));
-            const auto last = this->sectors_ - content.size() / sector_bytes;
+            std::error_code error{};
+            const auto sectors = std::filesystem::file_size(openable(*last), error) / sector_bytes;
+            std::vector<std::byte> content(static_cast<size_t>(std::min<uint64_t>(0x10000, sectors * sector_bytes)));
+            const auto furthest = sectors - content.size() / sector_bytes;
             for (uint64_t i = 0; i < samples; ++i)
             {
-                const auto& image = this->files_.begin()->second;
-                if (!read_host(image.host, last * i / (samples - 1) * sector_bytes, content))
+                if (error || !read_host(*last, furthest * i / (samples - 1) * sector_bytes, content))
                 {
-                    throw std::runtime_error("The disk image " + utf8_path_string(image.host) + " cannot be read");
+                    throw std::runtime_error("The disk image " + utf8_path_string(*last) + " cannot be read");
                 }
                 result.add(std::span<const std::byte>{content});
             }
@@ -627,16 +644,23 @@ namespace sogen
 {
     bool is_disk_image(const std::filesystem::path& file)
     {
-        std::error_code error{};
-        const auto size = std::filesystem::file_size(uefi::openable(file), error);
+        // One of a virtual machine that cannot be used is a disk all the same, and whoever starts from it is told why.
+        if (uefi::is_virtual_disk_file(file))
+        {
+            return true;
+        }
         std::array<std::byte, 2> head{};
-        if (error || size % uefi::sector_bytes != 0 || size == 0 || !uefi::read_host(file, 0, head) ||
-            std::memcmp(head.data(), "MZ", head.size()) == 0)
+        if (!uefi::read_host(file, 0, head) || std::memcmp(head.data(), "MZ", head.size()) == 0)
         {
             return false;
         }
-        return !uefi::read_partitions(size / uefi::sector_bytes, [&](const uint64_t sector, const std::span<std::byte> data) {
-                    return sector < size / uefi::sector_bytes && uefi::read_host(file, sector * uefi::sector_bytes, data);
-                }).empty();
+        try
+        {
+            return !uefi::virtual_disk{file}.partitions().empty();
+        }
+        catch (const std::runtime_error&)
+        {
+            return false;
+        }
     }
 }

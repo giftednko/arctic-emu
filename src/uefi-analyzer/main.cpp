@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <uefi_emulator.hpp>
+#include <utils/string.hpp>
 #include <backend_selection.hpp>
 #include <posix_file_system.hpp>
 
@@ -607,6 +608,13 @@ namespace sogen
             }
 
             const auto file = path_from_utf8(argument);
+            // What stands behind a program of Windows is for that program.
+            constexpr std::string_view windows_program{".exe"};
+            const auto end = argument.substr(argument.size() - std::min(argument.size(), windows_program.size()));
+            if (utils::string::to_lower(std::string{end}) == windows_program && !is_efi_image(file))
+            {
+                return false;
+            }
             if (!argument.starts_with("-") && (is_efi_image(file) || is_windows_boot_application(file) || is_disk_image(file)))
             {
                 return true;
