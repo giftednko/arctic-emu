@@ -76,7 +76,11 @@ static void reg_reset(struct uc_struct *uc)
 
     memset(&env->ldt, 0, sizeof(env->ldt));
     memset(&env->gdt, 0, sizeof(env->gdt));
+    // Sogen: a processor has a task register behind its reset too (Intel SDM
+    // volume 3, 9.1.1): a busy one, present, at address 0.
     memset(&env->tr, 0, sizeof(env->tr));
+    env->tr.limit = 0xffff;
+    env->tr.flags = DESC_P_MASK | (11 << DESC_TYPE_SHIFT);
     memset(&env->idt, 0, sizeof(env->idt));
 
     env->eip = 0;

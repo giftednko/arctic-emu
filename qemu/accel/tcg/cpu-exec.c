@@ -451,8 +451,9 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
 #if defined(TARGET_X86_64)
         // Sogen: the hook delivered the exception, as do_interrupt would have.
         // Without this, the next contributory exception escalates to a double
-        // fault.
-        if (catched) {
+        // fault. One the processor is asked to deliver is not delivered yet: a
+        // fault on the way is the second of the two.
+        if (catched && !uc->x86_deliver_exception) {
             env->old_exception = -1;
         }
         // Sogen: a hook asked the processor to deliver the exception itself

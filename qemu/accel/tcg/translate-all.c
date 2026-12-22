@@ -1180,6 +1180,23 @@ static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t l
     tb_invalidate_phys_range(uc, start, end);
 }
 
+static void uc_invalidate_memory(struct uc_struct *uc, MemoryRegion *mr,
+                                 uint64_t offset, uint64_t len)
+{
+    const ram_addr_t start = memory_region_get_ram_addr(mr) + offset;
+    const ram_addr_t end = start + len;
+    ram_addr_t page;
+
+    for (page = start & TARGET_PAGE_MASK; page < end; page += TARGET_PAGE_SIZE) {
+        PageDesc *pd = page_find(uc, page >> TARGET_PAGE_BITS);
+
+        if (pd && pd->first_tb) {
+            tb_invalidate_phys_range(uc, start, end);
+            return;
+        }
+    }
+}
+
 static uc_err uc_gen_tb(struct uc_struct *uc, uint64_t addr, uc_tb *out_tb) 
 {
     TranslationBlock *tb;
@@ -1259,6 +1276,7 @@ void tcg_exec_init(struct uc_struct *uc, uint32_t tb_size)
     uc->l1_map = g_malloc0(sizeof(void *) * V_L1_MAX_SIZE);
     /* Invalidate / Cache TBs */
     uc->uc_invalidate_tb = uc_invalidate_tb;
+    uc->uc_invalidate_memory = uc_invalidate_memory;
     uc->uc_gen_tb = uc_gen_tb;
     uc->tb_flush = uc_tb_flush;
 

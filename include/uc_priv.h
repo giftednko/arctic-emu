@@ -150,6 +150,10 @@ typedef void (*uc_tcg_flush_tlb_pages)(struct uc_struct *uc, uint64_t address,
                                        uint64_t size);
 
 // Invalidate the TB at given address
+// Sogen: a part of a region of memory has other contents, or may not be run
+// any more: what was translated from it goes.
+typedef void (*uc_invalidate_memory_t)(struct uc_struct *uc, MemoryRegion *mr,
+                                       uint64_t offset, uint64_t len);
 typedef void (*uc_invalidate_tb_t)(struct uc_struct *uc, uint64_t start,
                                    size_t len);
 
@@ -319,6 +323,7 @@ struct uc_struct {
     uc_tcg_flush_tlb tcg_flush_tlb;
     uc_tcg_flush_tlb_pages tcg_flush_tlb_pages;
     uc_invalidate_tb_t uc_invalidate_tb;
+    uc_invalidate_memory_t uc_invalidate_memory;
     uc_gen_tb_t uc_gen_tb;
     uc_tb_flush_t tb_flush;
     uc_add_inline_hook_t add_inline_hook;

@@ -1663,6 +1663,8 @@ static MemTxResult flatview_write_continue(struct uc_struct *uc, FlatView *fv, h
             /* RAM case */
             ram_ptr = qemu_ram_ptr_length(fv->root->uc, mr->ram_block, addr1, &l, false);
             memcpy(ram_ptr, buf, l);
+            // Sogen: the host and its devices write code too.
+            fv->root->uc->uc_invalidate_memory(fv->root->uc, mr, addr1, l);
         }
 
         if (release_lock) {

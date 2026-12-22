@@ -1828,6 +1828,7 @@ uc_err uc_mem_protect(struct uc_struct *uc, uint64_t address, uint64_t size,
             if (((mr->perms & UC_PROT_EXEC) != 0) &&
                 ((perms & UC_PROT_EXEC) == 0)) {
                 remove_exec = true;
+                uc->uc_invalidate_memory(uc, mr, addr - mr->addr, len);
             }
             mr->perms = perms;
             // no page of the range keeps permissions of its own
@@ -2061,6 +2062,9 @@ uc_err uc_mem_protect_pages(struct uc_struct *uc, uint64_t address,
             mr->page_perms = g_malloc(pages);
             memset(mr->page_perms, (int)mr->perms, pages);
             mr->page_perms_shift = (uint8_t)shift;
+        }
+        if ((perms & UC_PROT_EXEC) == 0) {
+            uc->uc_invalidate_memory(uc, mr, addr - mr->addr, len);
         }
         memset(mr->page_perms + ((addr - mr->addr) >> shift), (int)perms,
                len >> shift);

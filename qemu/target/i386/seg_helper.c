@@ -139,7 +139,6 @@ static inline void get_ss_esp_from_tss(CPUX86State *env, uint32_t *ss_ptr,
                                        uint32_t *esp_ptr, int dpl,
                                        uintptr_t retaddr)
 {
-    X86CPU *cpu = env_archcpu(env);
     int type, index, shift;
 
 #if 0
@@ -157,11 +156,13 @@ static inline void get_ss_esp_from_tss(CPUX86State *env, uint32_t *ss_ptr,
 #endif
 
     if (!(env->tr.flags & DESC_P_MASK)) {
-        cpu_abort(CPU(cpu), "invalid tss");
+        raise_exception_err_ra(env, EXCP0A_TSS, env->tr.selector & 0xfffc,
+                               retaddr);
     }
     type = (env->tr.flags >> DESC_TYPE_SHIFT) & 0xf;
-    if ((type & 7) != 1) {
-        cpu_abort(CPU(cpu), "invalid tss type");
+    if ((type & 5) != 1) {
+        raise_exception_err_ra(env, EXCP0A_TSS, env->tr.selector & 0xfffc,
+                               retaddr);
     }
     shift = type >> 3;
     index = (dpl * 4 + 2) << shift;
@@ -878,7 +879,6 @@ static void do_interrupt_protected(CPUX86State *env, int intno, int is_int,
 
 static inline target_ulong get_rsp_from_tss(CPUX86State *env, int level)
 {
-    X86CPU *cpu = env_archcpu(env);
     int index;
 
 #if 0
@@ -887,7 +887,7 @@ static inline target_ulong get_rsp_from_tss(CPUX86State *env, int level)
 #endif
 
     if (!(env->tr.flags & DESC_P_MASK)) {
-        cpu_abort(CPU(cpu), "invalid tss");
+        raise_exception_err(env, EXCP0A_TSS, env->tr.selector & 0xfffc);
     }
     index = 8 * level + 4;
     if ((index + 7) > env->tr.limit) {
