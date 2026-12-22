@@ -519,14 +519,15 @@ static bool exit_of_instruction(uint32_t reason)
 
 /*
  * The resume flag as the exit saves it (27.3.3). An instruction the host asked
- * for has it clear. A fault, and an access the host's tables did not let
- * through, is met again when the guest goes on, and has it set, as the image a
- * fault pushes has it; what comes between two instructions leaves it.
+ * for has it clear. An event the host asked for has it as the image has it
+ * that would have been pushed. An access the host's tables did not let through
+ * is met again when the guest goes on, and has it set, but on the way of an
+ * event, whose image has it already (do_interrupt_all).
  */
 static uint32_t vmx_saved_flags(CPUX86State *env, uint32_t reason)
 {
     uint32_t flags = cpu_compute_eflags(env);
-    uint32_t event = env->vmx.vectoring_info;
+    uint32_t event = env->vmx.exit_intr_info;
     bool of_access = reason == REASON_APIC_ACCESS || reason == REASON_EPT_VIOLATION || reason == REASON_EPT_MISCONFIGURATION ||
                      reason == REASON_PML_FULL;
 
@@ -534,14 +535,10 @@ static uint32_t vmx_saved_flags(CPUX86State *env, uint32_t reason)
         return flags & ~RF_MASK;
     }
     if (reason == REASON_EXCEPTION) {
-        event = env->vmx.exit_intr_info;
-    } else if (of_access && !(event & EVENT_VALID)) {
-        return flags | RF_MASK;
+        return (flags & ~RF_MASK) | x86_pushed_resume_flag(env, event & 0xFF, EVENT_KIND(event) > KIND_EXCEPTION,
+                                                           EVENT_KIND(event) == KIND_NMI);
     }
-    if ((event & EVENT_VALID) && EVENT_KIND(event) == KIND_EXCEPTION && (event & 0xFF) != EXCP01_DB) {
-        return flags | RF_MASK;
-    }
-    return flags;
+    return of_access && !vmx_delivering(env) ? flags | RF_MASK : flags;
 }
 
 static bool vmx_behind_mov_ss(CPUX86State *env)
@@ -759,18 +756,19 @@ static bool error_code_of(int vector)
     return vector == EXCP08_DBLE || (vector >= EXCP0A_TSS && vector <= EXCP0E_PAGE) || vector == EXCP11_ALGN;
 }
 
-static uint32_t delivery_kind(int vector, int is_int, uint32_t length, int is_hw)
+static uint32_t delivery_kind(int vector, int is_int, int is_hw)
 {
     if (is_hw) {
         return vector == EXCP02_NMI ? KIND_NMI : KIND_INTERRUPT;
     }
-    if (!is_int) {
+    switch (is_int) {
+    case X86_SOFTWARE_INTERRUPT:
+        return KIND_SOFTWARE_INTERRUPT;
+    case X86_SOFTWARE_EXCEPTION:
+        return KIND_SOFTWARE_EXCEPTION;
+    default:
         return KIND_EXCEPTION;
     }
-    /* INT3 and INTO are exceptions of the program's making; INT n with the
-       same vector is an interrupt of it, and two bytes long. */
-    return length == 1 && (vector == EXCP03_INT3 || vector == EXCP04_INTO) ? KIND_SOFTWARE_EXCEPTION
-                                                                           : KIND_SOFTWARE_INTERRUPT;
 }
 
 /* The processor begins to deliver an interrupt or an exception to the guest,
@@ -780,7 +778,7 @@ static uint32_t delivery_kind(int vector, int is_int, uint32_t length, int is_hw
 void vmx_begin_delivery(CPUX86State *env, int vector, int is_int, int error_code, target_ulong next_eip, int is_hw)
 {
     uint32_t length = is_int ? (uint32_t)(next_eip - env->eip) : 0;
-    uint32_t kind = delivery_kind(vector, is_int, length, is_hw);
+    uint32_t kind = delivery_kind(vector, is_int, is_hw);
     bool with_error;
 
     if (env->vmx.injected) {
@@ -1594,12 +1592,10 @@ void helper_vmx_random(CPUX86State *env, int seed, int info)
 }
 
 /* INT3 and INTO are exceptions of the program's making, which the host can
-   ask for as it asks for the others. INT n is not: an instruction of two
-   bytes, where those two have one. */
+   ask for as it asks for the others. INT n with their vectors is not. */
 void vmx_check_software_exception(CPUX86State *env, int vector, int length)
 {
-    if ((vector == EXCP03_INT3 || vector == EXCP04_INTO) && length == 1 &&
-        (env->vmx.exception_bitmap & (1U << vector))) {
+    if (env->vmx.exception_bitmap & (1U << vector)) {
         env->vmx.exit_intr_info = EVENT_VALID | (KIND_SOFTWARE_EXCEPTION << 8) | (uint32_t)vector;
         vmx_leave(env, REASON_EXCEPTION, 0, (uint32_t)length);
     }
@@ -2090,21 +2086,22 @@ static bool apic_register_virtual(uint32_t offset, bool write)
 
 /* Whether an access to the page of the APIC is one to the virtual APIC: of
    at most four bytes within a register, by a guest whose host shadows the
-   task priority, and to a register the host's settings give it. */
+   task priority, and to a register the host's settings give it. Where the
+   host does not virtualize the APIC's registers it is one that begins with
+   the first byte of the task priority or, for a write whose interrupts are
+   virtual, of the registers that end and send them. */
 static bool apic_access_virtual(CPUX86State *env, uint32_t offset, uint32_t size, MMUAccessType access_type)
 {
-    uint32_t place = offset & ~0xFU;
+    bool write = access_type == MMU_DATA_STORE;
 
     if (!(env->vmx.proc & PROC_TPR_SHADOW) || access_type == MMU_INST_FETCH || (offset & 0xF) + size > 4) {
         return false;
     }
     if (env->vmx.proc2 & PROC2_APIC_REGISTERS) {
-        return apic_register_virtual(place, access_type == MMU_DATA_STORE);
+        return apic_register_virtual(offset & ~0xFU, write);
     }
-    if (env->vmx.proc2 & PROC2_VIRTUAL_INTERRUPTS) {
-        return place == VIRTUAL_TPR || place == VIRTUAL_EOI || place == VIRTUAL_ICR;
-    }
-    return place == VIRTUAL_TPR;
+    return offset == VIRTUAL_TPR ||
+           (write && (env->vmx.proc2 & PROC2_VIRTUAL_INTERRUPTS) && (offset == VIRTUAL_EOI || offset == VIRTUAL_ICR));
 }
 
 /*
@@ -2484,7 +2481,7 @@ static bool vpid_descriptor_fits(uint64_t type, uint64_t vpid, uint64_t address)
     if (type > 3 || (vpid >> 16)) {
         return false;
     }
-    return type == 2 || (vpid && (type != 0 || vmx_canonical(address)));
+    return type == 2 || (vpid && (type != 0 || x86_canonical(address)));
 }
 
 /* INVEPT and INVVPID: what they throw away of the translations the processor
@@ -2707,7 +2704,9 @@ static void vmx_inject(CPUX86State *env, uint32_t event)
     }
     cs->exception_index = vector;
     env->error_code = (event & EVENT_ERROR_CODE) ? (int)vmcs_get(env, F_ENTRY_EXCEPTION_ERROR) : 0;
-    env->exception_is_int = kind == KIND_SOFTWARE_INTERRUPT || kind == KIND_SOFTWARE_EXCEPTION;
+    env->exception_is_int = kind == KIND_SOFTWARE_INTERRUPT   ? X86_SOFTWARE_INTERRUPT
+                            : kind == KIND_SOFTWARE_EXCEPTION ? X86_SOFTWARE_EXCEPTION
+                                                              : 0;
     env->exception_next_eip = env->eip + length;
     if (kind == KIND_PRIVILEGED_SOFTWARE_EXCEPTION) {
         env->eip += length;
@@ -2734,7 +2733,9 @@ static void vmx_entry_fails(CPUX86State *env, uint32_t reason, uint64_t qualific
 static void vmx_entry_refused(CPUX86State *env)
 {
     env->hflags &= ~HF_INHIBIT_IRQ_MASK;
-    helper_rechecking_single_step(env);
+    if (env->eflags & TF_MASK) {
+        helper_single_step(env);
+    }
 }
 
 static bool vmx_entry_checks(CPUX86State *env, const VMXControls *controls, bool resume, bool behind_mov_ss)

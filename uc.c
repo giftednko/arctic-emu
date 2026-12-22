@@ -1063,6 +1063,22 @@ static void hook_count_cb(struct uc_struct *uc, uint64_t address, uint32_t size,
     }
 }
 
+bool uc_count_unfetched(uc_engine *uc)
+{
+    if (!uc->count_hook) {
+        return false;
+    }
+    if (uc->stop_request) {
+        return true;
+    }
+    hook_count_cb(uc, 0, 0, NULL);
+    if (!uc->stop_request) {
+        return false;
+    }
+    uc->emu_counted--;
+    return true;
+}
+
 static void clear_deleted_hooks(uc_engine *uc)
 {
     struct list_item *cur;

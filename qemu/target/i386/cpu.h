@@ -1505,6 +1505,9 @@ typedef struct CPUX86State {
     uint64_t last_branch_to;
     uint64_t last_int_from;
     uint64_t last_int_to;
+    /* Sogen: the instruction that runs under the trap flag has branched
+       (DebugCtl.BTF, helper_single_step). */
+    bool branch_taken;
 
     /* Sogen: what the processor has slept, by its time stamp counter, and what
        WRMSR has made of the two counters of the clocks it has not
@@ -2281,8 +2284,15 @@ void QEMU_NORETURN raise_exception_err_ra(CPUX86State *env, int exception_index,
 void QEMU_NORETURN raise_interrupt(CPUX86State *nenv, int intno, int is_int,
                                    int error_code, int next_eip_addend);
 
+/* Sogen: what is_int says of an event an instruction asks for: INT n raises an
+   interrupt, INT3 and INTO raise an exception. */
+#define X86_SOFTWARE_INTERRUPT 1
+#define X86_SOFTWARE_EXCEPTION 2
+
 bool x86_exception_has_error_code(int vector);
 int x86_exception_in_flight(int vector);
+uint32_t x86_pushed_resume_flag(CPUX86State *env, int vector, int is_int,
+                                int is_hw);
 
 /* cc_helper.c */
 extern const uint8_t parity_table[256];
@@ -2442,7 +2452,8 @@ bool svm_write_msr(CPUX86State *env, uint32_t index, uint64_t value,
                    uintptr_t retaddr);
 void svm_check_efer_write(CPUX86State *env, uint64_t value, uintptr_t retaddr);
 bool svm_monitor_waits(CPUX86State *env);
-void x86_record_interrupt(CPUX86State *env, int vector, target_ulong from);
+void x86_record_interrupt(CPUX86State *env, int vector, bool exception,
+                          target_ulong from);
 
 /* vmx_helper.c */
 /* Sogen: the exit of a VMX guest travels as an exception index as that of an
@@ -2530,6 +2541,14 @@ bool x86_load_state(struct uc_struct *uc, const void *state, size_t size);
 /* bpt_helper.c */
 uint8_t x86_breakpoints(const CPUX86State *env);
 void x86_set_breakpoints(CPUX86State *env, uint8_t wanted);
+
+/* An address of 64-bit code as four levels of page tables have it. */
+static inline bool x86_canonical(uint64_t address)
+{
+    int64_t high = (int64_t)address >> 47;
+
+    return high == 0 || high == -1;
+}
 
 /* seg_helper.c */
 void do_interrupt_x86_hardirq(CPUX86State *env, int intno, int is_hw);

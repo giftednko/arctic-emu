@@ -609,6 +609,13 @@ static inline uc_err break_translation_loop(uc_engine *uc)
     return UC_ERR_OK;
 }
 
+// Sogen: counts an instruction that raises its exception before it could be
+// decoded - it cannot be fetched, or has a breakpoint on it - and so never came
+// to the hook that counts. A program whose handler begins with one would
+// otherwise take exceptions for ever in no time at all. Returns true where the
+// run ends in front of the instruction.
+bool uc_count_unfetched(uc_engine *uc);
+
 static inline void revert_uc_emu_stop(uc_engine *uc)
 {
     uc->stop_request = 0;

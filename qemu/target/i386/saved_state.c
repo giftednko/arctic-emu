@@ -16,7 +16,7 @@
 #include "uc_priv.h"
 
 /* To be raised when a field gets another meaning in the same place. */
-#define SAVED_STATE_VERSION 3
+#define SAVED_STATE_VERSION 4
 
 struct piece {
     size_t offset;

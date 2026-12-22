@@ -537,6 +537,7 @@ void helper_svm_check_dr(CPUX86State *env, int reg, int write, int gpr, target_u
         raise_exception_ra(env, EXCP06_ILLOP, retaddr);
     }
     if (env->dr[7] & DR7_GD) {
+        env->eflags |= RF_MASK;
         env->dr[6] |= DR6_BD;
         cpu_x86_update_dr7(env, env->dr[7] & ~(target_ulong)DR7_GD);
         raise_exception_ra(env, EXCP01_DB, retaddr);
@@ -790,6 +791,7 @@ void svm_begin_delivery(CPUX86State *env, int vector, int is_int, int error_code
 
     env->monitor_armed = false;
     if (env->svm.event_injected) {
+        env->svm.event_injected = false;
         return;
     }
     env->svm.event = SVM_EVTINJ_VALID | type | (with_error ? SVM_EVTINJ_VALID_ERR : 0) | (uint32_t)vector;
@@ -800,7 +802,6 @@ void svm_end_delivery(CPUX86State *env)
 {
     env->svm.event = 0;
     env->svm.event_error = 0;
-    env->svm.event_injected = false;
     env->svm.event_interrupt = false;
     env->hflags &= ~HF_INHIBIT_IRQ_MASK;
 }
@@ -1439,7 +1440,7 @@ static void svm_enter_host(CPUX86State *env)
     if (svm_pages_by_pae(env) && !svm_pdpes_fit(env, env->cr[3])) {
         x86_shut_down(env);
         cs->exception_index = EXCP_HLT;
-    } else if (env->eflags & TF_MASK) {
+    } else if ((env->eflags & TF_MASK) && !(env->debugctl & DEBUGCTL_BTF)) {
         env->dr[6] |= DR6_BS;
         cs->exception_index = EXCP01_DB;
     } else if (!svm_rip_fits(env)) {
@@ -1973,18 +1974,20 @@ bool svm_write_msr(CPUX86State *env, uint32_t index, uint64_t value, uintptr_t r
 
 /* An interrupt or an exception is a transfer of control that is recorded as
    branches are: the last branch before it is kept, but by a debug or a
-   machine check exception, and the first of these ends the recording
-   (13.1.6.1). */
-void x86_record_interrupt(CPUX86State *env, int vector, target_ulong from)
+   machine check exception, and the first of these ends the recording and the
+   steps from branch to branch (13.1.6). An interrupt that has the vector of
+   one of them is not that exception. */
+void x86_record_interrupt(CPUX86State *env, int vector, bool exception,
+                          target_ulong from)
 {
+    if (exception && vector == EXCP01_DB) {
+        svm_update_debugctl(env, env->debugctl & ~(DEBUGCTL_LBR | DEBUGCTL_BTF));
+        return;
+    }
     if (!(env->hflags & HF_LBR_MASK)) {
         return;
     }
-    if (vector == EXCP01_DB) {
-        svm_update_debugctl(env, env->debugctl & ~DEBUGCTL_LBR);
-        return;
-    }
-    if (vector != EXCP12_MCHK) {
+    if (!exception || vector != EXCP12_MCHK) {
         env->last_int_from = env->last_branch_from;
         env->last_int_to = env->last_branch_to;
     }

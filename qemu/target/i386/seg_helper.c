@@ -71,6 +71,10 @@
 #define cpu_stl_kernel(e, p, v)  cpu_stl_kernel_ra(e, p, v, 0)
 #define cpu_stq_kernel(e, p, v)  cpu_stq_kernel_ra(e, p, v, 0)
 
+/* Sogen: what an image of 16 bits loads of the flags. It has no resume flag,
+   and leaves none. */
+#define FLAGS_OF_16_BITS (0xffff | RF_MASK)
+
 /* return non zero if error */
 static inline int load_segment_ra(CPUX86State *env, uint32_t *e1_ptr,
                                uint32_t *e2_ptr, int selector,
@@ -460,7 +464,7 @@ static void switch_tss_ra(CPUX86State *env, int tss_selector,
     eflags_mask = TF_MASK | AC_MASK | ID_MASK |
         IF_MASK | IOPL_MASK | VM_MASK | RF_MASK | NT_MASK;
     if (!(type & 8)) {
-        eflags_mask &= 0xffff;
+        eflags_mask &= FLAGS_OF_16_BITS;
     }
     cpu_load_eflags(env, new_eflags, eflags_mask);
     /* XXX: what to do in 16 bit case? */
@@ -556,12 +560,13 @@ static inline unsigned int get_sp_mask(unsigned int e2)
 }
 
 /* Sogen: an event an SVM host hands its guest has an error code where the host
-   says so, and any other where the exception has one. The exceptions behind
-   the alignment check have none on a processor with VMX, whose control-flow
-   enforcement would bring the first of them. */
+   says so, and any other where the exception has one; svm_begin_delivery has
+   seen to that. The exceptions behind the alignment check have none on a
+   processor with VMX, whose control-flow enforcement would bring the first of
+   them. */
 static int exception_has_error_code(CPUX86State *env, int intno)
 {
-    if (env->svm.event_injected) {
+    if (svm_in_guest(env)) {
         return (env->svm.event & SVM_EVTINJ_VALID_ERR) != 0;
     }
     return x86_exception_has_error_code(intno) &&
@@ -798,6 +803,11 @@ static void do_interrupt_protected(CPUX86State *env, int intno, int is_int,
         ssp = env->segs[R_SS].base;
         esp = env->regs[R_ESP];
     }
+    // Sogen: a handler behind the end of its segment is a fault of the
+    // delivery (Intel SDM 2A, INT n).
+    if (offset > get_seg_limit(e1, e2)) {
+        raise_exception_err(env, EXCP0D_GPF, 0);
+    }
 
     shift = type >> 3;
 
@@ -1012,6 +1022,11 @@ static void do_interrupt64(CPUX86State *env, int intno, int is_int,
         new_stack = 0;
         esp = env->regs[R_ESP];
     }
+    // Sogen: a handler at an address that is not canonical is a fault of the
+    // delivery (Intel SDM 2A, INT n; AMD64 APM 2 8.2.14).
+    if (!x86_canonical(offset)) {
+        raise_exception_err(env, EXCP0D_GPF, 0);
+    }
     esp &= ~0xfLL; /* align stack */
 
     PUSHQ(esp, env->segs[R_SS].selector);
@@ -1020,7 +1035,7 @@ static void do_interrupt64(CPUX86State *env, int intno, int is_int,
     PUSHQ(esp, env->segs[R_CS].selector);
     PUSHQ(esp, old_eip);
     if (has_error_code) {
-        PUSHQ(esp, error_code);
+        PUSHQ(esp, (uint32_t)error_code);
     }
 
     /* interrupt gate clear IF mask */
@@ -1281,6 +1296,13 @@ static void do_interrupt_all(X86CPU *cpu, int intno, int is_int,
         env->dr[7] &= ~(target_ulong)DR7_GD;
     }
 
+    // Sogen: an event a host hands its guest is pushed with the resume flag the
+    // host has given the guest (Intel SDM 3C 26.5.1.1).
+    if (!env->vmx.injected && !env->svm.event_injected) {
+        env->eflags = (env->eflags & ~RF_MASK) |
+                      x86_pushed_resume_flag(env, intno, is_int, is_hw);
+    }
+
     // Sogen: should the processor have to leave a guest before the event is
     // delivered, the exit says what was under way.
     if (env->vmx.guest) {
@@ -1309,7 +1331,7 @@ static void do_interrupt_all(X86CPU *cpu, int intno, int is_int,
     } else if (env->hflags & HF_GUEST_MASK) {
         svm_end_delivery(env);
     }
-    x86_record_interrupt(env, intno, from);
+    x86_record_interrupt(env, intno, !is_int && !is_hw, from);
 }
 
 void x86_cpu_do_interrupt(CPUState *cs)
@@ -2244,7 +2266,7 @@ void helper_iret_real(CPUX86State *env, int shift)
             RF_MASK | NT_MASK;
     }
     if (shift == 0) {
-        eflags_mask &= 0xffff;
+        eflags_mask &= FLAGS_OF_16_BITS;
     }
     cpu_load_eflags(env, new_eflags, eflags_mask);
     iret_done(env);
@@ -2297,7 +2319,7 @@ void helper_sti_virtual(CPUX86State *env)
 /* What a virtual-8086 task below I/O privilege level 3 changes with POPF and
    IRET of 16 bits besides the arithmetic flags and the direction: not the
    interrupt flag, and not the level. */
-#define VIRTUAL_FLAGS (TF_MASK | NT_MASK)
+#define VIRTUAL_FLAGS (TF_MASK | NT_MASK | RF_MASK)
 
 /* The flags as such a task is shown them: VIF for the interrupt flag, and an
    I/O privilege level of 3. */
@@ -2394,7 +2416,8 @@ void helper_int_virtual(CPUX86State *env, int intno, int next_eip_addend)
         if (iopl != 3) {
             virtual_fault(env);
         }
-        raise_interrupt(env, intno, 1, 0, next_eip_addend);
+        raise_interrupt(env, intno, X86_SOFTWARE_INTERRUPT, 0,
+                        next_eip_addend);
     }
 
     flags = iopl == 3 ? (cpu_compute_eflags(env) & 0xffff) : virtual_flags_image(env);
@@ -2632,7 +2655,7 @@ static inline void helper_ret_protected(CPUX86State *env, int shift,
             eflags_mask |= IF_MASK;
         }
         if (shift == 0) {
-            eflags_mask &= 0xffff;
+            eflags_mask &= FLAGS_OF_16_BITS;
         }
         cpu_load_eflags(env, new_eflags, eflags_mask);
     }
@@ -2648,8 +2671,8 @@ static inline void helper_ret_protected(CPUX86State *env, int shift,
 
     /* modify processor state */
     cpu_load_eflags(env, new_eflags, TF_MASK | AC_MASK | ID_MASK |
-                    IF_MASK | IOPL_MASK | VM_MASK | NT_MASK | VIF_MASK |
-                    VIP_MASK);
+                    IF_MASK | IOPL_MASK | VM_MASK | RF_MASK | NT_MASK |
+                    VIF_MASK | VIP_MASK);
     load_seg_vm(env, R_CS, new_cs & 0xffff);
     load_seg_vm(env, R_SS, new_ss & 0xffff);
     load_seg_vm(env, R_ES, new_es & 0xffff);

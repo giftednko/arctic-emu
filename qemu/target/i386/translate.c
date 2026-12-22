@@ -1418,6 +1418,26 @@ static inline void gen_outs(DisasContext *s, MemOp ot)
     }
 }
 
+// Sogen: from its first round to its last a repeated string instruction has the
+// resume flag set, so that an interrupt or a trap between two rounds comes back
+// to an instruction whose breakpoint has been met (Intel SDM 3B 17.3.1.1).
+static void gen_next_round(DisasContext *s, target_ulong cur_eip)
+{
+    TCGContext *tcg_ctx = s->uc->tcg_ctx;
+
+    if (!(s->flags & HF_RF_MASK)) {
+        TCGv flags = tcg_temp_new(tcg_ctx);
+
+        tcg_gen_ld_tl(tcg_ctx, flags, tcg_ctx->cpu_env, offsetof(CPUX86State, eflags));
+        tcg_gen_ori_tl(tcg_ctx, flags, flags, RF_MASK);
+        tcg_gen_st_tl(tcg_ctx, flags, tcg_ctx->cpu_env, offsetof(CPUX86State, eflags));
+        tcg_temp_free(tcg_ctx, flags);
+    }
+    /* The block that ends here does not end the instruction. */
+    s->flags &= ~HF_RF_MASK;
+    gen_jmp(s, cur_eip);
+}
+
 /* same method as Valgrind : we generate jumps to current or next
    instruction */
 #define GEN_REPZ(op)                                                          \
@@ -1433,7 +1453,7 @@ static inline void gen_repz_ ## op(DisasContext *s, MemOp ot,              \
        before rep string_insn */                                              \
     if (s->repz_opt)                                                          \
         gen_op_jz_ecx(s, s->aflag, l2);                                       \
-    gen_jmp(s, cur_eip);                                                      \
+    gen_next_round(s, cur_eip);                                               \
 }
 
 #define GEN_REPZ2(op)                                                         \
@@ -1451,7 +1471,7 @@ static inline void gen_repz_ ## op(DisasContext *s, MemOp ot,              \
     gen_jcc1(s, (JCC_Z << 1) | (nz ^ 1), l2);                                 \
     if (s->repz_opt)                                                          \
         gen_op_jz_ecx(s, s->aflag, l2);                                       \
-    gen_jmp(s, cur_eip);                                                      \
+    gen_next_round(s, cur_eip);                                               \
 }
 
 GEN_REPZ(movs)
@@ -2512,6 +2532,17 @@ static inline int insn_const_size(MemOp ot)
 static void gen_record_branch(DisasContext *s);
 static void gen_record_branch_to(DisasContext *s, target_ulong eip);
 
+// Sogen: an instruction that is done leaves the resume flag clear. A block with
+// the flag set has no other instruction behind it (i386_tr_translate_insn).
+static void gen_end_resume(DisasContext *s)
+{
+    TCGContext *tcg_ctx = s->uc->tcg_ctx;
+
+    if (s->flags & HF_RF_MASK) {
+        gen_helper_reset_rf(tcg_ctx, tcg_ctx->cpu_env);
+    }
+}
+
 static inline bool use_goto_tb(DisasContext *s, target_ulong pc)
 {
     return (pc & TARGET_PAGE_MASK) == (s->base.tb->pc & TARGET_PAGE_MASK) ||
@@ -2525,6 +2556,7 @@ static inline void gen_goto_tb(DisasContext *s, int tb_num, target_ulong eip)
 
     if (use_goto_tb(s, pc))  {
         /* jump to same page: we can use a direct jump */
+        gen_end_resume(s);
         tcg_gen_goto_tb(tcg_ctx, tb_num);
         gen_jmp_im(s, eip);
         tcg_gen_exit_tb(tcg_ctx, s->base.tb, tb_num);
@@ -2675,6 +2707,18 @@ static inline bool processor_has_svm(DisasContext *s)
     return (s->cpuid_ext3_features & CPUID_EXT3_SVM) != 0;
 }
 
+// Sogen: the register operand of an instruction that takes 64 bits in 64-bit
+// code and 32 in any other. What such a register has above them is left over
+// from 64-bit code and is nothing to the instruction, whose helper looks at
+// the whole of what it is given.
+static void gen_mode_operand(DisasContext *s, TCGv dest, int reg)
+{
+    MemOp ot = CODE64(s) ? MO_64 : MO_32;
+
+    gen_op_mov_v_reg(s, ot, dest, reg);
+    gen_extu(s->uc->tcg_ctx, ot, dest);
+}
+
 // Sogen: an SVM host is told the general register of a move to or from a
 // control register (decode assists).
 static void gen_svm_cr_operand(DisasContext *s, int gpr)
@@ -2720,6 +2764,19 @@ static void gen_svm_check_dr(DisasContext *s, target_ulong pc_start, int reg,
                             tcg_const_i32(tcg_ctx, gpr), s->T0);
 }
 
+// Sogen: a branch under the trap flag says that it was taken, for the traps
+// DebugCtl.BTF asks for.
+static void gen_step_over_branch(DisasContext *s)
+{
+    TCGContext *tcg_ctx = s->uc->tcg_ctx;
+
+    if (s->tf) {
+        tcg_gen_movi_i32(tcg_ctx, s->tmp2_i32, 1);
+        tcg_gen_st8_i32(tcg_ctx, s->tmp2_i32, tcg_ctx->cpu_env,
+                        offsetof(CPUX86State, branch_taken));
+    }
+}
+
 // Sogen: while DebugCtl.LBR asks for it a branch leaves its own offset and
 // the one it goes to, which is given or in the state by now.
 static void gen_record_branch_target(DisasContext *s)
@@ -2737,6 +2794,7 @@ static void gen_record_branch(DisasContext *s)
 {
     TCGContext *tcg_ctx = s->uc->tcg_ctx;
 
+    gen_step_over_branch(s);
     if (s->flags & HF_LBR_MASK) {
         tcg_gen_ld_tl(tcg_ctx, s->tmp0, tcg_ctx->cpu_env,
                       offsetof(CPUX86State, eip));
@@ -2748,6 +2806,7 @@ static void gen_record_branch_to(DisasContext *s, target_ulong eip)
 {
     TCGContext *tcg_ctx = s->uc->tcg_ctx;
 
+    gen_step_over_branch(s);
     if (s->flags & HF_LBR_MASK) {
         tcg_gen_movi_tl(tcg_ctx, s->tmp0, eip);
         gen_record_branch_target(s);
@@ -2993,9 +3052,7 @@ do_gen_eob_worker(DisasContext *s, bool inhibit, bool recheck_tf, bool jr)
         gen_reset_hflag(s, HF_INHIBIT_IRQ_MASK);
     }
 
-    if (s->base.tb->flags & HF_RF_MASK) {
-        gen_helper_reset_rf(tcg_ctx, tcg_ctx->cpu_env);
-    }
+    gen_end_resume(s);
     if (s->base.singlestep_enabled) {
         gen_helper_debug(tcg_ctx, tcg_ctx->cpu_env);
     } else if (recheck_tf) {
@@ -3003,6 +3060,7 @@ do_gen_eob_worker(DisasContext *s, bool inhibit, bool recheck_tf, bool jr)
         tcg_gen_exit_tb(tcg_ctx, NULL, 0);
     } else if (s->tf) {
         gen_helper_single_step(tcg_ctx, tcg_ctx->cpu_env);
+        tcg_gen_exit_tb(tcg_ctx, NULL, 0);
     } else if (jr) {
         tcg_gen_lookup_and_goto_ptr(tcg_ctx);
     } else {
@@ -6086,9 +6144,6 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             }
             gen_update_cc_op(s);
             gen_jmp_im(s, pc_start - s->cs_base);
-            if (op != 4) {
-                gen_vmx_operand(env, s, modrm, 0);
-            }
             gen_lea_modrm(env, s, modrm);
             tcg_gen_concat_tl_i64(tcg_ctx, s->tmp1_i64, tcg_ctx->cpu_regs[R_EAX],
                                   tcg_ctx->cpu_regs[R_EDX]);
@@ -7520,6 +7575,8 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             set_cc_op(s, CC_OP_EFLAGS);
         }
         gen_record_branch(s);
+        /* The resume flag is the one that came from the stack. */
+        s->flags &= ~HF_RF_MASK;
         gen_eob(s);
         break;
     case 0xe8: /* call im */
@@ -8115,7 +8172,10 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         break;
     case 0xcc: /* int3 */
         gen_svm_software_event(s, pc_start, EXCP03_INT3, 0xcc);
-        gen_interrupt(s, EXCP03_INT3, pc_start - s->cs_base, s->pc - s->cs_base);
+        gen_update_cc_op(s);
+        gen_jmp_im(s, pc_start - s->cs_base);
+        gen_helper_int3(tcg_ctx, tcg_ctx->cpu_env, tcg_const_i32(tcg_ctx, s->pc - pc_start));
+        s->base.is_jmp = DISAS_NORETURN;
         break;
     case 0xcd: /* int N */
         val = x86_ldub_code(env, s);
@@ -8144,6 +8204,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         gen_svm_software_event(s, pc_start, EXCP01_DB, 0xf1);
         // Sogen: #DB is delivered to the guest's own handler, with the
         // instruction pointer after the opcode, instead of ending the run.
+        gen_end_resume(s);
         gen_exception(s, EXCP01_DB, s->pc - s->cs_base);
         break;
     case 0xfa: /* cli */
@@ -9255,7 +9316,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                     if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
                         gen_io_start(tcg_ctx);
                     }
-                    gen_op_mov_v_reg(s, ot, s->T0, rm);
+                    gen_mode_operand(s, s->T0, rm);
                     gen_helper_write_crN(tcg_ctx, tcg_ctx->cpu_env, tcg_const_i32(tcg_ctx, reg),
                                          s->T0);
                     gen_jmp_im(s, s->pc - s->cs_base);
@@ -9303,7 +9364,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                 goto illegal_op;
             }
             if (b & 2) {
-                gen_op_mov_v_reg(s, ot, s->T0, rm);
+                gen_mode_operand(s, s->T0, rm);
                 if (processor_has_svm(s)) {
                     gen_svm_check_dr(s, pc_start, reg, true, rm);
                 } else {
@@ -9701,7 +9762,6 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             modrm = x86_ldub_code(env, s);
             mod = (modrm >> 6) & 3;
             reg = ((modrm >> 3) & 7) | rex_r;
-            ot = CODE64(s) ? MO_64 : MO_32;
             // Bit 0: an operand in memory; bit 1: one of 64 bits.
             val = (mod != 3) | (CODE64(s) ? 2 : 0);
             gen_update_cc_op(s);
@@ -9710,9 +9770,9 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             if (mod != 3) {
                 gen_lea_modrm(env, s, modrm);
             } else {
-                gen_op_mov_v_reg(s, ot, s->A0, (modrm & 7) | REX_B(s));
+                gen_mode_operand(s, s->A0, (modrm & 7) | REX_B(s));
             }
-            gen_op_mov_v_reg(s, ot, s->T0, reg);
+            gen_mode_operand(s, s->T0, reg);
             if (b == 0x178) {
                 gen_helper_vmread(tcg_ctx, tcg_ctx->cpu_env, s->T0,
                                   tcg_const_i32(tcg_ctx, (modrm & 7) | REX_B(s)), s->A0,
@@ -9743,7 +9803,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                     gen_jmp_im(s, pc_start - s->cs_base);
                     gen_vmx_operand(env, s, modrm, (uint32_t)reg << 28);
                     gen_lea_modrm(env, s, modrm);
-                    gen_op_mov_v_reg(s, CODE64(s) ? MO_64 : MO_32, s->T0, reg);
+                    gen_mode_operand(s, s->T0, reg);
                     gen_helper_vmx_invalidate(tcg_ctx, tcg_ctx->cpu_env, s->T0, s->A0,
                                               tcg_const_i32(tcg_ctx, third == 0x81));
                     set_cc_op(s, CC_OP_EFLAGS);
@@ -9765,7 +9825,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                 gen_jmp_im(s, pc_start - s->cs_base);
                 gen_vmx_operand(env, s, modrm, (uint32_t)reg << 28);
                 gen_lea_modrm(env, s, modrm);
-                gen_op_mov_v_reg(s, CODE64(s) ? MO_64 : MO_32, s->T0, reg);
+                gen_mode_operand(s, s->T0, reg);
                 gen_helper_invpcid(tcg_ctx, tcg_ctx->cpu_env, s->T0, s->A0);
                 gen_jmp_im(s, s->pc - s->cs_base);
                 gen_eob(s);
@@ -10026,12 +10086,13 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
 
     pc_next = disas_insn(dc, cpu);
 
-    if (dc->tf || (dc->base.tb->flags & HF_INHIBIT_IRQ_MASK)) {
+    if (dc->tf || (dc->base.tb->flags & (HF_INHIBIT_IRQ_MASK | HF_RF_MASK))) {
         /* if single step mode, we generate only one instruction and
            generate an exception */
         /* if irq were inhibited with HF_INHIBIT_IRQ_MASK, we clear
            the flag and abort the translation to give the irqs a
            chance to happen */
+        /* Sogen: the resume flag is for one instruction, too. */
         dc->base.is_jmp = DISAS_TOO_MANY;
     } else if ((pc_next & TARGET_PAGE_MASK)
                    != ((pc_next + TARGET_MAX_INSN_SIZE - 1)

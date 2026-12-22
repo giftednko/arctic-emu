@@ -22,6 +22,8 @@
 #include "exec/exec-all.h"
 #include "exec/helper-proto.h"
 
+#include "uc_priv.h"
+
 
 static inline bool hw_local_breakpoint_enabled(unsigned long dr7, int index)
 {
@@ -287,6 +289,9 @@ void breakpoint_handler(CPUState *cs)
         QTAILQ_FOREACH(bp, &cs->breakpoints, entry) {
             if (bp->pc == env->eip) {
                 if (bp->flags & BP_CPU) {
+                    if (uc_count_unfetched(env->uc)) {
+                        cpu_loop_exit_noexc(cs);
+                    }
                     check_hw_breakpoints(env, true);
                     tell_vmx_host(env, old_dr6, 0, false);
                     raise_exception(env, EXCP01_DB);
@@ -297,10 +302,18 @@ void breakpoint_handler(CPUState *cs)
     }
 }
 
+// Sogen: with DebugCtl.BTF the trap flag asks for a trap behind a branch that
+// is taken, and behind no other instruction (AMD64 APM 2 13.1.6.2, Intel SDM
+// 3B 17.4.3).
 void helper_single_step(CPUX86State *env)
 {
     target_ulong old_dr6 = env->dr[6];
+    bool branched = env->branch_taken;
 
+    env->branch_taken = false;
+    if ((env->debugctl & DEBUGCTL_BTF) && !branched) {
+        return;
+    }
     check_hw_breakpoints(env, true);
     env->dr[6] |= DR6_BS;
     tell_vmx_host(env, old_dr6, DR6_BS, true);
@@ -309,7 +322,10 @@ void helper_single_step(CPUX86State *env)
 
 void helper_rechecking_single_step(CPUX86State *env)
 {
-    if ((env->eflags & TF_MASK) != 0) {
+    // Sogen: SYSCALL and SYSRET, whose trap this is, are branches. One that has
+    // cleared the trap flag leaves nothing for a later trap.
+    env->branch_taken = (env->eflags & TF_MASK) != 0;
+    if (env->branch_taken) {
         helper_single_step(env);
     }
 }
@@ -325,6 +341,9 @@ static void check_general_detect(CPUX86State *env, uintptr_t retaddr)
         return;
     }
     cpu_restore_state(env_cpu(env), retaddr, true);
+    // This debug exception is a fault that no breakpoint has made, and is
+    // pushed as other faults are (17.3.1.1).
+    env->eflags |= RF_MASK;
     env->dr[6] = (old_dr6 & ~(target_ulong)0xf) | DR6_BD;
     tell_vmx_host(env, old_dr6, DR6_BD, false);
     raise_exception(env, EXCP01_DB);

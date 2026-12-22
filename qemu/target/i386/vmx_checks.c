@@ -457,7 +457,7 @@ static bool host_segments_fit(CPUX86State *env, bool long_mode)
         }
     }
     for (field = F_HOST_FS_BASE; field <= F_HOST_IDTR_BASE; field += 2) {
-        if (!vmx_canonical(vmcs_get(env, field))) {
+        if (!x86_canonical(vmcs_get(env, field))) {
             return false;
         }
     }
@@ -476,7 +476,7 @@ static bool address_space_fits(CPUX86State *env, const VMXControls *controls)
         return false;
     }
     if (long_mode) {
-        return (cr4 & CR4_PAE_MASK) && vmx_canonical(rip);
+        return (cr4 & CR4_PAE_MASK) && x86_canonical(rip);
     }
     return !(controls->entry & ENTRY_GUEST_LONG_MODE) && !(cr4 & CR4_PCIDE_MASK) && !(rip >> 32);
 }
@@ -489,7 +489,7 @@ bool vmx_host_state_fits(CPUX86State *env, const VMXControls *controls)
 
     if ((cr0 & CR0_REQUIRED) != CR0_REQUIRED || (cr0 >> 32) || (cr4 & CR4_REQUIRED) != CR4_REQUIRED ||
         (cr4 & ~vmx_possible_cr4(env)) || !cr3_fits(vmcs_get(env, F_HOST_CR3)) ||
-        !vmx_canonical(vmcs_get(env, F_HOST_SYSENTER_ESP)) || !vmx_canonical(vmcs_get(env, F_HOST_SYSENTER_EIP))) {
+        !x86_canonical(vmcs_get(env, F_HOST_SYSENTER_ESP)) || !x86_canonical(vmcs_get(env, F_HOST_SYSENTER_EIP))) {
         return false;
     }
     if ((controls->exit & EXIT_LOAD_PAT) && !cpu_x86_pat_valid(vmcs_get(env, F_HOST_PAT))) {
@@ -524,7 +524,7 @@ static bool guest_registers_fit(CPUX86State *env, const VMXControls *controls, c
     if ((guest->cr0 & required) != required || (guest->cr0 >> 32) ||
         ((guest->cr0 & CR0_PG_MASK) && !(guest->cr0 & CR0_PE_MASK)) || (guest->cr4 & CR4_REQUIRED) != CR4_REQUIRED ||
         (guest->cr4 & ~vmx_possible_cr4(env)) || !cr3_fits(vmcs_get(env, F_GUEST_CR3)) ||
-        !vmx_canonical(vmcs_get(env, F_GUEST_SYSENTER_ESP)) || !vmx_canonical(vmcs_get(env, F_GUEST_SYSENTER_EIP))) {
+        !x86_canonical(vmcs_get(env, F_GUEST_SYSENTER_ESP)) || !x86_canonical(vmcs_get(env, F_GUEST_SYSENTER_EIP))) {
         return false;
     }
     if (guest->long_mode ? !(guest->cr0 & CR0_PG_MASK) || !(guest->cr4 & CR4_PAE_MASK) : (guest->cr4 & CR4_PCIDE_MASK) != 0) {
@@ -632,7 +632,7 @@ static bool data_segment_fits(const GuestSegment *segment, bool wide_base, const
 {
     uint32_t type = RIGHTS_TYPE(segment->rights);
 
-    if (wide_base && !vmx_canonical(segment->base)) {
+    if (wide_base && !x86_canonical(segment->base)) {
         return false;
     }
     if (!usable(segment)) {
@@ -650,11 +650,11 @@ static bool system_segments_fit(const GuestSegment *segments, const GuestMode *g
     const GuestSegment *table = &segments[LDTR];
     uint32_t type = RIGHTS_TYPE(task->rights);
 
-    if (!usable(task) || !rights_fit(task, true) || (task->selector & SELECTOR_TI) || !vmx_canonical(task->base) ||
+    if (!usable(task) || !rights_fit(task, true) || (task->selector & SELECTOR_TI) || !x86_canonical(task->base) ||
         (type != 11 && (type != 3 || guest->long_mode))) {
         return false;
     }
-    return !usable(table) || (rights_fit(table, true) && !(table->selector & SELECTOR_TI) && vmx_canonical(table->base) &&
+    return !usable(table) || (rights_fit(table, true) && !(table->selector & SELECTOR_TI) && x86_canonical(table->base) &&
                               RIGHTS_TYPE(table->rights) == 2);
 }
 
@@ -685,19 +685,27 @@ static bool guest_segments_fit(const GuestSegment *segments, const GuestMode *gu
 
 static bool guest_tables_fit(CPUX86State *env)
 {
-    return vmx_canonical(vmcs_get(env, F_GUEST_GDTR_BASE)) && vmx_canonical(vmcs_get(env, F_GUEST_IDTR_BASE)) &&
+    return x86_canonical(vmcs_get(env, F_GUEST_GDTR_BASE)) && x86_canonical(vmcs_get(env, F_GUEST_IDTR_BASE)) &&
            !(vmcs_get(env, F_GUEST_GDTR_LIMIT) >> 16) && !(vmcs_get(env, F_GUEST_IDTR_LIMIT) >> 16);
 }
 
 #define RFLAGS_RESERVED (~(uint64_t)0x3FFFFF | (1U << 15) | (1U << 5) | (1U << 3))
 #define RFLAGS_ONE 2U
 
+/* RIP is one a guest can have come to by running over the end of the lower
+   half: it need not be canonical (26.3.1.4). */
+static bool guest_rip_fits(uint64_t rip, bool code64)
+{
+    uint64_t upper = rip >> 48;
+
+    return code64 ? upper == 0 || upper == 0xFFFF : (rip >> 32) == 0;
+}
+
 static bool guest_position_fits(CPUX86State *env, const GuestSegment *segments, const GuestMode *guest)
 {
-    uint64_t rip = vmcs_get(env, F_GUEST_RIP);
     uint32_t event = (uint32_t)vmcs_get(env, F_ENTRY_INTR_INFO);
 
-    if (guest->long_mode && (segments[CS].rights & RIGHTS_L) ? !vmx_canonical(rip) : (rip >> 32) != 0) {
+    if (!guest_rip_fits(vmcs_get(env, F_GUEST_RIP), guest->long_mode && (segments[CS].rights & RIGHTS_L))) {
         return false;
     }
     if ((guest->rflags & RFLAGS_RESERVED) || !(guest->rflags & RFLAGS_ONE) ||

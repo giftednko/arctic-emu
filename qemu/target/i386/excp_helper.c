@@ -28,7 +28,13 @@
 
 void helper_raise_interrupt(CPUX86State *env, int intno, int next_eip_addend)
 {
-    raise_interrupt(env, intno, 1, 0, next_eip_addend);
+    raise_interrupt(env, intno, X86_SOFTWARE_INTERRUPT, 0, next_eip_addend);
+}
+
+void helper_int3(CPUX86State *env, int next_eip_addend)
+{
+    raise_interrupt(env, EXCP03_INT3, X86_SOFTWARE_EXCEPTION, 0,
+                    next_eip_addend);
 }
 
 void helper_raise_exception(CPUX86State *env, int exception_index)
@@ -71,6 +77,36 @@ int x86_exception_in_flight(int vector)
                    vector == EXCP1E_SX
                ? vector
                : -1;
+}
+
+static bool exception_is_fault(int vector)
+{
+    switch (vector) {
+    case EXCP01_DB:
+    case EXCP03_INT3:
+    case EXCP04_INTO:
+    case EXCP08_DBLE:
+    case EXCP12_MCHK:
+        return false;
+    default:
+        return true;
+    }
+}
+
+/* The resume flag in the image of the flags that is pushed for an event (Intel
+   SDM 3B 17.3.1.1): a fault has it set, what an instruction asks for has it
+   clear, and whatever comes between two instructions, or between two rounds of
+   a repeated one, has it as it is there. */
+uint32_t x86_pushed_resume_flag(CPUX86State *env, int vector, int is_int,
+                                int is_hw)
+{
+    if (is_int) {
+        return 0;
+    }
+    if (!is_hw && exception_is_fault(vector)) {
+        return RF_MASK;
+    }
+    return env->eflags & RF_MASK;
 }
 
 // Sogen: a machine resets on a triple fault. Here the run ends, and with an
@@ -131,7 +167,8 @@ static int check_exception(CPUX86State *env, int intno, int *error_code,
 
 /*
  * Signal an interruption. It is executed in the main CPU loop.
- * is_int is TRUE if coming from the int instruction. next_eip is the
+ * is_int is TRUE if coming from the int instruction, and says which
+ * (X86_SOFTWARE_INTERRUPT, X86_SOFTWARE_EXCEPTION). next_eip is the
  * env->eip value AFTER the interrupt instruction. It is only relevant if
  * is_int is TRUE.
  */
@@ -168,7 +205,7 @@ static void QEMU_NORETURN raise_interrupt2(CPUX86State *env, int intno,
                                               error_code, retaddr);
             }
         }
-    } else if (env->vmx.guest) {
+    } else if (env->vmx.guest && is_int == X86_SOFTWARE_EXCEPTION) {
         vmx_check_software_exception(env, intno, next_eip_addend);
     }
 
@@ -625,11 +662,16 @@ bool x86_cpu_tlb_fill(CPUState *cs, vaddr addr, int size,
 {
     X86CPU *cpu = X86_CPU(cs);
     CPUX86State *env = &cpu->env;
+    target_ulong fault_address = env->cr[2];
 
     env->retaddr = retaddr;
     if (handle_mmu_fault(cs, addr, size, access_type, mmu_idx)) {
         if (probe)
 	    return false;
+        if (access_type == MMU_INST_FETCH && uc_count_unfetched(env->uc)) {
+            env->cr[2] = fault_address;
+            cpu_loop_exit_noexc(cs);
+        }
         /* FIXME: On error in get_hphys we have already jumped out.  */
         raise_exception_err_ra(env, cs->exception_index,
                                env->error_code, retaddr);

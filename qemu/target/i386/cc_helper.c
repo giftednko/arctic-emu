@@ -331,9 +331,11 @@ void helper_write_eflags(CPUX86State *env, target_ulong t0,
     cpu_load_eflags(env, (int)t0, update_mask);
 }
 
+// Sogen: PUSHF pushes neither the resume flag nor the one of virtual-8086 mode
+// (Intel SDM 2B, PUSHF).
 target_ulong helper_read_eflags(CPUX86State *env)
 {
-    return cpu_compute_eflags(env);
+    return cpu_compute_eflags(env) & ~(RF_MASK | VM_MASK);
 }
 
 void helper_clts(CPUX86State *env)

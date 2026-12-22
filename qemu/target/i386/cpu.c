@@ -4144,6 +4144,11 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count,
         limit = env->cpuid_level;
     }
 
+    // Sogen: a processor of AMD's answers zeros.
+    if (index > limit && IS_AMD_CPU(env)) {
+        *eax = *ebx = *ecx = *edx = 0;
+        return;
+    }
     if (index > limit) {
         /* Intel documentation states that invalid EAX input will
          * return the same information as EAX=cpuid_level

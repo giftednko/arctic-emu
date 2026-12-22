@@ -429,8 +429,6 @@
 #define REASON_VMFUNC 59
 #define REASON_RDSEED 61
 #define REASON_PML_FULL 62
-#define REASON_XSAVES 63
-#define REASON_XRSTORS 64
 #define REASON_ENTRY_FAILED 0x80000000U
 
 /* VM-instruction errors */
@@ -494,11 +492,6 @@ uint64_t vmx_possible_cr4(CPUX86State *env);
 static inline bool vmx_page_address(uint64_t address)
 {
     return !(address & 0xFFF) && !PHYSICAL_RESERVED(address);
-}
-
-static inline bool vmx_canonical(uint64_t address)
-{
-    return ((int64_t)address >> 47) == 0 || ((int64_t)address >> 47) == -1;
 }
 
 /* vmx_helper.c */

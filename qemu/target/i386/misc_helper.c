@@ -100,7 +100,8 @@ void helper_into(CPUX86State *env, int next_eip_addend)
     eflags = cpu_cc_compute_all(env, CC_OP);
     if (eflags & CC_O) {
         helper_svm_software_event(env, EXCP04_INTO, 0xce);
-        raise_interrupt(env, EXCP04_INTO, 1, 0, next_eip_addend);
+        raise_interrupt(env, EXCP04_INTO, X86_SOFTWARE_EXCEPTION, 0,
+                        next_eip_addend);
     }
 }
 
@@ -146,13 +147,6 @@ void helper_cpuid(CPUX86State *env)
         env->regs[R_EDX] = edx;
     }
     
-}
-
-static bool canonical(uint64_t value)
-{
-    int64_t high = (int64_t)value >> 47;
-
-    return high == 0 || high == -1;
 }
 
 target_ulong helper_read_crN(CPUX86State *env, int reg)
@@ -324,7 +318,7 @@ void helper_invpcid(CPUX86State *env, target_ulong type, target_ulong address)
     linear = cpu_ldq_data_ra(env, address + 8, retaddr);
     if (type >= TYPES || (identifier & ~CR3_PCID_MASK) ||
         (type <= ONE_IDENTIFIER && identifier && !(env->cr[4] & CR4_PCIDE_MASK)) ||
-        (type == ONE_ADDRESS && !canonical(linear))) {
+        (type == ONE_ADDRESS && !x86_canonical(linear))) {
         raise_exception_err_ra(env, EXCP0D_GPF, 0, retaddr);
     }
     tlb_flush(env_cpu(env));
@@ -529,8 +523,8 @@ uint64_t cpu_x86_efer_bits(CPUX86State *env)
 }
 
 // Bits 0 and 1, and 6 to 14: branch records and traces, their freezing, and
-// single steps from branch to branch. The processor keeps them and has none of
-// what they turn on.
+// single steps from branch to branch. The processor keeps them, and has the
+// steps alone of what they turn on.
 uint64_t cpu_x86_debugctl_bits(CPUX86State *env)
 {
     return 0x7fc3;
@@ -552,7 +546,7 @@ bool cpu_x86_pat_valid(uint64_t value)
 
 bool cpu_x86_bndcfgs_valid(uint64_t value)
 {
-    return !(value & 0xffc) && canonical(value & ~(uint64_t)0xfff);
+    return !(value & 0xffc) && x86_canonical(value & ~(uint64_t)0xfff);
 }
 
 static bool rdmsr_faults(CPUX86State *env, uint32_t index);
@@ -571,7 +565,7 @@ static bool wrmsr_faults(CPUX86State *env, uint32_t index, uint64_t value)
     case MSR_GSBASE:
     case MSR_KERNELGSBASE:
 #endif
-        return !canonical(value);
+        return !x86_canonical(value);
     case MSR_PAT:
         return !cpu_x86_pat_valid(value);
     case MSR_EFER:
@@ -1095,12 +1089,20 @@ void cpu_x86_notify_halt(CPUX86State *env)
     (void)ignored;
 }
 
+// Sogen: an instruction whose helper does not come back to its block is done
+// here: what comes next is behind it, and the resume flag was for it alone.
+static void finish_instruction(CPUX86State *env, int next_eip_addend)
+{
+    env->eip += next_eip_addend;
+    env->eflags &= ~RF_MASK;
+}
+
 void helper_hlt(CPUX86State *env, int next_eip_addend)
 {
     X86CPU *cpu = env_archcpu(env);
 
     cpu_svm_check_intercept_param(env, SVM_EXIT_HLT, 0, GETPC());
-    env->eip += next_eip_addend;
+    finish_instruction(env, next_eip_addend);
     // Sogen: a debug exception wakes the processor (Intel SDM 2A, HLT), and
     // with the trap flag set there is one behind this instruction.
     if (env->eflags & TF_MASK) {
@@ -1166,7 +1168,7 @@ static void do_mwait(CPUX86State *env, int next_eip_addend, uint32_t extensions,
         svm_monitor_waits(env);
     }
     check_monitor(env, SVM_EXIT_MWAIT, extensions, retaddr);
-    env->eip += next_eip_addend;
+    finish_instruction(env, next_eip_addend);
     // Sogen: without a line that is watched there is nothing to wait for.
     if (cpu_has_svm(env) && !env->monitor_armed) {
         return;
@@ -1202,7 +1204,7 @@ void helper_pause(CPUX86State *env, int next_eip_addend)
     X86CPU *cpu = env_archcpu(env);
 
     cpu_svm_check_intercept_param(env, SVM_EXIT_PAUSE, 0, GETPC());
-    env->eip += next_eip_addend;
+    finish_instruction(env, next_eip_addend);
 
     do_pause(cpu);
 }
