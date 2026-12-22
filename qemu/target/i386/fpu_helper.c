@@ -226,6 +226,11 @@ static void fpu_raise_exception(CPUX86State *env, uintptr_t retaddr)
     if (env->cr[0] & CR0_NE_MASK) {
         raise_exception_ra(env, EXCP10_COPR, retaddr);
     }
+    // Sogen: FERR goes out, and without IGNNE the processor stands still until
+    // an interrupt comes, which an SVM host can ask for (AMD64 APM 2, 15.14.2).
+    if (!(env->hflags2 & HF2_IGNNE_MASK)) {
+        cpu_svm_check_intercept_param(env, SVM_EXIT_FERR_FREEZE, 0, retaddr);
+    }
 }
 
 void helper_flds_FT0(CPUX86State *env, uint32_t val)

@@ -36,6 +36,47 @@ void helper_raise_exception(CPUX86State *env, int exception_index)
     raise_exception(env, exception_index);
 }
 
+/* The exceptions that push an error code. */
+bool x86_exception_has_error_code(int vector)
+{
+    switch (vector) {
+    case EXCP08_DBLE:
+    case EXCP0A_TSS:
+    case EXCP0B_NOSEG:
+    case EXCP0C_STACK:
+    case EXCP0D_GPF:
+    case EXCP0E_PAGE:
+    case EXCP11_ALGN:
+    case EXCP15_CP:
+    case EXCP1D_VC:
+    case EXCP1E_SX:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* What an exception leaves of itself for the next one while it is being
+   delivered: its vector where it makes a double fault of another. */
+int x86_exception_in_flight(int vector)
+{
+    return vector == 0 || (vector >= 10 && vector <= 13) || vector == EXCP0E_PAGE || vector == EXCP08_DBLE ||
+                   vector == EXCP1E_SX
+               ? vector
+               : -1;
+}
+
+// Sogen: a machine resets on a triple fault. Here the run ends, and with an
+// error, so that the embedder does not take it for a run that came to the end
+// of its instructions.
+void x86_shut_down(CPUX86State *env)
+{
+    if (env->uc->invalid_error == UC_ERR_OK) {
+        env->uc->invalid_error = UC_ERR_EXCEPTION;
+    }
+    qemu_system_reset_request(env->uc);
+}
+
 /*
  * Check nested exceptions and change to double or triple fault if
  * needed. It should only be called, if this is not an interrupt.
@@ -46,9 +87,11 @@ static int check_exception(CPUX86State *env, int intno, int *error_code,
 {
     int first_contributory = env->old_exception == 0 ||
                               (env->old_exception >= 10 &&
-                               env->old_exception <= 13);
+                               env->old_exception <= 13) ||
+                              env->old_exception == EXCP1E_SX;
     int second_contributory = intno == 0 ||
-                               (intno >= 10 && intno <= 13);
+                               (intno >= 10 && intno <= 13) ||
+                               intno == EXCP1E_SX;
 
     qemu_log_mask(CPU_LOG_INT, "check_exception old: 0x%x new 0x%x\n",
                 env->old_exception, intno);
@@ -57,19 +100,10 @@ static int check_exception(CPUX86State *env, int intno, int *error_code,
         if (env->vmx.guest) {
             vmx_vmexit(env, VMX_EXIT_TRIPLE_FAULT, 0, retaddr);
         }
-        if (env->hflags & HF_GUEST_MASK) {
-            cpu_vmexit(env, SVM_EXIT_SHUTDOWN, 0, retaddr); /* does not return */
-        }
+        cpu_svm_check_intercept_param(env, SVM_EXIT_SHUTDOWN, 0, retaddr);
 
         qemu_log_mask(CPU_LOG_RESET, "Triple fault\n");
-
-        // Sogen: a machine resets on a triple fault. Here the run ends, and
-        // with an error, so that the embedder does not take it for a run that
-        // came to the end of its instructions.
-        if (env->uc->invalid_error == UC_ERR_OK) {
-            env->uc->invalid_error = UC_ERR_EXCEPTION;
-        }
-        qemu_system_reset_request(env->uc);
+        x86_shut_down(env);
         return EXCP_HLT;
     }
 
@@ -102,13 +136,25 @@ static void QEMU_NORETURN raise_interrupt2(CPUX86State *env, int intno,
     CPUState *cs = env_cpu(env);
 
     if (!is_int) {
-        cpu_svm_check_intercept_param(env, SVM_EXIT_EXCP_BASE + intno,
-                                      error_code, retaddr);
+        int raised = intno;
+
+        // Sogen: the debug exception of an ICEBP is not one an SVM host can
+        // ask for by its vector (helper_svm_software_event).
+        if (env->svm.event_unchecked) {
+            env->svm.event_unchecked = false;
+        } else {
+            cpu_svm_check_intercept_param(env, SVM_EXIT_EXCP_BASE + intno,
+                                          error_code, retaddr);
+        }
         intno = check_exception(env, intno, &error_code, retaddr);
+        // Sogen: what two exceptions make together is asked for by itself
+        // (AMD64 APM 2, 15.7.3).
+        if (intno == EXCP08_DBLE && raised != intno && svm_in_guest(env)) {
+            cpu_svm_check_intercept_param(env, SVM_EXIT_EXCP_BASE + intno,
+                                          error_code, retaddr);
+        }
     } else if (env->vmx.guest) {
         vmx_check_software_exception(env, intno, next_eip_addend);
-    } else {
-        cpu_svm_check_intercept_param(env, SVM_EXIT_SWINT, 0, retaddr);
     }
 
     cs->exception_index = intno;
@@ -152,12 +198,6 @@ static hwaddr get_hphys(CPUState *cs, hwaddr gphys, MMUAccessType access_type,
                         int *prot)
 {
     CPUX86State *env = &X86_CPU(cs)->env;
-    uint64_t rsvd_mask = PG_HI_RSVD_MASK;
-    uint64_t ptep, pte;
-    uint64_t exit_info_1 = 0;
-    target_ulong pde_addr, pte_addr;
-    uint32_t page_offset;
-    int page_size;
 
     if (likely(!(env->hflags2 & HF2_NPT_MASK))) {
         return gphys;
@@ -167,193 +207,7 @@ static hwaddr get_hphys(CPUState *cs, hwaddr gphys, MMUAccessType access_type,
     if (env->vmx.ept) {
         return vmx_ept_address(cs, gphys, access_type, prot);
     }
-
-    if (!(env->nested_pg_mode & SVM_NPT_NXE)) {
-        rsvd_mask |= PG_NX_MASK;
-    }
-
-    if (env->nested_pg_mode & SVM_NPT_PAE) {
-        uint64_t pde, pdpe;
-        target_ulong pdpe_addr;
-
-#ifdef TARGET_X86_64
-        if (env->nested_pg_mode & SVM_NPT_LMA) {
-            uint64_t pml5e;
-            uint64_t pml4e_addr, pml4e;
-
-            pml5e = env->nested_cr3;
-            ptep = PG_NX_MASK | PG_USER_MASK | PG_RW_MASK;
-
-            pml4e_addr = (pml5e & PG_ADDRESS_MASK) +
-                    (((gphys >> 39) & 0x1ff) << 3);
-            pml4e = x86_ldq_phys(cs, pml4e_addr);
-            if (!(pml4e & PG_PRESENT_MASK)) {
-                goto do_fault;
-            }
-            if (pml4e & (rsvd_mask | PG_PSE_MASK)) {
-                goto do_fault_rsvd;
-            }
-            if (!(pml4e & PG_ACCESSED_MASK)) {
-                pml4e |= PG_ACCESSED_MASK;
-                x86_stl_phys_notdirty(cs, pml4e_addr, pml4e);
-            }
-            ptep &= pml4e ^ PG_NX_MASK;
-            pdpe_addr = (pml4e & PG_ADDRESS_MASK) +
-                    (((gphys >> 30) & 0x1ff) << 3);
-            pdpe = x86_ldq_phys(cs, pdpe_addr);
-            if (!(pdpe & PG_PRESENT_MASK)) {
-                goto do_fault;
-            }
-            if (pdpe & rsvd_mask) {
-                goto do_fault_rsvd;
-            }
-            ptep &= pdpe ^ PG_NX_MASK;
-            if (!(pdpe & PG_ACCESSED_MASK)) {
-                pdpe |= PG_ACCESSED_MASK;
-                x86_stl_phys_notdirty(cs, pdpe_addr, pdpe);
-            }
-            if (pdpe & PG_PSE_MASK) {
-                /* 1 GB page */
-                page_size = 1024 * 1024 * 1024;
-                pte_addr = pdpe_addr;
-                pte = pdpe;
-                goto do_check_protect;
-            }
-        } else
-#endif
-        {
-            pdpe_addr = (env->nested_cr3 & ~0x1f) + ((gphys >> 27) & 0x18);
-            pdpe = x86_ldq_phys(cs, pdpe_addr);
-            if (!(pdpe & PG_PRESENT_MASK)) {
-                goto do_fault;
-            }
-            rsvd_mask |= PG_HI_USER_MASK;
-            if (pdpe & (rsvd_mask | PG_NX_MASK)) {
-                goto do_fault_rsvd;
-            }
-            ptep = PG_NX_MASK | PG_USER_MASK | PG_RW_MASK;
-        }
-
-        pde_addr = (pdpe & PG_ADDRESS_MASK) + (((gphys >> 21) & 0x1ff) << 3);
-        pde = x86_ldq_phys(cs, pde_addr);
-        if (!(pde & PG_PRESENT_MASK)) {
-            goto do_fault;
-        }
-        if (pde & rsvd_mask) {
-            goto do_fault_rsvd;
-        }
-        ptep &= pde ^ PG_NX_MASK;
-        if (pde & PG_PSE_MASK) {
-            /* 2 MB page */
-            page_size = 2048 * 1024;
-            pte_addr = pde_addr;
-            pte = pde;
-            goto do_check_protect;
-        }
-        /* 4 KB page */
-        if (!(pde & PG_ACCESSED_MASK)) {
-            pde |= PG_ACCESSED_MASK;
-            x86_stl_phys_notdirty(cs, pde_addr, pde);
-        }
-        pte_addr = (pde & PG_ADDRESS_MASK) + (((gphys >> 12) & 0x1ff) << 3);
-        pte = x86_ldq_phys(cs, pte_addr);
-        if (!(pte & PG_PRESENT_MASK)) {
-            goto do_fault;
-        }
-        if (pte & rsvd_mask) {
-            goto do_fault_rsvd;
-        }
-        /* combine pde and pte nx, user and rw protections */
-        ptep &= pte ^ PG_NX_MASK;
-        page_size = 4096;
-    } else {
-        uint32_t pde;
-
-        /* page directory entry */
-        pde_addr = (env->nested_cr3 & ~0xfff) + ((gphys >> 20) & 0xffc);
-        pde = x86_ldl_phys(cs, pde_addr);
-        if (!(pde & PG_PRESENT_MASK)) {
-            goto do_fault;
-        }
-        ptep = pde | PG_NX_MASK;
-
-        /* if PSE bit is set, then we use a 4MB page */
-        if ((pde & PG_PSE_MASK) && (env->cr[4] & CR4_PSE_MASK)) {
-            page_size = 4096 * 1024;
-            pte_addr = pde_addr;
-
-            /* Bits 20-13 provide bits 39-32 of the address, bit 21 is reserved.
-             * Leave bits 20-13 in place for setting accessed/dirty bits below.
-             */
-            pte = pde | ((pde & 0x1fe000LL) << (32 - 13));
-            rsvd_mask = 0x200000;
-            goto do_check_protect_pse36;
-        }
-
-        if (!(pde & PG_ACCESSED_MASK)) {
-            pde |= PG_ACCESSED_MASK;
-            x86_stl_phys_notdirty(cs, pde_addr, pde);
-        }
-
-        /* page directory entry */
-        pte_addr = (pde & ~0xfff) + ((gphys >> 10) & 0xffc);
-        pte = x86_ldl_phys(cs, pte_addr);
-        if (!(pte & PG_PRESENT_MASK)) {
-            goto do_fault;
-        }
-        /* combine pde and pte user and rw protections */
-        ptep &= pte | PG_NX_MASK;
-        page_size = 4096;
-        rsvd_mask = 0;
-    }
-
- do_check_protect:
-    rsvd_mask |= (page_size - 1) & PG_ADDRESS_MASK & ~PG_PSE_PAT_MASK;
- do_check_protect_pse36:
-    if (pte & rsvd_mask) {
-        goto do_fault_rsvd;
-    }
-    ptep ^= PG_NX_MASK;
-
-    if (!(ptep & PG_USER_MASK)) {
-        goto do_fault_protect;
-    }
-    if (ptep & PG_NX_MASK) {
-        if (access_type == MMU_INST_FETCH) {
-            goto do_fault_protect;
-        }
-        *prot &= ~PAGE_EXEC;
-    }
-    if (!(ptep & PG_RW_MASK)) {
-        if (access_type == MMU_DATA_STORE) {
-            goto do_fault_protect;
-        }
-        *prot &= ~PAGE_WRITE;
-    }
-
-    pte &= PG_ADDRESS_MASK & ~(page_size - 1);
-    page_offset = gphys & (page_size - 1);
-    return pte + page_offset;
-
- do_fault_rsvd:
-    exit_info_1 |= SVM_NPTEXIT_RSVD;
- do_fault_protect:
-    exit_info_1 |= SVM_NPTEXIT_P;
- do_fault:
-    x86_stq_phys(cs, env->vm_vmcb + offsetof(struct vmcb, control.exit_info_2),
-                 gphys);
-    exit_info_1 |= SVM_NPTEXIT_US;
-    if (access_type == MMU_DATA_STORE) {
-        exit_info_1 |= SVM_NPTEXIT_RW;
-    } else if (access_type == MMU_INST_FETCH) {
-        exit_info_1 |= SVM_NPTEXIT_ID;
-    }
-    if (prot) {
-        exit_info_1 |= SVM_NPTEXIT_GPA;
-    } else { /* page table access */
-        exit_info_1 |= SVM_NPTEXIT_GPT;
-    }
-    cpu_vmexit(env, SVM_EXIT_NPF, exit_info_1, env->retaddr);
+    return svm_nested_address(cs, gphys, access_type, prot);
 }
 
 /* return value:
@@ -383,6 +237,8 @@ static int handle_mmu_fault(CPUState *cs, vaddr addr, int size,
 #endif
     is_write = is_write1 & 1;
     env->vmx.fault_address = addr;
+    env->svm.fetches = is_write1 == MMU_INST_FETCH;
+    env->svm.from_user = is_user;
 
     a20_mask = x86_get_a20_mask(env);
     if (!(env->cr[0] & CR0_PG_MASK)) {
@@ -684,6 +540,9 @@ do_check_protect_pse36:
     // Sogen: the page a VMX host has named for its guest's APIC.
     if (env->vmx.guest) {
         paddr = vmx_apic_access(cs, paddr, size, is_write1, &prot, &page_size);
+    } else if (env->svm.avic) {
+        paddr = svm_avic_access(cs, pte + page_offset, paddr, is_write1, &prot,
+                                &page_size);
     }
 
     /* Even if 4MB pages, we map only one 4KB page in the cache to
@@ -714,12 +573,9 @@ do_check_protect_pse36:
         if (!vmx_intercepts_page_fault(env, error_code)) {
             env->cr[2] = addr;
         }
-    } else if (env->intercept_exceptions & (1 << EXCP0E_PAGE)) {
-        /* cr2 is not modified in case of exceptions */
-        x86_stq_phys(cs,
-                 env->vm_vmcb + offsetof(struct vmcb, control.exit_info_2),
-                 addr);
-    } else {
+    } else if (!svm_in_guest(env) ||
+               !svm_intercepts(env, SVM_EXIT_EXCP_BASE + EXCP0E_PAGE)) {
+        // Sogen: nor does one an SVM host takes write CR2.
         env->cr[2] = addr;
     }
     env->error_code = error_code;

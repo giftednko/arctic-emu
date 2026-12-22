@@ -6,10 +6,15 @@
 #define TLB_CONTROL_DO_NOTHING 0
 #define TLB_CONTROL_FLUSH_ALL_ASID 1
 
+/* The interrupt control of a guest (VMCB offset 60h) */
 #define V_TPR_MASK 0x0f
 
 #define V_IRQ_SHIFT 8
 #define V_IRQ_MASK (1 << V_IRQ_SHIFT)
+
+#define V_GIF_MASK (1 << 9)
+#define V_NMI_PENDING_MASK (1 << 11)
+#define V_NMI_BLOCKED_MASK (1 << 12)
 
 #define V_INTR_PRIO_SHIFT 16
 #define V_INTR_PRIO_MASK (0x0f << V_INTR_PRIO_SHIFT)
@@ -20,7 +25,13 @@
 #define V_INTR_MASKING_SHIFT 24
 #define V_INTR_MASKING_MASK (1 << V_INTR_MASKING_SHIFT)
 
+#define V_GIF_ENABLE_MASK (1 << 25)
+#define V_NMI_ENABLE_MASK (1 << 26)
+#define V_AVIC_ENABLE_MASK (1U << 31)
+
+/* The interrupt state of a guest (68h) */
 #define SVM_INTERRUPT_SHADOW_MASK 1
+#define SVM_GUEST_INTERRUPT_MASK 2
 
 #define SVM_IOIO_STR_SHIFT 2
 #define SVM_IOIO_REP_SHIFT 3
@@ -32,6 +43,8 @@
 #define SVM_IOIO_REP_MASK (1 << SVM_IOIO_REP_SHIFT)
 #define SVM_IOIO_SIZE_MASK (7 << SVM_IOIO_SIZE_SHIFT)
 #define SVM_IOIO_ASIZE_MASK (7 << SVM_IOIO_ASIZE_SHIFT)
+#define SVM_IOIO_SEG_SHIFT 10
+#define SVM_IOIO_PORT_SHIFT 16
 
 #define SVM_EVTINJ_VEC_MASK 0xff
 
@@ -123,21 +136,40 @@
 #define SVM_EXIT_RDTSCP		0x087
 #define SVM_EXIT_ICEBP		0x088
 #define SVM_EXIT_WBINVD		0x089
-/* only included in documentation, maybe wrong */
 #define SVM_EXIT_MONITOR	0x08a
 #define SVM_EXIT_MWAIT		0x08b
+#define SVM_EXIT_MWAIT_ARMED	0x08c
 #define SVM_EXIT_XSETBV		0x08d
+#define SVM_EXIT_RDPRU		0x08e
+#define SVM_EXIT_INVPCID	0x0a2
+/* The codes below this one are the places of the intercepts in the six words
+   the control area begins with. */
+#define SVM_EXIT_INTERCEPTS	0x0c0
 #define SVM_EXIT_NPF  		0x400
+#define SVM_EXIT_AVIC_INCOMPLETE_IPI	0x401
+#define SVM_EXIT_AVIC_NOACCEL	0x402
 
-#define SVM_EXIT_ERR		-1
+#define SVM_EXIT_INVALID	(~(uint64_t)0)
 
-#define SVM_CR0_SELECTIVE_MASK (1 << 3 | 1) /* TS and MP */
+/* EXITINFO1 of a move to or from a control register: the instruction was a
+   MOV, and the number of its general register is in the low four bits. */
+#define SVM_EXITINFO_MOV_CR	(1ULL << 63)
 
+/* EXITINFO2 of a task switch */
+#define SVM_TASK_SWITCH_IRET	(1ULL << 36)
+#define SVM_TASK_SWITCH_JUMP	(1ULL << 38)
+#define SVM_TASK_SWITCH_ERROR	(1ULL << 44)
+#define SVM_TASK_SWITCH_RF	(1ULL << 48)
+
+/* Nested paging and what goes with it (90h) */
 #define SVM_NPT_ENABLED     (1 << 0)
+#define SVM_NPT_GMET        (1 << 3)
 
+/* The paging mode of a host, which its nested page tables are of */
 #define SVM_NPT_PAE         (1 << 0)
 #define SVM_NPT_LMA         (1 << 1)
 #define SVM_NPT_NXE         (1 << 2)
+#define SVM_NPT_PSE         (1 << 3)
 
 #define SVM_NPTEXIT_P       (1ULL << 0)
 #define SVM_NPTEXIT_RW      (1ULL << 1)
@@ -147,14 +179,32 @@
 #define SVM_NPTEXIT_GPA     (1ULL << 32)
 #define SVM_NPTEXIT_GPT     (1ULL << 33)
 
+/* The extensions that are switched on one by one (B8h) */
+#define SVM_VIRTUAL_LBR     (1ULL << 0)
+#define SVM_VIRTUAL_VMLOAD  (1ULL << 1)
+
+/* VM_CR */
+#define SVM_VM_CR_DPD       (1ULL << 0)
+#define SVM_VM_CR_R_INIT    (1ULL << 1)
+#define SVM_VM_CR_DIS_A20M  (1ULL << 2)
+#define SVM_VM_CR_LOCK      (1ULL << 3)
+#define SVM_VM_CR_SVMDIS    (1ULL << 4)
+
+/* The ratio of a guest's time stamp counter to the processor's: 8 bits in
+   front of the point and 32 behind it */
+#define SVM_TSC_RATIO_ONE   (1ULL << 32)
+
+/* The last register RDPRU has: MPERF is 0, and APERF 1 */
+#define SVM_RDPRU_LAST      1U
+
+/* The line MONITOR watches */
+#define SVM_MONITOR_LINE    0x40
+
 QEMU_PACK(struct vmcb_control_area {
-	uint16_t intercept_cr_read;
-	uint16_t intercept_cr_write;
-	uint16_t intercept_dr_read;
-	uint16_t intercept_dr_write;
-	uint32_t intercept_exceptions;
-	uint64_t intercept;
-	uint8_t reserved_1[44];
+	uint32_t intercepts[6];
+	uint8_t reserved_1[36];
+	uint16_t pause_filter_threshold;
+	uint16_t pause_filter_count;
 	uint64_t iopm_base_pa;
 	uint64_t msrpm_base_pa;
 	uint64_t tsc_offset;
@@ -171,12 +221,22 @@ QEMU_PACK(struct vmcb_control_area {
 	uint32_t exit_int_info;
 	uint32_t exit_int_info_err;
 	uint64_t nested_ctl;
-	uint8_t reserved_4[16];
+	uint64_t avic_bar;
+	uint8_t reserved_4[8];
 	uint32_t event_inj;
 	uint32_t event_inj_err;
 	uint64_t nested_cr3;
-	uint64_t lbr_ctl;
-	uint8_t reserved_5[832];
+	uint64_t extensions;
+	uint32_t clean;
+	uint8_t reserved_5[4];
+	uint64_t next_rip;
+	uint8_t insn_bytes_fetched;
+	uint8_t insn_bytes[15];
+	uint64_t avic_backing_page;
+	uint8_t reserved_6[8];
+	uint64_t avic_logical_table;
+	uint64_t avic_physical_table;
+	uint8_t reserved_7[768];
 });
 
 QEMU_PACK(struct vmcb_seg {

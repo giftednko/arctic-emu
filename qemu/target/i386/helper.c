@@ -364,7 +364,25 @@ void do_cpu_init(X86CPU *cpu)
     memcpy(&env->start_init_save, &save->start_init_save,
            offsetof(CPUX86State, end_init_save) -
            offsetof(CPUX86State, start_init_save));
+    // Sogen: what a processor has after INIT that a reset takes from it, and
+    // the bits of CR4 this engine has set for programs without a system
+    // (AMD64 APM 2, table 14-1).
+    memcpy(env->mtrr_fixed, save->mtrr_fixed, sizeof(env->mtrr_fixed));
+    memcpy(env->mtrr_var, save->mtrr_var, sizeof(env->mtrr_var));
+    env->mtrr_deftype = save->mtrr_deftype;
+    env->cr[8] = save->cr[8];
+    env->v_tpr = save->cr[8];
+    cpu_x86_update_cr0(env, (save->cr[0] & (CR0_CD_MASK | CR0_NW_MASK)) | CR0_ET_MASK);
+    cpu_x86_update_cr4(env, 0);
     g_free(save);
+    // A processor that may be locked out of SVM comes back from INIT with it
+    // (AMD64 APM 2, 15.30.1); the recording of branches goes on.
+    if (!(env->vm_cr & SVM_VM_CR_LOCK)) {
+        env->vm_cr &= ~SVM_VM_CR_SVMDIS;
+    }
+    if (env->debugctl & DEBUGCTL_LBR) {
+        env->hflags |= HF_LBR_MASK;
+    }
 
     // apic_init_reset(cpu->apic_state);
 }
@@ -381,6 +399,7 @@ void x86_cpu_exec_enter(CPUState *cs)
     X86CPU *cpu = X86_CPU(cs);
     CPUX86State *env = &cpu->env;
 
+    x86_end_idle(env);
     CC_SRC = env->eflags & (CC_O | CC_S | CC_Z | CC_A | CC_P | CC_C);
     env->df = 1 - (2 * ((env->eflags >> 10) & 1));
     CC_OP = CC_OP_EFLAGS;

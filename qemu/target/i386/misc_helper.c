@@ -99,6 +99,7 @@ void helper_into(CPUX86State *env, int next_eip_addend)
 
     eflags = cpu_cc_compute_all(env, CC_OP);
     if (eflags & CC_O) {
+        helper_svm_software_event(env, EXCP04_INTO, 0xce);
         raise_interrupt(env, EXCP04_INTO, 1, 0, next_eip_addend);
     }
 }
@@ -151,7 +152,8 @@ target_ulong helper_read_crN(CPUX86State *env, int reg)
 {
     target_ulong val;
 
-    cpu_svm_check_intercept_param(env, SVM_EXIT_READ_CR0 + reg, 0, GETPC());
+    cpu_svm_check_intercept_param(env, SVM_EXIT_READ_CR0 + reg,
+                                  env->svm.operand, GETPC());
     switch (reg) {
     default:
         val = env->cr[reg];
@@ -170,7 +172,7 @@ target_ulong helper_read_crN(CPUX86State *env, int reg)
         // guest and the host read and write as CR8. The guest of a
         // hypervisor that masks its interrupts virtually has a task priority
         // of its own, and the processor's stays the host's.
-        val = (env->hflags2 & HF2_VINTR_MASK) ? env->v_tpr : env->cr[8];
+        val = svm_read_tpr(env);
         break;
     }
     if (env->vmx.guest) {
@@ -181,7 +183,7 @@ target_ulong helper_read_crN(CPUX86State *env, int reg)
 
 void helper_write_crN(CPUX86State *env, int reg, target_ulong t0)
 {
-    cpu_svm_check_intercept_param(env, SVM_EXIT_WRITE_CR0 + reg, 0, GETPC());
+    svm_check_cr_write(env, reg, t0, GETPC());
     if (env->vmx.guest) {
         t0 = vmx_write_cr(env, reg, t0, GETPC());
         if (reg == 8 && vmx_write_tpr(env, t0)) {
@@ -214,11 +216,8 @@ void helper_write_crN(CPUX86State *env, int reg, target_ulong t0)
             cpu_set_apic_tpr(env_archcpu(env)->apic_state, t0);
         }
 #endif
-        env->v_tpr = t0 & 0x0f;
         // Sogen: see helper_read_crN.
-        if (!(env->hflags2 & HF2_VINTR_MASK)) {
-            env->cr[8] = t0 & 0x0f;
-        }
+        svm_write_tpr(env, t0);
         break;
     default:
         env->cr[reg] = t0;
@@ -245,10 +244,19 @@ void helper_invlpg(CPUX86State *env, target_ulong addr)
 {
     X86CPU *cpu = env_archcpu(env);
 
-    // Sogen: a VMX host is told the address.
-    cpu_svm_check_intercept_param(env, SVM_EXIT_INVLPG,
-                                  env->vmx.guest ? addr : 0, GETPC());
+    // Sogen: the host is told the address.
+    cpu_svm_check_intercept_param(env, SVM_EXIT_INVLPG, addr, GETPC());
     tlb_flush_page(CPU(cpu), addr);
+}
+
+// Sogen: a hook gave the machine's counter in EDX:EAX. A guest reads it as its
+// host has set it up.
+static void guest_time_stamp(CPUX86State *env)
+{
+    uint64_t counter = svm_time_stamp(env, ((uint64_t)(uint32_t)env->regs[R_EDX] << 32) | (uint32_t)env->regs[R_EAX]);
+
+    env->regs[R_EAX] = (uint32_t)counter;
+    env->regs[R_EDX] = (uint32_t)(counter >> 32);
 }
 
 void helper_rdtsc(CPUX86State *env)
@@ -289,16 +297,11 @@ void helper_rdtsc(CPUX86State *env)
     }
 
     if (!skip_rdtsc) {
-        val = cpu_get_tsc(env) + env->tsc_offset;
+        val = svm_time_stamp(env, cpu_get_tsc(env));
         env->regs[R_EAX] = (uint32_t)(val);
         env->regs[R_EDX] = (uint32_t)(val >> 32);
-    } else if (env->tsc_offset) {
-        // Sogen: the hook gave the machine's counter. A guest reads it with
-        // the offset its host has set.
-        val = (((uint64_t)(uint32_t)env->regs[R_EDX] << 32) |
-               (uint32_t)env->regs[R_EAX]) + env->tsc_offset;
-        env->regs[R_EAX] = (uint32_t)(val);
-        env->regs[R_EDX] = (uint32_t)(val >> 32);
+    } else if (env->hflags & HF_GUEST_MASK) {
+        guest_time_stamp(env);
     }
 }
 
@@ -315,6 +318,8 @@ void helper_rdtscp(CPUX86State *env)
     }
     // Sogen: RDTSCP has an intercept of its own. It was taken for RDTSC.
     cpu_svm_check_intercept_param(env, SVM_EXIT_RDTSCP, 0, GETPC());
+    // Sogen: a hook that has only the counter to give finds the rest done.
+    env->regs[R_ECX] = (uint32_t)(env->tsc_aux);
 
     // Unicorn: call registered RDTSCP hooks
     HOOK_FOREACH_VAR_DECLARE;
@@ -341,17 +346,11 @@ void helper_rdtscp(CPUX86State *env)
     }
 
     if (!skip_rdtscp) {
-        val = cpu_get_tsc(env) + env->tsc_offset;
+        val = svm_time_stamp(env, cpu_get_tsc(env));
         env->regs[R_EAX] = (uint32_t)(val);
         env->regs[R_EDX] = (uint32_t)(val >> 32);
-
-        env->regs[R_ECX] = (uint32_t)(env->tsc_aux);
-    } else if (env->tsc_offset) {
-        // Sogen: see helper_rdtsc.
-        val = (((uint64_t)(uint32_t)env->regs[R_EDX] << 32) |
-               (uint32_t)env->regs[R_EAX]) + env->tsc_offset;
-        env->regs[R_EAX] = (uint32_t)(val);
-        env->regs[R_EDX] = (uint32_t)(val >> 32);
+    } else if (env->hflags & HF_GUEST_MASK) {
+        guest_time_stamp(env);
     }
 }
 
@@ -425,6 +424,11 @@ void helper_wrmsr(CPUX86State *env)
     val = ((uint32_t)env->regs[R_EAX]) |
         ((uint64_t)((uint32_t)env->regs[R_EDX]) << 32);
 
+    // Sogen: the registers of SVM, with their checks.
+    if (svm_write_msr(env, (uint32_t)env->regs[R_ECX], val, GETPC())) {
+        return;
+    }
+
     switch ((uint32_t)env->regs[R_ECX]) {
     case MSR_IA32_SYSENTER_CS:
         env->sysenter_cs = val & 0xffff;
@@ -442,6 +446,11 @@ void helper_wrmsr(CPUX86State *env)
         {
             uint64_t update_mask;
 
+            // Sogen: a processor with SVM refuses what must be zero, and SVM
+            // where it is disabled.
+            if (cpu_has_svm(env) && !env->uc->msr_access_from_host) {
+                svm_check_efer_write(env, val, GETPC());
+            }
             update_mask = 0;
             if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_SYSCALL) {
                 update_mask |= MSR_EFER_SCE;
@@ -603,6 +612,9 @@ void helper_rdmsr(CPUX86State *env)
 
     switch (msr_access_hooks(env, UC_X86_INS_RDMSR, GETPC())) {
     case UC_X86_MSR_ACCESS_DONE:
+        if ((uint32_t)env->regs[R_ECX] == MSR_IA32_TSC && svm_in_guest(env)) {
+            guest_time_stamp(env);
+        }
         return;
     case UC_X86_MSR_ACCESS_FAULT:
         raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
@@ -754,7 +766,8 @@ void helper_rdmsr(CPUX86State *env)
             break;
         }
         // Sogen: what the processor has of VMX.
-        if (vmx_read_capability(env, (uint32_t)env->regs[R_ECX], &val)) {
+        if (vmx_read_capability(env, (uint32_t)env->regs[R_ECX], &val) ||
+            svm_read_msr(env, (uint32_t)env->regs[R_ECX], &val, GETPC())) {
             break;
         }
         /* XXX: exception? */
@@ -780,6 +793,7 @@ static void do_hlt(X86CPU *cpu)
     CPUX86State *env = &cpu->env;
 
     env->hflags &= ~HF_INHIBIT_IRQ_MASK; /* needed if sti is just before */
+    x86_begin_idle(env);
     cs->halted = 1;
     cs->exception_index = EXCP_HLT;
     cpu_loop_exit(cs);
@@ -791,6 +805,18 @@ void helper_hlt(CPUX86State *env, int next_eip_addend)
 
     cpu_svm_check_intercept_param(env, SVM_EXIT_HLT, 0, GETPC());
     env->eip += next_eip_addend;
+
+    // Sogen: the guest of an SVM host may have an interrupt waiting for the
+    // end of the instruction's shadow that nobody but the processor knows
+    // of. The HLT is over with it.
+    if (svm_in_guest(env)) {
+        CPUState *cs = env_cpu(env);
+
+        env->hflags &= ~HF_INHIBIT_IRQ_MASK;
+        if (x86_cpu_pending_interrupt(cs, cs->interrupt_request)) {
+            cpu_loop_exit_noexc(cs);
+        }
+    }
 
     // Unicorn: the embedder hears of a HLT. The run ends with it as it ends
     // when a count of instructions is reached, and nothing else tells the two
@@ -825,19 +851,33 @@ void helper_monitor(CPUX86State *env, target_ulong ptr)
     }
     /* XXX: store address? */
     cpu_svm_check_intercept_param(env, SVM_EXIT_MONITOR, 0, GETPC());
+    // Sogen: a processor with SVM tells its host of an MWAIT that would wait.
+    if (cpu_has_svm(env)) {
+        cpu_ldub_data_ra(env, ptr, GETPC());
+        helper_svm_monitor(env, ptr);
+    }
 }
 
-void helper_mwait(CPUX86State *env, int next_eip_addend)
+static void do_mwait(CPUX86State *env, int next_eip_addend, uint32_t extensions,
+                     uintptr_t retaddr)
 {
     CPUState *cs = env_cpu(env);
     X86CPU *cpu = env_archcpu(env);
 
-    if ((uint32_t)env->regs[R_ECX] != 0) {
-        raise_exception_ra(env, EXCP0D_GPF, GETPC());
+    if ((uint32_t)env->regs[R_ECX] & ~extensions) {
+        raise_exception_ra(env, EXCP0D_GPF, retaddr);
     }
 
-    cpu_svm_check_intercept_param(env, SVM_EXIT_MWAIT, 0, GETPC());
+    if (cpu_has_svm(env)) {
+        svm_monitor_waits(env);
+    }
+    cpu_svm_check_intercept_param(env, SVM_EXIT_MWAIT, 0, retaddr);
     env->eip += next_eip_addend;
+    // Sogen: without a line that is watched there is nothing to wait for.
+    if (cpu_has_svm(env) && !env->monitor_armed) {
+        return;
+    }
+    env->monitor_armed = false;
 
     /* XXX: not complete but not completely erroneous */
     // if (cs->cpu_index != 0 || CPU_NEXT(cs) != NULL) { // TODO
@@ -846,6 +886,18 @@ void helper_mwait(CPUX86State *env, int next_eip_addend)
     } else {
         do_hlt(cpu);
     }
+}
+
+void helper_mwait(CPUX86State *env, int next_eip_addend)
+{
+    do_mwait(env, next_eip_addend, 0, GETPC());
+}
+
+// Sogen: MWAITX can be told to wake for an interrupt that is masked and after
+// a time in EBX. Like MWAIT it may end for reasons of the processor's own.
+void helper_mwaitx(CPUX86State *env, int next_eip_addend)
+{
+    do_mwait(env, next_eip_addend, 3, GETPC());
 }
 
 void helper_pause(CPUX86State *env, int next_eip_addend)

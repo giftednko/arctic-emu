@@ -57,6 +57,12 @@ static int hw_breakpoint_insert(CPUX86State *env, int index)
     target_ulong drN = env->dr[index];
     int err = 0;
 
+    // Sogen: a breakpoint that is met while SVM's global interrupt flag is off
+    // is no exception, and none later (AMD64 APM 2, table 15-10).
+    if (!(env->hflags2 & HF2_GIF_MASK)) {
+        return 0;
+    }
+
     switch (hw_breakpoint_type(dr7, index)) {
     case DR7_TYPE_BP_INST:
         if (hw_breakpoint_enabled(dr7, index)) {
@@ -160,7 +166,21 @@ void cpu_x86_update_dr7(CPUX86State *env, uint32_t new_dr7)
         }
     }
 
+    if (!(env->hflags2 & HF2_GIF_MASK)) {
+        iobpt = 0;
+    }
     env->hflags = (env->hflags & ~HF_IOBPT_MASK) | iobpt;
+}
+
+// Sogen: the global interrupt flag has changed.
+void x86_renew_breakpoints(CPUX86State *env)
+{
+    target_ulong dr7 = env->dr[7];
+
+    if (dr7 & 0xff) {
+        cpu_x86_update_dr7(env, (uint32_t)dr7 & ~0xffU);
+        cpu_x86_update_dr7(env, (uint32_t)dr7);
+    }
 }
 
 static bool check_hw_breakpoints(CPUX86State *env, bool force_dr6_update)

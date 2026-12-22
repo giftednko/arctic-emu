@@ -167,6 +167,7 @@ typedef enum X86Seg {
 #define HF_MPX_EN_SHIFT     25 /* MPX Enabled (CR4+XCR0+BNDCFGx) */
 #define HF_MPX_IU_SHIFT     26 /* BND registers in-use */
 #define HF_SSE_EXC_SHIFT    27 /* Sogen: an SSE exception is unmasked in MXCSR */
+#define HF_LBR_SHIFT        30 /* Sogen: branches are recorded (DebugCtl.LBR) */
 
 #define HF_CPL_MASK          (3 << HF_CPL_SHIFT)
 #define HF_INHIBIT_IRQ_MASK  (1 << HF_INHIBIT_IRQ_SHIFT)
@@ -193,6 +194,7 @@ typedef enum X86Seg {
 #define HF_MPX_EN_MASK       (1 << HF_MPX_EN_SHIFT)
 #define HF_MPX_IU_MASK       (1 << HF_MPX_IU_SHIFT)
 #define HF_SSE_EXC_MASK      (1 << HF_SSE_EXC_SHIFT)
+#define HF_LBR_MASK          (1 << HF_LBR_SHIFT)
 
 /* hflags2 */
 
@@ -225,6 +227,8 @@ typedef enum X86Seg {
 #define CR0_NE_MASK  (1U << 5)
 #define CR0_WP_MASK  (1U << 16)
 #define CR0_AM_MASK  (1U << 18)
+#define CR0_NW_MASK  (1U << 29)
+#define CR0_CD_MASK  (1U << 30)
 #define CR0_PG_MASK  (1U << 31)
 
 #define CR4_VME_MASK  (1U << 0)
@@ -445,6 +449,7 @@ typedef enum X86Seg {
 #define MSR_EFER_NXE   (1 << 11)
 #define MSR_EFER_SVME  (1 << 12)
 #define MSR_EFER_FFXSR (1 << 14)
+#define MSR_EFER_TCE   (1 << 15)
 
 #define MSR_STAR                        0xc0000081
 #define MSR_LSTAR                       0xc0000082
@@ -455,7 +460,24 @@ typedef enum X86Seg {
 #define MSR_KERNELGSBASE                0xc0000102
 #define MSR_TSC_AUX                     0xc0000103
 
+#define MSR_IA32_MPERF                  0x000000e7
+#define MSR_IA32_APERF                  0x000000e8
+#define MSR_MPERF_READ_ONLY             0xc00000e7
+#define MSR_APERF_READ_ONLY             0xc00000e8
+#define MSR_TSC_RATIO                   0xc0000104
+#define MSR_VM_CR                       0xc0010114
+#define MSR_IGNNE                       0xc0010115
+#define MSR_SMM_CTL                     0xc0010116
 #define MSR_VM_HSAVE_PA                 0xc0010117
+#define MSR_SVM_KEY                     0xc0010118
+#define MSR_AVIC_DOORBELL               0xc001011b
+
+#define MSR_DEBUGCTL                    0x000001d9
+#define MSR_LAST_BRANCH_FROM            0x000001db
+#define MSR_LAST_BRANCH_TO              0x000001dc
+#define MSR_LAST_INT_FROM               0x000001dd
+#define MSR_LAST_INT_TO                 0x000001de
+#define DEBUGCTL_LBR                    (1ULL << 0)
 
 #define MSR_IA32_BNDCFGS                0x00000d90
 #define MSR_IA32_XSS                    0x00000da0
@@ -666,6 +688,7 @@ typedef uint64_t FeatureWordArray[FEATURE_WORDS];
 #define CPUID_EXT3_TOPOEXT (1U << 22)
 #define CPUID_EXT3_PERFCORE (1U << 23)
 #define CPUID_EXT3_PERFNB  (1U << 24)
+#define CPUID_EXT3_MONITORX (1U << 29)
 
 #define CPUID_SVM_NPT          (1U << 0)
 #define CPUID_SVM_LBRV         (1U << 1)
@@ -677,6 +700,11 @@ typedef uint64_t FeatureWordArray[FEATURE_WORDS];
 #define CPUID_SVM_DECODEASSIST (1U << 7)
 #define CPUID_SVM_PAUSEFILTER  (1U << 10)
 #define CPUID_SVM_PFTHRESHOLD  (1U << 12)
+#define CPUID_SVM_AVIC         (1U << 13)
+#define CPUID_SVM_V_VMSAVE_VMLOAD (1U << 15)
+#define CPUID_SVM_VGIF         (1U << 16)
+#define CPUID_SVM_GMET         (1U << 17)
+#define CPUID_SVM_VNMI         (1U << 25)
 
 /* Support RDFSBASE/RDGSBASE/WRFSBASE/WRGSBASE */
 #define CPUID_7_0_EBX_FSGSBASE          (1U << 0)
@@ -788,6 +816,8 @@ typedef uint64_t FeatureWordArray[FEATURE_WORDS];
 #define CPUID_8000_0008_EBX_CLZERO      (1U << 0)
 /* Always save/restore FP error pointers */
 #define CPUID_8000_0008_EBX_XSAVEERPTR  (1U << 2)
+/* RDPRU instruction */
+#define CPUID_8000_0008_EBX_RDPRU       (1U << 4)
 /* Write back and do not invalidate cache */
 #define CPUID_8000_0008_EBX_WBNOINVD    (1U << 9)
 /* Indirect Branch Prediction Barrier */
@@ -804,6 +834,7 @@ typedef uint64_t FeatureWordArray[FEATURE_WORDS];
 
 /* CPUID[0x80000007].EDX flags: */
 #define CPUID_APM_INVTSC       (1U << 8)
+#define CPUID_APM_EFF_FREQ_RO  (1U << 10)
 
 #define CPUID_VENDOR_SZ      12
 
@@ -1001,6 +1032,9 @@ typedef uint64_t FeatureWordArray[FEATURE_WORDS];
 #define EXCP11_ALGN	17
 #define EXCP12_MCHK	18
 #define EXCP13_XM	19 /* Sogen: SIMD floating-point exception */
+#define EXCP15_CP	21 /* Sogen: control protection exception */
+#define EXCP1D_VC	29 /* Sogen: AMD's VMM communication exception */
+#define EXCP1E_SX	30 /* Sogen: AMD's security exception */
 
 #define EXCP_VMEXIT     0x100 /* only for system emulation */
 #define EXCP_SYSCALL    0x101 /* only for user emulation */
@@ -1453,6 +1487,27 @@ typedef struct CPUX86State {
 
     uint64_t vm_hsave;
 
+    /* Sogen: the registers of SVM besides that one, and the registers the
+       processor records its last branch in while DebugCtl says so. INIT
+       leaves them alone. */
+    uint64_t vm_cr;
+    uint64_t svm_key;
+    uint64_t tsc_ratio;
+    uint64_t debugctl;
+    uint64_t last_branch_from;
+    uint64_t last_branch_to;
+    uint64_t last_int_from;
+    uint64_t last_int_to;
+
+    /* Sogen: what the processor has slept, by its time stamp counter, and what
+       WRMSR has made of the two counters of the clocks it has not
+       (svm_clocks_awake). */
+    bool idle;
+    uint64_t idle_since;
+    uint64_t idle_time;
+    uint64_t mperf_offset;
+    uint64_t aperf_offset;
+
 #ifdef TARGET_X86_64
     target_ulong lstar;
     target_ulong cstar;
@@ -1512,15 +1567,88 @@ typedef struct CPUX86State {
 
     uint64_t vm_vmcb;
     uint64_t tsc_offset;
-    uint64_t intercept;
-    uint16_t intercept_cr_read;
-    uint16_t intercept_cr_write;
-    uint16_t intercept_dr_read;
-    uint16_t intercept_dr_write;
-    uint32_t intercept_exceptions;
     uint64_t nested_cr3;
     uint32_t nested_pg_mode;
     uint8_t v_tpr;
+
+    /* Sogen: what else VMRUN has read from the control block of an SVM guest,
+       and what an exit will write there (svm_helper.c). */
+    struct {
+        /* The six words the control block begins with: an exit code below
+           SVM_EXIT_INTERCEPTS is the place of its intercept in them. */
+        uint32_t intercepts[6];
+        uint64_t io_map;
+        uint64_t msr_map;
+        bool guest_execute_trap;
+        bool virtual_lbr;
+        bool virtual_vmload;
+        /* The virtual interrupt that waits, and the global interrupt flag
+           and the non-maskable interrupt of the guest's own where its host
+           gives it those. */
+        bool irq_pending;
+        bool irq_ignores_tpr;
+        uint8_t irq_priority;
+        uint8_t irq_vector;
+        bool gif_enabled;
+        bool gif;
+        bool nmi_enabled;
+        bool nmi_pending;
+        bool nmi_blocked;
+        /* The guest's virtual interrupt controller: its place in the guest's
+           physical memory, the page behind it, the tables of the guest's
+           processors, and the interrupt of the page the guest's priority
+           lets in. A write that does something is finished behind its
+           instruction, which runs as a block of its own for that. */
+        bool avic;
+        uint64_t avic_bar;
+        uint64_t avic_page;
+        uint64_t avic_logical;
+        uint64_t avic_physical;
+        uint8_t avic_last_id;
+        bool avic_pending;
+        uint8_t avic_vector;
+        bool avic_step;
+        uint64_t avic_step_eip;
+        bool avic_written;
+        uint32_t avic_offset;
+        /* The filter of PAUSE: what is left of the count, what it begins
+           with, the threshold, and the time stamp of the last PAUSE. */
+        uint16_t pause_count;
+        uint16_t pause_filter;
+        uint16_t pause_threshold;
+        uint64_t pause_time;
+        /* What the translator says of the instruction that runs: the general
+           register of a move to or from a control register. */
+        uint64_t operand;
+        /* The access that comes to the page tables: whether it fetches code,
+           and whether it is a user's. */
+        bool fetches;
+        bool from_user;
+        /* The event that is being delivered to the guest, as EXITINTINFO has
+           it; whether the host has handed it in; and what an instruction has
+           said of the event it raises. */
+        uint32_t event;
+        uint32_t event_error;
+        bool event_injected;
+        bool event_interrupt;
+        bool event_unchecked;
+        /* The error code a task switch through a gate has for its task. */
+        bool task_has_error;
+        uint32_t task_error;
+        /* The exit that is under way. */
+        uint64_t exit_code;
+        uint64_t exit_info_1;
+        uint64_t exit_info_2;
+        uint64_t exit_next_rip;
+        uint8_t exit_insn_count;
+        uint8_t exit_insn_bytes[15];
+    } svm;
+
+    /* Sogen: the line MONITOR has armed the processor for, and what it had in
+       it then: a store to it, or an event, disarms the processor. */
+    bool monitor_armed;
+    uint64_t monitor_line;
+    uint64_t monitor_words[8];
 
     uintptr_t retaddr;
 
@@ -2001,6 +2129,10 @@ void cpu_x86_update_cr0(CPUX86State *env, uint32_t new_cr0);
 void cpu_x86_update_cr3(CPUX86State *env, target_ulong new_cr3);
 void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4);
 void cpu_x86_update_dr7(CPUX86State *env, uint32_t new_dr7);
+void x86_renew_breakpoints(CPUX86State *env);
+void x86_shut_down(CPUX86State *env);
+void x86_begin_idle(CPUX86State *env);
+void x86_end_idle(CPUX86State *env);
 
 /* hw/pc.c */
 uint64_t cpu_get_tsc(CPUX86State *env);
@@ -2097,6 +2229,9 @@ void QEMU_NORETURN raise_exception_err_ra(CPUX86State *env, int exception_index,
                                           int error_code, uintptr_t retaddr);
 void QEMU_NORETURN raise_interrupt(CPUX86State *nenv, int intno, int is_int,
                                    int error_code, int next_eip_addend);
+
+bool x86_exception_has_error_code(int vector);
+int x86_exception_in_flight(int vector);
 
 /* cc_helper.c */
 extern const uint8_t parity_table[256];
@@ -2203,11 +2338,48 @@ static inline void cpu_set_fpuc(CPUX86State *env, uint16_t fpuc)
 void helper_lock_init(void);
 
 /* svm_helper.c */
+static inline bool cpu_has_svm(CPUX86State *env)
+{
+    return env->features[FEAT_8000_0001_ECX] & CPUID_EXT3_SVM;
+}
+
+static inline bool svm_in_guest(CPUX86State *env)
+{
+    return (env->hflags & HF_GUEST_MASK) && !env->vmx.guest;
+}
+
 void cpu_svm_check_intercept_param(CPUX86State *env1, uint32_t type,
                                    uint64_t param, uintptr_t retaddr);
 void QEMU_NORETURN cpu_vmexit(CPUX86State *nenv, uint32_t exit_code,
-                              uint64_t exit_info_1, uintptr_t retaddr);
-void do_vmexit(CPUX86State *env, uint32_t exit_code, uint64_t exit_info_1);
+                              uint64_t exit_info_1, uint64_t exit_info_2,
+                              uintptr_t retaddr);
+void do_vmexit(CPUX86State *env);
+bool svm_intercepts(const CPUX86State *env, uint32_t exit_code);
+void svm_begin_delivery(CPUX86State *env, int vector, int is_int,
+                        int error_code, int is_hw);
+void svm_end_delivery(CPUX86State *env);
+bool svm_interrupt_open(CPUX86State *env);
+bool svm_request_pending(CPUX86State *env);
+bool svm_virtual_nmi_ready(CPUX86State *env);
+bool svm_virtual_interrupt_ready(CPUX86State *env);
+void svm_serve_request(CPUX86State *env);
+void svm_iret(CPUX86State *env);
+hwaddr svm_nested_address(CPUState *cs, hwaddr gphys,
+                          MMUAccessType access_type, int *prot);
+hwaddr svm_avic_access(CPUState *cs, hwaddr gphys, hwaddr paddr,
+                       MMUAccessType access_type, int *prot, int *page_size);
+void svm_check_cr_write(CPUX86State *env, int reg, target_ulong value,
+                        uintptr_t retaddr);
+target_ulong svm_read_tpr(CPUX86State *env);
+void svm_write_tpr(CPUX86State *env, target_ulong value);
+uint64_t svm_time_stamp(CPUX86State *env, uint64_t counter);
+bool svm_read_msr(CPUX86State *env, uint32_t index, uint64_t *value,
+                  uintptr_t retaddr);
+bool svm_write_msr(CPUX86State *env, uint32_t index, uint64_t value,
+                   uintptr_t retaddr);
+void svm_check_efer_write(CPUX86State *env, uint64_t value, uintptr_t retaddr);
+bool svm_monitor_waits(CPUX86State *env);
+void x86_record_interrupt(CPUX86State *env, int vector, target_ulong from);
 
 /* vmx_helper.c */
 /* Sogen: the exit of a VMX guest travels as an exception index as that of an
@@ -2246,6 +2418,8 @@ void vmx_apply_processor_state(CPUX86State *env);
 
 /* seg_helper.c */
 void do_interrupt_x86_hardirq(CPUX86State *env, int intno, int is_hw);
+void x86_deliver_event(CPUX86State *env, int intno, int is_int, int error_code,
+                       target_ulong next_eip, int is_hw);
 
 /* smm_helper.c */
 void do_smm_enter(X86CPU *cpu);

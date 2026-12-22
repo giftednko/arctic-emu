@@ -349,8 +349,13 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
         CPUClass *exit_cc = CPU_GET_CLASS(cpu);
         ((CPUArchState *)cpu->env_ptr)->old_exception = -1;
         exit_cc->do_interrupt(cpu);
-        cpu->exception_index = -1;
-        return false;
+        // An SVM host that steps through its code has a trap behind its
+        // VMRUN.
+        if (cpu->exception_index < 0 ||
+            (cpu->exception_index >= EXCP_VMEXIT && cpu->exception_index < EXCP_INTERRUPT)) {
+            cpu->exception_index = -1;
+            return false;
+        }
     }
 #endif
 
@@ -514,11 +519,19 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
             return true;
         }
 #if defined(TARGET_I386)
-        else if (interrupt_request & CPU_INTERRUPT_INIT) {
+        // Sogen: INIT waits for the global interrupt flag of SVM as every
+        // other interrupt does.
+        else if ((interrupt_request & CPU_INTERRUPT_INIT) &&
+                 (X86_CPU(cpu)->env.hflags2 & HF2_GIF_MASK)) {
             X86CPU *x86_cpu = X86_CPU(cpu);
             CPUArchState *env = &x86_cpu->env;
             //replay_interrupt();
             cpu_svm_check_intercept_param(env, SVM_EXIT_INIT, 0, 0);
+            // An SVM host can have it redirected into an exception.
+            if (env->vm_cr & SVM_VM_CR_R_INIT) {
+                cpu->interrupt_request &= ~CPU_INTERRUPT_INIT;
+                raise_exception_err(env, EXCP1E_SX, 1);
+            }
             do_cpu_init(x86_cpu);
             cpu->exception_index = EXCP_HALTED;
             return true;

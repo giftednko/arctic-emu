@@ -292,6 +292,23 @@ static void switch_tss_ra(CPUX86State *env, int tss_selector,
         tss_limit < tss_limit_max) {
         raise_exception_err_ra(env, EXCP0A_TSS, tss_selector & 0xfffc, retaddr);
     }
+    // Sogen: an SVM host is asked once the incoming task has been checked,
+    // and before anything is switched (AMD64 APM 2, 15.14.1).
+    if (svm_in_guest(env)) {
+        uint64_t reason = source == SWITCH_TSS_IRET ? SVM_TASK_SWITCH_IRET
+                          : source == SWITCH_TSS_JMP ? SVM_TASK_SWITCH_JUMP
+                                                     : 0;
+
+        if (svm_intercepts(env, SVM_EXIT_TASK_SWITCH)) {
+            cpu_vmexit(env, SVM_EXIT_TASK_SWITCH, tss_selector & 0xffff,
+                       reason |
+                           (env->svm.task_has_error
+                                ? SVM_TASK_SWITCH_ERROR | env->svm.task_error
+                                : 0) |
+                           ((env->eflags & RF_MASK) ? SVM_TASK_SWITCH_RF : 0),
+                       retaddr);
+        }
+    }
     old_type = (env->tr.flags >> DESC_TYPE_SHIFT) & 0xf;
     if (old_type & 8) {
         old_tss_limit_max = 103;
@@ -531,19 +548,14 @@ static inline unsigned int get_sp_mask(unsigned int e2)
     }
 }
 
-static int exception_has_error_code(int intno)
+/* Sogen: an event an SVM host hands its guest has an error code where the host
+   says so, and any other where the exception has one. */
+static int exception_has_error_code(CPUX86State *env, int intno)
 {
-    switch (intno) {
-    case 8:
-    case 10:
-    case 11:
-    case 12:
-    case 13:
-    case 14:
-    case 17:
-        return 1;
+    if (env->svm.event_injected) {
+        return (env->svm.event & SVM_EVTINJ_VALID_ERR) != 0;
     }
-    return 0;
+    return x86_exception_has_error_code(intno);
 }
 
 #ifdef TARGET_X86_64
@@ -650,7 +662,7 @@ static void do_interrupt_protected(CPUX86State *env, int intno, int is_int,
 
     has_error_code = 0;
     if (!is_int && !is_hw) {
-        has_error_code = exception_has_error_code(intno);
+        has_error_code = exception_has_error_code(env, intno);
     }
     if (is_int) {
         old_eip = next_eip;
@@ -673,7 +685,10 @@ static void do_interrupt_protected(CPUX86State *env, int intno, int is_int,
         if (!(e2 & DESC_P_MASK)) {
             raise_exception_err(env, EXCP0B_NOSEG, intno * 8 + 2);
         }
+        env->svm.task_has_error = has_error_code;
+        env->svm.task_error = (uint32_t)error_code;
         switch_tss(env, intno * 8, e1, e2, SWITCH_TSS_CALL, old_eip);
+        env->svm.task_has_error = false;
         if (has_error_code) {
             int type;
             uint32_t mask;
@@ -909,7 +924,7 @@ static void do_interrupt64(CPUX86State *env, int intno, int is_int,
 
     has_error_code = 0;
     if (!is_int && !is_hw) {
-        has_error_code = exception_has_error_code(intno);
+        has_error_code = exception_has_error_code(env, intno);
     }
     if (is_int) {
         old_eip = next_eip;
@@ -1202,34 +1217,6 @@ static void do_interrupt_real(CPUX86State *env, int intno, int is_int,
     env->eflags &= ~(IF_MASK | TF_MASK | AC_MASK | RF_MASK);
 }
 
-static void handle_even_inj(CPUX86State *env, int intno, int is_int,
-                            int error_code, int is_hw, int rm)
-{
-    CPUState *cs = env_cpu(env);
-    uint32_t event_inj = x86_ldl_phys(cs, env->vm_vmcb + offsetof(struct vmcb,
-                                                          control.event_inj));
-
-    if (!(event_inj & SVM_EVTINJ_VALID)) {
-        int type;
-
-        if (is_int) {
-            type = SVM_EVTINJ_TYPE_SOFT;
-        } else {
-            type = SVM_EVTINJ_TYPE_EXEPT;
-        }
-        event_inj = intno | type | SVM_EVTINJ_VALID;
-        if (!rm && exception_has_error_code(intno)) {
-            event_inj |= SVM_EVTINJ_VALID_ERR;
-            x86_stl_phys(cs, env->vm_vmcb + offsetof(struct vmcb,
-                                             control.event_inj_err),
-                     error_code);
-        }
-        x86_stl_phys(cs,
-                 env->vm_vmcb + offsetof(struct vmcb, control.event_inj),
-                 event_inj);
-    }
-}
-
 /*
  * Begin execution of an interruption. is_int is TRUE if coming from
  * the int instruction. next_eip is the env->eip value AFTER the interrupt
@@ -1239,6 +1226,7 @@ static void do_interrupt_all(X86CPU *cpu, int intno, int is_int,
                              int error_code, target_ulong next_eip, int is_hw)
 {
     CPUX86State *env = &cpu->env;
+    target_ulong from = env->eip;
 
 #if 0
     if (qemu_loglevel_mask(CPU_LOG_INT)) {
@@ -1277,16 +1265,16 @@ static void do_interrupt_all(X86CPU *cpu, int intno, int is_int,
     }
 #endif
 
-    // Sogen: the event injection of SVM is in the guest's control block,
-    // which a VMX guest has none of.
+    // Sogen: should the processor have to leave a guest before the event is
+    // delivered, the exit says what was under way.
     if (env->vmx.guest) {
         vmx_begin_delivery(env, intno, is_int, error_code, next_eip, is_hw);
+    } else if (env->hflags & HF_GUEST_MASK) {
+        svm_begin_delivery(env, intno, is_int, error_code, is_hw);
     }
+    env->monitor_armed = false;
 
     if (env->cr[0] & CR0_PE_MASK) {
-        if ((env->hflags & HF_GUEST_MASK) && !env->vmx.guest) {
-            handle_even_inj(env, intno, is_int, error_code, is_hw, 0);
-        }
 #ifdef TARGET_X86_64
         if (env->hflags & HF_LMA_MASK) {
             do_interrupt64(env, intno, is_int, error_code, next_eip, is_hw);
@@ -1297,24 +1285,15 @@ static void do_interrupt_all(X86CPU *cpu, int intno, int is_int,
                                    is_hw);
         }
     } else {
-        if ((env->hflags & HF_GUEST_MASK) && !env->vmx.guest) {
-            handle_even_inj(env, intno, is_int, error_code, is_hw, 1);
-        }
         do_interrupt_real(env, intno, is_int, error_code, next_eip);
     }
 
     if (env->vmx.guest) {
         vmx_end_delivery(env);
     } else if (env->hflags & HF_GUEST_MASK) {
-        CPUState *cs = CPU(cpu);
-        uint32_t event_inj = x86_ldl_phys(cs, env->vm_vmcb +
-                                      offsetof(struct vmcb,
-                                               control.event_inj));
-
-        x86_stl_phys(cs,
-                 env->vm_vmcb + offsetof(struct vmcb, control.event_inj),
-                 event_inj & ~SVM_EVTINJ_VALID);
+        svm_end_delivery(env);
     }
+    x86_record_interrupt(env, intno, from);
 }
 
 void x86_cpu_do_interrupt(CPUState *cs)
@@ -1327,7 +1306,7 @@ void x86_cpu_do_interrupt(CPUState *cs)
         if (env->vmx.guest) {
             do_vmx_vmexit(env, cs->exception_index - EXCP_VMEXIT - VMX_EXIT_INDEX);
         } else {
-            do_vmexit(env, cs->exception_index - EXCP_VMEXIT, env->error_code);
+            do_vmexit(env);
         }
     } else {
         do_interrupt_all(cpu, cs->exception_index,
@@ -1337,6 +1316,15 @@ void x86_cpu_do_interrupt(CPUState *cs)
         /* successfully delivered */
         env->old_exception = -1;
     }
+}
+
+// Sogen: an event an SVM host hands its guest is delivered at the entry, with
+// nobody asked.
+void x86_deliver_event(CPUX86State *env, int intno, int is_int, int error_code,
+                       target_ulong next_eip, int is_hw)
+{
+    do_interrupt_all(env_archcpu(env), intno, is_int, error_code, next_eip,
+                     is_hw);
 }
 
 void do_interrupt_x86_hardirq(CPUX86State *env, int intno, int is_hw)
@@ -1367,7 +1355,8 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         do_cpu_sipi(cpu);
         break;
     case CPU_INTERRUPT_SMI:
-        cpu_svm_check_intercept_param(env, SVM_EXIT_SMI, 0, 0);
+        /* Sogen: bit 0 says that the interrupt came from outside. */
+        cpu_svm_check_intercept_param(env, SVM_EXIT_SMI, 1, 0);
         cs->interrupt_request &= ~CPU_INTERRUPT_SMI;
         do_smm_enter(cpu);
         break;
@@ -1391,10 +1380,8 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         }
         // Sogen: for a VMX guest the other request is its host's wait for
         // the guest to let interrupts in, which this interrupt does not end.
+        // An SVM guest's own virtual interrupt waits on, too.
         cs->interrupt_request &= ~CPU_INTERRUPT_HARD;
-        if (!env->vmx.guest) {
-            cs->interrupt_request &= ~CPU_INTERRUPT_VIRQ;
-        }
         // Sogen: the embedder is the interrupt controller. It answers the
         // acknowledge with the vector, and asserts the line again from the
         // callback when more waits (uc_x86_interrupt_line).
@@ -1409,19 +1396,13 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
         do_interrupt_x86_hardirq(env, intno, 1);
         break;
     case CPU_INTERRUPT_VIRQ:
-        /* FIXME: this should respect TPR */
-        cpu_svm_check_intercept_param(env, SVM_EXIT_VINTR, 0, 0);
         // Sogen: a VMX guest that is not left goes on, and what its host
         // waits for stays asked for.
         if (env->vmx.guest) {
-            break;
+            cpu_svm_check_intercept_param(env, SVM_EXIT_VINTR, 0, 0);
+        } else {
+            svm_serve_request(env);
         }
-        intno = x86_ldl_phys(cs, env->vm_vmcb
-                             + offsetof(struct vmcb, control.int_vector));
-        //qemu_log_mask(CPU_LOG_TB_IN_ASM,
-        //              "Servicing virtual hardware INT=0x%02x\n", intno);
-        do_interrupt_x86_hardirq(env, intno, 1);
-        cs->interrupt_request &= ~CPU_INTERRUPT_VIRQ;
         break;
     }
 
@@ -2225,7 +2206,7 @@ void helper_iret_real(CPUX86State *env, int shift)
     if (env->vmx.guest) {
         vmx_iret(env);
     } else {
-        env->hflags2 &= ~HF2_NMI_MASK;
+        svm_iret(env);
     }
 }
 
@@ -2352,7 +2333,7 @@ void helper_iret_virtual(CPUX86State *env, int shift)
     if (env->vmx.guest) {
         vmx_iret(env);
     } else {
-        env->hflags2 &= ~HF2_NMI_MASK;
+        svm_iret(env);
     }
 }
 
@@ -2675,7 +2656,7 @@ void helper_iret_protected(CPUX86State *env, int shift, int next_eip)
     if (env->vmx.guest) {
         vmx_iret(env);
     } else {
-        env->hflags2 &= ~HF2_NMI_MASK;
+        svm_iret(env);
     }
 }
 
@@ -2944,7 +2925,7 @@ static inline void check_io(CPUX86State *env, int addr, int size,
 
     /* TSS must be a valid 32 bit one */
     if (!(env->tr.flags & DESC_P_MASK) ||
-        ((env->tr.flags >> DESC_TYPE_SHIFT) & 0xf) != 9 ||
+        ((env->tr.flags >> DESC_TYPE_SHIFT) & 0xd) != 9 ||
         env->tr.limit < 103) {
         goto fail;
     }

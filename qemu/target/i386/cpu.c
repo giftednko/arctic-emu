@@ -623,11 +623,17 @@ static CPUCacheInfo legacy_l3_cache = {
 #define TCG_EXT2_FEATURES ((TCG_FEATURES & CPUID_EXT2_AMD_ALIASES) | \
           CPUID_EXT2_NX | CPUID_EXT2_MMXEXT | CPUID_EXT2_RDTSCP | \
           CPUID_EXT2_3DNOW | CPUID_EXT2_3DNOWEXT | CPUID_EXT2_PDPE1GB | \
-          TCG_EXT2_X86_64_FEATURES)
+          CPUID_EXT2_FFXSR | TCG_EXT2_X86_64_FEATURES)
 #define TCG_EXT3_FEATURES (CPUID_EXT3_LAHF_LM | CPUID_EXT3_SVM | \
-          CPUID_EXT3_CR8LEG | CPUID_EXT3_ABM | CPUID_EXT3_SSE4A)
+          CPUID_EXT3_CR8LEG | CPUID_EXT3_ABM | CPUID_EXT3_SSE4A | \
+          CPUID_EXT3_SKINIT | CPUID_EXT3_MONITORX)
 #define TCG_EXT4_FEATURES 0
-#define TCG_SVM_FEATURES CPUID_SVM_NPT
+#define TCG_SVM_FEATURES (CPUID_SVM_NPT | CPUID_SVM_LBRV | CPUID_SVM_SVMLOCK | \
+          CPUID_SVM_NRIPSAVE | CPUID_SVM_TSCSCALE | CPUID_SVM_VMCBCLEAN | \
+          CPUID_SVM_FLUSHASID | CPUID_SVM_DECODEASSIST | \
+          CPUID_SVM_PAUSEFILTER | CPUID_SVM_PFTHRESHOLD | CPUID_SVM_AVIC | \
+          CPUID_SVM_V_VMSAVE_VMLOAD | CPUID_SVM_VGIF | CPUID_SVM_GMET | \
+          CPUID_SVM_VNMI)
 #define TCG_KVM_FEATURES 0
 #define TCG_7_0_EBX_FEATURES (CPUID_7_0_EBX_SMEP | CPUID_7_0_EBX_SMAP | \
           CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ADX | \
@@ -642,7 +648,9 @@ static CPUCacheInfo legacy_l3_cache = {
           CPUID_7_0_ECX_LA57)
 #define TCG_7_0_EDX_FEATURES 0
 #define TCG_7_1_EAX_FEATURES 0
-#define TCG_APM_FEATURES 0
+#define TCG_APM_FEATURES (CPUID_APM_INVTSC | CPUID_APM_EFF_FREQ_RO)
+#define TCG_8000_0008_EBX_FEATURES (CPUID_8000_0008_EBX_RDPRU | \
+          CPUID_8000_0008_EBX_WBNOINVD)
 #define TCG_6_EAX_FEATURES CPUID_6_EAX_ARAT
 #define TCG_XSAVE_FEATURES (CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1)
           /* missing:
@@ -802,10 +810,10 @@ static FeatureWordInfo feature_word_info[FEATURE_WORDS] = {
             "npt", "lbrv", "svm-lock", "nrip-save",
             "tsc-scale", "vmcb-clean",  "flushbyasid", "decodeassists",
             NULL, NULL, "pause-filter", NULL,
-            "pfthreshold", NULL, NULL, NULL,
+            "pfthreshold", "avic", NULL, "v-vmsave-vmload",
+            "vgif", "gmet", NULL, NULL,
             NULL, NULL, NULL, NULL,
-            NULL, NULL, NULL, NULL,
-            NULL, NULL, NULL, NULL,
+            NULL, "vnmi", NULL, NULL,
             NULL, NULL, NULL, NULL,
         },
         .cpuid = { .eax = 0x8000000A, .reg = R_EDX, },
@@ -915,7 +923,7 @@ static FeatureWordInfo feature_word_info[FEATURE_WORDS] = {
             NULL, NULL, NULL, NULL,
         },
         .cpuid = { .eax = 0x80000008, .reg = R_EBX, },
-        .tcg_features = 0,
+        .tcg_features = TCG_8000_0008_EBX_FEATURES,
     },
     [FEAT_XSAVE] = {
         .type = CPUID_FEATURE_WORD,
@@ -3825,6 +3833,63 @@ static X86CPUDefinition builtin_x86_defs[] = {
         .xlevel = 0x80000008,
         .model_id = "Intel(R) Pentium(R) Gold G5400 CPU @ 3.70GHz",
     },
+    {
+        /* Sogen: a processor of AMD's fourth Zen generation, for its SVM
+         * (svm_helper.c), whose features are what the leaf for them has.
+         * Of the rest of such a processor what the translator implements is
+         * there: no AVX, and with it none of the VEX-coded extensions, no
+         * process context identifiers and no x2APIC.
+         */
+        .name = "EPYC-Genoa",
+        .level = 0xd,
+        .vendor = CPUID_VENDOR_AMD,
+        .family = 25,
+        .model = 17,
+        .stepping = 1,
+        .features[FEAT_1_EDX] =
+            CPUID_SSE2 | CPUID_SSE | CPUID_FXSR | CPUID_MMX | CPUID_CLFLUSH |
+            CPUID_PSE36 | CPUID_PAT | CPUID_CMOV | CPUID_MCA | CPUID_PGE |
+            CPUID_MTRR | CPUID_SEP | CPUID_APIC | CPUID_CX8 | CPUID_MCE |
+            CPUID_PAE | CPUID_MSR | CPUID_TSC | CPUID_PSE | CPUID_DE |
+            CPUID_VME | CPUID_FP87,
+        .features[FEAT_1_ECX] =
+            CPUID_EXT_RDRAND | CPUID_EXT_XSAVE | CPUID_EXT_AES |
+            CPUID_EXT_POPCNT | CPUID_EXT_MOVBE | CPUID_EXT_SSE42 |
+            CPUID_EXT_SSE41 | CPUID_EXT_CX16 | CPUID_EXT_SSSE3 |
+            CPUID_EXT_MONITOR | CPUID_EXT_PCLMULQDQ | CPUID_EXT_SSE3,
+        .features[FEAT_8000_0001_EDX] =
+            CPUID_EXT2_LM | CPUID_EXT2_RDTSCP | CPUID_EXT2_PDPE1GB |
+            CPUID_EXT2_FFXSR | CPUID_EXT2_MMXEXT | CPUID_EXT2_NX |
+            CPUID_EXT2_SYSCALL,
+        .features[FEAT_8000_0001_ECX] =
+            CPUID_EXT3_SSE4A | CPUID_EXT3_ABM | CPUID_EXT3_CR8LEG |
+            CPUID_EXT3_SVM | CPUID_EXT3_LAHF_LM | CPUID_EXT3_SKINIT |
+            CPUID_EXT3_MONITORX,
+        .features[FEAT_7_0_EBX] =
+            CPUID_7_0_EBX_FSGSBASE | CPUID_7_0_EBX_SMEP |
+            CPUID_7_0_EBX_ERMS | CPUID_7_0_EBX_RDSEED | CPUID_7_0_EBX_ADX |
+            CPUID_7_0_EBX_SMAP | CPUID_7_0_EBX_CLFLUSHOPT |
+            CPUID_7_0_EBX_CLWB,
+        .features[FEAT_XSAVE] =
+            CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1,
+        .features[FEAT_6_EAX] =
+            CPUID_6_EAX_ARAT,
+        .features[FEAT_8000_0007_EDX] =
+            CPUID_APM_INVTSC | CPUID_APM_EFF_FREQ_RO,
+        .features[FEAT_8000_0008_EBX] =
+            CPUID_8000_0008_EBX_RDPRU | CPUID_8000_0008_EBX_WBNOINVD,
+        .features[FEAT_SVM] =
+            CPUID_SVM_NPT | CPUID_SVM_LBRV | CPUID_SVM_SVMLOCK |
+            CPUID_SVM_NRIPSAVE | CPUID_SVM_TSCSCALE | CPUID_SVM_VMCBCLEAN |
+            CPUID_SVM_FLUSHASID | CPUID_SVM_DECODEASSIST |
+            CPUID_SVM_PAUSEFILTER | CPUID_SVM_PFTHRESHOLD | CPUID_SVM_AVIC |
+            CPUID_SVM_V_VMSAVE_VMLOAD | CPUID_SVM_VGIF | CPUID_SVM_GMET |
+            CPUID_SVM_VNMI,
+        .xlevel = 0x8000001E,
+        .model_id = "AMD EPYC 9124 16-Core Processor",
+        .cache_info = &epyc_rome_cache_info,
+        .use_epyc_apic_id_encoding = 1,
+    },
 };
 
 
@@ -4159,7 +4224,8 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count,
         /* Thermal and Power Leaf */
         *eax = env->features[FEAT_6_EAX];
         *ebx = 0;
-        *ecx = 0;
+        // Sogen: MPERF and APERF are there with RDPRU, which reads them.
+        *ecx = (env->features[FEAT_8000_0008_EBX] & CPUID_8000_0008_EBX_RDPRU) ? 1 : 0;
         *edx = 0;
         break;
     case 7:
@@ -4424,7 +4490,7 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count,
         }
         *ebx = env->features[FEAT_8000_0008_EBX];
         *ecx = 0;
-        *edx = 0;
+        *edx = (env->features[FEAT_8000_0008_EBX] & CPUID_8000_0008_EBX_RDPRU) ? SVM_RDPRU_LAST << 16 : 0;
         if (cs->nr_cores * cs->nr_threads > 1) {
             *ecx |= (cs->nr_cores * cs->nr_threads) - 1;
         }
@@ -4432,7 +4498,7 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count,
     case 0x8000000A:
         if (env->features[FEAT_8000_0001_ECX] & CPUID_EXT3_SVM) {
             *eax = 0x00000001; /* SVM Revision */
-            *ebx = 0x00000010; /* nr of ASIDs */
+            *ebx = 0x00008000; /* nr of ASIDs */
             *ecx = 0;
             *edx = env->features[FEAT_SVM]; /* optional features */
         } else {
@@ -4573,6 +4639,7 @@ static void x86_cpu_reset(CPUState *dev)
     env->xstate_bv = 0;
 
     env->pat = 0x0007040600070406ULL;
+    env->tsc_ratio = SVM_TSC_RATIO_ONE;
     env->msr_ia32_misc_enable = MSR_IA32_MISC_ENABLE_DEFAULT;
     if (env->features[FEAT_1_ECX] & CPUID_EXT_MONITOR) {
         env->msr_ia32_misc_enable |= MSR_IA32_MISC_ENABLE_MWAIT;
@@ -4862,6 +4929,12 @@ static void x86_cpu_realizefn(struct uc_struct *uc, CPUState *dev)
     /* mwait extended info: needed for Core compatibility */
     /* We always wake on interrupt even if host does not have the capability */
     cpu->mwait.ecx |= CPUID_MWAIT_EMX | CPUID_MWAIT_IBE;
+    // Sogen: a processor with SVM watches the line MONITOR names
+    // (helper_svm_monitor).
+    if (cpu_has_svm(env)) {
+        cpu->mwait.eax = SVM_MONITOR_LINE;
+        cpu->mwait.ebx = SVM_MONITOR_LINE;
+    }
 
     if (cpu->apic_id == UNASSIGNED_APIC_ID) {
         //error_setg(errp, "apic-id property was not initialized properly");
@@ -5021,8 +5094,10 @@ int x86_cpu_pending_interrupt(CPUState *cs, int interrupt_request)
     // a VMX guest, whatever the guest holds back: its preemption timer has
     // counted down, the monitor trap flag is set, or the guest has written
     // the task priority of its virtual APIC.
-    if ((interrupt_request & CPU_INTERRUPT_VIRQ) && env->vmx.guest &&
-        vmx_request_pending(env)) {
+    // And an SVM guest may have written to its interrupt controller.
+    if ((interrupt_request & CPU_INTERRUPT_VIRQ) &&
+        (env->vmx.guest ? vmx_request_pending(env)
+                        : svm_request_pending(env))) {
         return CPU_INTERRUPT_VIRQ;
     }
 
@@ -5031,14 +5106,19 @@ int x86_cpu_pending_interrupt(CPUState *cs, int interrupt_request)
             !(env->hflags & HF_SMM_MASK)) {
             return CPU_INTERRUPT_SMI;
         } else if ((interrupt_request & CPU_INTERRUPT_NMI) &&
-                   !(env->hflags2 & HF2_NMI_MASK)) {
+                   // Sogen: one an SVM host takes comes out also while the
+                   // guest handles another.
+                   (!(env->hflags2 & HF2_NMI_MASK) ||
+                    (svm_in_guest(env) &&
+                     svm_intercepts(env, SVM_EXIT_NMI)))) {
             return CPU_INTERRUPT_NMI;
         } else if (interrupt_request & CPU_INTERRUPT_MCE) {
             return CPU_INTERRUPT_MCE;
         } else if ((interrupt_request & CPU_INTERRUPT_VIRQ) &&
                    // Sogen: a VMX host that waits for its guest to be able
                    // to take an NMI comes before the machine's interrupts.
-                   env->vmx.guest && vmx_window_open(env, true)) {
+                   (env->vmx.guest ? vmx_window_open(env, true)
+                                   : svm_virtual_nmi_ready(env))) {
             return CPU_INTERRUPT_VIRQ;
         } else if ((interrupt_request & CPU_INTERRUPT_HARD) &&
                    // Sogen: the interrupt controller holds back what the
@@ -5048,18 +5128,16 @@ int x86_cpu_pending_interrupt(CPUState *cs, int interrupt_request)
                    // Sogen: a VMX host that takes the machine's interrupts
                    // takes them whatever its guest's interrupt flag says.
                    ((env->vmx.guest && (env->vmx.pin & 1)) ||
-                    ((env->hflags2 & HF2_VINTR_MASK) &&
-                     (env->hflags2 & HF2_HIF_MASK)) ||
-                    (!(env->hflags2 & HF2_VINTR_MASK) &&
-                     (env->eflags & IF_MASK &&
-                      !(env->hflags & HF_INHIBIT_IRQ_MASK))))) {
+                    (svm_in_guest(env)
+                         ? svm_interrupt_open(env)
+                         : (env->eflags & IF_MASK &&
+                            !(env->hflags & HF_INHIBIT_IRQ_MASK))))) {
             return CPU_INTERRUPT_HARD;
         } else if ((interrupt_request & CPU_INTERRUPT_VIRQ) &&
                    // Sogen: for a VMX guest the request stands for both of
                    // its host's windows, and this is the one for interrupts.
                    (env->vmx.guest ? vmx_window_open(env, false)
-                                   : ((env->eflags & IF_MASK) &&
-                                      !(env->hflags & HF_INHIBIT_IRQ_MASK)))) {
+                                   : svm_virtual_interrupt_ready(env))) {
             return CPU_INTERRUPT_VIRQ;
         }
     }

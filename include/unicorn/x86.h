@@ -56,6 +56,9 @@ typedef enum uc_cpu_x86 {
     // Sogen: a Skylake-family processor without AVX, whose CPUID features are
     // exactly the ones the instruction translator implements.
     UC_CPU_X86_PENTIUM_GOLD_G5400,
+    // Sogen: a Zen 4 processor with the SVM of one, whose CPUID features are
+    // the ones the instruction translator implements.
+    UC_CPU_X86_EPYC_GENOA,
 
     UC_CPU_X86_ENDING
 } uc_cpu_x86;
