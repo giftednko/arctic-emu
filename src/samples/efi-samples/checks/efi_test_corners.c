@@ -5,7 +5,7 @@
 // Services in the cases few programs meet: a clock that is set, the groups of events the firmware signals itself, what an
 // image may ask of its place, and what is left once the boot services are gone.
 // With the option "reset" the program resets the machine, and with "slow" and "asleep" it lets a watchdog do that: one of
-// its own, and the one a boot option starts with.
+// its own, and the one a boot option starts with. With "memory" it only tells how much of it the memory map has.
 
 #define EVT_NOTIFY_WAIT                   0x00000100U
 #define EVT_SIGNAL_EXIT_BOOT_SERVICES     0x00000201U
@@ -24,6 +24,31 @@ static VOID EFIAPI note(EFI_EVENT event, VOID* context)
 static UINT64 seconds_of(const EFI_TIME* time)
 {
     return ((time->Day * 24ULL + time->Hour) * 60 + time->Minute) * 60 + time->Second;
+}
+
+// What the time stamp counter counts in a tenth of a second, held against a wait.
+static UINT64 g_tenth;
+
+// Waits until most of the clock's present second is over: the next one is then a short piece of work away.
+static VOID wait_for_a_late_moment(EFI_BOOT_SERVICES* boot, EFI_RUNTIME_SERVICES* runtime)
+{
+    EFI_TIME before;
+    EFI_TIME now;
+    runtime->GetTime(&before, NULL);
+    do
+    {
+        boot->Stall(20000);
+        runtime->GetTime(&now, NULL);
+    } while (now.Second == before.Second);
+    boot->Stall(850000);
+}
+
+static VOID work_for_three_tenths(VOID)
+{
+    const UINT64 begin = __rdtsc();
+    while (__rdtsc() - begin < g_tenth * 3)
+    {
+    }
 }
 
 static VOID check_time(EFI_BOOT_SERVICES* boot, EFI_RUNTIME_SERVICES* runtime)
@@ -56,18 +81,14 @@ static VOID check_time(EFI_BOOT_SERVICES* boot, EFI_RUNTIME_SERVICES* runtime)
     runtime->GetTime(&after, NULL);
     check(refused && after.Year == 2030 && seconds_of(&after) - seconds_of(&now) < 2, L"a time that cannot be is refused");
 
-    // The time stamp counter, held against a wait, says when the processor has worked for a second.
     const UINT64 start = __rdtsc();
     boot->Stall(100000);
-    const UINT64 ticks = (__rdtsc() - start) * 10;
+    g_tenth = __rdtsc() - start;
+    wait_for_a_late_moment(boot, runtime);
     runtime->GetTime(&before, NULL);
-    const UINT64 begin = __rdtsc();
-    while (__rdtsc() - begin < ticks * 3)
-    {
-    }
+    work_for_three_tenths();
     runtime->GetTime(&now, NULL);
-    const UINT64 passed = seconds_of(&now) - seconds_of(&before);
-    check(passed >= 2 && passed <= 4, L"the clock goes on while the processor works");
+    check(seconds_of(&now) - seconds_of(&before) == 1, L"the clock goes on while the processor works");
 }
 
 // --[ Events ]----------------------------------------------------------------------------------------------------------
@@ -205,6 +226,30 @@ static VOID check_map(EFI_BOOT_SERVICES* boot)
     check(every_kind, L"memory can be cached in every way there is");
 }
 
+// Every kind but the devices' registers (11 and 12) and what is reserved is the machine's memory.
+static VOID tell_memory(EFI_BOOT_SERVICES* boot)
+{
+    UINTN size = 0;
+    UINTN key = 0;
+    UINTN step = 0;
+    UINT64 pages = 0;
+    UINT64 end = 0;
+    read_map(boot, &size, &key, &step);
+    for (UINTN at = 0; at < size; at += step)
+    {
+        const EFI_MEMORY_DESCRIPTOR* entry = (const EFI_MEMORY_DESCRIPTOR*)(g_map + at);
+        if (entry->Type != 0 && entry->Type != 11 && entry->Type != 12)
+        {
+            const UINT64 behind = entry->PhysicalStart + entry->NumberOfPages * 0x1000;
+            pages += entry->NumberOfPages;
+            end = behind > end ? behind : end;
+        }
+    }
+    print_hex(pages * 0x1000);
+    print(L" bytes up to ");
+    print_hex(end);
+}
+
 static VOID check_properties(EFI_RUNTIME_SERVICES* runtime)
 {
     static const EFI_GUID properties = {0xEB66918A, 0x7EEF, 0x402A, {0x84, 0x2E, 0x93, 0x1D, 0x21, 0xC3, 0x8A, 0xE9}};
@@ -253,8 +298,10 @@ static VOID check_exit(EFI_BOOT_SERVICES* boot, EFI_RUNTIME_SERVICES* runtime, E
     UINTN key = 0;
     UINTN step = 0;
     read_map(boot, &size, &key, &step);
-    // The watchdog is off from here on: the minutes below would be too many for it.
+    // A watchdog that would bite during the work below, if it were not for the exit.
+    wait_for_a_late_moment(boot, runtime);
     boot->SetWatchdogTimer(1, 0x10000, 0, NULL);
+    boot->Stall(900000);
     const EFI_STATUS left = boot->ExitBootServices(image, key);
     const UINT8* table = (const UINT8*)g_system;
     const BOOLEAN gone = g_system->BootServices == NULL && g_system->ConIn == NULL && g_system->ConOut == NULL &&
@@ -266,10 +313,7 @@ static VOID check_exit(EFI_BOOT_SERVICES* boot, EFI_RUNTIME_SERVICES* runtime, E
     EFI_TIME before;
     EFI_TIME after;
     const EFI_STATUS told = runtime->GetTime(&before, NULL);
-    const UINT64 start = __rdtsc();
-    while (__rdtsc() - start < 5000000000ULL)
-    {
-    }
+    work_for_three_tenths();
     runtime->GetTime(&after, NULL);
     check(left == EFI_SUCCESS && gone && stays && sound, L"the system table has nothing of the boot services once they are gone");
     check(told == EFI_SUCCESS && seconds_of(&after) > seconds_of(&before), L"the runtime services stay, and no watchdog bites a system");
@@ -294,6 +338,11 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
         EFI_EVENT event = NULL;
         boot->CreateEventEx(EVT_NOTIFY_SIGNAL, TPL_CALLBACK, say_so, NULL, &on_reset, &event);
         runtime->ResetSystem(1, EFI_ABORTED, sizeof(reason), reason);
+    }
+    if (option == L'm')
+    {
+        tell_memory(boot);
+        return;
     }
     if (option == L's')
     {

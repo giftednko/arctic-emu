@@ -3,7 +3,6 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -385,21 +384,33 @@ namespace sogen::test
         }
 
         // The checks of the firmware and its machine hold with 64 MiB and with the 3 GiB that are the most, which
-        // puts the devices' memory right behind the machine's own. More than that is 3 GiB.
+        // puts the devices' memory right behind the machine's own. The program finds all of it in the memory map, but
+        // for the hole of 384 KiB a PC has below its first megabyte.
         constexpr uint64_t megabyte = 0x100000;
-        for (const auto megabytes : {uint64_t{64}, uint64_t{3072}, uint64_t{8192}})
+        for (const auto megabytes : {uint64_t{64}, uint64_t{3072}})
         {
             auto settings = settings_for("efi-test-app.efi");
             settings.memory_size = megabytes * megabyte;
-            std::string console{};
-            uefi_callbacks callbacks{};
-            callbacks.on_console = [&console](const std::string_view text) { console += text; };
-            uefi_emulator firmware{create_x86_64_emulator(), std::move(settings), std::move(callbacks)};
-            firmware.log.disable_output(true);
-            firmware.start();
-            ASSERT_TRUE(firmware.exit_status().has_value()) << megabytes << firmware.stop_reason();
-            EXPECT_NE(console.find("ALL PASSED"), std::string::npos) << megabytes;
-            EXPECT_EQ(count_of(console, "FAIL: "), 0U) << megabytes;
+            const auto run = run_firmware(settings);
+            ASSERT_TRUE(run.status.has_value()) << megabytes << run.stop_reason;
+            EXPECT_NE(run.console.find("ALL PASSED"), std::string::npos) << megabytes;
+            EXPECT_EQ(count_of(run.console, "FAIL: "), 0U) << megabytes;
+
+            settings.image = get_partition() / "efi-test-corners.efi";
+            settings.load_options = u"memory";
+            const auto told = run_firmware(settings).console;
+            char expected[64]{};
+            (void)std::snprintf(expected, sizeof(expected), "0x%016llX bytes up to 0x%016llX",
+                                static_cast<unsigned long long>(megabytes * megabyte - 0x60000),
+                                static_cast<unsigned long long>(megabytes * megabyte));
+            EXPECT_NE(told.find(expected), std::string::npos) << expected << " in " << told;
+        }
+        for (const auto& [asked, given] : {std::pair<uint64_t, uint64_t>{1, 64}, {64, 64}, {100, 100}, {3072, 3072}, {8192, 3072}})
+        {
+            auto settings = settings_for("efi-test-child.efi");
+            settings.memory_size = asked * megabyte;
+            const uefi_emulator firmware{create_x86_64_emulator(), std::move(settings)};
+            EXPECT_EQ(firmware.memory_size(), given * megabyte) << asked;
         }
 
         // A sample every so many instructions, from the first interval on, and none without the asking.
@@ -597,8 +608,8 @@ namespace sogen::test
         }
 
         // Windows opens a path of 260 characters or more only in its long form, which is how the test makes the file.
-        const auto root = std::filesystem::temp_directory_path() /
-                          ("arctic-long-path-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const temporary_directory directory{"arctic-long-path"};
+        const auto& root = directory.path();
         const std::string part(120, 'd');
         const auto long_form = [](const std::filesystem::path& path) { return std::filesystem::path{LR"(\\?\)" + path.wstring()}; };
         const auto file = root / part / part / "content.bin";
@@ -643,7 +654,6 @@ namespace sogen::test
             std::filesystem::remove(long_form(file), error);
             EXPECT_FALSE(firmware.read_disk(first, read));
         }
-        std::filesystem::remove_all(long_form(root), error);
     }
 #endif
 
@@ -897,8 +907,8 @@ namespace sogen::test
             GTEST_SKIP() << "The EFI samples are not built";
         }
 
-        const auto root = std::filesystem::temp_directory_path() /
-                          ("arctic-ntfs-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const temporary_directory directory{"arctic-ntfs"};
+        const auto& root = directory.path();
         std::error_code error{};
         std::filesystem::create_directories(root / "Deep" / "Deeper", error);
         std::filesystem::create_directories(root / "many", error);
@@ -972,7 +982,6 @@ namespace sogen::test
             EXPECT_FALSE(volume.file({u"nothing"}).has_value());
             EXPECT_TRUE(volume.whole());
         }
-        std::filesystem::remove_all(root, error);
     }
 
     TEST(UefiEmulatorTest, ThePowerButtonIsAnEventOfTheFixedHardware)
@@ -1011,9 +1020,9 @@ namespace sogen::test
             GTEST_SKIP() << "The EFI samples are not built";
         }
 
-        const auto stamp = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-        const auto root = std::filesystem::temp_directory_path() / ("arctic-disk-" + stamp);
-        const auto image = std::filesystem::temp_directory_path() / ("arctic-disk-" + stamp + ".img");
+        const temporary_directory directory{"arctic-disk"};
+        const auto root = directory.path() / "partition";
+        const auto image = directory.path() / "disk.img";
         std::error_code error{};
         std::filesystem::create_directories(root / "below", error);
         ASSERT_FALSE(error) << error.message();
@@ -1067,7 +1076,32 @@ namespace sogen::test
         auto settings = settings_for("efi-test-child.efi");
         settings.disk_image = image;
         EXPECT_THROW((uefi_emulator{create_x86_64_emulator(), std::move(settings)}), std::runtime_error);
-        std::filesystem::remove(image, error);
+    }
+
+    // Nothing of the host gets into a run whose clock was set: not its time, not its addresses, not the order of its files.
+    TEST(UefiEmulatorTest, TwoRunsThatStartAtTheSameTimeAreOneRun)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        for (const auto* program : {"efi-test-app.efi", "efi-test-files.efi", "efi-test-corners.efi"})
+        {
+            SCOPED_TRACE(program);
+            auto settings = settings_for(program);
+            settings.memory_size = 0x4000000;
+            settings.clock_start = 1'700'000'000;
+            const auto one = run_firmware_and_keep_all(settings);
+            const auto other = run_firmware_and_keep_all(settings);
+            ASSERT_TRUE(one.status.has_value()) << describe(one);
+            EXPECT_EQ(describe(one), describe(other));
+            EXPECT_TRUE(one.calls == other.calls);
+            EXPECT_TRUE(one.screen.pixels == other.screen.pixels);
+            const auto differs = std::ranges::mismatch(one.memory, other.memory).in1 - one.memory.begin();
+            EXPECT_EQ(static_cast<size_t>(differs), one.memory.size()) << "the first byte that is another";
+            EXPECT_TRUE(one.disk == other.disk);
+        }
     }
 
     // Whoever runs the firmware is told how far the run is every so many instructions, between two stretches of

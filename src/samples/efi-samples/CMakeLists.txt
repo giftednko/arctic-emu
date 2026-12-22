@@ -32,3 +32,9 @@ foreach(source ${CHECKS})
   string(REPLACE "_" "-" sample ${name})
   add_efi_sample(${sample} ${source} efi_checks.c efi_checks.h)
 endforeach()
+
+# The firmware's tests run these programs, and where they are built none of the tests is skipped for want of them.
+if(TARGET uefi-emulator-test)
+  add_dependencies(uefi-emulator-test efi-samples)
+  target_compile_definitions(uefi-emulator-test PRIVATE SOGEN_HAS_EFI_SAMPLES)
+endif()

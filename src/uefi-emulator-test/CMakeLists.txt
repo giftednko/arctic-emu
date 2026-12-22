@@ -22,5 +22,7 @@ if(SOGEN_ENABLE_UNICORN)
 endif()
 
 add_test(NAME uefi-emulator-test COMMAND uefi-emulator-test WORKING_DIRECTORY "$<TARGET_FILE_DIR:uefi-emulator-test>")
+# A machine that hangs is a failure and not a build that never ends.
+set_tests_properties(uefi-emulator-test PROPERTIES TIMEOUT 600)
 
 sogen_targets_set_folder("tests" uefi-emulator-test)
