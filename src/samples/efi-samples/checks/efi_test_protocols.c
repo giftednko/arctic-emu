@@ -93,6 +93,7 @@ static VOID check_texts(const PATH_UTILITIES* paths, const TO_TEXT* to_text, con
         L"Acpi(PNP0C0F,0x2)/Acpi(0x12345678,0x0)/AcpiAdr(0x80010100,0x80010200)/Ata(Secondary,Slave,0x0)/Scsi(0x1,0x2)",
         L"Msg(200,0a0b)/MediaPath(99)/Path(9,7,ff)/Uri(http://a.example/b,c)",
         L"PciRoot(0x0)/Pci(0x1,0x0),PciRoot(0x0)/Pci(0x2,0x0)",
+        L"Serial(0x0)/Uart(115200,8,N,1)/VenUtf8(),Serial(0x1)/Uart(DEFAULT,5,E,1.5)/VenPcAnsi(),Uart(300,7,S,2)/VenVt100Plus()",
     };
     BOOLEAN same = TRUE;
     for (UINTN i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i)
@@ -121,10 +122,15 @@ static VOID check_texts(const PATH_UTILITIES* paths, const TO_TEXT* to_text, con
     check(same, L"a device path goes to its text and back");
 
     static const UINT8 sata[] = {3, 18, 10, 0, 1, 0, 0xFF, 0xFF, 0, 0, 0x7F, 0xFF, 4, 0};
+    static const UINT8 uart[] = {3, 14, 19, 0, 0, 0, 0, 0, 0x80, 0x25, 0, 0, 0, 0, 0, 0, 7, 2, 3};
+    static const UINT8 terminal[] = {3,    10,   20,   0,    0x65, 0x60, 0xA6, 0xDF, 0x19, 0xB4,
+                                     0xD3, 0x11, 0x9A, 0x2D, 0,    0x90, 0x27, 0x3F, 0xC1, 0x4D};
     static const UINT8 disk[] = {2, 1, 12, 0, 0xD0, 0x41, 3, 0x0A, 0, 0, 0, 0, 1, 1, 6, 0, 2, 0x1F, 0x7F, 0xFF, 4, 0};
     const UINT8* made = from_text->ConvertTextToDevicePath(L"PciRoot(0x0)/Pci(0x1F,0x2)");
     const UINT8* node = from_text->ConvertTextToDeviceNode(L"Sata(1,65535,0)");
     check(made != NULL && same_bytes(made, disk, sizeof(disk)) && node != NULL && same_bytes(node, sata, 10) &&
+              same_bytes(from_text->ConvertTextToDeviceNode(L"Uart(9600,7,E,2)"), uart, sizeof(uart)) &&
+              same_bytes(from_text->ConvertTextToDeviceNode(L"VenVt100()"), terminal, sizeof(terminal)) &&
               is_text(to_text->ConvertDeviceNodeToText(sata, FALSE, FALSE), L"Sata(0x1,0xFFFF,0x0)") == FALSE &&
               is_text(to_text->ConvertDeviceNodeToText(sata, FALSE, FALSE), L"Sata(0x1,0xffff,0x0)"),
           L"the bytes are those of the specification");

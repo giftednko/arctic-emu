@@ -31,11 +31,14 @@ namespace sogen
         constexpr uint64_t redirection_sent = 0x4000;
         constexpr uint64_t redirection_read_only = 0x5000;
 
-        // The delivery mode of an interrupt command and of a redirection entry that asks for a non-maskable interrupt.
+        // The delivery mode of an interrupt command and of a redirection entry that asks for a non-maskable interrupt, and
+        // that of one whose vector the old interrupt controllers have.
         constexpr uint32_t delivery_nmi = 4;
+        constexpr uint32_t delivery_init = 5;
+        constexpr uint32_t delivery_external = 7;
 
-        constexpr uint64_t hpet_enabled = 1;
-        constexpr uint64_t hpet_legacy_routes = 2;
+        constexpr uint64_t hpet_enabled = uefi::hpet::enabled;
+        constexpr uint64_t hpet_legacy_routes = uefi::hpet::legacy_routes;
         constexpr uint64_t hpet_timer_level = 0x2;
         constexpr uint64_t hpet_timer_interrupts = 0x4;
         constexpr uint64_t hpet_timer_periodic = 0x8;
@@ -62,18 +65,14 @@ namespace sogen
         }
 
         // What the power management timer has counted at a time of the machine, and when it has counted so much.
-        constexpr uint64_t nanoseconds_per_second = 1'000'000'000;
-
         uint64_t power_ticks(const uint64_t now)
         {
-            constexpr auto frequency = uefi::power::timer_frequency;
-            return now / nanoseconds_per_second * frequency + now % nanoseconds_per_second * frequency / nanoseconds_per_second;
+            return ticks_at(now, uefi::power::timer_frequency);
         }
 
         uint64_t time_of_power_ticks(const uint64_t ticks)
         {
-            constexpr auto frequency = uefi::power::timer_frequency;
-            return ticks / frequency * nanoseconds_per_second + ticks % frequency * nanoseconds_per_second / frequency + 1;
+            return time_of_tick(ticks, uefi::power::timer_frequency);
         }
 
         uint32_t word_of(const std::bitset<256>& vectors, const uint64_t index)
@@ -90,7 +89,7 @@ namespace sogen
     uint64_t uefi_emulator::impl::machine_time() const
     {
         constexpr uint64_t nanoseconds_per_clock_unit = 100;
-        const auto counts = this->unfinished && this->unfinished->counts_time && !this->exited_boot_services;
+        const auto counts = this->unfinished && this->unfinished->counts_time;
         return this->clock * nanoseconds_per_clock_unit + this->run_time + this->idled + this->read_time +
                (counts ? this->run_of_stretch() : 0);
     }
@@ -106,7 +105,7 @@ namespace sogen
 
     uint32_t uefi_emulator::impl::local_apic::current_count(const uint64_t now) const
     {
-        if (!this->timer_armed || this->initial_count == 0)
+        if (!this->timer_armed || this->initial_count == 0 || (this->lvt_timer & lvt_deadline) != 0)
         {
             return 0;
         }
@@ -119,10 +118,47 @@ namespace sogen
         return elapsed >= this->initial_count ? 0 : this->initial_count - static_cast<uint32_t>(elapsed);
     }
 
+    bool uefi_emulator::impl::local_apic::is_enabled() const
+    {
+        return (this->spurious & uefi::apic::software_enabled) != 0;
+    }
+
+    std::pair<uint32_t*, uint32_t> uefi_emulator::impl::local_apic::local_vector_at(const uint64_t offset)
+    {
+        namespace reg = uefi::apic;
+        switch (offset)
+        {
+        case reg::lvt_timer:
+            return {&this->lvt_timer, reg::lvt_timer_bits};
+        case reg::lvt_thermal:
+            return {&this->lvt_thermal, reg::lvt_sensor_bits};
+        case reg::lvt_performance:
+            return {&this->lvt_performance, reg::lvt_sensor_bits};
+        case reg::lvt_machine_check:
+            return {&this->lvt_machine_check, reg::lvt_sensor_bits};
+        case reg::lvt_lint0:
+            return {&this->lvt_lint0, reg::lvt_line_bits};
+        case reg::lvt_lint1:
+            return {&this->lvt_lint1, reg::lvt_line_bits};
+        case reg::lvt_error:
+            return {&this->lvt_error, reg::lvt_error_bits};
+        default:
+            return {};
+        }
+    }
+
     uint32_t uefi_emulator::impl::read_local_apic(const uint64_t offset)
     {
         namespace reg = uefi::apic;
         auto& unit = this->apic;
+        if (const auto* entry = unit.local_vector_at(offset).first; entry != nullptr)
+        {
+            return *entry;
+        }
+        if (offset >= reg::trigger_mode && offset < reg::trigger_mode + 0x80)
+        {
+            return word_of(unit.level_triggered, (offset - reg::trigger_mode) / 0x10);
+        }
         if (offset >= reg::in_service && offset < reg::in_service + 0x80)
         {
             return word_of(unit.in_service, (offset - reg::in_service) / 0x10);
@@ -139,11 +175,13 @@ namespace sogen
         case reg::version:
             return reg::version_value;
         case reg::task_priority:
-            return static_cast<uint32_t>(this->emu.reg<uint64_t>(x86_register::cr8) << 4) | (unit.task_priority_low & 0xF);
         case reg::processor_priority: {
-            const auto task = static_cast<int>(this->emu.reg<uint64_t>(x86_register::cr8));
+            // A move to CR8 since the register was written has cleared the lower half.
+            const auto level = static_cast<uint32_t>(this->emu.reg<uint64_t>(x86_register::cr8));
+            const auto task = (level << 4) | (level == unit.task_priority_class ? unit.task_priority_low : 0);
             const auto serviced = highest_of(unit.in_service) >> 4;
-            return static_cast<uint32_t>(std::max(task, serviced)) << 4;
+            const auto is_serving = offset == reg::processor_priority && serviced > static_cast<int>(level);
+            return is_serving ? static_cast<uint32_t>(serviced) << 4 : task;
         }
         case reg::logical_destination:
             return unit.logical_destination;
@@ -152,33 +190,128 @@ namespace sogen
         case reg::spurious:
             return unit.spurious;
         case reg::error_status:
-            return 0;
+            return unit.error_status;
         case reg::command_low:
             return unit.command_low;
         case reg::command_high:
             return unit.command_high;
-        case reg::lvt_timer:
-            return unit.lvt_timer;
-        case reg::lvt_thermal:
-            return unit.lvt_thermal;
-        case reg::lvt_performance:
-            return unit.lvt_performance;
-        case reg::lvt_lint0:
-            return unit.lvt_lint0;
-        case reg::lvt_lint1:
-            return unit.lvt_lint1;
-        case reg::lvt_error:
-            return unit.lvt_error;
-        case reg::lvt_machine_check:
-            return unit.lvt_machine_check;
         case reg::initial_count:
             return unit.initial_count;
         case reg::current_count:
             return unit.current_count(this->time_at_a_reading());
         case reg::divide:
             return unit.divide;
-        default:
+        case reg::end_of_interrupt:
+        case reg::arbitration_priority:
+        case reg::remote_read:
             return 0;
+        default:
+            this->note_apic_error(reg::illegal_register);
+            return 0;
+        }
+    }
+
+    bool uefi_emulator::impl::request_interrupt(const uint32_t vector, const bool level)
+    {
+        if (vector < uefi::apic::first_vector)
+        {
+            this->note_apic_error(uefi::apic::received_illegal_vector);
+            return true;
+        }
+        if (!this->apic.is_enabled())
+        {
+            return false;
+        }
+        this->apic.level_triggered.set(vector, level);
+        this->apic.requested.set(vector);
+        return true;
+    }
+
+    void uefi_emulator::impl::note_apic_error(const uint32_t error)
+    {
+        auto& unit = this->apic;
+        unit.noted_errors |= error;
+        const auto vector = unit.lvt_error & 0xFF;
+        if ((unit.lvt_error & lvt_masked) == 0 && vector >= uefi::apic::first_vector)
+        {
+            (void)this->request_interrupt(vector);
+        }
+    }
+
+    void uefi_emulator::impl::raise_non_maskable_interrupt()
+    {
+        this->non_maskable_came = this->halted;
+        this->emu.raise_non_maskable_interrupt();
+    }
+
+    bool uefi_emulator::impl::awaits_non_maskable_interrupt() const
+    {
+        const auto asks = [](const uint64_t entry) { return (entry & lvt_masked) == 0 && ((entry >> 8) & 7) == delivery_nmi; };
+        return asks(this->apic.lvt_lint0) || std::ranges::any_of(this->io_apic.redirection, asks);
+    }
+
+    void uefi_emulator::impl::end_level_interrupts(const uint32_t vector)
+    {
+        // Each entry of the vector whose line is still held sends it again.
+        for (auto& entry : this->io_apic.redirection)
+        {
+            if ((entry & redirection_level) != 0 && (entry & 0xFF) == vector)
+            {
+                entry &= ~redirection_sent;
+            }
+        }
+        this->deliver_levels();
+    }
+
+    void uefi_emulator::impl::end_interrupt()
+    {
+        auto& unit = this->apic;
+        const auto serviced = highest_of(unit.in_service);
+        if (serviced < 0)
+        {
+            return;
+        }
+        unit.in_service.reset(static_cast<size_t>(serviced));
+        if (unit.level_triggered.test(static_cast<size_t>(serviced)))
+        {
+            this->end_level_interrupts(static_cast<uint32_t>(serviced));
+        }
+    }
+
+    void uefi_emulator::impl::send_interrupt_command(const uint32_t value)
+    {
+        namespace reg = uefi::apic;
+        auto& unit = this->apic;
+        unit.command_low = value & reg::command_bits;
+
+        // A fixed interrupt that reaches this processor - by its number, by the broadcast, or by a shorthand that includes
+        // the sender - is requested here. There is no other processor for anything else to go to.
+        constexpr uint32_t logical_destination = 1U << 11;
+        constexpr uint32_t asserted = 1U << 14;
+        const auto mode = (value >> 8) & 7;
+        const auto shorthand = (value >> 18) & 3;
+        const auto to_self = shorthand == 1 || shorthand == 2 ||
+                             (shorthand == 0 && this->reaches_processor(unit.command_high >> 24, (value & logical_destination) != 0));
+        if (mode <= 1)
+        {
+            if ((value & 0xFF) < reg::first_vector)
+            {
+                this->note_apic_error(reg::sent_illegal_vector);
+            }
+            else if (to_self)
+            {
+                (void)this->request_interrupt(value & 0xFF);
+            }
+        }
+        // The others have no vector and no shorthand that includes the sender.
+        else if (mode == delivery_nmi && shorthand == 0 && to_self)
+        {
+            this->raise_non_maskable_interrupt();
+        }
+        else if (mode == delivery_init && (value & asserted) != 0 && shorthand == 0 && to_self)
+        {
+            this->reset_machine("The program reset the processor with an INIT, at " +
+                                this->describe_address(this->emu.read_instruction_pointer()));
         }
     }
 
@@ -186,26 +319,28 @@ namespace sogen
     {
         namespace reg = uefi::apic;
         auto& unit = this->apic;
+        if (const auto [entry, bits] = unit.local_vector_at(offset); entry != nullptr)
+        {
+            // While the APIC is switched off every entry stays masked. The timer stops when it goes from one of its two ways
+            // to be set to the other.
+            const auto was = std::exchange(*entry, (value & bits) | (unit.is_enabled() ? 0 : lvt_masked));
+            if (offset == reg::lvt_timer && ((was ^ value) & lvt_deadline) != 0)
+            {
+                unit.timer_armed = false;
+                unit.deadline = 0;
+            }
+            return;
+        }
+
         switch (offset)
         {
         case reg::task_priority:
             unit.task_priority_low = value & 0xF;
+            unit.task_priority_class = (value >> 4) & 0xF;
             this->emu.reg<uint64_t>(x86_register::cr8, (value >> 4) & 0xF);
             break;
         case reg::end_of_interrupt:
-            if (const auto serviced = highest_of(unit.in_service); serviced >= 0)
-            {
-                unit.in_service.reset(static_cast<size_t>(serviced));
-                // The I/O APIC hears of the end, and sends the vector of a level again that is still held.
-                for (auto& entry : this->io_apic.redirection)
-                {
-                    if ((entry & redirection_level) != 0 && (entry & 0xFF) == static_cast<uint64_t>(serviced))
-                    {
-                        entry &= ~redirection_sent;
-                    }
-                }
-                this->deliver_levels();
-            }
+            this->end_interrupt();
             break;
         case reg::logical_destination:
             unit.logical_destination = value & 0xFF000000;
@@ -215,60 +350,43 @@ namespace sogen
             break;
         case reg::spurious:
             unit.spurious = value & 0x1FF;
+            for (auto* entry : {&unit.lvt_timer, &unit.lvt_thermal, &unit.lvt_performance, &unit.lvt_machine_check, &unit.lvt_lint0,
+                                &unit.lvt_lint1, &unit.lvt_error})
+            {
+                *entry |= unit.is_enabled() ? 0 : lvt_masked;
+            }
+            this->deliver_levels();
+            break;
+        case reg::error_status:
+            unit.error_status = std::exchange(unit.noted_errors, 0U);
             break;
         case reg::command_high:
-            unit.command_high = value;
+            unit.command_high = value & 0xFF000000;
             break;
-        case reg::command_low: {
-            unit.command_low = value & ~uint32_t{0x1000};
-            // A fixed interrupt that reaches this processor - by its number, by the broadcast, or by a shorthand that
-            // includes the sender - is requested here. There is no other processor for anything else to go to.
-            constexpr uint32_t logical_destination = 1U << 11;
-            const auto mode = (value >> 8) & 7;
-            const auto shorthand = (value >> 18) & 3;
-            const auto to_self = shorthand == 1 || shorthand == 2 ||
-                                 (shorthand == 0 && this->reaches_processor(unit.command_high >> 24, (value & logical_destination) != 0));
-            if (mode <= 1 && to_self)
-            {
-                unit.requested.set(value & 0xFF);
-            }
-            // A non-maskable interrupt has no vector and no shorthand that includes the sender.
-            else if (mode == delivery_nmi && shorthand == 0 && to_self)
-            {
-                this->emu.raise_non_maskable_interrupt();
-            }
-            break;
-        }
-        case reg::lvt_timer:
-            unit.lvt_timer = value;
-            break;
-        case reg::lvt_thermal:
-            unit.lvt_thermal = value;
-            break;
-        case reg::lvt_performance:
-            unit.lvt_performance = value;
-            break;
-        case reg::lvt_lint0:
-            unit.lvt_lint0 = value;
-            break;
-        case reg::lvt_lint1:
-            unit.lvt_lint1 = value;
-            break;
-        case reg::lvt_error:
-            unit.lvt_error = value;
-            break;
-        case reg::lvt_machine_check:
-            unit.lvt_machine_check = value;
+        case reg::command_low:
+            this->send_interrupt_command(value);
             break;
         case reg::initial_count:
-            unit.initial_count = value;
-            unit.timer_started = this->machine_time();
-            unit.timer_armed = value != 0;
+            if ((unit.lvt_timer & lvt_deadline) == 0)
+            {
+                unit.initial_count = value;
+                unit.timer_started = this->machine_time();
+                unit.timer_armed = value != 0;
+            }
             break;
-        case reg::divide:
+        case reg::divide: {
+            // The timer goes on from the count it has come to.
+            const auto now = this->machine_time();
+            const auto counted = unit.initial_count - unit.current_count(now);
             unit.divide = value & 0xB;
+            unit.timer_started = now - counted * unit.timer_period();
+            break;
+        }
+        case reg::arbitration_priority:
+        case reg::remote_read:
             break;
         default:
+            this->note_apic_error(reg::illegal_register);
             break;
         }
     }
@@ -288,7 +406,7 @@ namespace sogen
             return 0;
         }
 
-        if (io.selected == reg::id)
+        if (io.selected == reg::id || io.selected == reg::arbitration)
         {
             return io.id << 24;
         }
@@ -313,6 +431,11 @@ namespace sogen
             io.selected = value & 0xFF;
             return;
         }
+        if (offset == reg::end_of_interrupt)
+        {
+            this->end_level_interrupts(value & 0xFF);
+            return;
+        }
         if (offset != reg::window)
         {
             return;
@@ -328,6 +451,7 @@ namespace sogen
             const auto sent = (entry & redirection_sent) != 0 && (value & redirection_level) != 0 ? redirection_sent : 0;
             entry = (io.selected & 1) != 0 ? (entry & 0xFFFFFFFF) | (uint64_t{value} << 32)
                                            : (entry & ~uint64_t{0xFFFFFFFF}) | (value & ~redirection_read_only) | sent;
+            entry &= reg::redirection_bits;
             this->deliver_levels();
         }
     }
@@ -357,13 +481,23 @@ namespace sogen
             return;
         }
         this->held_lines.set(line, held);
+        if (!this->event_timer_levels().test(line))
+        {
+            this->change_interrupt_level(line, held);
+        }
+    }
+
+    void uefi_emulator::impl::change_interrupt_level(const uint32_t line, const bool held)
+    {
+        this->hold_line_of_legacy_controllers(line, held);
         if (!held)
         {
             return;
         }
 
-        // An entry that takes edges takes the rise of the line for one.
-        if ((this->io_apic.redirection[line] & redirection_level) == 0)
+        // An entry that takes edges takes the rise of the line for one, as every entry does that names no vector of its own.
+        const auto entry = this->io_apic.redirection[line];
+        if ((entry & redirection_level) == 0 || ((entry >> 8) & 7) > 1)
         {
             this->raise_interrupt_line(line);
             this->update_interrupt_line();
@@ -374,14 +508,14 @@ namespace sogen
 
     void uefi_emulator::impl::deliver_levels()
     {
+        const auto held = this->held_lines | this->event_timer_levels();
         for (size_t line = 0; line < this->io_apic.redirection.size(); ++line)
         {
             auto& entry = this->io_apic.redirection[line];
-            if (this->held_lines.test(line) && (entry & redirection_level) != 0 && (entry & (redirection_masked | redirection_sent)) == 0 &&
+            if (held.test(line) && (entry & redirection_level) != 0 && (entry & (redirection_masked | redirection_sent)) == 0 &&
                 ((entry >> 8) & 7) <= 1 && this->reaches_processor(static_cast<uint32_t>(entry >> 56), (entry & redirection_logical) != 0))
             {
-                entry |= redirection_sent;
-                this->apic.requested.set(entry & 0xFF);
+                entry |= this->request_interrupt(entry & 0xFF, true) ? redirection_sent : 0;
             }
         }
         this->update_interrupt_line();
@@ -405,11 +539,15 @@ namespace sogen
         }
         if (mode <= 1)
         {
-            this->apic.requested.set(entry & 0xFF);
+            (void)this->request_interrupt(entry & 0xFF);
         }
         else if (mode == delivery_nmi)
         {
-            this->emu.raise_non_maskable_interrupt();
+            this->raise_non_maskable_interrupt();
+        }
+        else if (mode == delivery_external)
+        {
+            this->apic.external_requested = true;
         }
     }
 
@@ -503,8 +641,10 @@ namespace sogen
         {
             if (const auto [device, offset] = this->device_at(port); device != nullptr)
             {
+                this->read_time += uefi::legacy::nanoseconds_per_access;
                 const auto value = device->read_port(port, size);
                 this->note_device_access(device->name(), offset, false, value);
+                this->settle_after_access();
                 return value;
             }
             if (const auto [device, window, offset] = this->pci_window_at(port); device != nullptr)
@@ -556,16 +696,17 @@ namespace sogen
         {
             if (const auto [device, offset] = this->device_at(port); device != nullptr)
             {
+                this->read_time += uefi::legacy::nanoseconds_per_access;
                 this->note_device_access(device->name(), offset, true, value);
                 device->write_port(port, size, value);
-                this->update_interrupt_line();
+                this->settle_after_access();
                 return;
             }
             if (const auto [device, window, offset] = this->pci_window_at(port); device != nullptr)
             {
                 this->note_device_access(device->name(), port, true, value);
                 device->write_window(window, offset, size, value);
-                this->update_interrupt_line();
+                this->settle_after_access();
                 return;
             }
             if (this->seen_ports.insert(port | 0x10000U).second)
@@ -599,7 +740,7 @@ namespace sogen
         }
         control &= reg::control_bits;
         this->settle_power_events(this->machine_time());
-        this->update_interrupt_line();
+        this->settle_after_access();
     }
 
     // --[ The high precision event timer ]----------------------------------------------------------------------------
@@ -609,6 +750,18 @@ namespace sogen
         return (this->configuration & hpet_enabled) != 0
                    ? this->counter_base + (now - this->counted_from) / uefi::hpet::nanoseconds_per_tick
                    : this->counter_base;
+    }
+
+    void uefi_emulator::impl::event_timer::rearm(comparator_state& comparator, const uint64_t counter)
+    {
+        // Of 32 bits only the lower half of the counter is compared, which comes to every value again. A value of 64 bits
+        // that the counter is past already is missed.
+        const auto wraps = (comparator.configuration & hpet_timer_of_32_bits) != 0;
+        if (wraps)
+        {
+            comparator.comparator = counter + static_cast<uint32_t>(comparator.comparator - counter);
+        }
+        comparator.passed = !wraps && comparator.comparator < counter;
     }
 
     uint64_t uefi_emulator::impl::read_event_timer(const uint64_t offset)
@@ -622,6 +775,7 @@ namespace sogen
         case reg::configuration:
             return timer.configuration;
         case reg::interrupt_status:
+            this->service_event_timer(this->time_at_a_reading());
             return timer.interrupt_status;
         case reg::main_counter:
             return timer.counter(this->time_at_a_reading());
@@ -635,7 +789,7 @@ namespace sogen
             switch ((offset - reg::first_timer) % reg::timer_size)
             {
             case reg::timer_configuration:
-                return comparator.configuration | reg::timer_capabilities;
+                return (comparator.configuration & ~hpet_timer_set_value) | reg::timer_capabilities;
             case reg::timer_comparator:
                 return (comparator.configuration & hpet_timer_of_32_bits) != 0 ? comparator.comparator & 0xFFFFFFFF : comparator.comparator;
             default:
@@ -663,6 +817,10 @@ namespace sogen
         case reg::main_counter:
             timer.counter_base = value;
             timer.counted_from = now;
+            for (auto& comparator : timer.timers)
+            {
+                event_timer::rearm(comparator, value);
+            }
             return;
         default:
             break;
@@ -676,9 +834,14 @@ namespace sogen
         auto& comparator = timer.timers[(offset - reg::first_timer) / reg::timer_size];
         switch ((offset - reg::first_timer) % reg::timer_size)
         {
-        case reg::timer_configuration:
-            comparator.configuration = value & reg::timer_writable;
+        case reg::timer_configuration: {
+            const auto was = std::exchange(comparator.configuration, value & reg::timer_writable);
+            if (((was ^ value) & hpet_timer_of_32_bits) != 0)
+            {
+                event_timer::rearm(comparator, timer.counter(now));
+            }
             break;
+        }
         case reg::timer_comparator: {
             // A periodic timer has its next match set where the program says so first. Any other write is the period, which
             // counts from the next match on (IA-PC HPET 1.0a, 2.3.9.2.2).
@@ -689,17 +852,59 @@ namespace sogen
             }
             if (!periodic || (comparator.configuration & hpet_timer_set_value) != 0)
             {
-                // Of 32 bits only the lower half of the counter is compared: the next time it comes to the value.
-                const auto counter = timer.counter(now);
-                comparator.comparator =
-                    (comparator.configuration & hpet_timer_of_32_bits) != 0 ? counter + static_cast<uint32_t>(value - counter) : value;
+                comparator.comparator = value;
                 comparator.configuration &= ~hpet_timer_set_value;
+                event_timer::rearm(comparator, timer.counter(now));
             }
-            comparator.passed = false;
             break;
         }
         default:
             break;
+        }
+    }
+
+    std::optional<uint32_t> uefi_emulator::impl::event_timer_line(const size_t index) const
+    {
+        const auto& timer = this->event_timer_block;
+        const auto& comparator = timer.timers.at(index);
+        if ((timer.configuration & hpet_enabled) == 0 || (comparator.configuration & hpet_timer_interrupts) == 0)
+        {
+            return std::nullopt;
+        }
+        // With the legacy routes the first two timers take the lines of the PC's timer and clock.
+        if ((timer.configuration & hpet_legacy_routes) != 0 && index < 2)
+        {
+            return index == 0 ? uefi::legacy::timer_line_of_io_apic : uefi::legacy::clock_line;
+        }
+        return static_cast<uint32_t>((comparator.configuration >> 9) & 0x1F);
+    }
+
+    std::bitset<uefi::io_apic::lines> uefi_emulator::impl::event_timer_levels() const
+    {
+        const auto& timer = this->event_timer_block;
+        std::bitset<uefi::io_apic::lines> levels{};
+        for (size_t i = 0; i < timer.timers.size(); ++i)
+        {
+            const auto waits = (timer.interrupt_status & (uint64_t{1} << i)) != 0;
+            const auto line = waits && (timer.timers[i].configuration & hpet_timer_level) != 0 ? this->event_timer_line(i) : std::nullopt;
+            if (line && *line < levels.size())
+            {
+                levels.set(*line);
+            }
+        }
+        return levels;
+    }
+
+    void uefi_emulator::impl::settle_event_timer_lines(const std::bitset<uefi::io_apic::lines>& before)
+    {
+        this->route_timer_lines();
+        const auto after = this->event_timer_levels();
+        for (uint32_t line = 0; line < after.size(); ++line)
+        {
+            if (before.test(line) != after.test(line) && !this->held_lines.test(line))
+            {
+                this->change_interrupt_level(line, after.test(line));
+            }
         }
     }
 
@@ -718,12 +923,14 @@ namespace sogen
         }
 
         this->event_timer_half.reset();
+        this->service_event_timer(this->machine_time());
         if ((offset & 4) == 0)
         {
             this->event_timer_half = half_write{.offset = whole, .from = from, .value = value, .before = this->event_timer_block};
         }
-        // The other half stays what it is; of a periodic timer that is the half of what was written, not of the next match.
-        auto kept = this->read_event_timer(whole);
+        // The other half stays what it is; of a periodic timer that is the half of what was written, not of the next match, and
+        // a status bit is not taken back by it.
+        auto kept = whole == reg::interrupt_status ? 0 : this->read_event_timer(whole);
         if (whole >= reg::first_timer && (whole - reg::first_timer) % reg::timer_size == reg::timer_comparator)
         {
             const auto index = (whole - reg::first_timer) / reg::timer_size;
@@ -988,62 +1195,84 @@ namespace sogen
         }
     }
 
+    bool uefi_emulator::impl::halt_is_over()
+    {
+        if (std::exchange(this->non_maskable_came, false))
+        {
+            return true;
+        }
+
+        // The guest of a hypervisor is woken by what the hypervisor lets through, whatever its own interrupt flag and its own
+        // task priority, and by the hypervisor's timer.
+        const auto priority = this->waiting_priority();
+        if (this->emu.in_guest_mode())
+        {
+            const auto deadline = this->emu.processor_deadline();
+            return priority >= 0 || (deadline && *deadline <= this->machine_time() * uefi::timestamp_ticks_per_nanosecond);
+        }
+        return (this->emu.reg<uint64_t>(x86_register::rflags) & uefi::interrupt_flag) != 0 &&
+               priority > static_cast<int>(this->emu.reg<uint64_t>(x86_register::cr8));
+    }
+
     void uefi_emulator::impl::wait_if_halted()
     {
         if (!this->halted)
         {
             return;
         }
-        const auto place = this->emu.read_instruction_pointer();
-
-        // The guest of a hypervisor is woken by what the hypervisor lets through, whatever its own interrupt flag.
-        if (!this->emu.in_guest_mode() && (this->emu.reg<uint64_t>(x86_register::rflags) & uefi::interrupt_flag) == 0)
+        if (this->halt_is_over())
         {
-            this->fail("The processor was halted with its interrupts off at " + this->describe_address(place - 1));
+            this->halted = false;
+            this->vain_events = 0;
+            return;
+        }
+
+        const auto place = this->emu.read_instruction_pointer() - 1;
+        const auto takes_interrupts =
+            this->emu.in_guest_mode() || (this->emu.reg<uint64_t>(x86_register::rflags) & uefi::interrupt_flag) != 0;
+        if (!takes_interrupts && !this->awaits_non_maskable_interrupt())
+        {
+            this->fail("The processor was halted with its interrupts off at " + this->describe_address(place));
             this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
             return;
         }
 
-        // Where the run is stopped meanwhile the processor stays halted, for a run that goes on from here.
-        while (!this->apic.requested.any() && !this->timer_interrupt_waits())
+        // What is due is looked after by the devices next, and the processor stays halted where none of it is an interrupt.
+        // Where the run is stopped meanwhile it stays halted too, for a run that goes on from here.
+        this->start_due_inputs();
+        auto next = this->next_device_event();
+        const auto now = this->machine_time();
+        constexpr uint64_t most_vain_events = 1'000'000;
+        const auto waits_in_vain = next && this->vain_events >= most_vain_events;
+        if (next && *next <= now && !waits_in_vain)
         {
-            this->start_due_inputs();
-            auto next = this->next_device_event();
-            const auto now = this->machine_time();
-            if (next && *next <= now)
-            {
-                break;
-            }
-            if (!next && this->await_input())
-            {
-                continue;
-            }
-            if (const auto tick = this->next_tick_for_halted(); tick && (!next || *tick < *next))
-            {
-                next = tick;
-                ++this->idle_ticks;
-            }
-            if (!next)
-            {
-                if (!this->should_stop)
-                {
-                    this->pause("The processor was halted at " + this->describe_address(place - 1) + ", and no device will wake it" +
-                                (this->idle_ticks != 0 ? ": for a minute it was only the firmware's clock that did" : ""));
-                    this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
-                }
-                return;
-            }
-            this->idled += this->wait_on_host(*next - now);
-            if (!this->settings.real_time)
-            {
-                break;
-            }
-            if (this->should_stop)
-            {
-                return;
-            }
+            ++this->vain_events;
+            return;
         }
-        this->halted = false;
+        if (!next && takes_interrupts && this->await_input())
+        {
+            return;
+        }
+        // The firmware's clock is played: its interrupt finds nothing to do, and the processor goes on behind the HLT.
+        const auto tick = takes_interrupts ? this->next_tick_for_halted() : std::nullopt;
+        const auto wakes_with_tick = tick && (!next || *tick < *next);
+        if (wakes_with_tick)
+        {
+            next = tick;
+            ++this->idle_ticks;
+        }
+        if (!next || waits_in_vain)
+        {
+            if (!this->should_stop)
+            {
+                this->pause("The processor was halted at " + this->describe_address(place) + ", and no device will wake it" +
+                            (this->idle_ticks != 0 ? ": for a minute it was only the firmware's clock that did" : ""));
+                this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
+            }
+            return;
+        }
+        this->idled += this->wait_on_host(*next - now);
+        this->halted = !wakes_with_tick;
     }
 
     uint64_t uefi_emulator::impl::wait_on_host(const uint64_t time)
@@ -1121,6 +1350,51 @@ namespace sogen
         this->clock = std::max(until, this->clock);
     }
 
+    void uefi_emulator::impl::service_event_timer(const uint64_t now)
+    {
+        auto& timer = this->event_timer_block;
+        if ((timer.configuration & hpet_enabled) == 0)
+        {
+            return;
+        }
+
+        const auto counter = timer.counter(now);
+        const auto held = this->event_timer_levels();
+        for (size_t i = 0; i < timer.timers.size(); ++i)
+        {
+            auto& comparator = timer.timers[i];
+            if (comparator.passed || counter < comparator.comparator)
+            {
+                continue;
+            }
+
+            if ((comparator.configuration & hpet_timer_periodic) != 0 && comparator.period != 0)
+            {
+                comparator.comparator += ((counter - comparator.comparator) / comparator.period + 1) * comparator.period;
+            }
+            else if ((comparator.configuration & hpet_timer_of_32_bits) != 0)
+            {
+                comparator.comparator += uint64_t{1} << 32;
+            }
+            else
+            {
+                comparator.passed = true;
+            }
+
+            if ((comparator.configuration & hpet_timer_level) != 0)
+            {
+                timer.interrupt_status |= uint64_t{1} << i;
+            }
+            else if (const auto line = this->event_timer_line(i))
+            {
+                this->raise_interrupt_line(*line);
+                this->pulse_line_of_legacy_controllers(*line);
+            }
+        }
+        this->settle_event_timer_lines(held);
+        this->update_interrupt_line();
+    }
+
     void uefi_emulator::impl::service_devices()
     {
         const auto now = this->machine_time();
@@ -1133,7 +1407,7 @@ namespace sogen
                 unit.deadline = 0;
                 if ((unit.lvt_timer & lvt_masked) == 0)
                 {
-                    unit.requested.set(unit.lvt_timer & 0xFF);
+                    (void)this->request_interrupt(unit.lvt_timer & 0xFF);
                 }
             }
         }
@@ -1144,7 +1418,7 @@ namespace sogen
             {
                 if ((unit.lvt_timer & lvt_masked) == 0)
                 {
-                    unit.requested.set(unit.lvt_timer & 0xFF);
+                    (void)this->request_interrupt(unit.lvt_timer & 0xFF);
                 }
                 if ((unit.lvt_timer & lvt_periodic) != 0)
                 {
@@ -1157,50 +1431,7 @@ namespace sogen
             }
         }
 
-        auto& timer = this->event_timer_block;
-        if ((timer.configuration & hpet_enabled) != 0)
-        {
-            const auto counter = timer.counter(now);
-            for (size_t i = 0; i < timer.timers.size(); ++i)
-            {
-                auto& comparator = timer.timers[i];
-                if (comparator.passed || counter < comparator.comparator)
-                {
-                    continue;
-                }
-
-                if ((comparator.configuration & hpet_timer_periodic) != 0 && comparator.period != 0)
-                {
-                    comparator.comparator += ((counter - comparator.comparator) / comparator.period + 1) * comparator.period;
-                }
-                else if ((comparator.configuration & hpet_timer_of_32_bits) != 0)
-                {
-                    comparator.comparator += uint64_t{1} << 32;
-                }
-                else
-                {
-                    comparator.passed = true;
-                }
-
-                if ((comparator.configuration & hpet_timer_interrupts) == 0)
-                {
-                    continue;
-                }
-                if ((comparator.configuration & hpet_timer_level) != 0)
-                {
-                    timer.interrupt_status |= uint64_t{1} << i;
-                }
-
-                // With the legacy routes the first two timers take the lines of the PC's timer and clock.
-                auto line = static_cast<uint32_t>((comparator.configuration >> 9) & 0x1F);
-                if ((timer.configuration & hpet_legacy_routes) != 0 && i < 2)
-                {
-                    line = i == 0 ? 2 : 8;
-                }
-                this->raise_interrupt_line(line);
-            }
-        }
-
+        this->service_event_timer(now);
         this->service_input(now);
         for (const auto& device : this->devices)
         {
@@ -1213,22 +1444,29 @@ namespace sogen
 
     void uefi_emulator::impl::update_interrupt_line()
     {
+        this->emu.set_interrupt_line(this->waiting_priority());
+    }
+
+    int uefi_emulator::impl::waiting_priority() const
+    {
+        // What comes from the old interrupt controllers passes the APIC by, and no task priority keeps it out. The firmware's
+        // clock is one of their lines.
+        if (this->timer_interrupt_waits() || this->external_interrupt_waits())
+        {
+            return x86_64_emulator::interrupt_without_priority;
+        }
         // An interrupt waits for the processor when its priority class is above that of the one in service. Whether
         // the processor takes it now - its interrupt flag, its task priority, what a hypervisor set up for its
         // guest - is the processor's to say.
         const auto vector = highest_of(this->apic.requested);
-        const auto waits = vector >= 0 && (vector >> 4) > (highest_of(this->apic.in_service) >> 4);
-        // The firmware's clock is wired past the APIC, as the interrupt controller of the first PCs is, and no task priority
-        // keeps it out.
-        constexpr int above_every_task = 16;
-        this->emu.set_interrupt_line(this->timer_interrupt_waits() ? above_every_task : waits ? vector >> 4 : -1);
+        return vector >= 0 && (vector >> 4) > (highest_of(this->apic.in_service) >> 4) ? vector >> 4 : -1;
     }
 
     bool uefi_emulator::impl::has_interrupt_for_processor() const
     {
         const auto vector = highest_of(this->apic.requested);
         const auto task = static_cast<int>(this->emu.reg<uint64_t>(x86_register::cr8));
-        return vector >= 0 && (vector >> 4) > std::max(task, highest_of(this->apic.in_service) >> 4);
+        return this->external_interrupt_waits() || (vector >= 0 && (vector >> 4) > std::max(task, highest_of(this->apic.in_service) >> 4));
     }
 
     int uefi_emulator::impl::acknowledge_interrupt()
@@ -1243,6 +1481,15 @@ namespace sogen
         }
 
         auto& unit = this->apic;
+        if (this->external_interrupt_waits())
+        {
+            unit.external_requested = false;
+            const auto external = this->legacy_controllers->acknowledge();
+            this->note_interrupt(external);
+            this->update_interrupt_line();
+            return external;
+        }
+
         const auto vector = highest_of(unit.requested);
         if (vector < 0 && this->next_timer())
         {
@@ -1269,7 +1516,7 @@ namespace sogen
     {
         // The first interrupts of a vector are logged each, and then every time their number doubles.
         constexpr uint64_t logged_each = 4;
-        const auto count = ++this->interrupts_taken[static_cast<size_t>(vector)];
+        const auto count = ++this->interrupts_taken[vector];
         if (count <= logged_each || (count & (count - 1)) == 0)
         {
             const auto guest = this->emu.in_guest_mode();
@@ -1356,8 +1603,8 @@ namespace sogen
         case uefi::msr::timestamp_counter:
             return instruction_hook_continuation::skip_instruction;
         case uefi::msr::timestamp_deadline:
-            this->apic.deadline = value;
-            this->end_stretch_for_devices();
+            this->apic.deadline = (this->apic.lvt_timer & lvt_deadline) != 0 ? value : 0;
+            this->settle_after_access();
             return instruction_hook_continuation::skip_instruction;
         default:
             if (this->seen_registers.insert(index | 0x100000000ULL).second)
@@ -1403,8 +1650,7 @@ namespace sogen
                     std::memcpy(&value, data, std::min(length, sizeof(value)));
                     this->note_device_access(device, offset, true, value);
                     write(offset & ~uint64_t{3}, value);
-                    this->update_interrupt_line();
-                    this->end_stretch_for_devices();
+                    this->settle_after_access();
                 });
         };
 
@@ -1427,21 +1673,27 @@ namespace sogen
                 uint64_t value{};
                 std::memcpy(&value, data, std::min(length, sizeof(value)));
                 this->note_device_access("the event timer", offset, true, value);
+                const auto held = this->event_timer_levels();
                 if (length < sizeof(uint64_t))
                 {
                     this->write_event_timer_part(offset & ~uint64_t{3}, static_cast<uint32_t>(value));
                 }
                 else
                 {
+                    this->service_event_timer(this->machine_time());
                     this->write_event_timer(offset, value);
                 }
-                this->end_stretch_for_devices();
+                this->settle_event_timer_lines(held);
+                this->settle_after_access();
             });
 
         for (auto& entry : this->io_apic.redirection)
         {
             entry = redirection_masked;
         }
+        this->apic.spurious = uefi::apic::firmware_spurious;
+        this->apic.lvt_lint0 = uefi::apic::firmware_lint0;
+        this->apic.lvt_lint1 = uefi::apic::firmware_lint1;
 
         // Between 640 KiB and 1 MiB a PC has the memory of its display adapter and its ROMs. This machine has
         // neither, and where nothing answers a read finds every bit set and a write is lost.

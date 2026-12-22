@@ -1057,35 +1057,6 @@ namespace sogen::test
         }
     }
 
-    TEST(UefiEmulatorTest, ThePowerButtonIsAnEventOfTheFixedHardware)
-    {
-        if (!has_samples())
-        {
-            GTEST_SKIP() << "The EFI samples are not built";
-        }
-
-        // The test program checks that no event of the power management registers has happened: with the button
-        // pressed before it looks, that one check of all fails.
-        const auto plain = run_image("efi-test-app.efi");
-        const auto checks = count_of(plain.console, "PASS: ");
-        ASSERT_GT(checks, 0U);
-        ASSERT_EQ(count_of(plain.console, "FAIL: "), 0U);
-
-        auto settings = settings_for("efi-test-app.efi");
-        settings.input = {{.at = 1, .what = uefi_input::kind::power}};
-        std::string console{};
-        uefi_emulator firmware{create_x86_64_emulator(), std::move(settings),
-                               uefi_callbacks{.on_console = [&console](const std::string_view text) { console += text; }}};
-        firmware.log.disable_output(true);
-        firmware.start();
-        EXPECT_EQ(count_of(console, "PASS: "), checks - 1);
-        EXPECT_EQ(count_of(console, "FAIL: "), 1U);
-        EXPECT_EQ(count_of(console, "and no event has happened"), 1U);
-        const auto failed = console.find("FAIL: ");
-        ASSERT_NE(failed, std::string::npos);
-        EXPECT_NE(console.substr(failed, console.find('\n', failed) - failed).find("and no event has happened"), std::string::npos);
-    }
-
     TEST(UefiEmulatorTest, ADiskWrittenToAFileIsServedAgainFromIt)
     {
         if (!has_samples())

@@ -1,5 +1,7 @@
 #include "efi_checks.h"
 
+#include <intrin.h>
+
 EFI_GUID g_binding_id = {0x18A031AB, 0xB443, 0x4D1A, {0xA5, 0xC0, 0x0C, 0x09, 0x26, 0x1E, 0x9F, 0x71}};
 static EFI_GUID g_loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
 static EFI_GUID g_file_system = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
@@ -68,6 +70,63 @@ VOID set_gate(UINT8* table, UINTN vector, const UINT8* handler, UINT16 code_segm
     {
         gate[8 + i] = (UINT8)(address >> (32 + 8 * i));
     }
+}
+
+// Where the interrupt table is that the processor uses.
+static UINT8* interrupt_table(void)
+{
+#pragma pack(push, 1)
+
+    struct
+    {
+        UINT16 Limit;
+        UINT8* Base;
+    } table;
+
+#pragma pack(pop)
+    __sidt(&table);
+    return table.Base;
+}
+
+VOID catch_interrupt(UINTN vector, VOID(EFIAPI* function)(UINT64*))
+{
+    static UINT8* code;
+    static UINT16 code_segment;
+    if (code == NULL)
+    {
+        // mov ax, cs; ret
+        static const UINT8 read_code_segment[] = {0x66, 0x8C, 0xC8, 0xC3};
+        EFI_PHYSICAL_ADDRESS pages = 0;
+        if (g_system->BootServices->AllocatePages(AllocateAnyPages, EfiLoaderCode, 1, &pages) != EFI_SUCCESS)
+        {
+            check(FALSE, L"a page for the interrupt handlers");
+            return;
+        }
+        code = (UINT8*)pages;
+        g_system->BootServices->CopyMem(code, (VOID*)read_code_segment, sizeof(read_code_segment));
+        code_segment = ((UINT16(EFIAPI*)(void))code)();
+        code += 16;
+    }
+
+    UINT8* handler = code;
+    code = make_handler(handler, function, FALSE);
+    set_gate(interrupt_table(), vector, handler, code_segment);
+}
+
+VOID release_interrupt(UINTN vector)
+{
+    set_gate(interrupt_table(), vector, NULL, 0);
+}
+
+UINT32 power_timer(void)
+{
+    static UINT16 port;
+    if (port == 0)
+    {
+        const UINT8* fixed = (const UINT8*)find_description_table("FACP");
+        port = (UINT16)(fixed[76] | (fixed[77] << 8));
+    }
+    return __indword(port);
 }
 
 EFI_FILE_PROTOCOL* open_own_volume(EFI_LOADED_IMAGE_PROTOCOL* loaded)

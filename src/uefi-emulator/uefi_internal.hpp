@@ -3,8 +3,11 @@
 #include "uefi_boot_options.hpp"
 #include "uefi_emulator.hpp"
 #include "uefi_task.hpp"
+#include "uefi_clock.hpp"
 #include "uefi_device.hpp"
 #include "uefi_disk.hpp"
+#include "uefi_interrupt_controllers.hpp"
+#include "uefi_serial_port.hpp"
 #include "uefi_dns_layout.hpp"
 #include "uefi_http_layout.hpp"
 #include "uefi_ip4_layout.hpp"
@@ -33,6 +36,8 @@
 
 namespace sogen
 {
+    class uefi_interval_timer;
+
     namespace uefi
     {
         // A node of a device path, put behind those the path has.
@@ -66,7 +71,9 @@ namespace sogen
         std::unique_ptr<uefi::virtual_disk> disk{};
         // As the file of the variables has them.
         std::vector<uint8_t> variables{};
-        std::chrono::system_clock::time_point time{};
+        std::chrono::system_clock::time_point started{};
+        // The clock and its memory, which have a battery of their own.
+        std::vector<std::byte> real_time_clock{};
         int16_t time_zone{};
         uint8_t daylight{};
         // The machine's time and the instructions go on from the last run, and with them what the settings time by either.
@@ -79,8 +86,6 @@ namespace sogen
         std::vector<uefi_input> begun_early{};
         // What the last start's system left in its memory over a warm reset, each with its header.
         std::vector<std::vector<uint8_t>> capsules{};
-        // What the state of a machine says of its beginning, which was the first of the starts.
-        std::chrono::system_clock::time_point first_started{};
         uint64_t program_fingerprint{};
     };
 
@@ -559,7 +564,9 @@ namespace sogen
         struct local_apic
         {
             uint32_t id{};
+            // The lower half of the task priority, and the upper one it was written with.
             uint32_t task_priority_low{};
+            uint32_t task_priority_class{};
             uint32_t logical_destination{};
             uint32_t destination_format{0xFFFFFFFF};
             uint32_t spurious{0xFF};
@@ -580,9 +587,19 @@ namespace sogen
             uint64_t deadline{};
             std::bitset<256> requested{};
             std::bitset<256> in_service{};
+            // The vectors that came from a level the last time.
+            std::bitset<256> level_triggered{};
+            // The errors since the error status register was written, and what that made visible.
+            uint32_t noted_errors{};
+            uint32_t error_status{};
+            // The I/O APIC has sent an interrupt whose vector is the old interrupt controllers' to say.
+            bool external_requested{};
 
             uint64_t timer_period() const;
             uint32_t current_count(uint64_t now) const;
+            bool is_enabled() const;
+            // The entry of the local vector table at an offset, with the bits of it that can be written.
+            std::pair<uint32_t*, uint32_t> local_vector_at(uint64_t offset);
         };
 
         struct io_apic_state
@@ -597,7 +614,7 @@ namespace sogen
             struct comparator_state
             {
                 uint64_t configuration{};
-                uint64_t comparator{};
+                uint64_t comparator{~uint64_t{0}};
                 uint64_t period{};
                 // The counter has come to the comparator since it was written.
                 bool passed{true};
@@ -610,6 +627,8 @@ namespace sogen
             std::array<comparator_state, uefi::hpet::timers> timers{};
 
             uint64_t counter(uint64_t now) const;
+            // The next match of a comparator from where the counter stands: the counter has to come to the value.
+            static void rearm(comparator_state& comparator, uint64_t counter);
         };
 
         struct power_management
@@ -806,8 +825,12 @@ namespace sogen
 
         std::optional<half_write> event_timer_half{};
         void write_event_timer_part(uint64_t offset, uint32_t value);
-        // The processor ran a HLT and has not been woken since.
+        // The processor ran a HLT and has not been woken since; a non-maskable interrupt came meanwhile; and so many events of
+        // devices did that were none for the processor.
         bool halted{};
+        bool non_maskable_came{};
+        uint64_t vain_events{};
+        bool halt_is_over();
         // By vector: the exceptions, and the INT n instructions, that went to a handler; and by the gate they name
         // the faults at a gate of the interrupt table.
         std::array<uint64_t, 256> handled_exceptions{};
@@ -834,10 +857,22 @@ namespace sogen
         void note_device_access(std::string_view device, uint64_t offset, bool write, uint64_t value);
         uint32_t read_local_apic(uint64_t offset);
         void write_local_apic(uint64_t offset, uint32_t value);
+        void send_interrupt_command(uint32_t value);
+        void end_interrupt();
+        // The local APIC is asked for a vector. False when it is switched off and takes none.
+        bool request_interrupt(uint32_t vector, bool level = false);
+        void note_apic_error(uint32_t error);
+        // The I/O APIC hears that the interrupts of a vector are over.
+        void end_level_interrupts(uint32_t vector);
+        void raise_non_maskable_interrupt();
+        // A device or an entry of the interrupt hardware is set up to raise one.
+        bool awaits_non_maskable_interrupt() const;
         uint32_t read_io_apic(uint64_t offset) const;
         void write_io_apic(uint64_t offset, uint32_t value);
         uint64_t read_event_timer(uint64_t offset);
         void write_event_timer(uint64_t offset, uint64_t value);
+        // What the counter of the event timer has come to meanwhile becomes interrupts and status bits.
+        void service_event_timer(uint64_t now);
         void raise_interrupt_line(uint32_t line);
         // Whether a message of the interrupt hardware is for this processor.
         bool reaches_processor(uint32_t destination, bool logical) const;
@@ -861,6 +896,73 @@ namespace sogen
         // What the settings leave out of the network they ask for.
         void settle_network();
         void add_device(std::unique_ptr<uefi_device> device);
+        // The devices of the PC's old bus, and those of them the firmware itself has to do with.
+        uefi_interrupt_controllers* legacy_controllers{};
+        uefi_interval_timer* interval_timer{};
+        uefi_clock* real_time_clock{};
+        uefi_serial_port* serial_port{};
+        void add_legacy_devices();
+
+        // The firmware's driver of the serial port.
+        struct serial_driver
+        {
+            // The mode of the protocol, and the node of the device path that has the attributes too.
+            uint64_t mode{};
+            uint64_t node{};
+            bool software_loopback{};
+            bool flow_control{};
+            std::deque<uint8_t> looped{};
+        };
+
+        serial_driver port_driver{};
+        void build_serial_port();
+        void register_serial_port_services(std::map<std::string_view, handler>& handlers);
+        void set_up_serial_port(const uefi::serial_io::mode_data& mode);
+        uint8_t read_serial_port(uint16_t offset);
+        void write_serial_port(uint16_t offset, uint8_t value);
+        // The register once it has one of the bits, or as it is when the time is over.
+        uint8_t await_serial_port(uint16_t offset, uint8_t bits, uint64_t longest);
+        uefi::status send_to_serial_port(std::span<const uint8_t> bytes, size_t& sent);
+        uefi::status receive_from_serial_port(std::span<uint8_t> bytes, size_t& received);
+
+        // The console's terminal at the other end of the serial port, for a machine that has one.
+        struct serial_terminal
+        {
+            // What has come of a key that is not whole yet, and when the last byte came.
+            std::string bytes{};
+            uint64_t last_at{};
+        };
+
+        serial_terminal terminal{};
+        uint64_t terminal_handle{};
+        void build_terminal(uint64_t extended_in);
+        void show_on_terminal(std::string_view bytes);
+        void clear_terminal();
+        void color_terminal(uint32_t attribute);
+        void move_on_terminal(uint64_t column, uint64_t row);
+        // A key can still come from there.
+        bool terminal_can_type() const;
+        void read_terminal_keys();
+        std::optional<uint64_t> next_terminal_event() const;
+
+        // A line of the old bus, numbered as its devices number it. The others have the numbers of the I/O APIC's lines.
+        void hold_legacy_line(uint32_t line, bool held);
+        bool legacy_line_is_heard(uint32_t line) const;
+        void hold_line_of_legacy_controllers(uint32_t line, bool held);
+        void pulse_line_of_legacy_controllers(uint32_t line);
+        // The old interrupt controllers ask for the processor, or do so no longer.
+        void on_legacy_request(bool asks);
+        // The interrupt that waits is one the processor asks the old interrupt controllers for the vector of.
+        bool external_interrupt_waits() const;
+        // How urgent the interrupt is that waits for the processor, as the backend takes it.
+        int waiting_priority() const;
+        // The event timer has the lines of the interval timer and of the clock.
+        bool event_timer_replaces_legacy() const;
+        void route_timer_lines();
+        std::optional<uint32_t> event_timer_line(size_t index) const;
+        // The lines the event timer holds because a timer that interrupts by a level has its status bit set.
+        std::bitset<uefi::io_apic::lines> event_timer_levels() const;
+        void settle_event_timer_lines(const std::bitset<uefi::io_apic::lines>& before);
 
         // The devices of these that are functions of the PCI bus, and where the windows of each answer now.
         struct pci_device
@@ -916,6 +1018,8 @@ namespace sogen
         std::optional<uint64_t> next_input_event() const;
         // The firmware's driver takes what the keyboard has sent and makes keys for the console of it.
         void read_console_keys();
+        // A key is the console's next one, and is told to the functions that wait for it.
+        void take_key(const uefi::text_input_ex::key_data& key);
         void take_mouse_byte(uint8_t byte);
         void start_pointer();
         // Whether a key waits for a reader that does not know of keys that are only shift, Ctrl and the like.
@@ -930,6 +1034,7 @@ namespace sogen
         // A line a device holds is a level: its vector is sent once, and again after the handler's end of
         // interrupt if the device still holds the line.
         void set_interrupt_level(uint32_t line, bool held);
+        void change_interrupt_level(uint32_t line, bool held);
         void deliver_levels();
         void build_pci_bus();
         pci_function* addressed_pci_function();
@@ -1465,6 +1570,8 @@ namespace sogen
         // 0 where the machine has no memory left for one.
         uint64_t create_handle();
         uefi::status install_protocol(uint64_t& handle, const uefi::guid& protocol, uint64_t interface);
+        // The nodes of a path become the device path of a handle. Says where they are.
+        uint64_t install_device_path(uint64_t& handle, std::span<const std::byte> nodes);
         uefi::status uninstall_protocol(uint64_t handle, const uefi::guid& protocol, uint64_t interface);
         std::optional<uint64_t> find_protocol(uint64_t handle, const uefi::guid& protocol) const;
         std::vector<uint64_t> handles_with(const uefi::guid& protocol) const;
@@ -1632,8 +1739,7 @@ namespace sogen
         // The time of the machine in nanoseconds: the firmware's clock; what the processor ran while a device was
         // counting, an instruction taking a nanosecond; what it waited halted; and a little for every reading of a
         // counter, so that a program that reads one again and again sees time pass between two readings, as it
-        // does on a machine, whatever the host does meanwhile. While the firmware is there every instruction counts at once;
-        // for a system the time goes on with each stretch of the run.
+        // does on a machine, whatever the host does meanwhile.
         uint64_t machine_time() const;
         uint64_t run_time{};
         uint64_t idled{};
@@ -1655,12 +1761,12 @@ namespace sogen
 
         // The firmware's clock began when the firmware did, and goes on by what the program waits, not by the host's.
         std::chrono::system_clock::time_point started{std::chrono::system_clock::now()};
-        // The same before a program set the clock.
-        std::chrono::system_clock::time_point first_started{};
         // What SetTime was told of the clock, which GetTime hands out again.
         int16_t time_zone{};
         uint8_t daylight{};
-        uefi::status set_time_of_day(const uefi::time& wanted);
+        // The time of the machine's real-time clock, or nothing where its registers hold none.
+        std::optional<uefi::time> clock_time() const;
+        uefi::time time_of_day() const;
 
         // The timer that resets the machine when the program does not stop it: the machine's time it is over at, or 0.
         struct watchdog_timer
@@ -1855,7 +1961,6 @@ namespace sogen
         // Those of the open files and those that wait for the next one.
         std::vector<uint64_t> file_objects() const;
         void build_file_system();
-        uefi::time time_of_day() const;
         // The bytes of a file of the partition, or nothing where there is none.
         std::optional<std::vector<std::byte>> read_boot_file(std::u16string_view path);
 
@@ -1963,6 +2068,7 @@ namespace sogen
         void build_memory_attributes();
         void register_boot_services(std::map<std::string_view, handler>& handlers);
         void register_runtime_services(std::map<std::string_view, handler>& handlers);
+        void register_time_services(std::map<std::string_view, handler>& handlers);
 
         // The run
         // A stretch of the run: how many instructions it has, how many of them are still to come where the run was
@@ -1983,10 +2089,9 @@ namespace sogen
         uint64_t run_of_stretch() const;
         // A timer is due before what the stretch was measured by.
         void end_stretch_for_timers();
-        // A program of the firmware's has set up a device that is due before that.
-        void end_stretch_for_devices();
-        // The readings of a counter and what a service waits take time as well, and what is due comes no later for them while the
-        // firmware is there.
+        // A program has used a register of a device: its interrupts may be others now, and what is to come next.
+        void settle_after_access();
+        // The readings of a counter and what a service waits take time as well, and what is due comes no later for them.
         void look_for_due_event();
         // The run stands at a watched place that has been told of.
         std::optional<uint64_t> told_place{};

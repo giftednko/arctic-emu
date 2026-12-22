@@ -214,36 +214,6 @@ namespace sogen
         }
     }
 
-    uefi::time uefi_emulator::impl::time_of_day() const
-    {
-        const std::chrono::nanoseconds passed{this->machine_time()};
-        auto now = uefi::to_time(this->started + std::chrono::duration_cast<std::chrono::system_clock::duration>(passed));
-        now.time_zone = this->time_zone;
-        now.daylight = this->daylight;
-        return now;
-    }
-
-    uefi::status uefi_emulator::impl::set_time_of_day(const uefi::time& wanted)
-    {
-        using namespace std::chrono;
-        const year_month_day date{year{wanted.year}, month{wanted.month}, day{wanted.day}};
-        constexpr int16_t minutes_per_day = 1440;
-        const auto has_zone = wanted.time_zone >= -minutes_per_day && wanted.time_zone <= minutes_per_day;
-        if (wanted.year < 1900 || wanted.year > 9999 || !date.ok() || wanted.hour > 23 || wanted.minute > 59 || wanted.second > 59 ||
-            wanted.nanosecond > 999'999'999 || (!has_zone && wanted.time_zone != uefi::unspecified_time_zone) ||
-            (wanted.daylight & ~3) != 0)
-        {
-            return uefi::invalid_parameter;
-        }
-        // The clock counts seconds, and begins one when it is set.
-        const auto point = sys_days{date} + hours{wanted.hour} + minutes{wanted.minute} + seconds{wanted.second};
-        this->started =
-            time_point_cast<system_clock::duration>(point) - duration_cast<system_clock::duration>(nanoseconds{this->machine_time()});
-        this->time_zone = wanted.time_zone;
-        this->daylight = wanted.daylight;
-        return uefi::success;
-    }
-
     void uefi_emulator::impl::start_watchdog(const uint64_t seconds, const uint64_t code, std::string text)
     {
         constexpr uint64_t longest = uint64_t{1} << 32;
@@ -633,9 +603,7 @@ namespace sogen
             asked.polled = false;
             const auto timer = this->next_timer_for(waited);
             auto outside = this->next_input_event();
-            const auto packet = this->next_packet_event(waited);
-            const auto interrupt = this->next_interrupt_in_service();
-            for (const auto& other : {packet, interrupt})
+            for (const auto& other : {this->next_packet_event(waited), this->next_interrupt_in_service(), this->next_terminal_event()})
             {
                 if (other && (!outside || *other < *outside))
                 {
@@ -660,7 +628,7 @@ namespace sogen
             }
 
             then.emplace_back(asked);
-            if (interrupt && this->take_interrupts(then))
+            if (this->take_interrupts(then))
             {
                 return;
             }
@@ -1662,28 +1630,7 @@ namespace sogen
     void uefi_emulator::impl::register_runtime_services(std::map<std::string_view, handler>& handlers)
     {
         this->add_capsule_services(handlers);
-
-        handlers["GetTime"] = [this](call& c) {
-            if (c.arg(0) == 0)
-            {
-                return uefi::invalid_parameter;
-            }
-
-            this->pass_a_moment();
-            this->write(c.arg(0), this->time_of_day());
-            if (c.arg(1) != 0)
-            {
-                // EFI_TIME_CAPABILITIES: a clock that counts seconds, to 50 parts in a million.
-                this->write<uint32_t>(c.arg(1), 1);
-                this->write<uint32_t>(c.arg(1) + 4, 50'000'000);
-                this->write<uint8_t>(c.arg(1) + 8, 0);
-            }
-            return uefi::success;
-        };
-
-        handlers["SetTime"] = [this](call& c) {
-            return c.arg(0) != 0 ? this->set_time_of_day(this->read<uefi::time>(c.arg(0))) : uefi::invalid_parameter;
-        };
+        this->register_time_services(handlers);
 
         handlers["SetVirtualAddressMap"] = [this](call& c) {
             // The system names its addresses once.

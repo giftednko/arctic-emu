@@ -1,6 +1,7 @@
 #pragma once
 
 #include "uefi_layout.hpp"
+#include "uefi_serial_line.hpp"
 
 #include <arch_emulator.hpp>
 #include <logger.hpp>
@@ -172,6 +173,12 @@ namespace sogen
         uint64_t progress_interval{};
         // What is done at the machine's keyboard, its mouse and its power button, and when.
         std::vector<uefi_input> input{};
+        // The other end of the cable in the machine's serial port (open_serial_line). None: nothing is plugged in, and what
+        // the machine sends goes nowhere.
+        std::shared_ptr<uefi_serial_line> serial{};
+        // The firmware's console is on the serial port as well: what is written to it is sent as to a terminal, and what
+        // comes from there are its keys.
+        bool serial_console{};
         // uefi_callbacks::on_state is called when the program has run for each of these numbers of instructions.
         std::vector<uint64_t> state_at{};
         // uefi_callbacks::on_poll is called at least every so many instructions. 0: the 10,000,000 a stretch of the
@@ -276,6 +283,7 @@ namespace sogen
         uint64_t disk_free_megabytes{};
         uefi_display_size display{};
         bool network{};
+        bool serial_console{};
         std::string image{};
         std::u16string load_options{};
         // What tells the boot program, the keys of secure boot, the boot logo, the disk and the firmware from others.

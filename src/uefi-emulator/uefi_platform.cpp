@@ -247,7 +247,14 @@ namespace sogen
                                                   aml::named("_HID", aml::integer(aml::eisa_id("PNP0F13"))),
                                                   aml::named("_CRS", aml::resources({aml::interrupt_line(uefi::input::mouse_line)})),
                                               }));
-        auto below_the_bus = aml::join({keyboard, mouse});
+        // The event timer. The lines it can take over are those of the interval timer and of the clock, which have them.
+        const auto event_timer_device =
+            aml::device("HPET", aml::join({
+                                    aml::named("_HID", aml::integer(aml::eisa_id("PNP0103"))),
+                                    aml::named("_CRS", aml::resources({aml::memory_at(static_cast<uint32_t>(uefi::hpet::address),
+                                                                                      static_cast<uint32_t>(uefi::hpet::size), true)})),
+                                }));
+        auto below_the_bus = aml::join({keyboard, mouse, event_timer_device});
         for (const auto& device : this->devices)
         {
             below_the_bus = aml::join({below_the_bus, device->namespace_entry()});
@@ -276,10 +283,12 @@ namespace sogen
         auto differentiated = description_table("DSDT", acpi::header::size + definitions.size(), acpi::definition_block_revision);
         std::ranges::copy(definitions, differentiated.begin() + static_cast<std::ptrdiff_t>(acpi::header::size));
 
-        auto processors = description_table(
-            "APIC", acpi::madt::size + acpi::madt::local_apic::size + acpi::madt::io_apic::size + acpi::madt::interrupt_override::size,
-            acpi::madt::revision);
+        auto processors = description_table("APIC",
+                                            acpi::madt::size + acpi::madt::local_apic::size + acpi::madt::io_apic::size +
+                                                2 * acpi::madt::interrupt_override::size + acpi::madt::local_apic_nmi::size,
+                                            acpi::madt::revision);
         put(processors, acpi::madt::local_apic_address, static_cast<uint32_t>(uefi::apic::address));
+        put(processors, acpi::madt::flags, acpi::madt::legacy_controllers);
         const auto processor = acpi::madt::size;
         processors[processor + acpi::madt::local_apic::type] = acpi::madt::local_apic::type_value;
         processors[processor + acpi::madt::local_apic::length] = static_cast<uint8_t>(acpi::madt::local_apic::size);
@@ -289,13 +298,25 @@ namespace sogen
         processors[controller + acpi::madt::io_apic::length] = static_cast<uint8_t>(acpi::madt::io_apic::size);
         processors[controller + acpi::madt::io_apic::id] = uefi::io_apic::the_id;
         put(processors, controller + acpi::madt::io_apic::address, static_cast<uint32_t>(uefi::io_apic::address));
-        // ACPI's interrupt is a level on its line, where the lines of the PC's old controller are edges.
-        const auto level = controller + acpi::madt::io_apic::size;
-        processors[level + acpi::madt::interrupt_override::type] = acpi::madt::interrupt_override::type_value;
-        processors[level + acpi::madt::interrupt_override::length] = static_cast<uint8_t>(acpi::madt::interrupt_override::size);
-        processors[level + acpi::madt::interrupt_override::source] = static_cast<uint8_t>(uefi::power::interrupt_line);
-        put(processors, level + acpi::madt::interrupt_override::interrupt, uefi::power::interrupt_line);
-        put(processors, level + acpi::madt::interrupt_override::flags, acpi::madt::interrupt_override::level_active_high);
+        // The interval timer is on another line of the I/O APIC than of the PC's old controllers. And ACPI's interrupt is a
+        // level on its line, where the lines of the old controllers are edges.
+        const auto override_line = [&processors](const size_t entry, const uint32_t source, const uint32_t interrupt,
+                                                 const uint16_t flags) {
+            processors[entry + acpi::madt::interrupt_override::type] = acpi::madt::interrupt_override::type_value;
+            processors[entry + acpi::madt::interrupt_override::length] = static_cast<uint8_t>(acpi::madt::interrupt_override::size);
+            processors[entry + acpi::madt::interrupt_override::source] = static_cast<uint8_t>(source);
+            put(processors, entry + acpi::madt::interrupt_override::interrupt, interrupt);
+            put(processors, entry + acpi::madt::interrupt_override::flags, flags);
+        };
+        const auto timer = controller + acpi::madt::io_apic::size;
+        override_line(timer, uefi::legacy::timer_line, uefi::legacy::timer_line_of_io_apic, 0);
+        const auto level = timer + acpi::madt::interrupt_override::size;
+        override_line(level, uefi::power::interrupt_line, uefi::power::interrupt_line, acpi::madt::interrupt_override::level_active_high);
+        const auto non_maskable = level + acpi::madt::interrupt_override::size;
+        processors[non_maskable + acpi::madt::local_apic_nmi::type] = acpi::madt::local_apic_nmi::type_value;
+        processors[non_maskable + acpi::madt::local_apic_nmi::length] = static_cast<uint8_t>(acpi::madt::local_apic_nmi::size);
+        processors[non_maskable + acpi::madt::local_apic_nmi::processor_uid] = acpi::madt::local_apic_nmi::every_processor;
+        processors[non_maskable + acpi::madt::local_apic_nmi::local_line] = 1;
 
         auto event_timer = description_table("HPET", acpi::hpet::size, acpi::hpet::revision);
         put(event_timer, acpi::hpet::block_id, static_cast<uint32_t>(uefi::hpet::capabilities_value));
@@ -309,8 +330,10 @@ namespace sogen
         put(fixed, acpi::fadt::level3_latency, acpi::fadt::no_level3);
         fixed[acpi::fadt::minor_version] = acpi::fadt::minor_revision;
         put(fixed, acpi::fadt::iapc_boot_arch,
-            static_cast<uint16_t>(acpi::fadt::keyboard_controller | acpi::fadt::vga_not_present | acpi::fadt::msi_not_supported |
-                                  acpi::fadt::cmos_rtc_not_present));
+            static_cast<uint16_t>(acpi::fadt::legacy_devices | acpi::fadt::keyboard_controller | acpi::fadt::vga_not_present |
+                                  acpi::fadt::msi_not_supported));
+        fixed[acpi::fadt::day_alarm] = static_cast<uint8_t>(uefi::cmos::register_d);
+        fixed[acpi::fadt::century] = static_cast<uint8_t>(uefi::cmos::century);
         put(fixed, acpi::fadt::flags,
             acpi::fadt::wbinvd | acpi::fadt::proc_c1 | acpi::fadt::no_sleep_button | acpi::fadt::timer_of_32_bits |
                 acpi::fadt::reset_register_supported);

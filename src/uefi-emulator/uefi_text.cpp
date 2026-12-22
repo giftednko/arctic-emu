@@ -41,6 +41,12 @@ namespace sogen
             return unit == u'\r' || unit == u'\n' || unit == u'\b' || unit == to_narrow || unit == to_wide;
         }
 
+        std::u16string without_widths(std::u16string characters)
+        {
+            std::erase_if(characters, [](const char16_t unit) { return unit == to_narrow || unit == to_wide; });
+            return characters;
+        }
+
         // The console for as long as one service works on it: the cursor is off the screen meanwhile.
         class text_screen
         {
@@ -296,9 +302,8 @@ namespace sogen
         this->write<uint64_t>(this->console_out + text::mode, this->text_state);
 
         // What the program writes goes to whoever listens, and else to the standard output, which has the host's ends of lines.
-        const auto print_on_host = [this](std::u16string characters) {
-            std::erase_if(characters, [](const char16_t unit) { return unit == to_narrow || unit == to_wide; });
-            auto bytes = uefi::to_utf8(characters);
+        const auto print_on_host = [this](const std::u16string& characters) {
+            auto bytes = uefi::to_utf8(without_widths(characters));
             if (this->callbacks.on_console)
             {
                 this->callbacks.on_console(bytes);
@@ -319,6 +324,7 @@ namespace sogen
             {
                 this->set_display_mode(this->text_display_mode);
             }
+            this->clear_terminal();
             text_screen{*this}.clear();
         };
 
@@ -338,6 +344,7 @@ namespace sogen
             constexpr size_t longest = 0x10000;
             const auto characters = this->read_string(c.arg(1), longest);
             print_on_host(characters);
+            this->show_on_terminal(uefi::to_utf8(without_widths(characters)));
             return text_screen{*this}.print(characters) ? uefi::success : warn_unknown_glyph;
         };
         output["TestString"] = [this](call& c) {
@@ -378,10 +385,12 @@ namespace sogen
             {
                 return uefi::unsupported;
             }
+            this->color_terminal(c.arg<uint32_t>(1));
             text_screen{*this}.set_attribute(static_cast<int32_t>(c.arg(1)));
             return uefi::success;
         };
         output["ClearScreen"] = [this](call&) {
+            this->clear_terminal();
             text_screen{*this}.clear();
             return uefi::success;
         };
@@ -391,12 +400,15 @@ namespace sogen
             {
                 return uefi::unsupported;
             }
+            this->move_on_terminal(c.arg(1), c.arg(2));
             text_screen{*this}.move_to(c.arg(1), c.arg(2));
             return uefi::success;
         };
         output["EnableCursor"] = [this](call& c) {
             const text_screen screen{*this};
-            this->write<uint8_t>(this->text_state + text::mode_cursor_visible, c.arg<uint8_t>(1) != 0 ? 1 : 0);
+            const auto visible = c.arg<uint8_t>(1) != 0;
+            this->write<uint8_t>(this->text_state + text::mode_cursor_visible, visible ? 1 : 0);
+            this->show_on_terminal(visible ? "\033[?25h" : "\033[?25l");
             return uefi::success;
         };
         this->fill_table(this->console_out, 0, "ConOut", text::names, output);

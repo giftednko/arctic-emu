@@ -212,7 +212,7 @@ namespace sogen
                     std::memcpy(static_cast<uint8_t*>(data) + done, &value, size);
                     this->note_device_access(target->name(), at, false, value);
                 }
-                this->update_interrupt_line();
+                this->settle_after_access();
             },
             [this, target, window, first, inside](const uint64_t offset, const void* data, const size_t length) {
                 for (size_t done = 0; done < length; done += sizeof(uint32_t))
@@ -228,7 +228,7 @@ namespace sogen
                     this->note_device_access(target->name(), at, true, value);
                     target->write_window(window, at, size, value);
                 }
-                this->update_interrupt_line();
+                this->settle_after_access();
             });
     }
 
@@ -359,6 +359,7 @@ namespace sogen
 
     void uefi_emulator::impl::add_devices()
     {
+        this->add_legacy_devices();
         if (this->settings.network)
         {
             uefi::virtual_lan::host network{

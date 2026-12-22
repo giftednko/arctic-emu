@@ -25,25 +25,26 @@
         configuration_tables_, configuration_table_count_, platform_tables_, logo_table_, boot_times_, first_moment_, apic_, io_apic_,     \
         input_, timed_inputs_, next_input_, next_input_by_time_, inputs_begun_, begun_early_, waits_for_input_, console_keys_,             \
         console_pointer_, power_, held_lines_, pci_functions_, pci_address_, reset_control_, unreadable_files_, missed_pci_functions_,     \
-        storage_, device_memory_base_, pci_memory_base_, event_timer_block_, event_timer_half_, halted_, handled_exceptions_,              \
-        handled_software_interrupts_, gate_faults_, interrupts_taken_, last_fault_, seen_registers_, device_accesses_, register_ranges_,   \
-        unanswered_, seen_ports_, devices_, device_ports_, pci_devices_, names_of_functions_, pci_placement_is_stale_, hii_lists_,         \
-        hii_registrations_, hii_layout_, pci_protocols_, bus_buffers_, packet_driver_, network_stack_, frames_to_send_, opened_interface_, \
-        network_children_, child_tables_, child_bindings_, addressing_, address_settings_, network_handle_, network_due_,                  \
-        data_to_recycle_, web_loader_, base_code_, opens_, handle_changes_, change_count_, tasks_, handle_order_, handles_,                \
-        protocol_notifies_, images_, boot_device_, partition_, mapped_images_, watch_hits_, samples_, imageless_pages_, imageless_since_,  \
-        looked_after_, boot_file_system_, boot_open_volume_, unloaded_images_, image_count_, observations_, watched_slots_,                \
-        write_watches_, writer_, events_, timer_handler_, timer_stub_, timer_in_service_, idle_ticks_, task_priority_,                     \
-        pending_notifications_, clock_, monotonic_count_, random_state_, run_time_, idled_, read_time_, image_table_, image_table_room_,   \
-        images_changed_, attributes_table_, runtime_memory_changed_, capsule_lists_, kept_capsules_, reset_functions_, started_,           \
-        first_started_, time_zone_, daylight_, watchdog_, owed_to_host_, variables_, variable_rules_, manager_, keys_fingerprint_,         \
-        logo_fingerprint_, image_records_, image_record_table_, hash_children_, begun_digests_, image_security_, own_file_authentication_, \
-        volume_, files_, free_file_objects_, file_services_, disk_, block_devices_, block_services_, disk_services_, block_services2_,     \
-        disk_services2_, last_owner_read_, console_out_, text_state_, text_modes_, text_mode_, text_display_mode_, text_cursor_,           \
-        console_in_, own_image_, keyboard_handle_, key_event_, extended_key_event_, pointer_event_, frame_buffer_, display_handle_,        \
-        graphics_protocol_, graphics_mode_, graphics_information_, display_mode_, display_users_, unfinished_, stretch_is_over_,           \
-        told_place_, in_stretch_, paused_, incomplete_, names_from_state_, program_fingerprint_, next_state_, should_stop_,                \
-        exited_boot_services_, announced_exit_, exit_status_, stop_reason_, executed_, was_reset_, watch_hooks_
+        storage_, device_memory_base_, pci_memory_base_, event_timer_block_, event_timer_half_, halted_, non_maskable_came_, vain_events_, \
+        handled_exceptions_, handled_software_interrupts_, gate_faults_, interrupts_taken_, last_fault_, seen_registers_,                  \
+        device_accesses_, register_ranges_, unanswered_, seen_ports_, devices_, device_ports_, legacy_controllers_, interval_timer_,       \
+        real_time_clock_, serial_port_, port_driver_, terminal_, terminal_handle_, pci_devices_, names_of_functions_,                      \
+        pci_placement_is_stale_, hii_lists_, hii_registrations_, hii_layout_, pci_protocols_, bus_buffers_, packet_driver_,                \
+        network_stack_, frames_to_send_, opened_interface_, network_children_, child_tables_, child_bindings_, addressing_,                \
+        address_settings_, network_handle_, network_due_, data_to_recycle_, web_loader_, base_code_, opens_, handle_changes_,              \
+        change_count_, tasks_, handle_order_, handles_, protocol_notifies_, images_, boot_device_, partition_, mapped_images_,             \
+        watch_hits_, samples_, imageless_pages_, imageless_since_, looked_after_, boot_file_system_, boot_open_volume_, unloaded_images_,  \
+        image_count_, observations_, watched_slots_, write_watches_, writer_, events_, timer_handler_, timer_stub_, timer_in_service_,     \
+        idle_ticks_, task_priority_, pending_notifications_, clock_, monotonic_count_, random_state_, run_time_, idled_, read_time_,       \
+        image_table_, image_table_room_, images_changed_, attributes_table_, runtime_memory_changed_, capsule_lists_, kept_capsules_,      \
+        reset_functions_, started_, time_zone_, daylight_, watchdog_, owed_to_host_, variables_, variable_rules_, manager_,                \
+        keys_fingerprint_, logo_fingerprint_, image_records_, image_record_table_, hash_children_, begun_digests_, image_security_,        \
+        own_file_authentication_, volume_, files_, free_file_objects_, file_services_, disk_, block_devices_, block_services_,             \
+        disk_services_, block_services2_, disk_services2_, last_owner_read_, console_out_, text_state_, text_modes_, text_mode_,           \
+        text_display_mode_, text_cursor_, console_in_, own_image_, keyboard_handle_, key_event_, extended_key_event_, pointer_event_,      \
+        frame_buffer_, display_handle_, graphics_protocol_, graphics_mode_, graphics_information_, display_mode_, display_users_,          \
+        unfinished_, stretch_is_over_, told_place_, in_stretch_, paused_, incomplete_, names_from_state_, program_fingerprint_,            \
+        next_state_, should_stop_, exited_boot_services_, announced_exit_, exit_status_, stop_reason_, executed_, was_reset_, watch_hooks_
 
 namespace sogen::uefi
 {
@@ -255,12 +256,14 @@ namespace sogen
 
     static auto fields_of(is<impl::local_apic> auto& value)
     {
-        auto& [id, task_priority_low, logical_destination, destination_format, spurious, command_low, command_high, lvt_timer, lvt_thermal,
-               lvt_performance, lvt_lint0, lvt_lint1, lvt_error, lvt_machine_check, initial_count, divide, timer_started, timer_armed,
-               deadline, requested, in_service] = value;
-        return std::tie(id, task_priority_low, logical_destination, destination_format, spurious, command_low, command_high, lvt_timer,
-                        lvt_thermal, lvt_performance, lvt_lint0, lvt_lint1, lvt_error, lvt_machine_check, initial_count, divide,
-                        timer_started, timer_armed, deadline, requested, in_service);
+        auto& [id, task_priority_low, task_priority_class, logical_destination, destination_format, spurious, command_low, command_high,
+               lvt_timer, lvt_thermal, lvt_performance, lvt_lint0, lvt_lint1, lvt_error, lvt_machine_check, initial_count, divide,
+               timer_started, timer_armed, deadline, requested, in_service, level_triggered, noted_errors, error_status,
+               external_requested] = value;
+        return std::tie(id, task_priority_low, task_priority_class, logical_destination, destination_format, spurious, command_low,
+                        command_high, lvt_timer, lvt_thermal, lvt_performance, lvt_lint0, lvt_lint1, lvt_error, lvt_machine_check,
+                        initial_count, divide, timer_started, timer_armed, deadline, requested, in_service, level_triggered, noted_errors,
+                        error_status, external_requested);
     }
 
     static auto fields_of(is<impl::io_apic_state> auto& value)
@@ -339,6 +342,18 @@ namespace sogen
     {
         auto& [keys, extended, released, shifts, locks, exposes_shifts] = value;
         return std::tie(keys, extended, released, shifts, locks, exposes_shifts);
+    }
+
+    static auto fields_of(is<impl::serial_driver> auto& value)
+    {
+        auto& [mode, node, software_loopback, flow_control, looped] = value;
+        return std::tie(mode, node, software_loopback, flow_control, looped);
+    }
+
+    static auto fields_of(is<impl::serial_terminal> auto& value)
+    {
+        auto& [bytes, last_at] = value;
+        return std::tie(bytes, last_at);
     }
 
     static auto fields_of(is<impl::console_mouse> auto& value)
@@ -478,11 +493,11 @@ namespace sogen
     static auto fields_of(is<uefi_state_info> auto& value)
     {
         auto& [build, instructions, clock_start, processor, memory_size, secure_boot, data_partition, ntfs, disk_free_megabytes, display,
-               network, image, load_options, image_fingerprint, keys_fingerprint, logo_fingerprint, disk_fingerprint,
+               network, serial_console, image, load_options, image_fingerprint, keys_fingerprint, logo_fingerprint, disk_fingerprint,
                firmware_fingerprint] = value;
         return std::tie(build, instructions, clock_start, processor, memory_size, secure_boot, data_partition, ntfs, disk_free_megabytes,
-                        display, network, image, load_options, image_fingerprint, keys_fingerprint, logo_fingerprint, disk_fingerprint,
-                        firmware_fingerprint);
+                        display, network, serial_console, image, load_options, image_fingerprint, keys_fingerprint, logo_fingerprint,
+                        disk_fingerprint, firmware_fingerprint);
     }
 
     namespace
@@ -576,9 +591,9 @@ namespace sogen
         };
 
         part("the run", this->executed, this->unfinished, this->stretch_is_over, this->told_place, this->idle_ticks, this->halted,
-             this->exited_boot_services, this->announced_exit);
-        part("the clock", this->started, this->first_started, this->time_zone, this->daylight, this->watchdog, this->clock,
-             this->monotonic_count, this->random_state, this->run_time, this->idled, this->read_time, this->first_moment);
+             this->non_maskable_came, this->vain_events, this->exited_boot_services, this->announced_exit);
+        part("the clock", this->started, this->time_zone, this->daylight, this->watchdog, this->clock, this->monotonic_count,
+             this->random_state, this->run_time, this->idled, this->read_time, this->first_moment);
         part("the calls into the program", this->frames, this->interrupted, this->writer);
         part("the memory map", this->map_key, this->regions, this->pool, this->pool_chunks, this->free_blocks, this->moved_ranges,
              this->converts_pointers, this->uses_page_tables);
@@ -601,6 +616,7 @@ namespace sogen
         part("the keyboard and the mouse", this->input, this->timed_inputs, this->inputs_begun, this->begun_early, this->console_keys,
              this->console_pointer);
         part("the driver of the network card", this->packet_driver, this->frames_to_send, this->opened_interface);
+        part("the driver of the serial port", this->port_driver, this->terminal);
         part("the protocols above the network card", this->network_children, this->addressing, this->network_due, this->data_to_recycle,
              this->web_loader);
         part("the log", this->calls, this->call_counts, this->unreadable_files, this->missed_pci_functions, this->handled_exceptions,
@@ -639,13 +655,14 @@ namespace sogen
              this->return_stub, this->timer_handler, this->timer_stub, this->system_table, this->boot_services, this->runtime_services,
              this->platform_tables, this->boot_times, this->pci_protocols, this->base_code, this->child_tables, this->child_bindings,
              this->address_settings, this->network_handle, this->device_memory_base, this->pci_memory_base, this->register_ranges,
-             this->device_ports, this->names_of_functions, this->boot_device, this->partition, this->boot_file_system,
-             this->boot_open_volume, this->own_image, this->volume, this->file_services, this->keys_fingerprint, this->logo_fingerprint,
-             this->image_security, this->own_file_authentication, this->block_devices, this->block_services, this->disk_services,
-             this->block_services2, this->disk_services2, this->console_out, this->text_state, this->console_in, this->keyboard_handle,
-             this->display_handle, this->key_event, this->extended_key_event, this->pointer_event, this->frame_buffer,
-             this->graphics_protocol, this->graphics_mode, this->graphics_information, this->program_fingerprint, this->watched_slots,
-             this->write_watches, this->watch_hooks);
+             this->device_ports, this->names_of_functions, this->legacy_controllers, this->interval_timer, this->real_time_clock,
+             this->serial_port, this->terminal_handle, this->boot_device, this->partition, this->boot_file_system, this->boot_open_volume,
+             this->own_image, this->volume, this->file_services, this->keys_fingerprint, this->logo_fingerprint, this->image_security,
+             this->own_file_authentication, this->block_devices, this->block_services, this->disk_services, this->block_services2,
+             this->disk_services2, this->console_out, this->text_state, this->console_in, this->keyboard_handle, this->display_handle,
+             this->key_event, this->extended_key_event, this->pointer_event, this->frame_buffer, this->graphics_protocol,
+             this->graphics_mode, this->graphics_information, this->program_fingerprint, this->watched_slots, this->write_watches,
+             this->watch_hooks);
         // These are of the run and its host and not of the machine.
         know(this->owner, this->emu, this->log, this->settings, this->callbacks, this->next_input, this->next_input_by_time,
              this->waits_for_input, this->tasks, this->begun_digests, this->looked_after, this->owed_to_host, this->in_stretch,
@@ -785,7 +802,7 @@ namespace sogen
         return uefi_state_info{
             .build = std::string{version::build_id} + (version::modified ? " with changes" : ""),
             .instructions = this->executed,
-            .clock_start = std::chrono::duration_cast<std::chrono::nanoseconds>(this->first_started.time_since_epoch()).count(),
+            .clock_start = std::chrono::duration_cast<std::chrono::nanoseconds>(this->started.time_since_epoch()).count(),
             .processor = this->emu.processor_make(),
             .memory_size = this->ram_top,
             .secure_boot = this->settings.secure_boot,
@@ -794,6 +811,7 @@ namespace sogen
             .disk_free_megabytes = this->settings.disk_free_megabytes,
             .display = this->settings.display,
             .network = this->settings.network,
+            .serial_console = this->settings.serial_console,
             .image = utf8_path_string(this->given_file().filename()),
             .load_options = this->settings.load_options,
             .image_fingerprint = this->program_fingerprint,
@@ -822,6 +840,8 @@ namespace sogen
         fits(state.display == own.display,
              "its display was made for " + std::to_string(state.display.width) + "x" + std::to_string(state.display.height) + " pixels");
         fits(state.network == own.network, "it was started " + with(state.network, "a network card"));
+        fits(state.serial_console == own.serial_console,
+             "it was started " + with(state.serial_console, "the firmware's console on its serial port"));
         fits(state.secure_boot == own.secure_boot, "it was started " + with(state.secure_boot, "secure boot"));
         fits(state.keys_fingerprint == own.keys_fingerprint, state.keys_fingerprint == 0
                                                                  ? "it was started without keys of secure boot"

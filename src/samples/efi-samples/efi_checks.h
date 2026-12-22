@@ -45,3 +45,8 @@ EFI_HANDLE load_as_runtime_driver(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* l
 // which is as far as the code goes that comes back; and a gate of an interrupt table that leads to it.
 UINT8* make_handler(UINT8* code, VOID(EFIAPI* function)(UINT64*), BOOLEAN error_code);
 VOID set_gate(UINT8* table, UINTN vector, const UINT8* handler, UINT16 code_segment);
+// The two together: an interrupt that comes with a vector calls a function from now on, with the program's code segment.
+VOID catch_interrupt(UINTN vector, VOID(EFIAPI* function)(UINT64*));
+VOID release_interrupt(UINTN vector);
+// The power management timer, which counts 3.579545 MHz in 32 bits.
+UINT32 power_timer(void);

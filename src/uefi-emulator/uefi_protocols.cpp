@@ -1,5 +1,6 @@
 #include "uefi_internal.hpp"
 #include "uefi_acpi.hpp"
+#include "uefi_device_path.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -222,28 +223,14 @@ namespace sogen
 
         // The keyboard and the mouse are devices of their own beside the console that is made of them, on the bridge to the
         // legacy devices: PciRoot(0x0)/Pci(0x1F,0x0)/Acpi(PNP0303,0x0) and Acpi(PNP0F13,0x0).
-        const auto add_device = [this](const std::string_view id) {
-            std::vector<uint8_t> path{};
-            constexpr std::array<uint8_t, 8> root{0xD0, 0x41, 0x03, 0x0A, 0x00, 0x00, 0x00, 0x00};
-            constexpr std::array<uint8_t, 2> bridge{0x00, 0x1F};
-            put_node(path, uefi::device_path::type_acpi, uefi::device_path::subtype_acpi, root);
-            put_node(path, uefi::device_path::type_hardware, uefi::device_path::subtype_pci, bridge);
-            std::vector<uint8_t> body{};
-            put_value<uint32_t>(body, uefi::aml::eisa_id(id));
-            put_value<uint32_t>(body, 0);
-            put_node(path, uefi::device_path::type_acpi, uefi::device_path::subtype_acpi, body);
-            put_node(path, uefi::device_path::type_end, uefi::device_path::subtype_end_entire, {});
-            const auto place = this->allocate_firmware(path.size());
-            this->emu.write_memory(place, path.data(), path.size());
-            uint64_t device{};
-            this->install_protocol(device, uefi::guids::device_path, place);
-            return device;
-        };
-        this->keyboard_handle = add_device("PNP0303");
+        this->install_device_path(this->keyboard_handle, uefi::text_to_device_path(u"PciRoot(0x0)/Pci(0x1F,0x0)/Acpi(PNP0303,0x0)"));
         this->install_protocol(this->keyboard_handle, uefi::guids::simple_text_input, this->console_in);
         this->install_protocol(this->keyboard_handle, uefi::guids::simple_text_input_ex, extended_in);
-        auto mouse_handle = add_device("PNP0F13");
+        uint64_t mouse_handle{};
+        this->install_device_path(mouse_handle, uefi::text_to_device_path(u"PciRoot(0x0)/Pci(0x1F,0x0)/Acpi(PNP0F13,0x0)"));
         this->install_protocol(mouse_handle, uefi::guids::simple_pointer, pointer_in);
+        this->build_serial_port();
+        this->build_terminal(extended_in);
 
         this->write<uint64_t>(this->system_table + uefi::system_table::console_in_handle, in_handle);
         this->write<uint64_t>(this->system_table + uefi::system_table::con_in, this->console_in);

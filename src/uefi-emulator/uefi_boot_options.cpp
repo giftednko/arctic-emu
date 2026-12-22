@@ -548,6 +548,15 @@ namespace sogen
     {
         const auto set = [this](const std::u16string_view name, const uint64_t device) {
             auto path = this->read_device_path(this->find_protocol(device, uefi::guids::device_path).value());
+            if (this->terminal_handle != 0)
+            {
+                // The terminal at the serial port is the console's second device.
+                constexpr std::array next_path{std::byte{uefi::device_path::type_end}, std::byte{uefi::device_path::subtype_end_instance},
+                                               std::byte{4}, std::byte{0}};
+                const auto other = this->read_device_path(this->find_protocol(this->terminal_handle, uefi::guids::device_path).value());
+                path.insert(path.end(), next_path.begin(), next_path.end());
+                path.insert(path.end(), other.begin(), other.end());
+            }
             path.insert(path.end(), end_of_path.begin(), end_of_path.end());
             // The consoles that are used are kept, and those there are to choose from are found again at every start.
             this->variables.try_emplace(key_of(name), uefi::variable{.attributes = stored, .data = path});

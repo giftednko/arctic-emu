@@ -222,7 +222,7 @@ typedef struct
     EFI_STATUS(EFIAPI* GetTime)(EFI_TIME* Time, VOID* Capabilities);
     EFI_STATUS(EFIAPI* SetTime)(const EFI_TIME* Time);
     EFI_STATUS(EFIAPI* GetWakeupTime)(BOOLEAN* Enabled, BOOLEAN* Pending, EFI_TIME* Time);
-    VOID* SetWakeupTime;
+    EFI_STATUS(EFIAPI* SetWakeupTime)(BOOLEAN Enable, const EFI_TIME* Time);
     EFI_STATUS(EFIAPI* SetVirtualAddressMap)(UINTN MemoryMapSize, UINTN DescriptorSize, UINT32 DescriptorVersion,
                                              EFI_MEMORY_DESCRIPTOR* VirtualMap);
     EFI_STATUS(EFIAPI* ConvertPointer)(UINTN DebugDisposition, VOID** Address);

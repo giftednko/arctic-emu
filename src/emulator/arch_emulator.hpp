@@ -159,6 +159,9 @@ namespace sogen
             return false;
         }
 
+        // An interrupt that no task priority holds back, as one whose vector comes from an 8259A.
+        static constexpr int interrupt_without_priority = 16;
+
         // The INTR line: asserted with the priority class (0..15) of the interrupt that waits, taken back with a
         // negative one. The processor takes the interrupt when its interrupt flag, its task priority and a
         // hypervisor's settings let it, asks for the vector, and delivers through its interrupt descriptor table.

@@ -60,6 +60,8 @@ namespace sogen
             bool data_partition{};
             bool ntfs{};
             bool network{};
+            std::string serial{};
+            bool serial_console{};
             std::filesystem::path network_files{};
             bool network_boot{};
             bool http_boot{};
@@ -282,13 +284,15 @@ namespace sogen
             {
                 return;
             }
-            const std::array<std::pair<std::string_view, const std::filesystem::path&>, 6> files{{
+            const auto serial_file = file_of_serial_line(options.serial);
+            const std::array<std::pair<std::string_view, const std::filesystem::path&>, 7> files{{
                 {"--save-state", options.saved_state},
                 {"--load-state", options.loaded_state},
                 {"--dump-disk", options.disk_image},
                 {"--dump-memory", options.memory_image},
                 {"--dump-screen", options.screen_image},
                 {"--variables", options.variable_file},
+                {"--serial", serial_file},
             }};
             for (const auto& [option, file] : files)
             {
@@ -457,10 +461,16 @@ namespace sogen
                 }
             }
             settings.load_options.assign(options.load_options.begin(), options.load_options.end());
+            settings.serial_console = options.serial_console;
 
             // The display as it is every so often, each picture in a file of its own beside the last one's.
             uefi_emulator* running{};
             uefi_callbacks callbacks{};
+            if (options.serial_console && options.serial == "stdio")
+            {
+                // The console is there as its terminal has it, and not a second time.
+                callbacks.on_console = [](std::string_view) {};
+            }
             if (options.screen_interval != 0 && !options.screen_image.empty())
             {
                 settings.progress_interval = options.screen_interval;
@@ -517,6 +527,12 @@ namespace sogen
             }
 
             check_state_options(options, settings);
+            if (!options.serial.empty())
+            {
+                settings.serial = open_serial_line(options.serial);
+                // Somebody at the other end takes the time that things take there.
+                settings.real_time = settings.real_time || settings.serial->may_send();
+            }
             if (!options.saved_state.empty())
             {
                 const output_file place{options.saved_state};
@@ -705,6 +721,13 @@ namespace sogen
         app.add_flag("--network-card", options.network,
                      "Give the machine a network card, with a network behind it that the emulator plays: it hands out an address, knows "
                      "every name and takes connections for web pages, and nothing gets to a network of the host");
+        app.add_option("--serial", options.serial,
+                       "Where the machine's serial port (COM1, 0x3F8) leads: a file, which takes what the machine sends; stdio, the "
+                       "standard output and input; or pipe:<name>, a named pipe of the host that a terminal or a debugger connects to");
+        app.add_flag("--serial-console", options.serial_console,
+                     "Have the firmware's console on a terminal at the serial port as well: what is written to it goes there, with the "
+                     "sequences of a VT100, and what is typed there are its keys")
+            ->needs("--serial");
         app.add_option("--network-files", options.network_files,
                        "Hand out the files of this directory on that network, by TFTP and by HTTP (those of its directory with a "
                        "server's name for that server, and the others for every one); the machine has the network card then")

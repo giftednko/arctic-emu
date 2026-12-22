@@ -25,7 +25,9 @@ namespace sogen::uefi
 
         constexpr uint8_t acpi_device = 1;
         constexpr uint8_t ata = 1;
+        constexpr uint8_t vendor_message = 10;
         constexpr uint8_t mac_address = 11;
+        constexpr uint8_t uart = 14;
         constexpr uint8_t nvme = 23;
         constexpr uint8_t uri = 24;
         constexpr uint8_t hard_drive = 1;
@@ -104,6 +106,25 @@ namespace sogen::uefi
             {"ParallelPort", 0x0401},
         }};
         constexpr uint32_t plug_and_play = 0x41D0;
+
+        // The terminals at the end of a serial line, which are messages of a vendor (UEFI 2.10, 10.3.4.5).
+        struct terminal
+        {
+            std::string_view name{};
+            std::string_view id{};
+        };
+
+        constexpr std::array<terminal, 4> terminals{{
+            {"VenPcAnsi", "E0C14753-F9BE-11D2-9A0C-0090273FC14D"},
+            {"VenVt100", "DFA66065-B419-11D3-9A2D-0090273FC14D"},
+            {"VenVt100Plus", "7BAEC70B-57E0-4C76-8E87-2F9E28088343"},
+            {"VenUtf8", "AD15A0D6-8BEC-4ACF-A073-D01DE77E2D88"},
+        }};
+
+        // How the text of a serial line names its parity and its stop bits, by their numbers in the node.
+        constexpr std::array<std::string_view, 6> parities{"D", "N", "E", "O", "M", "S"};
+        constexpr std::array<std::string_view, 4> stop_bits{"D", "1", "1.5", "2"};
+        constexpr std::string_view as_default{"DEFAULT"};
 
         uint64_t number_at(const std::span<const std::byte> node, const size_t offset, const size_t size)
         {
@@ -237,6 +258,20 @@ namespace sogen::uefi
             return text + "," + hex(number_at(node, 8, 8)) + "," + hex(number_at(node, 16, 8)) + ")";
         }
 
+        std::string uart_text(const std::span<const std::byte> node)
+        {
+            const auto number_or_default = [&](const size_t offset, const size_t size) {
+                const auto value = number_at(node, offset, size);
+                return value == 0 ? std::string{as_default} : std::to_string(value);
+            };
+            const auto name_in = [&](const auto& names, const size_t offset) {
+                const auto value = number_at(node, offset, 1);
+                return std::string{value < names.size() ? names[value] : std::string_view{"x"}};
+            };
+            return "Uart(" + number_or_default(8, 8) + "," + number_or_default(16, 1) + "," + name_in(parities, 17) + "," +
+                   name_in(stop_bits, 18) + ")";
+        }
+
         std::string special_text(const std::span<const std::byte> node)
         {
             const auto is = [&](const uint8_t type, const uint8_t subtype, const size_t size) {
@@ -266,6 +301,15 @@ namespace sogen::uefi
                 std::ranges::transform(text.begin() + 5, text.end(), text.begin() + 5,
                                        [](const char c) { return c >= 'a' && c <= 'f' ? static_cast<char>(c - 0x20) : c; });
                 return text;
+            }
+            if (is(messaging, uart, 19))
+            {
+                return uart_text(node);
+            }
+            if (is(messaging, vendor_message, 20))
+            {
+                const auto named = std::ranges::find(terminals, id_text(node.subspan(header_size)), &terminal::id);
+                return named == terminals.end() ? std::string{} : std::string{named->name} + "()";
             }
             if (is(messaging, uri, node.size()))
             {
@@ -411,6 +455,21 @@ namespace sogen::uefi
             return node;
         }
 
+        bytes uart_node(const arguments& given)
+        {
+            const auto place_in = [](const auto& names, const std::string_view name) {
+                const auto found = std::ranges::find(names, name);
+                return found == names.end() ? uint64_t{0} : static_cast<uint64_t>(found - names.begin());
+            };
+            // DEFAULT is a zero, as is all that is no number.
+            auto node = make_node(messaging, uart, 19);
+            put_number(node, 8, 8, to_number(argument(given, 0)));
+            put_number(node, 16, 1, to_number(argument(given, 1)));
+            put_number(node, 17, 1, place_in(parities, argument(given, 2)));
+            put_number(node, 18, 1, place_in(stop_bits, argument(given, 3)));
+            return node;
+        }
+
         std::optional<bytes> special_node(const std::string_view name, const arguments& given)
         {
             const auto named = std::ranges::find(acpi_names, name, &named_number::name);
@@ -425,6 +484,16 @@ namespace sogen::uefi
             if (name == "HD")
             {
                 return hard_drive_node(given);
+            }
+            if (name == "Uart")
+            {
+                return uart_node(given);
+            }
+            if (const auto of_terminal = std::ranges::find(terminals, name, &terminal::name); of_terminal != terminals.end())
+            {
+                auto node = make_node(messaging, vendor_message, 20);
+                put_id(node, header_size, of_terminal->id);
+                return node;
             }
             if (name == "Ata")
             {

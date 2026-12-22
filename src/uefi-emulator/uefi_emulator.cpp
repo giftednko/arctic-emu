@@ -2083,12 +2083,15 @@ namespace sogen
 
     std::shared_ptr<uefi_remains> uefi_emulator::impl::take_remains()
     {
+        utils::buffer_serializer clock_state{};
+        this->real_time_clock->serialize(clock_state);
         return std::make_shared<uefi_remains>(uefi_remains{
             .settings = this->settings,
             .callbacks = this->callbacks,
             .disk = std::move(this->disk),
             .variables = this->variable_rules.file_contents(),
-            .time = this->started,
+            .started = this->started,
+            .real_time_clock = clock_state.move_buffer(),
             .time_zone = this->time_zone,
             .daylight = this->daylight,
             .machine_time = this->machine_time(),
@@ -2099,7 +2102,6 @@ namespace sogen
             .next_input_by_time = this->next_input_by_time,
             .begun_early = this->begun_early,
             .capsules = std::move(this->kept_capsules),
-            .first_started = this->first_started,
             .program_fingerprint = this->program_fingerprint,
         });
     }
@@ -2346,9 +2348,12 @@ namespace sogen
             current.left -= std::min<uint64_t>(this->emu.counted_instructions() - (this->told_place ? 1 : 0), current.left);
             return;
         }
-        // A processor that halts waits out its stretch. While the firmware's clock wakes it, it waits by that.
+        // A processor that halts waits out its stretch, if nothing waits for it. While the firmware's clock wakes it, it waits by
+        // that. What waits for the guest of a hypervisor may be masked there, so a guest waits in any case.
+        const auto goes_on = this->halted && !this->emu.in_guest_mode() && this->halt_is_over();
+        this->halted = this->halted && !goes_on;
         const auto wakes_with_clock = this->halted && !this->apic.requested.any() && this->next_tick_for_halted().has_value();
-        const auto ends_here = std::exchange(this->stretch_is_over, false) || wakes_with_clock;
+        const auto ends_here = std::exchange(this->stretch_is_over, false) || goes_on || wakes_with_clock;
         const auto length = ends_here ? run : current.length;
         this->executed += length;
         this->run_time += current.counts_time ? length : 0;
@@ -2523,12 +2528,11 @@ namespace sogen
         if (is_restart)
         {
             this->disk = std::move(remains.disk);
-            this->started = remains.time;
+            this->started = remains.started;
             this->time_zone = remains.time_zone;
             this->daylight = remains.daylight;
             this->idled = remains.machine_time;
             this->executed = remains.executed;
-            this->first_started = remains.first_started;
             this->program_fingerprint = remains.program_fingerprint;
             this->looked_after = remains.looked_after;
             this->next_state = remains.next_state;
@@ -2539,10 +2543,6 @@ namespace sogen
         else if (this->settings.clock_start)
         {
             this->started = std::chrono::system_clock::time_point{std::chrono::seconds{*this->settings.clock_start}};
-        }
-        if (!is_restart)
-        {
-            this->first_started = this->started;
         }
         this->map_machine_memory(0, low_memory_top, memory_permission::all);
         this->map_machine_memory(high_memory_base, this->ram_top - high_memory_base, memory_permission::all);
@@ -2562,6 +2562,10 @@ namespace sogen
         this->map_machine_memory(this->frame_buffer, uefi::graphics::frame_buffer_size, memory_permission::read_write);
         this->setup_hooks();
         this->build_devices();
+        if (is_restart)
+        {
+            this->real_time_clock->go_on(remains.real_time_clock);
+        }
 
         this->boot_stubs = this->make_stubs(uefi::boot_services_code, stub_pages);
         this->runtime_stubs = this->make_stubs(uefi::runtime_services_code, 1);

@@ -80,7 +80,7 @@ namespace sogen
         }
 
         // An access of 1, 2 or 4 bytes at one of the ports.
-        virtual uint32_t read_port(uint16_t /*port*/, const size_t size)
+        virtual uint32_t read_port(uint16_t /*port*/, size_t size)
         {
             return static_cast<uint32_t>(~uint64_t{0} >> (64 - 8 * size));
         }

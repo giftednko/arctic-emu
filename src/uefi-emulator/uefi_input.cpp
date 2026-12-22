@@ -1110,7 +1110,8 @@ namespace sogen
         {
             return true;
         }
-        if (!this->callbacks.on_poll || this->should_stop)
+        const auto line_can_send = this->serial_port->can_wake() || this->terminal_can_type();
+        if ((!this->callbacks.on_poll && !line_can_send) || this->should_stop)
         {
             return false;
         }
@@ -1118,9 +1119,12 @@ namespace sogen
         constexpr std::chrono::milliseconds moment{5};
         std::this_thread::sleep_for(moment);
         this->idled += static_cast<uint64_t>(moment.count()) * millisecond;
-        this->waits_for_input = true;
-        this->callbacks.on_poll();
-        this->waits_for_input = false;
+        if (this->callbacks.on_poll)
+        {
+            this->waits_for_input = true;
+            this->callbacks.on_poll();
+            this->waits_for_input = false;
+        }
         return !this->should_stop;
     }
 
@@ -1226,31 +1230,37 @@ namespace sogen
                 key.shift_state &= ~(ex::left_shift | ex::right_shift);
             }
 
-            constexpr size_t room = 32;
             const auto is_state = shift != shift_keys.end() || lock != lock_keys_of_the_board.end();
-            if (key.is_partial() && !is_state)
+            if (!key.is_partial() || is_state)
             {
-                continue;
-            }
-            if (console.keys.size() < room)
-            {
-                console.keys.push_back(key);
-            }
-            for (auto& [handle, entry] : this->events)
-            {
-                const auto& wanted = entry.wanted_key;
-                if (wanted && wanted->scan == key.scan && wanted->character == key.character &&
-                    (wanted->shift_state == 0 || wanted->shift_state == key.shift_state) &&
-                    (wanted->toggle_state == 0 || wanted->toggle_state == key.toggle_state))
-                {
-                    entry.keys.push_back(key);
-                    this->queue_notification(handle);
-                }
+                this->take_key(key);
             }
         }
+        this->read_terminal_keys();
         if (!console.keys.empty() || this->console_pointer.changed)
         {
             this->signal_keys();
+        }
+    }
+
+    void uefi_emulator::impl::take_key(const ex::key_data& key)
+    {
+        constexpr size_t room = 32;
+        auto& waiting = this->console_keys.keys;
+        if (waiting.size() < room)
+        {
+            waiting.push_back(key);
+        }
+        for (auto& [handle, entry] : this->events)
+        {
+            const auto& wanted = entry.wanted_key;
+            if (wanted && wanted->scan == key.scan && wanted->character == key.character &&
+                (wanted->shift_state == 0 || wanted->shift_state == key.shift_state) &&
+                (wanted->toggle_state == 0 || wanted->toggle_state == key.toggle_state))
+            {
+                entry.keys.push_back(key);
+                this->queue_notification(handle);
+            }
         }
     }
 

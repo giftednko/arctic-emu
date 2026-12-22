@@ -342,6 +342,9 @@ namespace sogen::uefi
             constexpr uint64_t flags = 0x70;
             constexpr uint64_t reset_register = 0x74;
             constexpr uint64_t reset_value = 0x80;
+            // Of the clock's memory the bytes with the day and the month of the alarm, and the one with the century.
+            constexpr uint64_t day_alarm = 0x6A;
+            constexpr uint64_t century = 0x6C;
             constexpr uint64_t minor_version = 0x83;
             constexpr uint64_t x_dsdt = 0x8C;
             constexpr uint64_t x_pm1a_event_block = 0x94;
@@ -364,10 +367,11 @@ namespace sogen::uefi
             constexpr uint32_t timer_of_32_bits = 1U << 8;
             constexpr uint32_t reset_register_supported = 1U << 10;
 
+            // Devices of the old bus a user can see, as the serial port is one.
+            constexpr uint16_t legacy_devices = 1U << 0;
             constexpr uint16_t keyboard_controller = 1U << 1;
             constexpr uint16_t vga_not_present = 1U << 2;
             constexpr uint16_t msi_not_supported = 1U << 3;
-            constexpr uint16_t cmos_rtc_not_present = 1U << 5;
         }
 
         // How a table names a register: the kind of address space, the width and the offset of the register in
@@ -392,6 +396,8 @@ namespace sogen::uefi
             constexpr uint64_t size = 0x2C;
             constexpr uint8_t revision = 5;
             constexpr uint32_t default_local_apic_address = 0xFEE00000;
+            // The pair of old interrupt controllers is there too.
+            constexpr uint32_t legacy_controllers = 1;
 
             namespace local_apic
             {
@@ -429,6 +435,18 @@ namespace sogen::uefi
                 constexpr uint64_t size = 0x0A;
                 constexpr uint8_t type_value = 2;
                 constexpr uint16_t level_active_high = 0xD;
+            }
+
+            // The entry for the line of a processor's local APIC that non-maskable interrupts come on.
+            namespace local_apic_nmi
+            {
+                constexpr uint64_t type = 0x00;
+                constexpr uint64_t length = 0x01;
+                constexpr uint64_t processor_uid = 0x02;
+                constexpr uint64_t local_line = 0x05;
+                constexpr uint64_t size = 0x06;
+                constexpr uint8_t type_value = 4;
+                constexpr uint8_t every_processor = 0xFF;
             }
         }
 
@@ -485,6 +503,7 @@ namespace sogen::uefi
         constexpr uint64_t destination_format = 0xE0;
         constexpr uint64_t spurious = 0xF0;
         constexpr uint64_t in_service = 0x100;
+        constexpr uint64_t trigger_mode = 0x180;
         constexpr uint64_t requested = 0x200;
         constexpr uint64_t error_status = 0x280;
         constexpr uint64_t lvt_machine_check = 0x2F0;
@@ -499,6 +518,29 @@ namespace sogen::uefi
         constexpr uint64_t initial_count = 0x380;
         constexpr uint64_t current_count = 0x390;
         constexpr uint64_t divide = 0x3E0;
+        // The registers of older models that this one has no use for, and says nothing against.
+        constexpr uint64_t arbitration_priority = 0x90;
+        constexpr uint64_t remote_read = 0xC0;
+        // The bits of an entry of the local vector table that can be written: the vector and the mask, and as the entry has
+        // them the delivery mode, the polarity and the trigger mode of a line, and the mode of the timer.
+        constexpr uint32_t lvt_timer_bits = 0x000700FF;
+        constexpr uint32_t lvt_sensor_bits = 0x000107FF;
+        constexpr uint32_t lvt_line_bits = 0x0001A7FF;
+        constexpr uint32_t lvt_error_bits = 0x000100FF;
+        constexpr uint32_t command_bits = 0x000CCFFF;
+        // The spurious vector register's bit that has the APIC on.
+        constexpr uint32_t software_enabled = 0x100;
+        // The vectors below this one are the processor's own, and the errors it is to send one, to be given one, and to
+        // touch a register that is not there.
+        constexpr uint32_t first_vector = 16;
+        constexpr uint32_t sent_illegal_vector = 0x20;
+        constexpr uint32_t received_illegal_vector = 0x40;
+        constexpr uint32_t illegal_register = 0x80;
+        // What a firmware leaves for a system without a use for the APIC, "virtual wire": the APIC on, with a spurious
+        // vector, its first local line the old interrupt controllers', and its second one the non-maskable interrupt's.
+        constexpr uint32_t firmware_spurious = 0x10F;
+        constexpr uint32_t firmware_lint0 = 0x700;
+        constexpr uint32_t firmware_lint1 = 0x400;
         // Version 0x15 with seven entries in the local vector table.
         constexpr uint32_t version_value = 0x00060015;
     }
@@ -509,19 +551,24 @@ namespace sogen::uefi
         constexpr uint64_t address = 0xFEC00000;
         constexpr uint64_t select = 0x00;
         constexpr uint64_t window = 0x10;
+        // The chipset's register that ends the interrupts of a vector here.
+        constexpr uint64_t end_of_interrupt = 0x40;
         constexpr uint32_t id = 0;
         constexpr uint32_t version = 1;
+        constexpr uint32_t arbitration = 2;
         constexpr uint32_t first_redirection = 0x10;
         constexpr size_t lines = 24;
         constexpr uint8_t the_id = 1;
         // Version 0x20, and the number of the last line.
         constexpr uint32_t version_value = 0x00170020;
+        constexpr uint64_t redirection_bits = 0xFF0000000001FFFF;
     }
 
     // The high precision event timer (IA-PC HPET specification 1.0a).
     namespace hpet
     {
         constexpr uint64_t address = 0xFED00000;
+        constexpr uint64_t size = 0x400;
         constexpr uint64_t capabilities = 0x000;
         constexpr uint64_t configuration = 0x010;
         constexpr uint64_t interrupt_status = 0x020;
@@ -539,6 +586,9 @@ namespace sogen::uefi
         // A timer can be periodic and has 64 bits; the upper half says which lines of the I/O APIC it can take.
         constexpr uint64_t timer_capabilities = (0x00FFFFFCULL << 32) | 0x30;
         constexpr uint64_t timer_writable = 0x3F4E;
+        // The general configuration: the counter runs, and the first two timers take the lines of the PC's timer and clock.
+        constexpr uint64_t enabled = 1;
+        constexpr uint64_t legacy_routes = 2;
     }
 
     // The power management registers of ACPI's fixed hardware (ACPI 6.5, 4.8.1), at the ports the chipset of a PC
@@ -557,6 +607,8 @@ namespace sogen::uefi
         constexpr uint16_t timer_event = 0x0001;
         // The event of the power button: it was pressed.
         constexpr uint16_t power_button_event = 0x0100;
+        // The event of the clock: its interrupt has come.
+        constexpr uint16_t clock_event = 0x0400;
         // The type of sleep the namespace names for S5, the machine switched off.
         constexpr uint8_t off_type = 5;
         // The timer, the global lock, the two buttons and the alarm of the clock; a status register also has the bus
@@ -1046,6 +1098,61 @@ namespace sogen::uefi
         constexpr uint64_t size = 0x18;
     }
 
+    // EFI_SERIAL_IO_PROTOCOL, its mode and its control bits (UEFI 2.10, 12.8)
+    namespace serial_io
+    {
+        constexpr uint32_t revision_value = 0x00010001;
+        constexpr uint64_t first_service = 0x08;
+        constexpr std::array<std::string_view, 6> names{"Reset", "SetAttributes", "SetControl", "GetControl", "Write", "Read"};
+        constexpr uint64_t mode = 0x38;
+        constexpr uint64_t device_type = 0x40;
+        constexpr uint64_t size = 0x48;
+
+        constexpr uint32_t terminal_ready = 0x0001;
+        constexpr uint32_t request_to_send = 0x0002;
+        constexpr uint32_t clear_to_send = 0x0010;
+        constexpr uint32_t data_set_ready = 0x0020;
+        constexpr uint32_t ring = 0x0040;
+        constexpr uint32_t carrier = 0x0080;
+        constexpr uint32_t input_empty = 0x0100;
+        constexpr uint32_t output_empty = 0x0200;
+        constexpr uint32_t hardware_loopback = 0x1000;
+        constexpr uint32_t software_loopback = 0x2000;
+        constexpr uint32_t flow_control = 0x4000;
+        constexpr uint32_t settable = terminal_ready | request_to_send | hardware_loopback | software_loopback | flow_control;
+        constexpr uint32_t all_controls = settable | clear_to_send | data_set_ready | ring | carrier | input_empty | output_empty;
+
+        constexpr uint32_t no_parity = 1;
+        constexpr uint32_t even_parity = 2;
+        constexpr uint32_t odd_parity = 3;
+        constexpr uint32_t mark_parity = 4;
+        constexpr uint32_t space_parity = 5;
+        constexpr uint32_t one_stop_bit = 1;
+        constexpr uint32_t one_and_a_half_stop_bits = 2;
+        constexpr uint32_t two_stop_bits = 3;
+
+        // As every serial device is when its driver starts it: a wait of a second for each character.
+        struct mode_data
+        {
+            uint32_t control_mask{all_controls};
+            uint32_t timeout{1'000'000};
+            uint64_t baud_rate{115'200};
+            uint32_t receive_fifo_depth{1};
+            uint32_t data_bits{8};
+            uint32_t parity{no_parity};
+            uint32_t stop_bits{one_stop_bit};
+        };
+
+        static_assert(sizeof(mode_data) == 0x20);
+
+        // The last node of the port's device path has the attributes too.
+        constexpr uint64_t node_size = 19;
+        constexpr uint64_t node_baud_rate = 8;
+        constexpr uint64_t node_data_bits = 16;
+        constexpr uint64_t node_parity = 17;
+        constexpr uint64_t node_stop_bits = 18;
+    }
+
     // EFI_SIMPLE_POINTER_PROTOCOL, its state and its mode
     namespace simple_pointer
     {
@@ -1435,6 +1542,7 @@ namespace sogen::uefi
         constexpr uint8_t subtype_hard_drive = 0x01;
         constexpr uint8_t subtype_cd_rom = 0x02;
         constexpr uint8_t subtype_file_path = 0x04;
+        constexpr uint8_t subtype_end_instance = 0x01;
         constexpr uint8_t subtype_end_entire = 0xFF;
     }
 
@@ -1492,6 +1600,9 @@ namespace sogen::uefi
         constexpr guid device_path{0x09576E91, 0x6D3F, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid simple_text_input{0x387477C1, 0x69C7, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid simple_text_input_ex{0xDD9E7534, 0x7762, 0x4698, {0x8C, 0x14, 0xF5, 0x85, 0x17, 0xA6, 0x25, 0xAA}};
+        constexpr guid serial_io{0xBB25CF6F, 0xF1D4, 0x11D2, {0x9A, 0x0C, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0xFD}};
+        // What is at the other end of a serial port: a terminal.
+        constexpr guid serial_terminal{0x6AD9A60F, 0x5815, 0x4C7C, {0x8A, 0x10, 0x50, 0x53, 0xD2, 0xBF, 0x7A, 0x1B}};
         constexpr guid simple_text_output{0x387477C2, 0x69C7, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid simple_file_system{0x964E5B22, 0x6459, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid file_info{0x09576E92, 0x6D3F, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
@@ -1577,11 +1688,12 @@ namespace sogen::uefi
     // The name the specification gives a protocol or table, for the log.
     constexpr std::string_view known_name(const guid& id)
     {
-        constexpr std::array<std::pair<guid, std::string_view>, 69> names{{
+        constexpr std::array<std::pair<guid, std::string_view>, 70> names{{
             {guids::loaded_image, "LoadedImage"},
             {guids::loaded_image_device_path, "LoadedImageDevicePath"},
             {guids::device_path, "DevicePath"},
             {guids::simple_text_input, "SimpleTextInput"},
+            {guids::serial_io, "SerialIo"},
             {guids::simple_text_input_ex, "SimpleTextInputEx"},
             {guids::simple_text_output, "SimpleTextOutput"},
             {guids::simple_file_system, "SimpleFileSystem"},

@@ -229,7 +229,7 @@ static BOOLEAN walk_namespace(const ACPI_TABLE_HEADER* table, UINT32* memory_fir
                     {
                         lines |= item[1] | ((UINT32)item[2] << 8);
                     }
-                    item += 1U + (item[0] & 7U);
+                    item += (item[0] & 0x80) != 0 ? 3U + item[1] + ((UINT32)item[2] << 8) : 1U + (item[0] & 7U);
                 }
                 if (item + 2 != object + length)
                 {

@@ -65,8 +65,7 @@ namespace sogen
 
     void uefi_emulator::impl::look_for_due_event()
     {
-        if (this->in_stretch && !this->exited_boot_services && this->unfinished->next_event &&
-            this->machine_time() >= *this->unfinished->next_event)
+        if (this->in_stretch && this->unfinished->next_event && this->machine_time() >= *this->unfinished->next_event)
         {
             this->end_stretch();
         }
@@ -128,6 +127,12 @@ namespace sogen
 
     void uefi_emulator::impl::take_timer_interrupt()
     {
+        if (!this->timer_in_service)
+        {
+            // A program has opened the line of the interval timer, whose interrupt has this vector as well.
+            namespace pic = uefi::pic;
+            this->legacy_controllers->write_port(pic::master_port, 1, pic::end_of_interrupt | pic::specific | uefi::legacy::timer_line);
+        }
         this->fire_due_timers();
         if (this->has_due_notification())
         {
@@ -156,9 +161,14 @@ namespace sogen
         }
     }
 
-    void uefi_emulator::impl::end_stretch_for_devices()
+    void uefi_emulator::impl::settle_after_access()
     {
-        const auto next = this->in_stretch && !this->exited_boot_services ? this->next_device_event() : std::nullopt;
+        this->update_interrupt_line();
+        if (!this->in_stretch || this->stretch_is_over)
+        {
+            return;
+        }
+        const auto next = this->next_device_event();
         if (next && (!this->unfinished->next_event || *next < *this->unfinished->next_event))
         {
             this->end_stretch();

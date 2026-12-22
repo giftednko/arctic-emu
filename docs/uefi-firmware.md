@@ -6,6 +6,7 @@ that put themselves in front of a boot loader - in an emulated UEFI firmware:
 ```
 arctic.exe [--esp <directory>] [--data-partition] [--ntfs] [--disk-free <MiB>] [--disk <file>]
            [--processor intel|amd] [--network-card] [--network-files <directory>] [--network-boot] [--http-boot]
+           [--serial <where>] [--serial-console]
            [--secure-boot] [--secure-boot-keys <directory>]
            [--variables <file>] [--power-button <instructions>]
            [--load-options <text>] [--dump-disk <file>] [--dump-screen <file>] [--screen-every <instructions>]
@@ -98,10 +99,11 @@ security comes to. A file is one run of clusters of
 4 KiB that is read from the host when it is asked for, as on the FAT32 volume, and may be of any size. A name has
 no short form beside it.
 
-With `--network-boot` the machine starts its image from the network and not from its disk, as a PC does that is told to
-start by PXE: its card asks for an address, is told the image's name with it, and gets the image by TFTP, a block at a
-time. The network is the emulator's own, and nothing of it reaches one of the host. Its server has the files of the
-directory the image is in, or of the one that `--network-files <directory>` names, in which the image has to be then:
+With `--network-boot` the machine starts its image from the network and not from its disk, as a PC does that is told
+to start by PXE: its card asks for an address, is told the image's name with it, and gets the image by TFTP, a block
+at a time. The network is the emulator's own, and nothing of it reaches one of the host. Its server has the files of
+the directory the image is in, or of the one that `--network-files <directory>` names, in which the image has to be
+then:
 
 ```
 arctic.exe --network-files C:\tftp --network-boot C:\tftp\boot\loader.efi
@@ -111,10 +113,10 @@ With `--http-boot` in the place of `--network-boot` the machine starts by HTTP (
 address is that of a page, `http://10.0.2.2/boot/loader.efi` for the same file, and it asks the router's web server for that.
 
 A boot program that was started so asks the same server for more: a boot loader for its configuration, a Windows Boot
-Manager for `\Boot\BCD` and its fonts. `--network-files` alone gives the machine the card and the server, and starts it
-from its disk. The same files are the pages of every web server the network has, those of a directory with a server's name
-(`example.com\index.html`) for that server before the others. The log has every file that is asked for. Nothing is written
-to the directory, and no path leads out of it.
+Manager for `\Boot\BCD` and its fonts. `--network-files` alone gives the machine the card and the server, and starts
+it from its disk. The same files are the pages of every web server the network has, those of a directory with a
+server's name (`example.com\index.html`) for that server before the others. The log has every file that is asked for.
+Nothing is written to the directory, and no path leads out of it.
 
 The machine has a display, and the summary says how much is on it when the program is over (`The display has 1024
 by 768 pixels, 6566 of them not black`). `--dump-screen <file>` writes the picture to a bitmap file then; with
@@ -156,6 +158,27 @@ at once, and the firmware's `Stall`, `WaitForEvent` and the services a program a
 well, so that a click is as long for the machine as it was for the hand, and ten seconds to press a key are ten seconds. What the processor
 runs it runs at some tens of millions of instructions a second, and a system at the window answers accordingly.
 
+The machine has a serial port, COM1, and `--serial <where>` says where its line leads: a file, which takes what the
+machine sends; `stdio`, the standard output and input; or `pipe:<name>`, a named pipe of the host (`\\.\pipe\<name>`;
+a socket of that path where the host is no Windows), as virtual machines offer one, to which a terminal or a debugger
+connects at any time and as often as it likes:
+
+```
+arctic.exe --serial sent.txt <image.efi>                     what the program sends, in a file
+arctic.exe --serial stdio --serial-console <image.efi>       the firmware's console in the terminal
+arctic.exe --serial pipe:debug <directory>\EFI\Microsoft\Boot\bootmgfw.efi
+```
+
+A Windows whose boot configuration has debugging over a serial port switched on (`debug yes`, `debugtype serial`,
+`debugport 1`, `baudrate 115200`) looks there for its debugger, which is given the pipe (`-k
+com:pipe,port=\\.\pipe\debug,resets=0,reconnect`). With `--serial-console` the firmware's console is on a terminal at
+the other end as well: what is written to the console goes there in UTF-8, with the sequences of a VT100 for the
+colours, the place and the cursor, and what is typed there are keys of the console. A key that the terminal sends as a
+sequence - an arrow, F1, Delete - is that key, in the ways of xterm, of the VT220 and of VT-UTF8, and an escape with
+nothing behind it for a twentieth of a second is the key Escape. With an end that can send - `stdio` or a pipe - the
+machine waits by the host's clock, as it does with a window, and what comes from the host is no two times the same
+run. A run with a file, or with no line at all, stays one that can be repeated.
+
 The machine's clock starts at the host's time. `--clock <seconds since 1970>` starts it at a given time, and two
 runs of one program on one partition that start at the same time are the same run, instruction for instruction: a
 system takes the addresses it loads its images at from the time among other things, so with the clock fixed a
@@ -186,8 +209,8 @@ the order of its variable, and gives each image the data of its option:
 
 Before each image of the last two kinds the events of `EFI_EVENT_GROUP_READY_TO_BOOT` are signalled, and then those of
 `EFI_EVENT_GROUP_AFTER_READY_TO_BOOT`. An option may name its image by the whole path, by one that begins with the
-partition, by the file alone, or by the drive alone, which stands for `\EFI\BOOT\BOOTX64.EFI`. An option with the path of
-a device that has `LoadFile`, as the network card has, starts what that loads.
+partition, by the file alone, or by the drive alone, which stands for `\EFI\BOOT\BOOTX64.EFI`. An option with the path
+of a device that has `LoadFile`, as the network card has, starts what that loads.
 
 An option that leads to no image on the partition, that secure boot refuses or that returns with an error is followed
 by the next one, and a boot option that returns without an error ends the run; behind the last one the run ends with
@@ -304,31 +327,70 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   1 MiB, where a PC has its display adapter and its ROMs; and the rest up to 512 MiB, or up to what `--memory`
   gives the machine, from 64 MiB to the 3 GiB below which its devices have their registers. All of it is there
   whether it was allocated or not, as memory is, and what `AllocatePages` hands out is empty.
-- The ACPI tables, through the configuration table: the root pointer, the RSDT and the XSDT, the fixed table
-  (`FACP`) with the firmware's control structure (`FACS`), the differentiated table (`DSDT`) with the namespace,
-  the APIC table with the one processor, the I/O APIC and the line of ACPI's own interrupt, and the table of the
-  event timer (`HPET`). They describe the machine as it is: of ACPI's fixed hardware it has the power management
-  registers and their timer, and the power button; and it has the keyboard controller, no display adapter and no
-  real-time clock. The namespace has `\_SB.PCI0`: a PCI bus (`PNP0A03`) with what it has for its devices
-  (`_CRS`) - the bus numbers, the ports, and the memory between the display's frame buffer and the APICs
-  (`0x81000000` to `0xFEBFFFFF`) - and with where the interrupt pins of its functions lead (`_PRT`), the SATA controller's
-  to line 16 of the I/O APIC; and below the bus the keyboard (`PNP0303`, with the two ports of the keyboard controller and
-  line 1) and the mouse (`PNP0F13`, with line 12). `\_S5` is the state the machine is off in, and
-  `\_SB.CPU0` the processor (`ACPI0007`), which has no states of rest but the one of `HLT`.
-- The interrupt hardware of a PC, where a PC has it: the local APIC of the processor at `0xFEE00000`, with its
-  timer in the one-shot, the periodic and the deadline mode; an I/O APIC of 24 lines at `0xFEC00000`; and a high
-  precision event timer of three timers at `0xFED00000`, which interrupts through the I/O APIC. A line whose entry
-  takes it as a level interrupts for as long as its device holds it: again after each end of interrupt. Between
-  640 KiB and 1 MiB nothing answers: a read finds every bit set. So it is behind the machine's memory wherever no
-  device is, up to the 40 bits an address of the processor has, and the log names the place.
-- The power management registers of ACPI at the ports `0x1800` to `0x180B`, where the chipset of a PC has them:
-  the events that have happened and the events that interrupt, the control register, and the power management
-  timer, which counts 3.579545 MHz in 32 bits. The control register says that ACPI has the machine, and a write
-  that puts the machine to sleep ends the run. The one event there is is the timer's, when the highest bit of its
-  counter changes, and ACPI's interrupt is line 9 of the I/O APIC. The fixed table also names the reset register:
-  the chipset's reset control, one byte at port `0xCF9`, between the two ports of the PCI configuration space. A
-  write that sets its bit for the processor resets the machine, which ends the run (`The program reset the machine
-  at hvix64+0x224178: a hard reset through the reset control register (port 0xCF9)`).
+- The ACPI tables, through the configuration table: the root pointer, the RSDT and the XSDT, the fixed table (`FACP`)
+  with the firmware's control structure (`FACS`), the differentiated table (`DSDT`) with the namespace, the APIC table
+  with the one processor, the I/O APIC, the old interrupt controllers, the interval timer's line 0 as line 2 of the
+  I/O APIC and the line of ACPI's own interrupt, the table of the event timer (`HPET`), and the serial port as the
+  console's (`SPCR`) and as a debugger's (`DBG2`). They describe the machine as it is: of ACPI's fixed hardware it has
+  the power management registers and their timer, the power button and the event of the real-time clock; and it has
+  the keyboard controller and the old devices, the clock's place for the century, and no display adapter. The
+  namespace has `\_SB.PCI0`: a PCI bus (`PNP0A03`) with what it has for its devices (`_CRS`) - the bus numbers, the
+  ports, and the memory between the display's frame buffer and the APICs (`0x81000000` to `0xFEBFFFFF`) - and with
+  where the interrupt pins of its functions lead (`_PRT`), the SATA controller's to line 16 of the I/O APIC; and below
+  the bus the keyboard (`PNP0303`, with the two ports of the keyboard controller and line 1), the mouse (`PNP0F13`,
+  with line 12), the interrupt controllers (`PNP0000`), the interval timer (`PNP0100`), the speaker (`PNP0800`), the
+  clock (`PNP0B00`), the serial port (`PNP0501`), the event timer (`PNP0103`) and what belongs to the board
+  (`PNP0C02`): its ports, those of the power management, and the registers of the APICs. `\_S5` is the state the
+  machine is off in, and `\_SB.CPU0` the processor (`ACPI0007`), which has no states of rest but the one of `HLT`.
+- The interrupt hardware of a PC, where a PC has it: the local APIC of the processor at `0xFEE00000`, with its timer
+  in the one-shot, the periodic and the deadline mode; an I/O APIC of 24 lines at `0xFEC00000`; and a high precision
+  event timer of three timers at `0xFED00000`, which interrupts through the I/O APIC. A line whose entry takes it as a
+  level interrupts for as long as its device holds it: again after each end of interrupt, which the I/O APIC is told
+  by the local one or, where a program has switched that off, by its own register for it. The local APIC knows which
+  of its interrupts were levels, notes a vector it may not send or receive as an error, and takes no interrupt while
+  the register of its spurious vector has it switched off, which also masks its own. A timer of the event timer that
+  is given a value the counter has passed waits until the counter comes there again. Its legacy routes take the lines
+  of the interval timer and of the clock, 0 and 8, for its first two timers as long as they are on. Between 640 KiB
+  and 1 MiB nothing answers: a read finds every bit set. So it is behind the machine's memory wherever no device is,
+  up to the 40 bits an address of the processor has, and the log names the place.
+- The power management registers of ACPI at the ports `0x1800` to `0x180B`, where the chipset of a PC has them: the
+  events that have happened and the events that interrupt, the control register, and the power management timer, which
+  counts 3.579545 MHz in 32 bits. The control register says that ACPI has the machine, and a write that puts the
+  machine to sleep ends the run. The events are the timer's, when the highest bit of its counter changes, the power
+  button's and the clock's alarm, and ACPI's interrupt is line 9 of the I/O APIC. The fixed table also names the reset
+  register: the chipset's reset control, one byte at port `0xCF9`, between the two ports of the PCI configuration
+  space. A write that sets its bit for the processor resets the machine, which ends the run (`The program reset the
+  machine at hvix64+0x224178: a hard reset through the reset control register (port 0xCF9)`).
+- The real-time clock and its memory (MC146818A, at the ports `0x70` and `0x71`, with the chipset's upper 128 bytes
+  behind `0x72` and `0x73`, and the ports at which the numbers can be read back): the time in binary or in decimal
+  digits, with 12 or 24 hours, and the century at the place the fixed table names. It counts the machine's time and
+  never the host's. Its bit for an update in progress rises 244 microseconds before one, an update takes two
+  milliseconds, and it interrupts on line 8 for its alarm, behind an update and 2 to 8192 times a second. It is the
+  one clock of the machine: `GetTime` reads it, `SetTime` sets it, the time of a file is its time, and the wakeup time
+  of the runtime services is its alarm, which can be no further away than the day of the month and the time of the day
+  say. The alarm is an event of ACPI's fixed hardware too. The memory has what a firmware leaves there - the memory's
+  sizes, the equipment, a sum over them, no reason for a shutdown -, its battery is good, and it lasts over a reset.
+  The bit that masks the non-maskable interrupt at port `0x70` is kept; the machine has nothing it would keep away.
+- The pair of old interrupt controllers (8259A, at `0x20` and `0xA0`, with the registers for edges and levels at
+  `0x4D0`): initialized by their four words, with masks, requests and what is in service to be read, the ways to end
+  an interrupt - any, one that is named, by itself, with the priorities turned -, the special mask, the poll, and the
+  vector of line 7 for a request that has gone. Every line of the PC's old bus leads to them and to the I/O APIC at
+  the same time. What they ask for reaches the processor through the first local interrupt of its APIC, which the
+  firmware leaves open for them (virtual wire), or through line 0 of the I/O APIC. The firmware leaves all their lines
+  masked, at the vectors from 0x68.
+- The interval timer (8254, at `0x40` to `0x43`): three counters of 1.193182 MHz in all six modes, in binary or in
+  decimal digits, by halves, latched and with their status. The first interrupts on line 0, the second is the refresh
+  of the memory that the toggling bit of port `0x61` shows, and the third has its gate and its output there and is the
+  speaker's, which is not heard. It counts the same time as the power management timer and the event timer.
+- A serial port (16550A, at `0x3F8`, line 4), whose other end `--serial` names: with both of its FIFOs and their
+  trigger levels, the divisor, the line's and the modem's status, a break, an overrun, the loopback, and its four
+  interrupts by their urgency, the one of characters that wait among them. A character takes the time it has at the
+  rate that is set. With somebody at the other end the modem's lines are up. The firmware's driver of it is
+  `SerialIo`, on a device path that ends with the attributes of the line
+  (`PciRoot(0x0)/Pci(0x1F,0x0)/Serial(0x0)/Uart(115200,8,N,1)`): attributes, control bits and time-outs as the
+  specification has them.
+- The ports of the board: the byte of a firmware's progress at `0x80`, and port `0x92` with the gate of address line
+  20, which is always open, and a reset. No super I/O chip answers at `0x2E` and `0x4E`.
 - The keyboard controller of a PC at the ports `0x60` and `0x64`, with a keyboard on its first port and a mouse
   on its second. A byte of either waits where the program reads it, and interrupts - the keyboard's on line 1 of
   the I/O APIC, the mouse's on line 12 - where the controller's configuration lets it. The controller has its
@@ -401,14 +463,15 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   all of them -, gets each in memory of its own that it gives back with an event, and sends one with its header or without. The
   firmware's own side and all the children have the card at the same time.
 - The network behind the card is a play of the emulator's own, and nothing of it reaches a network of the host. It is
-  `10.0.2.0/24`: a router at `10.0.2.2`, which hands out the address `10.0.2.15` (DHCP), and a name server at `10.0.2.3`,
-  which knows every name that has a domain and gives each an address of its own out of `198.18.0.0/15`, a range that is
-  nobody's. With `--network-files` the router has a server for files (TFTP, RFC 1350, with the options for the size of a
-  block and of the file and for more than one block at a time), which are there to be read. Every address beyond the router
-  answers an echo, tells the machine's own time (NTP) and takes connections at port 80, where it has the pages of
-  `--network-files` and the two by which a Windows finds out whether it is connected to the Internet, and says of every
-  other that it is not there. Connections at any other port are refused, and so are datagrams. The log has each name that
-  is asked for and each request, once. The same run has the same network to the last byte.
+  `10.0.2.0/24`: a router at `10.0.2.2`, which hands out the address `10.0.2.15` (DHCP), and a name server at
+  `10.0.2.3`, which knows every name that has a domain and gives each an address of its own out of `198.18.0.0/15`, a
+  range that is nobody's. With `--network-files` the router has a server for files (TFTP, RFC 1350, with the options
+  for the size of a block and of the file and for more than one block at a time), which are there to be read. Every
+  address beyond the router answers an echo, tells the machine's own time (NTP) and takes connections at port 80,
+  where it has the pages of `--network-files` and the two by which a Windows finds out whether it is connected to the
+  Internet, and says of every other that it is not there. Connections at any other port are refused, and so are
+  datagrams. The log has each name that is asked for and each request, once. The same run has the same network to the
+  last byte.
 - The memory type range registers on, as firmware leaves them: memory is write-back, the 640 KiB at the bottom by
   fixed ranges as well, and a variable range keeps what lies behind the memory below 4 GiB, where the devices
   answer, out of the caches.
@@ -975,14 +1038,16 @@ The variables, the mode of secure boot and the record of the images that were no
 given with `--variables` has the state's variables from then on, whatever a later run had put into it: whoever wants
 to keep those gives a copy, or the name of a file that is not there yet.
 
-There are moments at which a machine cannot be put away, because the firmware is in the middle of work of its own
-that a function of the program is a part of: while it connects drivers to controllers (`ConnectController`) or
-takes them away again, while it loads an image through a file system or a loader of the program or asks a function
-of the program whether an image may be loaded, and while it tells the program of a package of strings that came or
-went. Nor can it be while a digest that a program has begun with `EFI_HASH2_PROTOCOL` is not finished; one that
-nobody finishes is over when the program leaves the boot services. `--save-state-at` waits for the end of any of this;
-a run that ends before it says that the machine was not saved, and what it was in the middle of. And a run at a window
-goes by the clock of the host: it can be put away and gone on with, but no two of them are the same.
+There are moments at which a machine cannot be put away, because the firmware is in the middle of work of its own that
+a function of the program is a part of: while it connects drivers to controllers (`ConnectController`) or takes them
+away again, while it loads an image through a file system or a loader of the program or asks a function of the program
+whether an image may be loaded, and while it tells the program of a package of strings that came or went. Nor can it
+be while a digest that a program has begun with `EFI_HASH2_PROTOCOL` is not finished; one that nobody finishes is over
+when the program leaves the boot services. `--save-state-at` waits for the end of any of this; a run that ends before
+it says that the machine was not saved, and what it was in the middle of. And a run at a window goes by the clock of
+the host: it can be put away and gone on with, but no two of them are the same. The same holds for one with somebody
+at the serial port. Where that port leads is given again too, and may be another place; whether the firmware's console
+is on it has to be as it was.
 
 In the code, the parts of a state are in `uefi_state.cpp`. The members of the firmware are listed there: a new one is
 an error of the compiler until it is in the list, and no state is written while one is neither in a part nor among
@@ -1023,13 +1088,17 @@ gets another meaning and stays of the same type.
 - The display is a frame buffer and the firmware's protocol for it, and no device of the PCI bus: no display
   adapter is at the place its device path names, and none with registers of its own. The picture is seen as files, or
   in a window.
-- No devices but the interrupt hardware, the power management registers, the keyboard controller and the PCI bus
-  with its SATA controller and, if it is asked for, its network card: no real-time clock, and none of the chipset's other functions. The keyboard has no
-  third set of codes and no Pause key, the mouse no fourth and fifth button, and neither is there as a USB
-  device. The PCI bus
-  has the configuration space of the two ports alone - 256 bytes for a function, no `MCFG` table and no
-  memory-mapped configuration -, the controller has no message signalled interrupts and no second disk, and the
-  disk has no SMART, no TRIM and no logs. The namespace has no methods. One processor.
+- No devices but the interrupt hardware, the power management registers, the keyboard controller, the PCI bus with its
+  SATA controller and, if it is asked for, its network card, and the old devices of a PC: none of the chipset's other
+  functions, no second serial port, no parallel port, no floppy disks and no sound. The local APIC stays on and at its
+  address, whatever is written to `IA32_APIC_BASE`, and has no x2APIC mode, the I/O APIC takes the polarity of a line
+  as it is written and does not act on it, and the power management registers are where they are whatever the bridge's
+  configuration space is told. The old interrupt controllers know the 8086 mode alone. A transmitter that works by DMA
+  and an answer of the modem to a call are not there. The keyboard has no third set of codes and no Pause key, the
+  mouse no fourth and fifth button, and neither is there as a USB device. The PCI bus has the configuration space of
+  the two ports alone - 256 bytes for a function, no `MCFG` table and no memory-mapped configuration -, the controller
+  has no message signalled interrupts and no second disk, and the disk has no SMART, no TRIM and no logs. The
+  namespace has no methods. One processor.
 - A Windows boot application (`winload.efi`, `memtest.efi`: PE subsystem 16) is started by the Windows Boot
   Manager with parameters of its own. The firmware says so and does not start it.
 - Of secure boot: a signature list of RSA keys without a certificate is stored and authorizes nothing, an image's
@@ -1112,20 +1181,21 @@ event timer alone is no clock it takes -, looks at VMX again, where a processor 
 bounds configuration register on the way into a guest and out of it and one with RDRAND to have that as an exit,
 enters VMX operation, and comes back into the loader, which is its guest from there on.
 - The kernel (`ntkrnlmp`) starts as the hypervisor's guest. Its HAL finds the local APIC, the I/O APIC, the event
-  timer and the power management registers in the ACPI tables, and reads the power management timer. The memory
-  manager starts and takes page faults by the thousand; the first system thread runs the second phase of the
-  start-up (`Phase1Initialization`), which reaches the I/O manager and the start of the boot drivers
-  (`IopInitializeBootDrivers`). The hypervisor's own timer interrupt takes the processor out of the guest again
-  and again.
-- The boot drivers find the machine. `acpi.sys` reads the namespace, `pci.sys` scans the bus - through the
-  hypervisor, which keeps the two ports of the configuration space to itself and does the reading (`hvix64+0x25c6e0
-  read 0x29228086 from register 0x0 of the configuration of the SATA controller`) -, and `storahci.sys` takes the
-  controller: it resets it, starts its ports, asks the disk who it is (IDENTIFY DEVICE, and SECURITY FREEZE LOCK,
-  which the disk does not have) and reads with queued commands, each ended by the controller's interrupt. The
-  kernel's own FAT driver mounts the partition - it reads `\`, `\windows`, `\windows\system32` and its `drivers`
-  through the controller and marks the volume as in use in its boot sector - and the boot device is there. The
-  wait that ended a machine without a disk in `INACCESSIBLE_BOOT_DEVICE` (0x7B) is over, and a run gets this far
-  in a few minutes where that wait had taken half an hour.
+  timer and the power management registers in the ACPI tables, reads the power management timer, and takes the date
+  from the real-time clock, by its registers and with the century from the place the fixed table names; the old
+  interrupt controllers the hypervisor has set up and masked before. The memory manager starts and takes page faults
+  by the thousand; the first system thread runs the second phase of the start-up (`Phase1Initialization`), which
+  reaches the I/O manager and the start of the boot drivers (`IopInitializeBootDrivers`). The hypervisor's own timer
+  interrupt takes the processor out of the guest again and again.
+- The boot drivers find the machine. `acpi.sys` reads the namespace, in which `serial.sys` finds the serial port that
+  it sets up later, `pci.sys` scans the bus - through the hypervisor, which keeps the two ports of the configuration
+  space to itself and does the reading (`hvix64+0x25c6e0 read 0x29228086 from register 0x0 of the configuration of the
+  SATA controller`) -, and `storahci.sys` takes the controller: it resets it, starts its ports, asks the disk who it
+  is (IDENTIFY DEVICE, and SECURITY FREEZE LOCK, which the disk does not have) and reads with queued commands, each
+  ended by the controller's interrupt. The kernel's own FAT driver mounts the partition - it reads `\`, `\windows`,
+  `\windows\system32` and its `drivers` through the controller and marks the volume as in use in its boot sector - and
+  the boot device is there. The wait that ended a machine without a disk in `INACCESSIBLE_BOOT_DEVICE` (0x7B) is over,
+  and a run gets this far in a few minutes where that wait had taken half an hour.
 - From there on the kernel is stopped by what the partition lacks, not by the machine. With the partition as it
   was, it looks for the system's DLLs (`PsLocateSystemDlls`) and ends in `PROCESS1_INITIALIZATION_FAILED` (0x6B)
   with `0xC0000034`: there is no `ntdll.dll`. With `ntdll.dll` there it maps that and goes on to the drivers that
@@ -1344,10 +1414,11 @@ by catalog.
 - `efi-test-child.efi` is the image the others load.
 - Each `efi-test-<subject>.efi` of `checks/` asks about one subject: the services, the images and their paths, the
   console, the files, the runtime services, the boot options, the devices, the processor, secure boot, and what a
-  program must not be able to do. Four of them are hypervisors for an AMD processor, `efi-test-svm.efi`, `-events`,
-  `-memory` and `-avic`: what `VMRUN` refuses, every intercept, every event and whatever breaks its delivery off,
-  nested paging, the time, and the virtual interrupt controller, 80 answers against the manual. On an Intel
-  processor there is one: SVM is not there.
+  program must not be able to do. Four of them are about the machine's old devices and its interrupts, each held to
+  its data sheet and to the other clocks of the machine: `efi-test-clock`, `-legacy`, `-serial` and `-interrupts`.
+  Four are hypervisors for an AMD processor, `efi-test-svm.efi`, `-events`, `-memory` and `-avic`: what `VMRUN`
+  refuses, every intercept, every event and whatever breaks its delivery off, nested paging, the time, and the virtual
+  interrupt controller, 80 answers against the manual. On an Intel processor there is one: SVM is not there.
 - `efi-hook-sample.efi` does, harmlessly, what a boot program does to take hold of the next one: it replaces
   `LoadImage` and `ExitBootServices` with functions of its own that count their calls and pass them on, loads the
   child and writes into its code section before starting it, allocates runtime memory, writes a variable and
