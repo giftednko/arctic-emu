@@ -82,7 +82,7 @@ BOOLEAN same_bytes(const VOID* a, const VOID* b, UINTN size)
 
 static EFI_GUID g_device_path_protocol = EFI_DEVICE_PATH_PROTOCOL_GUID;
 
-static UINTN device_path_size(const EFI_DEVICE_PATH_PROTOCOL* path)
+UINTN device_path_size(const EFI_DEVICE_PATH_PROTOCOL* path)
 {
     UINTN size = 0;
     while (path->Type != 0x7F)
@@ -142,24 +142,34 @@ EFI_DEVICE_PATH_PROTOCOL* path_of_neighbour(EFI_LOADED_IMAGE_PROTOCOL* loaded, c
     return (EFI_DEVICE_PATH_PROTOCOL*)path;
 }
 
-const ACPI_TABLE_HEADER* find_description_table(const char* signature)
+VOID* find_configuration_table(const EFI_GUID* id)
 {
     const EFI_CONFIGURATION_TABLE* tables = (const EFI_CONFIGURATION_TABLE*)g_system->ConfigurationTable;
     for (UINTN i = 0; i < g_system->NumberOfTableEntries; ++i)
     {
-        if (!same_bytes(&tables[i].VendorGuid, &g_acpi_tables, sizeof(EFI_GUID)))
+        if (same_bytes(&tables[i].VendorGuid, id, sizeof(EFI_GUID)))
         {
-            continue;
+            return tables[i].VendorTable;
         }
-        const ACPI_TABLE_HEADER* extended = (const ACPI_TABLE_HEADER*)((const ACPI_ROOT_POINTER*)tables[i].VendorTable)->XsdtAddress;
-        for (UINTN entry = 0; entry < (extended->Length - sizeof(ACPI_TABLE_HEADER)) / 8; ++entry)
+    }
+    return NULL;
+}
+
+const ACPI_TABLE_HEADER* find_description_table(const char* signature)
+{
+    const ACPI_ROOT_POINTER* root = (const ACPI_ROOT_POINTER*)find_configuration_table(&g_acpi_tables);
+    if (root == NULL)
+    {
+        return NULL;
+    }
+    const ACPI_TABLE_HEADER* extended = (const ACPI_TABLE_HEADER*)root->XsdtAddress;
+    for (UINTN entry = 0; entry < (extended->Length - sizeof(ACPI_TABLE_HEADER)) / 8; ++entry)
+    {
+        const ACPI_TABLE_HEADER* table = NULL;
+        g_system->BootServices->CopyMem((VOID*)&table, (VOID*)((const UINT8*)extended + sizeof(ACPI_TABLE_HEADER) + entry * 8), 8);
+        if (table != NULL && same_bytes(table->Signature, signature, 4))
         {
-            const ACPI_TABLE_HEADER* table = NULL;
-            g_system->BootServices->CopyMem((VOID*)&table, (VOID*)((const UINT8*)extended + sizeof(ACPI_TABLE_HEADER) + entry * 8), 8);
-            if (table != NULL && same_bytes(table->Signature, signature, 4))
-            {
-                return table;
-            }
+            return table;
         }
     }
     return NULL;

@@ -22,10 +22,13 @@ namespace sogen
         constexpr uint32_t descriptors_received = 32;
         constexpr uint32_t descriptors_sent = 16;
         constexpr uint64_t received_buffer = 2048;
+        constexpr uint64_t own_buffer = 2048;
         constexpr uint64_t received_ring_at = 0;
         constexpr uint64_t sent_ring_at = uint64_t{descriptors_received} * card::descriptor_size;
         constexpr uint64_t buffers_at = uefi::page_size;
-        constexpr uint64_t memory_pages = (buffers_at + descriptors_received * received_buffer) / uefi::page_size;
+        // For the frames the firmware's own protocols send, one for each descriptor.
+        constexpr uint64_t own_buffers_at = buffers_at + descriptors_received * received_buffer;
+        constexpr uint64_t memory_pages = (own_buffers_at + descriptors_sent * own_buffer) / uefi::page_size;
 
         constexpr size_t address_size = 6;
         constexpr uint32_t largest_payload = 1500;
@@ -200,6 +203,76 @@ namespace sogen
         this->write_card(reg::mask_clear, no_answer);
         (void)this->read_card(reg::causes);
         this->packet_driver.memory = 0;
+        this->network_due = 0;
+    }
+
+    // --[ The interface ]-----------------------------------------------------------------------------------------------
+
+    void uefi_emulator::impl::change_network_mode(const std::function<void(snp::mode_data&)>& change)
+    {
+        auto now = this->read<snp::mode_data>(this->packet_driver.mode);
+        change(now);
+        this->write(this->packet_driver.mode, now);
+    }
+
+    uefi::status uefi_emulator::impl::start_interface()
+    {
+        if (this->read<uint32_t>(this->packet_driver.mode) != snp::stopped)
+        {
+            return uefi::already_started;
+        }
+        this->change_network_mode([](snp::mode_data& now) {
+            now.state = snp::started;
+            now.receive_filter_setting = 0;
+            now.multicast_count = 0;
+            now.multicast = {};
+        });
+        return uefi::success;
+    }
+
+    uefi::status uefi_emulator::impl::stop_interface()
+    {
+        if (this->read<uint32_t>(this->packet_driver.mode) != snp::started)
+        {
+            return uefi::device_error;
+        }
+        this->change_network_mode([](snp::mode_data& now) { now.state = snp::stopped; });
+        return uefi::success;
+    }
+
+    uefi::status uefi_emulator::impl::initialize_interface()
+    {
+        if (this->read<uint32_t>(this->packet_driver.mode) != snp::started)
+        {
+            return uefi::device_error;
+        }
+        const auto rings = this->allocate_pages(uefi::boot_services_data, memory_pages);
+        if (rings == 0)
+        {
+            return uefi::out_of_resources;
+        }
+        this->packet_driver.memory = rings;
+        this->start_card();
+        const auto is_connected = (this->read_card(reg::status) & card::status_link) != 0;
+        this->change_network_mode([is_connected](snp::mode_data& now) {
+            now.state = snp::initialized;
+            now.media_present = is_connected ? 1 : 0;
+        });
+        return uefi::success;
+    }
+
+    void uefi_emulator::impl::shut_interface()
+    {
+        const auto rings = this->packet_driver.memory;
+        this->stop_network();
+        this->free_pages(rings, memory_pages);
+        this->change_network_mode([](snp::mode_data& now) {
+            now.state = snp::started;
+            now.receive_filter_setting = 0;
+            now.multicast_count = 0;
+            now.multicast = {};
+            now.current = now.permanent;
+        });
     }
 
     // --[ What came ]---------------------------------------------------------------------------------------------------
@@ -273,7 +346,63 @@ namespace sogen
         return next ? std::optional{std::max(*next, this->machine_time() + clock_unit)} : std::nullopt;
     }
 
+    // --[ The firmware's own frames ]-----------------------------------------------------------------------------------
+
+    void uefi_emulator::impl::take_back_own_buffers()
+    {
+        auto& driver = this->packet_driver;
+        while (driver.next_recycled != driver.next_sent)
+        {
+            const auto entry = this->read<descriptor>(driver.memory + sent_ring_at + uint64_t{driver.next_recycled} * sizeof(descriptor));
+            const auto is_own =
+                entry.buffer >= driver.memory + own_buffers_at && entry.buffer < driver.memory + memory_pages * uefi::page_size;
+            if (!is_own || (entry.status & card::sent_done) == 0)
+            {
+                return;
+            }
+            driver.next_recycled = (driver.next_recycled + 1) % descriptors_sent;
+        }
+    }
+
+    bool uefi_emulator::impl::send_own_frame(const std::span<const uint8_t> frame)
+    {
+        this->take_back_own_buffers();
+        auto& driver = this->packet_driver;
+        if ((driver.next_sent + 1) % descriptors_sent == driver.next_recycled)
+        {
+            return false;
+        }
+        const auto buffer = driver.memory + own_buffers_at + driver.next_sent * own_buffer;
+        this->write_memory(buffer, frame.data(), frame.size());
+        this->hand_to_card(buffer, frame.size());
+        return true;
+    }
+
+    std::optional<std::vector<uint8_t>> uefi_emulator::impl::take_own_frame()
+    {
+        const auto place = this->find_packet();
+        if (!place)
+        {
+            return std::nullopt;
+        }
+        const auto entry = this->read<descriptor>(*place);
+        std::vector<uint8_t> frame(entry.length);
+        this->emu.read_memory(entry.buffer, frame.data(), frame.size());
+        this->return_packet();
+        return frame;
+    }
+
     // --[ The protocol ]------------------------------------------------------------------------------------------------
+
+    void uefi_emulator::impl::hand_to_card(const uint64_t buffer, const uint64_t size)
+    {
+        auto& driver = this->packet_driver;
+        const std::array<uint32_t, 4> entry{static_cast<uint32_t>(buffer), static_cast<uint32_t>(buffer >> 32),
+                                            static_cast<uint32_t>(size) | card::command_end | card::command_crc | card::command_report, 0};
+        this->write(driver.memory + sent_ring_at + uint64_t{driver.next_sent} * sizeof(descriptor), entry);
+        driver.next_sent = (driver.next_sent + 1) % descriptors_sent;
+        this->write_card(reg::transmit_tail, driver.next_sent);
+    }
 
     uefi::status uefi_emulator::impl::send_packet(const call& c)
     {
@@ -294,8 +423,7 @@ namespace sogen
             return uefi::invalid_parameter;
         }
         auto& driver = this->packet_driver;
-        const auto next = (driver.next_sent + 1) % descriptors_sent;
-        if (next == driver.next_recycled)
+        if ((driver.next_sent + 1) % descriptors_sent == driver.next_recycled)
         {
             return uefi::not_ready;
         }
@@ -308,11 +436,7 @@ namespace sogen
             this->write(buffer + address_size, this->read<std::array<uint8_t, address_size>>(from));
             this->write(buffer + 2 * address_size, static_cast<uint16_t>(type >> 8 | type << 8));
         }
-        const std::array<uint32_t, 4> entry{static_cast<uint32_t>(buffer), static_cast<uint32_t>(buffer >> 32),
-                                            static_cast<uint32_t>(size) | card::command_end | card::command_crc | card::command_report, 0};
-        this->write(driver.memory + sent_ring_at + uint64_t{driver.next_sent} * sizeof(descriptor), entry);
-        driver.next_sent = next;
-        this->write_card(reg::transmit_tail, next);
+        this->hand_to_card(buffer, size);
         return uefi::success;
     }
 
@@ -380,6 +504,7 @@ namespace sogen
         if (buffer_place != 0)
         {
             uint64_t recycled{};
+            this->take_back_own_buffers();
             const auto entry = this->read<descriptor>(driver.memory + sent_ring_at + uint64_t{driver.next_recycled} * sizeof(descriptor));
             if (driver.next_recycled != driver.next_sent && (entry.status & card::sent_done) != 0)
             {
@@ -519,11 +644,6 @@ namespace sogen
                 return this->read_card(reg::status) == no_answer ? uefi::device_error : function(c);
             };
         };
-        const auto change_mode = [this](auto change) {
-            auto now = this->read<snp::mode_data>(this->packet_driver.mode);
-            change(now);
-            this->write(this->packet_driver.mode, now);
-        };
         // Who asks again and again whether something came is waiting for it.
         const auto wait_a_moment = [this](call& c, const uefi::status status) {
             this->pass_a_moment();
@@ -534,69 +654,22 @@ namespace sogen
         };
 
         std::map<std::string_view, handler> handlers{};
-        handlers["Start"] = in_state(snp::stopped, [this, change_mode](call&) {
-            if (this->read<uint32_t>(this->packet_driver.mode) != snp::stopped)
-            {
-                return uefi::already_started;
-            }
-            change_mode([](snp::mode_data& now) {
-                now.state = snp::started;
-                now.receive_filter_setting = 0;
-                now.multicast_count = 0;
-                now.multicast = {};
-            });
-            return uefi::success;
-        });
-        handlers["Stop"] = in_state(snp::started, [this, change_mode](call&) {
-            if (this->read<uint32_t>(this->packet_driver.mode) != snp::started)
-            {
-                return uefi::device_error;
-            }
-            change_mode([](snp::mode_data& now) { now.state = snp::stopped; });
-            return uefi::success;
-        });
-        handlers["Initialize"] = in_state(snp::started, [this, change_mode](call& c) {
-            if (this->read<uint32_t>(this->packet_driver.mode) != snp::started)
-            {
-                return uefi::device_error;
-            }
-            if (c.arg(1) != 0 || c.arg(2) != 0)
-            {
-                return uefi::unsupported;
-            }
-            const auto memory = this->allocate_pages(uefi::boot_services_data, memory_pages);
-            if (memory == 0)
-            {
-                return uefi::out_of_resources;
-            }
-            this->packet_driver.memory = memory;
-            this->start_card();
-            const auto is_connected = (this->read_card(reg::status) & card::status_link) != 0;
-            change_mode([is_connected](snp::mode_data& now) {
-                now.state = snp::initialized;
-                now.media_present = is_connected ? 1 : 0;
-            });
-            return uefi::success;
+        handlers["Start"] = in_state(snp::stopped, [this](call&) { return this->start_interface(); });
+        handlers["Stop"] = in_state(snp::started, [this](call&) { return this->stop_interface(); });
+        handlers["Initialize"] = in_state(snp::started, [this](call& c) {
+            const auto is_started = this->read<uint32_t>(this->packet_driver.mode) == snp::started;
+            return is_started && (c.arg(1) != 0 || c.arg(2) != 0) ? uefi::unsupported : this->initialize_interface();
         });
         handlers["Reset"] = in_state(snp::initialized, [this](call&) {
             this->start_card();
             return uefi::success;
         });
-        handlers["Shutdown"] = in_state(snp::initialized, [this, change_mode](call&) {
-            const auto memory = this->packet_driver.memory;
-            this->stop_network();
-            this->free_pages(memory, memory_pages);
-            change_mode([](snp::mode_data& now) {
-                now.state = snp::started;
-                now.receive_filter_setting = 0;
-                now.multicast_count = 0;
-                now.multicast = {};
-                now.current = now.permanent;
-            });
+        handlers["Shutdown"] = in_state(snp::initialized, [this](call&) {
+            this->shut_interface();
             return uefi::success;
         });
         handlers["ReceiveFilters"] = in_state(snp::initialized, [this](call& c) { return this->set_receive_filters(c); });
-        handlers["StationAddress"] = in_state(snp::initialized, [this, change_mode](call& c) {
+        handlers["StationAddress"] = in_state(snp::initialized, [this](call& c) {
             const auto resets = c.arg<uint8_t>(1) != 0;
             if (!resets && c.arg(2) == 0)
             {
@@ -611,7 +684,7 @@ namespace sogen
                     return uefi::invalid_parameter;
                 }
             }
-            change_mode([&](snp::mode_data& now) { now.current = resets ? now.permanent : next; });
+            this->change_network_mode([&](snp::mode_data& now) { now.current = resets ? now.permanent : next; });
             this->filter_received();
             return uefi::success;
         });
@@ -676,5 +749,7 @@ namespace sogen
         uint64_t handle{};
         this->install_protocol(handle, uefi::guids::device_path, this->add_bus_path(std::pair{network_card::pci_device, uint8_t{0}}, node));
         this->install_protocol(handle, uefi::guids::simple_network, driver.protocol);
+        this->build_network_children(handle);
+        this->build_base_code(std::move(node));
     }
 }

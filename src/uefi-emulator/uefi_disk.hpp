@@ -18,6 +18,9 @@ namespace sogen::uefi
     // The path a file or a directory of the host is opened by. Windows opens a path of 260 characters or more only in
     // the form that tells it to take the path as it is.
     std::filesystem::path openable(const std::filesystem::path& file);
+    // Whether a file of the host is in the directory or in one below it, or would be if it were made, whatever way the two
+    // paths are written and lead there.
+    bool is_below(const std::filesystem::path& directory, const std::filesystem::path& file);
 
     // The disk a boot program was started from, made from a directory of the host: a GUID partition table with one
     // partition that holds the files of the directory - an EFI system partition formatted FAT32, or where it is

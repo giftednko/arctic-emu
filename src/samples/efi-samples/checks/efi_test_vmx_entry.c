@@ -277,7 +277,8 @@ static VOID check_guest(VMX_HOST* host)
         {0, 0, 0, 0, 0, VMCS_GUEST_IDTR_BASE, EVERY_BIT, NOT_CANONICAL},
         {0, 0, 0, 0, 0, VMCS_GUEST_GDTR_LIMIT, 0, 0x10000},
         {0, 0, 0, 0, 0, VMCS_GUEST_IDTR_LIMIT, 0, 0x10000},
-        {0, 0, 0, 0, 0, VMCS_GUEST_RIP, EVERY_BIT, NOT_CANONICAL},
+        {0, 0, 0, 0, 0, VMCS_GUEST_RIP, EVERY_BIT, 1ULL << 48},
+        {0, 0, 0, 0, 0, VMCS_GUEST_RIP, EVERY_BIT, 0x7FFF800000000000ULL},
         // Flags that have to be clear or set, a virtual-8086 task in long mode, and an interrupt for a guest that takes none.
         {0, 0, 0, 0, 0, VMCS_GUEST_RFLAGS, 2, 0},
         {0, 0, 0, 0, 0, VMCS_GUEST_RFLAGS, 0, 1 << 3},
@@ -374,6 +375,24 @@ static VOID check_guest(VMX_HOST* host)
     __vmx_vmwrite(VMCS_ENTRY_INTERRUPTION, VALID | (2 << 8) | 2);
     check(enter_guest(host) == (ENTRY_FAILED | REASON_GUEST_STATE),
           L"a virtual NMI is not handed to a guest that still handles the last one");
+}
+
+// The end of the lower half and the last byte below the upper one: a guest can come there by running on, or its hypervisor
+// can take it there over an instruction, and it is the guest's to fault for it.
+static VOID check_place_that_is_none(VMX_HOST* host)
+{
+    static const UINT64 places[] = {0x0000800000000000ULL, 0xFFFF7FFFFFFFFFFFULL};
+    BOOLEAN right = TRUE;
+    for (UINTN i = 0; i < COUNT(places); ++i)
+    {
+        new_guest(host, g_calls, sizeof(g_calls), 0, 0, 0, 0);
+        __vmx_vmwrite(VMCS_EXCEPTIONS, 0xFFFFFFFF);
+        __vmx_vmwrite(VMCS_GUEST_RIP, places[i]);
+        right = right && enter_guest(host) == REASON_EXCEPTION && field(VMCS_EXIT_INTERRUPTION) == (VALID | 0x800 | (3 << 8) | 13) &&
+                field(VMCS_EXIT_INTERRUPTION_ERROR) == 0 && field(VMCS_GUEST_RIP) == places[i];
+    }
+    check(right, L"a guest whose RIP has the same bits from 48 on is entered, also where that is no canonical address, and has the "
+                 L"general protection fault for it itself");
 }
 
 static VOID check_link(VMX_HOST* host)
@@ -491,6 +510,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_controls(&host);
     check_host(&host);
     check_guest(&host);
+    check_place_that_is_none(&host);
     check_link(&host);
     check_failed_entry(&host);
 

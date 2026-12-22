@@ -99,7 +99,7 @@ static UINT64 integer_at(const UINT8* at)
     return value;
 }
 
-// The namespace of the differentiated table: \_SB.PCI0 with its named objects and, behind them, the devices below
+// The namespace of the differentiated table: \_SB.CPU0, and \_SB.PCI0 with its named objects and, behind them, the devices below
 // the bus with theirs, each of which has to end where the next begins and the last where the scope ends, and behind
 // the scope \_S5, the state the machine is off in, which ends where the table does. What comes back is the bus's
 // resources, the line of the I/O APIC the controller's interrupt pin leads to, which of the keyboard and the mouse
@@ -127,9 +127,14 @@ static BOOLEAN walk_namespace(const ACPI_TABLE_HEADER* table, UINT32* memory_fir
         return FALSE;
     }
 
-    const UINT8* device = code + 6 + size;
-    if (device[0] != 0x5B || device[1] != 0x82 || device + 2 + package_length(device + 2, &size) != end ||
-        !same_bytes(device + 2 + size, "PCI0", 4))
+    const UINT8* processor = code + 6 + size;
+    if (processor[0] != 0x5B || processor[1] != 0x82)
+    {
+        return FALSE;
+    }
+    const UINT8* device = processor + 2 + package_length(processor + 2, &size);
+    if (device + 8 > end || !same_bytes(processor + 2 + size, "CPU0", 4) || device[0] != 0x5B || device[1] != 0x82 ||
+        device + 2 + package_length(device + 2, &size) != end || !same_bytes(device + 2 + size, "PCI0", 4))
     {
         return FALSE;
     }

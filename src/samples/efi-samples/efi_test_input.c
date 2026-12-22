@@ -141,10 +141,11 @@ static VOID spin_for(volatile UINTN* counter, UINTN wanted)
     _disable();
 }
 
-// The processor stands still until so many bytes have come: nothing but the keyboard or the mouse wakes it.
+// The processor stands still until so many bytes have come: only the keyboard and the mouse bring them, and in between it is
+// the firmware's clock that wakes it.
 static VOID halt_for(volatile UINTN* counter, UINTN wanted)
 {
-    for (UINTN waits = 0; *counter < wanted && waits < 4 * ROOM; ++waits)
+    for (UINTN waits = 0; *counter < wanted && waits < 10000; ++waits)
     {
         _enable();
         __halt();

@@ -47,33 +47,15 @@ namespace sogen
         }
 
         // What an image is that says it is more than it has.
-        struct damaged_image : std::runtime_error
-        {
-            using std::runtime_error::runtime_error;
-        };
-
         template <typename T>
         T value_at(const std::span<const std::byte> data, const uint64_t offset)
         {
             T value{};
             if (!read_at(data, offset, value))
             {
-                throw damaged_image("The image is cut short");
+                throw uefi::damaged_image("The image is cut short");
             }
             return value;
-        }
-
-        std::vector<std::byte> read_file(const std::filesystem::path& file)
-        {
-            std::ifstream stream(uefi::openable(file), std::ios::binary);
-            if (!stream)
-            {
-                throw std::runtime_error("Cannot open " + file.string());
-            }
-            const std::vector<char> bytes{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
-            std::vector<std::byte> data(bytes.size());
-            std::memcpy(data.data(), bytes.data(), bytes.size());
-            return data;
         }
 
         std::optional<uint16_t> subsystem_of(const std::span<const std::byte> data)
@@ -244,11 +226,11 @@ namespace sogen
             return known.empty() ? format_guid(id) : std::string{known};
         }
 
-        time to_time(const std::chrono::system_clock::time_point point)
+        time to_time(const std::chrono::sys_seconds point)
         {
             const auto day = std::chrono::floor<std::chrono::days>(point);
             const std::chrono::year_month_day date{day};
-            const std::chrono::hh_mm_ss clock{std::chrono::floor<std::chrono::seconds>(point - day)};
+            const std::chrono::hh_mm_ss clock{point - day};
 
             time result{};
             result.year = static_cast<uint16_t>(static_cast<int>(date.year()));
@@ -257,8 +239,14 @@ namespace sogen
             result.hour = static_cast<uint8_t>(clock.hours().count());
             result.minute = static_cast<uint8_t>(clock.minutes().count());
             result.second = static_cast<uint8_t>(clock.seconds().count());
-            const auto rest = point - std::chrono::floor<std::chrono::seconds>(point);
-            result.nanosecond = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(rest).count());
+            return result;
+        }
+
+        time to_time(const std::chrono::system_clock::time_point point)
+        {
+            const auto second = std::chrono::floor<std::chrono::seconds>(point);
+            auto result = to_time(second);
+            result.nanosecond = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(point - second).count());
             return result;
         }
     }
@@ -284,6 +272,19 @@ namespace sogen
     {
         const auto subsystem = subsystem_of_file(file);
         return subsystem && is_efi_subsystem(*subsystem);
+    }
+
+    std::vector<std::byte> uefi::read_file(const std::filesystem::path& file)
+    {
+        std::ifstream stream(uefi::openable(file), std::ios::binary);
+        if (!stream)
+        {
+            throw std::runtime_error("Cannot open " + utf8_path_string(file));
+        }
+        const std::vector<char> bytes{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+        std::vector<std::byte> data(bytes.size());
+        std::memcpy(data.data(), bytes.data(), bytes.size());
+        return data;
     }
 
     bool is_windows_boot_application(const std::filesystem::path& file)
@@ -319,6 +320,8 @@ namespace sogen
             return this->actor + " wrote " + std::to_string(this->size) + " sector" + (this->size == 1 ? "" : "s") + " of " + this->target +
                    " from sector " + std::to_string(this->address) + " on" +
                    (this->value_location.empty() ? "" : ", where " + this->value_location + " is");
+        case kind::image_refused:
+            return this->actor + " asked for the image " + this->target + ", which may not start";
         case kind::file_changed:
             return this->actor + " " + this->target;
         case kind::acpi_table_installed:
@@ -406,6 +409,7 @@ namespace sogen
             this->emu.write_memory(start + done, zeros.data(), static_cast<size_t>(std::min<uint64_t>(zeros.size(), size - done)));
         }
         this->regions[start] = region{.pages = pages, .type = type};
+        this->runtime_memory_changed = this->runtime_memory_changed || uefi::is_runtime(type);
         ++this->map_key;
         this->signal_group(uefi::guids::event_memory_map_change);
         return start;
@@ -445,6 +449,7 @@ namespace sogen
         {
             const auto whole_end = start + whole.pages * uefi::page_size;
             this->regions.erase(start);
+            this->runtime_memory_changed = this->runtime_memory_changed || uefi::is_runtime(whole.type);
             if (start < address)
             {
                 this->regions[start] = region{.pages = (address - start) / uefi::page_size, .type = whole.type};
@@ -535,16 +540,24 @@ namespace sogen
         return true;
     }
 
-    uint64_t uefi_emulator::impl::allocate_firmware(const uint64_t size, const uefi::memory_type type)
+    uint64_t uefi_emulator::impl::try_allocate_firmware(const uint64_t size, const uefi::memory_type type)
     {
         const auto address = this->allocate_pool(type, size);
+        if (address != 0)
+        {
+            const std::vector<std::byte> zeros(static_cast<size_t>(size));
+            this->emu.write_memory(address, zeros.data(), zeros.size());
+        }
+        return address;
+    }
+
+    uint64_t uefi_emulator::impl::allocate_firmware(const uint64_t size, const uefi::memory_type type)
+    {
+        const auto address = this->try_allocate_firmware(size, type);
         if (address == 0)
         {
             throw std::runtime_error("The firmware has no memory left");
         }
-
-        const std::vector<std::byte> zeros(static_cast<size_t>(size));
-        this->emu.write_memory(address, zeros.data(), zeros.size());
         return address;
     }
 
@@ -833,6 +846,12 @@ namespace sogen
             return instruction_hook_continuation::finalized_instruction_pointer;
         }
 
+        if (address == this->timer_stub)
+        {
+            this->take_timer_interrupt();
+            return instruction_hook_continuation::finalized_instruction_pointer;
+        }
+
         const auto found = this->service_at.find(address);
         if (found == this->service_at.end())
         {
@@ -842,6 +861,7 @@ namespace sogen
             return instruction_hook_continuation::run_instruction;
         }
 
+        this->idle_ticks = 0;
         this->serves_system = this->exited_boot_services;
         const auto over = utils::finally([this] { this->serves_system = false; });
         const auto& target = this->services[found->second];
@@ -871,6 +891,10 @@ namespace sogen
         try
         {
             result = target.function(current);
+            if (!current.deferred)
+            {
+                this->keep_system_tables();
+            }
             // What the service did may have signalled events of the program.
             if (!current.deferred && !this->exited_boot_services && this->has_due_notification())
             {
@@ -896,8 +920,8 @@ namespace sogen
 
         if (this->watchdog.due != 0 && this->machine_time() >= this->watchdog.due)
         {
-            this->fail("The watchdog reset the machine, since the program did not stop it in time: code " + uefi::hex(this->watchdog.code) +
-                       (this->watchdog.text.empty() ? "" : ", " + this->watchdog.text));
+            this->reset_machine("The watchdog reset the machine, since the program did not stop it in time: code " +
+                                uefi::hex(this->watchdog.code) + (this->watchdog.text.empty() ? "" : ", " + this->watchdog.text));
         }
         if (current.deferred)
         {
@@ -954,6 +978,7 @@ namespace sogen
     void uefi_emulator::impl::call_guest(const uint64_t function, const std::span<const uint64_t> arguments, steps then,
                                          const uint64_t image)
     {
+        this->keep_system_tables();
         auto kept = this->keep_registers();
         kept.then = std::move(then);
         kept.image = image;
@@ -981,6 +1006,7 @@ namespace sogen
 
     void uefi_emulator::impl::finish_service(const uefi::status result)
     {
+        this->keep_system_tables();
         this->emu.reg(x86_register::rax, result);
         // Behind the trap of the service is its return.
         this->emu.reg(x86_register::rip, this->emu.read_instruction_pointer() + 2);
@@ -1070,9 +1096,12 @@ namespace sogen
 
     uint64_t uefi_emulator::impl::create_handle()
     {
-        const auto handle = this->allocate_firmware(0x10);
-        this->handles[handle] = {};
-        this->handle_order.push_back(handle);
+        const auto handle = this->try_allocate_firmware(0x10);
+        if (handle != 0)
+        {
+            this->handles[handle] = {};
+            this->handle_order.push_back(handle);
+        }
         return handle;
     }
 
@@ -1081,6 +1110,10 @@ namespace sogen
         if (handle == 0)
         {
             handle = this->create_handle();
+        }
+        if (handle == 0)
+        {
+            return uefi::out_of_resources;
         }
 
         const auto entry = this->handles.find(handle);
@@ -1535,22 +1568,23 @@ namespace sogen
     {
         region place{};
         uint64_t base{};
+        auto status = uefi::load_error;
         try
         {
-            return this->put_image(data, std::move(name), origin, handle, base, place);
+            status = this->put_image(data, std::move(name), origin, handle, base, place);
         }
-        catch (const damaged_image& e)
+        catch (const uefi::damaged_image& e)
         {
             this->log.warn("UEFI: an image is damaged: %s\n", e.what());
-            if (base != 0)
-            {
-                this->free_pages(base, place.pages);
-            }
-            return uefi::load_error;
         }
+        if (status != uefi::success && base != 0)
+        {
+            this->free_pages(base, place.pages);
+        }
+        return status;
     }
 
-    // `base` and `place` are the memory the image has so far, for whoever gives it back when the image turns out damaged.
+    // `base` and `place` are the memory the image has so far, for whoever gives it back when the image is not loaded.
     uefi::status uefi_emulator::impl::put_image(const std::span<const std::byte> data, std::string name, const image_origin& origin,
                                                 uint64_t& handle, uint64_t& base, region& place)
     {
@@ -1637,7 +1671,7 @@ namespace sogen
             const auto copied = std::min(raw_size, virtual_size == 0 ? raw_size : virtual_size);
             if (uint64_t{virtual_address} + std::max(virtual_size, copied) > image_size || uint64_t{raw_offset} + copied > data.size())
             {
-                throw damaged_image("A section is not in the file or not in the image");
+                throw uefi::damaged_image("A section is not in the file or not in the image");
             }
 
             if (copied != 0)
@@ -1652,71 +1686,24 @@ namespace sogen
 
         constexpr uint32_t relocation_directory = 5;
         const auto delta = base - preferred_base;
-        if (delta != 0 && directory_count > relocation_directory)
+        const auto is_runtime_driver = *subsystem == subsystem_efi_runtime_driver;
+        if ((delta != 0 || is_runtime_driver) && directory_count > relocation_directory)
         {
             const auto directory = optional + 112 + uint64_t{relocation_directory} * 8;
-            const auto relocations = value_at<uint32_t>(data, directory);
-            const auto relocations_size = value_at<uint32_t>(data, directory + 4);
-            if (uint64_t{relocations} + relocations_size > image_size)
+            auto relocations =
+                this->read_relocations(base, image_size, value_at<uint32_t>(data, directory), value_at<uint32_t>(data, directory + 4));
+            this->relocate(relocations, delta);
+            if (is_runtime_driver)
             {
-                throw damaged_image("The relocations are not in the image");
-            }
-            for (uint64_t offset = 0; offset + 8 <= relocations_size;)
-            {
-                const auto block = base + relocations + offset;
-                const auto page = this->read<uint32_t>(block);
-                const auto block_size = this->read<uint32_t>(block + 4);
-                if (block_size < 8 || offset + block_size > relocations_size)
-                {
-                    break;
-                }
-
-                for (uint64_t entry = 8; entry + 2 <= block_size; entry += 2)
-                {
-                    const auto value = this->read<uint16_t>(block + entry);
-                    const auto place_of = uint64_t{page} + (value & 0xFFF);
-                    const auto target = base + place_of;
-                    constexpr uint16_t relocation_none = 0;
-                    constexpr uint16_t relocation_high = 1;
-                    constexpr uint16_t relocation_low = 2;
-                    constexpr uint16_t relocation_highlow = 3;
-                    constexpr uint16_t relocation_dir64 = 10;
-                    const auto kind = value >> 12;
-                    if (kind == relocation_none)
-                    {
-                        continue;
-                    }
-                    const auto width = kind == relocation_dir64 ? 8U : kind == relocation_highlow ? 4U : 2U;
-                    if (place_of + width > image_size)
-                    {
-                        throw damaged_image("A relocation is not in the image");
-                    }
-                    if (kind == relocation_dir64)
-                    {
-                        this->write<uint64_t>(target, this->read<uint64_t>(target) + delta);
-                    }
-                    else if (kind == relocation_highlow)
-                    {
-                        this->write<uint32_t>(target, this->read<uint32_t>(target) + static_cast<uint32_t>(delta));
-                    }
-                    else if (kind == relocation_high)
-                    {
-                        this->write<uint16_t>(target, static_cast<uint16_t>(this->read<uint16_t>(target) + (delta >> 16)));
-                    }
-                    else if (kind == relocation_low)
-                    {
-                        this->write<uint16_t>(target, static_cast<uint16_t>(this->read<uint16_t>(target) + delta));
-                    }
-                    else
-                    {
-                        throw damaged_image("A relocation is of a kind that x64 does not have");
-                    }
-                }
-                offset += block_size;
+                loaded->relocations = std::move(relocations);
             }
         }
 
-        const auto protocol = this->allocate_firmware(uefi::loaded_image::size);
+        const auto protocol = this->try_allocate_firmware(uefi::loaded_image::size);
+        if (protocol == 0)
+        {
+            return uefi::out_of_resources;
+        }
         this->write<uint32_t>(protocol + uefi::loaded_image::revision, uefi::loaded_image::revision_value);
         this->write<uint64_t>(protocol + uefi::loaded_image::parent_handle, origin.parent);
         this->write<uint64_t>(protocol + uefi::loaded_image::system_table, this->system_table);
@@ -1744,7 +1731,12 @@ namespace sogen
         loaded->loaded_image = protocol;
 
         handle = 0;
-        this->install_protocol(handle, uefi::guids::loaded_image, protocol);
+        if (const auto status = this->install_protocol(handle, uefi::guids::loaded_image, protocol); status != uefi::success)
+        {
+            std::ranges::for_each(loaded->paths, [this](const uint64_t path) { this->free_pool(path); });
+            this->free_pool(protocol);
+            return status;
+        }
         // An image that came without a path has the protocol as well, with nothing behind it.
         this->install_protocol(handle, uefi::guids::loaded_image_device_path, loaded->paths[0]);
         constexpr uint32_t resource_directory = 2;
@@ -1762,6 +1754,7 @@ namespace sogen
         this->log.info("Loaded %s at 0x%" PRIx64 " (entry point 0x%" PRIx64 ")\n", loaded->name.c_str(), loaded->base, loaded->entry_point);
         this->watch_places_in(loaded->name, loaded->base);
         loaded->order = this->image_count++;
+        this->images_changed = true;
         this->images.push_back(std::move(loaded));
         return uefi::success;
     }
@@ -1811,6 +1804,7 @@ namespace sogen
             }
         }
         this->images.erase(entry);
+        this->images_changed = true;
     }
 
     void uefi_emulator::impl::start_image(image& target, step then)
@@ -2024,6 +2018,35 @@ namespace sogen
         this->emu.stop();
     }
 
+    void uefi_emulator::impl::reset_machine(std::string reason)
+    {
+        this->was_reset = this->was_reset || !this->should_stop;
+        this->fail(std::move(reason));
+    }
+
+    std::shared_ptr<uefi_remains> uefi_emulator::impl::take_remains()
+    {
+        return std::make_shared<uefi_remains>(uefi_remains{
+            .settings = this->settings,
+            .callbacks = this->callbacks,
+            .disk = std::move(this->disk),
+            .variables = this->variable_rules.file_contents(),
+            .time = this->started,
+            .time_zone = this->time_zone,
+            .daylight = this->daylight,
+            .machine_time = this->machine_time(),
+            .executed = this->executed,
+            .looked_after = this->looked_after,
+            .next_state = this->next_state,
+            .next_input = this->next_input,
+            .next_input_by_time = this->next_input_by_time,
+            .begun_early = this->begun_early,
+            .capsules = std::move(this->kept_capsules),
+            .first_started = this->first_started,
+            .program_fingerprint = this->program_fingerprint,
+        });
+    }
+
     void uefi_emulator::impl::pause(std::string reason)
     {
         this->paused = this->paused || !this->should_stop;
@@ -2234,7 +2257,8 @@ namespace sogen
         if (!this->unfinished)
         {
             const auto length = this->next_slice();
-            this->unfinished = stretch{.length = length, .left = length, .counts_time = this->devices_are_awake()};
+            this->unfinished = stretch{
+                .length = length, .left = length, .counts_time = this->devices_are_awake(), .next_event = this->next_device_event()};
             this->emu.forget_translations();
         }
 
@@ -2255,6 +2279,7 @@ namespace sogen
         {
             this->fail(e.what());
         }
+        const auto run = this->run_of_stretch();
         this->in_stretch = false;
 
         if (this->paused)
@@ -2263,8 +2288,12 @@ namespace sogen
             current.left -= std::min<uint64_t>(this->emu.counted_instructions() - (this->told_place ? 1 : 0), current.left);
             return;
         }
-        this->executed += current.length;
-        this->run_time += current.counts_time ? current.length : 0;
+        // A processor that halts waits out its stretch. While the firmware's clock wakes it, it waits by that.
+        const auto wakes_with_clock = this->halted && !this->apic.requested.any() && this->next_tick_for_halted().has_value();
+        const auto ends_here = std::exchange(this->stretch_is_over, false) || wakes_with_clock;
+        const auto length = ends_here ? run : current.length;
+        this->executed += length;
+        this->run_time += current.counts_time ? length : 0;
         this->unfinished.reset();
     }
 
@@ -2288,22 +2317,13 @@ namespace sogen
                            this->emu.in_guest_mode() ? ", as the guest of the program's hypervisor" : "", this->describe_stack().c_str());
         }
 
-        if (has_come_to(this->settings.power_button_at))
-        {
-            this->power.status |= uefi::power::power_button_event;
-            this->settle_power_events(this->machine_time());
-            this->update_interrupt_line();
-            this->log.info("UEFI: the power button is pressed, after %" PRIu64 " instructions\n", this->executed);
-        }
-
         if (has_passed(this->settings.progress_interval) && this->callbacks.on_progress)
         {
             this->callbacks.on_progress(this->executed);
         }
-        const auto& states = this->settings.state_at;
-        while (this->next_state < states.size() && states[this->next_state] <= this->executed && this->can_be_saved())
+        while (this->state_is_due() && this->what_prevents_saving().empty())
         {
-            const auto at = states[this->next_state++];
+            const auto at = this->settings.state_at[this->next_state++];
             if (this->callbacks.on_state)
             {
                 this->callbacks.on_state(at);
@@ -2364,7 +2384,32 @@ namespace sogen
         }
     }
 
-    uefi_emulator::impl::impl(uefi_emulator& owner, uefi_settings settings, uefi_callbacks callbacks)
+    uefi_emulator::impl::image_origin uefi_emulator::impl::first_image_origin()
+    {
+        std::error_code error{};
+        auto relative = std::filesystem::relative(this->settings.image, this->partition, error);
+        if (error || relative.empty() || relative.native().starts_with(std::filesystem::path{".."}.native()))
+        {
+            relative = this->settings.image.filename();
+            this->log.warn("UEFI: %s is not on the partition the firmware serves, %s: the path the program is told, \\%s, is %s\n",
+                           utf8_path_string(this->settings.image).c_str(), utf8_path_string(this->partition).c_str(),
+                           utf8_path_string(relative).c_str(),
+                           exists(this->partition / relative, error) ? "that of another file" : "that of no file there");
+        }
+
+        auto file = u"\\" + relative.generic_u16string();
+        std::ranges::replace(file, u'/', u'\\');
+
+        // The path of the image is the one of its device and a node with the file's.
+        image_origin origin{.device = this->boot_device};
+        auto& path = origin.path.emplace(this->read_device_path(*this->find_protocol(this->boot_device, uefi::guids::device_path)));
+        origin.device_part = path.size();
+        const auto node = uefi::file_path_node(file);
+        path.insert(path.end(), node.begin(), node.end());
+        return origin;
+    }
+
+    uefi_emulator::impl::impl(uefi_emulator& owner, uefi_remains&& remains)
         : owner(owner),
           emu(*owner.emu_),
           memory(*owner.emu_, memory_layout{.allocation_granularity = uefi::page_size,
@@ -2372,20 +2417,41 @@ namespace sogen
                                             .max_mmap_end = 0x0000800000000000ULL,
                                             .default_mmap_base = 0x0000700000000000ULL}),
           log(owner.log),
-          settings(std::move(settings)),
-          callbacks(std::move(callbacks))
+          settings(std::move(remains.settings)),
+          callbacks(std::move(remains.callbacks))
     {
+        const auto is_restart = remains.disk != nullptr;
         constexpr uint64_t least_memory = 0x4000000;
         constexpr uint64_t most_memory = 0xC0000000;
         this->ram_top = std::clamp<uint64_t>(this->settings.memory_size & ~(uefi::page_size - 1), least_memory, most_memory);
         uefi::check_inputs(this->settings.input);
         std::ranges::stable_sort(this->settings.input, {}, [](const uefi_input& input) { return std::pair{input.time, input.at}; });
         std::ranges::sort(this->settings.state_at);
-        if (this->settings.clock_start)
+        this->settle_network();
+        if (is_restart)
+        {
+            this->disk = std::move(remains.disk);
+            this->started = remains.time;
+            this->time_zone = remains.time_zone;
+            this->daylight = remains.daylight;
+            this->idled = remains.machine_time;
+            this->executed = remains.executed;
+            this->first_started = remains.first_started;
+            this->program_fingerprint = remains.program_fingerprint;
+            this->looked_after = remains.looked_after;
+            this->next_state = remains.next_state;
+            this->next_input = remains.next_input;
+            this->next_input_by_time = remains.next_input_by_time;
+            this->begun_early = std::move(remains.begun_early);
+        }
+        else if (this->settings.clock_start)
         {
             this->started = std::chrono::system_clock::time_point{std::chrono::seconds{*this->settings.clock_start}};
         }
-        this->first_started = this->started;
+        if (!is_restart)
+        {
+            this->first_started = this->started;
+        }
         this->map_machine_memory(0, low_memory_top, memory_permission::all);
         this->map_machine_memory(high_memory_base, this->ram_top - high_memory_base, memory_permission::all);
         // The first page is the firmware's for good, so that no allocation is at address 0.
@@ -2421,12 +2487,14 @@ namespace sogen
         descriptor(code_selector, 0x9B, 0xAF);
         this->emu.load_gdt(gdt, 0x3F);
 
-        // The table of interrupt handlers has all its 256 entries, and none of them leads anywhere: what the firmware
-        // does about an interrupt is the emulator's to do. A program that writes an entry handles that interrupt itself.
-        constexpr uint64_t idt_size = 256 * 16;
+        // The table of interrupt handlers has all its 256 entries, and only the one of the firmware's clock leads anywhere:
+        // what the firmware does about another interrupt is the emulator's to do. A program that writes an entry handles that
+        // interrupt itself.
+        constexpr uint64_t idt_size = 256 * uefi::firmware_timer::gate_size;
         const auto idt = this->allocate_pages(uefi::boot_services_data, 1);
         this->emu.load_idt(idt, static_cast<uint32_t>(idt_size - 1));
         this->build_page_tables();
+        this->build_timer_interrupt(idt);
         this->watch_writes(idt, idt_size, [this, idt](const memory_write& write) { this->notice_gates(idt, write); });
         // A segment register has a hidden part that only a load from the table fills, and a hypervisor hands it on to its
         // guest: mov ax, data; mov ss, ax and the others; push code; lea rax, [behind]; push rax; retfq.
@@ -2447,83 +2515,88 @@ namespace sogen
 
         this->build_tables();
         this->build_platform_tables();
+        this->build_machine_description();
+        this->build_performance_table();
+        this->show_logo();
         this->build_boot_device();
         this->build_utilities();
         this->build_decompression();
         this->build_memory_attributes();
         this->build_table_protocol();
+        this->build_reset_notification();
         this->build_pci_protocols();
         this->build_network();
         this->build_package_database();
-        this->seed_variables();
+        this->seed_variables(remains.variables);
+        std::optional<uint16_t> given{};
+        if (!is_restart)
+        {
+            given = this->option_of_given_image();
+            uefi::fingerprint program{};
+            program.add(std::span<const std::byte>{uefi::read_file(this->settings.image)});
+            this->program_fingerprint = program.value();
+        }
+        if (is_restart || !this->settings.variable_file.empty())
+        {
+            this->raise_monotonic_count();
+        }
+        this->build_security_protocols();
+        this->build_debug_tables();
 
         const auto stack = this->allocate_pages(uefi::boot_services_data, stack_pages);
         this->emu.reg(x86_register::rsp, stack + stack_pages * uefi::page_size - 0x100);
+        // Behind everything that is at the same place in each machine of these settings.
+        this->hand_over_capsules(remains.capsules);
+        this->begin_boot(given);
+    }
 
-        if (is_windows_boot_application(this->settings.image))
+    uefi::status uefi_emulator::impl::start_boot_entry(const boot_entry& entry, const std::span<const std::byte> data)
+    {
+        const auto allowed = this->authorize_image(data, entry.origin);
+        if (allowed != uefi::success)
         {
-            throw std::runtime_error(this->settings.image.string() +
-                                     " is a Windows boot application: the Windows Boot Manager starts it, with parameters of its "
-                                     "own, and the firmware cannot");
+            this->observe(uefi_observation{
+                .what = uefi_observation::kind::image_refused, .actor = "the firmware", .target = uefi::to_utf8(file_of(entry.origin))});
+            return allowed;
         }
 
-        const auto data = read_file(this->settings.image);
-        uefi::fingerprint program{};
-        program.add(std::span<const std::byte>{data});
-        this->program_fingerprint = program.value();
         uint64_t handle{};
-        std::error_code error{};
-        auto relative = std::filesystem::relative(this->settings.image, this->partition, error);
-        if (error || relative.empty() || relative.native().starts_with(std::filesystem::path{".."}.native()))
-        {
-            relative = this->settings.image.filename();
-            this->log.warn("UEFI: %s is not on the partition the firmware serves, %s: the path the program is told, \\%s, is %s\n",
-                           this->settings.image.string().c_str(), this->partition.string().c_str(), relative.string().c_str(),
-                           exists(this->partition / relative, error) ? "that of another file" : "that of no file there");
-        }
-
-        std::u16string guest_path{u"\\"};
-        guest_path += relative.generic_u16string();
-        std::ranges::replace(guest_path, u'/', u'\\');
-
-        // The path of the image is the one of its device and a node with the file's.
-        image_origin origin{.device = this->boot_device};
-        auto& path = origin.path.emplace(this->read_device_path(*this->find_protocol(this->boot_device, uefi::guids::device_path)));
-        origin.device_part = path.size();
-        const auto node_size = 4 + (guest_path.size() + 1) * sizeof(char16_t);
-        path.resize(path.size() + node_size);
-        const auto node = std::span{path}.subspan(origin.device_part);
-        node[0] = std::byte{uefi::device_path::type_media};
-        node[1] = std::byte{uefi::device_path::subtype_file_path};
-        node[2] = static_cast<std::byte>(node_size);
-        node[3] = static_cast<std::byte>(node_size >> 8);
-        std::memcpy(node.data() + 4, guest_path.data(), guest_path.size() * sizeof(char16_t));
-
-        const auto status = this->load_image(data, this->settings.image.filename().string(), origin, handle);
+        this->note_boot_time(uefi::acpi::fpdt::times::loader_loaded);
+        const auto status = this->load_image(data, entry.name, entry.origin, handle);
         if (status != uefi::success)
         {
-            throw std::runtime_error(this->settings.image.string() + " is not an EFI image for x64 (status " + hex(status) + ")");
+            return status;
         }
 
-        auto& main_image = *this->find_image(handle);
-        if (!this->settings.load_options.empty())
+        auto& target = *this->find_image(handle);
+        if (!entry.load_options.empty())
         {
-            const auto options = this->write_string(this->settings.load_options);
-            this->write<uint32_t>(main_image.loaded_image + uefi::loaded_image::load_options_size,
-                                  static_cast<uint32_t>((this->settings.load_options.size() + 1) * sizeof(char16_t)));
-            this->write<uint64_t>(main_image.loaded_image + uefi::loaded_image::load_options, options);
+            const auto options = this->allocate_firmware(entry.load_options.size());
+            this->emu.write_memory(options, entry.load_options.data(), entry.load_options.size());
+            this->write<uint32_t>(target.loaded_image + uefi::loaded_image::load_options_size,
+                                  static_cast<uint32_t>(entry.load_options.size()));
+            this->write<uint64_t>(target.loaded_image + uefi::loaded_image::load_options, options);
         }
 
         // The time a boot manager gives a boot option to stop the watchdog or to leave the boot services (UEFI 2.10, 3.1.2).
         constexpr uint64_t boot_option_seconds = 5 * 60;
         this->start_watchdog(boot_option_seconds);
-        this->start_image(main_image, boot_program_over{});
+        this->turn_interrupts(true);
+        this->note_boot_time(uefi::acpi::fpdt::times::loader_started);
+        this->start_image(target, option_over{.handle = handle, .reconnects = entry.reconnects});
+        return uefi::success;
     }
 
     uefi_emulator::uefi_emulator(std::unique_ptr<x86_64_emulator> emu, uefi_settings settings, uefi_callbacks callbacks)
         : emu_(std::move(emu))
     {
-        this->impl_ = std::make_unique<impl>(*this, std::move(settings), std::move(callbacks));
+        this->impl_ = std::make_unique<impl>(*this, uefi_remains{.settings = std::move(settings), .callbacks = std::move(callbacks)});
+    }
+
+    uefi_emulator::uefi_emulator(std::unique_ptr<x86_64_emulator> emu, const std::shared_ptr<uefi_remains>& remains)
+        : emu_(std::move(emu))
+    {
+        this->impl_ = std::make_unique<impl>(*this, std::move(*remains));
     }
 
     uefi_emulator::~uefi_emulator() = default;
@@ -2553,6 +2626,16 @@ namespace sogen
     const std::string& uefi_emulator::stop_reason() const
     {
         return this->impl_->stop_reason;
+    }
+
+    bool uefi_emulator::was_reset() const
+    {
+        return this->impl_->was_reset;
+    }
+
+    std::shared_ptr<uefi_remains> uefi_emulator::take_remains()
+    {
+        return this->impl_->take_remains();
     }
 
     bool uefi_emulator::boot_services_exited() const

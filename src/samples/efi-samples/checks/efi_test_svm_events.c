@@ -11,6 +11,7 @@
 #define FLAG_NESTED    0x4000U
 
 #define NOWHERE        0x7000000000ULL
+#define NO_ADDRESS     (1ULL << 47)
 
 enum
 {
@@ -18,6 +19,11 @@ enum
     IPI_ASSERT = 0x4000,
     IPI_NMI = 0x400,
     MACHINE_VECTOR = 0x70,
+
+    APIC_TIMER = 0x320 / 4,
+    APIC_TIMER_COUNT = 0x380 / 4,
+    APIC_MASKED = 0x10000,
+    APIC_PERIODIC = 0x20000,
 };
 
 static SVM_HOST g_host;
@@ -188,6 +194,7 @@ static VOID check_injection(SVM_HOST* host)
         {L"an NMI, whose vector is not looked at", EVENT_NMI, 0x55, 0, 2, 0},
         {L"an exception", EVENT_EXCEPTION, 6, 0, 6, 0},
         {L"an exception with an error code", EVENT_EXCEPTION | EVENT_HAS_ERROR, 13, 0x1234, 13, 0},
+        {L"an exception with an error code of 32 bits", EVENT_EXCEPTION | EVENT_HAS_ERROR, 14, 0x80000007, 14, 0},
         {L"an INT n", EVENT_SOFTWARE, 0x81, 0, 0x81, 2},
         {L"an INT3", EVENT_EXCEPTION, 3, 0, 3, 1},
     };
@@ -267,6 +274,143 @@ static VOID check_injection(SVM_HOST* host)
                get64(block, VMCB_EXIT_EVENT) == event(gates[i].kind, gates[i].vector);
     }
     svm_check(host, fine, L"the privilege level of a gate counts for an INT n and an INT3 that are handed in, and for nothing else");
+}
+
+// The guest is handed an event whose gate is not present, and has a handler for the exception that makes. Its stack is in
+// the middle of a page.
+static VOID hand_in_through_absent_gate(SVM_HOST* host, UINT64 what, UINT64 stack)
+{
+    static const UINT8 stops[] = {0x0F, 0x0B};
+    const UINT32 vector = what & 0xFF;
+    svm_prepare(host, stops, sizeof(stops));
+    svm_own_interrupts(host);
+    svm_handle(host, 11, g_tells, sizeof(g_tells));
+    svm_handle(host, vector, g_tells, sizeof(g_tells));
+    host->interrupt_table[vector * 16 + 5] &= 0x7F;
+    put64(host->block, VMCB_RSP, stack);
+    put64(host->block, VMCB_EVENT, what);
+    put64(host->block, VMCB_NEXT_RIP, (UINT64)host->code);
+}
+
+// Whether the guest is in its first handler, which has taken its exception's error code from the stack.
+static BOOLEAN is_handled_with_error(SVM_HOST* host, UINT64 stack)
+{
+    return get64(host->block, VMCB_EXIT_CODE) == EXIT_VMMCALL && get64(host->block, VMCB_RIP) == (UINT64)host->handlers + 1 &&
+           get64(host->block, VMCB_RSP) == stack - 5 * sizeof(UINT64);
+}
+
+// 15.7.3, 15.20: an exception on the way of an event that is handed in is the guest's own.
+static VOID check_exceptions_of_injection(SVM_HOST* host)
+{
+    static const UINT8 stops[] = {0x0F, 0x0B};
+    const UINT64 events[] = {event(EVENT_EXCEPTION, 6), event(EVENT_INTERRUPT, 0x40), event(EVENT_SOFTWARE, 0x40)};
+    UINT8* block = host->block;
+    const UINT64 stack = (UINT64)host->spare + 0x5800;
+
+    BOOLEAN handled = TRUE;
+    for (UINTN i = 0; i < sizeof(events) / sizeof(events[0]); ++i)
+    {
+        hand_in_through_absent_gate(host, events[i], stack);
+        svm_run(host);
+        handled = handled && is_handled_with_error(host, stack) && is_gate_error(get64(block, VMCB_RAX), events[i] & 0xFF);
+    }
+
+    // An exception that cannot be delivered becomes a double fault.
+    svm_prepare(host, stops, sizeof(stops));
+    svm_own_interrupts(host);
+    svm_handle(host, 8, g_tells, sizeof(g_tells));
+    put64(block, VMCB_RSP, stack);
+    put64(block, VMCB_EVENT, event(EVENT_EXCEPTION, 0));
+    svm_run(host);
+    handled = handled && is_handled_with_error(host, stack) && get64(block, VMCB_RAX) == 0;
+
+    // The gate of an interrupt has the first stack of the task state segment, and there is no memory.
+    UINT8* task = host->spare + 0x6000;
+    svm_prepare(host, stops, sizeof(stops));
+    svm_own_interrupts(host);
+    svm_handle(host, 14, g_tells, sizeof(g_tells));
+    svm_handle(host, 0x40, g_tells, sizeof(g_tells));
+    host->interrupt_table[0x40 * 16 + 4] = 1;
+    put64(task, 0x24, NOWHERE);
+    put64(block, VMCB_RSP, stack);
+    put64(block, VMCB_EVENT, event(EVENT_INTERRUPT, 0x40));
+    // The task register is not VMRUN's to load.
+    __svm_vmsave((UINTN)host->spare);
+    __svm_vmsave((UINTN)block);
+    put_segment(block, VMCB_TR, 0x28, 0x8B, 0x67, (UINT64)task);
+    __svm_vmload((UINTN)block);
+    svm_run(host);
+    __svm_vmload((UINTN)host->spare);
+    handled = handled && is_handled_with_error(host, stack) && get64(block, VMCB_RAX) == 2 && get64(block, VMCB_CR2) == NOWHERE - 8;
+    svm_check(host, handled, L"an exception on the way of an event that is handed in comes to the guest's handler with its error code");
+
+    // The exception cannot be delivered for a page the nested tables do not have. The hypervisor puts the page there, and
+    // hands in what the exit names.
+    BOOLEAN named = TRUE;
+    for (UINTN i = 0; i < sizeof(events) / sizeof(events[0]); ++i)
+    {
+        hand_in_through_absent_gate(host, events[i], stack);
+        UINT64* entry = svm_nest(host, stack);
+        const UINT64 mapped = *entry;
+        *entry = 0;
+        named = named && svm_run(host) == EXIT_NESTED_PAGE_FAULT &&
+                get32(block, VMCB_EXIT_EVENT) == event(EVENT_EXCEPTION | EVENT_HAS_ERROR, 11) &&
+                is_gate_error(get32(block, VMCB_EXIT_EVENT + 4), events[i] & 0xFF);
+        *entry = mapped;
+        put64(block, VMCB_EVENT, get64(block, VMCB_EXIT_EVENT));
+        svm_run(host);
+        named = named && is_handled_with_error(host, stack) && is_gate_error(get64(block, VMCB_RAX), events[i] & 0xFF);
+    }
+    svm_check(host, named, L"and an exit in the delivery of that exception names it, and not the event that was handed in");
+}
+
+// A 32-bit guest runs INT 0x40, whose gate leads into a code segment that ends with the three bytes of its handler.
+static UINT64 interrupt_into_short_segment(SVM_HOST* host, UINT32 offset)
+{
+    enum
+    {
+        SHORT_CODE = 0x30,
+        CODE_32 = 0x409B,
+        INTERRUPT_GATE_32 = 0x8E00,
+    };
+
+    static const UINT8 interrupts[] = {0xCD, 0x40};
+    static const UINT8 calls[] = {0x0F, 0x01, 0xD9};
+    svm_prepare(host, interrupts, sizeof(interrupts));
+    svm_in_protected_mode(host);
+    svm_own_interrupts(host);
+    svm_intercept(host, EXIT_EXCEPTION + 13);
+    g_system->BootServices->CopyMem(host->handlers, (VOID*)calls, sizeof(calls));
+    put64(host->spare + 0x3000, SHORT_CODE, svm_descriptor_32((UINT64)host->handlers, sizeof(calls) - 1, CODE_32));
+    put32(host->interrupt_table, 0x40 * 8, SHORT_CODE << 16 | offset);
+    put32(host->interrupt_table, 0x40 * 8 + 4, INTERRUPT_GATE_32);
+    return svm_run(host);
+}
+
+// 8.2.14: the gate leads to no address, or behind the end of the code segment.
+static VOID check_handlers_out_of_reach(SVM_HOST* host)
+{
+    static const UINT8 invalid[] = {0x0F, 0x0B};
+    UINT8* block = host->block;
+    const UINT64 stack = (UINT64)host->spare + 0x5800;
+
+    svm_prepare(host, invalid, sizeof(invalid));
+    svm_own_interrupts(host);
+    svm_handle(host, 13, g_tells, sizeof(g_tells));
+    set_gate(host->interrupt_table, 6, (const UINT8*)NO_ADDRESS, host->code_segment);
+    put64(block, VMCB_RSP, stack);
+    svm_run(host);
+    const BOOLEAN handled = is_handled_with_error(host, stack) && (get64(block, VMCB_RAX) & ~1ULL) == 0;
+    set_gate(host->interrupt_table, 13, (const UINT8*)NO_ADDRESS, host->code_segment);
+    put64(block, VMCB_RIP, (UINT64)host->code);
+    svm_check(host, handled && svm_run(host) == EXIT_SHUTDOWN,
+              L"a gate that leads to no canonical address is a general protection fault, and where that has such a gate too a shutdown");
+
+    const BOOLEAN inside = interrupt_into_short_segment(host, 0) == EXIT_VMMCALL && get64(block, VMCB_RIP) == 0;
+    svm_check(host,
+              inside && interrupt_into_short_segment(host, 3) == EXIT_EXCEPTION + 13 && get64(block, VMCB_EXIT_INFO_1) == 0 &&
+                  get64(block, VMCB_EXIT_EVENT) == event(EVENT_SOFTWARE, 0x40) && svm_left_at(host, 0, 0),
+              L"and so is a gate of a 32-bit guest that leads behind the end of its segment");
 }
 
 typedef struct
@@ -395,6 +539,70 @@ static VOID send_to_self(UINT32 command)
     LOCAL_APIC[0x300 / 4] = IPI_ASSERT | command;
 }
 
+// 15.13.1: a guest whose handler cannot begin takes the same exception for ever, with interrupts off and the stack of its
+// task state segment, and no instruction of it is ever run.
+static VOID check_faults_for_ever(SVM_HOST* host)
+{
+    enum
+    {
+        FIRST_STACK = 0x24,
+        BREAKPOINT = 0x401,
+        // What an exception pushes: from the end of the stack to the address it came at.
+        PUSHED_PLACE = 5,
+    };
+
+    static const UINT8 nothing[] = {0x90};
+    static const UINT8 vectors[] = {14, 1};
+    UINT8* block = host->block;
+    UINT8* task = host->spare + 0x6000;
+    UINT64* stack = (UINT64*)(host->spare + 0x5800);
+    const UINT64 places[] = {NOWHERE, (UINT64)host->handlers};
+
+    svm_prepare(host, nothing, sizeof(nothing));
+    svm_own_interrupts(host);
+    svm_handle(host, 1, nothing, sizeof(nothing));
+    set_gate(host->interrupt_table, 14, (const UINT8*)NOWHERE, host->code_segment);
+    host->interrupt_table[1 * 16 + 4] = 1;
+    host->interrupt_table[14 * 16 + 4] = 1;
+    put64(task, FIRST_STACK, (UINT64)stack);
+    svm_intercept(host, EXIT_INTERRUPT);
+    host->interrupts = TRUE;
+    put32(block, VMCB_VIRTUAL_INTERRUPT, VIRTUAL_MASKING);
+    // The task register is not VMRUN's to load.
+    __svm_vmsave((UINTN)host->spare);
+    __svm_vmsave((UINTN)block);
+    put_segment(block, VMCB_TR, 0x28, 0x8B, 0x67, (UINT64)task);
+    __svm_vmload((UINTN)block);
+    __writedr(0, places[1]);
+
+    // The timer goes from here on, and its first interrupt is one the hypervisor waits for.
+    LOCAL_APIC[APIC_TIMER] = APIC_PERIODIC | MACHINE_VECTOR;
+    LOCAL_APIC[APIC_TIMER_COUNT] = 10000;
+    _enable();
+    __halt();
+    _disable();
+    BOOLEAN left = TRUE;
+    for (UINTN i = 0; i < 2; ++i)
+    {
+        put64(block, VMCB_RIP, places[i]);
+        put64(block, VMCB_DR7, vectors[i] == 1 ? BREAKPOINT : 0x400);
+        stack[-PUSHED_PLACE] = 0;
+        g_interrupts = 0;
+        left = left && svm_run(host) == EXIT_INTERRUPT && get64(block, VMCB_RIP) == places[i] && stack[-PUSHED_PLACE] == places[i];
+        _enable();
+        __nop();
+        _disable();
+        left = left && g_interrupts == 1;
+    }
+    LOCAL_APIC[APIC_TIMER] = APIC_MASKED;
+    LOCAL_APIC[APIC_TIMER_COUNT] = 0;
+    __writedr(0, 0);
+    __svm_vmload((UINTN)host->spare);
+    svm_check(host, left,
+              L"an interrupt of the machine takes the processor out of a guest whose handler for a fault is a page that is not there, or "
+              L"begins with a breakpoint");
+}
+
 // 15.13.1, 15.13.2, 15.17, 15.21.1, 15.21.9
 static VOID check_machine_interrupts(SVM_HOST* host)
 {
@@ -508,6 +716,8 @@ static VOID check_machine_interrupts(SVM_HOST* host)
     const BOOLEAN nmi_in = svm_run(host) == EXIT_VMMCALL && get64(block, VMCB_RAX) == (UINT64)host->code && g_nmis == 1;
     const BOOLEAN over = svm_run_behind(host) == EXIT_VMMCALL && get64(block, VMCB_RIP) == (UINT64)host->code + 1;
     svm_check(host, nmi_out && nmi_in && over, L"an NMI takes the guest out for the hypervisor to have, or is the guest's");
+
+    check_faults_for_ever(host);
 
     LOCAL_APIC[0xF0 / 4] = spurious;
     boot->CopyMem(gates + MACHINE_VECTOR * 16, kept[0], 16);
@@ -651,6 +861,21 @@ static VOID check_protected_mode(SVM_HOST* host)
     }
     check(fine, L"a task switch comes out before it happens, with the task, what caused it, its error code and its event");
 
+    // mov cr0, ebx; mov cr4, ecx; mov dr6, edx; mov dr7, esi; vmmcall
+    static const UINT8 moves[] = {0x0F, 0x22, 0xC3, 0x0F, 0x22, 0xE1, 0x0F, 0x23, 0xF2, 0x0F, 0x23, 0xFE, 0x0F, 0x01, 0xD9};
+    const UINT64 left_over = 0xFFFFFFFF00000000ULL;
+    svm_prepare(host, moves, sizeof(moves));
+    svm_in_protected_mode(host);
+    svm_intercept(host, EXIT_EXCEPTION + 13);
+    host->registers->rbx = left_over | 0x31;
+    host->registers->rcx = left_over | 0x10;
+    host->registers->rdx = left_over | 0xFFFF0FF1;
+    host->registers->rsi = left_over | 0x500;
+    svm_check(host,
+              svm_run(host) == EXIT_VMMCALL && get64(block, VMCB_CR0) == 0x31 && get64(block, VMCB_CR4) == 0x10 &&
+                  get64(block, VMCB_DR6) == 0xFFFF0FF1 && get64(block, VMCB_DR7) == 0x500,
+              L"a 32-bit guest moves 32 bits to a control or a debug register, whatever 64-bit code has left above them");
+
     // 15.19: real mode with paging, which only VMRUN can make.
     static const UINT8 calls[] = {0x0F, 0x01, 0xD9};
     svm_prepare(host, calls, sizeof(calls));
@@ -685,6 +910,8 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_exceptions(&g_host);
     check_deliveries(&g_host);
     check_injection(&g_host);
+    check_exceptions_of_injection(&g_host);
+    check_handlers_out_of_reach(&g_host);
     check_virtual_interrupts(&g_host);
     check_machine_interrupts(&g_host);
     check_virtual_flags(&g_host);

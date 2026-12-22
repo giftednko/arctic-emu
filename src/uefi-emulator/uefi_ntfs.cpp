@@ -561,12 +561,15 @@ namespace sogen::uefi::ntfs
         }
 
         // Everyone, the system and the administrators may do everything, and so, for a directory, with what is made
-        // in it later: which is what a volume without security, as the firmware's other one is, comes to.
+        // in it later: which is what a volume without security, as the firmware's other one is, comes to. A program in an
+        // app container is not of everyone: it is let in as one of all packages, or of all the restricted ones.
         bytes descriptor(const bool of_a_directory)
         {
             constexpr uint8_t nt_authority = 5;
+            constexpr uint8_t package_authority = 15;
             const auto administrators = identifier(nt_authority, {32, 544});
-            const std::array<bytes, 3> allowed{identifier(1, {0}), identifier(nt_authority, {18}), administrators};
+            const std::array<bytes, 5> allowed{identifier(1, {0}), identifier(nt_authority, {18}), administrators,
+                                               identifier(package_authority, {2, 1}), identifier(package_authority, {2, 2})};
 
             constexpr uint32_t everything = 0x001F01FF;
             constexpr uint8_t files_and_directories_inherit = 0x03;

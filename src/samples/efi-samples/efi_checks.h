@@ -5,10 +5,42 @@
 // What the programs share that ask the firmware and the machine questions: efi_checks.c has their entry point, and says
 // at the end whether every answer was right.
 
+// The driver model: a driver's functions, and the services that efi.h has without their types.
+typedef struct DRIVER_BINDING DRIVER_BINDING;
+
+struct DRIVER_BINDING
+{
+    EFI_STATUS(EFIAPI* Supported)(DRIVER_BINDING* This, EFI_HANDLE controller, const UINT8* path);
+    EFI_STATUS(EFIAPI* Start)(DRIVER_BINDING* This, EFI_HANDLE controller, const UINT8* path);
+    EFI_STATUS(EFIAPI* Stop)(DRIVER_BINDING* This, EFI_HANDLE controller, UINTN count, EFI_HANDLE* children);
+    UINT32 Version;
+    EFI_HANDLE ImageHandle;
+    EFI_HANDLE DriverBindingHandle;
+};
+
+typedef EFI_STATUS(EFIAPI* OPEN)(EFI_HANDLE handle, EFI_GUID* protocol, VOID** interface, EFI_HANDLE agent, EFI_HANDLE controller,
+                                 UINT32 how);
+typedef EFI_STATUS(EFIAPI* CLOSE)(EFI_HANDLE handle, EFI_GUID* protocol, EFI_HANDLE agent, EFI_HANDLE controller);
+typedef EFI_STATUS(EFIAPI* CONNECT)(EFI_HANDLE controller, EFI_HANDLE* drivers, const UINT8* path, BOOLEAN recursive);
+
+#define BY_GET    0x02
+#define BY_TEST   0x04
+#define BY_CHILD  0x08
+#define BY_DRIVER 0x10
+#define EXCLUSIVE 0x20
+
+extern EFI_GUID g_binding_id;
+
 // The program's questions.
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded);
 // An answer: a line that begins with PASS or FAIL and says what was asked.
 VOID check(BOOLEAN condition, const CHAR16* text);
+// The root of the volume the program was started from, or NULL.
+EFI_FILE_PROTOCOL* open_own_volume(EFI_LOADED_IMAGE_PROTOCOL* loaded);
+// The program's own file as an image of another subsystem, in memory of the pool, or NULL.
+UINT8* own_file_as(EFI_LOADED_IMAGE_PROTOCOL* loaded, UINT16 subsystem, UINTN* size);
+// The same, loaded once more as a driver of the runtime, or NULL.
+EFI_HANDLE load_as_runtime_driver(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded);
 // What a program has for an interrupt: the code of a handler that calls a function and returns from the interrupt,
 // which is as far as the code goes that comes back; and a gate of an interrupt table that leads to it.
 UINT8* make_handler(UINT8* code, VOID(EFIAPI* function)(UINT64*), BOOLEAN error_code);

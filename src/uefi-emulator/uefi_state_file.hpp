@@ -64,6 +64,8 @@ namespace sogen::uefi
         std::vector<std::byte> read(std::string_view name);
         // The target has the section's size and is zero.
         void read(std::string_view name, std::span<std::byte> target);
+        // Throws, with the file's name and why no machine goes on from it.
+        [[noreturn]] void fail(std::string_view reason) const;
 
       private:
         struct section
@@ -79,6 +81,5 @@ namespace sogen::uefi
 
         std::vector<std::byte> read_bytes(uint64_t offset, uint64_t size);
         const section& find(std::string_view name) const;
-        [[noreturn]] void fail(std::string_view reason) const;
     };
 }

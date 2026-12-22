@@ -448,8 +448,9 @@ static UINT32* make_directory(VOID)
 
 static VOID check_protected_mode(VMX_HOST* host)
 {
-    // mov al, 0x7F; add al, 0x7F; into - bound eax, [ecx] - mov eax, [ecx]; vmcall
+    // mov al, 0x7F; add al, 0x7F; into - with a prefix - bound eax, [ecx] - mov eax, [ecx]; vmcall
     static const UINT8 overflows[] = {0xB0, 0x7F, 0x04, 0x7F, 0xCE};
+    static const UINT8 overflows_with_prefix[] = {0xB0, 0x7F, 0x04, 0x7F, 0x66, 0xCE};
     static const UINT8 bounds[] = {0x62, 0x01};
     static const UINT8 reads[] = {0x8B, 0x01, 0x0F, 0x01, 0xC1};
 
@@ -464,6 +465,10 @@ static VOID check_protected_mode(VMX_HOST* host)
     __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
     BOOLEAN right = faults(enter_guest(host), SOFTWARE | OVERFLOW, 0) && field(VMCS_EXIT_INSTRUCTION_LENGTH) == 1 &&
                     field(VMCS_GUEST_RIP) == (UINT64)host->guest + 4;
+    other_guest(host, PROTECTED, overflows_with_prefix, sizeof(overflows_with_prefix), 0);
+    __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
+    right = right && faults(enter_guest(host), SOFTWARE | OVERFLOW, 0) && field(VMCS_EXIT_INSTRUCTION_LENGTH) == 2 &&
+            field(VMCS_GUEST_RIP) == (UINT64)host->guest + 4;
     other_guest(host, PROTECTED, bounds, sizeof(bounds), 0);
     __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
     host->state[STATE_RAX] = 5;

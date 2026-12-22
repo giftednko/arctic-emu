@@ -52,14 +52,25 @@ namespace sogen::uefi
     constexpr status volume_corrupted = error_bit | 10;
     constexpr status volume_full = error_bit | 11;
     constexpr status access_denied = error_bit | 15;
+    constexpr status no_response = error_bit | 16;
     constexpr status no_mapping = error_bit | 17;
     constexpr status timeout = error_bit | 18;
     constexpr status not_started = error_bit | 19;
     constexpr status already_started = error_bit | 20;
     constexpr status aborted = error_bit | 21;
+    constexpr status icmp_error = error_bit | 22;
+    constexpr status tftp_error = error_bit | 23;
     constexpr status security_violation = error_bit | 26;
     constexpr status end_of_file = error_bit | 31;
     constexpr status invalid_language = error_bit | 32;
+    constexpr status http_error = error_bit | 35;
+    constexpr status network_unreachable = error_bit | 100;
+    constexpr status host_unreachable = error_bit | 101;
+    constexpr status protocol_unreachable = error_bit | 102;
+    constexpr status port_unreachable = error_bit | 103;
+    constexpr status connection_fin = error_bit | 104;
+    constexpr status connection_reset = error_bit | 105;
+    constexpr status connection_refused = error_bit | 106;
 
     constexpr uint64_t page_size = 0x1000;
 
@@ -108,7 +119,15 @@ namespace sogen::uefi
     constexpr uint64_t memory_wc = 0x2;
     constexpr uint64_t memory_wt = 0x4;
     constexpr uint64_t memory_wb = 0x8;
+    // And what it is protected from: being executed, and being written.
+    constexpr uint64_t memory_xp = 0x4000;
+    constexpr uint64_t memory_ro = 0x20000;
     constexpr uint64_t memory_runtime = 0x8000000000000000ULL;
+
+    constexpr bool is_runtime(const memory_type type)
+    {
+        return type == runtime_services_code || type == runtime_services_data;
+    }
 
     // EFI_TABLE_HEADER
     namespace table_header
@@ -140,12 +159,89 @@ namespace sogen::uefi
         constexpr uint64_t size = 0x78;
     }
 
+    // EFI_SYSTEM_TABLE_POINTER, which a debugger looks for at each multiple of 4 MiB
+    namespace system_table_pointer
+    {
+        constexpr uint64_t alignment = 0x400000;
+        constexpr uint64_t signature = 0x00;
+        constexpr uint64_t system_table = 0x08;
+        constexpr uint64_t crc32 = 0x10;
+        constexpr uint64_t size = 0x18;
+    }
+
+    // EFI_DEBUG_IMAGE_INFO_TABLE_HEADER, the pointers it leads to, and what each of them leads to
+    namespace debug_images
+    {
+        constexpr uint64_t update_status = 0x00;
+        constexpr uint64_t count = 0x04;
+        constexpr uint64_t entries = 0x08;
+        constexpr uint64_t size = 0x10;
+        constexpr uint32_t modified = 2;
+
+        constexpr uint64_t type = 0x00;
+        constexpr uint64_t loaded_image = 0x08;
+        constexpr uint64_t handle = 0x10;
+        constexpr uint64_t entry_size = 0x18;
+        constexpr uint32_t normal_image = 1;
+    }
+
+    // EFI_MEMORY_ATTRIBUTES_TABLE
+    namespace memory_attributes_table
+    {
+        constexpr uint64_t version = 0x00;
+        constexpr uint64_t number_of_entries = 0x04;
+        constexpr uint64_t descriptor_size = 0x08;
+        constexpr uint64_t first_entry = 0x10;
+        constexpr uint32_t version_value = 2;
+
+        constexpr uint64_t size_for(const uint64_t entries)
+        {
+            return first_entry + entries * memory_descriptor::reported_size;
+        }
+    }
+
+    // EFI_CAPSULE_HEADER and its flags
+    namespace capsule
+    {
+        constexpr uint64_t header_size = 0x10;
+        constexpr uint64_t flags = 0x14;
+        constexpr uint64_t image_size = 0x18;
+        constexpr uint64_t header_length = 0x1C;
+        constexpr uint32_t persists_across_reset = 0x10000;
+        constexpr uint32_t populates_system_table = 0x20000;
+        constexpr uint32_t initiates_reset = 0x40000;
+        // What this firmware takes of them at once.
+        constexpr uint64_t largest = 0x1000000;
+    }
+
+    // EFI_RESET_TYPE
+    constexpr uint32_t reset_warm = 1;
+
+    // EFI_TIMESTAMP_PROPERTIES
+    namespace timestamp_properties
+    {
+        constexpr uint64_t frequency = 0x00;
+        constexpr uint64_t end_value = 0x08;
+    }
+
     // EFI_CONFIGURATION_TABLE
     namespace configuration_table
     {
         constexpr uint64_t vendor_guid = 0x00;
         constexpr uint64_t vendor_table = 0x10;
         constexpr uint64_t size = 0x18;
+    }
+
+    // A Windows bitmap file: its header and the one of its picture.
+    namespace bitmap
+    {
+        constexpr size_t signature = 0x00;
+        constexpr size_t pixels = 0x0A;
+        constexpr size_t width = 0x12;
+        constexpr size_t height = 0x16;
+        constexpr size_t bits_per_pixel = 0x1C;
+        constexpr size_t compression = 0x1E;
+        constexpr uint16_t signature_value = 0x4D42;
     }
 
     // The ACPI tables, as the ACPI specification 6.3 lays them out in its chapter 5.
@@ -187,11 +283,52 @@ namespace sogen::uefi
             constexpr uint64_t size = 0x24;
         }
 
+        // The firmware performance data table: a record that says where the times of the start are.
+        namespace fpdt
+        {
+            constexpr uint8_t revision = 1;
+            constexpr uint64_t record_type = 0x24;
+            constexpr uint64_t record_length = 0x26;
+            constexpr uint64_t record_revision = 0x27;
+            constexpr uint64_t address = 0x2C;
+            constexpr uint64_t size = 0x34;
+            constexpr uint16_t pointer_to_times = 0;
+
+            // The table of the times, in nanoseconds, with one record.
+            namespace times
+            {
+                constexpr uint64_t length = 0x04;
+                constexpr uint64_t record_type = 0x08;
+                constexpr uint64_t record_length = 0x0A;
+                constexpr uint64_t record_revision = 0x0B;
+                constexpr uint64_t loader_loaded = 0x18;
+                constexpr uint64_t loader_started = 0x20;
+                constexpr uint64_t exit_begun = 0x28;
+                constexpr uint64_t exit_over = 0x30;
+                constexpr uint64_t size = 0x38;
+                constexpr uint16_t basic_record = 2;
+                constexpr uint8_t basic_revision = 2;
+            }
+        }
+
+        // The boot graphics resource table: the picture the firmware shows while the machine starts.
+        namespace bgrt
+        {
+            constexpr uint64_t version = 0x24;
+            constexpr uint64_t status = 0x26;
+            constexpr uint64_t image_address = 0x28;
+            constexpr uint64_t image_left = 0x30;
+            constexpr uint64_t image_top = 0x34;
+            constexpr uint64_t size = 0x38;
+            constexpr uint8_t is_displayed = 1;
+        }
+
         // The fixed description table ("FACP")
         namespace fadt
         {
             constexpr uint64_t firmware_ctrl = 0x24;
             constexpr uint64_t dsdt = 0x28;
+            constexpr uint64_t preferred_profile = 0x2D;
             constexpr uint64_t sci_interrupt = 0x2E;
             constexpr uint64_t pm1a_event_block = 0x38;
             constexpr uint64_t pm1a_control_block = 0x40;
@@ -199,6 +336,8 @@ namespace sogen::uefi
             constexpr uint64_t pm1_event_length = 0x58;
             constexpr uint64_t pm1_control_length = 0x59;
             constexpr uint64_t pm_timer_length = 0x5B;
+            constexpr uint64_t level2_latency = 0x60;
+            constexpr uint64_t level3_latency = 0x62;
             constexpr uint64_t iapc_boot_arch = 0x6D;
             constexpr uint64_t flags = 0x70;
             constexpr uint64_t reset_register = 0x74;
@@ -211,6 +350,11 @@ namespace sogen::uefi
             constexpr uint64_t size = 0x114;
             constexpr uint8_t revision = 6;
             constexpr uint8_t minor_revision = 3;
+
+            constexpr uint8_t desktop = 1;
+            // The least latencies, in microseconds, by which a machine says that its processor has no state C2 and no C3.
+            constexpr uint16_t no_level2 = 101;
+            constexpr uint16_t no_level3 = 1001;
 
             constexpr uint32_t wbinvd = 1U << 0;
             constexpr uint32_t proc_c1 = 1U << 2;
@@ -315,6 +459,18 @@ namespace sogen::uefi
 
     // The machine's time is counted in nanoseconds, and its time stamp counter makes three ticks in each.
     constexpr uint64_t timestamp_ticks_per_nanosecond = 3;
+
+    constexpr uint64_t interrupt_flag = 0x200;
+
+    // The clock of the firmware: the vector EDK II has the timer of a PC interrupt with, and the time from tick to tick in
+    // nanoseconds.
+    namespace firmware_timer
+    {
+        constexpr uint8_t vector = 0x68;
+        constexpr uint64_t tick = 1'000'000;
+        constexpr uint64_t gate_size = 16;
+        constexpr uint16_t code_selector = 0x38;
+    }
 
     // The registers of the local APIC, as the Intel manual has them (volume 3, "Local APIC").
     namespace apic
@@ -1270,6 +1426,8 @@ namespace sogen::uefi
         constexpr uint8_t subtype_pci = 0x01;
         constexpr uint8_t subtype_acpi = 0x01;
         constexpr uint8_t subtype_mac_address = 0x0B;
+        constexpr uint8_t subtype_ipv4 = 0x0C;
+        constexpr uint8_t subtype_uri = 0x18;
         constexpr uint8_t subtype_sata = 0x12;
         constexpr uint8_t subtype_hard_drive = 0x01;
         constexpr uint8_t subtype_file_path = 0x04;
@@ -1317,8 +1475,9 @@ namespace sogen::uefi
     constexpr uint32_t variable_hardware_error_record = 0x8;
     // Deprecated: a variable that asks for it is not supported (UEFI 2.10, 8.2.3).
     constexpr uint32_t variable_counter_authentication = 0x10;
+    constexpr uint32_t variable_time_based_authenticated_write_access = 0x20;
     constexpr uint32_t variable_append_write = 0x40;
-    constexpr uint32_t variable_attributes = 0x7F;
+    constexpr uint32_t variable_enhanced_authenticated_access = 0x80;
 
     namespace guids
     {
@@ -1340,6 +1499,17 @@ namespace sogen::uefi
         constexpr guid block_io{0x964E5B21, 0x6459, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid disk_io{0xCE345171, 0xBA0B, 0x11D2, {0x8E, 0x4F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
         constexpr guid system_partition_type{0xC12A7328, 0xF81F, 0x11D2, {0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B}};
+        constexpr guid pxe_base_code{0x03C4E603, 0xAC28, 0x11D3, {0x9A, 0x2D, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
+        constexpr guid pxe_base_code_callback{0x245DCA21, 0xFB7B, 0x11D3, {0x8F, 0x01, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+        constexpr guid udp4_binding{0x83F01464, 0x99BD, 0x45E5, {0xB3, 0x83, 0xAF, 0x63, 0x05, 0xD8, 0xE9, 0xE6}};
+        constexpr guid udp4{0x3AD9DF29, 0x4501, 0x478D, {0xB1, 0xF8, 0x7F, 0x7F, 0xE7, 0x0E, 0x50, 0xF3}};
+        constexpr guid tcp4_binding{0x00720665, 0x67EB, 0x4A99, {0xBA, 0xF7, 0xD3, 0xC3, 0x3A, 0x1C, 0x7C, 0xC9}};
+        constexpr guid tcp4{0x65530BC7, 0xA359, 0x410F, {0xB0, 0x10, 0x5A, 0xAD, 0xC7, 0xEC, 0x2B, 0x62}};
+        constexpr guid dns4_binding{0xB625B186, 0xE063, 0x44F7, {0x89, 0x05, 0x6A, 0x74, 0xDC, 0x6F, 0x52, 0xB4}};
+        constexpr guid dns4{0xAE3D28CC, 0xE05B, 0x4FA1, {0xA0, 0x11, 0x7E, 0xB5, 0x5A, 0x3F, 0x14, 0x01}};
+        constexpr guid http_binding{0xBDC8E6AF, 0xD9BC, 0x4379, {0xA7, 0x2A, 0xE0, 0xC4, 0xE7, 0x5D, 0xAE, 0x1C}};
+        constexpr guid http{0x7A59B29B, 0x910B, 0x4171, {0x82, 0x42, 0xA8, 0x5A, 0x0D, 0xF2, 0x5B, 0x5B}};
+        constexpr guid ip4_config2{0x5B446ED1, 0xE30B, 0x4FAA, {0x87, 0x1A, 0x36, 0x54, 0xEC, 0xA3, 0x60, 0x80}};
         constexpr guid simple_network{0xA19832B9, 0xAC25, 0x11D3, {0x9A, 0x2D, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
         constexpr guid simple_pointer{0x31878C87, 0x0B75, 0x11D5, {0x9A, 0x4F, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
         constexpr guid pci_io{0x4CF5B200, 0x68B8, 0x4CA5, {0x9E, 0xEC, 0xB2, 0x3E, 0x3F, 0x50, 0x02, 0x9A}};
@@ -1356,9 +1526,12 @@ namespace sogen::uefi
         constexpr guid graphics_output{0x9042A9DE, 0x23DC, 0x4A38, {0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A}};
         constexpr guid global_variable{0x8BE4DF61, 0x93CA, 0x11D2, {0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C}};
         constexpr guid image_security_database{0xD719B2CB, 0x3D3A, 0x4596, {0xA3, 0xBC, 0xDA, 0xD0, 0x0E, 0x67, 0x65, 0x6F}};
+        constexpr guid acpi1_table{0xEB9D2D30, 0x2D88, 0x11D3, {0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
         constexpr guid acpi_table{0x8868E871, 0xE4F1, 0x11D3, {0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81}};
         constexpr guid smbios_table{0xEB9D2D31, 0x2D88, 0x11D3, {0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
         constexpr guid smbios3_table{0xF2FD1544, 0x9794, 0x4A2C, {0x99, 0x2E, 0xE5, 0xBB, 0xCF, 0x20, 0xE3, 0x94}};
+        constexpr guid timestamp{0xAFBFDE41, 0x2E6E, 0x4262, {0xBA, 0x65, 0x62, 0xB9, 0x23, 0x6E, 0x54, 0x95}};
+        constexpr guid reset_notification{0x9DA34AE0, 0xEAF9, 0x4BBF, {0x8E, 0xC3, 0xFD, 0x60, 0x22, 0x6C, 0x44, 0xBE}};
         constexpr guid rng{0x3152BCA5, 0xEADE, 0x433D, {0x86, 0x2E, 0xC0, 0x1C, 0xDC, 0x29, 0x1F, 0x44}};
         constexpr guid tcg2{0x607F766C, 0x7455, 0x42BE, {0x93, 0x0B, 0xE4, 0xD7, 0x6D, 0xB2, 0x72, 0x0F}};
         constexpr guid tcg{0xF541796D, 0xA62E, 0x4954, {0xA7, 0x75, 0x95, 0x84, 0xF6, 0x1B, 0x9C, 0xDD}};
@@ -1377,19 +1550,25 @@ namespace sogen::uefi
         constexpr guid unicode_collation2{0xA4C751FC, 0x23AE, 0x4C3E, {0x92, 0xE9, 0x49, 0x64, 0xCF, 0x63, 0xF3, 0x49}};
         constexpr guid security_arch{0xA46423E3, 0x4617, 0x49F1, {0xB9, 0xFF, 0xD1, 0xBF, 0xA9, 0x11, 0x58, 0x39}};
         constexpr guid security2_arch{0x94AB2F58, 0x1438, 0x4EF1, {0x91, 0x52, 0x18, 0x94, 0x1A, 0x3A, 0x0E, 0x68}};
+        constexpr guid pkcs7_verify{0x47889FB2, 0xD671, 0x4FAB, {0xA0, 0xCA, 0xDF, 0x0E, 0x44, 0xDF, 0x70, 0xD6}};
+        constexpr guid hash2{0x55B1D734, 0xC5E1, 0x49DB, {0x96, 0x47, 0xB1, 0x6A, 0xFB, 0x0E, 0x30, 0x5B}};
+        constexpr guid hash2_service_binding{0xDA836F8D, 0x217F, 0x4CA0, {0x99, 0xC2, 0x1C, 0xA4, 0xE1, 0x60, 0x77, 0xEA}};
         constexpr guid event_before_exit_boot_services{0x8BE0E274, 0x3970, 0x4B44, {0x80, 0xC5, 0x1A, 0xB9, 0x50, 0x2F, 0x3B, 0xFC}};
         constexpr guid event_exit_boot_services{0x27ABF055, 0xB1B8, 0x4C26, {0x80, 0x48, 0x74, 0x8F, 0x37, 0xBA, 0xA2, 0xDF}};
         constexpr guid event_virtual_address_change{0x13FA7698, 0xC831, 0x49C7, {0x87, 0xEA, 0x8F, 0x43, 0xFC, 0xC2, 0x51, 0x96}};
         constexpr guid event_memory_map_change{0x78BEE926, 0x692F, 0x48FD, {0x9E, 0xDB, 0x01, 0x42, 0x2E, 0xF0, 0xD7, 0xAB}};
         constexpr guid event_reset_system{0x62DA6A56, 0x13FB, 0x485A, {0xA8, 0xDA, 0xA3, 0xDD, 0x79, 0x12, 0xCB, 0x6B}};
+        constexpr guid memory_attributes_table{0xDCFA911D, 0x26EB, 0x469F, {0xA2, 0x20, 0x38, 0xB7, 0xDC, 0x46, 0x12, 0x20}};
+        constexpr guid debug_image_info_table{0x49152E77, 0x1ADA, 0x4764, {0xB7, 0xA2, 0x7A, 0xFE, 0xFE, 0xD9, 0x5E, 0x8B}};
         constexpr guid runtime_properties_table{0xEB66918A, 0x7EEF, 0x402A, {0x84, 0x2E, 0x93, 0x1D, 0x21, 0xC3, 0x8A, 0xE9}};
         constexpr guid event_ready_to_boot{0x7CE88FB3, 0x4BD7, 0x4679, {0x87, 0xA8, 0xA8, 0xD8, 0xDE, 0xE5, 0x0D, 0x2B}};
+        constexpr guid event_after_ready_to_boot{0x3A2A00AD, 0x98B9, 0x4CDF, {0xA4, 0x78, 0x70, 0x27, 0x77, 0xF1, 0xC1, 0x0B}};
     }
 
     // The name the specification gives a protocol or table, for the log.
     constexpr std::string_view known_name(const guid& id)
     {
-        constexpr std::array<std::pair<guid, std::string_view>, 50> names{{
+        constexpr std::array<std::pair<guid, std::string_view>, 67> names{{
             {guids::loaded_image, "LoadedImage"},
             {guids::loaded_image_device_path, "LoadedImageDevicePath"},
             {guids::device_path, "DevicePath"},
@@ -1402,6 +1581,17 @@ namespace sogen::uefi
             {guids::block_io, "BlockIo"},
             {guids::disk_io, "DiskIo"},
             {guids::simple_pointer, "SimplePointer"},
+            {guids::pxe_base_code, "PxeBaseCode"},
+            {guids::pxe_base_code_callback, "PxeBaseCodeCallback"},
+            {guids::udp4_binding, "Udp4ServiceBinding"},
+            {guids::udp4, "Udp4"},
+            {guids::tcp4_binding, "Tcp4ServiceBinding"},
+            {guids::tcp4, "Tcp4"},
+            {guids::dns4_binding, "Dns4ServiceBinding"},
+            {guids::dns4, "Dns4"},
+            {guids::http_binding, "HttpServiceBinding"},
+            {guids::http, "Http"},
+            {guids::ip4_config2, "Ip4Config2"},
             {guids::simple_network, "SimpleNetwork"},
             {guids::pci_io, "PciIo"},
             {guids::pci_root_bridge_io, "PciRootBridgeIo"},
@@ -1415,9 +1605,12 @@ namespace sogen::uefi
             {guids::graphics_output, "GraphicsOutput"},
             {guids::global_variable, "EfiGlobalVariable"},
             {guids::image_security_database, "ImageSecurityDatabase"},
+            {guids::acpi1_table, "AcpiTable10"},
             {guids::acpi_table, "Acpi20Table"},
             {guids::smbios_table, "SmbiosTable"},
             {guids::smbios3_table, "Smbios3Table"},
+            {guids::timestamp, "Timestamp"},
+            {guids::reset_notification, "ResetNotification"},
             {guids::rng, "Rng"},
             {guids::tcg2, "Tcg2"},
             {guids::tcg, "Tcg"},
@@ -1438,6 +1631,9 @@ namespace sogen::uefi
             {guids::unicode_collation2, "UnicodeCollation2"},
             {guids::security_arch, "SecurityArch"},
             {guids::security2_arch, "Security2Arch"},
+            {guids::pkcs7_verify, "Pkcs7Verify"},
+            {guids::hash2, "Hash2"},
+            {guids::hash2_service_binding, "Hash2ServiceBinding"},
             {guids::event_exit_boot_services, "EventExitBootServices"},
             {guids::event_virtual_address_change, "EventVirtualAddressChange"},
         }};

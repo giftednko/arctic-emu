@@ -142,6 +142,7 @@ namespace sogen
 
     void uefi_emulator::impl::set_display_mode(const uint32_t mode)
     {
+        this->forget_logo();
         const auto& [width, height] = display_modes.at(mode);
         this->display_mode = mode;
         this->write_mode_information(this->graphics_information, mode);
@@ -290,8 +291,9 @@ namespace sogen
         this->emu.write_memory(device_path, path.data(), path.size());
 
         // The display is a device of its own, and the console the firmware writes text to is on it.
-        uint64_t display{};
+        auto& display = this->display_handle;
         this->install_protocol(display, uefi::guids::device_path, device_path);
+        this->install_protocol(display, uefi::guids::simple_text_output, this->console_out);
         this->install_protocol(display, uefi::guids::graphics_output, this->graphics_protocol);
         const auto description = describe_display(this->settings.display);
         const auto description_place = this->allocate_firmware(description.size());

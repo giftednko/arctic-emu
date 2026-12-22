@@ -1,5 +1,7 @@
 #include "output_file.hpp"
 
+#include <posix_file_system.hpp>
+
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -14,7 +16,7 @@ namespace sogen
         this->stream_.open(this->unfinished_, std::ios::binary | std::ios::trunc);
         if (!this->stream_)
         {
-            throw std::runtime_error("Cannot write to " + this->file_.string());
+            throw std::runtime_error("Cannot write to " + utf8_path_string(this->file_));
         }
     }
 

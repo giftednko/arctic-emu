@@ -18,6 +18,7 @@ enum
 
     FLAG_TRAP = 1U << 8,
     FLAG_INTERRUPT = 1U << 9,
+    FLAG_RESUME = 1U << 16,
 
     ACTIVE = 0,
     HALTED = 1,
@@ -39,6 +40,7 @@ enum
     APIC_TIMER_COUNT = 0x380 / 4,
     APIC_TIMER_DIVIDE = 0x3E0 / 4,
     APIC_MASKED = 0x10000,
+    APIC_PERIODIC = 0x20000,
     APIC_TO_ITSELF = 1U << 18,
     APIC_NMI = 4U << 8,
 
@@ -272,6 +274,64 @@ static VOID check_monitor_trap(VMX_HOST* host)
                  L"first instruction of the handler");
 }
 
+static VOID repeating_guest(VMX_HOST* host, UINT32 pin, UINT64 rounds)
+{
+    // rep lodsb; vmcall
+    static const UINT8 reads[] = {0xF3, 0xAC, 0x0F, 0x01, 0xC1};
+    waiting_guest(host, reads, sizeof(reads), pin, 0, 0);
+    host->state[STATE_RCX] = rounds;
+    host->state[STATE_RSI] = 0x100000;
+}
+
+// What comes between two rounds of a repeated string instruction finds the resume flag set, so that a breakpoint on the
+// instruction is met once, however often it is interrupted (volume 3B, 17.3.1.1).
+static VOID check_repeated_string(VMX_HOST* host)
+{
+    enum
+    {
+        MANY = 0x10000000,
+        BREAKPOINT_0 = 0x402,
+    };
+
+    repeating_guest(host, PIN_INTERRUPTS, MANY);
+    begin_timer(SOON);
+    BOOLEAN right = enter_guest(host) == REASON_INTERRUPT && is_at(host, 0, ACTIVE) && host->state[STATE_RCX] < MANY &&
+                    host->state[STATE_RCX] != 0 && (field(VMCS_GUEST_RFLAGS) & FLAG_RESUME) != 0;
+    end_interrupt();
+    repeating_guest(host, 0, MANY);
+    __vmx_vmwrite(VMCS_GUEST_RFLAGS, 2 | FLAG_INTERRUPT);
+    begin_timer(SOON);
+    right = right && is_handling(host, enter_guest(host), TICK) && interrupted_at(host) == 0 && host->state[STATE_RCX] < MANY &&
+            host->state[STATE_RCX] != 0 && (((UINT64*)field(VMCS_GUEST_RSP))[2] & FLAG_RESUME) != 0;
+    end_interrupt();
+    check(right, L"an interrupt between two rounds of a repeated string instruction has the resume flag set in what is saved, by an exit "
+                 L"and on the stack of the guest's handler");
+
+    // Two steps: behind a round that is not the last, and behind the last.
+    repeating_guest(host, 0, 2);
+    __vmx_vmwrite(VMCS_EXCEPTIONS, 1U << 1);
+    __vmx_vmwrite(VMCS_GUEST_RFLAGS, 2 | FLAG_TRAP);
+    right = enter_guest(host) == REASON_EXCEPTION && is_at(host, 0, ACTIVE) && field(VMCS_GUEST_RFLAGS) == (2 | FLAG_TRAP | FLAG_RESUME);
+    right = right && enter_guest(host) == REASON_EXCEPTION && is_at(host, 2, ACTIVE) && field(VMCS_GUEST_RFLAGS) == (2 | FLAG_TRAP);
+
+    repeating_guest(host, PIN_INTERRUPTS, MANY);
+    __vmx_vmwrite(VMCS_EXCEPTIONS, 1U << 1);
+    __vmx_vmwrite(VMCS_ENTRY_CONTROLS, field(VMCS_ENTRY_CONTROLS) | ENTRY_LOAD_DEBUG);
+    __vmx_vmwrite(VMCS_GUEST_DR7, BREAKPOINT_0);
+    __writedr(0, (UINT64)host->guest);
+    right = right && enter_guest(host) == REASON_EXCEPTION && is_at(host, 0, ACTIVE) && host->state[STATE_RCX] == MANY &&
+            (field(VMCS_GUEST_RFLAGS) & FLAG_RESUME) == 0;
+    __vmx_vmwrite(VMCS_GUEST_RFLAGS, field(VMCS_GUEST_RFLAGS) | FLAG_RESUME);
+    begin_timer(SOON);
+    right = right && enter_guest(host) == REASON_INTERRUPT && host->state[STATE_RCX] < MANY;
+    end_interrupt();
+    host->state[STATE_RCX] = 2;
+    right = right && enter_guest(host) == REASON_VMCALL && is_at(host, 2, ACTIVE);
+    __writedr(0, 0);
+    check(right, L"so has a step behind any round but the last, and a breakpoint on the instruction is met once, although an interrupt "
+                 L"comes between its rounds");
+}
+
 static VOID check_pending_debug(VMX_HOST* host)
 {
     const UINT64 status = __readdr(6);
@@ -364,6 +424,54 @@ static VOID check_threshold(VMX_HOST* host)
     check(right, L"a guest that is entered with a task priority below the threshold is left before its first instruction");
 }
 
+// A handler that cannot begin: the exception comes for ever, with interrupts off and the stack of the task state segment,
+// and no instruction of the guest is ever run.
+static VOID check_faults_for_ever(VMX_HOST* host)
+{
+    enum
+    {
+        FIRST_STACK = 0x24,
+        BREAKPOINT = 0x401,
+        // What an exception pushes: from the end of the stack to the address it came at.
+        PUSHED_PLACE = 5,
+    };
+
+    const UINT64 nowhere = 0x7000000000ULL;
+    const UINT64 places[] = {nowhere, (UINT64)host->guest + HANDLERS + HANDLER_SIZE};
+    const UINT8 vectors[] = {14, 1};
+    UINT64* first_stack = (UINT64*)(host->task_base + FIRST_STACK);
+    UINT64* stack = (UINT64*)(host->guest + 0xF00);
+    *first_stack = (UINT64)stack;
+    __writedr(0, places[1]);
+
+    // The timer goes from here on, and its first interrupt is that of a guest that waits.
+    waiting_guest(host, g_halts, sizeof(g_halts), PIN_INTERRUPTS, 0, 0);
+    LOCAL_APIC[APIC_TIMER] = APIC_PERIODIC | TICK;
+    LOCAL_APIC[APIC_TIMER_COUNT] = SOON * 100;
+    BOOLEAN right = enter_guest(host) == REASON_INTERRUPT;
+    end_interrupt();
+    for (UINTN i = 0; i < 2; ++i)
+    {
+        waiting_guest(host, g_runs, sizeof(g_runs), PIN_INTERRUPTS, 0, 0);
+        __vmx_vmwrite(VMCS_ENTRY_CONTROLS, field(VMCS_ENTRY_CONTROLS) | ENTRY_LOAD_DEBUG);
+        set_gate(g_table, 14, (const UINT8*)nowhere, host->code_segment);
+        g_table[vectors[i] * 16 + 4] = 1;
+        __vmx_vmwrite(VMCS_GUEST_RIP, places[i]);
+        __vmx_vmwrite(VMCS_GUEST_DR7, vectors[i] == 1 ? BREAKPOINT : 0x400);
+        stack[-PUSHED_PLACE] = 0;
+        right = right && enter_guest(host) == REASON_INTERRUPT && field(VMCS_EXIT_INTERRUPTION) == (VALID | TICK) &&
+                field(VMCS_GUEST_RIP) == places[i] && stack[-PUSHED_PLACE] == places[i];
+        end_interrupt();
+        g_table[vectors[i] * 16 + 4] = 0;
+    }
+    LOCAL_APIC[APIC_TIMER] = APIC_MASKED;
+    LOCAL_APIC[APIC_TIMER_COUNT] = 0;
+    __writedr(0, 0);
+    *first_stack = 0;
+    check(right, L"an interrupt of the machine takes the processor out of a guest whose handler for a fault is a page that is not there, "
+                 L"or begins with a breakpoint");
+}
+
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 {
     // mov rax, rsp; push ss, rax, the flags, cs and the address of ret; iretq; ret
@@ -393,9 +501,11 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_shut_down(&host);
     check_order(&host);
     check_monitor_trap(&host);
+    check_repeated_string(&host);
     check_pending_debug(&host);
     check_end_of_nmi(&host);
     check_threshold(&host);
+    check_faults_for_ever(&host);
 
     LOCAL_APIC[APIC_TIMER] = APIC_MASKED;
     LOCAL_APIC[APIC_SPURIOUS] = spurious;

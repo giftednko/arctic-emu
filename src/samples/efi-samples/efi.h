@@ -230,7 +230,7 @@ typedef struct
     EFI_STATUS(EFIAPI* SetVariable)(CHAR16* VariableName, EFI_GUID* VendorGuid, UINT32 Attributes, UINTN DataSize, VOID* Data);
     EFI_STATUS(EFIAPI* GetNextHighMonotonicCount)(UINT32* HighCount);
     VOID(EFIAPI* ResetSystem)(UINT32 ResetType, EFI_STATUS ResetStatus, UINTN DataSize, const VOID* ResetData);
-    VOID* UpdateCapsule;
+    EFI_STATUS(EFIAPI* UpdateCapsule)(VOID** Capsules, UINTN CapsuleCount, EFI_PHYSICAL_ADDRESS ScatterGatherList);
     EFI_STATUS(EFIAPI* QueryCapsuleCapabilities)(VOID** Capsules, UINTN CapsuleCount, UINT64* MaximumCapsuleSize, UINT32* ResetType);
     EFI_STATUS(EFIAPI* QueryVariableInfo)(UINT32 Attributes, UINT64* MaximumVariableStorageSize, UINT64* RemainingVariableStorageSize,
                                           UINT64* MaximumVariableSize);
@@ -422,6 +422,8 @@ UINTN text_length(const CHAR16* text);
 BOOLEAN same_bytes(const VOID* a, const VOID* b, UINTN size);
 // The device path of a file that lies next to an image; text takes the file's path on the device.
 EFI_DEVICE_PATH_PROTOCOL* path_of_neighbour(EFI_LOADED_IMAGE_PROTOCOL* loaded, const CHAR16* name, CHAR16* text);
+// The size of a path without its end.
+UINTN device_path_size(const EFI_DEVICE_PATH_PROTOCOL* path);
 // The checks of the disk an image was started from; each answer goes to check.
 VOID check_disk(EFI_LOADED_IMAGE_PROTOCOL* loaded, VOID (*check)(BOOLEAN condition, const CHAR16* text));
 // The checks of the PCI bus and of the SATA controller that has the same disk.
@@ -433,6 +435,8 @@ VOID check_user_mode(VOID (*check)(BOOLEAN condition, const CHAR16* text));
 VOID check_display(VOID (*check)(BOOLEAN condition, const CHAR16* text));
 // The keyboard controller with its keyboard and its mouse; with `given`, also what is done at them meanwhile.
 VOID check_input(VOID (*check)(BOOLEAN condition, const CHAR16* text), BOOLEAN given);
+// What the configuration table has under an identifier.
+VOID* find_configuration_table(const EFI_GUID* id);
 // A description table of ACPI by its signature, from the extended system description table.
 const ACPI_TABLE_HEADER* find_description_table(const char* signature);
 // The checks of the processor's virtualization, with a small hypervisor. The caller has a handler on interrupt

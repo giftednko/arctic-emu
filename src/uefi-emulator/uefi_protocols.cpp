@@ -1,4 +1,5 @@
 #include "uefi_internal.hpp"
+#include "uefi_acpi.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -29,6 +30,16 @@ namespace sogen
         path.push_back(static_cast<uint8_t>(length & 0xFF));
         path.push_back(static_cast<uint8_t>(length >> 8));
         path.insert(path.end(), body.begin(), body.end());
+    }
+
+    std::vector<std::byte> uefi::file_path_node(const std::u16string_view file)
+    {
+        const std::u16string name{file};
+        std::vector<uint8_t> node{};
+        put_node(node, device_path::type_media, device_path::subtype_file_path,
+                 {reinterpret_cast<const uint8_t*>(name.c_str()), (name.size() + 1) * sizeof(char16_t)});
+        const auto bytes = std::as_bytes(std::span{node});
+        return {bytes.begin(), bytes.end()};
     }
 
     void uefi_emulator::impl::build_console()
@@ -209,6 +220,31 @@ namespace sogen
         this->install_protocol(in_handle, uefi::guids::simple_text_input_ex, extended_in);
         this->install_protocol(in_handle, uefi::guids::simple_pointer, pointer_in);
 
+        // The keyboard and the mouse are devices of their own beside the console that is made of them, on the bridge to the
+        // legacy devices: PciRoot(0x0)/Pci(0x1F,0x0)/Acpi(PNP0303,0x0) and Acpi(PNP0F13,0x0).
+        const auto add_device = [this](const std::string_view id) {
+            std::vector<uint8_t> path{};
+            constexpr std::array<uint8_t, 8> root{0xD0, 0x41, 0x03, 0x0A, 0x00, 0x00, 0x00, 0x00};
+            constexpr std::array<uint8_t, 2> bridge{0x00, 0x1F};
+            put_node(path, uefi::device_path::type_acpi, uefi::device_path::subtype_acpi, root);
+            put_node(path, uefi::device_path::type_hardware, uefi::device_path::subtype_pci, bridge);
+            std::vector<uint8_t> body{};
+            put_value<uint32_t>(body, uefi::aml::eisa_id(id));
+            put_value<uint32_t>(body, 0);
+            put_node(path, uefi::device_path::type_acpi, uefi::device_path::subtype_acpi, body);
+            put_node(path, uefi::device_path::type_end, uefi::device_path::subtype_end_entire, {});
+            const auto place = this->allocate_firmware(path.size());
+            this->emu.write_memory(place, path.data(), path.size());
+            uint64_t device{};
+            this->install_protocol(device, uefi::guids::device_path, place);
+            return device;
+        };
+        this->keyboard_handle = add_device("PNP0303");
+        this->install_protocol(this->keyboard_handle, uefi::guids::simple_text_input, this->console_in);
+        this->install_protocol(this->keyboard_handle, uefi::guids::simple_text_input_ex, extended_in);
+        auto mouse_handle = add_device("PNP0F13");
+        this->install_protocol(mouse_handle, uefi::guids::simple_pointer, pointer_in);
+
         this->write<uint64_t>(this->system_table + uefi::system_table::console_in_handle, in_handle);
         this->write<uint64_t>(this->system_table + uefi::system_table::con_in, this->console_in);
         this->write<uint64_t>(this->system_table + uefi::system_table::console_out_handle, out_handle);
@@ -217,39 +253,40 @@ namespace sogen
         this->write<uint64_t>(this->system_table + uefi::system_table::std_err, this->console_out);
     }
 
-    void uefi_emulator::impl::build_boot_device()
+    std::filesystem::path uefi::served_directory(const uefi_settings& settings)
     {
-        // The system partition is the directory given, or the one above the EFI directory the image lies in, or the
-        // image's own.
-        this->partition = this->settings.system_partition;
-        if (this->partition.empty())
+        auto directory = settings.system_partition;
+        if (directory.empty())
         {
-            const auto image = std::filesystem::absolute(this->settings.image);
-            this->partition = image.parent_path();
-            for (auto directory = image.parent_path(); directory.has_relative_path(); directory = directory.parent_path())
+            const auto own = std::filesystem::absolute(settings.image).parent_path();
+            directory = own;
+            for (auto above = own; above.has_relative_path(); above = above.parent_path())
             {
-                auto name = directory.filename().string();
-                std::ranges::transform(name, name.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (name == "efi")
+                if (uefi::same_name(above.filename().u16string(), u"EFI"))
                 {
-                    this->partition = directory.parent_path();
+                    directory = above.parent_path();
                     break;
                 }
             }
         }
         // A path from the partition goes up as far as the partition, which is known by its path: one way to write it.
-        this->partition = std::filesystem::absolute(this->partition).lexically_normal();
-        if (!this->partition.has_filename())
-        {
-            this->partition = this->partition.parent_path();
-        }
+        directory = std::filesystem::absolute(directory).lexically_normal();
+        return directory.has_filename() ? directory : directory.parent_path();
+    }
+
+    void uefi_emulator::impl::build_boot_device()
+    {
+        this->partition = uefi::served_directory(this->settings);
         this->settings.image = std::filesystem::absolute(this->settings.image).lexically_normal();
 
         constexpr uefi::guid partition_id{0x6A1B3C2D, 0x4E5F, 0x4A6B, {0x8C, 0x7D, 0x9E, 0x0F, 0x1A, 0x2B, 0x3C, 0x4D}};
-        this->disk = this->settings.disk_image.empty()
-                         ? std::make_unique<uefi::virtual_disk>(this->partition, partition_id, this->settings.data_partition,
-                                                                this->settings.disk_free_megabytes, this->settings.ntfs)
-                         : std::make_unique<uefi::virtual_disk>(this->settings.disk_image);
+        if (!this->disk)
+        {
+            this->disk = this->settings.disk_image.empty()
+                             ? std::make_unique<uefi::virtual_disk>(this->partition, partition_id, this->settings.data_partition,
+                                                                    this->settings.disk_free_megabytes, this->settings.ntfs)
+                             : std::make_unique<uefi::virtual_disk>(this->settings.disk_image);
+        }
 
         // PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)/HD(1,GPT,...): the first partition of a disk on the chipset's
         // SATA controller.
@@ -298,6 +335,6 @@ namespace sogen
         this->install_protocol(this->boot_device, uefi::guids::simple_file_system, this->boot_file_system);
         this->add_block_device(this->boot_device, uefi::virtual_disk::partition_start, this->disk->partition_sectors(), true);
         this->describe_partition();
-        this->log.info("UEFI: the system partition is %s\n", this->partition.string().c_str());
+        this->log.info("UEFI: the system partition is %s\n", utf8_path_string(this->partition).c_str());
     }
 }

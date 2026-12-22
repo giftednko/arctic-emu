@@ -221,8 +221,8 @@ namespace sogen::test
             GTEST_SKIP() << "The EFI samples are not built";
         }
 
-        // The test program is a small hypervisor too: with VMX on the Intel processor, where 11 of its answers are
-        // about that, and with SVM on the AMD processor, where 7 are.
+        // The test program is a small hypervisor too: with VMX on the Intel processor and with SVM on the AMD
+        // processor, and it has answers of its own about either.
         struct machine
         {
             x86_processor processor;
@@ -385,7 +385,7 @@ namespace sogen::test
 
         // The checks of the firmware and its machine hold with 64 MiB and with the 3 GiB that are the most, which
         // puts the devices' memory right behind the machine's own. The program finds all of it in the memory map, but
-        // for the hole of 384 KiB a PC has below its first megabyte.
+        // for the hole of 384 KiB a PC has below its first megabyte and the reserved page with the times of the start.
         constexpr uint64_t megabyte = 0x100000;
         for (const auto megabytes : {uint64_t{64}, uint64_t{3072}})
         {
@@ -401,7 +401,7 @@ namespace sogen::test
             const auto told = run_firmware(settings).console;
             char expected[64]{};
             (void)std::snprintf(expected, sizeof(expected), "0x%016llX bytes up to 0x%016llX",
-                                static_cast<unsigned long long>(megabytes * megabyte - 0x60000),
+                                static_cast<unsigned long long>(megabytes * megabyte - 0x61000),
                                 static_cast<unsigned long long>(megabytes * megabyte));
             EXPECT_NE(told.find(expected), std::string::npos) << expected << " in " << told;
         }
@@ -445,22 +445,23 @@ namespace sogen::test
             GTEST_SKIP() << "The EFI samples are not built";
         }
 
-        // The test program starts its child twice, from two copies in memory.
-        const auto plain = run_image("efi-test-app.efi");
-        ASSERT_EQ(plain.images.size(), 5U) << describe(plain);
+        // The test program starts its child twice, from two copies in memory, and is asked for nothing else here.
+        const std::u16string images = u"images";
+        const auto plain = run_image("efi-test-app.efi", false, {}, x86_processor::intel, {}, images);
+        ASSERT_GE(plain.images.size(), 3U) << describe(plain);
         EXPECT_TRUE(plain.watch_hits.empty());
         EXPECT_FALSE(plain.images[1].mapped);
 
         const auto first = plain.images[1].entry_point;
         const auto second = plain.images[2].entry_point;
-        const auto watched = run_image("efi-test-app.efi", false, {second, first});
+        const auto watched = run_image("efi-test-app.efi", false, {second, first}, x86_processor::intel, {}, images);
         EXPECT_EQ(watched.console, plain.console);
         EXPECT_EQ(watched.watch_hits, (std::vector<uint64_t>{first, second}));
 
         // By its name and an offset an image is watched wherever it is loaded: both copies of the child are.
         ASSERT_EQ(plain.images[1].name, plain.images[2].name);
         const auto named =
-            run_image("efi-test-app.efi", false, {}, x86_processor::intel, {{plain.images[1].name, first - plain.images[1].base}});
+            run_image("efi-test-app.efi", false, {}, x86_processor::intel, {{plain.images[1].name, first - plain.images[1].base}}, images);
         EXPECT_EQ(named.console, plain.console);
         EXPECT_EQ(named.watch_hits, (std::vector<uint64_t>{first, second}));
 
@@ -470,6 +471,7 @@ namespace sogen::test
         using condition = uefi_settings::watch_condition;
         const auto ended_at = [&](std::vector<condition> conditions) {
             auto ending = settings_for("efi-test-app.efi");
+            ending.load_options = images;
             ending.watched_places = {{plain.images[1].name, first - plain.images[1].base}};
             ending.stop_at_watch = true;
             ending.watch_if = std::move(conditions);
@@ -516,6 +518,7 @@ namespace sogen::test
 
         // Watched from an instruction on that the program never comes to, the places stay silent.
         auto settings = settings_for("efi-test-app.efi");
+        settings.load_options = images;
         settings.watched_addresses = {first, second};
         settings.watch_after = settings.instruction_limit;
         uefi_emulator late{create_x86_64_emulator(), std::move(settings), uefi_callbacks{.on_console = [](const std::string_view) {}}};
@@ -690,17 +693,60 @@ namespace sogen::test
 
             std::optional<std::vector<std::byte>> file(const std::vector<std::u16string>& path) const
             {
-                uint64_t record = root_record;
-                for (const auto& name : path)
+                const auto record = this->record_of(path);
+                return record ? std::optional{this->stream(this->record(*record), data, {})} : std::nullopt;
+            }
+
+            // Whom the access list of a file or a directory lets do everything with it, each as its authority and the numbers
+            // behind that, and whether the entry is for what is made in it later as well.
+            std::map<std::vector<uint32_t>, bool> let_in(const std::vector<std::u16string>& path) const
+            {
+                constexpr uint32_t standard_information = 0x10;
+                constexpr uint64_t record_of_security = 9;
+                constexpr uint32_t everything = 0x001F01FF;
+                const auto record = this->record_of(path);
+                if (!record)
                 {
-                    const auto found = this->find(record, name);
-                    if (!found)
-                    {
-                        return std::nullopt;
-                    }
-                    record = *found;
+                    return {};
                 }
-                return this->stream(this->record(record), data, {});
+                const auto number = value<uint32_t>(this->stream(this->record(*record), standard_information, {}), 0x34);
+                const auto descriptors = this->stream(this->record(record_of_security), data, u"$SDS");
+                std::map<std::vector<uint32_t>, bool> result{};
+                for (size_t at = 0; at + 0x14 <= descriptors.size() && value<uint32_t>(descriptors, at + 0x10) >= 0x14;)
+                {
+                    const auto size = value<uint32_t>(descriptors, at + 0x10);
+                    const auto descriptor = std::span{descriptors}.subspan(at + 0x14, size - 0x14);
+                    if (value<uint32_t>(descriptors, at + 4) == number)
+                    {
+                        const auto list = descriptor.subspan(value<uint32_t>(descriptor, 0x10));
+
+                        // The kernel (SeValidSecurityDescriptor) adds up the parts, so that owner and group must not lie in one
+                        // place; NTFS lets only the system and the administrators at a file whose descriptor it refuses.
+                        size_t parts = 0x14 + value<uint16_t>(list, 2);
+                        for (const auto who : {4, 8})
+                        {
+                            parts += 8 + 4 * static_cast<size_t>(descriptor[value<uint32_t>(descriptor, who) + 1]);
+                        }
+                        EXPECT_LE(parts, descriptor.size());
+                        size_t entry = 8;
+                        for (auto left = value<uint16_t>(list, 4); left != 0; --left)
+                        {
+                            std::vector<uint32_t> who{static_cast<uint32_t>(list[entry + 15])};
+                            for (size_t i = 0; i < static_cast<size_t>(list[entry + 9]); ++i)
+                            {
+                                who.push_back(value<uint32_t>(list, entry + 16 + 4 * i));
+                            }
+                            if (list[entry] == std::byte{} && value<uint32_t>(list, entry + 4) == everything)
+                            {
+                                result[who] = list[entry + 1] == std::byte{3};
+                            }
+                            entry += value<uint16_t>(list, entry + 2);
+                        }
+                        return result;
+                    }
+                    at += (size + 15) / 16 * 16;
+                }
+                return result;
             }
 
           private:
@@ -711,6 +757,21 @@ namespace sogen::test
             static constexpr uint32_t data = 0x80;
             static constexpr uint32_t index_root = 0x90;
             static constexpr uint32_t index_allocation = 0xA0;
+
+            std::optional<uint64_t> record_of(const std::vector<std::u16string>& path) const
+            {
+                uint64_t record = root_record;
+                for (const auto& name : path)
+                {
+                    const auto found = this->find(record, name);
+                    if (!found)
+                    {
+                        return std::nullopt;
+                    }
+                    record = *found;
+                }
+                return record;
+            }
 
             const uefi_emulator* firmware_{};
             bool is_ntfs_{};
@@ -980,6 +1041,18 @@ namespace sogen::test
             EXPECT_FALSE(volume.file({u"many", u"entry-1600.dat"}).has_value());
             EXPECT_FALSE(volume.file({u"many", u"a"}).has_value());
             EXPECT_FALSE(volume.file({u"nothing"}).has_value());
+
+            // Everyone, the system, the administrators, and the programs of all packages and of all restricted ones, whom an
+            // entry for everyone does not let in.
+            const auto all_let_in = [](const bool of_a_directory) {
+                return std::map<std::vector<uint32_t>, bool>{{{1, 0}, of_a_directory},
+                                                             {{5, 18}, of_a_directory},
+                                                             {{5, 32, 544}, of_a_directory},
+                                                             {{15, 2, 1}, of_a_directory},
+                                                             {{15, 2, 2}, of_a_directory}};
+            };
+            EXPECT_EQ(volume.let_in({u"small.txt"}), all_let_in(false));
+            EXPECT_EQ(volume.let_in({u"Deep", u"Deeper"}), all_let_in(true));
             EXPECT_TRUE(volume.whole());
         }
     }
@@ -999,7 +1072,7 @@ namespace sogen::test
         ASSERT_EQ(count_of(plain.console, "FAIL: "), 0U);
 
         auto settings = settings_for("efi-test-app.efi");
-        settings.power_button_at = 1;
+        settings.input = {{.at = 1, .what = uefi_input::kind::power}};
         std::string console{};
         uefi_emulator firmware{create_x86_64_emulator(), std::move(settings),
                                uefi_callbacks{.on_console = [&console](const std::string_view text) { console += text; }}};
@@ -1332,6 +1405,7 @@ namespace sogen::test
         EXPECT_EQ(parse_uefi_input("1 button-up left").what, stroke::button_up);
         EXPECT_EQ(parse_uefi_input("1 press f12").what, stroke::key_down);
         EXPECT_EQ(parse_uefi_input("1 release shift").what, stroke::key_up);
+        EXPECT_EQ(parse_uefi_input("1 power").what, stroke::power);
 
         EXPECT_EQ(parse_uefi_input("3s key f8").time, 3'000'000'000U);
         EXPECT_EQ(parse_uefi_input("1500ms key f8").time, 1'500'000'000U);
@@ -1339,7 +1413,7 @@ namespace sogen::test
 
         for (const auto* refused :
              {"s key a", "ms key a", "3m key a", "99999999999999s key a", "key a", "5", "5 dance", "5 key", "5 key nokey", "5 key a b",
-              "5 move 3", "5 move 3 x", "5 wheel", "5 wheel 1 2", "5 click fourth", "5 type caf\xC3\xA9"})
+              "5 move 3", "5 move 3 x", "5 wheel", "5 wheel 1 2", "5 click fourth", "5 power off", "5 type caf\xC3\xA9"})
         {
             EXPECT_THROW(parse_uefi_input(refused), std::runtime_error) << refused;
         }

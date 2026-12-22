@@ -4,6 +4,7 @@
 #include <array>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -13,6 +14,7 @@
 
 #include <uefi_emulator.hpp>
 #include <backend_selection.hpp>
+#include <posix_file_system.hpp>
 
 #include "machine_window.hpp"
 #include "output_file.hpp"
@@ -50,11 +52,18 @@ namespace sogen
             std::vector<std::string> watched{};
             std::optional<x86_processor> processor{};
             bool secure_boot{};
+            std::filesystem::path secure_boot_keys{};
+            std::filesystem::path boot_logo{};
+            std::filesystem::path variable_file{};
             bool data_partition{};
             bool ntfs{};
             bool network{};
+            std::filesystem::path network_files{};
+            bool network_boot{};
+            bool http_boot{};
             uint64_t disk_free_megabytes{};
             uint64_t power_button_at{};
+            uint64_t restarts{};
             std::vector<std::string> input{};
             bool window{};
             bool silent{};
@@ -128,7 +137,7 @@ namespace sogen
             {
                 return true;
             }
-            fprintf(stderr, "%s could not be written completely, and is not there\n", file.path().string().c_str());
+            fprintf(stderr, "%s could not be written completely, and is not there\n", utf8_path_string(file.path()).c_str());
             return false;
         }
 
@@ -176,6 +185,43 @@ namespace sogen
             }
         }
 
+        void describe_end(const uefi_emulator& firmware, const std::string& state = {})
+        {
+            printf("\n--- The boot program is over ---\n");
+            if (const auto status = firmware.exit_status())
+            {
+                printf("It ended with %s (0x%" PRIx64 ")\n", std::string{status_name(*status)}.c_str(), *status);
+            }
+            else
+            {
+                printf("It did not come to its end: %s\n", firmware.stop_reason().c_str());
+            }
+
+            if (!state.empty())
+            {
+                printf("The state of the machine is %s\n", state.c_str());
+            }
+
+            const auto screen = firmware.screen();
+            const auto lit = std::ranges::count_if(screen.pixels, [](const uint32_t pixel) { return pixel != 0; });
+            printf("The display has %u by %u pixels, %s\n", screen.width, screen.height,
+                   lit == 0 ? "all of them black" : (std::to_string(lit) + " of them not black").c_str());
+
+            printf("Images:\n");
+            for (const auto& image : firmware.images())
+            {
+                printf("  %s at 0x%" PRIx64 ", 0x%" PRIx64 " bytes%s%s\n", image.name.c_str(), image.base, image.size,
+                       image.started ? "" : ", not started", image.mapped ? ", put into memory by a program" : "");
+            }
+
+            const auto& observations = firmware.observations();
+            printf("What it did to the firmware and to other images%s\n", observations.empty() ? ": nothing" : ":");
+            for (const auto& observation : observations)
+            {
+                printf("  %s\n", observation.describe().c_str());
+            }
+        }
+
         // What the command line leaves open of the machine is as the state it goes on from has it.
         cli_options complete(cli_options options)
         {
@@ -186,6 +232,11 @@ namespace sogen
 
             constexpr uint64_t megabyte = 0x100000;
             const auto state = read_uefi_state_info(options.loaded_state);
+            if (options.save_state_at != 0 && options.save_state_at <= state.instructions)
+            {
+                throw std::runtime_error("--save-state-at is not behind the " + std::to_string(state.instructions) +
+                                         " instructions the machine goes on from");
+            }
             options.processor = options.processor ? options.processor : state.processor;
             options.memory_megabytes = options.memory_megabytes != 0 ? options.memory_megabytes : state.memory_size / megabyte;
             options.secure_boot |= state.secure_boot;
@@ -197,7 +248,58 @@ namespace sogen
             {
                 options.display = std::to_string(state.display.width) + "x" + std::to_string(state.display.height);
             }
+            if (options.load_options.empty())
+            {
+                std::ranges::transform(state.load_options, std::back_inserter(options.load_options),
+                                       [](const char16_t unit) { return static_cast<char>(unit); });
+            }
             return options;
+        }
+
+        // A state that could never be written, or that no machine could go on from, is known before the run.
+        void check_state_options(const cli_options& options, const uefi_settings& settings)
+        {
+            if (options.instruction_limit != 0 && options.save_state_at > options.instruction_limit)
+            {
+                throw std::runtime_error("--save-state-at is behind the " + std::to_string(options.instruction_limit) +
+                                         " instructions of --max-instructions, after which the run ends");
+            }
+            if (options.saved_state.empty() && options.loaded_state.empty())
+            {
+                return;
+            }
+            const std::array<std::pair<std::string_view, const std::filesystem::path&>, 6> files{{
+                {"--save-state", options.saved_state},
+                {"--load-state", options.loaded_state},
+                {"--dump-disk", options.disk_image},
+                {"--dump-memory", options.memory_image},
+                {"--dump-screen", options.screen_image},
+                {"--variables", options.variable_file},
+            }};
+            for (const auto& [option, file] : files)
+            {
+                if (is_on_uefi_disk(settings, file))
+                {
+                    throw std::runtime_error("The file of " + std::string{option} + ", " + utf8_path_string(file) +
+                                             ", is in the directory the machine's disk is made from. It would be on the disk, and a "
+                                             "state fits no other disk than its own: the file has to be in another directory");
+                }
+            }
+        }
+
+        // Why a run that is over has not written the state it was to write.
+        std::string reason_without_state(const uefi_emulator& firmware, const uint64_t save_state_at)
+        {
+            if (const auto reason = firmware.why_state_waits(); !reason.empty())
+            {
+                return "since " + std::string{reason};
+            }
+            if (save_state_at == 0)
+            {
+                return "since the program is over, and there is nothing to go on with";
+            }
+            return std::string{firmware.can_go_on() ? "since the run" : "since the program"} + " was over before the " +
+                   std::to_string(save_state_at) + " instructions of --save-state-at";
         }
 
         int run(const cli_options& given)
@@ -207,6 +309,9 @@ namespace sogen
             settings.image = options.image;
             settings.system_partition = options.system_partition;
             settings.secure_boot = options.secure_boot;
+            settings.secure_boot_keys = options.secure_boot_keys;
+            settings.boot_logo = options.boot_logo;
+            settings.variable_file = options.variable_file;
             if (!options.display.empty())
             {
                 settings.display = parse_uefi_display_size(options.display);
@@ -214,8 +319,14 @@ namespace sogen
             settings.data_partition = options.data_partition;
             settings.ntfs = options.ntfs;
             settings.network = options.network;
+            settings.network_files = options.network_files;
+            settings.network_boot = options.network_boot;
+            settings.http_boot = options.http_boot;
             settings.disk_free_megabytes = options.disk_free_megabytes;
-            settings.power_button_at = options.power_button_at;
+            if (options.power_button_at != 0)
+            {
+                settings.input.push_back({.at = options.power_button_at, .what = uefi_input::kind::power});
+            }
             for (const auto& action : options.input)
             {
                 settings.input.push_back(parse_uefi_input(action));
@@ -343,8 +454,9 @@ namespace sogen
                     if (running != nullptr)
                     {
                         auto file = options.screen_image;
-                        file.replace_filename(file.stem().string() + "-" + std::to_string(executed / options.screen_interval) +
-                                              file.extension().string());
+                        file.replace_filename(file.stem());
+                        file += "-" + std::to_string(executed / options.screen_interval);
+                        file += options.screen_image.extension();
                         output_file picture{file};
                         write_bitmap(picture, running->screen());
                         finish_output(picture);
@@ -352,14 +464,14 @@ namespace sogen
                 };
             }
 
-            std::string saved{"not saved: the program was over before the time for it"};
+            std::string saved{};
             bool is_saved = options.saved_state.empty();
             const auto save = [&](const uefi_emulator& machine) {
                 try
                 {
                     machine.save_state(options.saved_state);
-                    saved = "in " + options.saved_state.string();
                     is_saved = true;
+                    saved = "in " + utf8_path_string(options.saved_state);
                 }
                 catch (const std::exception& e)
                 {
@@ -378,7 +490,7 @@ namespace sogen
             if (options.window)
             {
                 constexpr uint64_t between_looks = 1'000'000;
-                window = std::make_unique<machine_window>("Arctic - " + options.image.filename().string());
+                window = std::make_unique<machine_window>("Arctic - " + utf8_path_string(options.image.filename()));
                 settings.poll_interval = between_looks;
                 settings.real_time = true;
                 callbacks.on_poll = [&window, &running] {
@@ -389,22 +501,46 @@ namespace sogen
                 };
             }
 
+            check_state_options(options, settings);
+            if (!options.saved_state.empty())
+            {
+                const output_file place{options.saved_state};
+            }
             auto disk_image = open_output(options.disk_image);
             auto memory_image = open_output(options.memory_image);
             auto screen_image = open_output(options.screen_image);
 
-            uefi_emulator firmware{create_x86_64_emulator(options.processor.value_or(x86_processor::intel)), std::move(settings),
-                                   std::move(callbacks)};
-            running = &firmware;
-            firmware.log.disable_output(options.silent);
+            const auto prepare = [&](uefi_emulator& machine) {
+                running = &machine;
+                machine.log.disable_output(options.silent);
+            };
+            const auto processor = options.processor.value_or(x86_processor::intel);
+            auto machine = std::make_unique<uefi_emulator>(create_x86_64_emulator(processor), std::move(settings), std::move(callbacks));
+            prepare(*machine);
             if (!options.loaded_state.empty())
             {
-                firmware.load_state(options.loaded_state);
+                machine->load_state(options.loaded_state);
             }
-            firmware.start();
-            if (!options.saved_state.empty() && options.save_state_at == 0 && firmware.can_go_on())
+            machine->start();
+            for (uint64_t restart = 0; restart < options.restarts && machine->was_reset(); ++restart)
             {
-                save(firmware);
+                describe_end(*machine);
+                printf("\n--- The machine starts again ---\n");
+                const auto remains = machine->take_remains();
+                running = nullptr;
+                machine.reset();
+                machine = std::make_unique<uefi_emulator>(create_x86_64_emulator(processor), remains);
+                prepare(*machine);
+                machine->start();
+            }
+            if (!options.saved_state.empty() && options.save_state_at == 0 && machine->can_go_on())
+            {
+                save(*machine);
+            }
+            const auto& firmware = *machine;
+            if (saved.empty() && !options.saved_state.empty())
+            {
+                saved = "not saved, " + reason_without_state(firmware, options.save_state_at);
             }
 
             bool complete = true;
@@ -414,7 +550,7 @@ namespace sogen
                 if (unreadable != 0)
                 {
                     fprintf(stderr, "%" PRIu64 " sectors of the disk could not be read from the files of the host, and are zeros in %s\n",
-                            unreadable, options.disk_image.string().c_str());
+                            unreadable, utf8_path_string(options.disk_image).c_str());
                 }
                 complete = finish_output(*disk_image) && unreadable == 0;
             }
@@ -429,47 +565,14 @@ namespace sogen
                 complete = finish_output(*memory_image) && complete;
             }
 
-            printf("\n--- The boot program is over ---\n");
-            if (const auto status = firmware.exit_status())
-            {
-                printf("It ended with %s (0x%" PRIx64 ")\n", std::string{status_name(*status)}.c_str(), *status);
-            }
-            else
-            {
-                printf("It did not come to its end: %s\n", firmware.stop_reason().c_str());
-            }
-
-            if (!options.saved_state.empty())
-            {
-                printf("The state of the machine is %s\n", saved.c_str());
-            }
-
-            const auto screen = firmware.screen();
-            const auto lit = std::ranges::count_if(screen.pixels, [](const uint32_t pixel) { return pixel != 0; });
-            printf("The display has %u by %u pixels, %s\n", screen.width, screen.height,
-                   lit == 0 ? "all of them black" : (std::to_string(lit) + " of them not black").c_str());
-
+            describe_end(firmware, saved);
             if (!options.memory_image.empty())
             {
                 constexpr uint64_t megabyte = 0x100000;
                 printf("The machine's memory, %" PRIu64 " MiB, is in %s; the processor's page tables are at 0x%" PRIx64 "%s\n",
-                       firmware.memory_size() / megabyte, options.memory_image.string().c_str(),
-                       firmware.emu().reg<uint64_t>(x86_register::cr3),
-                       firmware.emu().in_guest_mode() ? ", those of a hypervisor's guest" : "");
-            }
-
-            printf("Images:\n");
-            for (const auto& image : firmware.images())
-            {
-                printf("  %s at 0x%" PRIx64 ", 0x%" PRIx64 " bytes%s%s\n", image.name.c_str(), image.base, image.size,
-                       image.started ? "" : ", not started", image.mapped ? ", put into memory by a program" : "");
-            }
-
-            const auto& observations = firmware.observations();
-            printf("What it did to the firmware and to other images%s\n", observations.empty() ? ": nothing" : ":");
-            for (const auto& observation : observations)
-            {
-                printf("  %s\n", observation.describe().c_str());
+                       firmware.memory_size() / megabyte, utf8_path_string(options.memory_image).c_str(),
+                       machine->emu().reg<uint64_t>(x86_register::cr3),
+                       machine->emu().in_guest_mode() ? ", those of a hypervisor's guest" : "");
             }
 
             return complete && is_saved && firmware.exit_status().value_or(uefi::aborted) == uefi::success ? 0 : 1;
@@ -479,6 +582,8 @@ namespace sogen
     // Whether the command line names an EFI image, or asks for the firmware outright.
     bool is_uefi_command_line(const int argc, char** argv)
     {
+        CLI::App app{};
+        argv = app.ensure_utf8(argv);
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view argument{argv[i]};
@@ -487,7 +592,8 @@ namespace sogen
                 return true;
             }
 
-            if (!argument.starts_with("-") && (is_efi_image(argument) || is_windows_boot_application(argument)))
+            const auto file = path_from_utf8(argument);
+            if (!argument.starts_with("-") && (is_efi_image(file) || is_windows_boot_application(file)))
             {
                 return true;
             }
@@ -537,10 +643,24 @@ namespace sogen
                        "The make of the machine's processor: intel (default), which has VMX, or amd, which has SVM")
             ->transform(CLI::CheckedTransformer(
                 std::map<std::string, x86_processor>{{"intel", x86_processor::intel}, {"amd", x86_processor::amd}}, CLI::ignore_case));
-        app.add_flag("--secure-boot", options.secure_boot, "Report secure boot as enabled");
+        app.add_flag("--secure-boot", options.secure_boot, "Report secure boot as enabled; without keys no image is verified");
+        app.add_option("--secure-boot-keys", options.secure_boot_keys,
+                       "The directory with the keys and databases of secure boot to enrol: certificates and signature lists in files "
+                       "named after the variable they belong to (PK, KEK, db, dbx, dbt, dbr), as in db-example.crt; images are verified "
+                       "against them");
+        app.add_option("--boot-logo", options.boot_logo,
+                       "A bitmap (.bmp of 24 or 32 bits) that the firmware shows while the machine starts, and that a system finds in "
+                       "the firmware's tables: Windows leaves it on the display while it starts")
+            ->check(CLI::ExistingFile);
+        app.add_option("--variables", options.variable_file,
+                       "The file the firmware keeps its variables in that are not volatile: the boot order, the keys of secure boot and "
+                       "what a system stores; it is made if it is not there");
         app.add_option("--power-button", options.power_button_at,
                        "Press the machine's power button once the program has run for so many instructions: a system with "
                        "ACPI shuts itself down and switches the machine off, which ends the run");
+        app.add_option("--restarts", options.restarts,
+                       "Start the machine again when it is reset, up to so many times: from its disk and its variables as they are "
+                       "then, and by its boot options (default: a reset ends the run)");
         app.add_option("--display", options.display,
                        "The size the machine's display was made for and starts in, as in 1920x1080 (default: 1024x768)");
         app.add_flag("--window", options.window,
@@ -550,8 +670,8 @@ namespace sogen
         app.add_option("--input", options.input,
                        "Do something at the machine's keyboard or mouse once the program has run for so many instructions: "
                        "\"80000000000 key win+r\", \"81000000000 type notepad\", \"82000000000 move 40 -12\" (to the right and "
-                       "down), \"83000000000 click left\", \"84000000000 wheel -2\", and press, release, button-down and button-up "
-                       "for half a stroke; may be given more than once");
+                       "down), \"83000000000 click left\", \"84000000000 wheel -2\", press, release, button-down and button-up "
+                       "for half a stroke, and power for the machine's button; may be given more than once");
         app.add_option("--disk", options.disk_source,
                        "Serve this disk image, as --dump-disk wrote it, in place of a disk made from the directory");
         app.add_option("--disk-free", options.disk_free_megabytes,
@@ -562,6 +682,14 @@ namespace sogen
         app.add_flag("--network-card", options.network,
                      "Give the machine a network card, with a network behind it that the emulator plays: it hands out an address, knows "
                      "every name and takes connections for web pages, and nothing gets to a network of the host");
+        app.add_option("--network-files", options.network_files,
+                       "Hand out the files of this directory on that network, by TFTP and by HTTP (those of its directory with a "
+                       "server's name for that server, and the others for every one); the machine has the network card then")
+            ->check(CLI::ExistingDirectory);
+        app.add_flag("--network-boot", options.network_boot,
+                     "Start the machine from that network and not from its disk: it is told where the image is with its address, and "
+                     "loads it by TFTP, out of the image's directory where --network-files names no other");
+        app.add_flag("--http-boot", options.http_boot, "The same by HTTP: the machine is told the address of a page, and loads that");
         app.add_flag("--data-partition", options.data_partition,
                      "Make the disk's partition one of basic data, as on a removable drive, and no EFI system partition");
         app.add_option("--dump-disk", options.disk_image, "Write the disk the firmware serves to a file when the program is over");

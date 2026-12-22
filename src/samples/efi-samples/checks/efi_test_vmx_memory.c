@@ -23,6 +23,7 @@ enum
     PAGE_PAE_DIRECTORIES,
     PAGE_TARGET = PAGE_PAE_DIRECTORIES + 4,
     PAGE_NEXT,
+    PAGE_VIRTUAL_APIC,
     BLOCK_PAGES,
 
     LEVEL_POINTERS = 1,
@@ -622,6 +623,70 @@ static VOID check_apic_page(VMX_HOST* host)
                  L"a fetch, the delivery of an event, or a walk through its page tables");
 }
 
+// Without virtualization of the APIC's registers an access is the virtual APIC's where it begins with the first byte of
+// a register: a read that of the task priority, and a write with virtual interrupts also those that end and send one.
+static VOID check_virtual_registers(VMX_HOST* host)
+{
+    enum
+    {
+        TASK_PRIORITY = 0x80,
+        END_OF_INTERRUPT = 0xB0,
+        COMMAND = 0x300,
+        KIND_WRITE = 1 << 12,
+        INTERRUPTS = SECONDARY_VIRTUAL_INTERRUPTS,
+    };
+
+    // mov al, [rcx]; vmcall - mov eax, [rcx]; vmcall - mov [rcx], al; vmcall - mov [rcx], eax; vmcall
+    static const UINT8 codes[][5] = {
+        {0x8A, 0x01, 0x0F, 0x01, 0xC1}, {0x8B, 0x01, 0x0F, 0x01, 0xC1}, {0x88, 0x01, 0x0F, 0x01, 0xC1}, {0x89, 0x01, 0x0F, 0x01, 0xC1}};
+
+    static const struct
+    {
+        UINT8 code;
+        UINT32 offset;
+        UINT32 processor_2;
+        UINT32 reason;
+    } accesses[] = {
+        {0, TASK_PRIORITY, 0, REASON_VMCALL},          {0, TASK_PRIORITY + 1, 0, REASON_APIC_ACCESS},
+        {1, TASK_PRIORITY, INTERRUPTS, REASON_VMCALL}, {1, END_OF_INTERRUPT, INTERRUPTS, REASON_APIC_ACCESS},
+        {1, COMMAND, INTERRUPTS, REASON_APIC_ACCESS},  {2, TASK_PRIORITY, 0, REASON_VMCALL},
+        {2, TASK_PRIORITY + 1, 0, REASON_APIC_ACCESS}, {2, COMMAND + 1, INTERRUPTS, REASON_APIC_ACCESS},
+        {3, END_OF_INTERRUPT, 0, REASON_APIC_ACCESS},  {3, END_OF_INTERRUPT, INTERRUPTS, REASON_VMCALL},
+        {3, COMMAND, INTERRUPTS, REASON_APIC_WRITE},
+    };
+
+    const UINT64 target = (UINT64)page_at(PAGE_TARGET);
+    UINT8* registers = page_at(PAGE_VIRTUAL_APIC);
+    BOOLEAN right = TRUE;
+    for (UINTN i = 0; i < sizeof(accesses) / sizeof(accesses[0]); ++i)
+    {
+        const BOOLEAN writes = accesses[i].code >= 2;
+        memory_guest(host, codes[accesses[i].code], sizeof(codes[0]), SECONDARY_APIC_ACCESSES | accesses[i].processor_2);
+        __vmx_vmwrite(VMCS_PIN, field(VMCS_PIN) | PIN_INTERRUPTS);
+        __vmx_vmwrite(VMCS_PROCESSOR, field(VMCS_PROCESSOR) | PROCESSOR_TPR_SHADOW);
+        __vmx_vmwrite(VMCS_APIC_ACCESS, target);
+        __vmx_vmwrite(VMCS_VIRTUAL_APIC, (UINT64)registers);
+        g_system->BootServices->SetMem(registers, 0x1000, 0);
+        *(UINT32*)(registers + TASK_PRIORITY) = 0x20;
+        host->state[STATE_RAX] = 0x40;
+        host->state[STATE_RCX] = target + accesses[i].offset;
+        const UINT32 reason = run_guest(host);
+        right = right && reason == accesses[i].reason;
+        if (reason == REASON_APIC_ACCESS)
+        {
+            right = right && field(VMCS_EXIT_QUALIFICATION) == (accesses[i].offset | (writes ? KIND_WRITE : 0U)) &&
+                    host->state[STATE_RAX] == 0x40;
+        }
+        else if (accesses[i].offset == TASK_PRIORITY)
+        {
+            right = right && *(UINT32*)(registers + TASK_PRIORITY) == (writes ? 0x40U : 0x20U) &&
+                    host->state[STATE_RAX] == (writes ? 0x40U : 0x20U);
+        }
+    }
+    check(right, L"where the hypervisor does not virtualize the APIC's registers a read is the virtual APIC's at the task priority alone, "
+                 L"a write with virtual interrupts also where they are ended and sent, and both only at the register's first byte");
+}
+
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 {
     // invept rcx, [rdx]; pushfq; pop rax; ret
@@ -661,6 +726,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_modes(&host);
     check_pae(&host);
     check_apic_page(&host);
+    check_virtual_registers(&host);
 
     __writemsr(EFER, efer);
     _enable();

@@ -15,4 +15,13 @@ namespace sogen::test
             expect_all_passed(run_image("efi-test-runtime.efi", false, {}, processor), 9);
         }
     }
+
+    TEST(RuntimeTest, ADriverOfTheRuntimeGoesWithTheServices)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        expect_all_passed(run_image("efi-test-runtime-driver.efi"), 5);
+    }
 }

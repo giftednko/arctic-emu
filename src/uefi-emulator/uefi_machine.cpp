@@ -1,5 +1,6 @@
 #include "uefi_internal.hpp"
 #include "uefi_network_card.hpp"
+#include "uefi_network_files.hpp"
 
 // The devices of the machine that keep to a file of their own (uefi_device.hpp), and what those of them that are functions
 // of the PCI bus have there: a configuration space, windows of registers a program can move, and an interrupt pin.
@@ -328,6 +329,29 @@ namespace sogen
         this->unanswered[address] = size;
     }
 
+    void uefi_emulator::impl::settle_network()
+    {
+        auto& shared = this->settings.network_files;
+        const auto boots = this->settings.network_boot || this->settings.http_boot;
+        this->settings.network_boot = boots;
+        const auto image = std::filesystem::absolute(this->settings.image).lexically_normal();
+        if (boots && shared.empty())
+        {
+            shared = image.parent_path();
+        }
+        if (!shared.empty())
+        {
+            shared = std::filesystem::absolute(shared).lexically_normal();
+            this->settings.network = true;
+        }
+        const auto inside = image.lexically_relative(shared);
+        if (boots && (inside.empty() || *inside.begin() == ".."))
+        {
+            throw std::runtime_error(utf8_path_string(image) + " is not among the files the network hands out, " +
+                                     utf8_path_string(shared));
+        }
+    }
+
     void uefi_emulator::impl::add_devices()
     {
         if (this->settings.network)
@@ -339,8 +363,25 @@ namespace sogen
                         const auto time = this->started.time_since_epoch() + std::chrono::nanoseconds{now};
                         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(time).count());
                     },
-                .page = uefi::known_page,
+                .page =
+                    [files = this->settings.network_files](const std::string_view server, const std::string_view path) {
+                        auto page = uefi::page_of(files, server, path);
+                        return page ? page : uefi::known_page(server, path);
+                    },
             };
+            if (!this->settings.network_files.empty())
+            {
+                network.file = [files = this->settings.network_files](const std::string_view path) {
+                    return uefi::read_shared_file(files, path);
+                };
+            }
+            if (this->settings.network_boot)
+            {
+                network.boot_file = std::filesystem::absolute(this->settings.image)
+                                        .lexically_normal()
+                                        .lexically_relative(this->settings.network_files)
+                                        .generic_string();
+            }
             this->add_device(std::make_unique<network_card>(this->connect_pci_device(network_card::pci_device, 0), std::move(network)));
         }
     }

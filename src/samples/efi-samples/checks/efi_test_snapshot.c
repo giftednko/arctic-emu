@@ -12,15 +12,30 @@ static EFI_GUID g_image_path = {0xBC62157E, 0x3E33, 0x4FEC, {0x99, 0x20, 0x2D, 0
 static EFI_GUID g_loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
 static EFI_GUID g_file_system = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
 static EFI_GUID g_random_numbers = {0x3152BCA5, 0xEADE, 0x433D, {0x86, 0x2E, 0xC0, 0x1C, 0xDC, 0x29, 0x1F, 0x44}};
+static EFI_GUID g_reset_notification = {0x9DA34AE0, 0xEAF9, 0x4BBF, {0x8E, 0xC3, 0xFD, 0x60, 0x22, 0x6C, 0x44, 0xBE}};
+
+static EFI_GUID g_lent_id = {0x6E1B52C7, 0x40D3, 0x4A9A, {0x8F, 0x15, 0x3B, 0x7C, 0x60, 0xD2, 0x91, 0x4E}};
+static EFI_GUID g_awaited_id = {0x6E1B52C8, 0x40D3, 0x4A9A, {0x8F, 0x15, 0x3B, 0x7C, 0x60, 0xD2, 0x91, 0x4E}};
 
 #define LOCAL_APIC  ((volatile UINT32*)0xFEE00000ULL)
+#define IO_APIC     ((volatile UINT32*)0xFEC00000ULL)
+#define EVENT_TIMER ((volatile UINT32*)0xFED00000ULL)
 #define USER_BASE   0x8000000000ULL
 #define CHILD_ENDED 0x1234
 
 enum
 {
     TIMER_VECTOR = 0x40,
+    LEVEL_VECTOR = 0x41,
     USER_GATE = 0x62,
+    KEYBOARD_LINE = 1,
+    KEYBOARD_BYTE = 0x5A,
+    LINE_IS_MASKED = 0x10000,
+    LINE_IS_LEVEL = 0x8000,
+    LINE_WAS_SEEN = 0x4000,
+    MODE_OF_TEXT = 2,
+    RESET_IS_COLD = 2,
+    OPEN_BY_DRIVER = 0x10,
     TIMER_PERIOD = 2500,
     PAGES = 32,
 };
@@ -48,12 +63,32 @@ typedef struct
     EFI_STATUS(EFIAPI* GetRNG)(VOID* This, const EFI_GUID* algorithm, UINTN length, UINT8* value);
 } RANDOM_NUMBERS;
 
+typedef VOID(EFIAPI* RESET_FUNCTION)(UINT32 type, EFI_STATUS status, UINTN size, VOID* data);
+
+typedef struct RESET_NOTIFICATION
+{
+    EFI_STATUS(EFIAPI* Register)(struct RESET_NOTIFICATION* This, RESET_FUNCTION function);
+    EFI_STATUS(EFIAPI* Unregister)(struct RESET_NOTIFICATION* This, RESET_FUNCTION function);
+} RESET_NOTIFICATION;
+
 // What the firmware never says twice.
 typedef struct
 {
     UINT64 count;
     UINT64 random;
 } NUMBERS;
+
+typedef EFI_STATUS(EFIAPI* OPEN)(EFI_HANDLE handle, EFI_GUID* protocol, VOID** interface, EFI_HANDLE agent, EFI_HANDLE controller,
+                                 UINT32 how);
+
+// What a program leaves with the firmware and the devices, and comes back for much later.
+typedef struct
+{
+    EFI_HANDLE lent;
+    EFI_EVENT arrival;
+    VOID* registration;
+    RESET_NOTIFICATION* resets;
+} BELONGINGS;
 
 typedef struct
 {
@@ -71,6 +106,7 @@ static volatile UINTN g_interrupts;
 static volatile UINT64 g_places;
 static volatile UINT64 g_held_place;
 static volatile UINTN g_too_early;
+static volatile UINTN g_levels;
 static volatile UINTN g_non_maskable;
 static volatile UINTN g_nested;
 static volatile UINTN g_marks;
@@ -93,6 +129,14 @@ static VOID EFIAPI on_timer(UINT64* frame)
     ++g_interrupts;
     g_places = _rotl64(g_places, 5) ^ frame[0];
     g_too_early += frame[0] == g_held_place ? 1 : 0;
+    LOCAL_APIC[0xB0 / 4] = 0;
+}
+
+// The keyboard's controller holds its line until the byte that waits is read.
+static VOID EFIAPI on_level(UINT64* frame)
+{
+    (VOID) frame;
+    g_levels = g_levels * 0x100 + __inbyte(0x60);
     LOCAL_APIC[0xB0 / 4] = 0;
 }
 
@@ -131,6 +175,11 @@ static VOID EFIAPI on_user_gate(UINT64* frame)
     frame[1] = g_ring0_code;
     frame[3] = g_ring0_stack;
     frame[4] = g_ring0_data;
+}
+
+static VOID EFIAPI on_debug_service(UINT64* frame)
+{
+    (VOID) frame;
 }
 
 static VOID EFIAPI on_event(EFI_EVENT event, VOID* context)
@@ -215,6 +264,12 @@ static VOID make_world(WORLD* world, UINT8* pages)
     next = make_handler(handler, on_debug, FALSE);
     set_gate(world->interrupt_table, 1, handler, world->code_segment);
     handler = next;
+    next = make_handler(handler, on_level, FALSE);
+    set_gate(world->interrupt_table, LEVEL_VECTOR, handler, world->code_segment);
+    handler = next;
+    next = make_handler(handler, on_debug_service, FALSE);
+    set_gate(world->interrupt_table, 0x2D, handler, world->code_segment);
+    handler = next;
     make_handler(handler, on_user_gate, FALSE);
     set_gate(world->interrupt_table, USER_GATE, handler, world->code_segment);
     world->interrupt_table[USER_GATE * 16 + 5] = 0xEE;
@@ -258,6 +313,120 @@ static BOOLEAN same(const UINT8* one, const UINT8* other, UINTN size)
         }
     }
     return TRUE;
+}
+
+// The two halves of a register of the event timer are one write where the same instruction writes both.
+static __declspec(noinline) VOID write_half(UINTN offset, UINT32 value)
+{
+    EVENT_TIMER[offset / 4] = value;
+}
+
+static UINT32 route_line(UINT32 line, UINT32 entry)
+{
+    IO_APIC[0] = 0x10 + line * 2;
+    IO_APIC[4] = entry;
+    return IO_APIC[4];
+}
+
+static VOID check_held_line(VOID)
+{
+    route_line(KEYBOARD_LINE, LINE_IS_MASKED | LINE_IS_LEVEL | LEVEL_VECTOR);
+    __outbyte(0x64, 0x20);
+    const UINT8 before = __inbyte(0x60);
+    __outbyte(0x64, 0x60);
+    __outbyte(0x60, (UINT8)(before | 1));
+    __outbyte(0x64, 0xD2);
+    __outbyte(0x60, KEYBOARD_BYTE);
+    spin(2000);
+
+    _disable();
+    const UINT32 waiting = route_line(KEYBOARD_LINE, LINE_IS_LEVEL | LEVEL_VECTOR);
+    _enable();
+    spin(10);
+    _disable();
+    const UINT32 over = route_line(KEYBOARD_LINE, LINE_IS_MASKED | LINE_IS_LEVEL | LEVEL_VECTOR);
+    __outbyte(0x64, 0x60);
+    __outbyte(0x60, before);
+    check((waiting & LINE_WAS_SEEN) != 0 && (over & LINE_WAS_SEEN) == 0 && g_levels == KEYBOARD_BYTE,
+          L"a line that a device holds is seen once somebody listens to it, and is let go when the device was served");
+}
+
+// The headers of the program lie once more behind its code, and a debugger is told of an image there, as a system of the NT
+// kind tells it.
+static VOID tell_of_an_image(const WORLD* world, const EFI_LOADED_IMAGE_PROTOCOL* loaded)
+{
+    // mov eax, 3; mov rdx, rcx; int 0x2D; ret
+    static const UINT8 tells[] = {0xB8, 0x03, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xD1, 0xCD, 0x2D, 0xC3};
+    VOID(EFIAPI * tell)(UINT8**) = (VOID(EFIAPI*)(UINT8**))put_code(world, 0x700, tells, sizeof(tells));
+    UINT8* copy = world->pages + 0x17000;
+    g_system->BootServices->CopyMem(copy, loaded->ImageBase, 0x1000);
+    tell(&copy);
+}
+
+static VOID EFIAPI hear_of_a_reset(UINT32 type, EFI_STATUS status, UINTN size, VOID* data)
+{
+    (void)type, (void)status, (void)size, (void)data;
+}
+
+static VOID leave_belongings(EFI_HANDLE image, BELONGINGS* own)
+{
+    EFI_BOOT_SERVICES* boot = g_system->BootServices;
+    static UINT32 lent = 0x4C454E54;
+    VOID* interface = NULL;
+    own->lent = NULL;
+    boot->InstallProtocolInterface(&own->lent, &g_lent_id, 0, &lent);
+    ((OPEN)boot->OpenProtocol)(own->lent, &g_lent_id, &interface, image, own->lent, OPEN_BY_DRIVER);
+    boot->CreateEvent(0, 0, NULL, NULL, &own->arrival);
+    boot->RegisterProtocolNotify(&g_awaited_id, own->arrival, &own->registration);
+    boot->InstallConfigurationTable(&g_lent_id, &lent);
+    boot->LocateProtocol(&g_reset_notification, NULL, (VOID**)&own->resets);
+    own->resets->Register(own->resets, hear_of_a_reset);
+    g_system->ConOut->SetMode(g_system->ConOut, MODE_OF_TEXT);
+    __outbyte(0xCF9, RESET_IS_COLD);
+
+    // A periodic timer has half of what it is to be told: once it is there the next match and the period are both of it.
+    EVENT_TIMER[0x100 / 4] = 0x48;
+    write_half(0x108, 0xFFFF0000);
+}
+
+static VOID look_for_belongings(EFI_HANDLE image, const BELONGINGS* own)
+{
+    EFI_BOOT_SERVICES* boot = g_system->BootServices;
+    VOID* interface = NULL;
+    EFI_HANDLE found = NULL;
+    EFI_HANDLE arrived = NULL;
+    UINTN size = sizeof(found);
+    const EFI_STATUS open = ((OPEN)boot->OpenProtocol)(own->lent, &g_lent_id, &interface, image, own->lent, OPEN_BY_DRIVER);
+    const EFI_STATUS removed = boot->UninstallProtocolInterface(own->lent, &g_lent_id, (VOID*)&g_lent_id);
+    const EFI_STATUS early = boot->CheckEvent(own->arrival);
+    boot->InstallProtocolInterface(&arrived, &g_awaited_id, 0, NULL);
+    const EFI_STATUS told = boot->CheckEvent(own->arrival);
+    const EFI_STATUS located = boot->LocateHandle(ByRegisterNotify, NULL, own->registration, &size, &found);
+    check(open == EFI_ALREADY_STARTED && removed == EFI_NOT_FOUND && early == EFI_NOT_READY && told == EFI_SUCCESS &&
+              located == EFI_SUCCESS && found == arrived,
+          L"the firmware knows who opened an interface, and tells of the protocol that was waited for");
+
+    const EFI_CONFIGURATION_TABLE* tables = (const EFI_CONFIGURATION_TABLE*)g_system->ConfigurationTable;
+    const UINTN before = g_system->NumberOfTableEntries;
+    const BOOLEAN last = before != 0 && same((const UINT8*)&tables[before - 1].VendorGuid, (const UINT8*)&g_lent_id, sizeof(g_lent_id));
+    boot->InstallConfigurationTable(&g_awaited_id, (VOID*)&g_awaited_id);
+    check(last && g_system->NumberOfTableEntries == before + 1, L"a table of the program's is still among the firmware's, and one more is");
+
+    check(own->resets->Register(own->resets, hear_of_a_reset) == EFI_ALREADY_STARTED &&
+              own->resets->Unregister(own->resets, hear_of_a_reset) == EFI_SUCCESS,
+          L"a function that is to hear of a reset is still registered");
+
+    UINTN columns = 0;
+    UINTN rows = 0;
+    g_system->ConOut->QueryMode(g_system->ConOut, MODE_OF_TEXT, &columns, &rows);
+    const INT32 row = g_system->ConOut->Mode->CursorRow;
+    const EFI_STATUS to_the_end = g_system->ConOut->SetCursorPosition(g_system->ConOut, columns - 1, row);
+    g_system->ConOut->SetCursorPosition(g_system->ConOut, 0, row);
+    check(columns > 80 && to_the_end == EFI_SUCCESS, L"the text has the size it was given");
+
+    write_half(0x10C, 0x12);
+    check(EVENT_TIMER[0x108 / 4] == 0xFFFF0000 && EVENT_TIMER[0x10C / 4] == 0x12 && __inbyte(0xCF9) == RESET_IS_COLD,
+          L"the devices have what they were told, and half a write is made whole");
 }
 
 static VOID check_floating_point(const WORLD* world)
@@ -618,13 +787,13 @@ static EFI_STATUS EFIAPI read_nothing(EFI_FILE_PROTOCOL* root, UINTN* size, VOID
 }
 
 // Nothing but a person ends this wait.
-static VOID wait_for_a_key(void)
+static VOID wait_for_a_key(CHAR16 character)
 {
     TEXT_INPUT* console = (TEXT_INPUT*)g_system->ConIn;
     UINT16 key[2] = {0, 0};
     UINTN index = 1;
     const EFI_STATUS waited = g_system->BootServices->WaitForEvent(1, &console->WaitForKey, &index);
-    check(waited == EFI_SUCCESS && index == 0 && console->ReadKeyStroke(console, key) == EFI_SUCCESS && key[1] == L'x',
+    check(waited == EFI_SUCCESS && index == 0 && console->ReadKeyStroke(console, key) == EFI_SUCCESS && key[1] == character,
           L"a wait for a key ends with the key");
 }
 
@@ -633,8 +802,20 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     const CHAR16* options = (const CHAR16*)loaded->LoadOptions;
     if (loaded->LoadOptionsSize != 0 && options[0] == L'k')
     {
-        wait_for_a_key();
+        for (const CHAR16* character = options + 1; *character != 0; ++character)
+        {
+            wait_for_a_key(*character);
+        }
         return;
+    }
+    if (loaded->LoadOptionsSize != 0 && options[0] == L'h')
+    {
+        // Only the firmware's clock wakes it, and that is nothing to go on for.
+        _enable();
+        for (;;)
+        {
+            __halt();
+        }
     }
     if (loaded->LoadOptionsSize != 0)
     {
@@ -653,7 +834,11 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     g_system->BootServices->SetMem((VOID*)pages, PAGES * 0x1000, 0);
     WORLD world;
     make_world(&world, (UINT8*)pages);
+    BELONGINGS own;
+    leave_belongings(image, &own);
+    tell_of_an_image(&world, loaded);
     check_interrupts(&world);
+    check_held_line();
     check_floating_point(&world);
     check_breakpoint(&world);
     check_ring3(&world);
@@ -673,6 +858,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     }
     _enable();
     check_calls(image);
+    look_for_belongings(image, &own);
 
     const NUMBERS last = next_numbers();
     check(first.random != 0 && last.random != 0 && first.random != last.random && last.count == first.count + 1,

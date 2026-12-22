@@ -20,22 +20,22 @@ namespace sogen::test
 
     TEST(VmxTest, AnEntryChecksWhatTheManualNames)
     {
-        expect_vmx_checks("efi-test-vmx-entry.efi", 14);
+        expect_vmx_checks("efi-test-vmx-entry.efi", 15);
     }
 
     TEST(VmxTest, AnExitSaysWhatTheManualNames)
     {
-        expect_vmx_checks("efi-test-vmx-exits.efi", 21);
+        expect_vmx_checks("efi-test-vmx-exits.efi", 22);
     }
 
     TEST(VmxTest, AGuestThatWaitsIsWokenByWhatTheManualNames)
     {
-        expect_vmx_checks("efi-test-vmx-waiting.efi", 13);
+        expect_vmx_checks("efi-test-vmx-waiting.efi", 16);
     }
 
     TEST(VmxTest, AGuestsMemoryIsWhatItsHostAllows)
     {
-        expect_vmx_checks("efi-test-vmx-memory.efi", 16);
+        expect_vmx_checks("efi-test-vmx-memory.efi", 17);
     }
 
     TEST(VmxTest, TheInstructionsOfAHostRefuseWhatTheManualNames)

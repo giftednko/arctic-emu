@@ -34,6 +34,9 @@ namespace sogen
             button_up,
             // The wheel turned by so many notches, away from the hand for a number above zero.
             wheel,
+            // The machine's power button pressed: a system that has ACPI shuts itself down at that, writes what it holds to
+            // its disk, and switches the machine off, which ends the run.
+            power,
         };
 
         // The number of instructions the program has run for when this is done, or the machine's time since it began, in
@@ -45,11 +48,14 @@ namespace sogen
         std::string keys{};
         int32_t x{};
         int32_t y{};
+
+        bool operator==(const uefi_input&) const = default;
     };
 
     // An input as a command line has it: the number of instructions, or the time as "3s" or "1500ms", what is done, and with what -
     // "80000000000 key win+r", "81000000000 type notepad", "82000000000 move 40 -12", "83000000000 click left", "84000000000 wheel -2", and
-    // press, release, button-down and button-up for one half of a stroke. Throws for what it cannot read.
+    // press, release, button-down and button-up for one half of a stroke, and power for the machine's button. Throws for what it cannot
+    // read.
     uefi_input parse_uefi_input(std::string_view text);
 
     // A size of the machine's display in pixels, and one as a command line has it: "1920x1080". Throws for what is none, or none
@@ -72,7 +78,14 @@ namespace sogen
         // from. Empty: the directory above the EFI directory in the image's path, or else the image's directory.
         std::filesystem::path system_partition{};
         std::u16string load_options{};
+        // Secure boot is reported as on. Without keys nothing is behind that: no image is verified.
         bool secure_boot{};
+        // A directory of the host with the keys and databases of secure boot, which are enrolled where the machine has none
+        // yet. With a platform key among them images are verified.
+        std::filesystem::path secure_boot_keys{};
+        // A file the variables that are not volatile are read from, if it is there, and written to when they change. Without
+        // it they last as long as the run.
+        std::filesystem::path variable_file{};
         // The disk's partition is one of basic data, as on a removable drive, and no EFI system partition. A
         // system has rules of its own for an EFI system partition - Windows keeps it to the system and to the
         // administrators - that a system which lives on the partition trips over.
@@ -86,12 +99,22 @@ namespace sogen
         // The machine has a network card, with a network at its other end that is played by the emulator: nothing of what a
         // program sends or asks for gets to one of the host.
         bool network{};
+        // A directory whose files the servers of that network hand out: by TFTP by their path in it, and by HTTP the same way,
+        // where it has no directory with the server's name for them. Nothing in it is written to.
+        std::filesystem::path network_files{};
+        // The machine starts its image from that network and not from its disk: it is told the image's name with its address.
+        // Without a directory of files, the image's own is handed out.
+        bool network_boot{};
+        // It does so by HTTP, and is told the address of a page in place of a name.
+        bool http_boot{};
         // A file that holds a whole disk as the firmware serves one, sector for sector - a run's disk as it was
         // written out at the end - to serve in place of a disk made from the directory: a system goes on from
         // what it wrote the last time. The directory still says where on the partition the boot program is.
         std::filesystem::path disk_image{};
         // The size the display was made for: the firmware starts it so, and says so in what the display tells of itself.
         uefi_display_size display{.width = 1024, .height = 768};
+        // A bitmap the firmware shows while the machine starts, and tells the system of. Empty: a black display.
+        std::filesystem::path boot_logo{};
         // The machine's memory, from address 0 on: at least 64 MiB, and at most the 3 GiB below which its devices
         // have their registers.
         uint64_t memory_size{0x20000000};
@@ -146,11 +169,7 @@ namespace sogen
         std::optional<uint64_t> clock_start{};
         // Every so many instructions uefi_callbacks::on_progress is called. 0: never.
         uint64_t progress_interval{};
-        // The machine's power button is pressed once the program has run for so many instructions: a system that
-        // has ACPI shuts itself down at that, writes what it holds to its disk, and switches the machine off,
-        // which ends the run.
-        uint64_t power_button_at{};
-        // What is done at the machine's keyboard and mouse, and when.
+        // What is done at the machine's keyboard, its mouse and its power button, and when.
         std::vector<uefi_input> input{};
         // uefi_callbacks::on_state is called when the program has run for each of these numbers of instructions.
         std::vector<uint64_t> state_at{};
@@ -200,6 +219,8 @@ namespace sogen
             interrupt_vector_set,
             // Sectors of the disk were written.
             disk_written,
+            // Secure boot does not let an image start.
+            image_refused,
             // A file or directory of the partition was created, written, renamed, resized or deleted.
             file_changed,
             // A description table was given to the system that is started next, or taken away again.
@@ -255,13 +276,20 @@ namespace sogen
         uefi_display_size display{};
         bool network{};
         std::string image{};
-        // What tells the boot program, the disk and the firmware from others.
+        std::u16string load_options{};
+        // What tells the boot program, the keys of secure boot, the boot logo, the disk and the firmware from others.
         uint64_t image_fingerprint{};
+        uint64_t keys_fingerprint{};
+        uint64_t logo_fingerprint{};
         uint64_t disk_fingerprint{};
         uint64_t firmware_fingerprint{};
     };
 
     uefi_state_info read_uefi_state_info(const std::filesystem::path& file);
+
+    // Whether a file is, or would be, in the directory of the host that the machine's disk is made from: it is on the disk
+    // then, and a state fits no other disk than the one its machine was saved with.
+    bool is_on_uefi_disk(const uefi_settings& settings, const std::filesystem::path& file);
 
     // What the machine's display shows: the rows of the picture from the top, a pixel as 0x00RRGGBB.
     struct uefi_screen
@@ -273,10 +301,17 @@ namespace sogen
 
     // An emulated UEFI firmware: it loads an EFI image, hands it the system table with the boot and runtime services
     // and the protocols of the device it was started from, and runs it until it returns, exits or cannot go on.
+    // What outlives a reset of the machine: the disk with what was written to it, the variables that are not volatile, the
+    // clock, and how far the run is.
+    struct uefi_remains;
+
     class uefi_emulator
     {
       public:
         uefi_emulator(std::unique_ptr<x86_64_emulator> emu, uefi_settings settings, uefi_callbacks callbacks = {});
+        // A machine that was reset starts again: its boot manager starts what BootNext and BootOrder lead to, as the last run
+        // left them, from the disk as it left that.
+        uefi_emulator(std::unique_ptr<x86_64_emulator> emu, const std::shared_ptr<uefi_remains>& remains);
         ~uefi_emulator();
 
         uefi_emulator(const uefi_emulator&) = delete;
@@ -292,8 +327,12 @@ namespace sogen
 
         // The whole machine as it is between two stretches of the run - before the start, in one of the callbacks that
         // are called there, or after a run that can go on - to a file, for a run that goes on from there in another
-        // process as this one would. The disk image, or the directory the disk is made from, is not in the file.
+        // process as this one would. The disk image, or the directory the disk is made from, is not in the file. Throws
+        // where the machine cannot be saved, and where the file or that of the variables is on the disk (is_on_uefi_disk).
         void save_state(const std::filesystem::path& file) const;
+        // Why uefi_callbacks::on_state was not called yet although it is time for it: what the machine is in the middle of and
+        // cannot be saved in. Empty when no call is late.
+        std::string_view why_state_waits() const;
         // The machine becomes the one in the file. It has to have been made with the same settings: the memory, the
         // processor, the boot program, the disk. What is watched, sampled and done at it may be others; inputs that
         // lie before the state are not done. Throws where the file does not fit or is damaged; if it is damaged where
@@ -314,6 +353,10 @@ namespace sogen
         std::optional<uefi::status> exit_status() const;
         // Why the run ended when the image neither returned nor exited.
         const std::string& stop_reason() const;
+        // The run ended because the machine was reset: by the program, by the watchdog or by Ctrl+Alt+Delete.
+        bool was_reset() const;
+        // What the next machine starts from. This one has no disk from here on.
+        std::shared_ptr<uefi_remains> take_remains();
         bool boot_services_exited() const;
 
         const std::vector<uefi_observation>& observations() const;

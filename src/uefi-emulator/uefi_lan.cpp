@@ -1,6 +1,7 @@
 #include "uefi_lan.hpp"
 
 #include "uefi_archive.hpp"
+#include "uefi_packets.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -14,29 +15,17 @@ namespace sogen::uefi
 {
     namespace
     {
-        using bytes = std::vector<uint8_t>;
+        using namespace packets;
 
-        constexpr uint16_t type_ipv4 = 0x0800;
-        constexpr uint16_t type_arp = 0x0806;
         constexpr hardware_address everybody{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
         constexpr uint32_t broadcast = 0xFFFFFFFF;
 
-        constexpr uint8_t icmp = 1;
-        constexpr uint8_t tcp = 6;
-        constexpr uint8_t udp = 17;
-
         constexpr uint16_t name_port = 53;
+        constexpr uint16_t file_port = 69;
         constexpr uint16_t address_server_port = 67;
         constexpr uint16_t address_client_port = 68;
         constexpr uint16_t page_port = 80;
         constexpr uint16_t time_port = 123;
-
-        constexpr size_t frame_header = 14;
-        constexpr size_t smallest_frame = 60;
-        constexpr size_t largest_packet = 1500;
-        constexpr size_t packet_header = 20;
-        constexpr size_t datagram_header = 8;
-        constexpr size_t segment_header = 20;
 
         constexpr uint64_t second = 1'000'000'000;
         // From one end of the cable to the other and back.
@@ -49,7 +38,7 @@ namespace sogen::uefi
         constexpr uint8_t segment_ack = 0x10;
 
         constexpr uint32_t our_window = 0xFFFF;
-        constexpr uint32_t our_largest_segment = largest_packet - packet_header - segment_header;
+        constexpr uint32_t our_largest_segment = largest_segment;
         constexpr uint32_t assumed_largest_segment = 536;
         constexpr uint32_t most_resends = 8;
         constexpr size_t most_connections = 0x1000;
@@ -62,75 +51,6 @@ namespace sogen::uefi
         // The name by which a Windows asks whether its name server is one of the Internet, and the answer it knows.
         constexpr std::string_view known_name = "dns.msftncsi.com";
         constexpr uint32_t known_address = 0x836BFFFF;
-
-        uint16_t get16(const std::span<const uint8_t> data, const size_t offset)
-        {
-            return static_cast<uint16_t>((data[offset] << 8) | data[offset + 1]);
-        }
-
-        uint32_t get32(const std::span<const uint8_t> data, const size_t offset)
-        {
-            return (uint32_t{get16(data, offset)} << 16) | get16(data, offset + 2);
-        }
-
-        void add16(bytes& data, const uint16_t value)
-        {
-            data.push_back(static_cast<uint8_t>(value >> 8));
-            data.push_back(static_cast<uint8_t>(value));
-        }
-
-        void add32(bytes& data, const uint32_t value)
-        {
-            add16(data, static_cast<uint16_t>(value >> 16));
-            add16(data, static_cast<uint16_t>(value));
-        }
-
-        void add(bytes& data, const std::span<const uint8_t> more)
-        {
-            data.insert(data.end(), more.begin(), more.end());
-        }
-
-        void add(bytes& data, const std::string_view text)
-        {
-            data.insert(data.end(), text.begin(), text.end());
-        }
-
-        void set16(bytes& data, const size_t offset, const uint16_t value)
-        {
-            data[offset] = static_cast<uint8_t>(value >> 8);
-            data[offset + 1] = static_cast<uint8_t>(value);
-        }
-
-        uint32_t sum_of(const std::span<const uint8_t> data)
-        {
-            uint32_t sum{};
-            for (size_t i = 0; i < data.size(); ++i)
-            {
-                sum += (i & 1) != 0 ? data[i] : uint32_t{data[i]} << 8;
-            }
-            return sum;
-        }
-
-        uint16_t folded(uint32_t sum)
-        {
-            while ((sum >> 16) != 0)
-            {
-                sum = (sum & 0xFFFF) + (sum >> 16);
-            }
-            return static_cast<uint16_t>(sum);
-        }
-
-        // The sum over what a datagram and a segment take from their packet's header.
-        uint32_t sum_of_ends(const uint32_t from, const uint32_t to, const uint8_t protocol, const size_t length)
-        {
-            return (from >> 16) + (from & 0xFFFF) + (to >> 16) + (to & 0xFFFF) + protocol + static_cast<uint32_t>(length);
-        }
-
-        std::string address_text(const uint32_t address)
-        {
-            return std::to_string(address >> 24) + "." + std::to_string((address >> 16) & 0xFF) + "." +
-                   std::to_string((address >> 8) & 0xFF) + "." + std::to_string(address & 0xFF);
-        }
 
         bool is_near(const uint32_t address)
         {
@@ -182,18 +102,6 @@ namespace sogen::uefi
                 }
             }
             return {};
-        }
-
-        // What a program asked for goes into the log, where only what can be read of it belongs.
-        std::string readable(const std::string_view text)
-        {
-            constexpr size_t most = 200;
-            std::string result{};
-            for (const auto c : text.substr(0, most))
-            {
-                result.push_back(c > 0x20 && c < 0x7F ? c : '?');
-            }
-            return result;
         }
     }
 
@@ -413,13 +321,13 @@ namespace sogen::uefi
         };
         switch (asked.protocol)
         {
-        case icmp:
+        case protocol_icmp:
             if (asked.body.size() >= 8 && folded(sum_of(asked.body)) == 0xFFFF)
             {
                 this->take_echo(asked);
             }
             break;
-        case udp:
+        case protocol_udp:
             if (asked.body.size() < datagram_header || get16(asked.body, 4) < datagram_header || get16(asked.body, 4) > asked.body.size())
             {
                 break;
@@ -431,7 +339,7 @@ namespace sogen::uefi
             }
             this->take_datagram(asked);
             break;
-        case tcp:
+        case protocol_tcp:
             if (asked.body.size() < segment_header || !is_ours(asked.to))
             {
                 break;
@@ -460,22 +368,27 @@ namespace sogen::uefi
         reply[0] = 0;
         set16(reply, 2, 0);
         set16(reply, 2, static_cast<uint16_t>(~folded(sum_of(reply))));
-        this->send_packet(asked.from_card, asked.to, asked.from, icmp, reply);
+        this->send_packet(asked.from_card, asked.to, asked.from, protocol_icmp, reply);
     }
 
     // --[ Datagrams ]---------------------------------------------------------------------------------------------------
 
     void virtual_lan::send_datagram(const packet& asked, const std::span<const uint8_t> data)
     {
+        this->send_datagram(asked, get16(asked.body, 2), data);
+    }
+
+    void virtual_lan::send_datagram(const packet& asked, const uint16_t from_port, const std::span<const uint8_t> data)
+    {
         bytes reply{};
-        add16(reply, get16(asked.body, 2));
+        add16(reply, from_port);
         add16(reply, get16(asked.body, 0));
         add16(reply, static_cast<uint16_t>(datagram_header + data.size()));
         add16(reply, 0);
         add(reply, data);
-        const auto sum = static_cast<uint16_t>(~folded(sum_of_ends(asked.to, asked.from, udp, reply.size()) + sum_of(reply)));
+        const auto sum = static_cast<uint16_t>(~folded(sum_of_ends(asked.to, asked.from, protocol_udp, reply.size()) + sum_of(reply)));
         set16(reply, 6, sum == 0 ? 0xFFFF : sum);
-        this->send_packet(asked.from_card, asked.to, asked.from, udp, reply);
+        this->send_packet(asked.from_card, asked.to, asked.from, protocol_udp, reply);
     }
 
     void virtual_lan::take_datagram(const packet& asked)
@@ -498,6 +411,14 @@ namespace sogen::uefi
         {
             this->answer_time(asked, data);
         }
+        else if (port == file_port && this->host_.file && is_near(asked.to))
+        {
+            this->begin_transfer(asked, data);
+        }
+        else if (const auto transfer = this->transfers_.find(port); transfer != this->transfers_.end() && is_near(asked.to))
+        {
+            this->go_on_with_transfer(transfer->second, asked, data);
+        }
         else
         {
             this->refuse_datagram(asked);
@@ -513,7 +434,7 @@ namespace sogen::uefi
         const auto header = asked.whole.size() - asked.body.size();
         add(reply, asked.whole.first(header + datagram_header));
         set16(reply, 2, static_cast<uint16_t>(~folded(sum_of(reply))));
-        this->send_packet(asked.from_card, asked.to, asked.from, icmp, reply);
+        this->send_packet(asked.from_card, asked.to, asked.from, protocol_icmp, reply);
     }
 
     void virtual_lan::hand_out_address(const packet& asked, const std::span<const uint8_t> message)
@@ -521,6 +442,7 @@ namespace sogen::uefi
         constexpr size_t fixed = 236;
         constexpr uint32_t cookie = 0x63825363;
         constexpr uint32_t lease = 86400;
+        constexpr std::string_view web_client{"HTTPClient"};
 
         enum option : uint8_t
         {
@@ -531,6 +453,9 @@ namespace sogen::uefi
             lease_time = 51,
             kind_of_message = 53,
             server = 54,
+            kind_of_client = 60,
+            file_server = 66,
+            file = 67,
             end = 255,
         };
 
@@ -551,6 +476,7 @@ namespace sogen::uefi
         uint8_t kind_asked{};
         std::optional<uint32_t> wanted{};
         std::optional<uint32_t> server_asked{};
+        auto wants_page = false;
         for (size_t at = fixed + 4; at < message.size() && message[at] != end;)
         {
             if (message[at] == 0)
@@ -574,6 +500,10 @@ namespace sogen::uefi
             else if (message[at] == server && value.size() == 4)
             {
                 server_asked = get32(value, 0);
+            }
+            else if (message[at] == kind_of_client)
+            {
+                wants_page = std::string_view{reinterpret_cast<const char*>(value.data()), value.size()}.starts_with(web_client);
             }
             at += 2 + value.size();
         }
@@ -634,6 +564,16 @@ namespace sogen::uefi
             add_address(subnet_mask, mask);
             add_address(routers, router);
             add_address(name_servers, name_server);
+        }
+        if (kind_answered != refuse && !this->host_.boot_file.empty())
+        {
+            this->name_boot_file(reply, file_server, file, wants_page);
+            if (wants_page)
+            {
+                reply.push_back(kind_of_client);
+                reply.push_back(static_cast<uint8_t>(web_client.size()));
+                add(reply, web_client);
+            }
         }
         reply.push_back(end);
         constexpr size_t smallest_message = 300;
@@ -777,8 +717,8 @@ namespace sogen::uefi
             add16(segment, static_cast<uint16_t>(our_largest_segment));
         }
         add(segment, data);
-        set16(segment, 16, static_cast<uint16_t>(~folded(sum_of_ends(from, machine, tcp, segment.size()) + sum_of(segment))));
-        this->send_packet(peer.card, from, machine, tcp, segment);
+        set16(segment, 16, static_cast<uint16_t>(~folded(sum_of_ends(from, machine, protocol_tcp, segment.size()) + sum_of(segment))));
+        this->send_packet(peer.card, from, machine, protocol_tcp, segment);
     }
 
     void virtual_lan::refuse_segment(const packet& asked, const connection_key& key)
@@ -875,8 +815,8 @@ namespace sogen::uefi
         }
         if ((flags & (segment_syn | segment_ack)) == segment_syn)
         {
-            if (port != page_port || is_near(asked.to) ||
-                (known == this->connections_.end() && this->connections_.size() >= most_connections))
+            const auto has_pages = port == page_port && (!is_near(asked.to) || (asked.to == router && this->host_.file));
+            if (!has_pages || (known == this->connections_.end() && this->connections_.size() >= most_connections))
             {
                 this->log_once("nobody takes connections at port " + std::to_string(port) + " of " + this->name_of(asked.to));
                 this->refuse_segment(asked, key);
@@ -1059,12 +999,17 @@ namespace sogen::uefi
                 next = peer.resend_at;
             }
         }
+        for (const auto& transfer : this->transfers_ | std::views::values)
+        {
+            next = std::min(next.value_or(transfer.resend_at), transfer.resend_at);
+        }
         return next;
     }
 
     void virtual_lan::service(const uint64_t now)
     {
         this->now_ = std::max(this->now_, now);
+        this->service_transfers();
         for (auto entry = this->connections_.begin(); entry != this->connections_.end();)
         {
             const auto& key = entry->first;
@@ -1099,12 +1044,14 @@ namespace sogen::uefi
 
     void virtual_lan::serialize(utils::buffer_serializer& buffer) const
     {
-        archive::write(buffer, std::tie(this->now_, this->identification_, this->frames_, this->names_, this->connections_, this->said_));
+        archive::write(buffer, std::tie(this->now_, this->identification_, this->frames_, this->names_, this->connections_, this->said_,
+                                        this->transfers_, this->last_transfer_));
     }
 
     void virtual_lan::deserialize(utils::buffer_deserializer& buffer)
     {
-        auto parts = std::tie(this->now_, this->identification_, this->frames_, this->names_, this->connections_, this->said_);
+        auto parts = std::tie(this->now_, this->identification_, this->frames_, this->names_, this->connections_, this->said_,
+                              this->transfers_, this->last_transfer_);
         archive::read(buffer, parts);
     }
 }

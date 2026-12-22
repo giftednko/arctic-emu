@@ -36,6 +36,7 @@ namespace sogen::uefi::aml
     // A name of four characters, filled up with underscores, behind the root's backslash where it has one.
     code name(std::string_view text);
     code integer(uint64_t value);
+    code text(std::string_view characters);
     // An operation that says in front of what it holds how long it is, the length's own bytes counted.
     code block(std::initializer_list<uint8_t> operation, const code& body);
     code named(std::string_view text, const code& value);

@@ -1063,8 +1063,12 @@ static VOID check_images(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* started)
 {
-    (VOID) started;
     print(L"Arctic EFI test\r\n");
+    if (started->LoadOptionsSize >= 6 * sizeof(CHAR16) && same_bytes(started->LoadOptions, L"images", 6 * sizeof(CHAR16)))
+    {
+        check_images(image, started);
+        return;
+    }
 
     EFI_LOADED_IMAGE_PROTOCOL* loaded = NULL;
     check_tables();

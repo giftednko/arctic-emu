@@ -13,6 +13,7 @@ target_link_libraries(uefi-emulator-test PRIVATE
   gtest
   gtest_main
   uefi-emulator
+  code-signing
   backend-selection
 )
 

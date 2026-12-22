@@ -383,6 +383,24 @@ namespace sogen
         constexpr std::array<std::string_view, 2> random_services{"GetInfo", "GetRNG"};
         install(uefi::guids::rng, "RandomNumbers", random_services, random);
 
+        // --[ The timestamp ]-------------------------------------------------------------------------------------
+
+        // It counts nanoseconds of the machine, all 64 bits of them.
+        std::map<std::string_view, handler> timestamp{};
+        timestamp["GetTimestamp"] = [this](call&) { return this->time_at_a_reading(); };
+        timestamp["GetProperties"] = [this](call& c) {
+            if (c.arg(0) == 0)
+            {
+                return uefi::invalid_parameter;
+            }
+            constexpr uint64_t nanoseconds_in_a_second = 1'000'000'000;
+            this->write<uint64_t>(c.arg(0) + uefi::timestamp_properties::frequency, nanoseconds_in_a_second);
+            this->write<uint64_t>(c.arg(0) + uefi::timestamp_properties::end_value, ~uint64_t{0});
+            return uefi::success;
+        };
+        constexpr std::array<std::string_view, 2> timestamp_services{"GetTimestamp", "GetProperties"};
+        install(uefi::guids::timestamp, "Timestamp", timestamp_services, timestamp);
+
         // --[ Names and their case ]---------------------------------------------------------------------------------
 
         std::map<std::string_view, handler> names{};

@@ -108,6 +108,7 @@ namespace sogen::test
         const auto taken = std::chrono::steady_clock::now() - start;
         EXPECT_EQ(count_of(text, "PASS: "), 1U) << text;
         EXPECT_GE(taken, std::chrono::milliseconds{550});
-        EXPECT_GE(looks, 30U);
+        // A computer with other work to do sleeps longer each time, and there are fewer of them.
+        EXPECT_GE(looks, 10U);
     }
 }

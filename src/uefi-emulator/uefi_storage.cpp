@@ -202,7 +202,7 @@ namespace sogen
         if (this->unreadable_files.insert(this->disk->unreadable()).second)
         {
             this->log.warn("UEFI: the disk cannot read %s on the host: the sectors of that file are an error of the disk\n",
-                           this->disk->unreadable().string().c_str());
+                           utf8_path_string(this->disk->unreadable()).c_str());
         }
         return true;
     }
@@ -215,8 +215,9 @@ namespace sogen
         if (resets)
         {
             // A machine that is reset starts its firmware again, which is where this run began.
-            this->fail("The program reset the machine at " + this->describe_address(this->emu.read_instruction_pointer()) + ": a " +
-                       ((value & reg::reset_system) != 0 ? "hard" : "soft") + " reset through the reset control register (port 0xCF9)");
+            this->reset_machine("The program reset the machine at " + this->describe_address(this->emu.read_instruction_pointer()) +
+                                ": a " + ((value & reg::reset_system) != 0 ? "hard" : "soft") +
+                                " reset through the reset control register (port 0xCF9)");
         }
     }
 

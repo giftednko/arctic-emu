@@ -3,18 +3,6 @@
 // The driver model: who has a protocol open, and drivers that are brought to the controllers they support. The program has
 // a controller, which is a handle with a protocol of its own, and two drivers for it.
 
-typedef struct DRIVER_BINDING DRIVER_BINDING;
-
-struct DRIVER_BINDING
-{
-    EFI_STATUS(EFIAPI* Supported)(DRIVER_BINDING* This, EFI_HANDLE controller, const UINT8* path);
-    EFI_STATUS(EFIAPI* Start)(DRIVER_BINDING* This, EFI_HANDLE controller, const UINT8* path);
-    EFI_STATUS(EFIAPI* Stop)(DRIVER_BINDING* This, EFI_HANDLE controller, UINTN count, EFI_HANDLE* children);
-    UINT32 Version;
-    EFI_HANDLE ImageHandle;
-    EFI_HANDLE DriverBindingHandle;
-};
-
 typedef struct
 {
     EFI_HANDLE Agent;
@@ -28,25 +16,14 @@ typedef struct
     EFI_STATUS(EFIAPI* GetDriver)(VOID* This, EFI_HANDLE* driver);
 } BUS_OVERRIDE;
 
-typedef EFI_STATUS(EFIAPI* OPEN)(EFI_HANDLE handle, EFI_GUID* protocol, VOID** interface, EFI_HANDLE agent, EFI_HANDLE controller,
-                                 UINT32 how);
-typedef EFI_STATUS(EFIAPI* CLOSE)(EFI_HANDLE handle, EFI_GUID* protocol, EFI_HANDLE agent, EFI_HANDLE controller);
 typedef EFI_STATUS(EFIAPI* INFORMATION)(EFI_HANDLE handle, EFI_GUID* protocol, OPEN_ENTRY** entries, UINTN* count);
-typedef EFI_STATUS(EFIAPI* CONNECT)(EFI_HANDLE controller, EFI_HANDLE* drivers, const UINT8* path, BOOLEAN recursive);
 typedef EFI_STATUS(EFIAPI* DISCONNECT)(EFI_HANDLE controller, EFI_HANDLE driver, EFI_HANDLE child);
 typedef EFI_STATUS(EFIAPI* REINSTALL)(EFI_HANDLE handle, EFI_GUID* protocol, VOID* old, VOID* replacement);
-
-#define BY_GET          0x02
-#define BY_TEST         0x04
-#define BY_CHILD        0x08
-#define BY_DRIVER       0x10
-#define EXCLUSIVE       0x20
 
 #define ACCESS_DENIED   (EFI_ERROR_BIT | 15)
 #define ALREADY_STARTED (EFI_ERROR_BIT | 20)
 #define DEVICE_ERROR    (EFI_ERROR_BIT | 7)
 
-static EFI_GUID g_binding_id = {0x18A031AB, 0xB443, 0x4D1A, {0xA5, 0xC0, 0x0C, 0x09, 0x26, 0x1E, 0x9F, 0x71}};
 static EFI_GUID g_bus_id = {0x3BC1B285, 0x8A15, 0x4A82, {0xAA, 0xBF, 0x4D, 0x7D, 0x13, 0xFB, 0x32, 0x65}};
 static EFI_GUID g_device_id = {0x7B1D6A01, 0x1111, 0x4222, {0x83, 0x33, 1, 2, 3, 4, 5, 6}};
 static EFI_GUID g_child_id = {0x7B1D6A02, 0x1111, 0x4222, {0x83, 0x33, 1, 2, 3, 4, 5, 6}};

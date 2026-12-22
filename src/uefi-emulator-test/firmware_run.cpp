@@ -5,30 +5,40 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <fstream>
 #include <map>
 
 namespace sogen::test
 {
     namespace
     {
+        firmware_run result_of(const uefi_emulator& machine, std::string console)
+        {
+            return {.console = std::move(console),
+                    .status = machine.exit_status(),
+                    .stop_reason = machine.stop_reason(),
+                    .observations = machine.observations(),
+                    .images = machine.images(),
+                    .calls = machine.calls(),
+                    .watch_hits = machine.watch_hits(),
+                    .screen = machine.screen(),
+                    .boot_services_exited = machine.boot_services_exited()};
+        }
+
+        void start(uefi_emulator& machine)
+        {
+            machine.log.disable_output(true);
+            machine.start();
+        }
+
         firmware_run run_machine(uefi_settings settings, const x86_processor processor, const bool keep_all)
         {
-            firmware_run result{};
-            uefi_callbacks callbacks{};
-            callbacks.on_console = [&result](const std::string_view text) { result.console += text; };
-
+            std::string console{};
+            uefi_callbacks callbacks{.on_console = [&console](const std::string_view text) { console += text; }};
             uefi_emulator firmware{create_x86_64_emulator(processor), std::move(settings), std::move(callbacks)};
-            firmware.log.disable_output(true);
-            firmware.start();
+            start(firmware);
 
-            result.status = firmware.exit_status();
-            result.stop_reason = firmware.stop_reason();
-            result.observations = firmware.observations();
-            result.images = firmware.images();
-            result.calls = firmware.calls();
-            result.watch_hits = firmware.watch_hits();
-            result.screen = firmware.screen();
-            result.boot_services_exited = firmware.boot_services_exited();
+            auto result = result_of(firmware, std::move(console));
             if (keep_all)
             {
                 result.memory.resize(static_cast<size_t>(firmware.memory_size()));
@@ -105,6 +115,27 @@ namespace sogen::test
         return run_machine(std::move(settings), processor, false);
     }
 
+    std::vector<firmware_run> run_firmware_with_restarts(uefi_settings settings, const size_t most)
+    {
+        std::string console{};
+        uefi_callbacks callbacks{.on_console = [&console](const std::string_view text) { console += text; }};
+        auto machine =
+            std::make_unique<uefi_emulator>(create_x86_64_emulator(x86_processor::intel), std::move(settings), std::move(callbacks));
+        std::vector<firmware_run> runs{};
+        while (true)
+        {
+            start(*machine);
+            runs.push_back(result_of(*machine, std::exchange(console, {})));
+            if (!machine->was_reset() || runs.size() > most)
+            {
+                return runs;
+            }
+            const auto remains = machine->take_remains();
+            machine.reset();
+            machine = std::make_unique<uefi_emulator>(create_x86_64_emulator(x86_processor::intel), remains);
+        }
+    }
+
     firmware_run run_firmware_and_keep_all(uefi_settings settings, const x86_processor processor)
     {
         return run_machine(std::move(settings), processor, true);
@@ -131,6 +162,32 @@ namespace sogen::test
         settings.watched_addresses = std::move(watched);
         settings.watched_places = std::move(places);
         return run_firmware(std::move(settings), processor);
+    }
+
+    std::vector<uint8_t> pattern(const size_t size)
+    {
+        std::vector<uint8_t> data(size);
+        for (size_t i = 0; i < size; ++i)
+        {
+            data[i] = static_cast<uint8_t>(i * 7 + (i >> 8) * 13 + (i >> 16));
+        }
+        return data;
+    }
+
+    void write_file(const std::filesystem::path& file, const std::vector<uint8_t>& data)
+    {
+        create_directories(file.parent_path());
+        std::ofstream{file, std::ios::binary}.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    }
+
+    void write_network_files(const std::filesystem::path& directory)
+    {
+        constexpr std::string_view small{"A small file of the network.\n"};
+        copy_file(get_partition() / "efi-test-pxe.efi", directory / "efi-test-pxe.efi");
+        write_file(directory / "small.txt", {small.begin(), small.end()});
+        write_file(directory / "deep" / "big.bin", pattern(200'000));
+        write_file(directory / "blocks.bin", pattern(2'048));
+        write_file(directory / "empty.bin", {});
     }
 
     size_t count_of(const std::string_view text, const std::string_view part)

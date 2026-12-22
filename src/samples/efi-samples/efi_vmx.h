@@ -180,8 +180,6 @@ enum
     REASON_VM_FUNCTION = 59,
     REASON_RDSEED = 61,
     REASON_LOG_FULL = 62,
-    REASON_XSAVES = 63,
-    REASON_XRSTORS = 64,
     // Bit 31 of the reason: the guest was not entered.
     ENTRY_FAILED = 0x80000000,
 };

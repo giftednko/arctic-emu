@@ -208,6 +208,19 @@ namespace sogen::uefi
         return file;
     }
 
+    bool is_below(const std::filesystem::path& directory, const std::filesystem::path& file)
+    {
+        const auto own_path = [](const std::filesystem::path& given) {
+            std::error_code error{};
+            const auto whole = std::filesystem::absolute(given).lexically_normal();
+            const auto path = std::filesystem::weakly_canonical(whole, error);
+            return error ? whole : path;
+        };
+        const auto top = own_path(directory);
+        const auto place = own_path(std::filesystem::absolute(file).parent_path());
+        return std::ranges::mismatch(top, place).in1 == top.end();
+    }
+
     virtual_disk::virtual_disk(const std::filesystem::path& directory, const guid& partition_id, const bool data_partition,
                                const uint64_t free_megabytes, const bool ntfs)
     {
@@ -400,7 +413,7 @@ namespace sogen::uefi
         const auto size = std::filesystem::file_size(image, error);
         if (error || size % sector_bytes != 0 || size / sector_bytes <= partition_start)
         {
-            throw std::runtime_error("The disk image " + image.string() + " is no disk the firmware wrote");
+            throw std::runtime_error("The disk image " + utf8_path_string(image) + " is no disk the firmware wrote");
         }
         this->sectors_ = size / sector_bytes;
         this->files_.emplace(0, file_extent{.host = openable(image), .size = size});
@@ -424,7 +437,7 @@ namespace sogen::uefi
         }
         if (first != partition_start || last < first || last >= this->sectors_)
         {
-            throw std::runtime_error("The disk image " + image.string() + " is no disk the firmware wrote");
+            throw std::runtime_error("The disk image " + utf8_path_string(image) + " is no disk the firmware wrote");
         }
         this->partition_sectors_ = last - first + 1;
     }
@@ -548,7 +561,7 @@ namespace sogen::uefi
                 const auto& image = this->files_.begin()->second;
                 if (!read_host(image.host, last * i / (samples - 1) * sector_bytes, content))
                 {
-                    throw std::runtime_error("The disk image " + image.host.string() + " cannot be read");
+                    throw std::runtime_error("The disk image " + utf8_path_string(image.host) + " cannot be read");
                 }
                 result.add(std::span<const std::byte>{content});
             }

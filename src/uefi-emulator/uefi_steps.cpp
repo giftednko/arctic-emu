@@ -11,7 +11,7 @@ namespace sogen
         std::visit([&](const auto& step) { this->take(step, std::move(then), returned); }, next);
     }
 
-    void uefi_emulator::impl::take(const answer& step, steps /*then*/, uint64_t /*returned*/)
+    void uefi_emulator::impl::take(const answer& step, const steps& /*then*/, uint64_t /*returned*/)
     {
         this->finish_service(step.result);
     }
@@ -32,7 +32,7 @@ namespace sogen
         this->wait_for_event(step, std::move(then));
     }
 
-    void uefi_emulator::impl::take(const event_asked& step, steps /*then*/, uint64_t /*returned*/)
+    void uefi_emulator::impl::take(const event_asked& step, const steps& /*then*/, uint64_t /*returned*/)
     {
         const auto asked = this->events.find(step.event);
         const auto signaled = asked != this->events.end() && std::exchange(asked->second.signaled, false);
@@ -51,22 +51,36 @@ namespace sogen
         this->run_notifications(std::move(then));
     }
 
-    void uefi_emulator::impl::take(const exit_told& step, steps /*then*/, uint64_t /*returned*/)
+    void uefi_emulator::impl::take(const exit_told& step, const steps& /*then*/, uint64_t /*returned*/)
     {
         this->leave_boot_services();
         this->observe(uefi_observation{.what = uefi_observation::kind::boot_services_exited, .actor = step.caller});
         this->finish_service(uefi::success);
     }
 
-    void uefi_emulator::impl::take(const reset_asked& step, steps /*then*/, uint64_t /*returned*/)
+    void uefi_emulator::impl::take(reset_asked step, steps then, uint64_t /*returned*/)
     {
-        this->fail(step.reason);
+        if (!step.still_to_hear.empty())
+        {
+            const auto function = step.still_to_hear.front();
+            step.still_to_hear.erase(step.still_to_hear.begin());
+            const auto arguments = step.arguments;
+            then.emplace_back(std::move(step));
+            this->call_guest(function, arguments, std::move(then));
+            return;
+        }
+        if (step.keeps_memory)
+        {
+            this->keep_capsules();
+        }
+        step.turns_off ? this->fail(step.reason) : this->reset_machine(step.reason);
     }
 
-    void uefi_emulator::impl::take(const addresses_converted& /*step*/, steps /*then*/, uint64_t /*returned*/)
+    void uefi_emulator::impl::take(const addresses_converted& /*step*/, const steps& /*then*/, uint64_t /*returned*/)
     {
         this->converts_pointers = false;
         this->serves_system = false;
+        this->move_runtime_drivers();
         this->move_tables();
         this->finish_service(uefi::success);
     }
@@ -80,7 +94,14 @@ namespace sogen
         this->go_on(std::move(then), returned);
     }
 
-    void uefi_emulator::impl::take(const started_image_over& step, steps /*then*/, const uint64_t returned)
+    // An application is over with its entry point, and a driver that failed is not there to stay.
+    bool uefi_emulator::impl::is_over(const image& ended, const uint64_t returned) const
+    {
+        constexpr uint16_t application = 10;
+        return ended.subsystem == application || (returned & uefi::error_bit) != 0;
+    }
+
+    void uefi_emulator::impl::take(const started_image_over& step, const steps& /*then*/, const uint64_t returned)
     {
         // The program that is over may have unloaded itself by its handle.
         if (const auto* ended = this->find_image(step.handle))
@@ -94,9 +115,7 @@ namespace sogen
             {
                 this->free_pool(ended->exit_data);
             }
-            // An application is over with its entry point, and a driver that failed is not there to stay.
-            constexpr uint16_t application = 10;
-            if (ended->subsystem == application || (returned & uefi::error_bit) != 0)
+            if (this->is_over(*ended, returned))
             {
                 this->unload_image(step.handle);
             }
@@ -104,14 +123,57 @@ namespace sogen
         this->run_task(this->connect_changed(step.changes, returned));
     }
 
-    void uefi_emulator::impl::take(const boot_program_over& /*step*/, steps /*then*/, const uint64_t returned)
+    void uefi_emulator::impl::take(const boot_announced& step, const steps& /*then*/, uint64_t /*returned*/)
     {
-        this->exit_status = returned;
-        this->should_stop = true;
-        this->emu.stop();
+        if (!step.to_all)
+        {
+            this->signal_group(uefi::guids::event_after_ready_to_boot);
+            this->run_notifications({boot_announced{.option = step.option, .to_all = true}});
+        }
+        else if (this->manager.given == step.option)
+        {
+            this->start_given_image();
+        }
+        else if (!this->start_option(step.option))
+        {
+            this->start_next_option();
+        }
     }
 
-    void uefi_emulator::impl::take(const unload_answered& step, steps /*then*/, const uint64_t returned)
+    void uefi_emulator::impl::take(const option_over& step, const steps& /*then*/, const uint64_t returned)
+    {
+        const auto failed = (returned & uefi::error_bit) != 0;
+        const auto boots = this->manager.kind == option_kind::boot || this->manager.kind == option_kind::recovery;
+        if (boots && !failed)
+        {
+            this->end_boot(returned);
+            return;
+        }
+        if (boots)
+        {
+            this->manager.last_status = returned;
+        }
+
+        this->start_watchdog(0);
+        const auto* ended = this->find_image(step.handle);
+        if (failed)
+        {
+            this->log.info("UEFI: %s is over with %s, and the machine goes on\n", ended ? ended->name.c_str() : "The image",
+                           uefi::hex(returned).c_str());
+        }
+        if (ended && this->is_over(*ended, returned))
+        {
+            this->unload_image(step.handle);
+        }
+        else if (ended)
+        {
+            this->manager.has_drivers = true;
+            this->manager.reconnects = this->manager.reconnects || step.reconnects;
+        }
+        this->start_next_option();
+    }
+
+    void uefi_emulator::impl::take(const unload_answered& step, const steps& /*then*/, const uint64_t returned)
     {
         if (returned == uefi::success)
         {
@@ -120,7 +182,7 @@ namespace sogen
         this->finish_service(returned);
     }
 
-    void uefi_emulator::impl::take(const own_work& step, steps /*then*/, const uint64_t returned)
+    void uefi_emulator::impl::take(const own_work& step, const steps& /*then*/, const uint64_t returned)
     {
         step.go_on(returned);
     }

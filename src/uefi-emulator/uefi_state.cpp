@@ -22,22 +22,28 @@
     owner_, emu_, memory_, log_, settings_, callbacks_, ram_base_, ram_top_, host_memory_, map_key_, regions_, pool_, pool_chunks_,        \
         free_blocks_, moved_ranges_, converts_pointers_, serves_system_, services_, service_at_, boot_stubs_, runtime_stubs_,              \
         return_stub_, calls_, call_counts_, frames_, interrupted_, system_table_, boot_services_, runtime_services_,                       \
-        configuration_tables_, configuration_table_count_, platform_tables_, apic_, io_apic_, input_, timed_inputs_, next_input_,          \
-        next_input_by_time_, inputs_begun_, begun_early_, waits_for_input_, console_keys_, console_pointer_, power_, held_lines_,          \
-        pci_functions_, pci_address_, reset_control_, unreadable_files_, missed_pci_functions_, storage_, device_memory_base_,             \
-        pci_memory_base_, event_timer_block_, event_timer_half_, halted_, handled_exceptions_, handled_software_interrupts_, gate_faults_, \
-        interrupts_taken_, last_fault_, seen_registers_, device_accesses_, register_ranges_, unanswered_, seen_ports_, devices_,           \
-        device_ports_, pci_devices_, names_of_functions_, pci_placement_is_stale_, hii_lists_, hii_registrations_, hii_layout_,            \
-        pci_protocols_, bus_buffers_, packet_driver_, opens_, handle_changes_, change_count_, tasks_, handle_order_, handles_,             \
+        configuration_tables_, configuration_table_count_, platform_tables_, logo_table_, boot_times_, first_moment_, apic_, io_apic_,     \
+        input_, timed_inputs_, next_input_, next_input_by_time_, inputs_begun_, begun_early_, waits_for_input_, console_keys_,             \
+        console_pointer_, power_, held_lines_, pci_functions_, pci_address_, reset_control_, unreadable_files_, missed_pci_functions_,     \
+        storage_, device_memory_base_, pci_memory_base_, event_timer_block_, event_timer_half_, halted_, handled_exceptions_,              \
+        handled_software_interrupts_, gate_faults_, interrupts_taken_, last_fault_, seen_registers_, device_accesses_, register_ranges_,   \
+        unanswered_, seen_ports_, devices_, device_ports_, pci_devices_, names_of_functions_, pci_placement_is_stale_, hii_lists_,         \
+        hii_registrations_, hii_layout_, pci_protocols_, bus_buffers_, packet_driver_, network_stack_, frames_to_send_, opened_interface_, \
+        network_children_, child_tables_, child_bindings_, addressing_, address_settings_, network_handle_, network_due_,                  \
+        data_to_recycle_, web_loader_, base_code_, opens_, handle_changes_, change_count_, tasks_, handle_order_, handles_,                \
         protocol_notifies_, images_, boot_device_, partition_, mapped_images_, watch_hits_, samples_, imageless_pages_, imageless_since_,  \
         looked_after_, boot_file_system_, boot_open_volume_, unloaded_images_, image_count_, observations_, watched_slots_,                \
-        write_watches_, writer_, events_, task_priority_, pending_notifications_, clock_, monotonic_count_, random_state_, run_time_,      \
-        idled_, read_time_, started_, first_started_, time_zone_, daylight_, watchdog_, owed_to_host_, variables_, volume_, files_,        \
-        free_file_objects_, file_services_, disk_, block_devices_, block_services_, disk_services_, block_services2_, disk_services2_,     \
-        last_owner_read_, console_out_, text_state_, text_modes_, text_mode_, text_display_mode_, text_cursor_, console_in_, key_event_,   \
-        extended_key_event_, pointer_event_, frame_buffer_, graphics_protocol_, graphics_mode_, graphics_information_, display_mode_,      \
-        display_users_, unfinished_, told_place_, in_stretch_, paused_, incomplete_, names_from_state_, program_fingerprint_, next_state_, \
-        should_stop_, exited_boot_services_, announced_exit_, exit_status_, stop_reason_, executed_, watch_hooks_
+        write_watches_, writer_, events_, timer_handler_, timer_stub_, timer_in_service_, idle_ticks_, task_priority_,                     \
+        pending_notifications_, clock_, monotonic_count_, random_state_, run_time_, idled_, read_time_, image_table_, image_table_room_,   \
+        images_changed_, attributes_table_, runtime_memory_changed_, capsule_lists_, kept_capsules_, reset_functions_, started_,           \
+        first_started_, time_zone_, daylight_, watchdog_, owed_to_host_, variables_, variable_rules_, manager_, keys_fingerprint_,         \
+        logo_fingerprint_, image_records_, image_record_table_, hash_children_, begun_digests_, image_security_, own_file_authentication_, \
+        volume_, files_, free_file_objects_, file_services_, disk_, block_devices_, block_services_, disk_services_, block_services2_,     \
+        disk_services2_, last_owner_read_, console_out_, text_state_, text_modes_, text_mode_, text_display_mode_, text_cursor_,           \
+        console_in_, keyboard_handle_, key_event_, extended_key_event_, pointer_event_, frame_buffer_, display_handle_,                    \
+        graphics_protocol_, graphics_mode_, graphics_information_, display_mode_, display_users_, unfinished_, stretch_is_over_,           \
+        told_place_, in_stretch_, paused_, incomplete_, names_from_state_, program_fingerprint_, next_state_, should_stop_,                \
+        exited_boot_services_, announced_exit_, exit_status_, stop_reason_, executed_, was_reset_, watch_hooks_
 
 namespace sogen::uefi
 {
@@ -53,6 +59,17 @@ namespace sogen::uefi
     {
         auto& [name, size, space, attributes, created, accessed, modified] = value;
         return std::tie(name, size, space, attributes, created, accessed, modified);
+    }
+
+    static auto fields_of(is<variable> auto& value)
+    {
+        auto& [attributes, data, time_stamp, nonce, authority] = value;
+        return std::tie(attributes, data, time_stamp, nonce, authority);
+    }
+
+    static auto fields_of(is<variable_store> auto& value)
+    {
+        return variable_store::fields_of(value);
     }
 }
 
@@ -107,8 +124,8 @@ namespace sogen
 
     static auto fields_of(is<impl::reset_asked> auto& value)
     {
-        auto& [reason] = value;
-        return std::tie(reason);
+        auto& [reason, turns_off, keeps_memory, arguments, still_to_hear] = value;
+        return std::tie(reason, turns_off, keeps_memory, arguments, still_to_hear);
     }
 
     static auto fields_of(is<impl::image_over> auto& value)
@@ -123,15 +140,33 @@ namespace sogen
         return std::tie(handle, exit_data_size, exit_data, changes);
     }
 
+    static auto fields_of(is<impl::boot_announced> auto& value)
+    {
+        auto& [option, to_all] = value;
+        return std::tie(option, to_all);
+    }
+
+    static auto fields_of(is<impl::option_over> auto& value)
+    {
+        auto& [handle, reconnects] = value;
+        return std::tie(handle, reconnects);
+    }
+
+    static auto fields_of(is<impl::boot_manager> auto& value)
+    {
+        auto& [kind, options, given, next, has_drivers, reconnects, recovers, last_status] = value;
+        return std::tie(kind, options, given, next, has_drivers, reconnects, recovers, last_status);
+    }
+
     static auto fields_of(is<impl::unload_answered> auto& value)
     {
         auto& [handle] = value;
         return std::tie(handle);
     }
 
-    // The firmware's own work is not in a state: a machine that is at it is not saved (can_be_saved).
+    // The firmware's own work is not in a state: a machine that is at it is not saved (what_prevents_saving).
     template <typename T>
-        requires(is<T, impl::addresses_converted> || is<T, impl::boot_program_over> || is<T, impl::own_work>)
+        requires(is<T, impl::addresses_converted> || is<T, impl::own_work>)
     static std::tuple<> fields_of(T& /*value*/)
     {
         return {};
@@ -168,24 +203,24 @@ namespace sogen
     }
 
     // The hook on the image's memory is made again (finish_loading).
+    static auto fields_of(is<impl::relocation> auto& value)
+    {
+        auto& [address, kind, content] = value;
+        return std::tie(address, kind, content);
+    }
+
     static auto fields_of(is<impl::image> auto& value)
     {
-        auto& [name, handle, base, size, entry_point, loaded_image, subsystem, started, exit_status, exit_data, exit_data_size, paths,
-               order, sections] = value;
-        return std::tie(name, handle, base, size, entry_point, loaded_image, subsystem, started, exit_status, exit_data, exit_data_size,
-                        paths, order, sections);
+        auto& [name, handle, base, size, entry_point, loaded_image, subsystem, started, deferred, exit_status, exit_data, exit_data_size,
+               paths, order, sections, relocations] = value;
+        return std::tie(name, handle, base, size, entry_point, loaded_image, subsystem, started, deferred, exit_status, exit_data,
+                        exit_data_size, paths, order, sections, relocations);
     }
 
     static auto fields_of(is<impl::event> auto& value)
     {
         auto& [type, notify_level, notify_function, notify_context, group, signaled, due, period, wanted_key, keys] = value;
         return std::tie(type, notify_level, notify_function, notify_context, group, signaled, due, period, wanted_key, keys);
-    }
-
-    static auto fields_of(is<impl::variable> auto& value)
-    {
-        auto& [attributes, data] = value;
-        return std::tie(attributes, data);
     }
 
     static auto fields_of(is<impl::open_file> auto& value)
@@ -330,6 +365,56 @@ namespace sogen
         return std::tie(protocol, mode, packet_event, memory, next_received, next_sent, next_recycled, interrupts, statistics);
     }
 
+    static auto fields_of(is<impl::own_interface> auto& value)
+    {
+        auto& [users, started, initialized] = value;
+        return std::tie(users, started, initialized);
+    }
+
+    static auto fields_of(is<impl::network_token> auto& value)
+    {
+        auto& [place, what, until, goal] = value;
+        return std::tie(place, what, until, goal);
+    }
+
+    static auto fields_of(is<impl::kept_datagram> auto& value)
+    {
+        auto& [message, until] = value;
+        return std::tie(message, until);
+    }
+
+    static auto fields_of(is<impl::web_exchange> auto& value)
+    {
+        auto& [at, server, port, question, unsent, asks_head_only, came, in_body, left] = value;
+        return std::tie(at, server, port, question, unsent, asks_head_only, came, in_body, left);
+    }
+
+    static auto fields_of(is<impl::network_child> auto& value)
+    {
+        auto& [kind, handle, configured, udp, tcp, options, dns, name_servers, http, access, port, connection, sent, came, web, tokens] =
+            value;
+        return std::tie(kind, handle, configured, udp, tcp, options, dns, name_servers, http, access, port, connection, sent, came, web,
+                        tokens);
+    }
+
+    static auto fields_of(is<impl::web_page_loader> auto& value)
+    {
+        auto& [handle, protocol, behind, page] = value;
+        return std::tie(handle, protocol, behind, page);
+    }
+
+    static auto fields_of(is<impl::address_notify> auto& value)
+    {
+        auto& [kind, event] = value;
+        return std::tie(kind, event);
+    }
+
+    static auto fields_of(is<impl::address_policy> auto& value)
+    {
+        auto& [policy, asked, opened, notifies] = value;
+        return std::tie(policy, asked, opened, notifies);
+    }
+
     static auto fields_of(is<impl::watchdog_timer> auto& value)
     {
         auto& [due, code, text] = value;
@@ -368,8 +453,8 @@ namespace sogen
 
     static auto fields_of(is<impl::stretch> auto& value)
     {
-        auto& [length, left, counts_time] = value;
-        return std::tie(length, left, counts_time);
+        auto& [length, left, counts_time, next_event] = value;
+        return std::tie(length, left, counts_time, next_event);
     }
 
     static auto fields_of(is<uefi_observation> auto& value)
@@ -393,14 +478,19 @@ namespace sogen
     static auto fields_of(is<uefi_state_info> auto& value)
     {
         auto& [build, instructions, clock_start, processor, memory_size, secure_boot, data_partition, ntfs, disk_free_megabytes, display,
-               network, image, image_fingerprint, disk_fingerprint, firmware_fingerprint] = value;
+               network, image, load_options, image_fingerprint, keys_fingerprint, logo_fingerprint, disk_fingerprint,
+               firmware_fingerprint] = value;
         return std::tie(build, instructions, clock_start, processor, memory_size, secure_boot, data_partition, ntfs, disk_free_megabytes,
-                        display, network, image, image_fingerprint, disk_fingerprint, firmware_fingerprint);
+                        display, network, image, load_options, image_fingerprint, keys_fingerprint, logo_fingerprint, disk_fingerprint,
+                        firmware_fingerprint);
     }
 
     namespace
     {
         namespace archive = uefi::archive;
+
+        // A register of a device by the device's name, and how often it was read or written.
+        using named_access = std::tuple<std::string, uint64_t, bool, uint64_t>;
 
         constexpr std::string_view description_section{"the description"};
         constexpr std::string_view processor_section{"the processor"};
@@ -410,19 +500,46 @@ namespace sogen
             return "the memory at " + uefi::hex(address);
         }
 
-        template <typename T>
-        std::vector<std::byte> bytes_of(const T& value)
+        // The build is a value of its own in front, so that every other one can say whose the state is.
+        std::vector<std::byte> bytes_of_description(const uefi_state_info& state)
         {
             utils::buffer_serializer buffer{};
-            archive::write(buffer, value);
+            archive::write(buffer, state.build);
+            archive::write(buffer, state);
             return buffer.move_buffer();
         }
 
-        template <typename T>
-        T value_of(const std::vector<std::byte>& bytes)
+        // Has a section of the file read by its reader, which takes all of it.
+        void read_section(uefi::state_file_reader& file, const std::string& name, const std::string& build,
+                          const std::function<void(utils::buffer_deserializer&)>& read)
         {
+            const auto bytes = file.read(name);
             utils::buffer_deserializer buffer{bytes};
-            return archive::read<T>(buffer);
+            std::string reason{};
+            try
+            {
+                read(buffer);
+                reason = buffer.get_remaining_size() == 0 ? "" : "It has more than this build keeps";
+            }
+            catch (const std::exception& e)
+            {
+                reason = e.what();
+            }
+            if (!reason.empty())
+            {
+                file.fail(name + " in it is that of another build, " + build + " (" + reason + ")");
+            }
+        }
+
+        uefi_state_info read_description(uefi::state_file_reader& file)
+        {
+            uefi_state_info state{};
+            std::string build{"one that does not say which"};
+            read_section(file, std::string{description_section}, build, [&](utils::buffer_deserializer& buffer) {
+                archive::read(buffer, build);
+                archive::read(buffer, state);
+            });
+            return state;
         }
     }
 
@@ -449,27 +566,32 @@ namespace sogen
         std::vector<state_part> parts{};
         std::set<const void*> known{};
         const auto know = [&known](const auto&... members) { (known.insert(std::addressof(members)), ...); };
-        const auto part = [&](std::string name, auto&... members) {
+        const auto part = [&](const std::string& name, auto&... members) {
             know(members...);
             parts.push_back(state_part{
-                .name = std::move(name),
+                .name = name,
                 .write = [members = std::tie(members...)](utils::buffer_serializer& buffer) { archive::write(buffer, members); },
                 .read = [members = std::tie(members...)](utils::buffer_deserializer& buffer) mutable { archive::read(buffer, members); },
             });
         };
 
-        part("the run", this->executed, this->unfinished, this->told_place, this->halted, this->exited_boot_services, this->announced_exit);
+        part("the run", this->executed, this->unfinished, this->stretch_is_over, this->told_place, this->idle_ticks, this->halted,
+             this->exited_boot_services, this->announced_exit);
         part("the clock", this->started, this->first_started, this->time_zone, this->daylight, this->watchdog, this->clock,
-             this->monotonic_count, this->random_state, this->run_time, this->idled, this->read_time);
+             this->monotonic_count, this->random_state, this->run_time, this->idled, this->read_time, this->first_moment);
         part("the calls into the program", this->frames, this->interrupted, this->writer);
         part("the memory map", this->map_key, this->regions, this->pool, this->pool_chunks, this->free_blocks, this->moved_ranges,
              this->converts_pointers, this->serves_system);
         part("the handles", this->handle_order, this->handles, this->protocol_notifies, this->opens, this->handle_changes,
              this->change_count);
-        part("the events", this->events, this->task_priority, this->pending_notifications);
-        part("the variables", this->variables);
-        part("the images", this->images, this->unloaded_images, this->image_count);
-        part("the configuration table", this->configuration_tables, this->configuration_table_count);
+        part("the events", this->events, this->timer_in_service, this->task_priority, this->pending_notifications);
+        part("the variables", this->variables, this->variable_rules);
+        part("the record of the images", this->image_records, this->image_record_table);
+        part("the hash protocols", this->hash_children);
+        part("the images", this->images, this->unloaded_images, this->image_count, this->image_table_room, this->images_changed);
+        part("the boot manager", this->manager);
+        part("the configuration table", this->configuration_tables, this->configuration_table_count, this->attributes_table,
+             this->runtime_memory_changed, this->capsule_lists, this->reset_functions);
         part("the display", this->display_mode, this->text_modes, this->text_mode, this->text_display_mode, this->text_cursor);
         part("the packages of strings", this->hii_lists, this->hii_registrations, this->hii_layout);
         part("the open files", this->files, this->free_file_objects);
@@ -478,7 +600,9 @@ namespace sogen
         part("the power management", this->power, this->reset_control);
         part("the keyboard and the mouse", this->input, this->timed_inputs, this->inputs_begun, this->begun_early, this->console_keys,
              this->console_pointer);
-        part("the driver of the network card", this->packet_driver);
+        part("the driver of the network card", this->packet_driver, this->frames_to_send, this->opened_interface);
+        part("the protocols above the network card", this->network_children, this->addressing, this->network_due, this->data_to_recycle,
+             this->web_loader);
         part("the log", this->calls, this->call_counts, this->unreadable_files, this->missed_pci_functions, this->handled_exceptions,
              this->handled_software_interrupts, this->gate_faults, this->interrupts_taken, this->last_fault, this->seen_registers,
              this->seen_ports, this->mapped_images, this->watch_hits, this->samples, this->imageless_pages, this->imageless_since,
@@ -487,6 +611,9 @@ namespace sogen
         parts.push_back({.name = "the places no device answers at",
                          .write = [this](utils::buffer_serializer& buffer) { archive::write(buffer, this->unanswered); },
                          .read = [this](utils::buffer_deserializer& buffer) { this->read_unanswered(buffer); }});
+        parts.push_back({.name = "the firmware's own side of the network",
+                         .write = [this](utils::buffer_serializer& buffer) { this->network_stack.serialize(buffer); },
+                         .read = [this](utils::buffer_deserializer& buffer) { this->network_stack.deserialize(buffer); }});
         parts.push_back({.name = "the PCI bus",
                          .write = [this](utils::buffer_serializer& buffer) { this->write_pci_state(buffer); },
                          .read = [this](utils::buffer_deserializer& buffer) { this->read_pci_state(buffer); }});
@@ -505,20 +632,25 @@ namespace sogen
 
         // These are written in a way of their own.
         know(this->host_memory, this->unanswered, this->pci_address, this->bus_buffers, this->storage, this->pci_functions,
-             this->pci_devices, this->pci_placement_is_stale, this->device_accesses, this->disk, this->devices);
+             this->logo_table, this->pci_devices, this->pci_placement_is_stale, this->device_accesses, this->disk, this->devices,
+             this->network_stack);
         // These the constructor makes, the same each time, and loading what is watched in the memory.
         know(this->memory, this->ram_base, this->ram_top, this->services, this->service_at, this->boot_stubs, this->runtime_stubs,
-             this->return_stub, this->system_table, this->boot_services, this->runtime_services, this->platform_tables, this->pci_protocols,
-             this->device_memory_base, this->pci_memory_base, this->register_ranges, this->device_ports, this->names_of_functions,
-             this->boot_device, this->partition, this->boot_file_system, this->boot_open_volume, this->volume, this->file_services,
-             this->block_devices, this->block_services, this->disk_services, this->block_services2, this->disk_services2, this->console_out,
-             this->text_state, this->console_in, this->key_event, this->extended_key_event, this->pointer_event, this->frame_buffer,
+             this->return_stub, this->timer_handler, this->timer_stub, this->system_table, this->boot_services, this->runtime_services,
+             this->platform_tables, this->boot_times, this->pci_protocols, this->base_code, this->child_tables, this->child_bindings,
+             this->address_settings, this->network_handle, this->device_memory_base, this->pci_memory_base, this->register_ranges,
+             this->device_ports, this->names_of_functions, this->boot_device, this->partition, this->boot_file_system,
+             this->boot_open_volume, this->volume, this->file_services, this->keys_fingerprint, this->logo_fingerprint,
+             this->image_security, this->own_file_authentication, this->block_devices, this->block_services, this->disk_services,
+             this->block_services2, this->disk_services2, this->console_out, this->text_state, this->console_in, this->keyboard_handle,
+             this->display_handle, this->key_event, this->extended_key_event, this->pointer_event, this->frame_buffer,
              this->graphics_protocol, this->graphics_mode, this->graphics_information, this->program_fingerprint, this->watched_slots,
              this->write_watches, this->watch_hooks);
         // These are of the run and its host and not of the machine.
         know(this->owner, this->emu, this->log, this->settings, this->callbacks, this->next_input, this->next_input_by_time,
-             this->waits_for_input, this->tasks, this->looked_after, this->owed_to_host, this->in_stretch, this->paused, this->incomplete,
-             this->names_from_state, this->next_state, this->should_stop, this->exit_status, this->stop_reason);
+             this->waits_for_input, this->tasks, this->begun_digests, this->looked_after, this->owed_to_host, this->in_stretch,
+             this->paused, this->incomplete, this->names_from_state, this->next_state, this->should_stop, this->exit_status,
+             this->stop_reason, this->was_reset, this->kept_capsules, this->image_table);
         expect_every_member(*this, known);
         return parts;
     }
@@ -549,31 +681,44 @@ namespace sogen
         this->map_storage_registers(registers_at);
         for (auto& function : this->pci_functions)
         {
-            const auto device = archive::read<uint8_t>(buffer);
-            const auto number = archive::read<uint8_t>(buffer);
+            const auto [device, number, space] = archive::read<std::tuple<uint8_t, uint8_t, decltype(function.space)>>(buffer);
             if (device != function.device || number != function.function)
             {
                 throw std::runtime_error("The PCI bus has other functions");
             }
-            archive::read(buffer, function.space);
+            function.space = space;
         }
         for (auto& device : this->pci_devices)
         {
-            const auto windows = archive::read<decltype(device.windows)>(buffer);
+            const auto [windows, holds_interrupt] = archive::read<std::tuple<decltype(device.windows), bool>>(buffer);
             for (size_t i = 0; i < device.windows.size(); ++i)
             {
                 this->map_pci_window(device, i, windows.at(i));
             }
-            archive::read(buffer, device.holds_interrupt);
+            device.holds_interrupt = holds_interrupt;
         }
         archive::read(buffer, this->pci_placement_is_stale);
     }
 
-    bool uefi_emulator::impl::can_be_saved() const
+    std::string_view uefi_emulator::impl::what_prevents_saving() const
     {
+        if (!this->begun_digests.empty())
+        {
+            return "a digest that the program has begun with EFI_HASH2_PROTOCOL is not finished";
+        }
         const auto is_own_work = [](const step& next) { return std::holds_alternative<own_work>(next); };
-        return this->tasks.empty() &&
-               std::ranges::none_of(this->frames, [&](const frame& call) { return std::ranges::any_of(call.then, is_own_work); });
+        const auto has_own_work = [&](const frame& call) { return std::ranges::any_of(call.then, is_own_work); };
+        if (!this->tasks.empty() || std::ranges::any_of(this->frames, has_own_work))
+        {
+            return "the firmware waits for a function of the program";
+        }
+        return {};
+    }
+
+    bool uefi_emulator::impl::state_is_due() const
+    {
+        const auto& states = this->settings.state_at;
+        return this->next_state < states.size() && states[this->next_state] <= this->executed;
     }
 
     void uefi_emulator::impl::read_unanswered(utils::buffer_deserializer& buffer)
@@ -590,25 +735,22 @@ namespace sogen
 
     void uefi_emulator::impl::write_device_accesses(utils::buffer_serializer& buffer) const
     {
-        archive::write(buffer, static_cast<uint64_t>(this->device_accesses.size()));
+        std::vector<named_access> accesses{};
         for (const auto& [access, count] : this->device_accesses)
         {
             const auto& [device, offset, write] = access;
-            archive::write(buffer, std::string{device});
-            archive::write(buffer, std::tie(offset, write, count));
+            accesses.emplace_back(device, offset, write, count);
         }
+        archive::write(buffer, accesses);
     }
 
     void uefi_emulator::impl::read_device_accesses(utils::buffer_deserializer& buffer)
     {
         this->device_accesses.clear();
-        const auto accesses = archive::read<uint64_t>(buffer);
-        for (uint64_t i = 0; i < accesses; ++i)
+        for (auto& [device, offset, write, count] : archive::read<std::vector<named_access>>(buffer))
         {
-            const auto device = this->names_from_state.insert(archive::read<std::string>(buffer)).first;
-            const auto offset = archive::read<uint64_t>(buffer);
-            const auto write = archive::read<bool>(buffer);
-            this->device_accesses[{*device, offset, write}] = archive::read<uint64_t>(buffer);
+            const auto name = this->names_from_state.insert(std::move(device)).first;
+            this->device_accesses[{*name, offset, write}] = count;
         }
     }
 
@@ -620,11 +762,13 @@ namespace sogen
         // seen, and what is made again and not in the state.
         uefi::fingerprint firmware{};
         for (const auto address :
-             {this->return_stub,      this->system_table,       this->boot_services, this->runtime_services,    this->boot_device,
-              this->boot_file_system, this->boot_open_volume,   this->file_services, this->block_services,      this->disk_services,
-              this->block_services2,  this->disk_services2,     this->console_out,   this->text_state,          this->console_in,
-              this->key_event,        this->extended_key_event, this->pointer_event, this->platform_tables,     this->frame_buffer,
-              this->pci_memory_base,  this->graphics_protocol,  this->graphics_mode, this->graphics_information})
+             {this->keyboard_handle,    this->display_handle,    this->return_stub,      this->timer_handler,        this->timer_stub,
+              this->system_table,       this->boot_services,     this->runtime_services, this->boot_device,          this->boot_file_system,
+              this->boot_open_volume,   this->file_services,     this->block_services,   this->disk_services,        this->block_services2,
+              this->disk_services2,     this->console_out,       this->text_state,       this->console_in,           this->key_event,
+              this->extended_key_event, this->pointer_event,     this->platform_tables,  this->boot_times,           this->frame_buffer,
+              this->pci_memory_base,    this->graphics_protocol, this->graphics_mode,    this->graphics_information, this->image_security,
+              this->image_table})
         {
             firmware.add(address);
         }
@@ -650,8 +794,11 @@ namespace sogen
             .disk_free_megabytes = this->settings.disk_free_megabytes,
             .display = this->settings.display,
             .network = this->settings.network,
-            .image = this->settings.image.filename().string(),
+            .image = utf8_path_string(this->settings.image.filename()),
+            .load_options = this->settings.load_options,
             .image_fingerprint = this->program_fingerprint,
+            .keys_fingerprint = this->keys_fingerprint,
+            .logo_fingerprint = this->logo_fingerprint,
             .disk_fingerprint = this->disk->fingerprint(),
             .firmware_fingerprint = firmware.value(),
         };
@@ -676,8 +823,16 @@ namespace sogen
              "its display was made for " + std::to_string(state.display.width) + "x" + std::to_string(state.display.height) + " pixels");
         fits(state.network == own.network, "it was started " + with(state.network, "a network card"));
         fits(state.secure_boot == own.secure_boot, "it was started " + with(state.secure_boot, "secure boot"));
+        fits(state.keys_fingerprint == own.keys_fingerprint, state.keys_fingerprint == 0
+                                                                 ? "it was started without keys of secure boot"
+                                                                 : "it was started with keys of secure boot, and these are others or none");
+        fits(state.logo_fingerprint == own.logo_fingerprint, state.logo_fingerprint == 0
+                                                                 ? "it was started without a boot logo"
+                                                                 : "it was started with a boot logo, and this one has another or none");
         fits(state.image_fingerprint == own.image_fingerprint,
              "its boot program is " + state.image + ", and " + own.image + " is another one or has changed since");
+        fits(state.load_options == own.load_options,
+             "its boot program was started with other load options, \"" + uefi::to_utf8(state.load_options) + "\"");
         fits(state.disk_fingerprint == own.disk_fingerprint,
              this->settings.disk_image.empty()
                  ? "its disk was made from another directory, or from this one before something in it changed, or otherwise (" +
@@ -699,13 +854,23 @@ namespace sogen
         {
             throw std::runtime_error("The program is over, and the machine has nothing to go on with");
         }
-        if (!this->can_be_saved())
+        if (const auto reason = this->what_prevents_saving(); !reason.empty())
         {
-            throw std::runtime_error("The machine cannot be saved while the firmware waits for a function of the program");
+            throw std::runtime_error("The machine cannot be saved, since " + std::string{reason});
+        }
+
+        // What is written there changes the disk, and no machine with another disk goes on from the state.
+        for (const auto& written : {file, this->settings.variable_file})
+        {
+            if (!written.empty() && this->settings.disk_image.empty() && uefi::is_below(this->partition, written))
+            {
+                throw std::runtime_error("The machine cannot be saved with " + utf8_path_string(written) +
+                                         " in the directory its disk is made from");
+            }
         }
 
         uefi::state_file_writer output{file};
-        output.add(description_section, bytes_of(this->describe_state()));
+        output.add(description_section, bytes_of_description(this->describe_state()));
         output.add(processor_section, this->emu.save_processor());
         for (const auto& [address, memory_of_host] : this->host_memory)
         {
@@ -726,13 +891,10 @@ namespace sogen
         {
             throw std::runtime_error("The machine cannot become another in the middle of an instruction");
         }
-        if (!this->can_be_saved())
-        {
-            throw std::runtime_error("The machine cannot become another while the firmware waits for a function of the program");
-        }
 
         uefi::state_file_reader reader{file};
-        this->check_state(value_of<uefi_state_info>(reader.read(description_section)));
+        const auto description = read_description(reader);
+        this->check_state(description);
 
         const auto parts = this->state_parts();
         auto expected = std::set<std::string>{std::string{description_section}, std::string{processor_section}};
@@ -743,16 +905,20 @@ namespace sogen
         {
             if (expected.erase(name) == 0)
             {
-                throw std::runtime_error("The state has " + name + ", which this build knows nothing of");
+                reader.fail("it has " + name + ", which this build knows nothing of; it is that of another one, " + description.build);
             }
         }
         if (!expected.empty())
         {
-            throw std::runtime_error("The state does not have " + *expected.begin() + ", which this build keeps in one");
+            reader.fail("it does not have " + *expected.begin() + ", which this build keeps in one; it is that of another one, " +
+                        description.build);
         }
 
         // From here on the machine is neither what it was nor what it is to be, until all of it is there.
         this->incomplete = true;
+        this->tasks.clear();
+        this->frames.clear();
+        this->begun_digests.clear();
         std::ranges::for_each(this->images, [this](const auto& loaded) { this->write_watches.erase(loaded->base); });
         std::ranges::for_each(this->file_objects(), [this](const uint64_t object) {
             this->write_watches.erase(object);
@@ -762,17 +928,11 @@ namespace sogen
         this->watch_hooks.clear();
         for (const auto& part : parts)
         {
-            const auto bytes = reader.read(part.name);
-            utils::buffer_deserializer buffer{bytes};
-            part.read(buffer);
-            if (buffer.get_remaining_size() != 0)
-            {
-                throw std::runtime_error("The state has more of " + part.name + " than this build keeps");
-            }
+            read_section(reader, part.name, description.build, part.read);
         }
-        if (this->frames.empty() || !this->can_be_saved())
+        if (this->frames.empty() || !this->what_prevents_saving().empty())
         {
-            throw std::runtime_error("The state's calls into the program are none a machine is saved with");
+            reader.fail("its calls into the program are none a machine is saved with");
         }
         for (auto& [address, memory_of_host] : this->host_memory)
         {
@@ -781,7 +941,7 @@ namespace sogen
         }
         if (!this->emu.restore_processor(reader.read(processor_section)))
         {
-            throw std::runtime_error("The state's processor is one of another build");
+            reader.fail("the processor in it is that of another build, " + description.build);
         }
         this->finish_loading();
         this->incomplete = false;
@@ -790,6 +950,11 @@ namespace sogen
     // What is not in a state, because it is of the host or follows from the settings, for the machine that came from one.
     void uefi_emulator::impl::finish_loading()
     {
+        if (!this->variable_rules.save())
+        {
+            this->fail_to_keep_variables();
+        }
+
         for (const auto& loaded : this->images)
         {
             this->watch_writes_into(*loaded);
@@ -810,12 +975,19 @@ namespace sogen
         this->next_state =
             static_cast<size_t>(std::ranges::upper_bound(this->settings.state_at, this->executed) - this->settings.state_at.begin());
 
-        const auto before = std::erase_if(this->settings.input, [this](const uefi_input& action) {
-            const auto has_begun =
-                this->inputs_begun && (action.time ? *action.time <= this->inputs_begun->second : action.at <= this->inputs_begun->first);
-            return has_begun ||
-                   std::ranges::any_of(this->begun_early, [&](const uefi_input& begun) { return bytes_of(begun) == bytes_of(action); });
+        auto& inputs = this->settings.input;
+        auto before = std::erase_if(inputs, [this](const uefi_input& action) {
+            return this->inputs_begun &&
+                   (action.time ? *action.time <= this->inputs_begun->second : action.at <= this->inputs_begun->first);
         });
+        for (const auto& begun : this->begun_early)
+        {
+            if (const auto same = std::ranges::find(inputs, begun); same != inputs.end())
+            {
+                inputs.erase(same);
+                ++before;
+            }
+        }
         this->next_input = 0;
         this->next_input_by_time = 0;
         if (before != 0)
@@ -830,14 +1002,24 @@ namespace sogen
         this->impl_->save_state(file);
     }
 
+    std::string_view uefi_emulator::why_state_waits() const
+    {
+        return this->impl_->state_is_due() ? this->impl_->what_prevents_saving() : std::string_view{};
+    }
+
     void uefi_emulator::load_state(const std::filesystem::path& file)
     {
         this->impl_->load_state(file);
     }
 
+    bool is_on_uefi_disk(const uefi_settings& settings, const std::filesystem::path& file)
+    {
+        return settings.disk_image.empty() && !file.empty() && uefi::is_below(uefi::served_directory(settings), file);
+    }
+
     uefi_state_info read_uefi_state_info(const std::filesystem::path& file)
     {
         uefi::state_file_reader reader{file};
-        return value_of<uefi_state_info>(reader.read(description_section));
+        return read_description(reader);
     }
 }

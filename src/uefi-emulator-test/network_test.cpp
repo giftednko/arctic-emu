@@ -1,10 +1,12 @@
 #include "firmware_run.hpp"
 
 #include <uefi_lan.hpp>
+#include <uefi_network_files.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <fstream>
 #include <random>
 
 namespace sogen::test
@@ -112,6 +114,45 @@ namespace sogen::test
             return question;
         }
 
+        // A message of the file server, or of a client of it.
+        struct file_message
+        {
+            uint32_t kind{};
+            uint32_t number{};
+            uint32_t port{};
+            bytes data{};
+        };
+
+        bytes request_for(const std::string_view name, const std::vector<std::string_view>& options = {}, const uint8_t kind = 1)
+        {
+            bytes request{0, kind};
+            const auto put = [&request](const std::string_view text) {
+                request.insert(request.end(), text.begin(), text.end());
+                request.push_back(0);
+            };
+            put(name);
+            put("octet");
+            std::ranges::for_each(options, put);
+            return request;
+        }
+
+        std::vector<file_message> file_messages(const std::vector<bytes>& frames)
+        {
+            std::vector<file_message> result{};
+            for (const auto& frame : frames)
+            {
+                EXPECT_EQ(frame.at(23), udp);
+                EXPECT_EQ(get16(frame, 36), 5000U);
+                const auto length = get16(frame, 38) - 8;
+                const auto begin = frame.begin() + 42;
+                result.push_back({.kind = get16(frame, 42),
+                                  .number = get16(frame, 44),
+                                  .port = get16(frame, 34),
+                                  .data = {begin + 4, begin + static_cast<std::ptrdiff_t>(length)}});
+            }
+            return result;
+        }
+
         // An answer of the network, taken apart. Its sums are looked at on the way.
         struct segment
         {
@@ -140,6 +181,10 @@ namespace sogen::test
                     }
                     return uefi::known_page(server, path);
                 },
+                .file = [](const std::string_view path) -> std::optional<bytes> {
+                    return path == "file" ? std::optional{pattern(5'000)} : path == "whole" ? std::optional{pattern(1'024)} : std::nullopt;
+                },
+                .boot_file = "boot/start.efi",
             }};
 
             std::vector<bytes> answers()
@@ -282,6 +327,187 @@ namespace sogen::test
         }
     }
 
+    TEST(NetworkTest, AProgramTalksToTheNetwork)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        const temporary_directory shared{"network-pages"};
+        write_network_files(shared.path());
+        auto settings = settings_for("efi-test-sockets.efi");
+        expect_all_passed(run_firmware(settings), 1);
+        settings.network_files = shared.path();
+        for (const auto processor : {x86_processor::intel, x86_processor::amd})
+        {
+            expect_all_passed(run_firmware(settings, processor), 67);
+        }
+    }
+
+    TEST(NetworkTest, AMachineStartsFromTheNetwork)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        const temporary_directory shared{"network-files"};
+        write_network_files(shared.path());
+        auto settings = settings_for("efi-test-pxe.efi");
+        settings.network_files = shared.path();
+        for (const auto processor : {x86_processor::intel, x86_processor::amd})
+        {
+            expect_all_passed(run_firmware(settings, processor), 50);
+        }
+
+        settings.network_files.clear();
+        settings.image = shared.path() / "efi-test-pxe.efi";
+        settings.system_partition = shared.path();
+        settings.network_boot = true;
+        for (const auto processor : {x86_processor::intel, x86_processor::amd})
+        {
+            expect_all_passed(run_firmware(settings, processor), 54);
+        }
+
+        settings.load_options = u"reset";
+        const auto runs = run_firmware_with_restarts(settings, 1);
+        ASSERT_EQ(runs.size(), 2U) << describe(runs.back());
+        expect_all_passed(runs[1], 54);
+
+        settings.network_files = shared.path() / "deep";
+        EXPECT_THROW(run_firmware(settings), std::runtime_error);
+    }
+
+    TEST(NetworkTest, AMachineStartsFromAPage)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        constexpr std::string_view image{"efi-test-http-boot.efi"};
+        const temporary_directory shared{"network-start"};
+        create_directories(shared.path() / "boot");
+        copy_file(get_partition() / image, shared.path() / "boot" / image);
+        auto settings = settings_for(image);
+        expect_all_passed(run_firmware(settings), 1);
+        settings.network = true;
+        expect_all_passed(run_firmware(settings), 3);
+
+        settings.http_boot = true;
+        settings.network_files = shared.path();
+        settings.image = shared.path() / "boot" / image;
+        settings.system_partition = shared.path();
+        for (const auto processor : {x86_processor::intel, x86_processor::amd})
+        {
+            expect_all_passed(run_firmware(settings, processor), 6);
+        }
+        settings.load_options = u"reset";
+        const auto runs = run_firmware_with_restarts(settings, 1);
+        ASSERT_EQ(runs.size(), 2U) << describe(runs.back());
+        expect_all_passed(runs[1], 6);
+    }
+
+    TEST(NetworkTest, TheServersHandOutTheFilesOfTheirDirectory)
+    {
+        const temporary_directory shared{"network-pages"};
+        const auto text = [](const std::string_view name) { return bytes{name.begin(), name.end()}; };
+        const auto directory = shared.path() / "shared";
+        write_file(shared.path() / "secret", text("secret"));
+        write_file(directory / "index.html", text("own"));
+        write_file(directory / "a" / "b.txt", text("ab"));
+        write_file(directory / "one.example" / "index.html", text("one"));
+        write_file(directory / "one.example" / "a" / "b.txt", text("one ab"));
+
+        EXPECT_EQ(uefi::read_shared_file(directory, "a/b.txt"), text("ab"));
+        EXPECT_EQ(uefi::read_shared_file(directory, "\\a\\b.txt"), text("ab"));
+        EXPECT_EQ(uefi::read_shared_file(directory, "//a/./b.txt"), text("ab"));
+        const auto elsewhere = (shared.path() / "secret").string();
+        for (const std::string_view path :
+             {"", "/", "a", "none", "../secret", "a/../../secret", "a\\..\\..\\secret", "index.html:$DATA", "C:secret", elsewhere.c_str()})
+        {
+            EXPECT_EQ(uefi::read_shared_file(directory, path), std::nullopt) << path;
+        }
+
+        EXPECT_EQ(uefi::page_of(directory, "one.example", "/"), text("one"));
+        EXPECT_EQ(uefi::page_of(directory, "one.example:80", "/a/b.txt?c=d"), text("one ab"));
+        EXPECT_EQ(uefi::page_of(directory, "two.example", "/a/b.txt"), text("ab"));
+        EXPECT_EQ(uefi::page_of(directory, "", "/"), text("own"));
+        EXPECT_EQ(uefi::page_of(directory, "..", "/secret"), std::nullopt);
+        EXPECT_EQ(uefi::page_of({}, "one.example", "/"), std::nullopt);
+    }
+
+    TEST(NetworkTest, AFileComesBlockByBlock)
+    {
+        constexpr uint32_t port = 69;
+        constexpr uint32_t data_block = 3;
+        constexpr uint32_t failure = 5;
+        constexpr uint32_t options_taken = 6;
+        const auto ask = [](network& net, const uint32_t to_port, const bytes& message) {
+            return file_messages(net.ask(datagram(virtual_lan::router, to_port, message)));
+        };
+        const auto confirm = [&](network& net, const uint32_t to_port, const uint32_t block) {
+            bytes message{0, 4, 0, 0};
+            put16(message, 2, block);
+            return ask(net, to_port, message);
+        };
+
+        for (const auto& [name, size, last] : {std::tuple{"file", 5'000U, 10U}, std::tuple{"whole", 1'024U, 3U}})
+        {
+            network net{};
+            bytes file{};
+            auto answers = ask(net, port, request_for(name));
+            for (uint32_t block = 1; block <= last; ++block)
+            {
+                ASSERT_EQ(answers.size(), 1U) << block;
+                EXPECT_EQ(answers.front().kind, data_block);
+                EXPECT_EQ(answers.front().number, block);
+                EXPECT_TRUE(confirm(net, answers.front().port, block - 1).empty()) << "a block that was confirmed before sends nothing";
+                file.insert(file.end(), answers.front().data.begin(), answers.front().data.end());
+                answers = confirm(net, answers.front().port, block);
+            }
+            EXPECT_TRUE(answers.empty());
+            EXPECT_EQ(file, pattern(size));
+            EXPECT_FALSE(net.lan.next_event().has_value());
+        }
+
+        network net{};
+        const auto taken = ask(net, port, request_for("file", {"TSIZE", "0", "blksize", "1000", "windowsize", "3", "other", "1"}));
+        ASSERT_EQ(taken.size(), 1U);
+        EXPECT_EQ(taken.front().kind, options_taken);
+        std::string options{"tsize 5000 blksize 1000 windowsize 3 "};
+        std::ranges::replace(options, ' ', char{});
+        const auto& told = taken.front();
+        std::string text{static_cast<char>(told.number >> 8), static_cast<char>(told.number)};
+        text.append(told.data.begin(), told.data.end());
+        EXPECT_EQ(text, options);
+        const auto window = confirm(net, told.port, 0);
+        ASSERT_EQ(window.size(), 3U);
+        EXPECT_EQ(window.back().number, 3U);
+        EXPECT_EQ(window.back().data.size(), 1'000U);
+
+        // The second block and the third are lost, and later everything is.
+        const auto again = confirm(net, told.port, 1);
+        ASSERT_EQ(again.size(), 3U);
+        EXPECT_EQ(again.front().number, 2U);
+        net.now += 2 * second;
+        net.lan.service(net.now);
+        const auto repeated = file_messages(net.answers());
+        ASSERT_EQ(repeated.size(), 3U);
+        EXPECT_EQ(repeated.front().number, 2U);
+        const auto rest = confirm(net, told.port, 4);
+        ASSERT_EQ(rest.size(), 2U);
+        EXPECT_EQ(rest.back().number, 6U);
+        EXPECT_TRUE(rest.back().data.empty()) << "the end of a file of whole blocks";
+        EXPECT_TRUE(confirm(net, told.port, 6).empty());
+        EXPECT_FALSE(net.lan.next_event().has_value());
+
+        for (const auto& request : {request_for("none"), request_for("file", {}, 2), bytes{0, 1, 'f'}, bytes{0, 9}, bytes{}})
+        {
+            const auto refused = ask(net, port, request);
+            ASSERT_EQ(refused.size(), 1U);
+            EXPECT_EQ(refused.front().kind, failure);
+        }
+    }
+
     TEST(NetworkTest, AMachineHasNoCardUnlessItIsAskedFor)
     {
         if (!has_samples())
@@ -292,6 +518,7 @@ namespace sogen::test
         expect_all_passed(run, 1);
         EXPECT_NE(run.console.find("this machine has no network card"), std::string::npos) << describe(run);
         expect_all_passed(run_image("efi-test-snp.efi"), 1);
+        expect_all_passed(run_image("efi-test-pxe.efi"), 1);
     }
 
     TEST(NetworkTest, ANameKeepsItsAddress)

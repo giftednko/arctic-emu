@@ -1,6 +1,7 @@
 #include "uefi_state_file.hpp"
 #include "uefi_fingerprint.hpp"
 
+#include <posix_file_system.hpp>
 #include <utils/compression.hpp>
 #include <utils/serialization.hpp>
 
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <future>
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
@@ -30,7 +32,7 @@ namespace sogen::uefi
         {
             std::array<char, 16> magic{'A', 'r', 'c', 't', 'i', 'c', ' ', 'm', 'a', 'c', 'h', 'i', 'n', 'e', '\n', '\0'};
             // To be raised when what is in the sections gets another meaning or another layout.
-            uint32_t version{1};
+            uint32_t version{2};
             uint32_t sections{};
             uint64_t file_size{};
             uint64_t table_offset{};
@@ -70,15 +72,11 @@ namespace sogen::uefi
                 }
             };
 
-            const auto others = std::min<size_t>(std::max(std::thread::hardware_concurrency(), 1U), count) - 1;
-            std::vector<std::jthread> threads{};
-            threads.reserve(others);
-            for (size_t i = 0; i < others; ++i)
             {
-                threads.emplace_back(work);
+                std::vector<std::future<void>> others(std::min<size_t>(std::max(std::thread::hardware_concurrency(), 1U), count) - 1);
+                std::ranges::generate(others, [&] { return std::async(std::launch::async, work); });
+                work();
             }
-            work();
-            threads.clear();
             if (failure)
             {
                 std::rethrow_exception(failure);
@@ -117,7 +115,7 @@ namespace sogen::uefi
         }
         catch (const std::ios::failure&)
         {
-            throw std::runtime_error("The state cannot be written to " + this->file_.string());
+            throw std::runtime_error("The state cannot be written to " + utf8_path_string(this->file_));
         }
     }
 
@@ -176,7 +174,8 @@ namespace sogen::uefi
         }
         catch (const std::ios::failure&)
         {
-            throw std::runtime_error("The state cannot be written to " + this->file_.string() + ", for which there may be no room");
+            throw std::runtime_error("The state cannot be written to " + utf8_path_string(this->file_) +
+                                     ", for which there may be no room");
         }
     }
 
@@ -198,7 +197,7 @@ namespace sogen::uefi
         }
         catch (const std::system_error& e)
         {
-            throw std::runtime_error("The state cannot be written to " + this->file_.string() + ": " + e.what());
+            throw std::runtime_error("The state cannot be written to " + utf8_path_string(this->file_) + ": " + e.what());
         }
         this->finished_ = true;
     }
@@ -320,6 +319,6 @@ namespace sogen::uefi
 
     void state_file_reader::fail(const std::string_view reason) const
     {
-        throw std::runtime_error("The state " + this->file_.string() + " cannot be gone on with: " + std::string{reason});
+        throw std::runtime_error("The state " + utf8_path_string(this->file_) + " cannot be gone on with: " + std::string{reason});
     }
 }

@@ -585,14 +585,31 @@ static VOID check_exceptions(VMX_HOST* host)
     }
     check(right, L"a page fault has its address for a qualification and leaves CR2, and is chosen by its error code");
 
-    // int3 and int 3; int1 and int 1
-    static const UINT8 breaks[] = {0xCC};
-    static const UINT8 icebreak[] = {0xF1};
-    right = is_exception(run_with_exceptions(host, breaks, sizeof(breaks), 1U << 3), KIND_SOFTWARE_EXCEPTION | 3, guest) &&
-            field(VMCS_EXIT_INSTRUCTION_LENGTH) == 1;
-    right = right && is_exception(run_with_exceptions(host, icebreak, sizeof(icebreak), 1U << 1), KIND_PRIVILEGED_SOFTWARE | 1, guest) &&
-            field(VMCS_EXIT_INSTRUCTION_LENGTH) == 1;
-    check(right, L"INT3 is an exception of software and INT1 a privileged one, one byte long and with the place of the instruction");
+    // int3, rep int3, data16 int3; int1, data16 int1; int 3
+    static const struct
+    {
+        UINT8 code[2];
+        UINT32 length;
+        UINT32 information;
+    } breaks[] = {
+        {{0xCC}, 1, KIND_SOFTWARE_EXCEPTION | 3},        {{0xF3, 0xCC}, 2, KIND_SOFTWARE_EXCEPTION | 3},
+        {{0x66, 0xCC}, 2, KIND_SOFTWARE_EXCEPTION | 3},  {{0xF1}, 1, KIND_PRIVILEGED_SOFTWARE | 1},
+        {{0x66, 0xF1}, 2, KIND_PRIVILEGED_SOFTWARE | 1},
+    };
+
+    static const UINT8 interrupts[] = {0xCD, 3};
+    right = TRUE;
+    for (UINTN i = 0; i < COUNT(breaks); ++i)
+    {
+        const UINT32 reason = run_with_exceptions(host, breaks[i].code, breaks[i].length, (1U << 3) | (1U << 1));
+        right = right && is_exception(reason, breaks[i].information, guest) && field(VMCS_EXIT_INSTRUCTION_LENGTH) == breaks[i].length;
+    }
+    new_guest(host, interrupts, sizeof(interrupts), 0, 0, 0, 0);
+    handle_with_calls(host, (UINT8*)g_page);
+    __vmx_vmwrite(VMCS_EXCEPTIONS, 1U << 3);
+    right = right && is_handling(host, enter_guest(host), 3);
+    check(right, L"INT3 is an exception of software and INT1 a privileged one, as long as they are with their prefixes and with the place "
+                 L"of the instruction, and INT 3 is an interrupt the host is not asked about");
 
     // nop; nop - with the trap flag; and one with a breakpoint on the second
     static const UINT8 steps[] = {0x90, 0x90, 0x90};
@@ -636,9 +653,11 @@ typedef struct
 static VOID check_delivery(VMX_HOST* host)
 {
     static const DELIVERY deliveries[] = {
-        // int 0x40; int3; int1; ud2
+        // int 0x40; int 3; int3; rep int3; int1; ud2
         {{0xCD, 0x40}, 0, 0x40, KIND_SOFTWARE_INTERRUPT | 0x40, 2, TRUE},
+        {{0xCD, 3}, 0, 3, KIND_SOFTWARE_INTERRUPT | 3, 2, TRUE},
         {{0xCC}, 0, 3, KIND_SOFTWARE_EXCEPTION | 3, 1, TRUE},
+        {{0xF3, 0xCC}, 0, 3, KIND_SOFTWARE_EXCEPTION | 3, 2, TRUE},
         {{0xF1}, 0, 1, KIND_PRIVILEGED_SOFTWARE | 1, 1, FALSE},
         {{0x0F, 0x0B}, 0, 6, KIND_EXCEPTION | 6, 0, FALSE},
         // The same of the entry: an interrupt, an NMI, a software interrupt.
@@ -720,6 +739,21 @@ static VOID check_delivery(VMX_HOST* host)
     check(twice && enter_guest(host) == REASON_TRIPLE_FAULT && field(VMCS_GUEST_RIP) == (UINT64)host->guest + 10 &&
               (field(VMCS_VECTORING) & VALID) == 0 && field(VMCS_GUEST_ACTIVITY) == 0,
           L"a double fault is an exit of its own, and a fault in the delivery of one ends the guest with a triple fault");
+
+    // The error code says that the page fault is not of the program's own making (volume 2A, INT n).
+    const UINT8* no_address = (const UINT8*)(1ULL << 47);
+    set_gate(table, 8, no_address, host->code_segment);
+    set_gate(table, 13, no_address, host->code_segment);
+    set_gate(table, 14, no_address, host->code_segment);
+    new_guest(host, writes, sizeof(writes), 0, 0, 0, 0);
+    __vmx_vmwrite(VMCS_EXCEPTIONS, 1U << 13);
+    __vmx_vmwrite(VMCS_GUEST_IDTR_BASE, (UINT64)table);
+    const BOOLEAN refused = enter_guest(host) == REASON_EXCEPTION && field(VMCS_GUEST_RIP) == (UINT64)host->guest + 10 &&
+                            field(VMCS_EXIT_INTERRUPTION) == (VALID | KIND_EXCEPTION | ERROR_CODE | 13) &&
+                            field(VMCS_EXIT_INTERRUPTION_ERROR) == 1 && field(VMCS_VECTORING) == (VALID | KIND_EXCEPTION | ERROR_CODE | 14);
+    __vmx_vmwrite(VMCS_EXCEPTIONS, 0);
+    check(refused && enter_guest(host) == REASON_TRIPLE_FAULT,
+          L"a gate that leads to no canonical address is a general protection fault of the delivery");
 }
 
 static VOID check_saved_state(VMX_HOST* host)

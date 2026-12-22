@@ -253,15 +253,7 @@ static VOID tell_memory(EFI_BOOT_SERVICES* boot)
 static VOID check_properties(EFI_RUNTIME_SERVICES* runtime)
 {
     static const EFI_GUID properties = {0xEB66918A, 0x7EEF, 0x402A, {0x84, 0x2E, 0x93, 0x1D, 0x21, 0xC3, 0x8A, 0xE9}};
-    const EFI_CONFIGURATION_TABLE* tables = (const EFI_CONFIGURATION_TABLE*)g_system->ConfigurationTable;
-    const UINT8* table = NULL;
-    for (UINTN i = 0; i < g_system->NumberOfTableEntries; ++i)
-    {
-        if (same_bytes(&tables[i].VendorGuid, &properties, sizeof(properties)))
-        {
-            table = (const UINT8*)tables[i].VendorTable;
-        }
-    }
+    const UINT8* table = (const UINT8*)find_configuration_table(&properties);
     BOOLEAN enabled = FALSE;
     BOOLEAN pending = FALSE;
     EFI_TIME time;

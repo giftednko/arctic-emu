@@ -99,6 +99,14 @@ namespace sogen::uefi::aml
         return value <= 0xFFFFFFFF ? sized(0x0C, 4) : sized(0x0E, 8);
     }
 
+    code text(const std::string_view characters)
+    {
+        code result{0x0D};
+        result.insert(result.end(), characters.begin(), characters.end());
+        result.push_back(0);
+        return result;
+    }
+
     code block(const std::initializer_list<uint8_t> operation, const code& body)
     {
         code result{operation};

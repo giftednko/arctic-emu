@@ -296,6 +296,12 @@ namespace sogen
             case kind::move:
             case kind::wheel:
                 break;
+            case kind::power:
+                if (!action.keys.empty())
+                {
+                    throw std::runtime_error("The power button is pressed, and with nothing: \"" + action.keys + "\" is too much");
+                }
+                break;
             }
         }
 
@@ -360,7 +366,7 @@ namespace sogen
     uefi_input parse_uefi_input(const std::string_view text)
     {
         using kind = uefi_input::kind;
-        static constexpr std::array<std::pair<std::string_view, kind>, 9> verbs{{
+        static constexpr std::array<std::pair<std::string_view, kind>, 10> verbs{{
             {"key", kind::chord},
             {"press", kind::key_down},
             {"release", kind::key_up},
@@ -370,6 +376,7 @@ namespace sogen
             {"button-down", kind::button_down},
             {"button-up", kind::button_up},
             {"wheel", kind::wheel},
+            {"power", kind::power},
         }};
         const auto refuse = [text](const std::string_view why) {
             throw std::runtime_error("The input \"" + std::string{text} + "\" " + std::string{why} +
@@ -509,9 +516,9 @@ namespace sogen
             unit.output = byte;
             unit.output_is_mouse = as_mouse;
         };
-        const auto reset_machine = [this] {
-            this->fail("The program reset the machine at " + this->describe_address(this->emu.read_instruction_pointer()) +
-                       ": through the reset line of the keyboard controller");
+        const auto pull_reset_line = [this] {
+            this->reset_machine("The program reset the machine at " + this->describe_address(this->emu.read_instruction_pointer()) +
+                                ": through the reset line of the keyboard controller");
         };
 
         if (port == reg::command_port)
@@ -558,7 +565,7 @@ namespace sogen
                                             (unit.output && unit.output_is_mouse ? 0x20 : 0)));
                 break;
             case reg::pulse_reset:
-                reset_machine();
+                pull_reset_line();
                 break;
             default:
                 // The other pulses of the output lines leave the reset line alone.
@@ -582,7 +589,7 @@ namespace sogen
         case reg::write_output_lines:
             if ((value & reg::reset_line) == 0)
             {
-                reset_machine();
+                pull_reset_line();
             }
             break;
         case reg::write_keyboard_output:
@@ -998,6 +1005,9 @@ namespace sogen
                 time += between;
             }
             break;
+        case kind::power:
+            add(stroke::power, 0, true);
+            break;
         }
     }
 
@@ -1079,6 +1089,9 @@ namespace sogen
                 break;
             case timed_input::kind::wheel:
                 this->turn_wheel(stroke.x);
+                break;
+            case timed_input::kind::power:
+                this->press_power_button();
                 break;
             }
         }
@@ -1183,7 +1196,7 @@ namespace sogen
             const auto holds = [&](const uint32_t either) { return (console.shifts & either) != 0; };
             if (found->scan == delete_scan && holds(ex::left_control | ex::right_control) && holds(ex::left_alt | ex::right_alt))
             {
-                this->fail("Ctrl+Alt+Delete was pressed, which the firmware resets the machine for");
+                this->reset_machine("Ctrl+Alt+Delete was pressed, which the firmware resets the machine for");
                 return;
             }
 

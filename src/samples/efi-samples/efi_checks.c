@@ -1,6 +1,9 @@
 #include "efi_checks.h"
 
+EFI_GUID g_binding_id = {0x18A031AB, 0xB443, 0x4D1A, {0xA5, 0xC0, 0x0C, 0x09, 0x26, 0x1E, 0x9F, 0x71}};
 static EFI_GUID g_loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+static EFI_GUID g_file_system = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
+static EFI_GUID g_file_info = EFI_FILE_INFO_GUID;
 static UINTN g_failures;
 
 VOID check(BOOLEAN condition, const CHAR16* text)
@@ -65,6 +68,67 @@ VOID set_gate(UINT8* table, UINTN vector, const UINT8* handler, UINT16 code_segm
     {
         gate[8 + i] = (UINT8)(address >> (32 + 8 * i));
     }
+}
+
+EFI_FILE_PROTOCOL* open_own_volume(EFI_LOADED_IMAGE_PROTOCOL* loaded)
+{
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL* volume = NULL;
+    EFI_FILE_PROTOCOL* root = NULL;
+    if (g_system->BootServices->HandleProtocol(loaded->DeviceHandle, &g_file_system, (VOID**)&volume) != EFI_SUCCESS ||
+        volume->OpenVolume(volume, &root) != EFI_SUCCESS)
+    {
+        return NULL;
+    }
+    return root;
+}
+
+UINT8* own_file_as(EFI_LOADED_IMAGE_PROTOCOL* loaded, UINT16 subsystem, UINTN* size)
+{
+    enum
+    {
+        SUBSYSTEM = 24 + 68,
+    };
+
+    EFI_BOOT_SERVICES* boot = g_system->BootServices;
+    EFI_FILE_PROTOCOL* root = open_own_volume(loaded);
+    EFI_FILE_PROTOCOL* file = NULL;
+    static UINT64 info[0x40];
+    UINT8* data = NULL;
+    if (root == NULL)
+    {
+        return NULL;
+    }
+    if (root->Open(root, &file, (const CHAR16*)((const UINT8*)loaded->FilePath + 4), EFI_FILE_MODE_READ, 0) == EFI_SUCCESS)
+    {
+        *size = sizeof(info);
+        file->GetInfo(file, &g_file_info, size, info);
+        *size = ((const EFI_FILE_INFO*)info)->FileSize;
+        if (boot->AllocatePool(EfiLoaderData, *size, (VOID**)&data) == EFI_SUCCESS && file->Read(file, size, data) == EFI_SUCCESS)
+        {
+            *(UINT16*)(data + *(const UINT32*)(data + 0x3C) + SUBSYSTEM) = subsystem;
+        }
+        file->Close(file);
+    }
+    root->Close(root);
+    return data;
+}
+
+EFI_HANDLE load_as_runtime_driver(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
+{
+    enum
+    {
+        RUNTIME_DRIVER = 12,
+    };
+
+    EFI_HANDLE driver = NULL;
+    UINTN size = 0;
+    UINT8* data = own_file_as(loaded, RUNTIME_DRIVER, &size);
+    if (data != NULL)
+    {
+        g_system->BootServices->LoadImage(FALSE, image, NULL, data, size, &driver);
+        g_system->BootServices->FreePool(data);
+    }
+    return driver;
 }
 
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* system)

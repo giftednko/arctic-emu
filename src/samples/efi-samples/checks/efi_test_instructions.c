@@ -2,7 +2,8 @@
 
 // Instructions a system uses because CPUID names them, and what each refuses (Intel 64 and IA-32 Architectures Software
 // Developer's Manual, volume 2, and volume 1, chapter 13): the compacted format of the extended states, process context
-// identifiers, the lines of the caches, the guarded debug registers and the wait for a store.
+// identifiers, the lines of the caches, the guarded debug registers and the wait for a store. And what the trap flag and
+// the operands of 32-bit code are for a processor of either make (AMD64 Architecture Programmer's Manual, volume 2, 13.1).
 
 enum
 {
@@ -26,6 +27,12 @@ enum
 #define COMPACTED       (1ULL << 63)
 #define KEEP            (1ULL << 63)
 #define MSR_XSS         0xDA0
+#define MSR_DEBUG_CTL   0x1D9
+#define MSR_EFER        0xC0000080U
+#define MSR_STAR        0xC0000081U
+#define MSR_LSTAR       0xC0000082U
+#define MSR_FMASK       0xC0000084U
+#define DEBUG_CTL_BTF   (1U << 1)
 // Where a save area has the XMM registers, its header, and what comes behind it.
 #define AREA_XMM        (160 / 8)
 #define AREA_STATES     (512 / 8)
@@ -387,6 +394,223 @@ static VOID check_wait(VOID)
           L"MWAIT takes the one extension CPUID names, and MONITOR none");
 }
 
+static VOID check_steps_by_branches(VOID)
+{
+    enum
+    {
+        SINGLE_STEP = 1 << 14,
+        BEHIND_THE_FIRST = 11,
+        BEHIND_THE_BRANCH = 17,
+    };
+
+    // pushfq; or qword ptr [rsp], 0x100; popfq; stc; jnc over; nop; over: jmp there; int3; there: nop; ret
+    static const UINT8 steps[] = {0x9C, 0x48, 0x81, 0x0C, 0x24, 0x00, 0x01, 0x00, 0x00, 0x9D,
+                                  0xF9, 0x73, 0x01, 0x90, 0xEB, 0x01, 0xCC, 0x90, 0xC3};
+    EFI_PHYSICAL_ADDRESS code = 0;
+    FAULT outcome;
+    g_system->BootServices->AllocatePages(AllocateAnyPages, EfiLoaderCode, 1, &code);
+    g_system->BootServices->CopyMem((VOID*)code, (VOID*)steps, sizeof(steps));
+
+    const UINT64 instruction = fault_of(&g_catcher, (UINT64(EFIAPI*)(UINT64))code, 0, &outcome);
+    const BOOLEAN each = instruction == DB_FAULT && outcome.pushed[0] == code + BEHIND_THE_FIRST;
+    __writedr(6, 0xFFFF0FF0);
+    __writemsr(MSR_DEBUG_CTL, DEBUG_CTL_BTF);
+    const UINT64 branch = fault_of(&g_catcher, (UINT64(EFIAPI*)(UINT64))code, 0, &outcome);
+    const BOOLEAN taken = branch == DB_FAULT && outcome.pushed[0] == code + BEHIND_THE_BRANCH && (__readdr(6) & SINGLE_STEP) != 0;
+    check(each && taken && __readmsr(MSR_DEBUG_CTL) == 0,
+          L"with DebugCtl.BTF the trap flag traps behind a branch that is taken and behind nothing else, and the trap clears the bit");
+
+    // int 1; ret
+    static const UINT8 interrupt[] = {0xCD, 0x01, 0xC3};
+    g_system->BootServices->CopyMem((VOID*)code, (VOID*)interrupt, sizeof(interrupt));
+    __writemsr(MSR_DEBUG_CTL, DEBUG_CTL_BTF);
+    const UINT64 software = fault_of(&g_catcher, (UINT64(EFIAPI*)(UINT64))code, 0, &outcome);
+    check(software == DB_FAULT && __readmsr(MSR_DEBUG_CTL) == DEBUG_CTL_BTF,
+          L"INT 1 comes to the handler of the debug exception and is none: it leaves DebugCtl as it is");
+    __writemsr(MSR_DEBUG_CTL, 0);
+    __writedr(6, 0xFFFF0FF0);
+    g_system->BootServices->FreePages(code, 1);
+}
+
+// SYSCALL and SYSRET look at the trap flag they leave, and not at the one they found.
+static VOID check_steps_into_system_calls(VOID)
+{
+    enum
+    {
+        TRAP_FLAG = 0x100,
+        ENTRY_PLACE = 0x100,
+        READS_STACK_SEGMENT = 0x200,
+        LOADS_STACK_SEGMENT = 0x210,
+        BEHIND_THE_NOP = 11,
+        BEHIND_THE_CALL = 13,
+    };
+
+    // pushfq; or qword ptr [rsp], 0x100; popfq; nop; syscall; ret
+    static const UINT8 calls[] = {0x9C, 0x48, 0x81, 0x0C, 0x24, 0x00, 0x01, 0x00, 0x00, 0x9D, 0x90, 0x0F, 0x05, 0xC3};
+    // pushfq; or qword ptr [rsp], 0x100; popfq; nop; jmp rcx
+    static const UINT8 entry[] = {0x9C, 0x48, 0x81, 0x0C, 0x24, 0x00, 0x01, 0x00, 0x00, 0x9D, 0x90, 0xFF, 0xE1};
+    // mov ax, ss; ret - mov ss, cx; ret
+    static const UINT8 reads[] = {0x66, 0x8C, 0xD0, 0xC3};
+    static const UINT8 loads[] = {0x8E, 0xD1, 0xC3};
+    const UINT32 registers[] = {MSR_STAR, MSR_LSTAR, MSR_FMASK, MSR_EFER};
+    UINT64 before[4];
+    for (UINTN i = 0; i < 4; ++i)
+    {
+        before[i] = __readmsr(registers[i]);
+    }
+
+    EFI_PHYSICAL_ADDRESS code = 0;
+    FAULT outcome;
+    g_system->BootServices->AllocatePages(AllocateAnyPages, EfiLoaderCode, 1, &code);
+    g_system->BootServices->CopyMem((VOID*)code, (VOID*)calls, sizeof(calls));
+    g_system->BootServices->CopyMem((VOID*)(code + ENTRY_PLACE), (VOID*)entry, sizeof(entry));
+    g_system->BootServices->CopyMem((VOID*)(code + READS_STACK_SEGMENT), (VOID*)reads, sizeof(reads));
+    g_system->BootServices->CopyMem((VOID*)(code + LOADS_STACK_SEGMENT), (VOID*)loads, sizeof(loads));
+
+    // SYSCALL loads a stack segment that need not be one to an IRETQ.
+    const UINT64 stack_segment = ((UINT16(EFIAPI*)(void))(code + READS_STACK_SEGMENT))();
+    _disable();
+    BOOLEAN right =
+        fault_of(&g_catcher, (UINT64(EFIAPI*)(UINT64))code, 0, &outcome) == DB_FAULT && outcome.pushed[0] == code + BEHIND_THE_NOP;
+    // What the trap has pushed behind the address is the code segment.
+    __writemsr(MSR_STAR, (outcome.pushed[1] & 0xFFFF) << 32);
+    __writemsr(MSR_LSTAR, code + ENTRY_PLACE);
+    __writemsr(MSR_EFER, before[3] | 1);
+
+    for (UINTN clears = 0; clears < 2; ++clears)
+    {
+        __writemsr(MSR_FMASK, clears ? TRAP_FLAG : 0);
+        __writemsr(MSR_DEBUG_CTL, DEBUG_CTL_BTF);
+        const UINT64 vector = fault_of(&g_catcher, (UINT64(EFIAPI*)(UINT64))code, 0, &outcome);
+        right = right && vector == DB_FAULT && outcome.pushed[0] == code + (clears ? BEHIND_THE_CALL : ENTRY_PLACE);
+        ((VOID(EFIAPI*)(UINT64))(code + LOADS_STACK_SEGMENT))(stack_segment);
+    }
+    _enable();
+    check(right, L"SYSCALL is a branch to the trap flag it leaves set, and nothing to a trap flag that is set after it was cleared");
+
+    for (UINTN i = 0; i < 4; ++i)
+    {
+        __writemsr(registers[i], before[i]);
+    }
+    __writemsr(MSR_DEBUG_CTL, 0);
+    __writedr(6, 0xFFFF0FF0);
+    g_system->BootServices->FreePages(code, 1);
+}
+
+// A function that runs one instruction in 32-bit code, with its argument in RBX. The table behind it has the firmware's
+// segments, and two more: 32-bit code and 64-bit code. What comes back is the place of the instruction.
+static UINT8* make_32_bit_call(UINT8* page, const UINT8* instruction, UINTN size)
+{
+    enum
+    {
+        TABLE = 0x800,
+    };
+
+    // push rbx; mov rbx, rcx; push the 32-bit segment; lea rax, [rip + 3]; push rax; retfq
+    static const UINT8 enters[] = {0x53, 0x48, 0x89, 0xCB, 0x6A, 0x00, 0x48, 0x8D, 0x05, 0x03, 0x00, 0x00, 0x00, 0x50, 0x48, 0xCB};
+    // jmp far the 64-bit segment:back; back: pop rbx; ret
+    static const UINT8 leaves[] = {0xEA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5B, 0xC3};
+    EFI_BOOT_SERVICES* boot = g_system->BootServices;
+    INTERRUPT_TABLE segments;
+    _sgdt(&segments);
+    UINT64* table = (UINT64*)(page + TABLE);
+    const UINTN used = (segments.limit + 1) / 8;
+    boot->CopyMem(table, (VOID*)segments.base, used * 8);
+    table[used] = 0x00CF9B000000FFFFULL;
+    table[used + 1] = 0x00AF9B000000FFFFULL;
+    segments.limit = (UINT16)((used + 2) * 8 - 1);
+    segments.base = (UINT64)table;
+    _lgdt(&segments);
+
+    boot->CopyMem(page, (VOID*)enters, sizeof(enters));
+    page[5] = (UINT8)(used * 8);
+    UINT8* at = page + sizeof(enters);
+    boot->CopyMem(at, (VOID*)instruction, size);
+    UINT8* behind = at + size;
+    boot->CopyMem(behind, (VOID*)leaves, sizeof(leaves));
+    *(UINT32*)(behind + 1) = (UINT32)(UINT64)(behind + 7);
+    *(UINT16*)(behind + 5) = (UINT16)((used + 1) * 8);
+    return at;
+}
+
+static VOID check_operands_of_32_bits(VOID)
+{
+    enum
+    {
+        DESCRIPTOR = 0xF00,
+        ALL_CONTEXTS = 2,
+    };
+
+    const struct
+    {
+        UINT8 code[10];
+        UINT8 size;
+        // Where in the instruction the address of its descriptor is, if it has one.
+        UINT8 address;
+        UINT64 value;
+    } instructions[] = {
+        // mov cr0, ebx; mov cr4, ebx; mov dr6, ebx; mov dr7, ebx; invpcid ebx, cs:[descriptor]
+        {{0x0F, 0x22, 0xC3}, 3, 0, __readcr0()},
+        {{0x0F, 0x22, 0xE3}, 3, 0, __readcr4()},
+        {{0x0F, 0x23, 0xF3}, 3, 0, 0xFFFF0FF0},
+        {{0x0F, 0x23, 0xFB}, 3, 0, 0x400},
+        {{0x2E, 0x66, 0x0F, 0x38, 0x82, 0x1D}, 10, 6, ALL_CONTEXTS},
+    };
+
+    const UINTN count = sizeof(instructions) / sizeof(instructions[0]) - (has(7, 0, 1, 10) ? 0 : 1);
+    EFI_BOOT_SERVICES* boot = g_system->BootServices;
+    EFI_PHYSICAL_ADDRESS page = 0xFFFFFFFF;
+    INTERRUPT_TABLE segments;
+    _sgdt(&segments);
+    boot->AllocatePages(AllocateMaxAddress, EfiLoaderCode, 1, &page);
+
+    BOOLEAN right = TRUE;
+    for (UINTN i = 0; i < count; ++i)
+    {
+        boot->SetMem((VOID*)page, 0x1000, 0);
+        UINT8* place = make_32_bit_call((UINT8*)page, instructions[i].code, instructions[i].size);
+        if (instructions[i].address != 0)
+        {
+            *(UINT32*)(place + instructions[i].address) = (UINT32)page + DESCRIPTOR;
+        }
+        right = right && fault((UINT64(EFIAPI*)(UINT64))page, instructions[i].value | 0xFFFFFFFF00000000ULL) == NO_FAULT;
+        _lgdt(&segments);
+    }
+    boot->FreePages(page, 1);
+    check(right, L"an instruction of 32-bit code sees 32 bits of its register, whatever 64-bit code has left above them");
+}
+
+// A processor of Intel's answers for a leaf it does not have as for its highest basic one (volume 2A, CPUID), and one of
+// AMD's with zeros.
+static VOID check_leaves_out_of_range(VOID)
+{
+    // "Auth", which "AuthenticAMD" begins with.
+    const int amd = 0x68747541;
+    int basic[4] = {0, 0, 0, 0};
+    int extended[4] = {0, 0, 0, 0};
+    __cpuid(basic, 0);
+    __cpuid(extended, 0x80000000);
+    const int leaves[] = {basic[0] + 1, 0x12345678, extended[0] + 1, (int)0xC0000000};
+
+    BOOLEAN right = TRUE;
+    for (UINTN i = 0; i < 2 * sizeof(leaves) / sizeof(leaves[0]); ++i)
+    {
+        const int subleaf = i % 2;
+        int answered[4] = {0, 0, 0, 0};
+        int expected[4] = {0, 0, 0, 0};
+        __cpuidex(answered, leaves[i / 2], subleaf);
+        if (basic[1] != amd)
+        {
+            __cpuidex(expected, basic[0], subleaf);
+        }
+        for (UINTN word = 0; word < 4; ++word)
+        {
+            right = right && answered[word] == expected[word];
+        }
+    }
+    check(right, L"CPUID answers for a leaf that is past the last one as a processor of this make does");
+}
+
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 {
     (VOID) image;
@@ -405,6 +629,10 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_cache_lines();
     check_guarded_debug_registers();
     check_wait();
+    check_steps_by_branches();
+    check_steps_into_system_calls();
+    check_operands_of_32_bits();
+    check_leaves_out_of_range();
 
     stop_catching(&g_catcher);
     __writecr4(cr4);

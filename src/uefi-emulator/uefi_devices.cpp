@@ -20,8 +20,6 @@ namespace sogen
     {
         using uefi::hex;
 
-        constexpr uint64_t interrupt_flag = 0x200;
-
         constexpr uint32_t lvt_masked = 0x10000;
         constexpr uint32_t lvt_periodic = 0x20000;
         constexpr uint32_t lvt_deadline = 0x40000;
@@ -92,7 +90,9 @@ namespace sogen
     uint64_t uefi_emulator::impl::machine_time() const
     {
         constexpr uint64_t nanoseconds_per_clock_unit = 100;
-        return this->clock * nanoseconds_per_clock_unit + this->run_time + this->idled + this->read_time;
+        const auto counts = this->unfinished && this->unfinished->counts_time && !this->exited_boot_services;
+        return this->clock * nanoseconds_per_clock_unit + this->run_time + this->idled + this->read_time +
+               (counts ? this->run_of_stretch() : 0);
     }
 
     // --[ The local APIC ]--------------------------------------------------------------------------------------------
@@ -476,6 +476,13 @@ namespace sogen
         this->set_interrupt_level(reg::interrupt_line, (unit.status & unit.enable) != 0);
     }
 
+    void uefi_emulator::impl::press_power_button()
+    {
+        this->power.status |= uefi::power::power_button_event;
+        this->settle_power_events(this->machine_time());
+        this->log.info("UEFI: the power button is pressed, after %" PRIu64 " instructions\n", this->executed);
+    }
+
     uint32_t uefi_emulator::impl::read_port(const uint16_t port, const size_t size)
     {
         namespace reg = uefi::power;
@@ -783,6 +790,11 @@ namespace sogen
         {
             sooner(*stroke);
         }
+        // One that waits is on the processor's line, and nothing has to happen for it.
+        if (const auto tick = this->next_timer_interrupt(); tick && *tick > this->machine_time())
+        {
+            sooner(*tick);
+        }
         for (const auto& device : this->devices)
         {
             if (const auto event = device->next_event())
@@ -797,7 +809,7 @@ namespace sogen
     {
         return this->exited_boot_services || this->apic.requested.any() || this->apic.timer_armed || this->apic.deadline != 0 ||
                (this->event_timer_block.configuration & hpet_enabled) != 0 || (this->power.enable & uefi::power::timer_event) != 0 ||
-               this->emu.processor_deadline().has_value() || this->next_input_event().has_value() ||
+               this->emu.processor_deadline().has_value() || this->next_input_event().has_value() || this->next_timer().has_value() ||
                std::ranges::any_of(this->devices, [](const auto& device) { return device->next_event().has_value(); });
     }
 
@@ -978,7 +990,7 @@ namespace sogen
         const auto place = this->emu.read_instruction_pointer();
 
         // The guest of a hypervisor is woken by what the hypervisor lets through, whatever its own interrupt flag.
-        if (!this->emu.in_guest_mode() && (this->emu.reg<uint64_t>(x86_register::rflags) & interrupt_flag) == 0)
+        if (!this->emu.in_guest_mode() && (this->emu.reg<uint64_t>(x86_register::rflags) & uefi::interrupt_flag) == 0)
         {
             this->fail("The processor was halted with its interrupts off at " + this->describe_address(place - 1));
             this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
@@ -986,10 +998,10 @@ namespace sogen
         }
 
         // Where the run is stopped meanwhile the processor stays halted, for a run that goes on from here.
-        while (!this->apic.requested.any())
+        while (!this->apic.requested.any() && !this->timer_interrupt_waits())
         {
             this->start_due_inputs();
-            const auto next = this->next_device_event();
+            auto next = this->next_device_event();
             const auto now = this->machine_time();
             if (next && *next <= now)
             {
@@ -999,11 +1011,17 @@ namespace sogen
             {
                 continue;
             }
+            if (const auto tick = this->next_tick_for_halted(); tick && (!next || *tick < *next))
+            {
+                next = tick;
+                ++this->idle_ticks;
+            }
             if (!next)
             {
                 if (!this->should_stop)
                 {
-                    this->pause("The processor was halted at " + this->describe_address(place - 1) + ", and no device will wake it");
+                    this->pause("The processor was halted at " + this->describe_address(place - 1) + ", and no device will wake it" +
+                                (this->idle_ticks != 0 ? ": for a minute it was only the firmware's clock that did" : ""));
                     this->log.info("UEFI: it was called from: %s\n", this->describe_stack().c_str());
                 }
                 return;
@@ -1193,13 +1211,31 @@ namespace sogen
         // guest - is the processor's to say.
         const auto vector = highest_of(this->apic.requested);
         const auto waits = vector >= 0 && (vector >> 4) > (highest_of(this->apic.in_service) >> 4);
-        this->emu.set_interrupt_line(waits ? vector >> 4 : -1);
+        // The firmware's clock is wired past the APIC, as the interrupt controller of the first PCs is, and no task priority
+        // keeps it out.
+        constexpr int above_every_task = 16;
+        this->emu.set_interrupt_line(this->timer_interrupt_waits() ? above_every_task : waits ? vector >> 4 : -1);
     }
 
     int uefi_emulator::impl::acknowledge_interrupt()
     {
+        this->idle_ticks = 0;
+        if (this->timer_interrupt_waits())
+        {
+            this->timer_in_service = true;
+            this->note_interrupt(uefi::firmware_timer::vector);
+            this->update_interrupt_line();
+            return uefi::firmware_timer::vector;
+        }
+
         auto& unit = this->apic;
         const auto vector = highest_of(unit.requested);
+        if (vector < 0 && this->next_timer())
+        {
+            // The line was the firmware's clock's, for a table the processor has left since.
+            this->update_interrupt_line();
+            return -1;
+        }
         const auto task = static_cast<int>(this->emu.reg<uint64_t>(x86_register::cr8));
         // What waited when the line was asserted may be gone or masked by now. The APIC then answers with its
         // spurious vector, which is in service for no one.
@@ -1211,7 +1247,13 @@ namespace sogen
 
         unit.requested.reset(static_cast<size_t>(vector));
         unit.in_service.set(static_cast<size_t>(vector));
+        this->note_interrupt(vector);
+        this->update_interrupt_line();
+        return vector;
+    }
 
+    void uefi_emulator::impl::note_interrupt(const int vector)
+    {
         // The first interrupts of a vector are logged each, and then every time their number doubles.
         constexpr uint64_t logged_each = 4;
         const auto count = ++this->interrupts_taken[static_cast<size_t>(vector)];
@@ -1230,9 +1272,6 @@ namespace sogen
                             .c_str(),
                 count > logged_each ? (", the " + std::to_string(count) + "th").c_str() : "");
         }
-
-        this->update_interrupt_line();
-        return vector;
     }
 
     std::optional<uint64_t> uefi_emulator::impl::handler_of(const uint8_t vector) const

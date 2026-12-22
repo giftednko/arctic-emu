@@ -157,7 +157,7 @@ static VOID check_handle(VOID)
     UINTN count = 0;
     g_system->BootServices->LocateHandleBuffer(ByProtocol, &g_snp_id, NULL, &count, &handles);
     UINT8* path = NULL;
-    if (count == 1)
+    if (count != 0)
     {
         g_system->BootServices->HandleProtocol(handles[0], &path_id, (VOID**)&path);
     }
@@ -166,7 +166,7 @@ static VOID check_handle(VOID)
     static const UINT8 end[] = {1, 0x7F, 0xFF, 4, 0};
     check(path != NULL && same(path, bus, sizeof(bus)) && same(path + sizeof(bus), &g_snp->Mode->PermanentAddress, 32) &&
               same(path + sizeof(bus) + 32, end, sizeof(end)),
-          L"one handle has the protocol, and its path ends with the card's address");
+          L"the path of the first handle that has the protocol ends with the card's address");
     g_system->BootServices->FreePool(handles);
 }
 

@@ -1,9 +1,8 @@
 #include "kernel_internal.hpp"
 
-#include <mbedtls/md.h>
+#include <authenticode.hpp>
+
 #include <mbedtls/oid.h>
-#include <mbedtls/pk.h>
-#include <mbedtls/x509_crt.h>
 
 // CI.dll for drivers: the Authenticode signature a file carries is verified as a PKCS #7 SignedData - the signer's
 // signature over its authenticated attributes, the digest of the content they name, the certificates from the signer up
@@ -14,116 +13,43 @@ namespace sogen
 {
     namespace
     {
-        using bytes = std::span<const uint8_t>;
+        using code_signing::add_certificate;
+        using code_signing::attribute_values;
+        using code_signing::build_chain;
+        using code_signing::bytes;
+        using code_signing::certificate;
+        using code_signing::certificate_list;
+        using code_signing::common_name;
+        using code_signing::compute_digest;
+        using code_signing::file_time;
+        using code_signing::image_digest;
+        using code_signing::indirect_data;
+        using code_signing::lay_out;
+        using code_signing::oid_indirect_data;
+        using code_signing::parse_indirect_data;
+        using code_signing::parse_signed_data;
+        using code_signing::read_field;
+        using code_signing::same;
+        using code_signing::signed_data;
+        using code_signing::signer_chain;
+        using code_signing::tag_bit_string;
+        using code_signing::tag_octet_string;
+        using code_signing::tag_oid;
+        using code_signing::tag_sequence;
+        using code_signing::tag_set;
+        using code_signing::take;
+        using code_signing::valid_at;
+        using code_signing::verify_signer;
         using kernel::ntstatus;
         using kernel::status_success;
 
         constexpr ntstatus status_invalid_image_hash = static_cast<ntstatus>(0xC0000428);
         constexpr ntstatus status_image_cert_expired = static_cast<ntstatus>(0xC0000605);
 
-        constexpr uint8_t tag_integer = 0x02;
-        constexpr uint8_t tag_octet_string = 0x04;
-        constexpr uint8_t tag_oid = 0x06;
-        constexpr uint8_t tag_sequence = 0x30;
-        constexpr uint8_t tag_set = 0x31;
-        constexpr uint8_t tag_context_0 = 0xA0;
-        constexpr uint8_t tag_context_1 = 0xA1;
-
-        constexpr std::array<uint8_t, 9> oid_signed_data{0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02};
-        constexpr std::array<uint8_t, 10> oid_indirect_data{0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x04};
-        constexpr std::array<uint8_t, 11> oid_time_stamp_info{0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x10, 0x01, 0x04};
-        constexpr std::array<uint8_t, 9> oid_message_digest{0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x04};
-        constexpr std::array<uint8_t, 9> oid_signing_time{0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x05};
-        constexpr std::array<uint8_t, 9> oid_counter_signature{0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x06};
-        constexpr std::array<uint8_t, 10> oid_time_stamp_token{0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x03, 0x03, 0x01};
         constexpr std::array<uint8_t, 10> oid_nested_signature{0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x04, 0x01};
-        constexpr std::array<uint8_t, 3> oid_common_name{0x55, 0x04, 0x03};
         constexpr std::array<uint8_t, 9> oid_trust_list{0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x0A, 0x01};
         constexpr std::array<uint8_t, 10> oid_catalog_members{0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x0C, 0x01, 0x02};
         constexpr std::array<uint8_t, 10> oid_catalog_members_2{0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x0C, 0x01, 0x03};
-
-        bool same(const bytes first, const bytes second)
-        {
-            return std::ranges::equal(first, second);
-        }
-
-        struct element
-        {
-            uint8_t tag{};
-            // The element with its header, and what it holds.
-            bytes whole{};
-            bytes value{};
-        };
-
-        // Takes the DER element at the front of the data.
-        std::optional<element> take(bytes& data)
-        {
-            if (data.size() < 2)
-            {
-                return std::nullopt;
-            }
-
-            size_t header = 2;
-            size_t length = data[1];
-            if ((length & 0x80) != 0)
-            {
-                const auto count = length & 0x7F;
-                if (count == 0 || count > 4 || data.size() < 2 + count)
-                {
-                    return std::nullopt;
-                }
-                length = 0;
-                for (size_t i = 0; i < count; ++i)
-                {
-                    length = (length << 8) | data[2 + i];
-                }
-                header += count;
-            }
-            if (data.size() - header < length)
-            {
-                return std::nullopt;
-            }
-
-            const element result{.tag = data[0], .whole = data.first(header + length), .value = data.subspan(header, length)};
-            data = data.subspan(header + length);
-            return result;
-        }
-
-        std::optional<element> take(bytes& data, const uint8_t tag)
-        {
-            auto rest = data;
-            auto next = take(rest);
-            if (!next || next->tag != tag)
-            {
-                return std::nullopt;
-            }
-            data = rest;
-            return next;
-        }
-
-        mbedtls_md_type_t digest_of(const bytes algorithm_identifier)
-        {
-            auto fields = algorithm_identifier;
-            const auto oid = take(fields, tag_oid);
-            auto algorithm = MBEDTLS_MD_NONE;
-            if (oid)
-            {
-                const mbedtls_asn1_buf name{.tag = tag_oid, .len = oid->value.size(), .p = const_cast<unsigned char*>(oid->value.data())};
-                mbedtls_oid_get_md_alg(&name, &algorithm);
-            }
-            return algorithm;
-        }
-
-        std::vector<uint8_t> compute_digest(const mbedtls_md_type_t algorithm, const bytes data)
-        {
-            const auto* info = mbedtls_md_info_from_type(algorithm);
-            std::vector<uint8_t> digest(info ? mbedtls_md_get_size(info) : 0);
-            if (info && mbedtls_md(info, data.data(), data.size(), digest.data()) != 0)
-            {
-                digest.clear();
-            }
-            return digest;
-        }
 
         // CALG_MD5, CALG_SHA1 and the SHA-2 identifiers of wincrypt.h.
         uint32_t algorithm_identifier(const mbedtls_md_type_t algorithm)
@@ -145,388 +71,6 @@ namespace sogen
             }
         }
 
-        // 100 ns since 1601 of a date of the Gregorian calendar.
-        uint64_t file_time(const int year, const int month, const int day, const int hour, const int minute, const int second)
-        {
-            const auto shifted_year = year - (month <= 2 ? 1 : 0);
-            const auto era = shifted_year / 400;
-            const auto year_of_era = shifted_year - era * 400;
-            const auto day_of_year = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
-            const auto day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-            // Days since 1 March of year 0, and that day counted from 1 January 1601.
-            const auto days = int64_t{era} * 146097 + day_of_era - 584694;
-            return static_cast<uint64_t>(((days * 24 + hour) * 60 + minute) * 60 + second) * 10'000'000ULL;
-        }
-
-        uint64_t file_time(const mbedtls_x509_time& time)
-        {
-            return file_time(time.year, time.mon, time.day, time.hour, time.min, time.sec);
-        }
-
-        // UTCTime (two digits of the year) and GeneralizedTime (four), in Zulu time as DER has them.
-        uint64_t file_time(const element& time)
-        {
-            const auto text = time.value;
-            const size_t year_digits = time.tag == 0x17 ? 2 : 4;
-            if ((time.tag != 0x17 && time.tag != 0x18) || text.size() < year_digits + 10)
-            {
-                return 0;
-            }
-
-            const auto number = [&](const size_t offset, const size_t digits) {
-                int value = 0;
-                for (size_t i = 0; i < digits; ++i)
-                {
-                    value = value * 10 + (text[offset + i] - '0');
-                }
-                return value;
-            };
-            auto year = number(0, year_digits);
-            if (year_digits == 2)
-            {
-                year += year < 50 ? 2000 : 1900;
-            }
-            return file_time(year, number(year_digits, 2), number(year_digits + 2, 2), number(year_digits + 4, 2),
-                             number(year_digits + 6, 2), number(year_digits + 8, 2));
-        }
-
-        struct certificate
-        {
-            mbedtls_x509_crt crt{};
-
-            certificate()
-            {
-                mbedtls_x509_crt_init(&this->crt);
-            }
-
-            ~certificate()
-            {
-                mbedtls_x509_crt_free(&this->crt);
-            }
-
-            certificate(const certificate&) = delete;
-            certificate& operator=(const certificate&) = delete;
-            certificate(certificate&&) = delete;
-            certificate& operator=(certificate&&) = delete;
-
-            bytes raw() const
-            {
-                return {this->crt.raw.p, this->crt.raw.len};
-            }
-
-            bytes subject() const
-            {
-                return {this->crt.subject_raw.p, this->crt.subject_raw.len};
-            }
-
-            bytes issuer() const
-            {
-                return {this->crt.issuer_raw.p, this->crt.issuer_raw.len};
-            }
-
-            bool self_signed() const
-            {
-                return same(this->subject(), this->issuer());
-            }
-        };
-
-        using certificate_list = std::vector<std::unique_ptr<certificate>>;
-
-        void add_certificate(certificate_list& list, const bytes der)
-        {
-            auto parsed = std::make_unique<certificate>();
-            if (mbedtls_x509_crt_parse_der(&parsed->crt, der.data(), der.size()) == 0)
-            {
-                list.push_back(std::move(parsed));
-            }
-        }
-
-        // SignerInfo of PKCS #7.
-        struct signer_info
-        {
-            bytes issuer{};
-            bytes serial{};
-            mbedtls_md_type_t digest{MBEDTLS_MD_NONE};
-            // The authenticated attributes with their header, and the unauthenticated ones without.
-            bytes attributes{};
-            bytes signature{};
-            bytes unauthenticated{};
-        };
-
-        // SignedData of PKCS #7: the content the signer signed, and the certificates that come with it.
-        struct signed_data
-        {
-            bytes content_type{};
-            bytes content{};
-            std::vector<bytes> certificates{};
-            signer_info signer{};
-        };
-
-        std::optional<signer_info> parse_signer(const bytes sequence)
-        {
-            auto fields = sequence;
-            signer_info signer{};
-            const auto version = take(fields, tag_integer);
-            auto issuer_and_serial = take(fields, tag_sequence);
-            const auto digest = take(fields, tag_sequence);
-            if (!version || !issuer_and_serial || !digest)
-            {
-                return std::nullopt;
-            }
-
-            auto names = issuer_and_serial->value;
-            const auto issuer = take(names, tag_sequence);
-            const auto serial = take(names, tag_integer);
-            if (!issuer || !serial)
-            {
-                return std::nullopt;
-            }
-            signer.issuer = issuer->whole;
-            signer.serial = serial->value;
-            signer.digest = digest_of(digest->value);
-
-            if (const auto attributes = take(fields, tag_context_0))
-            {
-                signer.attributes = attributes->whole;
-            }
-            const auto algorithm = take(fields, tag_sequence);
-            const auto signature = take(fields, tag_octet_string);
-            if (!algorithm || !signature || signer.digest == MBEDTLS_MD_NONE)
-            {
-                return std::nullopt;
-            }
-            signer.signature = signature->value;
-            if (const auto unauthenticated = take(fields, tag_context_1))
-            {
-                signer.unauthenticated = unauthenticated->value;
-            }
-            return signer;
-        }
-
-        // ContentInfo that holds a SignedData with one signer, which is what Authenticode and its time stamps are.
-        std::optional<signed_data> parse_signed_data(bytes data)
-        {
-            const auto info = take(data, tag_sequence);
-            auto outer = info ? info->value : bytes{};
-            const auto type = take(outer, tag_oid);
-            const auto wrapped = take(outer, tag_context_0);
-            auto body = wrapped ? wrapped->value : bytes{};
-            const auto sequence = take(body, tag_sequence);
-            if (!type || !same(type->value, oid_signed_data) || !sequence)
-            {
-                return std::nullopt;
-            }
-
-            auto fields = sequence->value;
-            signed_data result{};
-            const auto version = take(fields, tag_integer);
-            const auto digests = take(fields, tag_set);
-            const auto content_info = take(fields, tag_sequence);
-            if (!version || !digests || !content_info)
-            {
-                return std::nullopt;
-            }
-
-            auto content = content_info->value;
-            const auto content_type = take(content, tag_oid);
-            const auto explicit_content = take(content, tag_context_0);
-            auto inside = explicit_content ? explicit_content->value : bytes{};
-            const auto signed_content = take(inside);
-            if (!content_type || !signed_content)
-            {
-                return std::nullopt;
-            }
-            result.content_type = content_type->value;
-            // What is signed is the content without its own tag and length.
-            result.content = signed_content->value;
-
-            if (const auto certificates = take(fields, tag_context_0))
-            {
-                auto list = certificates->value;
-                while (const auto next = take(list))
-                {
-                    if (next->tag == tag_sequence)
-                    {
-                        result.certificates.push_back(next->whole);
-                    }
-                }
-            }
-            static_cast<void>(take(fields, tag_context_1));
-
-            const auto signers = take(fields, tag_set);
-            auto first = signers ? signers->value : bytes{};
-            const auto signer_sequence = take(first, tag_sequence);
-            const auto signer = signer_sequence ? parse_signer(signer_sequence->value) : std::nullopt;
-            if (!signer)
-            {
-                return std::nullopt;
-            }
-            result.signer = *signer;
-            return result;
-        }
-
-        // The values of the attributes of one kind in a set of attributes.
-        std::vector<bytes> attribute_values(bytes attributes, const bytes oid)
-        {
-            std::vector<bytes> values{};
-            while (const auto attribute = take(attributes, tag_sequence))
-            {
-                auto fields = attribute->value;
-                const auto type = take(fields, tag_oid);
-                const auto set = take(fields, tag_set);
-                if (!type || !set || !same(type->value, oid))
-                {
-                    continue;
-                }
-
-                auto members = set->value;
-                while (const auto value = take(members))
-                {
-                    values.push_back(value->whole);
-                }
-            }
-            return values;
-        }
-
-        bytes authenticated_values(const signer_info& signer)
-        {
-            auto attributes = signer.attributes;
-            const auto set = take(attributes);
-            return set ? set->value : bytes{};
-        }
-
-        // A profile that leaves the choice of algorithms to who signed: old signatures use SHA-1 and keys of 1024 bits.
-        constexpr mbedtls_x509_crt_profile any_algorithm{
-            .allowed_mds = 0xFFFFFFFF,
-            .allowed_pks = 0xFFFFFFFF,
-            .allowed_curves = 0xFFFFFFFF,
-            .rsa_min_bitlen = 1024,
-        };
-
-        // Whether one certificate issued another: the names match and the signature is the issuer's.
-        bool issued(const certificate& issuer, const certificate& subject)
-        {
-            if (!same(issuer.subject(), subject.issuer()))
-            {
-                return false;
-            }
-
-            uint32_t flags = 0;
-            // Both arguments are only read; the library's interface is not const.
-            auto* child = const_cast<mbedtls_x509_crt*>(&subject.crt);
-            auto* parent = const_cast<mbedtls_x509_crt*>(&issuer.crt);
-            mbedtls_x509_crt_verify_with_profile(child, parent, nullptr, &any_algorithm, nullptr, &flags, nullptr, nullptr);
-            // The times are checked against the time of the signature, not the host's clock.
-            return (flags & ~static_cast<uint32_t>(MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE)) == 0;
-        }
-
-        // A signer of a SignedData and the certificates above it, the signer's first.
-        struct signer_chain
-        {
-            std::vector<const certificate*> certificates{};
-            bytes attributes{};
-        };
-
-        // The certificate the signer names signed the content: the signature is over the authenticated attributes,
-        // which hold the digest of the content, or over the content when there are none.
-        const certificate* verify_signer(const signer_info& signer, const bytes content, const certificate_list& certificates)
-        {
-            const auto owner = std::ranges::find_if(certificates, [&](const auto& candidate) {
-                return same(candidate->issuer(), signer.issuer) &&
-                       same({candidate->crt.serial.p, candidate->crt.serial.len}, signer.serial);
-            });
-            if (owner == certificates.end())
-            {
-                return nullptr;
-            }
-
-            auto digest = compute_digest(signer.digest, content);
-            if (!signer.attributes.empty())
-            {
-                const auto stated = attribute_values(authenticated_values(signer), oid_message_digest);
-                auto value = stated.empty() ? bytes{} : stated.front();
-                const auto octets = take(value, tag_octet_string);
-                if (!octets || digest.empty() || !same(octets->value, digest))
-                {
-                    return nullptr;
-                }
-
-                // The attributes are signed as the SET they are, not under the tag they have inside the SignerInfo.
-                std::vector<uint8_t> attributes(signer.attributes.begin(), signer.attributes.end());
-                attributes.front() = tag_set;
-                digest = compute_digest(signer.digest, attributes);
-            }
-            if (digest.empty())
-            {
-                return nullptr;
-            }
-
-            auto* key = const_cast<mbedtls_pk_context*>(&(*owner)->crt.pk);
-            const auto failed =
-                mbedtls_pk_verify(key, signer.digest, digest.data(), digest.size(), signer.signature.data(), signer.signature.size());
-            return failed ? nullptr : owner->get();
-        }
-
-        // From a certificate up, each issued by the next, to a certificate of the machine's root stores.
-        bool build_chain(const certificate& leaf, const certificate_list& given, const certificate_list& roots,
-                         std::vector<const certificate*>& chain)
-        {
-            chain.push_back(&leaf);
-            for (size_t depth = 0; depth < 16; ++depth)
-            {
-                const auto& current = *chain.back();
-                const auto trusted = std::ranges::find_if(roots, [&](const auto& root) {
-                    return same(root->raw(), current.raw()) || (!current.self_signed() && issued(*root, current));
-                });
-                if (trusted != roots.end())
-                {
-                    if (!same((*trusted)->raw(), current.raw()))
-                    {
-                        chain.push_back(trusted->get());
-                    }
-                    return true;
-                }
-
-                const auto next = std::ranges::find_if(given, [&](const auto& candidate) {
-                    return std::ranges::find(chain, candidate.get()) == chain.end() && issued(*candidate, current);
-                });
-                if (current.self_signed() || next == given.end())
-                {
-                    return false;
-                }
-                chain.push_back(next->get());
-            }
-            return false;
-        }
-
-        bool valid_at(const std::vector<const certificate*>& chain, const uint64_t time)
-        {
-            return std::ranges::all_of(chain, [&](const certificate* member) {
-                return file_time(member->crt.valid_from) <= time && time <= file_time(member->crt.valid_to);
-            });
-        }
-
-        // SpcIndirectDataContent: what is signed for a file, which ends with the algorithm and the digest of the file.
-        struct indirect_data
-        {
-            mbedtls_md_type_t algorithm{MBEDTLS_MD_NONE};
-            bytes digest{};
-        };
-
-        std::optional<indirect_data> parse_indirect_data(bytes content)
-        {
-            const auto data = take(content, tag_sequence);
-            const auto digest_info = take(content, tag_sequence);
-            auto fields = digest_info ? digest_info->value : bytes{};
-            const auto algorithm = take(fields, tag_sequence);
-            const auto digest = take(fields, tag_octet_string);
-            if (!data || !algorithm || !digest)
-            {
-                return std::nullopt;
-            }
-            return indirect_data{.algorithm = digest_of(algorithm->value), .digest = digest->value};
-        }
-
         // What CiCheckSignedFile tells of a signature.
         struct verification
         {
@@ -538,83 +82,6 @@ namespace sogen
             indirect_data file{};
         };
 
-        // The time stamp of a signature: a token of RFC 3161, a SignedData of its own over the signature, or the
-        // counter signature of PKCS #9, a second signer of the same SignedData.
-        void verify_time_stamp(verification& result, const signed_data& signature, const certificate_list& roots)
-        {
-            const auto& signer = signature.signer;
-            for (const auto& value : attribute_values(signer.unauthenticated, oid_time_stamp_token))
-            {
-                const auto token = parse_signed_data(value);
-                if (!token || !same(token->content_type, oid_time_stamp_info))
-                {
-                    continue;
-                }
-
-                for (const auto& der : token->certificates)
-                {
-                    add_certificate(result.certificates, der);
-                }
-
-                // TSTInfo: version, policy, the imprint of what is stamped (algorithm and digest), a serial number, the time.
-                auto info = token->content;
-                const auto sequence = take(info, tag_sequence);
-                auto fields = sequence ? sequence->value : bytes{};
-                const auto version = take(fields, tag_integer);
-                const auto policy = take(fields, tag_oid);
-                const auto imprint = take(fields, tag_sequence);
-                const auto serial = take(fields, tag_integer);
-                const auto time = take(fields);
-                auto imprint_fields = imprint ? imprint->value : bytes{};
-                const auto algorithm = take(imprint_fields, tag_sequence);
-                const auto stamped = take(imprint_fields, tag_octet_string);
-                if (!version || !policy || !algorithm || !stamped || !serial || !time)
-                {
-                    continue;
-                }
-
-                const auto* owner = verify_signer(token->signer, token->content, result.certificates);
-                if (!owner || !same(compute_digest(digest_of(algorithm->value), signer.signature), stamped->value))
-                {
-                    continue;
-                }
-
-                signer_chain chain{.attributes = token->signer.attributes};
-                const auto stamp = file_time(*time);
-                if (stamp && build_chain(*owner, result.certificates, roots, chain.certificates) && valid_at(chain.certificates, stamp))
-                {
-                    result.time_stamper = std::move(chain);
-                    result.signing_time = stamp;
-                    return;
-                }
-            }
-
-            for (const auto& value : attribute_values(signer.unauthenticated, oid_counter_signature))
-            {
-                auto sequence = value;
-                const auto counter_sequence = take(sequence, tag_sequence);
-                const auto counter = counter_sequence ? parse_signer(counter_sequence->value) : std::nullopt;
-                if (!counter)
-                {
-                    continue;
-                }
-
-                const auto times = attribute_values(authenticated_values(*counter), oid_signing_time);
-                auto time_value = times.empty() ? bytes{} : times.front();
-                const auto time = take(time_value);
-                const auto* owner = verify_signer(*counter, signer.signature, result.certificates);
-                const auto stamp = time ? file_time(*time) : 0;
-                signer_chain chain{.attributes = counter->attributes};
-                if (owner && stamp && build_chain(*owner, result.certificates, roots, chain.certificates) &&
-                    valid_at(chain.certificates, stamp))
-                {
-                    result.time_stamper = std::move(chain);
-                    result.signing_time = stamp;
-                    return;
-                }
-            }
-        }
-
         // The signer of a SignedData, its certificates and its time stamp.
         void verify_signed_data(verification& result, const signed_data& signature, const certificate_list& roots, const uint64_t now)
         {
@@ -622,7 +89,7 @@ namespace sogen
             {
                 add_certificate(result.certificates, der);
             }
-            const auto* owner = verify_signer(signature.signer, signature.content, result.certificates);
+            const auto* owner = verify_signer(signature.signer, *signature.content, result.certificates);
             if (!owner)
             {
                 return;
@@ -637,7 +104,11 @@ namespace sogen
 
             // The certificates had to be valid when the file was signed, which only a time stamp tells; without one
             // they have to be valid now.
-            verify_time_stamp(result, signature, roots);
+            if (auto stamp = verify_time_stamp(signature, result.certificates, roots))
+            {
+                result.time_stamper = std::move(stamp->signer);
+                result.signing_time = stamp->time;
+            }
             result.status = valid_at(result.signer.certificates, result.signing_time ? result.signing_time : now)
                                 ? status_success
                                 : status_image_cert_expired;
@@ -646,7 +117,7 @@ namespace sogen
         // One signature of a file, which signs the digest of the file.
         void verify_signature(verification& result, const signed_data& signature, const certificate_list& roots, const uint64_t now)
         {
-            const auto file = parse_indirect_data(signature.content);
+            const auto file = parse_indirect_data(*signature.content);
             if (!same(signature.content_type, oid_indirect_data) || !file)
             {
                 return;
@@ -723,141 +194,31 @@ namespace sogen
 
         // The signatures of a file's certificate table (WIN_CERTIFICATE entries of PKCS #7), the ones nested in another
         // one's unauthenticated attributes after it.
-        std::vector<signed_data> signatures_of(bytes table)
+        std::vector<signed_data> signatures_of(const bytes table)
         {
-            constexpr uint16_t revision_2 = 0x0200;
-            constexpr uint16_t pkcs_signed_data = 0x0002;
+            using code_signing::attribute_certificate;
             std::vector<signed_data> signatures{};
-            while (table.size() >= 8)
+            for (const auto& entry : code_signing::read_certificate_table(table).entries)
             {
-                uint32_t length{};
-                uint16_t revision{};
-                uint16_t type{};
-                std::memcpy(&length, table.data(), sizeof(length));
-                std::memcpy(&revision, table.data() + 4, sizeof(revision));
-                std::memcpy(&type, table.data() + 6, sizeof(type));
-                if (length < 8 || length > table.size())
+                if (entry.revision != attribute_certificate::revision_2 || entry.type != attribute_certificate::pkcs_signed_data)
                 {
-                    break;
+                    continue;
                 }
 
-                if (revision == revision_2 && type == pkcs_signed_data)
+                if (auto signature = parse_signed_data(entry.contents))
                 {
-                    if (auto signature = parse_signed_data(table.subspan(8, length - 8)))
+                    const auto nested = attribute_values(signature->signer.unauthenticated, oid_nested_signature);
+                    signatures.push_back(std::move(*signature));
+                    for (const auto& value : nested)
                     {
-                        const auto nested = attribute_values(signature->signer.unauthenticated, oid_nested_signature);
-                        signatures.push_back(std::move(*signature));
-                        for (const auto& value : nested)
+                        if (auto inner = parse_signed_data(value))
                         {
-                            if (auto inner = parse_signed_data(value))
-                            {
-                                signatures.push_back(std::move(*inner));
-                            }
+                            signatures.push_back(std::move(*inner));
                         }
                     }
                 }
-                table = table.subspan(std::min<size_t>(table.size(), (size_t{length} + 7) & ~size_t{7}));
             }
             return signatures;
-        }
-
-        template <typename T>
-        T field(const bytes data, const size_t offset)
-        {
-            T value{};
-            if (offset <= data.size() && sizeof(T) <= data.size() - offset)
-            {
-                std::memcpy(&value, data.data() + offset, sizeof(T));
-            }
-            return value;
-        }
-
-        // Where a PE file has its certificate table, and the parts of the file its Authenticode digest leaves out.
-        struct image_layout
-        {
-            size_t checksum{};
-            size_t table_entry{};
-            size_t headers_size{};
-            size_t table{};
-            size_t table_size{};
-            std::vector<std::pair<size_t, size_t>> sections{};
-        };
-
-        std::optional<image_layout> lay_out(const bytes file)
-        {
-            const auto headers = size_t{field<uint32_t>(file, 0x3C)};
-            if (field<uint16_t>(file, 0) != 0x5A4D || field<uint32_t>(file, headers) != 0x4550)
-            {
-                return std::nullopt;
-            }
-
-            const auto optional_header = headers + 24;
-            const auto magic = field<uint16_t>(file, optional_header);
-            if (magic != 0x20B && magic != 0x10B)
-            {
-                return std::nullopt;
-            }
-
-            image_layout layout{};
-            layout.checksum = optional_header + 64;
-            layout.table_entry = optional_header + (magic == 0x20B ? 112 : 96) + 4 * 8;
-            layout.headers_size = field<uint32_t>(file, optional_header + 60);
-            layout.table = field<uint32_t>(file, layout.table_entry);
-            layout.table_size = field<uint32_t>(file, layout.table_entry + 4);
-            if (layout.headers_size > file.size() || layout.table_entry + 8 > layout.headers_size || layout.table > file.size() ||
-                layout.table_size > file.size() - layout.table)
-            {
-                return std::nullopt;
-            }
-
-            const auto table = optional_header + field<uint16_t>(file, headers + 20);
-            for (size_t i = 0; i < field<uint16_t>(file, headers + 6); ++i)
-            {
-                const auto size = size_t{field<uint32_t>(file, table + i * 40 + 16)};
-                const auto start = size_t{field<uint32_t>(file, table + i * 40 + 20)};
-                if (size && start < file.size())
-                {
-                    layout.sections.emplace_back(start, std::min(size, file.size() - start));
-                }
-            }
-            std::ranges::sort(layout.sections);
-            return layout;
-        }
-
-        // The Authenticode digest of a PE file: the headers without the checksum and the entry of the certificate table,
-        // the sections in the order they have in the file, and what follows them up to the certificate table.
-        std::vector<uint8_t> image_digest(const bytes file, const image_layout& layout, const mbedtls_md_type_t algorithm)
-        {
-            const auto* info = mbedtls_md_info_from_type(algorithm);
-            mbedtls_md_context_t context{};
-            mbedtls_md_init(&context);
-            std::vector<uint8_t> digest{};
-            if (info && mbedtls_md_setup(&context, info, 0) == 0 && mbedtls_md_starts(&context) == 0)
-            {
-                const auto add = [&](const size_t start, const size_t end) {
-                    if (start < end && end <= file.size())
-                    {
-                        mbedtls_md_update(&context, file.data() + start, end - start);
-                    }
-                };
-                add(0, layout.checksum);
-                add(layout.checksum + 4, layout.table_entry);
-                add(layout.table_entry + 8, layout.headers_size);
-
-                auto covered = layout.headers_size;
-                for (const auto& [start, size] : layout.sections)
-                {
-                    add(start, start + size);
-                    covered += size;
-                }
-                const auto end = layout.table_size ? layout.table : file.size();
-                add(covered, end);
-
-                digest.resize(mbedtls_md_get_size(info));
-                mbedtls_md_finish(&context, digest.data());
-            }
-            mbedtls_md_free(&context);
-            return digest;
         }
     }
 
@@ -932,12 +293,12 @@ namespace sogen
                     const bytes properties{reinterpret_cast<const uint8_t*>(blob->data.data()), blob->data.size()};
                     for (size_t offset = 0; offset + 12 <= properties.size();)
                     {
-                        const auto size = size_t{field<uint32_t>(properties, offset + 8)};
+                        const auto size = size_t{read_field<uint32_t>(properties, offset + 8)};
                         if (size > properties.size() - offset - 12)
                         {
                             break;
                         }
-                        if (field<uint32_t>(properties, offset) == certificate_property)
+                        if (read_field<uint32_t>(properties, offset) == certificate_property)
                         {
                             add_certificate(roots, properties.subspan(offset + 12, size));
                         }
@@ -947,20 +308,6 @@ namespace sogen
             }
             k.log().info("Code integrity: %zu certificates in the machine's root stores\n", roots.size());
             return roots;
-        }
-
-        // The common name of a certificate's subject or issuer, as text inside the certificate.
-        bytes common_name(const mbedtls_x509_name& name)
-        {
-            bytes found{};
-            for (const auto* part = &name; part; part = part->next)
-            {
-                if (same({part->oid.p, part->oid.len}, oid_common_name) || found.empty())
-                {
-                    found = {part->val.p, part->val.len};
-                }
-            }
-            return found;
         }
 
         uint64_t system_time(driver_manager::impl& k)
@@ -975,7 +322,7 @@ namespace sogen
             verification result{};
             for (const auto& signature : signatures_of(table))
             {
-                const auto file = parse_indirect_data(signature.content);
+                const auto file = parse_indirect_data(*signature.content);
                 if (file && (wanted == MBEDTLS_MD_NONE || file->algorithm == wanted))
                 {
                     verify_signature(result, signature, root_certificates(k), system_time(k));
@@ -1024,7 +371,7 @@ namespace sogen
                 }
 
                 const auto index = static_cast<uint32_t>(catalogs.size());
-                for_each_member(parsed->content, [&](const bytes digest) {
+                for_each_member(*parsed->content, [&](const bytes digest) {
                     catalog_member member{.size = static_cast<uint32_t>(digest.size()), .catalog = index};
                     std::ranges::copy(digest, member.digest.begin());
                     state.members.push_back(member);
@@ -1098,7 +445,9 @@ namespace sogen
         {
             file_verification result{};
             const auto layout = lay_out(image);
-            if (!layout)
+            // Of a file without an entry for the certificate table Windows has no digest, or one that leaves out what is where the
+            // entry would be: this one is in none of its catalogs.
+            if (!layout || !layout->table_entry)
             {
                 return result;
             }
@@ -1248,7 +597,7 @@ namespace sogen
                 const auto sequence = take(info, tag_sequence);
                 auto fields = sequence ? sequence->value : bytes{};
                 const auto algorithm = take(fields, tag_sequence);
-                const auto key = take(fields, 0x03);
+                const auto key = take(fields, tag_bit_string);
                 return algorithm && key && !key->value.empty() ? key->value.subspan(1) : bytes{};
             }
 

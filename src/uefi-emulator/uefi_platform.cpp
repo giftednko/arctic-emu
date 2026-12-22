@@ -11,7 +11,7 @@
 
 namespace sogen
 {
-    void uefi_emulator::impl::set_configuration_table(const uefi::guid& id, const uint64_t address)
+    bool uefi_emulator::impl::set_configuration_table(const uefi::guid& id, const uint64_t address)
     {
         std::vector<std::pair<uefi::guid, uint64_t>> tables{};
         for (uint64_t i = 0; i < this->configuration_table_count; ++i)
@@ -20,27 +20,34 @@ namespace sogen
             tables.emplace_back(this->read<uefi::guid>(entry), this->read<uint64_t>(entry + uefi::configuration_table::vendor_table));
         }
 
+        const auto own = this->write_as_firmware();
         const auto existing = std::ranges::find_if(tables, [&](const auto& entry) { return entry.first == id; });
         if (address == 0)
         {
             if (existing == tables.end())
             {
-                return;
+                return true;
             }
             tables.erase(existing);
         }
         else if (existing != tables.end())
         {
-            existing->second = address;
+            const auto entry = this->configuration_tables + (existing - tables.begin()) * uefi::configuration_table::size;
+            this->write<uint64_t>(entry + uefi::configuration_table::vendor_table, address);
+            return true;
         }
         else
         {
             tables.emplace_back(id, address);
         }
 
-        const auto own = this->write_as_firmware();
-        this->configuration_tables =
-            tables.empty() ? 0 : this->allocate_firmware(tables.size() * uefi::configuration_table::size, uefi::runtime_services_data);
+        const auto place =
+            tables.empty() ? 0 : this->try_allocate_firmware(tables.size() * uefi::configuration_table::size, uefi::runtime_services_data);
+        if (place == 0 && !tables.empty())
+        {
+            return false;
+        }
+        this->configuration_tables = place;
         this->configuration_table_count = tables.size();
         for (size_t i = 0; i < tables.size(); ++i)
         {
@@ -51,6 +58,7 @@ namespace sogen
         this->write<uint64_t>(this->system_table + uefi::system_table::number_of_table_entries, tables.size());
         this->write<uint64_t>(this->system_table + uefi::system_table::configuration_table, this->configuration_tables);
         this->update_crc(this->system_table);
+        return true;
     }
 
     bool uefi_emulator::impl::has_configuration_table(const uefi::guid& id) const
@@ -244,14 +252,20 @@ namespace sogen
         {
             below_the_bus = aml::join({below_the_bus, device->namespace_entry()});
         }
-        const auto space = aml::scope("\\_SB", aml::device("PCI0", aml::join({
-                                                                       aml::named("_HID", aml::integer(aml::eisa_id("PNP0A03"))),
-                                                                       aml::named("_UID", aml::integer(0)),
-                                                                       aml::named("_BBN", aml::integer(0)),
-                                                                       aml::named("_CRS", resources),
-                                                                       aml::named("_PRT", routing),
-                                                                       below_the_bus,
-                                                                   })));
+        // The processor by the number the table of the interrupt controllers has for it.
+        const auto the_processor = aml::device("CPU0", aml::join({
+                                                           aml::named("_HID", aml::text("ACPI0007")),
+                                                           aml::named("_UID", aml::integer(0)),
+                                                       }));
+        const auto bus = aml::device("PCI0", aml::join({
+                                                 aml::named("_HID", aml::integer(aml::eisa_id("PNP0A03"))),
+                                                 aml::named("_UID", aml::integer(0)),
+                                                 aml::named("_BBN", aml::integer(0)),
+                                                 aml::named("_CRS", resources),
+                                                 aml::named("_PRT", routing),
+                                                 below_the_bus,
+                                             }));
+        const auto space = aml::scope("\\_SB", aml::join({the_processor, bus}));
         // And the one state of sleep the machine has: S5, off, by the type a system writes to the control register
         // for it.
         const auto definitions = aml::join({
@@ -290,6 +304,9 @@ namespace sogen
         put(event_timer, acpi::hpet::minimum_tick, uint16_t{0x80});
 
         auto fixed = description_table("FACP", acpi::fadt::size, acpi::fadt::revision);
+        fixed[acpi::fadt::preferred_profile] = acpi::fadt::desktop;
+        put(fixed, acpi::fadt::level2_latency, acpi::fadt::no_level2);
+        put(fixed, acpi::fadt::level3_latency, acpi::fadt::no_level3);
         fixed[acpi::fadt::minor_version] = acpi::fadt::minor_revision;
         put(fixed, acpi::fadt::iapc_boot_arch,
             static_cast<uint16_t>(acpi::fadt::keyboard_controller | acpi::fadt::vga_not_present | acpi::fadt::msi_not_supported |
@@ -385,6 +402,7 @@ namespace sogen
         this->emu.write_memory(facs_address, facs.data(), facs.size());
 
         this->platform_tables = pointer_address;
+        this->set_configuration_table(uefi::guids::acpi1_table, pointer_address);
         this->set_configuration_table(uefi::guids::acpi_table, pointer_address);
     }
 }

@@ -5,9 +5,11 @@ that put themselves in front of a boot loader - in an emulated UEFI firmware:
 
 ```
 arctic.exe [--esp <directory>] [--data-partition] [--ntfs] [--disk-free <MiB>] [--disk <file>]
-           [--processor intel|amd] [--network-card] [--secure-boot] [--power-button <instructions>]
+           [--processor intel|amd] [--network-card] [--network-files <directory>] [--network-boot] [--http-boot]
+           [--secure-boot] [--secure-boot-keys <directory>]
+           [--variables <file>] [--power-button <instructions>]
            [--load-options <text>] [--dump-disk <file>] [--dump-screen <file>] [--screen-every <instructions>]
-           [--display <width>x<height>] [--window] [--input "<when> <what>"]
+           [--display <width>x<height>] [--boot-logo <file.bmp>] [--window] [--input "<when> <what>"]
            [--dump-memory <file>] [--memory <MiB>] [--clock <seconds since 1970>] [--watch <address>]
            [--watch-after <instructions>] [--watch-bytes <bytes>] [--watch-if <register>=<value>]
            [--watch-also <register>+<offset>] [--watch-text <register>+<offset>+<offset>...]
@@ -45,11 +47,25 @@ time - a second start in place of a first one again. The directory is still give
 partition the boot program is. The file is only read; to keep what this run writes, dump the disk to another
 file.
 
+The variables of the firmware last as long as the run. With `--variables <file>` those that are not volatile are
+read from the file at the start and written to it whenever one changes, and the file is made if it is not there: a
+second start finds the boot order, the keys of secure boot and what a system has stored, as it does on a PC.
+"Secure boot" below says what is in the file.
+
 The machine has the power button of ACPI's fixed hardware, and the one state of sleep S5, off.
 `--power-button <instructions>` presses the button once the program has run for so long: a system that has
 taken ACPI gets the event, shuts itself down - which is when it writes what it still holds in memory to its
 disk - and switches the machine off, and that ends the run (`The program switched the machine off`). A disk
 dumped after that is one a system left in order.
+
+A reset ends the run: `ResetSystem`, the reset control register, the reset line of the keyboard controller, the
+watchdog or Ctrl+Alt+Delete. With `--restarts <n>` the machine starts again after it, up to `n` times, as a PC does:
+with its memory and its devices as new - of the memory only the capsules are kept that a system handed over -, its
+disk and its variables as they were left, and its clock gone on. Its boot manager starts what the variables name, as
+"What is started, and in which order" says; an image is read from the disk, and gets the option's data as its load
+options, not those of the command line. The instructions are counted on from the last start, so `--input`,
+`--max-instructions` and the numbers of `--screen-every` mean the whole run, and the summary comes once for each
+start. A system that is switched off stays off.
 
 With `--data-partition` the partition is one of basic data and no EFI system partition, as the partition of a
 removable drive is that a firmware starts from all the same; nothing else of the disk changes. A system has rules
@@ -62,9 +78,28 @@ Windows does it does on nothing else. The volume is NTFS of version 3.1 as a for
 directory's files in it: the master file table with a record for every file, the index of every directory as a
 tree of blocks, in the order of the names by the upper-case table the volume carries (Windows' own), a log that
 was never written to, and two security descriptors, one for all the files and one for all the directories, that
-let everyone do everything - which is what a volume without security comes to. A file is one run of clusters of
+let everyone do everything, the programs of packages in their app containers too - which is what a volume without
+security comes to. A file is one run of clusters of
 4 KiB that is read from the host when it is asked for, as on the FAT32 volume, and may be of any size. A name has
 no short form beside it.
+
+With `--network-boot` the machine starts its image from the network and not from its disk, as a PC does that is told to
+start by PXE: its card asks for an address, is told the image's name with it, and gets the image by TFTP, a block at a
+time. The network is the emulator's own, and nothing of it reaches one of the host. Its server has the files of the
+directory the image is in, or of the one that `--network-files <directory>` names, in which the image has to be then:
+
+```
+arctic.exe --network-files C:\tftp --network-boot C:\tftp\boot\loader.efi
+```
+
+With `--http-boot` in the place of `--network-boot` the machine starts by HTTP (UEFI 2.10, 24.7): what it is told with its
+address is that of a page, `http://10.0.2.2/boot/loader.efi` for the same file, and it asks the router's web server for that.
+
+A boot program that was started so asks the same server for more: a boot loader for its configuration, a Windows Boot
+Manager for `\Boot\BCD` and its fonts. `--network-files` alone gives the machine the card and the server, and starts it
+from its disk. The same files are the pages of every web server the network has, those of a directory with a server's name
+(`example.com\index.html`) for that server before the others. The log has every file that is asked for. Nothing is written
+to the directory, and no path leads out of it.
 
 The machine has a display, and the summary says how much is on it when the program is over (`The display has 1024
 by 768 pixels, 6566 of them not black`). `--dump-screen <file>` writes the picture to a bitmap file then; with
@@ -82,6 +117,7 @@ started, and may be given more than once:
 --input "82000000000 move 40 -12"   the mouse, so many counts to the right and down
 --input "83000000000 click left"    a button: left, right or middle
 --input "84000000000 wheel -2"      the wheel, away from the hand for a number above zero
+--input "85000000000 power"         the power button, as --power-button presses it
 --input "3s key f8"                 the same at a time, in seconds or milliseconds (1500ms)
 ```
 
@@ -118,6 +154,31 @@ its processes, their threads, and what each of them waits for.
 `--save-state <file>` writes the whole machine to a file when the run ends before the program does, and
 `--load-state <file>` goes on from it in another run: see "A machine that is put away and gone on with".
 
+### What is started, and in which order
+
+At each start the boot manager goes through three kinds of options (UEFI 2.10, 3.1), the active ones of each kind in
+the order of its variable, and gives each image the data of its option:
+
+1. `Driver####`, by `DriverOrder`. A driver that ends well stays. Behind the last one the devices are offered to the
+   drivers that have come (`ConnectController`), and where one of them has the attribute
+   `LOAD_OPTION_FORCE_RECONNECT`, those devices as well that have a driver already, which is taken off them first.
+2. `SysPrep####`, by `SysPrepOrder`: programs that prepare the system and end.
+3. `Boot####`: at the first start the image of the command line, by the option that leads to it, and nothing behind it;
+   at a later one the option `BootNext` names, once, and then those of `BootOrder`. `BootCurrent` names the option.
+4. `PlatformRecovery0000`, which is the firmware's own and leads to the system a drive brings with it,
+   `\EFI\BOOT\BOOTX64.EFI`: behind the last boot option of a later start, or in the place of them all where a system
+   asked for it with `EFI_OS_INDICATIONS_START_PLATFORM_RECOVERY` in `OsIndications`, which is for one start.
+
+Before each image of the last two kinds the events of `EFI_EVENT_GROUP_READY_TO_BOOT` are signalled, and then those of
+`EFI_EVENT_GROUP_AFTER_READY_TO_BOOT`. An option may name its image by the whole path, by one that begins with the
+partition, by the file alone, or by the drive alone, which stands for `\EFI\BOOT\BOOTX64.EFI`. An option with the path of
+a device that has `LoadFile`, as the network card has, starts what that loads.
+
+An option that leads to no image on the partition, that secure boot refuses or that returns with an error is followed
+by the next one, and a boot option that returns without an error ends the run; behind the last one the run ends with
+what the last image returned. The image of the command line is the exception: one that cannot be started at all is an
+error of the run. Each image has five minutes of the machine's time to stop the watchdog.
+
 ## What a program gets
 
 - The system table with the firmware's vendor and revision, the console handles and the two service tables; the
@@ -139,9 +200,26 @@ its processes, their threads, and what each of them waits for.
   stays. What an image installed while it ran is connected when it is over. The devices of the firmware's own have
   no driver binding: their protocols are there from the start.
 - The runtime services: the time of the host, or the one a program sets, variables (`GetVariable`,
-  `GetNextVariableName`, `SetVariable`, `QueryVariableInfo`), `SetVirtualAddressMap`, and `ResetSystem`, which ends the run
+  `GetNextVariableName`, `SetVariable`, `QueryVariableInfo`), `SetVirtualAddressMap`, which moves the services, their tables and
+  the addresses in the images of runtime drivers to where the system has them, and `ResetSystem`, which ends the run
   and hands on what the program said of it. A configuration table tells a system which runtime services there are: all
-  but the wakeup time and capsules.
+  but the wakeup time.
+- Capsules (`UpdateCapsule`, `QueryCapsuleCapabilities`) that a system leaves for itself over a warm reset
+  (`CAPSULE_FLAGS_POPULATE_SYSTEM_TABLE`), up to 16 MiB of them, from the blocks their list names. With `--restarts` the
+  machine that starts again has them in memory of the runtime services, under the identifier of each kind in the
+  configuration table. One with `CAPSULE_FLAGS_INITIATE_RESET` resets the machine by itself.
+- Tables that follow what a program does: `EFI_MEMORY_ATTRIBUTES_TABLE`, by which a system maps the memory of the runtime
+  services - the code of a runtime driver is not written, its data and that of the services not executed -, and what a
+  debugger looks for: `EFI_DEBUG_IMAGE_INFO_TABLE` with each image that is loaded, and the `EFI_SYSTEM_TABLE_POINTER` at the
+  highest multiple of 4 MiB that was free.
+- The description of the machine by its firmware (SMBIOS 3.3, with both entry points): the firmware, the machine, its
+  board and its enclosure, the processor and its caches as CPUID has them, and the memory. It says of the machine what
+  it is, an emulated one of the maker "Arctic", and has the bit for a virtual machine.
+- What a system asks of the start itself: the table `FPDT` leads to the times, in nanoseconds since the machine started, at
+  which the boot program was loaded and started and at which the boot services were left. And the picture of
+  `--boot-logo <file.bmp>`, a bitmap of 24 or 32 bits a pixel that is not packed and no larger than the display, is shown
+  from the start and described in the table `BGRT`: Windows leaves it where it is, and turns its ring below it. The table
+  says that the picture is there until text, a cleared screen or another mode has taken its place.
 - Protocols: the loaded image protocol and the device path of each image, text output and input on the console
   (`ReadKeyStroke` and the event to wait on hand out what the firmware's driver reads from the machine's keyboard:
   a character, with shift, Ctrl and the locks, or the scan code of a cursor or function key; the extended input
@@ -158,7 +236,8 @@ its processes, their threads, and what each of them waits for.
   functions a program puts into Block I/O are not asked.
 - A firmware's library: device paths put together and taken apart, their texts both ways
   (`DevicePathUtilities`, `DevicePathToText`, `DevicePathFromText`), the processors (`MpServices`, which has one),
-  random numbers (`Rng`; the same ones in every run with the same `--clock`), and names compared without their case
+  random numbers (`Rng`; the same ones in every run with the same `--clock`), a counter of nanoseconds (`Timestamp`),
+  functions that are called before the machine is reset (`ResetNotification`), and names compared without their case
   (`UnicodeCollation`). The partition's handle carries the GUID of the partition's type.
 - Data compressed as in a firmware's volume, unpacked (`Decompress`); ACPI tables a program adds to the machine's and
   takes away again (`AcpiTable`), which the summary tells of; and pages of memory that are not to be read, written or
@@ -187,9 +266,14 @@ its processes, their threads, and what each of them waits for.
   its strings: lists of packages that are put in, changed, exported and announced to whoever asked, strings by number
   and language, and keyboard layouts. An image that has such a list among its resources gets it as a protocol
   (`HiiPackageList`) when it is loaded.
-- Variables: `SecureBoot` (1 with `--secure-boot`), `SetupMode`, `BootCurrent`, `BootOrder`, `Timeout`,
-  `PlatformLang`, `PlatformLangCodes`, `OsIndicationsSupported`. With `--secure-boot` the firmware refuses writes
-  to the variables of secure boot.
+- Variables: `BootCurrent`, `BootOrder` and the boot option `Boot0000` they name, which leads to the image of the
+  command line, the consoles in use (`ConIn`, `ConOut`, `ErrOut`) and those there are (`ConInDev` and so on), each the
+  device path of the keyboard or the display, `Timeout`, `PlatformLang`, `PlatformLangCodes`, `OsIndicationsSupported`,
+  and those of secure boot, which has a section of its own below. `SetVariable` holds a write to the rules of the
+  specification: the attributes a variable can have and those it has, the names under the firmware's own
+  identifiers, 64 KiB for a variable and 256 KiB for all of a kind, volatile or not - its name and the nonce and the
+  authority an authenticated one is kept with count like its value -, and once the boot services are left no write of
+  a variable that is volatile and no new one that is not there at runtime.
 - The processor in long mode and ring 0 with paging on: the firmware's page tables map the first 4 GiB to
   themselves in 2 MiB pages, and tables a program makes itself are obeyed once it loads them into CR3, which is
   what a loader does before it runs at addresses of its own. Flat segments and a table of interrupt handlers of
@@ -207,7 +291,8 @@ its processes, their threads, and what each of them waits for.
   (`_CRS`) - the bus numbers, the ports, and the memory between the display's frame buffer and the APICs
   (`0x81000000` to `0xFEBFFFFF`) - and with where the interrupt pins of its functions lead (`_PRT`), the SATA controller's
   to line 16 of the I/O APIC; and below the bus the keyboard (`PNP0303`, with the two ports of the keyboard controller and
-  line 1) and the mouse (`PNP0F13`, with line 12). `\_S5` is the state the machine is off in.
+  line 1) and the mouse (`PNP0F13`, with line 12). `\_S5` is the state the machine is off in, and
+  `\_SB.CPU0` the processor (`ACPI0007`), which has no states of rest but the one of `HLT`.
 - The interrupt hardware of a PC, where a PC has it: the local APIC of the processor at `0xFEE00000`, with its
   timer in the one-shot, the periodic and the deadline mode; an I/O APIC of 24 lines at `0xFEC00000`; and a high
   precision event timer of three timers at `0xFED00000`, which interrupts through the I/O APIC. A line whose entry
@@ -265,12 +350,37 @@ its processes, their threads, and what each of them waits for.
   the driver. The event for a packet is signaled as long as one waits, and a program that waits for it wakes when the
   packet comes. The statistics are the card's counters, and those it does not count are told as unknown. Left to a system
   that ends the boot services, the card neither sends nor receives any more.
+- Above the driver, the firmware's own side of the network: ARP, IPv4, UDP, DHCP, DNS and TCP, with their questions asked
+  again where nobody answers. A program has it as `PxeBaseCode` (UEFI 2.10, 24.3), on a handle that has the card's path with
+  a node for IPv4 behind it, with `LoadFile` - which is how the boot manager starts from there - and with `SimpleNetwork`,
+  which boot programs look for on the handle they were loaded from. `Start` brings the card up and `Stop` shuts it down
+  again, where no program had it up already. `Dhcp` says what a PC of 64 bits says of itself (RFC 4578) and keeps the
+  question and the answer for the program, `Mtftp` tells the size of a file and reads it, in the largest blocks that a
+  packet holds where the program wants no others, `UdpWrite` and `UdpRead` have the filters of the specification, and `Arp`,
+  `SetIpFilter`, `SetParameters`, `SetStationIp` and `SetPackets` do what they are for. A program that has put a callback on
+  the handle hears of the packets of an address, of a file and of its datagrams, and can end each. While one of these waits,
+  the machine's time passes and its timers fire.
+- Beside that handle there is one for the start by HTTP, whose path ends with a node for the page's address. The node is
+  empty until `LoadFile` was told the address and has loaded what is there: the program that is started finds in the path of
+  its device where it came from.
+- What lies between those two, on the card's handle as service bindings that make children: `Udp4`, `Tcp4`, `Dns4` and
+  `Http` (UEFI 2.10, 28.1, 29.3, 29.6 and 30.1), and `Ip4Config2` (28.5) for the card's address. What a child is asked for is
+  under way until its token says how it ended, and the token's event wakes a program that waits for it; a program that
+  halts, or asks `GetModeData` again and again, comes to the end as well, for the firmware looks after the network at its
+  tick. The machine has one address, which is asked for by DHCP when the first child wants the default one - `Configure` says
+  `EFI_NO_MAPPING` until it is there -, or is set by hand. `Udp4` shares a port between children that both allow it, `Tcp4`
+  opens connections and closes them in order or at once, `Dns4` finds the addresses of a name, and `Http` asks for a page
+  of `http://`, gives the head of the answer with its fields, and the page in as many parts as the program wants. So a boot
+  program that loads something from a server does it here to the end, from the files of `--network-files`, and the log says what
+  it asked for.
 - The network behind the card is a play of the emulator's own, and nothing of it reaches a network of the host. It is
   `10.0.2.0/24`: a router at `10.0.2.2`, which hands out the address `10.0.2.15` (DHCP), and a name server at `10.0.2.3`,
   which knows every name that has a domain and gives each an address of its own out of `198.18.0.0/15`, a range that is
-  nobody's. Every address beyond the router answers an echo, tells the machine's own time (NTP) and takes connections at
-  port 80, where it says of every page that it is not there - but for the two pages by which a Windows finds out whether it
-  is connected to the Internet. Connections at any other port are refused, and so are datagrams. The log has each name that
+  nobody's. With `--network-files` the router has a server for files (TFTP, RFC 1350, with the options for the size of a
+  block and of the file and for more than one block at a time), which are there to be read. Every address beyond the router
+  answers an echo, tells the machine's own time (NTP) and takes connections at port 80, where it has the pages of
+  `--network-files` and the two by which a Windows finds out whether it is connected to the Internet, and says of every
+  other that it is not there. Connections at any other port are refused, and so are datagrams. The log has each name that
   is asked for and each request, once. The same run has the same network to the last byte.
 - The memory type range registers on, as firmware leaves them: memory is write-back, the 640 KiB at the bottom by
   fixed ranges as well, and a variable range keeps what lies behind the memory below 4 GiB, where the devices
@@ -278,21 +388,29 @@ its processes, their threads, and what each of them waits for.
 - Interrupts and exceptions as the processor takes them in long mode: the processor itself delivers them to the
   handler in the interrupt descriptor table the program has loaded, on the stack the gate or the task state
   segment names, with the frame it pushes, the error code where the exception has one, and for a page fault the
-  address in CR2. A vector the table has no gate for is the processor's general protection fault, with the vector
-  in its error code; where that was an `INT n`, the fault is at the instruction and not behind it. An instruction
-  the processor does not have is its invalid opcode exception, and goes the same way. An interrupt
-  waits while the program has interrupts off, behind the instruction after `STI`, while the task priority in CR8
-  is not below its own, and for the end of the one in service; one the processor sends itself is there with the
+  address in CR2. The resume flag in the frame is set for a fault, clear for what an instruction asks for, and set
+  for what comes between two rounds of a repeated string instruction, so that a breakpoint on an instruction is met
+  once. A vector the table has no gate for is the processor's general protection fault, with the vector
+  in its error code; where that was an `INT n`, the fault is at the instruction and not behind it. A gate that leads
+  to an address that is not canonical, or in 32-bit code behind the end of its segment, is the same fault, and names
+  no gate. An instruction the processor does not have is its invalid opcode exception, and goes the same way. An
+  interrupt waits while the program has interrupts off, behind the instruction after `STI`, while the task priority in
+  CR8 is not below its own, and for the end of the one in service; one the processor sends itself is there with the
   next instruction. `HLT` waits for the next interrupt. A non-maskable interrupt - one the processor sends itself
-  through the APIC's interrupt command, or a line of the I/O APIC that is set up for it - asks neither the
-  interrupt flag nor the task priority, and the next one waits for the `IRET` of its handler.
+  through the APIC's interrupt command, or a line of the I/O APIC that is set up for it - asks neither the interrupt
+  flag nor the task priority, and the next one waits for the `IRET` of its handler.
+- The trap flag as a debugger uses it: a debug exception behind every instruction, or, with DebugCtl.BTF set, behind
+  every branch that is taken, `SYSCALL` and `SYSRET` among them. The exception clears that bit, an `INT 1` does not.
+  The way into a handler is no such branch, because a handler begins with the trap flag clear. The last branch is
+  recorded by the AMD processor alone (DebugCtl.LBR); the Intel processor keeps the bit and records nothing.
 - The rings of a system: code in ring 3, on pages and a stack that the page tables call the user's, with the way
   back through a gate onto the stack the task state segment names. With supervisor mode access prevention on,
   what ring 0 may not touch is still the user's own, also for the instructions that are the supervisor's by habit:
   an `IRETQ` in ring 3 - which `ntdll.dll` runs to go on in a context - takes its frame from the user's stack, and
   so does a far return, and a far call pushes onto it.
 - A processor of one make or the other. The default is Intel's, with VMX; `--processor amd` gives the machine
-  AMD's, with SVM. See "Hypervisors" below. Either has the virtual-8086 mode extensions and the protected-mode
+  AMD's, with SVM. See "Hypervisors" below. For a leaf it does not have, Intel's answers `CPUID` as for its highest
+  basic one, and AMD's with zeros. Either has the virtual-8086 mode extensions and the protected-mode
   virtual interrupts (CR4.VME and CR4.PVI, the VME bit of CPUID), as every processor a Windows runs on has: a
   virtual interrupt flag for a task that may not touch the real one, and for a virtual-8086 task its own handlers
   for `INT n`. The system calls are off (EFER.SCE), as on a machine that has just started: `SYSCALL` is an
@@ -305,12 +423,171 @@ does until then. A program that asks again
 and again - for a key, for an event, for the time - is taken to be waiting, and each asking takes a millisecond.
 So a program that shows a screen and waits half a minute for a key is over at once.
 
+A program begins with interrupts on, and the timers of its events interrupt it (UEFI 2.10, 7.1): the firmware has a tick of
+a millisecond, on vector 0x68 as EDK II has the timer of a PC, and with the tick at which a timer is due the processor takes
+the interrupt through the firmware's gate - also while the program computes and asks for nothing. The functions of the
+timers' events run then, in front of the instruction the program has come to, with interrupts on, so that a function of a
+higher task priority level comes while one of a lower level works; the program has its registers and its flags again
+afterwards. A level that is kept out comes with `RestoreTPL`, the highest level is without interrupts, and `HLT` ends with
+the next tick. A program that loads an interrupt table without that gate, or puts one of its own in its place, has the tick
+no more: its timers come due when it asks for an event or waits. `ExitBootServices` ends the tick and turns interrupts off.
+
 The machine's time is what the devices and the time stamp counter (3 GHz) count and what the time of day goes by. It
 is the firmware's clock, and
-on top of it: a nanosecond for every instruction the processor runs while a device counts time or once the boot
+on top of it: a nanosecond for every instruction the processor runs while a device counts time, a timer is set or once the boot
 services are left; what the processor waits in a `HLT`, which is over at once; and 30 ns for every reading of a
 counter, so that a program that reads one in a loop sees time pass. A program that measures one counter against
-another, or against `Stall`, finds the frequencies they say they have.
+another, or against `Stall`, finds the frequencies they say they have. An instruction that raises an exception counts
+as one that ran, also when it cannot even be fetched or has a breakpoint on it. So time passes, interrupts come and
+the run has its end for a program whose handler begins with such an instruction, although it takes the exception for
+ever.
+
+## Secure boot
+
+`--secure-boot-keys <directory>` gives the firmware the keys of secure boot, and with a platform key among them it
+does what the UEFI specification (2.10, chapter 32) has a firmware do: it verifies every image before it starts it,
+the first one as well, and nobody changes the keys and the databases who does not have the key for that. A file of
+the directory belongs to the variable its name begins with - up to the first dot, dash, underscore or space, in
+letters of any case, and with anything behind it in any script -, and a variable may have any number of files:
+
+```
+PK.cer                       the platform key, one certificate
+KEK.cer  KEK-2.pem           the key exchange keys
+db-windows.cer  db-own.esl   the certificates images are signed under, and digests of images
+dbx-update.bin               what may not start: certificates, their digests and digests of images
+dbt.cer  dbr.cer             who stamps the time of a signature, and who signs what a system recovers with
+```
+
+A file holds certificates (X.509, as DER or as PEM, of which there may be several in one text), signature lists as
+the variable has them (`EFI_SIGNATURE_LIST`), or such lists behind the descriptor of a signed update, whose
+signature nobody asks for here: who enrols these keys is the machine's maker. A file with a variable's name and
+nothing of that in it ends the start, and any other file is left alone. So does what `SetVariable` would not take
+either: for `PK` more than one certificate or something else, and more signatures than there is room for in a
+variable. What the directory has is also in `PKDefault`, `KEKDefault`, `dbDefault` and so on. Without a `PK` the rest
+is enrolled, the machine is in setup mode, and nothing is verified; `--secure-boot` beside the directory asks for
+secure boot to be on, and a machine that cannot have it on then does not start.
+
+With `--secure-boot` alone there are no keys and nothing is verified. `SecureBoot` is 1 and `SetupMode` 0 for the
+program that asks, writes to the variables of secure boot are refused, and the log says once that this is all there
+is. That is for a machine that never had keys: with a file of variables that has it in audit mode, or in setup mode
+after its keys were deleted, secure boot cannot be on, and the machine does not start. Without either option the
+machine is in setup mode with no key enrolled, as a PC is whose keys were cleared, and a program can enrol its own.
+
+Windows' boot manager wants one file more where `SecureBoot` is 1, with keys or without: `boot.stl`, which is in
+`C:\Windows\Boot\EFI` of a Windows, has to be beside the store of boot configuration data in `\EFI\Microsoft\Boot`
+of the system partition. Without it the boot manager shows its recovery screen with `0xc000000f`, which names no
+file, and switches the machine off before it has loaded `winload.efi`.
+
+### Whose keys a PC has
+
+There is no certificate of anybody in this repository. The platform key of a PC is its maker's, and so may be a
+key exchange key. The other key exchange keys are Microsoft's: `Microsoft Corporation KEK CA 2011` and
+`Microsoft Corporation KEK 2K CA 2023`. In `db` are `Microsoft Windows Production PCA 2011` and `Windows UEFI CA
+2023`, under which Windows' boot manager is signed, and mostly `Microsoft Corporation UEFI CA 2011` and `Microsoft
+UEFI CA 2023`, under which Microsoft signs the boot programs and drivers of others. `dbx` has the digests of
+programs that let more through than they should, and a growing number of certificates.
+
+A Windows system hands out its own PC's with administrator rights, in PowerShell, as signature lists - and `KEK`,
+`dbx` and `PK` the same way:
+
+```
+[IO.File]::WriteAllBytes("$pwd\db.esl", (Get-SecureBootUEFI db).Bytes)
+```
+
+Without those rights there is what comes with Windows itself. A signature has the certificate it was made under
+along with it, so the one for `db` is in the boot manager:
+
+```
+$c = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
+$c.Import("C:\Windows\Boot\EFI\bootmgfw.efi")
+$c | Where-Object Subject -Like "*PCA*" | ForEach-Object { [IO.File]::WriteAllBytes("$pwd\db.cer", $_.RawData) }
+```
+
+`C:\Windows\System32\SecureBootUpdates` has the updates Windows applies to `db` and `dbx`, signed by a key exchange
+key of Microsoft's: a copy of one goes into the directory under the variable's name, or a program writes it with
+`SetVariable` as Windows does, appending with the attributes `0x67`. A platform key and a key exchange key for a
+machine of one's own are any two certificates (`openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=Platform -days
+3650 -keyout PK.key -out PK.pem`), and the private keys stay with whoever made them: a `PK.key` in the directory
+would be taken for a file of `PK`.
+
+### Which images start
+
+An image is authorized by its Authenticode digest in `db` (SHA-256, SHA-384, SHA-512, SHA-224 or SHA-1), or by one
+of the signatures in its certificate table: the signature is one over the image's digest (SHA-256, SHA-384 or
+SHA-512), and the certificates that come with it lead from the signer's to one in `db`. How long a certificate is
+valid is not looked at, as on a PC. An image is forbidden by its digest in `dbx`, whatever else speaks for it, and
+by any of its signatures whose signer has a certificate in `dbx` or one that was issued under such a certificate.
+Where `dbx` has the digest of a certificate with a time, the certificate is revoked from then on: a signature
+with a time stamp from before, by someone whose certificate leads to one in `dbt`, is good. An image whose header has
+fewer than five data directories has no place for a certificate table: it is one without a signature, and its digest
+covers all of the file but the checksum.
+
+- What is authorized is loaded and starts, and the log says on whose word (`UEFI: \EFI\BOOT\BOOTX64.EFI is authorized
+  by the certificate "Authority" in db`).
+- An image nobody authorizes and nobody forbids - it has no signature, one of a stranger, or was changed after it
+  was signed - `LoadImage` loads and answers with `EFI_SECURITY_VIOLATION`. There is a handle for it, and `StartImage`
+  refuses it with the same status.
+- An image that is forbidden is not loaded: `EFI_ACCESS_DENIED` and no handle. So it is with one whose certificate
+  table does not hold together, since what the table hides is in no digest: it reaches out of the file, into the
+  headers or into a section, its entries do not fill it, or bytes follow it.
+
+If the image the run is to start with is not authorized, the run ends with that (`The firmware did not start
+boot.efi: secure boot does not let it`). Every image that was not let start is in the image execution information
+table, which the configuration table has under `EFI_IMAGE_SECURITY_DATABASE_GUID`, with its name, its device path,
+its digest if it was signed, and what was wrong with it. The summary has it as well. An image that would be loaded and
+has to be in that table is not loaded where the machine has no memory left for the entry: `EFI_OUT_OF_RESOURCES`, and
+the table stays as it was.
+
+`LoadImage` asks through `EFI_SECURITY2_ARCH_PROTOCOL`, as the firmware of a PC does. A program that puts a function
+of its own there is asked about every image from then on, with the whole file, and has the last word on it: any status
+that is no error lets the image in. The log names the replacement. That is how loaders bring a list of their own, and
+how one gets around secure boot.
+
+### Who writes the keys
+
+The modes are those of the specification. The variables that say so - `SetupMode`, `AuditMode`, `DeployedMode`,
+`SecureBoot`, and with them `VendorKeys` and `SignatureSupport` - are the firmware's to write.
+
+- In setup mode there is no platform key and nothing is enforced. `PK`, `KEK` and the databases are written with
+  the descriptor of a signed update in front of the value, and nobody looks at the signature or compares the times;
+  writing `PK` leads to user mode.
+- In user mode `PK` and `KEK` are written with a signature of the platform key, and `db`, `dbx`, `dbt` and `dbr` with
+  one of a key exchange key, of a certificate issued under it, or of the platform key. Deleting `PK` leads back to
+  setup mode, 1 in `AuditMode` to audit mode, which takes the platform key away, and 1 in `DeployedMode` to deployed
+  mode.
+- In audit mode the keys are written as in setup mode, every image is verified and starts whatever comes out, and
+  the table has an entry for each signature of each image and one for its digest. Writing `PK` leads to deployed
+  mode.
+- In deployed mode the rules are those of user mode, and only the deletion of `PK` leads out of it.
+
+A variable written with `EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS` has the time and a PKCS #7 signature
+(RSA with SHA-256, SHA-384 or SHA-512) over its name, its vendor, the attributes, the time and the value in front
+of the value. The time has to be later than that of the last write, except where the write appends. Appending to a
+database leaves out what is there already, and an empty value deletes the variable. A variable that is none of
+secure boot's belongs to who writes it first: the next writes are signed under the same certificate. With
+`EFI_VARIABLE_ENHANCED_AUTHENTICATED_ACCESS` the descriptor has a time or a nonce, `GetVariable` hands it out with the
+identity of the variable's authority in front of the value, and the authority can hand the variable over to
+another. A signature or a time that does not hold is `EFI_SECURITY_VIOLATION`, attributes a variable cannot have and
+a value that is no database `EFI_INVALID_PARAMETER`, and one of the firmware's own variables `EFI_WRITE_PROTECTED`.
+
+A program has the firmware's cryptography for itself: `EFI_PKCS7_VERIFY_PROTOCOL` verifies a signature against lists
+the program brings, up to 16 MiB of them in each argument (`EFI_ABORTED` for more), and `EFI_HASH2_PROTOCOL`, behind
+its service binding, computes MD5, SHA-1, SHA-224, SHA-256, SHA-384 and SHA-512, at once or piece by piece.
+
+### The file of the variables
+
+The file of `--variables` holds what a PC keeps in its flash memory: every variable that is not volatile, with its
+attributes and, where it is an authenticated one, the time or the nonce of its last write and its authority; the mode
+of secure boot; and the high half of the monotonic count, which goes up with every start. It does not hold the time a
+program has set. The keys in the file are the machine's keys. Those of `--secure-boot-keys` are enrolled once, at the
+first start with a file whose machine never had any; from then on they are only the defaults, and what a program
+enrolled, revoked or deleted stays that way, up to the last key, and so does audit mode. To begin again, delete the
+file. The image of the command line is started, whatever `BootOrder` in the file says, by the boot option that leads to
+it: `BootCurrent` names that one, the image gets the option's data as its load options unless `--load-options` has
+others, and an image no option leads to gets a new one behind the rest. The file is replaced as a whole when a variable
+changes, so a run that is ended leaves a whole file behind, and a damaged one is refused with its
+name. A system that goes on from a disk of `--dump-disk` wants the file of the same start: its boot entries and its
+counters are in the variables, and the rest of them is on the disk.
 
 ## Hypervisors
 
@@ -343,8 +620,10 @@ an exit reason, the length of the instruction it was left at and what else the e
   entry that cannot be loaded). The checks of the guest are the manual's: control registers, debug registers and model
   specific registers, every segment in each mode - virtual-8086 mode and unrestricted guests among them -, the
   descriptor tables, RIP and RFLAGS, the activity and the interruptibility against the event that is handed in, the
-  pending debug exceptions, the link pointer and the four entries of a guest with PAE paging. An entry behind `MOV SS`
-  and one from a structure in the wrong launch state are refused with their numbers.
+  pending debug exceptions, the link pointer and the four entries of a guest with PAE paging. RIP needs the same bits
+  from 48 on and need not be canonical: a guest that is entered behind the end of the lower half has the general
+  protection fault for it itself. An entry behind `MOV SS` and one from a structure in the wrong launch state are
+  refused with their numbers.
 - **An exit** comes for the instructions that always leave - `CPUID`, `INVD`, `XSETBV`, `VMCALL` and the other
   instructions of VMX, so that a hypervisor can have a hypervisor for its guest -, for a task switch, a triple fault
   and INIT, and for what the hypervisor asked for: `HLT`, `INVLPG`, `INVPCID`, `RDTSC`, `RDTSCP`, `RDPMC`, `MWAIT`,
@@ -405,10 +684,11 @@ an exit reason, the length of the instruction it was left at and what else the e
 - **The virtual APIC.** With the shadow of the task priority the guest's CR8 is in the page of its virtual APIC, and a
   priority below the hypervisor's threshold comes out. In the page the hypervisor names for its guest's APIC an access
   comes out with its place in the page and its kind, but for the registers that are the virtual APIC's, which are read
-  and written in its page: the task priority alone, or with the hypervisor's say the APIC's other registers. What a
-  write does is done behind its instruction - a priority below the threshold comes out there, and so does the write of
-  a register the processor does nothing with. Where the hypervisor virtualizes the x2APIC the same registers are those
-  of the x2APIC (`RDMSR` and `WRMSR` of 0x800 to 0x8FF).
+  and written in its page: the task priority alone, with virtual interrupts also a write of the registers that end and
+  send them, or with the hypervisor's say the APIC's other registers. What a write does is done behind its
+  instruction - a priority below the threshold comes out there, and so does the write of a register the processor does
+  nothing with. Where the hypervisor virtualizes the x2APIC the same registers are those of the x2APIC (`RDMSR` and
+  `WRMSR` of 0x800 to 0x8FF).
 - **Virtual interrupts** the processor delivers itself. The guest's interrupt status says what the virtual APIC has
   requested and what is in service. An interrupt the guest's priority lets in goes to the guest's handler once the
   guest lets interrupts in, without the guest being left: at the entry, and behind a write of the task priority, the
@@ -468,7 +748,9 @@ execute trap of the guest's mode, and virtual NMIs. For a guest of it that means
   one comes that the manual puts first.
 - Whatever takes the guest out while an event is being delivered to it - an exception, a nested page fault, a task
   switch, the shutdown - has the event with it, whether the hypervisor handed it in or it was the guest's own, so that
-  it can be handed in again. An event that is handed in may be any the manual allows.
+  it can be handed in again. An event that is handed in may be any the manual allows. An exception on its way that the
+  hypervisor does not ask for is the guest's own again: its handler gets it with its error code, and it is the event
+  of an exit from there on.
 - Nested paging walks the hypervisor's tables in the hypervisor's paging mode, sets their accessed and dirty flags,
   and tells of a fault what the access was, what was wrong, and whether it was the guest's own page tables that could
   not be read. The guest has a page attribute table of its own then.
@@ -488,10 +770,17 @@ execute trap of the guest's mode, and virtual NMIs. For a guest of it that means
 Not there, and not in the leaf: encrypted guests (SEV and what is built on it), and with them the traps behind a write
 of EFER and of the control registers, which only those have; the check of supervisor shadow stacks in the nested
 tables, a guest's own speculation control, the virtual interrupt controller as an x2APIC, the sampling of instructions
-and the counters of performance as the guest's own, and the exit for a halted processor without work; and the
-instructions `INVLPGB`, `TLBSYNC` and `MCOMMIT`. The secure loader's image is not told to a TPM. An address space and
-the clean bits only say what may be remembered: nothing of a guest's translations is kept over a `VMRUN`, and every
-field of the control block is read each time.
+and the counters of performance as the guest's own, and the exit for a halted processor without work; the instructions
+`INVLPGB`, `TLBSYNC` and `MCOMMIT`; and the extended registers of the local APIC, from 0x400 on. The secure loader's
+image is not told to a TPM. An address space and the clean bits only say what may be remembered: nothing of a guest's
+translations is kept over a `VMRUN`, and every field of the control block is read each time.
+
+What the machine never does, a hypervisor never sees: no device raises an SMI or an INIT, so that their intercepts,
+and the redirection of INIT, wait for nothing; and with one processor in the machine no two processors of a guest run
+at the same time. And some things are other than on a PC. The error code of a fault at a gate or a segment never has
+its lowest bit (EXT), which says that the event on its way came from outside, and so the details of the exit lack it
+too. A SIMD instruction that raises its exception (vector 19) has written its result by then. The two things said of
+the processor under "VMX", the segment limits and the instructions that read and write a page, show here as well.
 
 ## What the firmware notices
 
@@ -505,11 +794,11 @@ as it happens, with the image and the offset of the code that did it:
   (`boot.efi+0x11b9 wrote 16 bytes into next.efi+0x500e (.text)`);
 - an entry of the interrupt descriptor table is written;
 - memory is allocated that outlives the boot services (runtime services code or data, ACPI NVS, reserved);
-- a variable is written or deleted;
+- a variable is written or deleted, or the firmware refuses that because the caller has no right to it;
 - sectors are written, of the disk or of its partition, with the file they belong to, or that the boot record or the
   partition table is there
   (`boot.efi+0x14c9 wrote 1 sector of the system partition from sector 139277 on, where \efi\boot\bootx64.efi is`);
-- an image is loaded through `LoadImage`;
+- an image is loaded through `LoadImage`, or secure boot does not let it start;
 - `ExitBootServices` is called;
 - a service is called after it that went with it. The system table names no boot services and no console anymore, and a
   program that kept the address of one is still answered here, where a PC would do anything at all.
@@ -607,7 +896,15 @@ arctic.exe --esp <directory> --disk <file> --load-state desktop.state --input "7
 `--save-state` writes the machine when the run ends while the program could go on: after `--max-instructions`, at
 the place of `--stop-at-watch`, when the window is closed, or where the program waits for a key and no input is
 left. With `--save-state-at <instructions>` it is written once the program has run for so many, and the run goes
-on. The file is there under its name only when it is whole.
+on. Like the end after `--max-instructions` that is between two stretches of the run, which have up to ten million
+instructions each: a state at one instruction is one of `--stop-at-watch`. The file is there under its name only when
+it is whole.
+
+A state fits no other disk than the one its machine was saved with, and what lies in the directory a disk is made from
+is on that disk. So the files of a run that writes a state or goes on from one have to be outside of the directory
+that is served, which without `--esp` is that of the program: the state itself, those of `--dump-disk`,
+`--dump-memory` and `--dump-screen`, and that of `--variables`. A place in the directory is refused before the run
+begins, and so is a `--save-state-at` behind `--max-instructions`. With `--disk` the files may be anywhere.
 
 The run that goes on is the one that was never interrupted, bit for bit: its memory, its screen, its disk and what
 it prints at any later point are the same, for as long as nothing else is done at the machine. Its numbers of
@@ -616,39 +913,64 @@ instructions go on as well, so those of `--max-instructions`, `--input`, `--watc
 samples and the pictures are those of the run that goes on and may be others; an input that lies before the state is
 not done, and the log says how many were left out.
 
+A machine that starts again (`--restarts`) can be put away in any of its starts, and goes on in that one; the number of
+restarts is counted from the state on.
+
 The file has what the run has made of the machine: the processor with what it does not show - the guest of a
 hypervisor it is in, a preemption timer that counts, an interrupt that waits, the instruction behind an `STI` -,
 the memory and the frame buffer, the devices, the sectors written to the disk, and what the firmware remembers:
 its handles, protocols, events, variables, images and open files, the memory map, what it is in the middle of
 while a function of the program runs, and what the summary will say. It does not have the disk image or the
-directory, the image that was started, or the settings: they are given again, and a file that does not fit them
-is refused with what differs: the size of the memory, the make of the processor, the boot program, the disk, the
-display, the clock, the build where its firmware lies elsewhere. The memory, the processor, the display, the clock
-and the kind of partition need not be given: they are then those of the state. A file that is cut short or damaged is refused
-too. A state belongs to the build that wrote it: another one takes it only as long as the machine is the same
-there, and refuses it when a part of the machine is new. A memory of 3 GB with a Windows in it is a file of some
-hundred megabytes to a gigabyte; pages of zeros take no room.
+directory, the image that was started, or the settings: they are given again, and a file that does not fit them is
+refused with what differs: the size of the memory, the make of the processor, the boot program and its load options,
+the keys of `--secure-boot-keys`, the boot logo, the disk, the display, the clock, the build where its firmware lies elsewhere. The
+memory, the processor, the load options, the display, the clock and the kind of partition need not be given: they are
+then those of the state. A disk made from a directory is another one when a file in it was changed; of a disk image
+its time and some of its content are looked at, and of the directory beside it nothing. A file that is cut short or
+damaged is refused too. A state belongs to the build that wrote it: another one takes it only as long as the machine
+is the same there, and refuses it with the build's name and the part of the machine that is new, gone or made of
+other things. A memory of 3 GB with a Windows in it is a file of some hundred megabytes to a gigabyte; pages of zeros
+take no room.
 
-There are moments at which a machine cannot be put away, because the firmware is in the middle of work of its own that
-a function of the program is a part of: while it connects drivers to controllers (`ConnectController`) or takes them
-away again, while it loads an image through a file system or a loader of the program, and while it tells the program
-of a package of strings that came or went. `--save-state-at` waits until that is over; a run that ends in the middle
-of it says that the machine was not saved. And a run at a window goes by the clock of the host: it can be put away and
-gone on with, but no two of them are the same.
+The variables, the mode of secure boot and the record of the images that were not started are the state's. A file
+given with `--variables` has the state's variables from then on, whatever a later run had put into it: whoever wants
+to keep those gives a copy, or the name of a file that is not there yet.
+
+There are moments at which a machine cannot be put away, because the firmware is in the middle of work of its own
+that a function of the program is a part of: while it connects drivers to controllers (`ConnectController`) or
+takes them away again, while it loads an image through a file system or a loader of the program or asks a function
+of the program whether an image may be loaded, and while it tells the program of a package of strings that came or
+went. Nor can it be while a digest that a program has begun with `EFI_HASH2_PROTOCOL` is not finished; one that
+nobody finishes is over when the program leaves the boot services. `--save-state-at` waits for the end of any of this;
+a run that ends before it says that the machine was not saved, and what it was in the middle of. And a run at a window
+goes by the clock of the host: it can be put away and gone on with, but no two of them are the same.
 
 In the code, the parts of a state are in `uefi_state.cpp`. The members of the firmware are listed there: a new one is
 an error of the compiler until it is in the list, and no state is written while one is neither in a part nor among
 those that are said to belong to none. A structure whose members changed is an error of the compiler too, and so is a
 service that keeps something in its function in place of the firmware. A device in a file of its own
-(`uefi_device.hpp`) has `serialize` and `deserialize`. The format has a version, which is raised when what is in a
-part gets another meaning.
+(`uefi_device.hpp`) has `serialize` and `deserialize`, which hand what it remembers to `uefi_archive.hpp`. In front of
+every value that is written there stands what its type is made of, so that a build does not take what another one has
+written for what it is not. The format has a version for what that does not show, which is raised when what is in a part
+gets another meaning and stays of the same type.
 
 ## What is not there
 
-- No TPM (TCG, TCG2) and no SMBIOS tables. Of the network's protocols the firmware has `SimpleNetwork`, with
-  `--network-card`, and none of those above it, from `ManagedNetwork` to `Http` and `PxeBaseCode`; nothing is started from
-  the network. `SimpleNetwork` takes no buffers beyond its own (`Initialize`) and does not write the card's memory of
-  settings (`NvData`).
+- No TPM (TCG, TCG2). Of the network's protocols there are no `ManagedNetwork`, `Arp`, `Ip4`, `Dhcp4` and `Mtftp4`, none for IPv6,
+  and no TLS, without which `Http` refuses an address of `https://`. The machine has one address at a time. `Tcp4` can listen,
+  and nobody of the network ever calls. `Udp4` joins no groups. `Dns4` keeps no answers and finds no name for an address, and
+  `Http` sends no page in parts and is no server. A start by HTTP loads an EFI image and no image of a disk, and asks for no
+  name and password. `SimpleNetwork` takes no buffers beyond its own (`Initialize`)
+  and does not write the card's memory of settings (`NvData`). `PxeBaseCode` has no IPv6, no servers that are looked for
+  besides the one the address came with (`Discover`), and no boot integrity services; of `Mtftp` it has what reads, by TFTP,
+  and nothing that writes, lists a directory or takes a file that is sent to many at once.
+- Of the boot manager: options lead to the partition the machine starts from and to a device that loads its program
+  itself, as the network card does, and `OsRecovery####` and `Key####`
+  are kept and not acted on. A reset leaves nothing of the memory, also a warm one, but the capsules a system has handed
+  over.
+- No capsules for the firmware itself, which has nothing they could replace: they are `EFI_UNSUPPORTED`, and there is no
+  table of what could be brought up to date (`EFI_SYSTEM_RESOURCE_TABLE`). There is no table of conformance profiles either,
+  which means the whole of what the specification asks for.
 - No set-up pages: the database of the human interface keeps packages of forms, images and fonts and hands them out
   again, but nothing shows them, and there is no protocol for the settings behind them.
 - The display is a frame buffer and the firmware's protocol for it, and no device of the PCI bus: no display
@@ -663,13 +985,24 @@ part gets another meaning.
   disk has no SMART, no TRIM and no logs. The namespace has no methods. One processor.
 - A Windows boot application (`winload.efi`, `memtest.efi`: PE subsystem 16) is started by the Windows Boot
   Manager with parameters of its own. The firmware says so and does not start it.
-- Secure boot is a variable: images are not verified, and there are no keys (`PK`, `KEK`, `db`, `dbx`).
-- `SetVirtualAddressMap` moves the runtime services, their tables and their arguments to the addresses the system
-  names, but does not relocate the images of runtime drivers. An exception the program has no handler for - nor for the general
+- Of secure boot: a signature list of RSA keys without a certificate is stored and authorizes nothing, an image's
+  signature over a SHA-1 digest counts for nothing, and signatures of images are looked for in the entries of the
+  certificate table alone, not nested in one another. The authentication with a counter
+  (`EFI_VARIABLE_AUTHENTICATED_WRITE_ACCESS`), which the specification has given up, is `EFI_UNSUPPORTED`, and so is a
+  nonce the firmware is to choose, since its random numbers can be foretold. `dbr` is kept, and no recovery is started.
+  Nobody is physically present: the keys are not cleared but with a signature or with the file. A variable is signed
+  with RSA alone. An image that `LoadImage` answers with `EFI_SECURITY_VIOLATION` stays with who loaded it: there is
+  no `EFI_DEFERRED_IMAGE_LOAD_PROTOCOL` by which a boot manager would find it. And in setup and audit mode the time of
+  a write to a database is not compared with that of the last one, although the specification waives only the
+  signature there: EDK II and U-Boot do not compare it either.
+- An exception the program has no handler for - nor for the general
   protection fault or the double fault that the processor makes of a missing gate - stops the run and is
   reported, a page fault with the address that no page is mapped at and the entries of the page tables on the way
   to it. A processor that is halted with its interrupts off, or with no device that will ever wake it and no
-  input or window that a key could come from, also ends the run. What the firmware notices it notices at the addresses the firmware's own page tables give: a write
+  input or window that a key could come from, also ends the run; while the firmware's tick wakes it, it does so after a
+  minute of the machine in which the program has done nothing else. The tick is told of when a timer is due; it wakes a
+  processor that the program has halted, and not a guest that the program's hypervisor has running, which waits for the
+  machine's devices. What the firmware notices it notices at the addresses the firmware's own page tables give: a write
   that reaches a table or an image through another address of a program's tables is not seen. Once the boot
   services are left, the memory of the boot programs and of the firmware's interrupt table is the system's, and
   writes to it are no longer taken for patches; nor are writes to the table of the boot services and to the
@@ -857,8 +1190,18 @@ enters VMX operation, and comes back into the loader, which is its guest from th
   has it for a slow hand; a click with the right button opened the desktop's menu at the pointer - View, Sort by,
   Refresh, New, Display settings, Personalize, Show more options -, and Esc closed it; Windows+R opened the Run
   box, `cmd` and Enter in it started a command prompt, and `ver` and Enter in that printed the version of
-  Windows. The Windows key by itself did not open the Start menu in the twelve billion instructions it had; why
-  was not looked into.
+  Windows.
+- The Windows key opens the Start menu: pressed after ninety-four billion instructions, it had the menu on the display two
+  billion later, with the search box, `Settings` among what is pinned and under `All`, the account and the power button. It
+  had stayed closed before, and what kept it closed was the partition, one thing behind the other; each showed in the
+  memory of the run, or in the dumps the programs that failed had written to their disk. The `SYSTEM` hive, older than the
+  files, lacked 31 names of Windows' notification facility (`Control\Notifications`), and the part of the shell that
+  waits for the key asks for one of them and gives up. `ahcache.sys` builds its table out of `apppatch\sysmain.sdb` once,
+  and refuses every start of a packaged program where that failed: the database was not there, and the `SOFTWARE` hive
+  led on to a merged one of another installation (`AppCompatFlags\SdbUpdates`). The menu's program and the search's want
+  `System32\ShellExperiences` and `System32\WinMetadata`. And the volume let everyone read its files, which
+  is not enough for a program in an app container, as the search is one: the packages have to be named themselves. The
+  descriptors of the volume that `--ntfs` makes name them (`S-1-15-2-1` and `S-1-15-2-2`).
 - A bug check ends as it does on a PC under Windows' hypervisor. A non-maskable interrupt comes; the interrupt
   table is one of 32 vectors by then, in which the kernel's debug print (`INT 0x2D`) is a general protection fault
   (`exception 13 at ... with the error code 0x16a (the gate of vector 0x2d, in an interrupt table of 512 bytes)`);
@@ -940,10 +1283,11 @@ by catalog.
   `FAIL` for each of its answers.
 - `efi-test-child.efi` is the image the others load.
 - Each `efi-test-<subject>.efi` of `checks/` asks about one subject: the services, the images and their paths, the
-  console, the files, the runtime services, the devices, the processor, and what a program must not be able to do.
-  Four of them are hypervisors for an AMD processor, `efi-test-svm.efi`, `-events`, `-memory` and `-avic`: what
-  `VMRUN` refuses, every intercept, every event and whatever breaks its delivery off, nested paging, the time, and the
-  virtual interrupt controller, 74 answers against the manual. On an Intel processor there is one: SVM is not there.
+  console, the files, the runtime services, the boot options, the devices, the processor, secure boot, and what a
+  program must not be able to do. Four of them are hypervisors for an AMD processor, `efi-test-svm.efi`, `-events`,
+  `-memory` and `-avic`: what `VMRUN` refuses, every intercept, every event and whatever breaks its delivery off,
+  nested paging, the time, and the virtual interrupt controller, 80 answers against the manual. On an Intel
+  processor there is one: SVM is not there.
 - `efi-hook-sample.efi` does, harmlessly, what a boot program does to take hold of the next one: it replaces
   `LoadImage` and `ExitBootServices` with functions of its own that count their calls and pass them on, loads the
   child and writes into its code section before starting it, allocates runtime memory, writes a variable and
@@ -1001,8 +1345,9 @@ flag and the order of what comes between two instructions; `memory` the extended
 logging, the virtualization exception and the page of the APIC; `instructions` what the hypervisor's own instructions
 refuse, the capability registers, the time stamp counter and its timer; and `modes` guests in ring 3, in compatibility
 mode, in real mode, in virtual-8086 mode and in protected mode. `efi-test-instructions.efi` holds what came to the
-processor with them, in and out of a guest: process context identifiers, the compacted extended states, and debug
-registers that are guarded. On the AMD processor, which has no VMX, those of VMX ask nothing and pass.
+processor with them, in and out of a guest: process context identifiers, the compacted extended states, debug
+registers that are guarded, the trap flag that asks for branches, the operands of 32-bit code, and the leaves behind
+the last of `CPUID`. On the AMD processor, which has no VMX, those of VMX ask nothing and pass.
 
 `uefi-emulator-test` runs them: the first must pass every check with nothing noticed but the two images it loads,
 the one block it writes and the five interrupt vectors it takes, and for the second the firmware must have
@@ -1032,6 +1377,13 @@ directory, whose index is a tree of blocks over blocks - to a reader that goes d
 the names as a file system does, in whatever case a name is asked for, and that finds none of the names that are
 not there.
 
+`efi-test-power.efi` asks for the power management: the turn of the timer's highest bit is an event that only a written 1
+takes back, it wakes a halted processor with the interrupt the tables name, and as a level that comes again until it is
+taken back. With a load option it brings its machine to an end, each in another way, and the test looks at what end the
+run had: switched off by the type of sleep `\_S5` names, by `ResetSystem`, or after the power button had woken the halted
+machine; put to sleep by another type; and reset, softly or hard, through the chipset's register, the keyboard
+controller's command and its output port, after each of which the machine starts again.
+
 Four more came with the keyboard and the mouse. Started with the load option `input`, the test program waits, its
 processor halted, for what is done at them, and the run's settings do it: two keys together, which come as their
 codes of the second set, pressed in their order and let go in the other; a key of the extended kind through the
@@ -1041,6 +1393,20 @@ answers, of which exactly the one about the two keys is another when another key
 from the host, through the calls a window makes, each time the machine waits for it. The host is called at least
 every so many instructions where it asks for that. And an input is read as a command line has it, and refused
 for a key or a button the machine does not have, and for too little or too much behind it.
+
+Secure boot is tested with keys, certificates, signatures and images the tests make while they run, and with
+`efi-test-secure-boot.efi`, which does what a test has written for it to a file on the partition: writes of
+variables, images to load and to start, signatures to verify, each with the status it has to end with. The writes
+go through the four modes, with every key where it may sign and where it may not, with times that are too old, and
+with a name, attributes, a time or a value that is not what was signed. The images are signed over certificates
+between and without them, more than once, by strangers and by the revoked, with time stamps of either kind on either
+side of a revocation, and with certificate tables bent in nine ways. A run that ends hands its variables to the next:
+keys that were enrolled, keys that were deleted, and audit mode.
+The digests of two images are those Windows computes for the same files, and OpenSSL and Windows took the
+signatures the tests make for good. By hand, the firmware was also given what was signed by others: the update files
+of a Windows 11 for `db` and `dbx` are accepted with the certificates of Microsoft's key exchange keys enrolled, and
+not with one byte changed or without the append they were signed for; and Windows' boot manager is authorized by the
+certificate it is signed under, and refused once the update that revokes that certificate is applied.
 
 The disk was also held to readers not written here: 7-Zip reads the partition table and the FAT32 volume of a
 dumped disk and extracts its files, long names and all, byte for byte as they are on the host, and the Windows

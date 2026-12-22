@@ -22,6 +22,9 @@ static VOID EFIAPI on_address_change(EFI_EVENT event, VOID* context)
 {
     (VOID) event;
     (VOID) context;
+    for (volatile UINTN i = 0; i < 1500; ++i)
+    {
+    }
     g_pointer = (VOID*)g_system->RuntimeServices;
     g_converted = g_system->RuntimeServices->ConvertPointer(0, &g_pointer);
 }

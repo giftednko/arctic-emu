@@ -95,6 +95,7 @@ namespace sogen
 
             void clear()
             {
+                this->firmware_.forget_logo();
                 this->fill(0, 0, static_cast<int32_t>(this->display_.width), static_cast<int32_t>(this->display_.height));
                 this->move_to(0, 0);
             }
@@ -102,6 +103,10 @@ namespace sogen
             // Says whether the display could show every character.
             bool print(const std::u16string_view characters)
             {
+                if (!characters.empty())
+                {
+                    this->firmware_.forget_logo();
+                }
                 auto all_known = true;
                 auto wide = false;
                 for (const auto unit : characters)

@@ -45,6 +45,10 @@ namespace sogen::uefi
             std::function<uint64_t(uint64_t)> time_of_day{};
             // The page a server has for a path, or nothing where it has none.
             std::function<std::optional<std::vector<uint8_t>>(std::string_view server, std::string_view path)> page{};
+            // The same for the files the router hands out by TFTP; without it, it has no such server.
+            std::function<std::optional<std::vector<uint8_t>>(std::string_view path)> file{};
+            // The file a machine that starts from the network is told to begin with.
+            std::string boot_file{};
         };
 
         explicit virtual_lan(host callbacks);
@@ -107,6 +111,31 @@ namespace sogen::uefi
             }
         };
 
+        // A file on its way to the machine by TFTP, in blocks of which so many are sent before one is confirmed.
+        struct transfer
+        {
+            hardware_address card{};
+            uint32_t to{};
+            uint16_t to_port{};
+            uint32_t from{};
+            uint32_t block_size{};
+            uint32_t window{};
+            // The answer to the options of the question, until it is confirmed as block 0.
+            std::vector<uint8_t> options{};
+            std::vector<uint8_t> file{};
+            uint64_t confirmed{};
+            uint64_t resend_at{};
+            uint32_t resends{};
+
+            template <typename T>
+                requires(std::same_as<std::remove_const_t<T>, transfer>)
+            friend auto fields_of(T& value)
+            {
+                auto& [card, to, to_port, from, block_size, window, options, file, confirmed, resend_at, resends] = value;
+                return std::tie(card, to, to_port, from, block_size, window, options, file, confirmed, resend_at, resends);
+            }
+        };
+
         // The server's address and port, and the machine's port.
         using connection_key = std::array<uint32_t, 3>;
 
@@ -118,6 +147,9 @@ namespace sogen::uefi
         std::map<std::string, uint32_t> names_{};
         std::map<connection_key, connection> connections_{};
         std::set<std::string> said_{};
+        // By the port of the router that each goes out from.
+        std::map<uint16_t, transfer> transfers_{};
+        uint16_t last_transfer_{};
 
         void log(const std::string& text) const;
         void log_once(const std::string& text);
@@ -127,6 +159,7 @@ namespace sogen::uefi
         void send_frame(const hardware_address& to, uint16_t type, std::span<const uint8_t> body);
         void send_packet(const hardware_address& card, uint32_t from, uint32_t to, uint8_t protocol, std::span<const uint8_t> body);
         void send_datagram(const packet& asked, std::span<const uint8_t> data);
+        void send_datagram(const packet& asked, uint16_t from_port, std::span<const uint8_t> data);
 
         void take_address_question(std::span<const uint8_t> body);
         void take_packet(const hardware_address& card, std::span<const uint8_t> body);
@@ -136,6 +169,15 @@ namespace sogen::uefi
         void hand_out_address(const packet& asked, std::span<const uint8_t> message);
         void answer_name(const packet& asked, std::span<const uint8_t> question);
         void answer_time(const packet& asked, std::span<const uint8_t> question);
+
+        // The files of the router (uefi_lan_files.cpp).
+        // The file by its path, or as a page of the router's for who starts by HTTP.
+        void name_boot_file(std::vector<uint8_t>& reply, uint8_t server_option, uint8_t file_option, bool as_page) const;
+        void begin_transfer(const packet& asked, std::span<const uint8_t> question);
+        void go_on_with_transfer(transfer& under_way, const packet& asked, std::span<const uint8_t> message);
+        void refuse_transfer(const packet& asked, uint16_t from_port, uint16_t code, std::string_view why);
+        void send_blocks(uint16_t port, transfer& under_way);
+        void service_transfers();
 
         void take_segment(const packet& asked);
         void open_connection(const packet& asked, const connection_key& key, uint32_t sequence, uint32_t window);

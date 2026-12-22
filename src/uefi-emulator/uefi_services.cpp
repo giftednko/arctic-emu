@@ -80,21 +80,6 @@ namespace sogen
             return map;
         }
 
-        // The combinations of attributes a variable can have (UEFI 2.10, 8.2.3).
-        uefi::status check_attributes(const uint32_t attributes)
-        {
-            if ((attributes & uefi::variable_counter_authentication) != 0)
-            {
-                return uefi::unsupported;
-            }
-            const auto runtime_alone =
-                (attributes & (uefi::variable_runtime_access | uefi::variable_bootservice_access)) == uefi::variable_runtime_access;
-            const auto volatile_record =
-                (attributes & (uefi::variable_hardware_error_record | uefi::variable_non_volatile)) == uefi::variable_hardware_error_record;
-            return (attributes & ~uefi::variable_attributes) != 0 || runtime_alone || volatile_record ? uefi::invalid_parameter
-                                                                                                      : uefi::success;
-        }
-
         std::vector<std::byte> read_bytes(const impl& firmware, const uint64_t address, const uint64_t size)
         {
             std::vector<std::byte> bytes(static_cast<size_t>(size));
@@ -105,7 +90,6 @@ namespace sogen
             return bytes;
         }
 
-        // The bytes of a device path up to its end node, which is not among them.
         // The texts of the file nodes a path consists of, or nothing if it has others.
         std::optional<std::vector<std::u16string>> file_names(std::span<const std::byte> path)
         {
@@ -171,13 +155,6 @@ namespace sogen
             }
             return {};
         }
-
-        bool is_secure_boot_variable(const impl::variable_key& key)
-        {
-            return (key.first == uefi::guids::global_variable &&
-                    (key.second == u"SecureBoot" || key.second == u"SetupMode" || key.second == u"PK" || key.second == u"KEK")) ||
-                   key.first == uefi::guids::image_security_database;
-        }
     }
 
     uefi::time uefi_emulator::impl::time_of_day() const
@@ -223,8 +200,13 @@ namespace sogen
         namespace table = uefi::system_table;
         const auto own = this->write_as_firmware();
         this->stop_network();
+        this->note_boot_time(uefi::acpi::fpdt::times::exit_over);
         this->exited_boot_services = true;
+        this->update_interrupt_line();
+        this->turn_interrupts(false);
+        this->end_stretch();
         this->watchdog = {};
+        this->begun_digests.clear();
         for (const auto field : {table::console_in_handle, table::con_in, table::console_out_handle, table::con_out,
                                  table::standard_error_handle, table::std_err, table::boot_services})
         {
@@ -288,6 +270,12 @@ namespace sogen
             node += length;
         }
         return nodes;
+    }
+
+    std::u16string uefi_emulator::impl::file_of(const image_origin& origin)
+    {
+        const auto names = origin.path ? file_names(std::span{*origin.path}.subspan(origin.device_part)) : std::nullopt;
+        return names ? joined(*names) : std::u16string{};
     }
 
     std::optional<std::pair<uint64_t, size_t>> uefi_emulator::impl::locate_device(const uefi::guid& protocol,
@@ -506,53 +494,6 @@ namespace sogen
         });
     }
 
-    void uefi_emulator::impl::pass_time(const uint64_t until, steps then)
-    {
-        // A firmware looks for timers that are due with each tick of its own, so there is a shortest time between two.
-        constexpr uint64_t shortest_step = 10'000;
-        while (!this->should_stop)
-        {
-            auto next = until;
-            for (const auto& entry : this->events | std::views::values)
-            {
-                if (entry.due != 0)
-                {
-                    next = std::min(next, std::max(entry.due, this->clock + shortest_step));
-                }
-            }
-            this->advance_clock(next);
-            this->fire_due_timers();
-            if (this->has_due_notification())
-            {
-                then.emplace_back(time_to_pass{until});
-                this->run_notifications(std::move(then));
-                return;
-            }
-            if (this->clock >= until)
-            {
-                this->go_on(std::move(then));
-                return;
-            }
-        }
-        // A run that goes on from here lets the rest of the time pass.
-        then.emplace_back(time_to_pass{until});
-        this->interrupted = std::move(then);
-    }
-
-    void uefi_emulator::impl::fire_due_timers()
-    {
-        for (auto& [handle, entry] : this->events)
-        {
-            if (entry.due == 0 || entry.due > this->clock)
-            {
-                continue;
-            }
-
-            entry.due = entry.period == 0 ? 0 : std::max(entry.due + entry.period, this->clock + 1);
-            this->signal_event(handle);
-        }
-    }
-
     void uefi_emulator::impl::run_notifications(steps then)
     {
         while (this->has_due_notification())
@@ -586,20 +527,6 @@ namespace sogen
             return;
         }
         this->go_on(std::move(then));
-    }
-
-    std::optional<uint64_t> uefi_emulator::impl::next_timer_for(const std::span<const uint64_t> waited) const
-    {
-        std::optional<uint64_t> next{};
-        for (const auto& [handle, entry] : this->events)
-        {
-            const auto matters = (entry.type & uefi::evt_notify_signal) != 0 || std::ranges::find(waited, handle) != waited.end();
-            if (entry.due != 0 && matters && (!next || entry.due < *next))
-            {
-                next = entry.due;
-            }
-        }
-        return next;
     }
 
     void uefi_emulator::impl::wait_for_event(wait asked, steps then)
@@ -642,25 +569,21 @@ namespace sogen
             // Nothing else runs while the program waits: the time of the wait passes at once, to the next stroke of the
             // keyboard, the next thing the network card does or the next timer, whichever is first. With neither, a key can still come.
             // Where a person sits at the machine only a little of it passes, and then the events are looked at again.
-            constexpr uint64_t nanoseconds_per_clock_unit = 100;
             asked.polled = false;
-            const auto now = this->machine_time();
             const auto timer = this->next_timer_for(waited);
-            const auto timer_time = timer ? now + (std::max(*timer, this->clock) - this->clock) * nanoseconds_per_clock_unit : now;
             auto outside = this->next_input_event();
             const auto packet = this->next_packet_event(waited);
             if (packet && (!outside || *packet < *outside))
             {
                 outside = packet;
             }
-            if (outside && (!timer || *outside <= timer_time))
+            if (outside && (!timer || *outside <= *timer))
             {
-                this->advance_clock(this->clock +
-                                    (std::max(*outside, now) - now + nanoseconds_per_clock_unit - 1) / nanoseconds_per_clock_unit);
+                this->advance_time(std::max(*outside, this->machine_time()));
             }
             else if (timer)
             {
-                this->advance_clock(*timer);
+                this->advance_time(*timer);
             }
             else if (asks)
             {
@@ -688,10 +611,19 @@ namespace sogen
         };
 
         handlers["RaiseTPL"] = [this](call& c) {
-            return uefi::status{std::exchange(this->task_priority, std::clamp(c.arg(0), this->task_priority, uefi::tpl_high_level))};
+            const auto before = std::exchange(this->task_priority, std::clamp(c.arg(0), this->task_priority, uefi::tpl_high_level));
+            if (this->task_priority == uefi::tpl_high_level)
+            {
+                this->turn_interrupts(false);
+            }
+            return uefi::status{before};
         };
         handlers["RestoreTPL"] = [this, after_notifications](call& c) {
-            this->task_priority = std::min(c.arg(0), this->task_priority);
+            const auto before = std::exchange(this->task_priority, std::min(c.arg(0), this->task_priority));
+            if (before == uefi::tpl_high_level && this->task_priority < before)
+            {
+                this->turn_interrupts(true);
+            }
             return after_notifications(c, uefi::success);
         };
 
@@ -769,7 +701,7 @@ namespace sogen
                 this->write<uint32_t>(entry + uefi::memory_descriptor::type, static_cast<uint32_t>(map[i].type));
                 this->write<uint64_t>(entry + uefi::memory_descriptor::physical_start, map[i].start);
                 this->write<uint64_t>(entry + uefi::memory_descriptor::number_of_pages, map[i].pages);
-                const auto runtime = map[i].type == uefi::runtime_services_code || map[i].type == uefi::runtime_services_data;
+                const auto runtime = uefi::is_runtime(map[i].type);
                 constexpr auto every_kind = uefi::memory_uc | uefi::memory_wc | uefi::memory_wt | uefi::memory_wb;
                 this->write<uint64_t>(entry + uefi::memory_descriptor::attribute, every_kind | (runtime ? uefi::memory_runtime : 0));
             }
@@ -852,9 +784,7 @@ namespace sogen
                 return uefi::invalid_parameter;
             }
 
-            const auto trigger = std::max<uint64_t>(c.arg(2), 1);
-            entry->second.due = type == uefi::timer_cancel ? 0 : this->clock + trigger;
-            entry->second.period = type == uefi::timer_periodic ? trigger : 0;
+            this->set_timer(entry->second, type, c.arg(2));
             return uefi::success;
         };
 
@@ -865,6 +795,10 @@ namespace sogen
                 return uefi::invalid_parameter;
             }
 
+            if (this->recycle(c.arg(0)))
+            {
+                return uefi::success;
+            }
             if (entry->second.group)
             {
                 this->signal_group(*entry->second.group);
@@ -878,7 +812,9 @@ namespace sogen
 
         handlers["CloseEvent"] = [this](call& c) {
             std::erase_if(this->protocol_notifies, [&](const protocol_notify& notify) { return notify.event == c.arg(0); });
-            return this->events.erase(c.arg(0)) != 0 ? uefi::success : uefi::invalid_parameter;
+            const auto closed = this->events.erase(c.arg(0)) != 0;
+            this->update_interrupt_line();
+            return closed ? uefi::success : uefi::invalid_parameter;
         };
 
         handlers["CheckEvent"] = [this](call& c) {
@@ -1241,7 +1177,10 @@ namespace sogen
                 return uefi::not_found;
             }
 
-            this->set_configuration_table(id, c.arg(1));
+            if (!this->set_configuration_table(id, c.arg(1)))
+            {
+                return uefi::out_of_resources;
+            }
             this->signal_group(id);
             this->log.info("UEFI: %s %s the configuration table %s\n", c.caller().c_str(), c.arg(1) == 0 ? "removed" : "installed",
                            uefi::name_of(id).c_str());
@@ -1261,7 +1200,19 @@ namespace sogen
             }
 
             const auto put = [this, result = c.arg(5), caller = c.caller()](const std::span<const std::byte> data, const std::string& name,
-                                                                            const image_origin& origin) {
+                                                                            const image_origin& origin, const uefi::status judgement) {
+                const auto refused = (judgement & uefi::error_bit) != 0;
+                const auto deferred = judgement == uefi::security_violation;
+                if (deferred || judgement == uefi::access_denied)
+                {
+                    this->observe(uefi_observation{.what = uefi_observation::kind::image_refused, .actor = caller, .target = name});
+                    this->write<uint64_t>(result, 0);
+                }
+                if (refused && !deferred)
+                {
+                    return judgement;
+                }
+
                 uint64_t handle{};
                 const auto status = this->load_image(data, name, origin, handle);
                 if (status != uefi::success)
@@ -1269,13 +1220,22 @@ namespace sogen
                     return status;
                 }
                 this->write<uint64_t>(result, handle);
-                const auto* loaded = this->find_image(handle);
+                auto* loaded = this->find_image(handle);
+                loaded->deferred = deferred;
                 this->observe(uefi_observation{.what = uefi_observation::kind::image_loaded,
                                                .actor = caller,
                                                .target = name,
                                                .address = loaded->base,
                                                .size = loaded->size});
-                return status;
+                return deferred ? judgement : uefi::success;
+            };
+
+            const auto load = [this, put, path, boot_policy = c.arg<uint8_t>(0) != 0](std::vector<std::byte> data, const std::string& name,
+                                                                                      const image_origin& origin) {
+                this->judge_image(std::move(data), origin, path, boot_policy,
+                                  [this, put, name, origin](const uefi::status judgement, const std::vector<std::byte>& judged) {
+                                      this->finish_service(put(judged, name, origin, judgement));
+                                  });
             };
 
             image_origin origin{.parent = c.arg(1)};
@@ -1284,8 +1244,7 @@ namespace sogen
                 origin.path = this->read_device_path(path);
             }
             const auto name_of = [](const image_origin& from) {
-                const auto names = from.path ? file_names(std::span{*from.path}.subspan(from.device_part)) : std::nullopt;
-                const auto file = names ? joined(*names) : std::u16string{};
+                const auto file = file_of(from);
                 return uefi::to_utf8(file.substr(file.rfind(u'\\') + 1));
             };
 
@@ -1300,21 +1259,25 @@ namespace sogen
                     std::tie(origin.device, origin.device_part) = *device;
                 }
                 const auto name = name_of(origin);
-                return put(read_bytes(*this, source, c.arg(4)),
-                           name.empty() ? "image from memory at " + this->describe_address(source) : name, origin);
+                c.deferred = true;
+                load(read_bytes(*this, source, c.arg(4)), name.empty() ? "image from memory at " + this->describe_address(source) : name,
+                     origin);
+                return uefi::success;
             }
 
             c.deferred = true;
             this->fetch_image(
                 std::move(origin), path, c.arg<uint8_t>(0) != 0,
-                [this, put, name_of, caller = c.caller()](const std::optional<std::vector<std::byte>>& data, const image_origin& from) {
+                [this, load, name_of, caller = c.caller()](std::optional<std::vector<std::byte>> data, const image_origin& from) {
                     const auto name = name_of(from);
                     if (!data)
                     {
                         this->log.info("UEFI: %s asked to load %s, which is not where its path leads\n", caller.c_str(),
                                        name.empty() ? "an image" : name.c_str());
+                        this->finish_service(uefi::not_found);
+                        return;
                     }
-                    this->finish_service(data ? put(*data, name.empty() ? "image of a loader" : name, from) : uefi::not_found);
+                    load(std::move(*data), name.empty() ? "image of a loader" : name, from);
                 });
             return uefi::success;
         };
@@ -1324,6 +1287,10 @@ namespace sogen
             if (!target || target->started)
             {
                 return uefi::invalid_parameter;
+            }
+            if (target->deferred)
+            {
+                return uefi::security_violation;
             }
 
             c.deferred = true;
@@ -1400,6 +1367,7 @@ namespace sogen
             if (!this->announced_exit)
             {
                 this->announced_exit = true;
+                this->note_boot_time(uefi::acpi::fpdt::times::exit_begun);
                 this->signal_group(uefi::guids::event_before_exit_boot_services);
             }
             this->run_notifications({exit_announced{.map_key = c.arg(1), .caller = c.caller()}});
@@ -1416,9 +1384,9 @@ namespace sogen
         };
 
         handlers["Stall"] = [this](call& c) {
-            constexpr uint64_t longest = uint64_t{1} << 56;
+            constexpr uint64_t longest = uint64_t{1} << 50;
             c.deferred = true;
-            this->pass_time(this->clock + std::min(c.arg(0), longest) * 10, {answer{uefi::success}});
+            this->pass_time(this->machine_time() + std::min(c.arg(0), longest) * 1'000, {answer{uefi::success}});
             return uefi::success;
         };
 
@@ -1524,35 +1492,71 @@ namespace sogen
 
     // --[ Runtime services ]------------------------------------------------------------------------------------------
 
-    void uefi_emulator::impl::seed_variables()
+    void uefi_emulator::impl::seed_variables(const uefi::bytes saved)
     {
+        if (!this->settings.variable_file.empty())
+        {
+            this->variable_rules.open(this->settings.variable_file);
+        }
+        else if (!saved.empty())
+        {
+            this->variable_rules.restore(saved);
+        }
+
+        // What the variables' file has is as the last run left it.
         const auto set = [this](const std::u16string_view name, const uint32_t attributes, const std::span<const uint8_t> data) {
             variable value{.attributes = attributes};
             value.data.resize(data.size());
             std::memcpy(value.data.data(), data.data(), data.size());
-            this->variables[variable_key{uefi::guids::global_variable, std::u16string{name}}] = std::move(value);
+            this->variables.try_emplace(variable_key{uefi::guids::global_variable, std::u16string{name}}, std::move(value));
         };
 
         constexpr auto boot = uefi::variable_bootservice_access | uefi::variable_runtime_access;
         constexpr auto stored = boot | uefi::variable_non_volatile;
-        const std::array<uint8_t, 1> secure_boot{static_cast<uint8_t>(this->settings.secure_boot ? 1 : 0)};
-        constexpr std::array<uint8_t, 1> user_mode{0};
-        constexpr std::array<uint8_t, 2> first_entry{0, 0};
+        constexpr std::array<uint8_t, 2> no_seconds{};
         constexpr std::array<uint8_t, 6> language{'e', 'n', '-', 'U', 'S', 0};
-        constexpr std::array<uint8_t, 8> no_indications{};
+        constexpr std::array<uint8_t, 8> indications{uefi::start_platform_recovery};
 
-        set(u"SecureBoot", boot, secure_boot);
-        set(u"SetupMode", boot, user_mode);
-        set(u"BootCurrent", boot, first_entry);
-        set(u"BootOrder", stored, first_entry);
-        set(u"Timeout", stored, first_entry);
+        this->seed_console_variables();
+        this->seed_recovery();
+        set(u"Timeout", stored, no_seconds);
         set(u"PlatformLang", stored, language);
         set(u"PlatformLangCodes", boot, language);
-        set(u"OsIndicationsSupported", boot, no_indications);
+        set(u"OsIndicationsSupported", boot, indications);
+        this->set_up_secure_boot();
+    }
+
+    void uefi_emulator::impl::raise_monotonic_count()
+    {
+        const auto high = this->variable_rules.raise_high_count();
+        if (!high)
+        {
+            this->fail_to_keep_variables();
+        }
+        this->monotonic_count = uint64_t{*high} << 32;
+    }
+
+    void uefi_emulator::impl::fail_to_keep_variables() const
+    {
+        throw std::runtime_error("Cannot write the variables to " + uefi::to_utf8(this->settings.variable_file.u16string()));
+    }
+
+    void uefi_emulator::impl::ask_for_reset(call& c, reset_asked asked)
+    {
+        if (!this->exited_boot_services)
+        {
+            this->signal_group(uefi::guids::event_reset_system);
+            // A function that resets the machine in its turn is not asked again.
+            asked.still_to_hear = std::exchange(this->reset_functions, {});
+        }
+        c.deferred = true;
+        this->run_notifications({std::move(asked)});
     }
 
     void uefi_emulator::impl::register_runtime_services(std::map<std::string_view, handler>& handlers)
     {
+        this->add_capsule_services(handlers);
+
         handlers["GetTime"] = [this](call& c) {
             if (c.arg(0) == 0)
             {
@@ -1654,13 +1658,14 @@ namespace sogen
                 return uefi::not_found;
             }
 
+            const auto data = uefi::variable_store::read(entry->second);
             const auto available = this->read<uint64_t>(c.arg(3));
-            this->write<uint64_t>(c.arg(3), entry->second.data.size());
+            this->write<uint64_t>(c.arg(3), data.size());
             if (c.arg(2) != 0)
             {
                 this->write<uint32_t>(c.arg(2), entry->second.attributes);
             }
-            if (available < entry->second.data.size())
+            if (available < data.size())
             {
                 return uefi::buffer_too_small;
             }
@@ -1668,7 +1673,7 @@ namespace sogen
             {
                 return uefi::invalid_parameter;
             }
-            this->write_memory(c.arg(4), entry->second.data.data(), entry->second.data.size());
+            this->write_memory(c.arg(4), data.data(), data.size());
             return uefi::success;
         };
 
@@ -1712,81 +1717,33 @@ namespace sogen
         };
 
         handlers["SetVariable"] = [this, read_key](call& c) {
-            if (c.arg(0) == 0 || c.arg(1) == 0 || (c.arg(3) != 0 && c.arg(4) == 0))
+            // More than a variable and the descriptor of its signature can come to is not read out of the memory.
+            constexpr auto largest_write = 2 * uefi::variable_store::largest_variable;
+            const auto size = c.arg(3);
+            if (c.arg(0) == 0 || c.arg(1) == 0 || (size != 0 && c.arg(4) == 0) || size > largest_write)
             {
                 return uefi::invalid_parameter;
             }
 
             const auto key = read_key(c.arg(0), c.arg(1));
             const auto attributes = static_cast<uint32_t>(c.arg(2));
-            if (key.second.empty())
-            {
-                return uefi::invalid_parameter;
-            }
-
             const auto name = uefi::to_utf8(key.second) + " (" + uefi::name_of(key.first) + ")";
-            // The variables of secure boot take a signed write only, and the firmware here has no keys to check one with.
-            if (this->settings.secure_boot && is_secure_boot_variable(key))
+            const auto data = read_bytes(*this, c.arg(4), size);
+            const auto status = this->variable_rules.write(key, attributes, {reinterpret_cast<const uint8_t*>(data.data()), data.size()},
+                                                           this->exited_boot_services);
+            if (status != uefi::success && status != uefi::security_violation && status != uefi::write_protected)
             {
-                this->observe(uefi_observation{.what = uefi_observation::kind::variable_written,
-                                               .actor = c.caller(),
-                                               .target = name + ", which the firmware refused",
-                                               .size = c.arg(3)});
-                return uefi::security_violation;
-            }
-
-            if (const auto status = check_attributes(attributes); status != uefi::success)
-            {
+                this->log.info("UEFI: %s could not write the variable %s (attributes 0x%X, %" PRIu64 " bytes, status %s)\n",
+                               c.caller().c_str(), name.c_str(), attributes, size, uefi::hex(status).c_str());
                 return status;
             }
 
-            const auto entry = this->variables.find(key);
-            if (this->exited_boot_services)
-            {
-                // A system writes what is nonvolatile and made for it; the others it reads at most.
-                constexpr auto writable = uefi::variable_non_volatile | uefi::variable_runtime_access;
-                if (entry != this->variables.end() && (entry->second.attributes & uefi::variable_non_volatile) == 0)
-                {
-                    return this->is_visible(entry->second) ? uefi::write_protected : uefi::invalid_parameter;
-                }
-                if ((attributes & writable) != writable || (entry != this->variables.end() && !this->is_visible(entry->second)))
-                {
-                    return uefi::invalid_parameter;
-                }
-            }
-            const auto appends = (attributes & uefi::variable_append_write) != 0;
-            if (appends && c.arg(3) == 0)
-            {
-                return uefi::success;
-            }
-            const auto remove = c.arg(3) == 0 || (attributes & (uefi::variable_bootservice_access | uefi::variable_runtime_access)) == 0;
-            if (remove)
-            {
-                if (entry == this->variables.end())
-                {
-                    this->log.info("UEFI: %s deleted the variable %s, which there is not (attributes 0x%X, %" PRIu64 " bytes)\n",
-                                   c.caller().c_str(), name.c_str(), attributes, c.arg(3));
-                    return uefi::not_found;
-                }
-                this->variables.erase(entry);
-                this->observe(uefi_observation{.what = uefi_observation::kind::variable_written, .actor = c.caller(), .target = name});
-                return uefi::success;
-            }
-
-            if (entry != this->variables.end() && entry->second.attributes != (attributes & ~uefi::variable_append_write))
-            {
-                return uefi::invalid_parameter;
-            }
-
-            auto data = read_bytes(*this, c.arg(4), c.arg(3));
-            if (appends && entry != this->variables.end())
-            {
-                data.insert(data.begin(), entry->second.data.begin(), entry->second.data.end());
-            }
-            this->variables[key] = variable{.attributes = attributes & ~uefi::variable_append_write, .data = std::move(data)};
-            this->observe(
-                uefi_observation{.what = uefi_observation::kind::variable_written, .actor = c.caller(), .target = name, .size = c.arg(3)});
-            return uefi::success;
+            const auto refused = status != uefi::success;
+            this->observe(uefi_observation{.what = uefi_observation::kind::variable_written,
+                                           .actor = c.caller(),
+                                           .target = name + (refused ? ", which the firmware refused" : ""),
+                                           .size = refused || this->variables.contains(key) ? size : 0});
+            return status;
         };
 
         handlers["GetNextHighMonotonicCount"] = [this](call& c) {
@@ -1794,9 +1751,13 @@ namespace sogen
             {
                 return uefi::invalid_parameter;
             }
-            const auto high = static_cast<uint32_t>(this->monotonic_count >> 32) + 1;
-            this->monotonic_count = uint64_t{high} << 32;
-            this->write<uint32_t>(c.arg(0), high);
+            const auto high = this->variable_rules.raise_high_count();
+            if (!high)
+            {
+                return uefi::device_error;
+            }
+            this->monotonic_count = uint64_t{*high} << 32;
+            this->write<uint32_t>(c.arg(0), *high);
             return uefi::success;
         };
 
@@ -1814,12 +1775,10 @@ namespace sogen
             {
                 reason += ": " + uefi::to_utf8(text);
             }
-            if (!this->exited_boot_services)
-            {
-                this->signal_group(uefi::guids::event_reset_system);
-            }
-            c.deferred = true;
-            this->run_notifications({reset_asked{std::move(reason)}});
+            this->ask_for_reset(c, {.reason = std::move(reason),
+                                    .turns_off = kind < kinds.size() && kinds[kind] == "shutdown",
+                                    .keeps_memory = kind == uefi::reset_warm,
+                                    .arguments = {kind, c.arg(1), c.arg(2), c.arg(3)}});
             return uefi::success;
         };
 
@@ -1831,21 +1790,16 @@ namespace sogen
             {
                 return uefi::invalid_parameter;
             }
-            if (const auto status = check_attributes(attributes); status != uefi::success)
-            {
-                return status;
-            }
 
-            uint64_t used{};
-            for (const auto& [key, value] : this->variables)
+            uint64_t remaining{};
+            const auto status = this->variable_rules.query(attributes, remaining);
+            if (status == uefi::success)
             {
-                used += value.data.size() + (key.second.size() + 1) * sizeof(char16_t);
+                this->write<uint64_t>(c.arg(1), uefi::variable_store::capacity);
+                this->write<uint64_t>(c.arg(2), remaining);
+                this->write<uint64_t>(c.arg(3), uefi::variable_store::largest_variable);
             }
-            constexpr uint64_t storage = 0x40000;
-            this->write<uint64_t>(c.arg(1), storage);
-            this->write<uint64_t>(c.arg(2), storage - std::min(used, storage));
-            this->write<uint64_t>(c.arg(3), 0x8000);
-            return uefi::success;
+            return status;
         };
     }
 }
