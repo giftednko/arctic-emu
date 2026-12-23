@@ -71,6 +71,15 @@ namespace sogen
 
     uefi_display_size parse_uefi_display_size(std::string_view text);
 
+    // A further drive of the machine: a disk or a CD out of a file, or an empty disk.
+    struct uefi_drive
+    {
+        std::filesystem::path image{};
+        // The size of an empty disk, for which there is no file.
+        uint64_t megabytes{};
+        bool is_cd{};
+    };
+
     struct uefi_settings
     {
         // The EFI image of the host that the firmware starts. Empty: it starts what a drive is started by, the file
@@ -113,6 +122,11 @@ namespace sogen
         // disk as it was written out at the end, so that a system goes on from what it wrote the last time - the directory
         // still says where on the partition the boot program is then -, or that of another machine, a drive or a CD.
         std::filesystem::path disk_image{};
+        // That file holds a CD, and the machine has it in a CD drive.
+        bool disk_is_cd{};
+        // What is on the ports of the SATA controller behind that disk, five drives at most. What a system writes to them is kept
+        // in memory.
+        std::vector<uefi_drive> drives{};
         // The size the display was made for: the firmware starts it so, and says so in what the display tells of itself.
         uefi_display_size display{.width = 1024, .height = 768};
         // A bitmap the firmware shows while the machine starts, and tells the system of. Empty: a black display.
@@ -196,7 +210,8 @@ namespace sogen
         // Called between two stretches of the run every uefi_settings::progress_interval instructions, with the
         // number of instructions so far: the machine stands still meanwhile and can be looked at.
         std::function<void(uint64_t)> on_progress{};
-        // The same for each number of uefi_settings::state_at, which is handed over: a time to save the machine.
+        // Called at each number of uefi_settings::state_at, which is handed over: a time to save the machine. It is called later
+        // where the processor stands halted at that number, or the machine cannot be saved.
         std::function<void(uint64_t)> on_state{};
         // Called between two stretches of the run, and again and again while the machine waits for a key or a
         // movement that only a person can give it: the host shows the display and hands on what was done at it,
@@ -283,10 +298,16 @@ namespace sogen
         uint64_t disk_free_megabytes{};
         uefi_display_size display{};
         bool network{};
+        // The path of the boot program among the files of the network, where the machine started from there, and whether it did so by
+        // HTTP.
+        std::string network_image{};
+        bool http_boot{};
         bool serial_console{};
         std::string image{};
         std::u16string load_options{};
-        // What tells the boot program, the keys of secure boot, the boot logo, the disk and the firmware from others.
+        // What tells the files the network hands out, the boot program, the keys of secure boot, the boot logo, the disk and the
+        // firmware from others.
+        uint64_t network_fingerprint{};
         uint64_t image_fingerprint{};
         uint64_t keys_fingerprint{};
         uint64_t logo_fingerprint{};
@@ -296,9 +317,11 @@ namespace sogen
 
     uefi_state_info read_uefi_state_info(const std::filesystem::path& file);
 
-    // Whether a file is, or would be, in the directory of the host that the machine's disk is made from: it is on the disk
-    // then, and a state fits no other disk than the one its machine was saved with.
+    // Whether a file is, or would be, in the directory of the host that the machine's disk is made from, or in the one whose
+    // files its network hands out: a program finds it there then, and a state fits no other disk and no other files than those
+    // its machine was saved with.
     bool is_on_uefi_disk(const uefi_settings& settings, const std::filesystem::path& file);
+    bool is_on_uefi_network(const uefi_settings& settings, const std::filesystem::path& file);
 
     // What the machine's display shows: the rows of the picture from the top, a pixel as 0x00RRGGBB.
     struct uefi_screen
@@ -333,17 +356,20 @@ namespace sogen
         void stop(std::string reason);
         // Whether there is something left to run: the program has not come to its end, by itself or by a fault.
         bool can_go_on() const;
+        // How many instructions the program has run for.
+        uint64_t executed_instructions() const;
 
-        // The whole machine as it is between two stretches of the run - before the start, in one of the callbacks that
-        // are called there, or after a run that can go on - to a file, for a run that goes on from there in another
-        // process as this one would. The disk image, or the directory the disk is made from, is not in the file. Throws
-        // where the machine cannot be saved, and where the file or that of the variables is on the disk (is_on_uefi_disk).
+        // The whole machine as it is between two instructions - before the start, in one of the callbacks that are called
+        // there, or after a run that can go on - to a file, for a run that goes on from there in another process as this
+        // one would. The disk image, or the directory the disk is made from, is not in the file, and neither
+        // are the files the network hands out. Throws where the machine cannot be saved, and where the file or that of the
+        // variables is among any of these (is_on_uefi_disk, is_on_uefi_network).
         void save_state(const std::filesystem::path& file) const;
         // Why uefi_callbacks::on_state was not called yet although it is time for it: what the machine is in the middle of and
         // cannot be saved in. Empty when no call is late.
         std::string_view why_state_waits() const;
         // The machine becomes the one in the file. It has to have been made with the same settings: the memory, the
-        // processor, the boot program, the disk. What is watched, sampled and done at it may be others; inputs that
+        // processor, the boot program, the disk, the network. What is watched, sampled and done at it may be others; inputs that
         // lie before the state are not done. Throws where the file does not fit or is damaged; if it is damaged where
         // only the loading shows it, the machine cannot run any more.
         void load_state(const std::filesystem::path& file);
@@ -374,8 +400,9 @@ namespace sogen
         const std::vector<std::string>& calls() const;
 
         // The disk the firmware serves: its size in sectors of 512 bytes, and whole sectors of it.
-        uint64_t disk_sectors() const;
-        bool read_disk(uint64_t sector, std::span<std::byte> data) const;
+        // The further drives are those from number 1 on.
+        uint64_t disk_sectors(size_t drive = 0) const;
+        bool read_disk(uint64_t sector, std::span<std::byte> data, size_t drive = 0) const;
         // The files and directories of the system partition that sectors of the disk belong to, by their paths; a
         // directory's ends with a backslash.
         std::vector<std::string> disk_owners(uint64_t sector, uint64_t count) const;

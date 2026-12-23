@@ -93,9 +93,9 @@ namespace sogen
         }
     }
 
-    guest_task<uefi::status> uefi_emulator::impl::open_protocol(protocol_open wanted, const uint64_t result, std::string caller)
+    // What OpenProtocol answers to a wish as things are, before a driver is stopped for it.
+    uefi::status uefi_emulator::impl::judge_open(const protocol_open& wanted) const
     {
-        const auto test = wanted.attributes == opened::test;
         const auto has_agent = this->handles.contains(wanted.agent);
         const auto has_controller = this->handles.contains(wanted.controller);
         const auto by_driver = (wanted.attributes & opened::by_driver) != 0;
@@ -109,82 +109,83 @@ namespace sogen
         case opened::by_child_controller:
             if (!has_agent || !has_controller || wanted.controller == wanted.handle)
             {
-                co_return uefi::invalid_parameter;
+                return uefi::invalid_parameter;
             }
             break;
         case opened::by_driver:
         case opened::by_driver | opened::exclusive:
             if (!has_agent || !has_controller)
             {
-                co_return uefi::invalid_parameter;
+                return uefi::invalid_parameter;
             }
             break;
         case opened::exclusive:
             if (!has_agent)
             {
-                co_return uefi::invalid_parameter;
+                return uefi::invalid_parameter;
             }
             break;
         default:
-            co_return uefi::invalid_parameter;
+            return uefi::invalid_parameter;
         }
-        if ((result == 0 && !test) || !this->handles.contains(wanted.handle))
+        if (!this->handles.contains(wanted.handle))
         {
-            co_return uefi::invalid_parameter;
+            return uefi::invalid_parameter;
+        }
+        if (!this->find_protocol(wanted.handle, wanted.protocol))
+        {
+            return uefi::unsupported;
         }
 
-        const auto found = this->find_protocol(wanted.handle, wanted.protocol);
-        if (!found)
-        {
-            if (!test)
-            {
-                this->write<uint64_t>(result, 0);
-            }
-            this->log.info("UEFI: %s asked a handle for the protocol %s, which it does not have\n", caller.c_str(),
-                           uefi::name_of(wanted.protocol).c_str());
-            co_return uefi::unsupported;
-        }
-
-        const auto hand_out = [&] {
-            if (!test)
-            {
-                this->write<uint64_t>(result, *found);
-                this->note_protocol_user(wanted.protocol, caller);
-            }
+        const auto is_open = [&](const auto& matches) {
+            return std::ranges::any_of(
+                this->opens, [&](const protocol_open& entry) { return entry.is_of(wanted.handle, wanted.protocol) && matches(entry); });
         };
-        auto users =
-            this->opens | std::views::filter([wanted](const protocol_open& entry) { return entry.is_of(wanted.handle, wanted.protocol); });
-        const auto same = std::ranges::find_if(users, [&](const protocol_open& entry) {
-            return entry.agent == wanted.agent && entry.controller == wanted.controller && entry.attributes == wanted.attributes;
-        });
-        if (same != users.end() && by_driver)
+        const auto is_open_with = [&](const uint32_t attribute) {
+            return is_open([attribute](const protocol_open& entry) { return (entry.attributes & attribute) != 0; });
+        };
+        if (by_driver && is_open([&](const protocol_open& entry) {
+                return entry.agent == wanted.agent && entry.controller == wanted.controller && entry.attributes == wanted.attributes;
+            }))
         {
-            hand_out();
-            co_return uefi::already_started;
+            return uefi::already_started;
         }
-        if (same != users.end() && !exclusive)
+        if (((by_driver || exclusive) && is_open_with(opened::exclusive)) || (by_driver && !exclusive && is_open_with(opened::by_driver)))
+        {
+            return uefi::access_denied;
+        }
+        return uefi::success;
+    }
+
+    guest_task<uefi::status> uefi_emulator::impl::open_protocol(protocol_open wanted, const uint64_t result, std::string caller)
+    {
+        const auto test = wanted.attributes == opened::test;
+        auto status = result == 0 && !test ? uefi::invalid_parameter : this->judge_open(wanted);
+        // Who wants it alone has the driver that manages it stopped, which may take the protocol away with it.
+        if (status == uefi::success && (wanted.attributes & opened::exclusive) != 0)
+        {
+            status = co_await this->stop_drivers(wanted.handle, wanted.protocol) ? this->judge_open(wanted) : uefi::access_denied;
+        }
+
+        if (status == uefi::success)
         {
             this->note_open(wanted);
-            hand_out();
-            co_return uefi::success;
         }
-
-        const auto has = [&](const uint32_t attribute) {
-            return std::ranges::any_of(users, [attribute](const protocol_open& entry) { return (entry.attributes & attribute) != 0; });
-        };
-        if (((by_driver || exclusive) && has(opened::exclusive)) || (by_driver && !exclusive && has(opened::by_driver)))
+        else if (status == uefi::unsupported)
         {
-            co_return uefi::access_denied;
+            this->log.info("UEFI: %s asked a handle for the protocol %s, which it does not have\n", caller.c_str(),
+                           uefi::name_of(wanted.protocol).c_str());
         }
-        // Who wants it alone has the driver that manages it stopped.
-        if (exclusive && !co_await this->stop_drivers(wanted.handle, wanted.protocol))
+        const auto is_there = status == uefi::success || status == uefi::already_started;
+        if (!test && (is_there || status == uefi::unsupported))
         {
-            co_return uefi::access_denied;
+            this->write<uint64_t>(result, this->find_protocol(wanted.handle, wanted.protocol).value_or(0));
         }
-
-        this->note_open(wanted);
-        hand_out();
-        co_return uefi::success;
+        if (!test && is_there)
+        {
+            this->note_protocol_user(wanted.protocol, caller);
+        }
+        co_return status;
     }
 
     uefi::status uefi_emulator::impl::close_protocol(const protocol_open& closed)
@@ -202,17 +203,21 @@ namespace sogen
 
     guest_task<bool> uefi_emulator::impl::stop_drivers(const uint64_t handle, const uefi::guid protocol)
     {
+        const auto is_managed = [&](const protocol_open& entry) {
+            return entry.is_of(handle, protocol) && (entry.attributes & opened::by_driver) != 0;
+        };
         for (;;)
         {
-            const auto driver = std::ranges::find_if(this->opens, [&](const protocol_open& entry) {
-                return entry.is_of(handle, protocol) && (entry.attributes & opened::by_driver) != 0;
-            });
+            const auto driver = std::ranges::find_if(this->opens, is_managed);
             if (driver == this->opens.end())
             {
                 co_return true;
             }
-            const auto before = this->opens.size();
-            if (failed(co_await this->disconnect_controller(handle, driver->agent, 0)) || this->opens.size() >= before)
+            const auto agent = driver->agent;
+            const auto status = co_await this->disconnect_controller(handle, agent, 0);
+            const auto holds_on =
+                std::ranges::any_of(this->opens, [&](const protocol_open& entry) { return is_managed(entry) && entry.agent == agent; });
+            if (failed(status) || holds_on)
             {
                 co_return false;
             }
@@ -280,17 +285,10 @@ namespace sogen
 
     // --[ Drivers and controllers ]-----------------------------------------------------------------------------------
 
-    guest_task<std::vector<uint64_t>> uefi_emulator::impl::drivers_for(const uint64_t controller, const std::vector<uint64_t> preferred)
+    guest_task<std::vector<uint64_t>> uefi_emulator::impl::drivers_for(const uint64_t controller, std::vector<uint64_t> preferred)
     {
         const auto binding_of = [this](const uint64_t handle) { return this->find_protocol(handle, uefi::guids::driver_binding); };
-        std::vector<uint64_t> order{};
-        for (const auto handle : preferred)
-        {
-            if (binding_of(handle))
-            {
-                add_once(order, handle);
-            }
-        }
+        auto order = std::move(preferred);
 
         // Then the drivers the platform names for the controller, those of a family, which says which of them comes first, and
         // the ones the bus names. The platform and the bus have the handles of images.
@@ -382,6 +380,20 @@ namespace sogen
         co_return one_started || nothing_remains ? uefi::success : uefi::not_found;
     }
 
+    std::vector<uint64_t> uefi_emulator::impl::children_of(const uint64_t controller, const std::optional<uint64_t> driver) const
+    {
+        std::vector<uint64_t> children{};
+        for (const auto& entry : this->opens)
+        {
+            if (entry.handle == controller && (entry.attributes & opened::by_child_controller) != 0 &&
+                entry.agent == driver.value_or(entry.agent))
+            {
+                add_once(children, entry.controller);
+            }
+        }
+        return children;
+    }
+
     guest_task<uefi::status> uefi_emulator::impl::connect_controller(const uint64_t controller, const std::vector<uint64_t> preferred,
                                                                      const uint64_t remaining_path, const bool recursive)
     {
@@ -395,17 +407,29 @@ namespace sogen
         }
 
         const auto status = co_await this->connect_drivers(controller, preferred, remaining_path);
-        std::vector<uint64_t> children{};
-        for (const auto& entry : this->opens)
+        if (!recursive)
         {
-            if (recursive && entry.handle == controller && (entry.attributes & opened::by_child_controller) != 0)
-            {
-                add_once(children, entry.controller);
-            }
+            co_return status;
         }
-        for (const auto child : children)
+
+        // Each controller comes once, since a program can give it several parents and make it a child of its own children. There
+        // is no task inside another for each level: a chain that is given up would take them apart on the host's stack.
+        std::set<uint64_t> connected{controller};
+        std::vector<uint64_t> to_come{};
+        const auto add_children_of = [&](const uint64_t parent) {
+            const auto children = this->children_of(parent);
+            to_come.insert(to_come.end(), children.rbegin(), children.rend());
+        };
+        add_children_of(controller);
+        while (!to_come.empty())
         {
-            co_await this->connect_controller(child, {}, 0, true);
+            const auto child = to_come.back();
+            to_come.pop_back();
+            if (this->handles.contains(child) && connected.insert(child).second)
+            {
+                co_await this->connect_drivers(child, {}, 0);
+                add_children_of(child);
+            }
         }
         co_return status;
     }
@@ -418,9 +442,9 @@ namespace sogen
             co_return uefi::invalid_parameter;
         }
 
-        const auto entries_of = [&](const uint32_t attribute) {
-            return this->opens | std::views::filter([controller, attribute](const protocol_open& entry) {
-                       return entry.handle == controller && (entry.attributes & attribute) != 0;
+        const auto managers = [&] {
+            return this->opens | std::views::filter([controller](const protocol_open& entry) {
+                       return entry.handle == controller && (entry.attributes & opened::by_driver) != 0;
                    });
         };
         std::vector<uint64_t> drivers{};
@@ -430,13 +454,12 @@ namespace sogen
         }
         else
         {
-            std::ranges::for_each(entries_of(opened::by_driver), [&](const protocol_open& entry) { add_once(drivers, entry.agent); });
-            if (drivers.empty())
-            {
-                co_return uefi::success;
-            }
+            std::ranges::for_each(managers(), [&](const protocol_open& entry) { add_once(drivers, entry.agent); });
         }
 
+        // Nothing to do is a success (UEFI 2.10, 7.3.13). For a child that no driver of the controller has made the specification
+        // has no status, and EDK II this one.
+        auto status = uefi::success;
         auto one_stopped = false;
         for (const auto agent : drivers)
         {
@@ -445,21 +468,15 @@ namespace sogen
             {
                 co_return uefi::invalid_parameter;
             }
-            if (std::ranges::none_of(entries_of(opened::by_driver), [agent](const protocol_open& entry) { return entry.agent == agent; }))
+            if (std::ranges::none_of(managers(), [agent](const protocol_open& entry) { return entry.agent == agent; }))
             {
                 continue;
             }
 
-            std::vector<uint64_t> children{};
-            for (const auto& entry : entries_of(opened::by_child_controller))
-            {
-                if (entry.agent == agent)
-                {
-                    add_once(children, entry.controller);
-                }
-            }
+            auto children = this->children_of(controller, agent);
             if (child != 0 && std::ranges::find(children, child) == children.end())
             {
+                status = status == uefi::success ? uefi::not_found : status;
                 continue;
             }
 
@@ -468,7 +485,7 @@ namespace sogen
             {
                 children = {child};
             }
-            uefi::status status{};
+            uefi::status stopped{};
             const auto stop_function = this->read<uint64_t>(*binding + stop_slot);
             if (!children.empty())
             {
@@ -478,16 +495,17 @@ namespace sogen
                     co_return uefi::out_of_resources;
                 }
                 this->write_memory(list, children.data(), children.size() * sizeof(uint64_t));
-                status = co_await guest_call{*this, stop_function, {*binding, controller, children.size(), list}};
+                stopped = co_await guest_call{*this, stop_function, {*binding, controller, children.size(), list}};
                 this->free_pool(list);
             }
-            if (!failed(status) && children.size() == all)
+            if (!failed(stopped) && children.size() == all)
             {
-                status = co_await guest_call{*this, stop_function, {*binding, controller, 0, 0}};
+                stopped = co_await guest_call{*this, stop_function, {*binding, controller, 0, 0}};
             }
-            one_stopped = one_stopped || !failed(status);
+            status = failed(stopped) ? uefi::device_error : status;
+            one_stopped = one_stopped || !failed(stopped);
         }
-        co_return one_stopped ? uefi::success : uefi::not_found;
+        co_return one_stopped ? uefi::success : status;
     }
 
     guest_task<uefi::status> uefi_emulator::impl::connect_changed(const uint64_t since, const uefi::status status)

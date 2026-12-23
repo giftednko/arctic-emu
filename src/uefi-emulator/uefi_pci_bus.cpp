@@ -56,42 +56,14 @@ namespace sogen
                                           header);
         };
 
-        constexpr uint8_t multifunction = 0x80;
         auto& bridge = add("the configuration of the PCI host bridge", pci::bridge_device, 0, pci::bridge_id, 0x06, 0x00, 0x00, 0);
         put(std::span<uint8_t>{bridge.space}, pci::configuration_memory_register, pci::configuration_memory | pci::configuration_memory_on);
 
-        // The chipset's own registers for what the ACPI tables say of it: the ports of the power management, which are on, and the
-        // ways of the interrupt pins to the old interrupt controllers, of which there is none.
-        auto& old_devices = add("the configuration of the bridge to the old devices", pci::storage_device, 0, pci::old_devices_id, 0x06,
-                                0x01, 0x00, multifunction);
+        // The chipset's own registers for what the ACPI tables say of it: the ports of the power management, which are on.
+        auto& old_devices = add("the configuration of the bridge to the old devices", pci::chipset_device, 0, pci::old_devices_id, 0x06,
+                                0x01, 0x00, pci::has_siblings);
         put(std::span<uint8_t>{old_devices.space}, pci::power_ports_register, uint32_t{uefi::power::base} | pci::window_of_ports);
         old_devices.space[pci::power_control_register] = pci::power_ports_on;
-        for (const auto place : pci::pin_routes)
-        {
-            old_devices.space[place] = pci::pin_goes_nowhere;
-        }
-
-        // The SATA controller: mass storage, serial ATA, AHCI. Its registers are behind the sixth base address
-        // register, where the firmware has put them and turned them on, and its interrupt is pin A.
-        auto& controller = add("the configuration of the SATA controller", pci::storage_device, pci::storage_function, pci::storage_id,
-                               0x01, 0x06, 0x01, multifunction);
-        const std::span<uint8_t> space{controller.space};
-        put(space, pci::storage_base_register, static_cast<uint32_t>(pci::storage_registers));
-        put(std::span<uint8_t>{controller.writable}, pci::storage_base_register, static_cast<uint32_t>(~(pci::storage_registers_size - 1)));
-        put(space, pci::command, static_cast<uint16_t>(pci::memory_enabled | pci::master_enabled));
-        controller.space[pci::interrupt_pin] = 1;
-        controller.space[pci::interrupt_line] = static_cast<uint8_t>(pci::storage_interrupt_line);
-        controller.writable[pci::interrupt_line] = 0xFF;
-        controller.writable[pci::cache_line_size] = 0xFF;
-        controller.writable[pci::latency_timer] = 0xFF;
-        add_power_management(controller, pci::storage_power_management);
-        add_messages(controller, pci::storage_messages);
-
-        // One disk, on the first port.
-        auto& first = this->storage.ports.front();
-        first.present = true;
-        this->reset_storage_port(0);
-        this->place_storage_registers();
 
         this->map_registers(
             pci::configuration_memory, pci::configuration_memory_size,
@@ -142,6 +114,11 @@ namespace sogen
         return this->power_management == 0 || (this->space[this->power_management + pci::power::control] & pci::power::state) == 0;
     }
 
+    bool uefi_emulator::impl::pci_function::masters_bus() const
+    {
+        return this->is_on() && (this->command() & pci::master_enabled) != 0;
+    }
+
     uint16_t uefi_emulator::impl::pci_function::command() const
     {
         return get<uint16_t>(this->space, pci::command);
@@ -162,7 +139,7 @@ namespace sogen
         const auto status = get<uint16_t>(space, pci::status);
         put(space, pci::status, static_cast<uint16_t>(reasons != 0 ? status | pci::interrupt_pending : status & ~pci::interrupt_pending));
 
-        const auto sends = function.sends_messages() && function.is_on() && (function.command() & pci::master_enabled) != 0;
+        const auto sends = function.sends_messages() && function.masters_bus();
         const auto fresh = reasons & ~std::exchange(function.reported, sends ? reasons : 0);
         const auto holds_pin =
             reasons != 0 && !function.sends_messages() && function.is_on() && (function.command() & pci::interrupt_disabled) == 0;
@@ -237,6 +214,7 @@ namespace sogen
                               get<std::array<uint32_t, pci::base_registers>>(function.space, pci::first_base_register)};
         };
         const auto before = placed();
+        const auto was_master = function.masters_bus();
         const auto state = function.power_management + pci::power::control;
         const auto state_before = function.space[state];
         for (size_t i = 0; i < size && offset + i < function.space.size(); ++i)
@@ -256,15 +234,16 @@ namespace sogen
         const auto moves = placed() != before;
         if (moves)
         {
-            this->emu.stop();
-        }
-        if (function.device == pci::storage_device && function.function == pci::storage_function)
-        {
-            this->storage.placement_is_stale |= moves;
-            this->update_storage_interrupt();
-            return;
+            this->end_stretch();
         }
         this->pci_placement_is_stale |= moves;
+        const auto device = std::ranges::find_if(this->pci_devices, [&function](const pci_device& entry) {
+            return entry.identity.device == function.device && entry.identity.function == function.function;
+        });
+        if (was_master && !function.masters_bus() && device != this->pci_devices.end())
+        {
+            device->device->lose_bus();
+        }
         this->update_pci_interrupts();
     }
 

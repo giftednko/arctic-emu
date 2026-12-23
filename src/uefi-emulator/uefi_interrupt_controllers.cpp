@@ -1,5 +1,7 @@
 #include "uefi_interrupt_controllers.hpp"
 
+#include <numeric>
+
 namespace sogen
 {
     namespace reg = uefi::pic;
@@ -21,15 +23,15 @@ namespace sogen
     void uefi_interrupt_controllers::controller::hold(const uint8_t line, const bool held)
     {
         const auto bit = bit_of(line);
-        const auto rises = held && (this->lines & bit) == 0;
+        const auto was_held = (this->lines & bit) != 0;
         this->lines = static_cast<uint8_t>(held ? this->lines | bit : this->lines & ~bit);
-        if (rises || (held && (this->levels & bit) != 0))
+        if (held && (!was_held || (this->levels & bit) != 0))
         {
             this->requested |= bit;
         }
         // A line that is let go of before the processor has acknowledged it asks for nothing any more, whether it is an
         // edge or a level (8259A data sheet, "Edge and level triggered modes").
-        else if (!held)
+        else if (!held && was_held)
         {
             this->requested &= static_cast<uint8_t>(~bit);
         }
@@ -156,17 +158,19 @@ namespace sogen
           ask(std::move(ask))
     {
         // As a firmware leaves them that has a use for none of their lines: set up, with everything masked. The line of
-        // ACPI's interrupt is a level.
+        // ACPI's interrupt and those of the PCI bus are levels.
         const auto set_up = [this](const uint16_t port, const uint8_t base, const uint8_t cascaded) {
-            this->write_byte(port, reg::initialize | reg::needs_fourth_word);
-            this->write_byte(port + 1, base);
-            this->write_byte(port + 1, cascaded);
-            this->write_byte(port + 1, reg::of_8086);
-            this->write_byte(port + 1, 0xFF);
+            this->write_register(port, reg::initialize | reg::needs_fourth_word);
+            this->write_register(port + 1, base);
+            this->write_register(port + 1, cascaded);
+            this->write_register(port + 1, reg::of_8086);
+            this->write_register(port + 1, 0xFF);
         };
         set_up(reg::master_port, reg::firmware_master_base, bit_of(cascade));
         set_up(reg::slave_port, reg::firmware_slave_base, cascade);
-        this->write_byte(reg::trigger_port + slave, bit_of(uefi::power::interrupt_line));
+        constexpr auto lines_of_pins = std::accumulate(uefi::pin_routes::firmware_lines.begin(), uefi::pin_routes::firmware_lines.end(), 0U,
+                                                       [](const uint32_t bits, const uint8_t line) { return bits | bit_of(line); });
+        this->write_register(reg::trigger_port + slave, static_cast<uint8_t>(bit_of(uefi::power::interrupt_line) | lines_of_pins));
     }
 
     std::string_view uefi_interrupt_controllers::name() const
@@ -311,6 +315,7 @@ namespace sogen
 
     uint8_t uefi_interrupt_controllers::read_byte(const uint16_t port)
     {
+        this->bus.settle_lines();
         if (port >= reg::trigger_port)
         {
             return this->controllers.at(port - reg::trigger_port).levels;
@@ -330,6 +335,12 @@ namespace sogen
     }
 
     void uefi_interrupt_controllers::write_byte(const uint16_t port, const uint8_t value)
+    {
+        this->bus.settle_lines();
+        this->write_register(port, value);
+    }
+
+    void uefi_interrupt_controllers::write_register(const uint16_t port, const uint8_t value)
     {
         if (port >= reg::trigger_port)
         {

@@ -12,7 +12,7 @@ namespace sogen::test
         }
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
-            expect_all_passed(run_image("efi-test-legacy.efi", false, {}, processor), 24);
+            expect_all_passed(run_image("efi-test-legacy.efi", false, {}, processor), 27);
         }
     }
 

@@ -78,6 +78,7 @@ namespace sogen
         bool asked{};
         std::function<void(bool asks)> ask{};
 
+        void write_register(uint16_t port, uint8_t value);
         std::optional<uint8_t> waiting(size_t index) const;
         uint8_t poll(size_t index);
         void take_from_slave();

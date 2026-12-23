@@ -43,8 +43,12 @@ enum
 
     LOCAL_APIC_END = 0xB0,
     VECTOR = 0x61,
+    EVENT_VECTOR = 0x62,
     FIRMWARE_TICK = 0x68,
     CLOCK_LINE = 8,
+    EVENT_LINE = 9,
+    BY_LEVEL = 0x8000,
+    MASKED = 0x10000,
     CLOCK_EVENT = 0x0400,
 
     MARK_PLACE = 0x55,
@@ -60,6 +64,8 @@ enum
 static volatile UINT32 g_calls;
 static volatile UINT8 g_reasons;
 static volatile UINT64 g_called_at;
+static volatile UINT32 g_events;
+static UINT16 g_event_status;
 
 static UINT8 clock_read(UINT8 place)
 {
@@ -103,10 +109,25 @@ static VOID EFIAPI on_tick(UINT64* frame)
     (VOID) frame;
 }
 
+// ACPI's interrupt, as a system takes it: the event's bit first, and what brought it behind that.
+static VOID EFIAPI on_event(UINT64* frame)
+{
+    (VOID) frame;
+    __outword(g_event_status, CLOCK_EVENT);
+    clock_read(REGISTER_C);
+    ++g_events;
+    *(volatile UINT32*)(LOCAL_APIC + LOCAL_APIC_END) = 0;
+}
+
+static VOID connect(UINT32 line, UINT32 low)
+{
+    *(volatile UINT32*)IO_APIC = 0x10 + 2 * line;
+    *(volatile UINT32*)(IO_APIC + 0x10) = low;
+}
+
 static VOID connect_line(UINT32 low)
 {
-    *(volatile UINT32*)IO_APIC = 0x10 + 2 * CLOCK_LINE;
-    *(volatile UINT32*)(IO_APIC + 0x10) = low;
+    connect(CLOCK_LINE, low);
 }
 
 // The clock interrupts for these reasons and no others, and what is left of earlier ones is gone.
@@ -326,7 +347,41 @@ static VOID check_alarm(void)
     const BOOLEAN each_second = sleep_until(3, 7 * SECOND / 2);
     check(came && on_time && once && each_second, L"the alarm comes at its time, and every second where it leaves its bytes open");
     interrupt_for(0);
-    connect_line(0x10000);
+    connect_line(MASKED);
+}
+
+static VOID check_event(void)
+{
+    const UINT8* fixed = (const UINT8*)find_description_table("FACP");
+    g_event_status = *(const UINT16*)(fixed + 56);
+    // The register that enables the events is the second half of their block.
+    const UINT16 enable = (UINT16)(g_event_status + fixed[88] / 2);
+    __outword(g_event_status, CLOCK_EVENT);
+    __outword(enable, CLOCK_EVENT);
+    connect(EVENT_LINE, BY_LEVEL | EVENT_VECTOR);
+
+    // Three alarms, a second from each to the next.
+    wait_for_update();
+    g_events = 0;
+    interrupt_for(ALARM);
+    _enable();
+    wait(7 * SECOND / 2);
+    _disable();
+    const UINT32 alarms = g_events;
+
+    // The line stays up behind this one, which is the same alarm all the time.
+    __outword(enable, 0);
+    wait(SECOND);
+    const BOOLEAN set = (__inword(g_event_status) & CLOCK_EVENT) != 0;
+    __outword(g_event_status, CLOCK_EVENT);
+    wait(3 * SECOND);
+    clock_read(REGISTER_A);
+    const BOOLEAN set_again = (__inword(g_event_status) & CLOCK_EVENT) != 0;
+    const UINT8 reasons = clock_read(REGISTER_C);
+    check(alarms == 3 && set && !set_again && (reasons & (REQUESTED | ALARM)) == (REQUESTED | ALARM),
+          L"each alarm is one event of ACPI and one interrupt of it, also where register C is read behind the event's bit or not at all");
+    interrupt_for(0);
+    connect(EVENT_LINE, MASKED);
 }
 
 // --[ The firmware's services ]-----------------------------------------------------------------------------------------
@@ -368,10 +423,14 @@ static VOID check_services(void)
     __outword(status, CLOCK_EVENT);
     const UINT16 no_event = __inword(status) & CLOCK_EVENT;
     wait(4 * SECOND);
+    alarm = (EFI_TIME){0};
     runtime->GetWakeupTime(&enabled, &pending, &alarm);
+    const BOOLEAN is_the_same =
+        alarm.Year == 2031 && alarm.Month == 5 && alarm.Day == 6 && alarm.Hour == 7 && alarm.Minute == 8 && alarm.Second == 12;
     const UINT16 event = __inword(status) & CLOCK_EVENT;
     check(was_off && armed == EFI_SUCCESS && asked == EFI_SUCCESS && waits && enabled && pending && no_event == 0 && event != 0,
           L"SetWakeupTime sets the alarm, GetWakeupTime says that it came, and ACPI has it for an event");
+    check(is_the_same, L"a wakeup time that has come is still the one that was set, until somebody takes notice");
 
     runtime->SetWakeupTime(FALSE, NULL);
     runtime->GetWakeupTime(&enabled, &pending, &alarm);
@@ -511,6 +570,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     _disable();
     catch_interrupt(FIRMWARE_TICK, on_tick);
     catch_interrupt(VECTOR, on_clock);
+    catch_interrupt(EVENT_VECTOR, on_event);
     *(volatile UINT64*)(EVENT_TIMER + 0x10) = 1;
     g_system->BootServices->SetWatchdogTimer(0, 0, 0, NULL);
 
@@ -520,6 +580,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_ways_to_count();
     check_interrupts();
     check_alarm();
+    check_event();
     check_services();
     *(volatile UINT64*)(EVENT_TIMER + 0x10) = 0;
 }

@@ -17,7 +17,8 @@ target_link_libraries(uefi-emulator-test PRIVATE
   backend-selection
 )
 
-# The engine itself is asked about the modes of the processor the firmware does not use (processor_modes_test.cpp).
+# The engine itself is asked about the modes of the processor the firmware does not use (processor_modes_test.cpp) and about how
+# it counts (processor_count_test.cpp).
 if(SOGEN_ENABLE_UNICORN)
   target_link_libraries(uefi-emulator-test PRIVATE unicorn)
 endif()

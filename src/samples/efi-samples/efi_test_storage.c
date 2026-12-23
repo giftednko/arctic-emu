@@ -99,9 +99,56 @@ static UINT64 integer_at(const UINT8* at)
     return value;
 }
 
+// How long the name of an object is: names of four letters behind the root's backslash, where it has one.
+static UINT32 name_size(const UINT8* at)
+{
+    const UINT32 root = at[0] == '\\' ? 1U : 0U;
+    const UINT32 names = at[root] == 0x2E ? 2U : at[root] == 0x2F ? at[root + 1] : 1U;
+    return root + (names == 1 ? 0U : names == 2 ? 1U : 2U) + 4 * names;
+}
+
+// How long the definition of an object is - a name, a method, a device, a region with its field, or the field of a buffer -
+// or 0 for anything else.
+static UINT32 definition_size(const UINT8* at)
+{
+    UINT32 size = 0;
+    UINT32 length = 0;
+    switch (at[0] == 0x5B ? 0x5B00 | at[1] : at[0])
+    {
+    case 0x08:
+        length = 1 + name_size(at + 1);
+        return object_size(at + length) == 0 ? 0 : length + object_size(at + length);
+    case 0x14:
+        return 1 + package_length(at + 1, &size);
+    case 0x8B:
+        length = 1 + name_size(at + 1);
+        length += object_size(at + length);
+        return length + name_size(at + length);
+    case 0x5B80:
+        length = 3 + name_size(at + 2);
+        length += object_size(at + length);
+        return length + object_size(at + length);
+    case 0x5B81:
+    case 0x5B82:
+        return 2 + package_length(at + 2, &size);
+    default:
+        return 0;
+    }
+}
+
+// Whether definitions follow one another from here to the end.
+static BOOLEAN are_definitions(const UINT8* at, const UINT8* end)
+{
+    while (at < end && definition_size(at) != 0)
+    {
+        at += definition_size(at);
+    }
+    return at == end;
+}
+
 // The namespace of the differentiated table: \_SB.CPU0, and \_SB.PCI0 with its named objects and, behind them, the devices below
 // the bus with theirs, each of which has to end where the next begins and the last where the scope ends, and behind
-// the scope \_S5, the state the machine is off in, which ends where the table does. What comes back is the bus's
+// the scope \_S5, the state the machine is off in, and what else there is up to the table's end. What comes back is the bus's
 // resources, the line of the I/O APIC the controller's interrupt pin leads to, which of the keyboard and the mouse
 // are named as a PC names them, and whether all of it was as the language has it.
 static BOOLEAN walk_namespace(const ACPI_TABLE_HEADER* table, UINT32* memory_first, UINT32* memory_last, UINT32* line, UINT32* input)
@@ -121,8 +168,8 @@ static BOOLEAN walk_namespace(const ACPI_TABLE_HEADER* table, UINT32* memory_fir
 
     // Name (\_S5, Package () { type, type, 0, 0 }): the type of sleep is one of three bits.
     const UINT8* off = end + 6;
-    if (end[0] != 0x08 || end[1] != '\\' || !same_bytes(end + 2, "_S5_", 4) || off[0] != 0x12 || off + object_size(off) != whole ||
-        integer_at(off + 3) == 0 || integer_at(off + 3) > 7)
+    if (end[0] != 0x08 || end[1] != '\\' || !same_bytes(end + 2, "_S5_", 4) || off[0] != 0x12 ||
+        !are_definitions(off + object_size(off), whole) || integer_at(off + 3) == 0 || integer_at(off + 3) > 7)
     {
         return FALSE;
     }
@@ -173,9 +220,18 @@ static BOOLEAN walk_namespace(const ACPI_TABLE_HEADER* table, UINT32* memory_fir
             }
             found |= item + 2 == object + length ? 4 : 0;
         }
-        else if (same_bytes(at + 1, "_PRT", 4) && object[0] == 0x12)
+        at = object + length;
+    }
+
+    // Method (_PRT) { If (\PICM) { Return (Package () { ... } } ... }: the ways for a system that uses the I/O APIC. The first
+    // entry: the device, the pin, no link device, the line.
+    if (at + 8 <= end && at[0] == 0x14)
+    {
+        const UINT8* name = at + 1 + (package_length(at + 1, &size), size);
+        const UINT8* condition = name + 6 + (package_length(name + 6, &size), size);
+        const UINT8* object = condition + name_size(condition) + 1;
+        if (same_bytes(name, "_PRT", 4) && name[5] == 0xA0 && condition[0] == '\\' && object[-1] == 0xA4 && object[0] == 0x12)
         {
-            // The first entry: the device, the pin, no link device, the line.
             const UINT8* entry = object + 2 + (package_length(object + 1, &size), size);
             const UINT8* value = entry + 2 + (package_length(entry + 1, &size), size);
             const UINT64 address = integer_at(value);
@@ -187,7 +243,7 @@ static BOOLEAN walk_namespace(const ACPI_TABLE_HEADER* table, UINT32* memory_fir
             *line = (UINT32)integer_at(value);
             found |= entry[0] == 0x12 && address == (((UINT64)CONTROLLER_DEVICE << 16) | 0xFFFF) && pin == 0 && source == 0 ? 8 : 0;
         }
-        at = object + length;
+        at += definition_size(at);
     }
 
     while (at + 8 <= end && at[0] == 0x5B && at[1] == 0x82)
@@ -238,7 +294,7 @@ static BOOLEAN walk_namespace(const ACPI_TABLE_HEADER* table, UINT32* memory_fir
             }
             inner = object + length;
         }
-        if (inner != device_end)
+        if (!are_definitions(inner, device_end))
         {
             return FALSE;
         }
@@ -258,7 +314,7 @@ typedef struct
 } REGION;
 
 // One command for the disk on the first port, in a slot of the command list: the frame to the disk with its
-// command, address and count, and the regions of memory for its data. The port has run it when it comes back.
+// command, address and count, and the regions of memory for its data. The port has run it when it comes back, or has failed.
 static VOID give_command_in(UINT8* memory, UINT32 slot, UINT8 command, UINT64 sector, UINT16 count, const REGION* regions, UINT32 number,
                             BOOLEAN queued)
 {
@@ -303,6 +359,11 @@ static VOID give_command_in(UINT8* memory, UINT32 slot, UINT8 command, UINT64 se
         port[PORT_ACTIVE] = 1U << slot;
     }
     port[PORT_ISSUED] = 1U << slot;
+    const UINT32 any_error = 0x7D000000;
+    for (UINTN turns = 0; ((port[PORT_ISSUED] | port[PORT_ACTIVE]) != 0) && (port[PORT_STATUS] & any_error) == 0 && turns < 1000000;
+         ++turns)
+    {
+    }
 }
 
 static VOID give_command(UINT8* memory, UINT32 slot, UINT8 command, UINT64 sector, UINT16 count, VOID* data, UINT32 bytes, BOOLEAN queued)

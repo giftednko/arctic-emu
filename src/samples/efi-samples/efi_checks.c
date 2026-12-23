@@ -74,6 +74,15 @@ VOID set_gate(UINT8* table, UINTN vector, const UINT8* handler, UINT16 code_segm
     }
 }
 
+EFI_EVENT begin_time(VOID)
+{
+    const UINT64 hour = 36000000000ULL;
+    EFI_EVENT timer = NULL;
+    g_system->BootServices->CreateEvent(EVT_TIMER, 0, NULL, NULL, &timer);
+    g_system->BootServices->SetTimer(timer, TimerRelative, hour);
+    return timer;
+}
+
 // Where the interrupt table is that the processor uses.
 static UINT8* interrupt_table(void)
 {

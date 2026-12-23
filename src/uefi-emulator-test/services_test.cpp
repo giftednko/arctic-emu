@@ -35,13 +35,23 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
-        for (const auto& [service, option] :
-             {std::pair{"SetMem", u"1."}, std::pair{"CopyMem", u"2."}, std::pair{"CalculateCrc32", u"3."}, std::pair{"LoadImage", u"4."}})
+        for (const auto& [service, option] : {std::pair{"SetMem", u"1."}, std::pair{"CopyMem", u"2."}, std::pair{"CalculateCrc32", u"3."}})
         {
             const auto run = run_image("efi-test-corners.efi", false, {}, x86_processor::intel, {}, option);
             const auto expected = "BootServices." + std::string{service} + " was called with an address that no page is mapped at";
             EXPECT_NE(run.stop_reason.find(expected), std::string::npos) << describe(run);
         }
+    }
+
+    TEST(ServicesTest, WhatAProgramAsksWithoutAnEndHasOne)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        auto settings = settings_for("efi-test-excess.efi");
+        settings.memory_size = 0x4000000;
+        expect_all_passed(run_firmware(std::move(settings)), 7);
     }
 
     TEST(ServicesTest, AServiceHasTheStatusesOfTheSpecification)

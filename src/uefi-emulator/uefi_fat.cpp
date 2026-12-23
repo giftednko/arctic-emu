@@ -164,8 +164,9 @@ namespace sogen::uefi
         class fat_volume final : public file_volume
         {
           public:
-            fat_volume(virtual_disk& disk, const bytes_view boot)
+            fat_volume(virtual_disk& disk, const uint64_t first_sector, const uint64_t most_sectors, const bytes_view boot)
                 : disk_(&disk),
+                  first_sector_(first_sector),
                   sectors_per_cluster_(get<uint8_t>(boot, 13)),
                   reserved_(get<uint16_t>(boot, 14)),
                   tables_(get<uint8_t>(boot, 16)),
@@ -177,7 +178,7 @@ namespace sogen::uefi
             {
                 const auto short_count = get<uint16_t>(boot, 19);
                 const auto told = short_count != 0 ? short_count : get<uint32_t>(boot, 32);
-                const auto sectors = std::min<uint64_t>(told, disk.system_partition().sectors);
+                const auto sectors = std::min<uint64_t>(told, most_sectors);
                 const auto by_data = sectors > this->data_start_ ? (sectors - this->data_start_) / this->sectors_per_cluster_ : 0;
                 this->entry_bits_ = is_fat32(boot) ? 32 : (by_data < clusters_of_fat16 ? 12 : 16);
                 const auto by_table = uint64_t{this->table_sectors_} * sector_bytes * 8 / this->entry_bits_;
@@ -201,6 +202,7 @@ namespace sogen::uefi
                 details.size = uint64_t{this->end_ - first_data_cluster} * this->cluster_bytes();
                 details.free = uint64_t{this->free_clusters()} * this->cluster_bytes();
                 details.block = static_cast<uint32_t>(this->cluster_bytes());
+                details.read_only = this->disk_->is_cd();
                 return details;
             }
 
@@ -427,6 +429,7 @@ namespace sogen::uefi
             using record_bytes = std::array<std::byte, fat::entry_bytes>;
 
             virtual_disk* disk_{};
+            uint64_t first_sector_{};
             uint32_t sectors_per_cluster_{};
             uint32_t reserved_{};
             uint32_t tables_{};
@@ -454,7 +457,7 @@ namespace sogen::uefi
 
             void read_sectors(const uint64_t sector, const std::span<std::byte> data) const
             {
-                if (!this->disk_->read(this->disk_->system_partition().first_sector + sector, data))
+                if (!this->disk_->read(this->first_sector_ + sector, data))
                 {
                     throw volume_error{device_error};
                 }
@@ -462,7 +465,7 @@ namespace sogen::uefi
 
             void write_sectors(const uint64_t sector, const bytes_view data) const
             {
-                if (!this->disk_->write(this->disk_->system_partition().first_sector + sector, data))
+                if (!this->disk_->write(this->first_sector_ + sector, data))
                 {
                     throw volume_error{device_error};
                 }
@@ -1181,22 +1184,23 @@ namespace sogen::uefi
         return bytes;
     }
 
-    std::unique_ptr<file_volume> make_fat_volume(virtual_disk& disk)
+    bool is_fat_volume(const std::span<const std::byte> boot_sector)
     {
-        std::array<std::byte, sector_bytes> boot{};
-        if (!disk.read(disk.system_partition().first_sector, boot) || get<uint16_t>(boot, 510) != 0xAA55 ||
-            get<uint16_t>(boot, 11) != sector_bytes || !std::has_single_bit(get<uint8_t>(boot, 13)) || get<uint16_t>(boot, 14) == 0 ||
-            get<uint8_t>(boot, 16) == 0)
+        if (boot_sector.size() < sector_bytes || get<uint16_t>(boot_sector, 510) != 0xAA55 ||
+            get<uint16_t>(boot_sector, 11) != sector_bytes || !std::has_single_bit(get<uint8_t>(boot_sector, 13)) ||
+            get<uint16_t>(boot_sector, 14) == 0 || get<uint8_t>(boot_sector, 16) == 0)
         {
-            return nullptr;
+            return false;
         }
         // NTFS begins alike, and has zeros where FAT has the size of its tables, or the entries of its root directory.
-        const auto is_fat32 = fat_volume::is_fat32(boot);
-        if (is_fat32 ? get<uint32_t>(boot, 36) == 0 || get<uint16_t>(boot, 17) != 0 || get<uint32_t>(boot, 44) < first_data_cluster
-                     : get<uint16_t>(boot, 17) == 0)
-        {
-            return nullptr;
-        }
-        return std::make_unique<fat_volume>(disk, boot);
+        return fat_volume::is_fat32(boot_sector) ? get<uint32_t>(boot_sector, 36) != 0 && get<uint16_t>(boot_sector, 17) == 0 &&
+                                                       get<uint32_t>(boot_sector, 44) >= first_data_cluster
+                                                 : get<uint16_t>(boot_sector, 17) != 0;
+    }
+
+    std::unique_ptr<file_volume> make_fat_volume(virtual_disk& disk, const uint64_t first_sector, const uint64_t sectors,
+                                                 const std::span<const std::byte> boot_sector)
+    {
+        return std::make_unique<fat_volume>(disk, first_sector, sectors, boot_sector);
     }
 }

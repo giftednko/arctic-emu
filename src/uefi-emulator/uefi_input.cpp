@@ -1023,7 +1023,68 @@ namespace sogen
         {
             this->schedule_input(timed[this->next_input_by_time++]);
         }
-        this->inputs_begun = {this->executed, this->machine_time()};
+    }
+
+    std::vector<uefi_input> uefi_emulator::impl::inputs_that_are_late() const
+    {
+        const auto counted = this->inputs_by_count().subspan(this->next_input);
+        const auto timed = this->inputs_by_time().subspan(this->next_input_by_time);
+        const auto still_to_come = [place = this->executed_instructions()](const uefi_input& action) { return action.at > place; };
+        const auto later = [now = this->machine_time()](const uefi_input& action) { return *action.time > now; };
+        std::vector<uefi_input> late{counted.begin(), std::ranges::find_if(counted, still_to_come)};
+        late.insert(late.end(), timed.begin(), std::ranges::find_if(timed, later));
+        return late;
+    }
+
+    void uefi_emulator::impl::sort_inputs()
+    {
+        std::ranges::stable_sort(this->settings.input, {}, [](const uefi_input& input) { return std::pair{input.time, input.at}; });
+    }
+
+    void uefi_emulator::impl::leave_out_past_inputs()
+    {
+        const auto place = this->executed_instructions();
+        const auto now = this->machine_time();
+        auto late = this->late_inputs;
+        auto early = this->begun_early;
+        // Of two equal inputs one is another one's.
+        const auto is_among = [](std::vector<uefi_input>& others, const uefi_input& input) {
+            const auto same = std::ranges::find(others, input);
+            const auto found = same != others.end();
+            if (found)
+            {
+                others.erase(same);
+            }
+            return found;
+        };
+        size_t before{};
+        auto left = this->late_inputs;
+        for (const auto& given : this->settings.input)
+        {
+            const auto is_past = place != 0 && (given.time ? *given.time <= now : given.at <= place);
+            if (is_past ? !is_among(late, given) : is_among(early, given))
+            {
+                ++before;
+            }
+            else if (!is_past)
+            {
+                left.push_back(given);
+            }
+        }
+        if (before != 0)
+        {
+            this->log.warn("UEFI: %zu of the inputs lie before the %" PRIu64 " instructions the machine goes on from, and are not done\n",
+                           before, place);
+        }
+        this->settings.input = std::move(left);
+        this->sort_inputs();
+        this->next_input = 0;
+        this->next_input_by_time = 0;
+        if (this->unfinished)
+        {
+            // It ends where that of a run does that had these inputs all along.
+            this->measure_stretch();
+        }
     }
 
     std::span<const uefi_input> uefi_emulator::impl::inputs_by_count() const
@@ -1050,17 +1111,12 @@ namespace sogen
         return true;
     }
 
-    std::optional<uint64_t> uefi_emulator::impl::next_input_event() const
+    std::optional<uint64_t> uefi_emulator::impl::next_stroke() const
     {
         std::optional<uint64_t> next{};
         if (!this->timed_inputs.empty())
         {
             next = this->timed_inputs.front().time;
-        }
-        const auto timed = this->inputs_by_time();
-        if (this->next_input_by_time < timed.size() && (!next || *timed[this->next_input_by_time].time < *next))
-        {
-            next = timed[this->next_input_by_time].time;
         }
         const auto& board = this->input.keyboard;
         if (board.held && board.scanning && (!next || board.repeats_at < *next))
@@ -1068,6 +1124,12 @@ namespace sogen
             next = board.repeats_at;
         }
         return next;
+    }
+
+    std::optional<uint64_t> uefi_emulator::impl::next_timed_input() const
+    {
+        const auto timed = this->inputs_by_time();
+        return this->next_input_by_time < timed.size() ? timed[this->next_input_by_time].time : std::nullopt;
     }
 
     void uefi_emulator::impl::service_input(const uint64_t now)

@@ -59,6 +59,7 @@ enum
     RST = 4,
     ACK = 16,
     CARD_LINE = 17,
+    CARD_LINE_OF_OLD_CONTROLLERS = 10,
 };
 
 #define COMMAND_END      0x01000000U
@@ -176,7 +177,7 @@ static VOID check_configuration(VOID)
     const UINT32 port_size = configuration(0x18);
     configure(0x18, ports);
     check(configuration(0x08) >> 16 == 0x0200 && configuration(0x2C) == 0x001E8086 &&
-              (configuration(0x3C) & 0xFFFF) == 0x0100 + CARD_LINE && (configuration(0x04) & 7) == 7,
+              (configuration(0x3C) & 0xFFFF) == 0x0100 + CARD_LINE_OF_OLD_CONTROLLERS && (configuration(0x04) & 7) == 7,
           L"the card is an Ethernet controller that is turned on, with an interrupt pin and its line");
     check(memory_size == 0xFFFE0000 && port_size == 0xFFFFFFC1 && configuration(0x10) == memory && configuration(0x18) == ports,
           L"it has 128 KiB of registers in memory and 64 ports");

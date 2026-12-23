@@ -333,12 +333,12 @@ namespace sogen
         }
     }
 
-    std::optional<uint64_t> uefi_emulator::impl::next_packet_event(const std::span<const uint64_t> waited) const
+    std::optional<uint64_t> uefi_emulator::impl::next_packet_event(const std::span<const awaited> waited) const
     {
         constexpr uint64_t clock_unit = 100;
         const auto* device = this->driven_card();
         if (device == nullptr || this->packet_driver.memory == 0 ||
-            std::ranges::find(waited, this->packet_driver.packet_event) == waited.end())
+            std::ranges::find(waited, this->packet_driver.packet_event, &awaited::event) == waited.end())
         {
             return std::nullopt;
         }

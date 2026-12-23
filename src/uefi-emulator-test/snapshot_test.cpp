@@ -1,3 +1,4 @@
+#include "disk_builder.hpp"
 #include "secure_boot_steps.hpp"
 
 #include <uefi_archive.hpp>
@@ -235,7 +236,7 @@ namespace sogen::test
         // The program resets the machine several times. Of each start there are two states, its first and its last one, and
         // another machine goes on from each: from the first it comes to the last as the machine did, and from both it goes
         // through the starts that are left.
-        void expect_the_same_starts(uefi_settings settings, const size_t starts)
+        void expect_the_same_starts(uefi_settings settings, const size_t starts, const uint64_t between_states = 5'000)
         {
             const temporary_directory directory{"arctic-snapshot"};
             const temporary_directory partition{"arctic-snapshot-restart"};
@@ -245,22 +246,28 @@ namespace sogen::test
             constexpr uint64_t between_samples = 8'000;
             constexpr uint64_t stretch = 1'000;
             settings.sample_interval = between_samples;
-            for (uint64_t at = 5'000; at <= 1'000'000; at += 5'000)
+            for (uint64_t at = between_states; at <= 200 * between_states; at += between_states)
             {
                 settings.state_at.push_back(at);
             }
 
             std::vector<std::vector<state_of_run>> states(1);
             machine whole{settings, x86_processor::intel, [&](machine& own, uint64_t) {
+                              // Two states that are due at the same look are one.
                               auto& of_this_start = states.back();
+                              const auto file = directory.path() /
+                                                (std::to_string(states.size()) + "-" + std::to_string(of_this_start.size()) + ".state");
+                              own.firmware->save_state(file);
+                              const auto instructions = read_uefi_state_info(file).instructions;
+                              if (!of_this_start.empty() && of_this_start.back().at == instructions)
+                              {
+                                  return;
+                              }
                               if (of_this_start.size() == 2)
                               {
                                   of_this_start.pop_back();
                               }
-                              const auto file = directory.path() /
-                                                (std::to_string(states.size()) + "-" + std::to_string(of_this_start.size()) + ".state");
-                              own.firmware->save_state(file);
-                              of_this_start.push_back({.at = read_uefi_state_info(file).instructions, .file = file, .console_size = {}});
+                              of_this_start.push_back({.at = instructions, .file = file, .console_size = {}});
                           }};
             std::vector<size_t> consoles{0};
             run_all_starts(whole, [&] {
@@ -309,29 +316,40 @@ namespace sogen::test
             GTEST_SKIP() << "The EFI samples are not built";
         }
 
+        enum class network : uint8_t
+        {
+            none,
+            card,
+            start,
+            start_by_page,
+        };
+
         struct program
         {
             const char* image;
             uint64_t interval;
             size_t count;
-            bool network{};
-            bool from_page{};
+            network with{};
+            bool drives{};
         };
 
         const temporary_directory shared{"network-states"};
         write_network_files(shared.path());
-        const auto goes_on = [&shared](const program& entry, const x86_processor processor) {
+        const auto more_drives = make_drives(shared.path(), pattern(3000));
+        const auto goes_on = [&shared, &more_drives](const program& entry, const x86_processor processor) {
             places seen{};
             auto settings = settings_for_states(entry.image);
-            settings.network_files = entry.network ? shared.path() : std::filesystem::path{};
-            if (entry.from_page)
+            settings.network_files = entry.with != network::none ? shared.path() : std::filesystem::path{};
+            settings.drives = entry.drives ? more_drives : std::vector<uefi_drive>{};
+            if (entry.with == network::start || entry.with == network::start_by_page)
             {
                 const auto place = shared.path() / "boot" / entry.image;
                 create_directories(place.parent_path());
                 copy_file(settings.image, place, std::filesystem::copy_options::overwrite_existing);
                 settings.image = place;
                 settings.system_partition = shared.path();
-                settings.http_boot = true;
+                settings.network_boot = entry.with == network::start;
+                settings.http_boot = entry.with == network::start_by_page;
             }
             expect_the_same_run(std::move(settings), processor, entry.interval, entry.count, seen);
             EXPECT_GE(seen.all, 1U) << entry.image;
@@ -352,6 +370,8 @@ namespace sogen::test
                   program{.image = "efi-test-library.efi", .interval = 5'000, .count = 5},
                   program{.image = "efi-test-pci.efi", .interval = 5'000, .count = 5},
                   program{.image = "efi-test-pci-bus.efi", .interval = 40'000, .count = 5},
+                  program{.image = "efi-test-sata.efi", .interval = 150'000, .count = 30},
+                  program{.image = "efi-test-drives.efi", .interval = 2'000, .count = 20, .drives = true},
                   program{.image = "efi-test-adapter.efi", .interval = 300, .count = 5},
                   program{.image = "efi-test-text.efi", .interval = 10'000, .count = 5},
                   program{.image = "efi-test-tokens.efi", .interval = 5'000, .count = 5},
@@ -367,14 +387,18 @@ namespace sogen::test
                   program{.image = "efi-test-devices.efi", .interval = 400'000, .count = 10},
                   program{.image = "efi-test-interrupts.efi", .interval = 50'000, .count = 40},
                   program{.image = "efi-test-legacy.efi", .interval = 950'000, .count = 30},
+                  program{.image = "efi-test-pins.efi", .interval = 1'000, .count = 15},
                   program{.image = "efi-test-serial.efi", .interval = 30'000, .count = 30},
                   program{.image = "efi-test-app.efi", .interval = 120'000, .count = 35},
-                  program{.image = "efi-test-network.efi", .interval = 10'000, .count = 20, .network = true},
-                  program{.image = "efi-test-snp.efi", .interval = 2'000, .count = 20, .network = true},
-                  program{.image = "efi-test-pxe.efi", .interval = 2'000, .count = 20, .network = true},
-                  program{.image = "efi-test-sockets.efi", .interval = 3'000, .count = 25, .network = true},
-                  program{.image = "efi-test-managed.efi", .interval = 500, .count = 15, .network = true},
-                  program{.image = "efi-test-http-boot.efi", .interval = 100, .count = 10, .network = true, .from_page = true}})
+                  program{.image = "efi-test-moves.efi", .interval = 3'000, .count = 30, .with = network::card},
+                  program{.image = "efi-test-network.efi", .interval = 1'000, .count = 10, .with = network::card},
+                  program{.image = "efi-test-network.efi", .interval = 10'000, .count = 20, .with = network::card},
+                  program{.image = "efi-test-snp.efi", .interval = 2'000, .count = 20, .with = network::card},
+                  program{.image = "efi-test-pxe.efi", .interval = 2'000, .count = 20, .with = network::card},
+                  program{.image = "efi-test-pxe.efi", .interval = 2'000, .count = 20, .with = network::start},
+                  program{.image = "efi-test-sockets.efi", .interval = 3'000, .count = 25, .with = network::card},
+                  program{.image = "efi-test-managed.efi", .interval = 500, .count = 15, .with = network::card},
+                  program{.image = "efi-test-http-boot.efi", .interval = 100, .count = 10, .with = network::start_by_page}})
             {
                 goes_on(entry, processor);
                 ASSERT_FALSE(HasFailure());
@@ -401,6 +425,79 @@ namespace sogen::test
         {
             goes_on(entry, x86_processor::amd);
             ASSERT_FALSE(HasFailure());
+        }
+    }
+
+    TEST(SnapshotTest, ARunIsTheSameWithStatesAndWithout)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        struct program
+        {
+            const char* image;
+            uint64_t last;
+            uint64_t between;
+            std::vector<x86_processor> processors{x86_processor::intel, x86_processor::amd};
+            bool may_be_halted_there{};
+        };
+
+        const temporary_directory directory{"arctic-snapshot"};
+        const auto one = directory.path() / "one.state";
+        const auto many = directory.path() / "many.state";
+        for (const auto& entry :
+             {program{.image = "efi-test-snapshot.efi", .last = 100'000, .between = 1},
+              program{.image = "efi-test-timer.efi", .last = 50'000, .between = 1},
+              program{.image = "efi-test-devices.efi", .last = 600'000, .between = 7},
+              program{.image = "efi-test-power.efi", .last = 850, .between = 1},
+              program{.image = "efi-test-own-code.efi", .last = 10'000, .between = 1},
+              program{.image = "efi-test-callers.efi", .last = 12'000, .between = 1},
+              program{.image = "efi-test-vmx-waiting.efi",
+                      .last = 20'000,
+                      .between = 1,
+                      .processors = {x86_processor::intel},
+                      .may_be_halted_there = true},
+              program{.image = "efi-test-vmx-modes.efi", .last = 10'000, .between = 1, .processors = {x86_processor::intel}},
+              program{.image = "efi-test-svm-events.efi", .last = 10'000, .between = 1, .processors = {x86_processor::amd}},
+              program{.image = "efi-test-svm-avic.efi", .last = 10'000, .between = 1, .processors = {x86_processor::amd}}})
+        {
+            std::vector<uint64_t> places{};
+            for (uint64_t at = 1; at < entry.last; at += entry.between)
+            {
+                places.push_back(at);
+            }
+            places.push_back(entry.last);
+
+            for (const auto processor : entry.processors)
+            {
+                for (const auto poll_interval : {uint64_t{0}, uint64_t{1}})
+                {
+                    const auto run = [&](const std::filesystem::path& file, std::vector<uint64_t> state_at) {
+                        auto settings = settings_for_states(entry.image);
+                        settings.poll_interval = poll_interval;
+                        settings.state_at = std::move(state_at);
+                        size_t seen{};
+                        machine own{settings, processor, [&](const machine& saved, const uint64_t at) {
+                                        ++seen;
+                                        if (at == entry.last)
+                                        {
+                                            saved.firmware->save_state(file);
+                                            saved.firmware->stop();
+                                        }
+                                    }};
+                        own.firmware->start();
+                        EXPECT_EQ(seen, settings.state_at.size());
+                        return own.console;
+                    };
+                    const auto place = std::string{entry.image} + " " + std::to_string(poll_interval);
+                    ASSERT_EQ(run(many, places), run(one, {entry.last})) << place;
+                    ASSERT_EQ(difference(many, one), "") << place;
+                    const auto instructions = read_uefi_state_info(one).instructions;
+                    ASSERT_TRUE(instructions == entry.last || (entry.may_be_halted_there && instructions > entry.last)) << place;
+                }
+            }
         }
     }
 
@@ -438,7 +535,7 @@ namespace sogen::test
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
             places seen{};
-            for (const auto stretch : {uint64_t{1'000}, uint64_t{1'013}, uint64_t{1'127}})
+            for (const auto stretch : {uint64_t{1'000}, uint64_t{1'013}, uint64_t{1'031}, uint64_t{1'129}})
             {
                 auto settings = settings_for_states("efi-test-snapshot.efi");
                 settings.poll_interval = stretch;
@@ -663,6 +760,69 @@ namespace sogen::test
         EXPECT_NE(refused(told).find("other load options"), std::string::npos);
     }
 
+    TEST(SnapshotTest, AStateOfAnotherNetworkIsRefused)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        const temporary_directory directory{"arctic-snapshot"};
+        const auto state = directory.path() / "a.state";
+        const auto shared = directory.path() / "shared";
+        const auto others = directory.path() / "others";
+        const auto file = shared / "deep" / "a.txt";
+        write_file(file, {1, 2, 3});
+        write_file(others / "deep" / "a.txt", {1, 2, 3});
+        const auto time = last_write_time(file);
+        last_write_time(others / "deep" / "a.txt", time + std::chrono::seconds{2});
+        const auto answer = [&](const uefi_settings& settings) {
+            const machine next{settings};
+            return refusal(*next.firmware, state);
+        };
+
+        auto settings = settings_for_states("efi-test-snapshot.efi");
+        settings.network = true;
+        const auto with_a_card = settings;
+        save_a_state(state, with_a_card);
+        settings.network_files = shared;
+        EXPECT_EQ(answer(with_a_card), "taken");
+        EXPECT_NE(answer(settings).find("handed out no files"), std::string::npos);
+
+        save_a_state(state, settings);
+        EXPECT_EQ(answer(settings), "taken");
+        EXPECT_NE(answer(with_a_card).find("that of this one hands out none"), std::string::npos);
+        auto with_others = settings;
+        with_others.network_files = others;
+        EXPECT_NE(answer(with_others).find("were those of another directory"), std::string::npos);
+        last_write_time(others / "deep" / "a.txt", time);
+        EXPECT_EQ(answer(with_others), "taken") << "The same files at the same times in another place are the same";
+        const auto more = shared / "more.txt";
+        write_file(more, {});
+        EXPECT_NE(answer(settings).find("before something in it changed"), std::string::npos);
+        std::filesystem::rename(more, directory.path() / "more.txt");
+        EXPECT_EQ(answer(settings), "taken");
+        write_file(file, {1, 2, 3, 4});
+        last_write_time(file, time);
+        EXPECT_NE(answer(settings).find("before something in it changed"), std::string::npos);
+
+        settings.image = shared / "boot" / settings.image.filename();
+        std::filesystem::create_directories(settings.image.parent_path());
+        std::filesystem::copy_file(with_a_card.image, settings.image);
+        const auto from_the_disk = settings;
+        settings.network_boot = true;
+        save_a_state(state, settings);
+        EXPECT_EQ(read_uefi_state_info(state).network_image, "boot/efi-test-snapshot.efi");
+        EXPECT_EQ(answer(settings), "taken");
+        EXPECT_NE(answer(from_the_disk).find("by TFTP, with boot/efi-test-snapshot.efi, and this one from its disk"), std::string::npos);
+        auto by_page = settings;
+        by_page.http_boot = true;
+        EXPECT_NE(answer(by_page).find("and this one from the network, by HTTP"), std::string::npos);
+        auto from_its_own_directory = settings;
+        from_its_own_directory.network_files.clear();
+        EXPECT_NE(answer(from_its_own_directory).find("by TFTP, with efi-test-snapshot.efi"), std::string::npos);
+    }
+
     // The disk is made from the directory as it is when a machine is built.
     TEST(SnapshotTest, WhatARunWritesIsNotOnTheDiskOfAState)
     {
@@ -698,6 +858,13 @@ namespace sogen::test
         EXPECT_THROW(with_variables.firmware->save_state(outside.path() / "variables.state"), std::runtime_error);
         EXPECT_FALSE(std::filesystem::exists(beside));
         EXPECT_FALSE(std::filesystem::exists(outside.path() / "variables.state"));
+
+        // Nor is it among the files of the network.
+        settings.variable_file.clear();
+        settings.network_files = outside.path();
+        const machine with_a_network{settings};
+        EXPECT_THROW(with_a_network.firmware->save_state(outside.path() / "network.state"), std::runtime_error);
+        EXPECT_FALSE(std::filesystem::exists(outside.path() / "network.state"));
     }
 
     TEST(SnapshotTest, TheDiskHasWhatIsInItsDirectory)
@@ -723,6 +890,38 @@ namespace sogen::test
         EXPECT_FALSE(on_disk(top / "a.state"));
         settings.disk_image = directory.path() / "a.disk";
         EXPECT_FALSE(on_disk(boot / "a.state"));
+    }
+
+    TEST(SnapshotTest, TheNetworkHasWhatIsInItsDirectory)
+    {
+        const temporary_directory directory{"arctic-snapshot"};
+        const auto boot = directory.path() / "partition" / "EFI" / "Boot";
+        const auto shared = directory.path() / "shared";
+        std::filesystem::create_directories(boot);
+        std::filesystem::create_directories(shared);
+        uefi_settings settings{.image = boot / "bootx64.efi"};
+        const auto on_network = [&](const std::filesystem::path& file) { return is_on_uefi_network(settings, file); };
+        EXPECT_FALSE(on_network(boot / "a.state"));
+        settings.network = true;
+        EXPECT_FALSE(on_network(boot / "a.state"));
+
+        settings.network_files = shared / "";
+        EXPECT_TRUE(on_network(shared / "a.state"));
+        EXPECT_TRUE(on_network(shared / "not there" / "a.state"));
+        EXPECT_FALSE(on_network(boot / "a.state"));
+        EXPECT_FALSE(on_network(directory.path() / "a.state"));
+        EXPECT_FALSE(on_network({}));
+
+        // A machine that starts from there without a directory has the image's own.
+        settings.network_files.clear();
+        for (auto* starts : {&settings.network_boot, &settings.http_boot})
+        {
+            *starts = true;
+            EXPECT_TRUE(on_network(boot / "a.state"));
+            EXPECT_FALSE(on_network(boot.parent_path() / "a.state"));
+            EXPECT_FALSE(on_network(shared / "a.state"));
+            *starts = false;
+        }
     }
 
     TEST(SnapshotTest, FilesHaveNamesOfAnyScript)
@@ -753,6 +952,18 @@ namespace sogen::test
         EXPECT_EQ(refusal(*next.firmware, state), "taken");
         next.firmware->start();
         EXPECT_EQ(next.firmware->exit_status(), uefi::status{uefi::success}) << next.console;
+
+        auto on_network = settings;
+        on_network.network_boot = true;
+        save_a_state(state, on_network);
+        EXPECT_EQ(read_uefi_state_info(state).network_image, (std::string{letters.begin(), letters.end()}));
+        machine started{on_network};
+        EXPECT_EQ(refusal(*started.firmware, state), "taken");
+        started.firmware->start();
+        machine whole{on_network};
+        whole.firmware->start();
+        EXPECT_EQ(end_of(started), end_of(whole));
+        EXPECT_TRUE(whole.console.ends_with(started.console)) << started.console;
 
         std::filesystem::resize_file(state, std::filesystem::file_size(state) / 2);
         const machine other{settings};
@@ -808,11 +1019,16 @@ namespace sogen::test
         EXPECT_GE(parts.size(), 20U);
         for (const auto& name : parts)
         {
-            EXPECT_NE(refused(name, lost).find(name), std::string::npos) << name;
+            // The name in it is still that of this build, which is no other one.
+            const auto expect_refusal = [&](const std::string& reason) {
+                EXPECT_NE(reason.find(name), std::string::npos) << reason;
+                EXPECT_TRUE(name == parts.front() || reason.find("another build") == std::string::npos) << reason;
+            };
+            expect_refusal(refused(name, lost));
             if (!name.starts_with("the memory at "))
             {
-                EXPECT_NE(refused(name, longer).find(name), std::string::npos) << name;
-                EXPECT_NE(refused(name, made_of_others).find(name), std::string::npos) << name;
+                expect_refusal(refused(name, longer));
+                expect_refusal(refused(name, made_of_others));
             }
         }
     }
@@ -956,6 +1172,120 @@ namespace sogen::test
         // There is nothing left to save of a program that is over.
         EXPECT_FALSE(last.firmware->can_go_on());
         EXPECT_THROW(last.firmware->save_state(end), std::runtime_error);
+    }
+
+    // The state lies in the middle of a stretch of the run, which was measured without the input.
+    TEST(SnapshotTest, AnInputBehindAStateComesWhenItWouldHaveWithoutOne)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        const temporary_directory directory{"arctic-snapshot"};
+        const auto file = directory.path() / "a.state";
+        const auto later = directory.path() / "later.state";
+        const auto later_of_next = directory.path() / "later-of-next.state";
+        const auto run = [](const uefi_settings& settings, const std::filesystem::path& to, const std::filesystem::path& from = {}) {
+            machine own{settings, x86_processor::intel, [&](machine& saved, uint64_t) {
+                            saved.firmware->save_state(to);
+                            saved.firmware->stop();
+                        }};
+            if (!from.empty())
+            {
+                own.firmware->load_state(from);
+            }
+            own.firmware->start();
+        };
+
+        using kind = uefi_input::kind;
+        for (const auto& input :
+             {uefi_input{.at = 26'500, .what = kind::key_down, .keys = "y"}, uefi_input{.at = 20'001, .what = kind::key_down, .keys = "y"},
+              uefi_input{.time = 60'000, .what = kind::key_down, .keys = "y"}})
+        {
+            auto settings = settings_for_states("efi-test-snapshot.efi");
+            settings.poll_interval = 0;
+            // Another one far off, for time that is counted in both runs.
+            settings.input = {{.time = 1'000'000'000'000, .what = kind::key_down, .keys = "z"}};
+            settings.state_at = {20'000};
+            run(settings, file);
+            settings.input.push_back(input);
+            settings.state_at = {90'000};
+            run(settings, later);
+            run(settings, later_of_next, file);
+            EXPECT_EQ(difference(later_of_next, later), "") << input.at;
+        }
+    }
+
+    // An input whose time comes soon after a stretch has begun waits for the end of that, and a state in between has it.
+    TEST(SnapshotTest, AnInputThatWaitsIsInAState)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        const temporary_directory directory{"arctic-snapshot"};
+        const auto later = directory.path() / "later.state";
+        const auto later_of_next = directory.path() / "later-of-next.state";
+        auto settings = settings_for_states("efi-test-snapshot.efi");
+        settings.input = {parse_uefi_input("1000s press z")};
+        std::vector<std::filesystem::path> states{};
+        for (uint64_t at = 5'300; at < 15'000; at += 1'300)
+        {
+            settings.input.push_back({.at = at, .what = uefi_input::kind::wheel, .x = 1});
+            settings.state_at.push_back(at);
+        }
+        constexpr uint64_t last = 40'000;
+        settings.state_at.push_back(last);
+        machine whole{settings, x86_processor::intel, [&](machine& own, const uint64_t at) {
+                          if (at == last)
+                          {
+                              own.firmware->save_state(later);
+                              own.firmware->stop();
+                              return;
+                          }
+                          states.push_back(directory.path() / (std::to_string(at) + ".state"));
+                          own.firmware->save_state(states.back());
+                      }};
+        whole.firmware->start();
+        ASSERT_EQ(states.size(), 8U);
+
+        settings.state_at = {last};
+        auto of_the_state = settings;
+        for (size_t i = 0; i < states.size(); ++i)
+        {
+            // The inputs up to the state need not be given again.
+            of_the_state.input.erase(of_the_state.input.begin() + 1);
+            for (const auto& given : {settings, of_the_state})
+            {
+                machine next{given, x86_processor::intel, [&](machine& own, uint64_t) {
+                                 own.firmware->save_state(later_of_next);
+                                 own.firmware->stop();
+                             }};
+                next.firmware->load_state(states[i]);
+                next.firmware->start();
+                EXPECT_EQ(difference(later_of_next, later), "") << i << " " << given.input.size();
+            }
+        }
+    }
+
+    // The end of a program lies in a stretch of the run, however long that is, and is not at its end.
+    TEST(SnapshotTest, AProgramHasRunForTheInstructionsItTook)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        auto settings = settings_for_states("efi-test-moves.efi");
+        machine in_short_stretches{settings};
+        in_short_stretches.firmware->start();
+        settings.poll_interval = 0;
+        machine in_long_ones{settings};
+        in_long_ones.firmware->start();
+        EXPECT_EQ(in_long_ones.console, in_short_stretches.console);
+        EXPECT_EQ(in_long_ones.firmware->executed_instructions(), in_short_stretches.firmware->executed_instructions());
     }
 
     TEST(SnapshotTest, AMachineThatStoppedAtAWatchedPlaceGoesOn)
@@ -1188,5 +1518,20 @@ namespace sogen::test
         auto settings = settings_for_states("efi-test-capsule.efi");
         settings.load_options = u"warm";
         expect_the_same_starts(std::move(settings), 3);
+    }
+
+    // What is on a disk as partitions, and with that what the firmware has handles and files of, changes from start to start.
+    TEST(SnapshotTest, AStateHasThePartitionsOfItsStart)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        const temporary_directory directory{"arctic-snapshot-drives"};
+        auto settings = settings_for_states("efi-test-install.efi");
+        settings.drives = make_drives(directory.path(), read_whole(settings.image));
+        settings.drives.pop_back();
+        expect_the_same_starts(std::move(settings), 3, 1'000);
     }
 }

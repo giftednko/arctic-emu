@@ -47,6 +47,8 @@ extern EFI_GUID g_binding_id;
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded);
 // An answer: a line that begins with PASS or FAIL and says what was asked.
 VOID check(BOOLEAN condition, const CHAR16* text);
+// While a timer is set, the time stamps of this machine go by the instructions, one a nanosecond. The timer is to be closed.
+EFI_EVENT begin_time(VOID);
 // The root of the volume the program was started from, or NULL.
 EFI_FILE_PROTOCOL* open_own_volume(EFI_LOADED_IMAGE_PROTOCOL* loaded);
 // The program's own file as an image of another subsystem, in memory of the pool, or NULL.

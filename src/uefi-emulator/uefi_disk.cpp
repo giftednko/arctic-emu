@@ -1,4 +1,5 @@
 #include "uefi_disk.hpp"
+#include "uefi_archive.hpp"
 #include "uefi_disk_files.hpp"
 #include "uefi_fingerprint.hpp"
 #include "uefi_internal.hpp"
@@ -301,8 +302,8 @@ namespace sogen::uefi
 
     void virtual_disk::find_partitions()
     {
-        this->partitions_ = read_partitions(
-            this->sectors_, [this](const uint64_t sector, const std::span<std::byte> data) { return this->read(sector, data); });
+        const auto read = [this](const uint64_t sector, const std::span<std::byte> data) { return this->read(sector, data); };
+        this->partitions_ = this->is_cd() ? read_boot_catalog(this->sectors_, read) : read_partitions(this->sectors_, read);
         const auto system = std::ranges::find_if(this->partitions_, &partition::is_system);
         this->system_ = system != this->partitions_.end() ? static_cast<size_t>(system - this->partitions_.begin()) : 0;
     }
@@ -428,7 +429,13 @@ namespace sogen::uefi
         return partition_sectors;
     }
 
-    virtual_disk::virtual_disk(const std::filesystem::path& image)
+    virtual_disk::virtual_disk(const uint64_t sectors)
+        : sectors_(sectors)
+    {
+    }
+
+    virtual_disk::virtual_disk(const std::filesystem::path& image, const medium kind)
+        : kind_(kind)
     {
         const auto layout = is_virtual_disk_file(image) ? read_virtual_disk_file(image) : layout_of_sectors(image);
         this->sectors_ = layout.sectors;
@@ -442,11 +449,6 @@ namespace sogen::uefi
             this->files_.emplace_hint(this->files_.end(), sector, file_extent{.host = hosts.at(file), .size = size, .offset = offset});
         }
         this->find_partitions();
-        if (this->partitions_.empty())
-        {
-            throw std::runtime_error("The disk in " + utf8_path_string(image) +
-                                     " has no partition: neither a partition table nor the boot catalog of a CD says where one is");
-        }
     }
 
     bool virtual_disk::read_sector(const uint64_t sector, const std::span<std::byte> data) const
@@ -458,6 +460,10 @@ namespace sogen::uefi
         }
 
         std::ranges::fill(data, std::byte{});
+        if (this->is_discarded(sector))
+        {
+            return true;
+        }
         if (auto made = this->made_.upper_bound(sector); made != this->made_.begin())
         {
             --made;
@@ -505,19 +511,18 @@ namespace sogen::uefi
 
         for (uint64_t i = 0; i < count;)
         {
-            // The sectors of a file are read from the host in one go, up to the next one that was written to.
+            // The sectors of a file are read from the host in one go, up to the next one that is no longer the file's.
             const auto current = sector + i;
             auto file = this->files_.upper_bound(current);
-            const auto written = this->written_.lower_bound(current);
-            const auto unwritten = written == this->written_.end() ? count - i : std::min(count - i, written->first - current);
-            if (unwritten != 0 && file != this->files_.begin())
+            const auto untouched = this->untouched_from(current, count - i);
+            if (untouched != 0 && file != this->files_.begin())
             {
                 --file;
                 const auto offset = (current - file->first) * sector_bytes;
                 if (offset < file->second.size)
                 {
                     const auto file_sectors = (file->second.size - offset + sector_bytes - 1) / sector_bytes;
-                    const auto run = std::min(unwritten, file_sectors);
+                    const auto run = std::min(untouched, file_sectors);
                     const auto target = data.subspan(static_cast<size_t>(i * sector_bytes), static_cast<size_t>(run * sector_bytes));
                     std::ranges::fill(target, std::byte{});
                     if (!read_host(*file->second.host, file->second.offset + offset,
@@ -543,6 +548,7 @@ namespace sogen::uefi
     uint64_t virtual_disk::fingerprint() const
     {
         class fingerprint result{};
+        result.add(static_cast<uint8_t>(this->kind_));
         result.add(this->sectors_);
         for (const auto& [sector, made] : this->made_)
         {
@@ -597,6 +603,9 @@ namespace sogen::uefi
             buffer.write(first);
             buffer.write_vector(run);
         }
+        archive::write(buffer, this->discarded_);
+        archive::write(buffer, this->partitions_);
+        archive::write(buffer, this->system_);
     }
 
     void virtual_disk::deserialize(utils::buffer_deserializer& buffer)
@@ -612,6 +621,9 @@ namespace sogen::uefi
                 throw std::runtime_error("The disk has no such sectors as were written to it");
             }
         }
+        archive::read(buffer, this->discarded_);
+        archive::read(buffer, this->partitions_);
+        archive::read(buffer, this->system_);
     }
 
     std::vector<std::string_view> virtual_disk::owners_of(const uint64_t sector, const uint64_t count) const
@@ -636,7 +648,7 @@ namespace sogen::uefi
     bool virtual_disk::write(const uint64_t sector, const std::span<const std::byte> data)
     {
         const auto count = data.size() / sector_bytes;
-        if (data.size() % sector_bytes != 0 || sector > this->sectors_ || count > this->sectors_ - sector)
+        if (this->is_cd() || data.size() % sector_bytes != 0 || sector > this->sectors_ || count > this->sectors_ - sector)
         {
             return false;
         }
@@ -647,6 +659,48 @@ namespace sogen::uefi
             this->written_[sector + i].assign(part.begin(), part.end());
         }
         return true;
+    }
+
+    void virtual_disk::discard(const uint64_t sector, const uint64_t count)
+    {
+        auto first = sector;
+        auto end = sector + count;
+        this->written_.erase(this->written_.lower_bound(first), this->written_.lower_bound(end));
+
+        // Those it touches become one with it.
+        auto next = this->discarded_.upper_bound(end);
+        while (next != this->discarded_.begin() && std::prev(next)->second >= first)
+        {
+            const auto touched = std::prev(next);
+            first = std::min(first, touched->first);
+            end = std::max(end, touched->second);
+            next = this->discarded_.erase(touched);
+        }
+        this->discarded_[first] = end;
+    }
+
+    bool virtual_disk::is_discarded(const uint64_t sector) const
+    {
+        const auto behind = this->discarded_.upper_bound(sector);
+        return behind != this->discarded_.begin() && sector < std::prev(behind)->second;
+    }
+
+    uint64_t virtual_disk::untouched_from(const uint64_t sector, const uint64_t most) const
+    {
+        if (this->is_discarded(sector))
+        {
+            return 0;
+        }
+        auto end = sector + most;
+        if (const auto written = this->written_.lower_bound(sector); written != this->written_.end())
+        {
+            end = std::min(end, written->first);
+        }
+        if (const auto discarded = this->discarded_.upper_bound(sector); discarded != this->discarded_.end())
+        {
+            end = std::min(end, discarded->first);
+        }
+        return end - sector;
     }
 }
 

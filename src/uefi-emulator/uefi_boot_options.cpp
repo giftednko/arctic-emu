@@ -31,6 +31,17 @@ namespace sogen
             return key_of(name);
         }
 
+        size_t last_node_of(const std::span<const std::byte> nodes)
+        {
+            size_t last{};
+            for (size_t place = 0; place < nodes.size();)
+            {
+                last = place;
+                place += std::to_integer<size_t>(nodes[place + 2]) | std::to_integer<size_t>(nodes[place + 3]) << 8;
+            }
+            return last;
+        }
+
         // The nodes of a path that somebody stored, without its end, or nothing for what is no path.
         std::optional<std::span<const std::byte>> nodes_of(const std::span<const std::byte> path)
         {
@@ -47,6 +58,39 @@ namespace sogen
                     break;
                 }
                 place += length;
+            }
+            return std::nullopt;
+        }
+
+        // What a path names of the files of a partition: the nodes behind it, none where the path leads to the partition or to its disk and
+        // no further, and nothing where it leads elsewhere.
+        std::optional<std::span<const std::byte>> file_on(const std::span<const std::byte> nodes, const std::span<const std::byte> device)
+        {
+            constexpr std::array file_node{std::byte{uefi::device_path::type_media}, std::byte{uefi::device_path::subtype_file_path}};
+            constexpr std::array drive_node{std::byte{uefi::device_path::type_media}, std::byte{uefi::device_path::subtype_hard_drive}};
+            const auto begins_with = [](const std::span<const std::byte> whole, const std::span<const std::byte> part) {
+                return whole.size() >= part.size() && std::ranges::equal(whole.first(part.size()), part);
+            };
+            if (begins_with(nodes, file_node))
+            {
+                return nodes;
+            }
+            if (begins_with(nodes, device))
+            {
+                return nodes.subspan(device.size());
+            }
+
+            const auto partition = device.subspan(last_node_of(device));
+            if (std::ranges::equal(nodes, device.first(device.size() - partition.size())))
+            {
+                return nodes.last(0);
+            }
+            // The node of a partition has its signature and the kinds of the table and of the signature at its end.
+            constexpr size_t signature_place = 24;
+            if (begins_with(nodes, drive_node) && begins_with(partition, drive_node) && nodes.size() >= partition.size() &&
+                std::ranges::equal(nodes.first(partition.size()).subspan(signature_place), partition.subspan(signature_place)))
+            {
+                return nodes.subspan(partition.size());
             }
             return std::nullopt;
         }
@@ -129,46 +173,33 @@ namespace sogen
         return data;
     }
 
-    std::optional<uefi_emulator::impl::image_origin> uefi_emulator::impl::origin_of(const std::span<const std::byte> path) const
+    std::vector<uefi_emulator::impl::image_origin> uefi_emulator::impl::origins_of(const std::span<const std::byte> path) const
     {
         const auto nodes = nodes_of(path);
         if (!nodes || nodes->empty())
         {
-            return std::nullopt;
+            return {};
         }
 
-        const auto device = this->read_device_path(*this->find_protocol(this->boot_device, uefi::guids::device_path));
-        image_origin origin{.device = this->boot_device, .device_part = device.size()};
-        const auto put = [&](std::span<const std::byte> file) {
-            const auto of_the_drive = uefi::file_path_node(uefi::file_of_a_drive);
-            if (file.empty())
+        std::vector<image_origin> origins{};
+        for (const auto& own : this->file_systems)
+        {
+            const auto device = this->read_device_path(*this->find_protocol(own.handle, uefi::guids::device_path));
+            const auto file = file_on(*nodes, device);
+            if (!file)
             {
-                file = of_the_drive;
+                continue;
             }
-            origin.path = device;
-            origin.path->insert(origin.path->end(), file.begin(), file.end());
-            return file_of(origin).empty() ? std::nullopt : std::optional{origin};
-        };
-        constexpr std::array file_node{std::byte{4}, std::byte{4}};
-        if (std::ranges::equal(nodes->first(file_node.size()), file_node))
-        {
-            return put(*nodes);
+            image_origin origin{.device = own.handle, .path = device, .device_part = device.size()};
+            const auto of_the_drive = uefi::file_path_node(uefi::file_of_a_drive);
+            const auto behind = file->empty() ? std::span<const std::byte>{of_the_drive} : *file;
+            origin.path->insert(origin.path->end(), behind.begin(), behind.end());
+            if (!file_of(origin).empty())
+            {
+                origins.push_back(std::move(origin));
+            }
         }
-        if (nodes->size() >= device.size() && std::ranges::equal(nodes->first(device.size()), device))
-        {
-            return put(nodes->subspan(device.size()));
-        }
-
-        // The node of a partition has its signature and the kinds of the table and of the signature at its end.
-        constexpr size_t partition_node_size = 42;
-        constexpr size_t signature_place = 24;
-        const auto own_node = std::span{device}.last(partition_node_size);
-        if (nodes->size() >= partition_node_size && std::ranges::equal(nodes->first(4), own_node.first(4)) &&
-            std::ranges::equal(nodes->first(partition_node_size).subspan(signature_place), own_node.subspan(signature_place)))
-        {
-            return put(nodes->subspan(partition_node_size));
-        }
-        return std::nullopt;
+        return origins;
     }
 
     // What loads the image of a machine that starts from the network.
@@ -186,43 +217,78 @@ namespace sogen
                 : this->first_image_origin();
         const auto file = file_of(given);
         const auto leads_there = [&](const uefi::load_option& option) {
-            const auto nodes = nodes_of(option.path);
-            const auto origin = from_network ? std::nullopt : this->origin_of(option.path);
-            return from_network ? nodes && std::ranges::equal(*nodes, *given.path) : origin && uefi::same_name(file_of(*origin), file);
-        };
-
-        std::optional<uint16_t> number{};
-        std::optional<uint16_t> free{};
-        for (uint32_t i = 0; i <= std::numeric_limits<uint16_t>::max() && !number; ++i)
-        {
-            const auto candidate = static_cast<uint16_t>(i);
-            const auto found = this->variables.find(key_of_option(candidate));
-            if (found == this->variables.end())
+            if (from_network)
             {
-                free = free.value_or(candidate);
-                continue;
+                const auto nodes = nodes_of(option.path);
+                return nodes && std::ranges::equal(*nodes, *given.path);
             }
-            const auto option = uefi::read_load_option(found->second.data);
+            return std::ranges::any_of(this->origins_of(option.path), [&](const image_origin& origin) {
+                return origin.device == given.device && uefi::same_name(file_of(origin), file);
+            });
+        };
+        for (const auto number : this->boot_options())
+        {
+            const auto option = this->option_at(number, option_kind::boot);
             if (option && leads_there(*option))
             {
-                number = candidate;
+                return number;
             }
         }
-        if (!number)
+
+        auto path = *given.path;
+        path.insert(path.end(), end_of_path.begin(), end_of_path.end());
+        return this->add_boot_option({.attributes = uefi::load_option::active,
+                                      .description = from_network ? u"The network" : file.substr(file.rfind(u'\\') + 1),
+                                      .path = std::move(path)});
+    }
+
+    std::vector<uint16_t> uefi_emulator::impl::boot_options() const
+    {
+        std::vector<uint16_t> numbers{};
+        for (uint32_t i = 0; i <= std::numeric_limits<uint16_t>::max(); ++i)
         {
-            // A firmware makes an option of every device it can start from, and puts it behind the others.
-            number = free.value();
-            auto path = *given.path;
-            path.insert(path.end(), end_of_path.begin(), end_of_path.end());
-            this->variables[key_of_option(*number)] = {
-                .attributes = stored,
-                .data = uefi::write_load_option({.attributes = uefi::load_option::active,
-                                                 .description = from_network ? u"The network" : file.substr(file.rfind(u'\\') + 1),
-                                                 .path = std::move(path)}),
-            };
-            append(this->variables.try_emplace(key_of(u"BootOrder"), uefi::variable{.attributes = stored}).first->second.data, *number);
+            const auto number = static_cast<uint16_t>(i);
+            if (this->variables.contains(key_of_option(number)))
+            {
+                numbers.push_back(number);
+            }
         }
-        return *number;
+        return numbers;
+    }
+
+    uint16_t uefi_emulator::impl::add_boot_option(const uefi::load_option& option)
+    {
+        uint16_t number{};
+        while (this->variables.contains(key_of_option(number)))
+        {
+            ++number;
+        }
+        this->variables[key_of_option(number)] = {.attributes = stored, .data = uefi::write_load_option(option)};
+        append(this->variables.try_emplace(key_of(u"BootOrder"), uefi::variable{.attributes = stored}).first->second.data, number);
+        return number;
+    }
+
+    void uefi_emulator::impl::offer_drives()
+    {
+        const auto known = this->boot_options();
+        for (const auto& own : this->file_systems)
+        {
+            const auto leads_there = [&](const uint16_t number) {
+                const auto option = this->option_at(number, option_kind::boot);
+                return option && std::ranges::any_of(this->origins_of(option->path),
+                                                     [&](const image_origin& origin) { return origin.device == own.handle; });
+            };
+            if (own.place.port == 0 || !this->read_file_of(own, uefi::file_of_a_drive) || std::ranges::any_of(known, leads_there))
+            {
+                continue;
+            }
+            auto path = this->read_device_path(*this->find_protocol(own.handle, uefi::guids::device_path));
+            path.insert(path.end(), end_of_path.begin(), end_of_path.end());
+            const auto name = this->name_of_disk(own.place.port);
+            this->add_boot_option({.attributes = uefi::load_option::active,
+                                   .description = std::u16string{name.begin(), name.end()},
+                                   .path = std::move(path)});
+        }
     }
 
     void uefi_emulator::impl::start_given_image()
@@ -340,9 +406,9 @@ namespace sogen
 
         const auto description = uefi::to_utf8(option->description);
         const auto reconnects = this->manager.kind == option_kind::driver && (option->attributes & uefi::load_option::force_reconnect) != 0;
-        const auto origin = this->origin_of(option->path);
+        const auto origins = this->origins_of(option->path);
         const auto nodes = nodes_of(option->path);
-        if (!origin && nodes)
+        if (origins.empty() && nodes)
         {
             boot_entry entry{.name = description,
                              .origin = {.path = std::vector<std::byte>{nodes->begin(), nodes->end()}},
@@ -361,17 +427,29 @@ namespace sogen
                 return true;
             }
         }
-        const auto file = origin ? file_of(*origin) : std::u16string{};
-        const auto data = origin ? this->read_boot_file(file.starts_with(u'\\') ? file : u"\\" + file) : std::nullopt;
+
+        image_origin origin{};
+        std::u16string file{};
+        std::optional<std::vector<std::byte>> data{};
+        for (const auto& candidate : origins)
+        {
+            origin = candidate;
+            file = file_of(candidate);
+            data = this->read_file_of(*this->file_system_at(candidate.device), file.starts_with(u'\\') ? file : u"\\" + file);
+            if (data)
+            {
+                break;
+            }
+        }
         if (!data)
         {
-            this->log.info("UEFI: %s, %s, does not lead to an image on the partition the machine starts from\n", name.c_str(),
+            this->log.info("UEFI: %s, %s, does not lead to an image on a partition the firmware reads\n", name.c_str(),
                            description.c_str());
             return false;
         }
 
         const auto status = this->start_boot_entry({.name = uefi::to_utf8(file.substr(file.rfind(u'\\') + 1)),
-                                                    .origin = *origin,
+                                                    .origin = origin,
                                                     .load_options = option->data,
                                                     .reconnects = reconnects},
                                                    *data);

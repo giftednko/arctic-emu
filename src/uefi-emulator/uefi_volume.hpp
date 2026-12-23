@@ -60,7 +60,7 @@ namespace sogen::uefi
         status reason{};
     };
 
-    // The files of the partition the firmware started from. What cannot be done is thrown as a volume_error.
+    // The files of a partition. What cannot be done is thrown as a volume_error.
     class file_volume
     {
       public:
@@ -92,8 +92,11 @@ namespace sogen::uefi
 
     // The directory of the host itself, to read from: for a partition whose file system the firmware has no driver of.
     std::unique_ptr<file_volume> make_host_volume(std::filesystem::path directory);
-    // The FAT32 volume on the partition of a disk. Null when there is another file system on it.
-    std::unique_ptr<file_volume> make_fat_volume(virtual_disk& disk);
+    // Whether a partition that begins with this sector has a FAT file system.
+    bool is_fat_volume(std::span<const std::byte> boot_sector);
+    // That of the sectors of a disk from one on, as its boot sector describes it.
+    std::unique_ptr<file_volume> make_fat_volume(virtual_disk& disk, uint64_t first_sector, uint64_t sectors,
+                                                 std::span<const std::byte> boot_sector);
 
     // Where a path leads from a file or directory on, by the rules of the firmware's driver: the file, or where only its
     // last name is not there, not_found with the directory and the name it would have.

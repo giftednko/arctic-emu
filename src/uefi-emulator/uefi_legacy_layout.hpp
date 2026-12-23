@@ -141,6 +141,23 @@ namespace sogen::uefi
         constexpr uint8_t firmware_slave_base = 0x70;
     }
 
+    // The ways of the chipset's eight pins PIRQA to PIRQH, which the interrupt pins of the PCI functions are wired to (Intel I/O
+    // Controller Hub 9, 5.8.6 and 13.1). Each is a line of its own of the I/O APIC, and a register of the bridge to the old devices
+    // leads it to a line of the old interrupt controllers, or to none.
+    namespace pin_routes
+    {
+        constexpr uint32_t first_line_of_io_apic = 16;
+        constexpr std::array<uint8_t, 8> registers{0x60, 0x61, 0x62, 0x63, 0x68, 0x69, 0x6A, 0x6B};
+        constexpr uint8_t leads_nowhere = 0x80;
+        constexpr uint8_t line = 0x0F;
+        constexpr uint8_t writable = leads_nowhere | line;
+        // The lines a register can name, a bit for each: 3 to 7, 9 to 12, 14 and 15. And those of them that are nobody's here.
+        constexpr uint16_t possible_lines = 0xDEF8;
+        constexpr uint16_t free_lines = 0xCCE8;
+        // Where the firmware leads the pins, in turn.
+        constexpr std::array<uint8_t, 2> firmware_lines{11, 10};
+    }
+
     namespace pit
     {
         constexpr uint16_t first_port = 0x40;

@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -103,7 +104,7 @@ namespace sogen::test
         }
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
-            expect_all_passed(run_image("efi-test-serial.efi", false, {}, processor), 22);
+            expect_all_passed(run_image("efi-test-serial.efi", false, {}, processor), 23);
         }
     }
 
@@ -203,7 +204,8 @@ namespace sogen::test
             GTEST_SKIP() << "The EFI samples are not built";
         }
         const auto name = "arctic-serial-test-" + std::to_string(GetCurrentProcessId());
-        auto settings = settings_with(open_serial_line("pipe:" + name), u"echo");
+        const std::shared_ptr<uefi_serial_line> line = open_serial_line("pipe:" + name);
+        auto settings = settings_with(line, u"echo");
         settings.real_time = true;
         EXPECT_THROW(open_serial_line("pipe:" + name), std::runtime_error) << "A pipe has one machine at its end";
 
@@ -221,6 +223,13 @@ namespace sogen::test
                 heard.append(piece.data(), moved);
             }
         }};
+        // What the machine sends before somebody is there is lost.
+        const auto patient_until = std::chrono::steady_clock::now() + std::chrono::minutes{1};
+        while (!line->is_connected() && std::chrono::steady_clock::now() < patient_until)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        EXPECT_TRUE(line->is_connected());
         const auto run = run_firmware(std::move(settings));
         client.join();
         expect_all_passed(run, 1);

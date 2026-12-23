@@ -34,6 +34,10 @@ namespace sogen
             std::string load_options{};
             std::filesystem::path disk_image{};
             std::filesystem::path disk_source{};
+            std::filesystem::path cd{};
+            std::vector<std::filesystem::path> added_disks{};
+            std::vector<uint64_t> new_disks{};
+            std::vector<std::filesystem::path> added_disk_images{};
             std::filesystem::path screen_image{};
             uint64_t screen_interval{};
             std::filesystem::path memory_image{};
@@ -147,28 +151,35 @@ namespace sogen
 
         // The disk as it is, with what the program wrote to it. What cannot be read of it - sectors of a file of the host
         // that is not handed out - is zeros in the file; the number of these sectors comes back.
-        uint64_t write_disk(output_file& file, const uefi_emulator& firmware)
+        uint64_t write_disk(output_file& file, const uefi_emulator& firmware, const size_t drive)
         {
             constexpr size_t sector_size = 512;
             std::vector<std::byte> sectors(0x100000);
             uint64_t unreadable{};
-            for (uint64_t sector = 0; sector < firmware.disk_sectors();)
+            for (uint64_t sector = 0; sector < firmware.disk_sectors(drive);)
             {
-                const auto count = std::min<uint64_t>(sectors.size() / sector_size, firmware.disk_sectors() - sector);
+                const auto count = std::min<uint64_t>(sectors.size() / sector_size, firmware.disk_sectors(drive) - sector);
                 const auto part = std::span{sectors}.first(static_cast<size_t>(count * sector_size));
-                if (!firmware.read_disk(sector, part))
+                if (!firmware.read_disk(sector, part, drive))
                 {
                     for (uint64_t i = 0; i < count; ++i)
                     {
                         const auto single = part.subspan(static_cast<size_t>(i * sector_size), sector_size);
-                        if (!firmware.read_disk(sector + i, single))
+                        if (!firmware.read_disk(sector + i, single, drive))
                         {
                             std::ranges::fill(single, std::byte{});
                             ++unreadable;
                         }
                     }
                 }
-                file.write(part);
+                if (std::ranges::all_of(part, [](const std::byte value) { return value == std::byte{}; }))
+                {
+                    file.write_zeros(part.size());
+                }
+                else
+                {
+                    file.write(part);
+                }
                 sector += count;
             }
             return unreadable;
@@ -237,9 +248,9 @@ namespace sogen
                 }
                 options.disk_source = std::exchange(options.image, {});
             }
-            if (options.image.empty() && options.disk_source.empty())
+            if (options.image.empty() && options.disk_source.empty() && options.cd.empty())
             {
-                throw std::runtime_error("There is nothing to start: name an EFI image or a disk");
+                throw std::runtime_error("There is nothing to start: name an EFI image, a disk or a CD");
             }
             if (options.loaded_state.empty())
             {
@@ -259,6 +270,11 @@ namespace sogen
             options.data_partition |= state.data_partition;
             options.ntfs |= state.ntfs;
             options.network |= state.network;
+            if (!options.network_boot && !options.http_boot)
+            {
+                options.http_boot = state.http_boot;
+                options.network_boot = !state.network_image.empty();
+            }
             options.disk_free_megabytes = options.disk_free_megabytes != 0 ? options.disk_free_megabytes : state.disk_free_megabytes;
             if (options.display.empty())
             {
@@ -296,11 +312,16 @@ namespace sogen
             }};
             for (const auto& [option, file] : files)
             {
-                if (is_on_uefi_disk(settings, file))
+                const auto on_disk = is_on_uefi_disk(settings, file);
+                if (on_disk || is_on_uefi_network(settings, file))
                 {
                     throw std::runtime_error("The file of " + std::string{option} + ", " + utf8_path_string(file) +
-                                             ", is in the directory the machine's disk is made from. It would be on the disk, and a "
-                                             "state fits no other disk than its own: the file has to be in another directory");
+                                             ", is in the directory " +
+                                             (on_disk ? "the machine's disk is made from. It would be on the disk, and a state fits no "
+                                                        "other disk than its own"
+                                                      : "whose files the machine's network hands out. It would be one of them, and a "
+                                                        "state fits no other files than its own") +
+                                             ": the file has to be in another directory");
                 }
             }
         }
@@ -316,8 +337,69 @@ namespace sogen
             {
                 return "since the program is over, and there is nothing to go on with";
             }
-            return std::string{firmware.can_go_on() ? "since the run" : "since the program"} + " was over before the " +
-                   std::to_string(save_state_at) + " instructions of --save-state-at";
+            const auto place = std::to_string(save_state_at) + " instructions of --save-state-at";
+            const auto executed = firmware.executed_instructions();
+            if (executed < save_state_at)
+            {
+                return std::string{firmware.can_go_on() ? "since the run" : "since the program"} + " was over before the " + place;
+            }
+            return "since a machine is not saved while its processor stands halted or the firmware does work that calls the program, as "
+                   "it was at the " +
+                   place + ", and the program was over, after " + std::to_string(executed) + " instructions, before that was";
+        }
+
+        // The drives beside the disk, on the ports of the controller behind it: the disks that are there already, the new ones, and the
+        // CD, which the machine starts from where it is given nothing else to.
+        void add_drives(uefi_settings& settings, const cli_options& options)
+        {
+            for (const auto& image : options.added_disks)
+            {
+                settings.drives.push_back({.image = image});
+            }
+            for (const auto megabytes : options.new_disks)
+            {
+                settings.drives.push_back({.megabytes = megabytes});
+            }
+            if (options.added_disk_images.size() > settings.drives.size())
+            {
+                throw std::runtime_error("--dump-added-disk is given more often than there are disks of --add-disk and --new-disk");
+            }
+            std::error_code error{};
+            for (size_t i = 0; i < options.added_disk_images.size() && i < options.added_disks.size(); ++i)
+            {
+                if (std::filesystem::equivalent(options.added_disks[i], options.added_disk_images[i], error))
+                {
+                    throw std::runtime_error("--dump-added-disk takes another file than the one --add-disk serves");
+                }
+            }
+            if (options.cd.empty())
+            {
+                return;
+            }
+            if (!settings.image.empty() || !settings.disk_image.empty())
+            {
+                settings.drives.push_back({.image = options.cd, .is_cd = true});
+                return;
+            }
+            if (!options.disk_image.empty())
+            {
+                throw std::runtime_error("--dump-disk writes out the disk the machine starts from, and here it starts from a CD: a disk "
+                                         "of --new-disk or --add-disk is written out by --dump-added-disk");
+            }
+            settings.disk_image = options.cd;
+            settings.disk_is_cd = true;
+        }
+
+        // Writes a disk of the machine to its file, and says whether all of it is there.
+        bool finish_disk(output_file& file, const uefi_emulator& firmware, const size_t drive)
+        {
+            const auto unreadable = write_disk(file, firmware, drive);
+            if (unreadable != 0)
+            {
+                fprintf(stderr, "%" PRIu64 " sectors of the disk could not be read from the files of the host, and are zeros in %s\n",
+                        unreadable, utf8_path_string(file.path()).c_str());
+            }
+            return finish_output(file) && unreadable == 0;
         }
 
         int run(const cli_options& given)
@@ -358,6 +440,7 @@ namespace sogen
                 }
                 settings.disk_image = options.disk_source;
             }
+            add_drives(settings, options);
             settings.instruction_limit = options.instruction_limit;
             settings.sample_interval = options.sample_interval;
             settings.watch_after = options.watch_after;
@@ -538,6 +621,11 @@ namespace sogen
                 const output_file place{options.saved_state};
             }
             auto disk_image = open_output(options.disk_image);
+            std::vector<std::unique_ptr<output_file>> added_disk_images{};
+            for (const auto& file : options.added_disk_images)
+            {
+                added_disk_images.push_back(open_output(file));
+            }
             auto memory_image = open_output(options.memory_image);
             auto screen_image = open_output(options.screen_image);
 
@@ -564,7 +652,8 @@ namespace sogen
                 prepare(*machine);
                 machine->start();
             }
-            if (!options.saved_state.empty() && options.save_state_at == 0 && machine->can_go_on())
+            const auto is_due = machine->executed_instructions() >= options.save_state_at;
+            if (!options.saved_state.empty() && saved.empty() && is_due && machine->can_go_on())
             {
                 save(*machine);
             }
@@ -577,13 +666,11 @@ namespace sogen
             bool complete = true;
             if (disk_image)
             {
-                const auto unreadable = write_disk(*disk_image, firmware);
-                if (unreadable != 0)
-                {
-                    fprintf(stderr, "%" PRIu64 " sectors of the disk could not be read from the files of the host, and are zeros in %s\n",
-                            unreadable, utf8_path_string(options.disk_image).c_str());
-                }
-                complete = finish_output(*disk_image) && unreadable == 0;
+                complete = finish_disk(*disk_image, firmware, 0);
+            }
+            for (size_t i = 0; i < added_disk_images.size(); ++i)
+            {
+                complete = finish_disk(*added_disk_images[i], firmware, i + 1) && complete;
             }
             if (screen_image)
             {
@@ -713,6 +800,18 @@ namespace sogen
         app.add_option("--disk", options.disk_source,
                        "Serve this disk image, as --dump-disk wrote it or of another machine, in place of a disk made from the "
                        "directory; without an EFI image the machine starts what the disk is started by");
+        app.add_option("--cdrom", options.cd,
+                       "Put the CD or DVD in this file (.iso) into a CD drive; without an EFI image and a disk the machine starts from it")
+            ->check(CLI::ExistingFile);
+        app.add_option("--add-disk", options.added_disks,
+                       "Give the machine another disk, out of a disk image as --disk takes it; may be given more than once")
+            ->check(CLI::ExistingFile);
+        app.add_option("--new-disk", options.new_disks,
+                       "Give the machine an empty disk of so many MiB, to install a system on; may be given more than once")
+            ->check(CLI::Range(uint64_t{1}, uint64_t{0x200000}));
+        app.add_option("--dump-added-disk", options.added_disk_images,
+                       "Write the first disk of --add-disk and --new-disk to a file when the program is over, and where this is given "
+                       "again, the next one");
         app.add_option("--disk-free", options.disk_free_megabytes,
                        "More free space on the partition, in MiB, for a system that lives there and writes")
             ->check(CLI::Range(uint64_t{0}, uint64_t{65536}));

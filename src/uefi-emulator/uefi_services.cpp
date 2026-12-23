@@ -85,23 +85,25 @@ namespace sogen
             return map;
         }
 
-        // The ranges of the runtime services in the map a system hands over, with the addresses it has for them.
+        // The ranges of the runtime services in the map a system hands over, with the addresses it has for them, in the order of
+        // where they are. Where the map has one twice the first counts.
         std::vector<impl::moved_range> read_address_map(const impl& firmware, const uint64_t map, const uint64_t count, const uint64_t size)
         {
             namespace descriptor = uefi::memory_descriptor;
-            std::vector<impl::moved_range> ranges{};
-            for (uint64_t i = 0; i < count; ++i)
+            std::map<uint64_t, impl::moved_range> ranges{};
+            for (uint64_t i = 0; i < std::min(count, firmware.ram_top / size); ++i)
             {
                 const auto entry = map + i * size;
                 if ((firmware.read<uint64_t>(entry + descriptor::attribute) & uefi::memory_runtime) != 0)
                 {
-                    ranges.push_back({.start = firmware.read<uint64_t>(entry + descriptor::physical_start),
-                                      .size = firmware.read<uint64_t>(entry + descriptor::number_of_pages) * uefi::page_size,
-                                      .moved_to = firmware.read<uint64_t>(entry + descriptor::virtual_start)});
+                    const impl::moved_range range{.start = firmware.read<uint64_t>(entry + descriptor::physical_start),
+                                                  .size = firmware.read<uint64_t>(entry + descriptor::number_of_pages) * uefi::page_size,
+                                                  .moved_to = firmware.read<uint64_t>(entry + descriptor::virtual_start)};
+                    ranges.try_emplace(range.start, range);
                 }
             }
-            std::ranges::sort(ranges, {}, &impl::moved_range::start);
-            return ranges;
+            const auto in_order = ranges | std::views::values;
+            return {in_order.begin(), in_order.end()};
         }
 
         // Whether ranges in the order of their addresses leave nothing of a stretch out.
@@ -140,7 +142,8 @@ namespace sogen
         }
 
         // Work on a stretch of the program's memory with a buffer of the host's: the work gets the part of the buffer to use, and
-        // how much of the stretch is done. A program can name any size, so the buffer has one of its own.
+        // how much of the stretch is done. A program can name any size, and have page tables that lead to the same memory again and
+        // again, so the buffer has a size of its own.
         template <typename Work>
         void in_pieces(const uint64_t size, const std::byte content, const Work& work)
         {
@@ -157,11 +160,43 @@ namespace sogen
         std::vector<std::byte> read_bytes(const impl& firmware, const uint64_t address, const uint64_t size)
         {
             std::vector<std::byte> bytes{};
+            bytes.reserve(static_cast<size_t>(size));
             in_pieces(size, {}, [&](const std::span<std::byte> piece, const uint64_t done) {
                 firmware.read_memory(address + done, piece.data(), piece.size());
                 bytes.insert(bytes.end(), piece.begin(), piece.end());
             });
             return bytes;
+        }
+
+        // Both ends can lie in one another: what is read is not written yet.
+        void copy_bytes(impl& firmware, const uint64_t to, const uint64_t from, const uint64_t size)
+        {
+            const auto from_behind = to - from < size;
+            in_pieces(size, {}, [&](const std::span<std::byte> piece, const uint64_t done) {
+                const auto place = from_behind ? size - done - piece.size() : done;
+                firmware.read_memory(from + place, piece.data(), piece.size());
+                firmware.write_memory(to + place, piece.data(), piece.size());
+            });
+        }
+
+        // The drivers in a list that ends with no handle, each once, for as long as the list can be without going round in the
+        // memory.
+        std::vector<uint64_t> read_drivers(const impl& firmware, const uint64_t list)
+        {
+            std::vector<uint64_t> drivers{};
+            for (uint64_t done = 0; list != 0 && done < firmware.ram_top; done += sizeof(uint64_t))
+            {
+                const auto driver = firmware.read<uint64_t>(list + done);
+                if (driver == 0)
+                {
+                    break;
+                }
+                if (firmware.find_protocol(driver, uefi::guids::driver_binding) && std::ranges::find(drivers, driver) == drivers.end())
+                {
+                    drivers.push_back(driver);
+                }
+            }
+            return drivers;
         }
 
         // The texts of the file nodes a path consists of, or nothing if it has others.
@@ -235,6 +270,16 @@ namespace sogen
             }
             return {};
         }
+    }
+
+    uint32_t uefi_emulator::impl::checksum(const uint64_t address, const uint64_t size) const
+    {
+        uint32_t sum{};
+        in_pieces(size, {}, [&](const std::span<std::byte> piece, const uint64_t done) {
+            this->read_memory(address + done, piece.data(), piece.size());
+            sum = uefi::crc32(piece, sum);
+        });
+        return sum;
     }
 
     void uefi_emulator::impl::start_watchdog(const uint64_t seconds, const uint64_t code, std::string text)
@@ -369,14 +414,14 @@ namespace sogen
                 then(std::nullopt, origin);
                 return;
             }
-            if (*file_system != this->boot_file_system ||
-                this->read<uint64_t>(*file_system + uefi::file_system::open_volume) != this->boot_open_volume)
+            const auto* own = this->file_system_at(*file_system);
+            if (!own || this->read<uint64_t>(*file_system + uefi::file_system::open_volume) != this->volume_service)
             {
                 this->fetch_from_file_system(*file_system, std::move(*names), pass_on());
                 return;
             }
 
-            then(this->read_boot_file(u"\\" + joined(*names)), origin);
+            then(this->read_file_of(*own, u"\\" + joined(*names)), origin);
             return;
         }
 
@@ -593,15 +638,15 @@ namespace sogen
             this->service_input(this->machine_time());
             this->read_console_keys();
             this->look_for_packets();
-            for (size_t i = 0; i < waited.size(); ++i)
+            for (const auto& [event, place] : waited)
             {
-                const auto entry = this->events.find(waited[i]);
+                const auto entry = this->events.find(event);
                 const auto valid = entry != this->events.end() && (entry->second.type & uefi::evt_notify_signal) == 0;
                 if (!valid || std::exchange(entry->second.signaled, false))
                 {
                     if (asked.index != 0)
                     {
-                        this->write<uint64_t>(asked.index, i);
+                        this->write<uint64_t>(asked.index, place);
                     }
                     then.emplace_back(answer{valid ? uefi::success : uefi::invalid_parameter});
                     this->run_notifications(std::move(then));
@@ -609,12 +654,12 @@ namespace sogen
                 }
             }
 
-            const auto is_asked = [this](const uint64_t handle) { return (this->events.at(handle).type & uefi::evt_notify_wait) != 0; };
+            const auto is_asked = [this](const awaited& one) { return (this->events.at(one.event).type & uefi::evt_notify_wait) != 0; };
             const auto asks = std::ranges::any_of(waited, is_asked);
             if (asks && !std::exchange(asked.polled, true))
             {
                 std::ranges::for_each(waited | std::views::filter(is_asked),
-                                      [this](const uint64_t handle) { this->queue_notification(handle); });
+                                      [this](const awaited& one) { this->queue_notification(one.event); });
             }
             if (this->has_due_notification())
             {
@@ -931,15 +976,22 @@ namespace sogen
                 return uefi::invalid_parameter;
             }
 
-            // An event that cannot be waited for ends the wait, so those behind it are not looked at.
-            std::vector<uint64_t> waited{};
+            // An event that cannot be waited for ends the wait, so those behind it are not looked at. Neither is what the list has
+            // behind as many as there is memory for: it goes round in it.
+            std::vector<awaited> waited{};
+            std::set<uint64_t> named{};
+            const auto length = std::min(count, this->ram_top / sizeof(uint64_t));
             const auto can_be_waited_for = [this](const uint64_t handle) {
                 const auto entry = this->events.find(handle);
                 return entry != this->events.end() && (entry->second.type & uefi::evt_notify_signal) == 0;
             };
-            while (waited.size() < count && (waited.empty() || can_be_waited_for(waited.back())))
+            for (uint64_t place = 0; place < length && (waited.empty() || can_be_waited_for(waited.back().event)); ++place)
             {
-                waited.push_back(this->read<uint64_t>(list + waited.size() * sizeof(uint64_t)));
+                const auto event = this->read<uint64_t>(list + place * sizeof(uint64_t));
+                if (named.insert(event).second)
+                {
+                    waited.push_back({.event = event, .place = place});
+                }
             }
             c.deferred = true;
             this->wait_for_event(wait{.waited = std::move(waited), .index = index, .caller = c.caller()}, {});
@@ -1090,12 +1142,7 @@ namespace sogen
         };
 
         handlers["ConnectController"] = [this](call& c) {
-            std::vector<uint64_t> preferred{};
-            for (auto place = c.arg(1); place != 0 && this->read<uint64_t>(place) != 0; place += sizeof(uint64_t))
-            {
-                preferred.push_back(this->read<uint64_t>(place));
-            }
-            return this->run_task(c, this->connect_controller(c.arg(0), std::move(preferred), c.arg(2), c.arg<uint8_t>(3) != 0));
+            return this->run_task(c, this->connect_controller(c.arg(0), read_drivers(*this, c.arg(1)), c.arg(2), c.arg<uint8_t>(3) != 0));
         };
         handlers["DisconnectController"] = [this](call& c) {
             return this->run_task(c, this->disconnect_controller(c.arg(0), c.arg(1), c.arg(2)));
@@ -1346,6 +1393,10 @@ namespace sogen
                 {
                     return uefi::load_error;
                 }
+                if (c.arg(4) > this->ram_top)
+                {
+                    return uefi::out_of_resources;
+                }
                 if (const auto device = path != 0 ? this->locate_device(uefi::guids::device_path, *origin.path) : std::nullopt)
                 {
                     std::tie(origin.device, origin.device_part) = *device;
@@ -1409,13 +1460,14 @@ namespace sogen
             }
             if (c.arg(2) != 0 && c.arg(3) != 0)
             {
-                const auto data = read_bytes(*this, c.arg(3), c.arg(2));
-                leaving->exit_data = this->allocate_pool(uefi::boot_services_data, data.size());
-                if (leaving->exit_data != 0)
+                const auto copy = this->allocate_pool(uefi::boot_services_data, c.arg(2));
+                if (copy == 0)
                 {
-                    this->write_memory(leaving->exit_data, data.data(), data.size());
-                    leaving->exit_data_size = data.size();
+                    return uefi::out_of_resources;
                 }
+                copy_bytes(*this, copy, c.arg(3), c.arg(2));
+                leaving->exit_data = copy;
+                leaving->exit_data_size = c.arg(2);
             }
 
             // The image's entry point comes to its end here, whatever it had called.
@@ -1493,8 +1545,12 @@ namespace sogen
             }
             auto handle = install ? this->read<uint64_t>(c.arg(0)) : c.arg(0);
 
-            std::vector<std::pair<uefi::guid, uint64_t>> wanted{};
-            for (size_t index = 1; c.arg(index) != 0; index += 2)
+            // A handle has a protocol once: where one comes again, nothing behind it changes that the list is refused.
+            protocol_list wanted{};
+            const auto is_again = [&wanted](const protocol_list::const_iterator entry) {
+                return std::any_of(wanted.cbegin(), entry, [&](const auto& other) { return other.first == entry->first; });
+            };
+            for (size_t index = 1; c.arg(index) != 0 && (wanted.empty() || !is_again(std::prev(wanted.cend()))); index += 2)
             {
                 wanted.emplace_back(this->read<uefi::guid>(c.arg(index)), c.arg(index + 1));
             }
@@ -1502,10 +1558,9 @@ namespace sogen
             // All of them or none.
             if (!install)
             {
-                for (auto entry = wanted.begin(); entry != wanted.end(); ++entry)
+                for (auto entry = wanted.cbegin(); entry != wanted.cend(); ++entry)
                 {
-                    const auto twice = std::any_of(wanted.begin(), entry, [&](const auto& other) { return other.first == entry->first; });
-                    if (twice || this->find_protocol(handle, entry->first) != entry->second)
+                    if (is_again(entry) || this->find_protocol(handle, entry->first) != entry->second)
                     {
                         return uefi::invalid_parameter;
                     }
@@ -1556,25 +1611,12 @@ namespace sogen
             {
                 return uefi::invalid_parameter;
             }
-            uint32_t sum{};
-            in_pieces(c.arg(1), {}, [&](const std::span<std::byte> piece, const uint64_t done) {
-                this->read_memory(c.arg(0) + done, piece.data(), piece.size());
-                sum = uefi::crc32(piece, sum);
-            });
-            this->write<uint32_t>(c.arg(2), sum);
+            this->write<uint32_t>(c.arg(2), this->checksum(c.arg(0), c.arg(1)));
             return uefi::success;
         };
 
         handlers["CopyMem"] = [this](call& c) {
-            const auto to = c.arg(0);
-            const auto from = c.arg(1);
-            const auto size = c.arg(2);
-            const auto from_behind = to - from < size;
-            in_pieces(size, {}, [&](const std::span<std::byte> piece, const uint64_t done) {
-                const auto place = from_behind ? size - done - piece.size() : done;
-                this->read_memory(from + place, piece.data(), piece.size());
-                this->write_memory(to + place, piece.data(), piece.size());
-            });
+            copy_bytes(*this, c.arg(0), c.arg(1), c.arg(2));
             return uefi::success;
         };
 

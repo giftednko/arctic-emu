@@ -2,6 +2,10 @@
 
 #include "bytes_builder.hpp"
 
+#include <uefi_emulator.hpp>
+
+#include <filesystem>
+
 // Disks as other machines write them, made by the specifications of the tables a disk has of its partitions and of the FAT
 // volumes on them.
 
@@ -23,4 +27,8 @@ namespace sogen::test
 
     // A disk with other data first and then the volume, which is the partition a machine starts from.
     bytes make_disk(table kind, const bytes& volume);
+
+    // The drives efi-test-drives.efi asks about, out of files made in a directory: a disk with a boot record, an empty one of 8 MiB,
+    // and a CD.
+    std::vector<uefi_drive> make_drives(const std::filesystem::path& directory, const bytes& program);
 }

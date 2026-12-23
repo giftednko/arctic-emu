@@ -5,6 +5,7 @@ that put themselves in front of a boot loader - in an emulated UEFI firmware:
 
 ```
 arctic.exe [--esp <directory>] [--data-partition] [--ntfs] [--disk-free <MiB>] [--disk <file>]
+           [--add-disk <file>] [--new-disk <MiB>] [--dump-added-disk <file>] [--cdrom <file>]
            [--processor intel|amd] [--network-card] [--network-files <directory>] [--network-boot] [--http-boot]
            [--serial <where>] [--serial-console]
            [--secure-boot] [--secure-boot-keys <directory>]
@@ -56,6 +57,24 @@ first is damaged; in the boot record's own four entries; or in the boot catalog 
 machines with EFI. The partition is read as FAT12, FAT16 or FAT32, whichever it is by the number of its clusters. A
 disk without partitions, a partition without a FAT file system and one without that program are each refused with
 what is missing. The machine has it as a drive with sectors of 512 bytes on its SATA controller, not as a CD.
+
+A CD is what `--cdrom <file>` makes of it: a DVD drive with the medium in it, blocks of 2048 bytes, and nothing that writes to
+it. Where that is all the machine is given it starts from it, by the boot catalog, whatever else the file has for a stick.
+Beside an EFI image or a disk it is a further drive. Further disks are there by `--add-disk <file>`, for any file `--disk`
+takes, and by `--new-disk <MiB>`, which makes an empty one, as a system wants that is to be installed:
+
+```
+arctic.exe --cdrom <file>.iso --new-disk 20480 --dump-added-disk installed.img
+```
+
+Both can be given more than once, up to five drives beside the one the machine starts from. They are on the ports of the
+controller behind it: the disks of `--add-disk` in their order, the new ones, and the CD. `--dump-added-disk` writes the first
+of these disks to a file when the program is over, and given again the next one. Of a disk that is written out the parts with
+nothing but zeros take no room on the host, where its file system can leave them out.
+
+The firmware finds the partitions of every one of them, and the files of those that are FAT. A drive with `\EFI\BOOT\BOOTX64.EFI`
+on one is a boot option of its own, behind the others. A table of partitions that a program writes counts from the machine's next
+start on, so a system that installs itself on the empty disk and restarts the machine is started from there.
 
 The file is the disk itself, sector for sector, or one a virtual machine keeps its disk in: a VHD or a VHDX of Hyper-V
 and Windows, a VMDK of VMware, a VDI of VirtualBox or a QCOW2 of QEMU, of a fixed size or one that grows with what is
@@ -211,10 +230,11 @@ the order of its variable, and gives each image the data of its option:
 
 Before each image of the last two kinds the events of `EFI_EVENT_GROUP_READY_TO_BOOT` are signalled, and then those of
 `EFI_EVENT_GROUP_AFTER_READY_TO_BOOT`. An option may name its image by the whole path, by one that begins with the
-partition, by the file alone, or by the drive alone, which stands for `\EFI\BOOT\BOOTX64.EFI`. An option with the path
-of a device that has `LoadFile`, as the network card has, starts what that loads.
+partition, by the file alone, which is one of the partition the machine starts from, or by the drive or the partition alone, which
+stands for `\EFI\BOOT\BOOTX64.EFI`. A path that begins with the partition is looked for on every disk, by the partition's
+signature. An option with the path of a device that has `LoadFile`, as the network card has, starts what that loads.
 
-An option that leads to no image on the partition, that secure boot refuses or that returns with an error is followed
+An option that leads to no image, that secure boot refuses or that returns with an error is followed
 by the next one, and a boot option that returns without an error ends the run; behind the last one the run ends with
 what the last image returned. The image of the command line is the exception: one that cannot be started at all is an
 error of the run. Each image has five minutes of the machine's time to stop the watchdog.
@@ -231,7 +251,10 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   count). The groups of events are signalled that are the firmware's to signal: before and at the exit from the boot
   services, at a change of the memory map, for a new configuration table and before a reset. A service has the
   statuses the specification gives it, also `EFI_OUT_OF_RESOURCES` on a machine whose memory is used up, and what is
-  closed, uninstalled or unloaded gives its memory back.
+  closed, uninstalled or unloaded gives its memory back. Page tables of a program can lead to one page from any number
+  of addresses, so that a size or a list it names has no end: `LoadImage` and `Exit` answer `EFI_OUT_OF_RESOURCES` to
+  more than the machine has memory, a list is read as far as it could be long in that memory, and neither takes more
+  of the host.
 - An image of the firmware's own, which has the services in it: the parent of the images its boot manager starts, and
   the agent that has open what `HandleProtocol` gives out.
 - A watchdog, which a program has five minutes to stop, as a boot option has, and which it can set itself. When it is
@@ -242,13 +265,18 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   platform, of a family of drivers and of the bus, and the version of the driver binding) and stops them again
   (`DisconnectController`, an open that wants the protocol alone, a protocol that is taken away or replaced). A
   protocol whose driver does not let go of it stays. What an image installed while it ran is connected when it is over.
+  The children of a controller are connected however deep they lie, and each of them once, also one that has several
+  parents or is among its own descendants. `DisconnectController` answers as the specification has it, where EDK II
+  says `EFI_NOT_FOUND`: `EFI_SUCCESS` for a driver that does not manage the controller, and `EFI_DEVICE_ERROR` where
+  the drivers could not be stopped.
   The devices of the firmware's own have no driver binding: their protocols are there from the start.
 - The runtime services: the time of the host, or the one a program sets, variables (`GetVariable`,
   `GetNextVariableName`, `SetVariable`, `QueryVariableInfo`), `SetVirtualAddressMap`, which moves the services, their
   tables and the addresses in the images of runtime drivers to where the system has them - unless the map leaves out
   memory of the runtime services (`EFI_NO_MAPPING`) or has an address for memory there is not (`EFI_NOT_FOUND`), and
   then nothing has changed -, and `ResetSystem`, which ends the run and hands on what the program said of it. A
-  configuration table tells a system which runtime services there are: all but the wakeup time.
+  configuration table tells a system which runtime services there are: all of them, the wakeup time as far away as the
+  alarm of the real-time clock can be.
 - Capsules (`UpdateCapsule`, `QueryCapsuleCapabilities`) that a system leaves for itself over a warm reset
   (`CAPSULE_FLAGS_POPULATE_SYSTEM_TABLE`), up to 16 MiB of them, from the blocks their list names. With `--restarts` the
   machine that starts again has them in memory of the runtime services, under the identifier of each kind in the
@@ -270,9 +298,9 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   a character, with shift, Ctrl and the locks, or the scan code of a cursor or function key; the extended input
   beside it tells which of those keys are held, has them as keys of their own if asked to, and calls the functions
   registered for a key), the simple pointer on the same handle, which is the machine's mouse with its two buttons and
-  its wheel, and on the boot device a device path
-  (`PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)/HD(1,GPT,...)`) and the simple file system. The firmware leaves the
-  mouse alone until a program asks for the pointer.
+  its wheel, and on every partition of a disk a device path
+  (`PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)/HD(1,GPT,...)`), Block I/O and Disk I/O, the GUID of its type where the table
+  has one, and the simple file system if it is FAT. The firmware leaves the mouse alone until a program asks for the pointer.
 - Files, through the file protocol: read, made, written, cut off, renamed, moved, given attributes and deleted,
   each by its long or its short name, with the volume's label and free space. A file that is written is on the
   disk's sectors at once, and sectors that are written are in the file. A disk of `--disk` whose partition is not
@@ -338,12 +366,14 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   the keyboard controller and the old devices, the clock's place for the century, and no VGA. The
   namespace has `\_SB.PCI0`: a PCI bus (`PNP0A03`) with what it has for its devices (`_CRS`) - the bus numbers, the
   ports, and the memory between the machine's own and the APICs (`0x80000000` to `0xFEBFFFFF`) but for the
-  bus's own configuration space in it - and with where the interrupt pins of its functions lead (`_PRT`), the SATA controller's to line 16 of the I/O APIC; and below
-  the bus the keyboard (`PNP0303`, with the two ports of the keyboard controller and line 1), the mouse (`PNP0F13`,
-  with line 12), the interrupt controllers (`PNP0000`), the interval timer (`PNP0100`), the speaker (`PNP0800`), the
-  clock (`PNP0B00`), the serial port (`PNP0501`), the event timer (`PNP0103`) and what belongs to the board
-  (`PNP0C02`): its ports, those of the power management, the registers of the APICs, and the PCI bus's configuration
-  space. `\_S5` is the state the
+  bus's own configuration space in it - and with where the interrupt pins of its functions lead (`_PRT`): to lines of
+  the I/O APIC for a system that says so through the method `\_PIC`, and else to devices that stand for the old
+  interrupt controllers' lines; and below the bus the bridge to the old devices with those eight (`LNKA` to `LNKH`,
+  `PNP0C0F`), whose methods tell, choose and cut off the line of a pin, the keyboard (`PNP0303`, with the two ports of
+  the keyboard controller and line 1), the mouse (`PNP0F13`, with line 12), the interrupt controllers (`PNP0000`), the
+  interval timer (`PNP0100`), the speaker (`PNP0800`), the clock (`PNP0B00`), the serial port (`PNP0501`), the event
+  timer (`PNP0103`) and what belongs to the board (`PNP0C02`): its ports, those of the power management, the registers
+  of the APICs, and the PCI bus's configuration space. `\_S5` is the state the
   machine is off in, and `\_SB.CPU0` the processor (`ACPI0007`), which has no states of rest but the one of `HLT`.
 - The interrupt hardware of a PC, where a PC has it: the local APIC of the processor at `0xFEE00000`, with its timer
   in the one-shot, the periodic and the deadline mode; an I/O APIC of 24 lines at `0xFEC00000`; and a high precision
@@ -371,16 +401,22 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   milliseconds, and it interrupts on line 8 for its alarm, behind an update and 2 to 8192 times a second. It is the
   one clock of the machine: `GetTime` reads it, `SetTime` sets it, the time of a file is its time, and the wakeup time
   of the runtime services is its alarm, which can be no further away than the day of the month and the time of the day
-  say. The alarm is an event of ACPI's fixed hardware too. The memory has what a firmware leaves there - the memory's
+  say. One that has come is told of with its time until register C is read. The alarm is an event of ACPI's fixed
+  hardware too, one each time the clock raises its line. The memory has what a firmware leaves there - the memory's
   sizes, the equipment, a sum over them, no reason for a shutdown -, its battery is good, and it lasts over a reset.
   The bit that masks the non-maskable interrupt at port `0x70` is kept; the machine has nothing it would keep away.
 - The pair of old interrupt controllers (8259A, at `0x20` and `0xA0`, with the registers for edges and levels at
   `0x4D0`): initialized by their four words, with masks, requests and what is in service to be read, the ways to end
   an interrupt - any, one that is named, by itself, with the priorities turned -, the special mask, the poll, and the
   vector of line 7 for a request that has gone. Every line of the PC's old bus leads to them and to the I/O APIC at
-  the same time. What they ask for reaches the processor through the first local interrupt of its APIC, which the
-  firmware leaves open for them (virtual wire), or through line 0 of the I/O APIC. The firmware leaves all their lines
-  masked, at the vectors from 0x68.
+  the same time. The interrupt pins of the PCI functions, which have the lines from 16 of the I/O APIC, lead to them
+  through the registers `0x60` to `0x63` and `0x68` to `0x6B` of the bridge to the old devices (`PIRQA` to `PIRQH`):
+  to line 11 or 10 as the firmware leaves them, which take levels, to another where a system writes it there, or to
+  none. The register for the interrupt line in a function's configuration space names that line. What they ask for
+  reaches the processor through the first local interrupt of its APIC, which the firmware leaves open for them
+  (virtual wire), or through line 0 of the I/O APIC. An edge on a line that is masked is among their requests and
+  comes when the line is opened; at the I/O APIC it is lost. The firmware leaves all their lines masked, at the
+  vectors from 0x68.
 - The interval timer (8254, at `0x40` to `0x43`): three counters of 1.193182 MHz in all six modes, in binary or in
   decimal digits, by halves, latched and with their status. The first interrupts on line 0, the second is the refresh
   of the memory that the toggling bit of port `0x61` shows, and the third has its gate and its output there and is the
@@ -419,19 +455,30 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   third (`0xFEBE0000`) the few registers of Bochs' display interface - the size of the picture, the length of its lines,
   and the part of the memory that is shown - and the 128 bytes the display tells of itself. The firmware sets it to its own
   modes; a system with a driver for it, as Linux has, sets any other.
-- The SATA controller is one of AHCI (1.3.1) with six ports, and the disk on its first port is the firmware's
-  disk: what a program reads through the controller's registers is what Block I/O reads, and a sector written the
-  one way is there the other way. The disk says what it is (`ARCTIC DISK`), takes addresses of 48 bits and queued
-  commands, and has the commands the driver of a system gives a disk: IDENTIFY DEVICE; reads and writes by DMA,
-  sector by sector, and queued; verification, the flushes of its cache, SET FEATURES and the power commands. A
-  command it does not have it aborts, and the port takes no other until its engine was stopped and started. The
-  controller interrupts through its pin A, as a level on line 16 of the I/O APIC that it holds until its status
-  is taken back, or, once a system has turned that on in its configuration space, by a message to the local APIC for
-  everything new. Its power management turns it off, which leaves its registers unanswered, and on again as it was; and
-  the link to the disk is reset, turned off and limited in its speed by the port's control register.
+- The SATA controller is one of AHCI (1.3.1) with six ports, and the disk on its first port is the one the firmware
+  starts from: what a program reads through the controller's registers is what Block I/O reads, and a sector written
+  the one way is there the other way. A command takes the machine's time: twenty microseconds, and what its data takes
+  on a link of 600 MB/s. The disk says what it is (`ARCTIC DISK`) and what it is set to, takes addresses of 48 bits
+  and up to 32 commands at a time, and has the commands of ACS-3 the driver of a system gives a disk: reads and writes
+  by DMA, sector by sector, in blocks and queued; verification, the flushes of its cache, its buffer, SET FEATURES and
+  the power commands, behind which it stands by or sleeps; its health (SMART) with the sectors that were read and
+  written; its logs, among them the one with the error of a queued command; and DATA SET MANAGEMENT, by which a system
+  gives sectors back (TRIM): they read as zeros from then on, and take no memory of the host. A command it does not
+  have it aborts, and the port takes no other until its engine was stopped and started; after a queued command has
+  failed the disk wants its log to be read first. A mistake in the list of memory for the data is an error of the
+  port, and not of the disk. The controller interrupts through its pin A, as a level on line 16 of the I/O APIC, and
+  line 11 of the old controllers, that it holds until its status is taken back, or, once a system has turned that on
+  in its configuration space, by a message to the local APIC for everything new. Its power management turns it off,
+  which leaves its registers unanswered, and on again as it was; and the link to the disk is reset, turned off and
+  limited in its speed by the port's control register. Every further disk has a port, a serial number and a cache of
+  its own.
+- A CD drive on that controller takes the packets of MMC-6: it tells what it is, what medium is in it and that this has one
+  track of data, reads it in blocks of 2048 bytes by DMA or in pieces, and says by its sense data why it did not. Its tray opens and closes
+  with the medium in it when it is told to and not locked, and whoever asks for its events learns of it.
 - With `--network-card`, an Intel 82540EM on the PCI bus at `00:03.0` (`8086:100E`), the gigabit card systems have had a
   driver for the longest: 128 KiB of registers behind its first base address register (`0xFEBC0000`), the same ones
-  through 64 ports behind its third (`0xC000`), and its interrupt pin on line 17 of the I/O APIC. It has the rings of
+  through 64 ports behind its third (`0xC000`), and its interrupt pin on line 17 of the I/O APIC, and line 10 of the
+  old controllers. It has the rings of
   descriptors in both directions with all three kinds of them, puts the checksums of IP, TCP and UDP in and says of what
   comes whether they are right, cuts a large packet into segments, puts in and takes out the tag of a virtual network,
   filters by address and by the table of hashes, waits with its interrupts as long as it is told, counts what goes
@@ -1013,18 +1060,22 @@ arctic.exe --esp <directory> --disk <file> --load-state desktop.state --input "7
            <directory>\EFI\Microsoft\Boot\bootmgfw.efi
 ```
 
-`--save-state` writes the machine when the run ends while the program could go on: after `--max-instructions`, at
-the place of `--stop-at-watch`, when the window is closed, or where the program waits for a key and no input is
-left. With `--save-state-at <instructions>` it is written once the program has run for so many, and the run goes
-on. Like the end after `--max-instructions` that is between two stretches of the run, which have up to ten million
-instructions each: a state at one instruction is one of `--stop-at-watch`. The file is there under its name only when
-it is whole.
+`--save-state` writes the machine when the run ends while the program could go on: after `--max-instructions`, at the
+place of `--stop-at-watch`, when the window is closed, or where the program waits for a key and no input is left. With
+`--save-state-at <instructions>` it is written when the program has run for so many, to the instruction, and the run
+goes on as it would have without that. Where the processor stands halted there, or the firmware is at work it cannot be
+put away in (below), the machine is saved at the next place it can: a program that is over before that has no state,
+and the summary says so. A run that ends there and could go on is saved where it ends. The end after
+`--max-instructions` is not to the instruction: the run goes in stretches of up to ten million, and ends between two.
+The file is there under its name only when it is whole.
 
 A state fits no other disk than the one its machine was saved with, and what lies in the directory a disk is made from
-is on that disk. So the files of a run that writes a state or goes on from one have to be outside of the directory
-that is served, which without `--esp` is that of the program: the state itself, those of `--dump-disk`,
-`--dump-memory` and `--dump-screen`, and that of `--variables`. A place in the directory is refused before the run
-begins, and so is a `--save-state-at` behind `--max-instructions`. With `--disk` the files may be anywhere.
+is on that disk; nor does it fit other files of the network than those. So the files of a run that writes a state or
+goes on from one have to be outside of the directory that is served, which without `--esp` is that of the program,
+and of that of `--network-files`, or the program's where the machine starts from the network: the state itself, those
+of `--dump-disk`, `--dump-memory` and `--dump-screen`, and that of `--variables`. A place in one of these directories
+is refused before the run begins, and so is a `--save-state-at` behind `--max-instructions`. With `--disk` and without
+files of the network the files may be anywhere.
 
 The run that goes on is the one that was never interrupted, bit for bit: its memory, its screen, its disk and what
 it prints at any later point are the same, for as long as nothing else is done at the machine. Its numbers of
@@ -1037,20 +1088,23 @@ A machine that starts again (`--restarts`) can be put away in any of its starts,
 restarts is counted from the state on.
 
 The file has what the run has made of the machine: the processor with what it does not show - the guest of a
-hypervisor it is in, a preemption timer that counts, an interrupt that waits, the instruction behind an `STI` -,
-the memory and the frame buffer, the devices, the sectors written to the disk, and what the firmware remembers:
-its handles, protocols, events, variables, images and open files, the memory map, what it is in the middle of
-while a function of the program runs, and what the summary will say. It does not have the disk image or the
-directory, the image that was started, or the settings: they are given again, and a file that does not fit them is
-refused with what differs: the size of the memory, the make of the processor, the boot program and its load options,
-the keys of `--secure-boot-keys`, the boot logo, the disk, the display, the clock, the build where its firmware lies elsewhere. The
-memory, the processor, the load options, the display, the clock and the kind of partition need not be given: they are
-then those of the state. A disk made from a directory is another one when a file in it was changed; of a disk image
-its time and some of its content are looked at, and of the directory beside it nothing. A file that is cut short or
-damaged is refused too. A state belongs to the build that wrote it: another one takes it only as long as the machine
-is the same there, and refuses it with the build's name and the part of the machine that is new, gone or made of
-other things. A memory of 3 GB with a Windows in it is a file of some hundred megabytes to a gigabyte; pages of zeros
-take no room.
+hypervisor it is in, a preemption timer that counts, an interrupt that waits, the instruction behind an `STI` -, the
+memory and the frame buffer, the devices, the sectors written to the disk, and what the firmware remembers: its
+handles, protocols, events, variables, images and open files, the memory map, what it is in the middle of while a
+function of the program runs, and what the summary will say. It does not have the disk image or the directory, the
+files of the network, the image that was started, or the settings: they are given again, and a file that does not fit
+them is refused with what differs: the size of the memory, the make of the processor, the boot program and its load
+options, the keys of `--secure-boot-keys`, the boot logo, the disk, the display, the clock, whether there is a network
+card, whether the machine started from the network, how and with which file of it, the files of `--network-files`, the
+build where its firmware lies elsewhere. The memory, the processor, the load options, the display, the clock, the kind
+of partition, the network card and the start from the network need not be given: they are then those of the state. The
+directory of `--network-files` has to be given again. A disk made from a directory is another one when a file in it
+was changed, and so are the files of the network, which are known by their paths, sizes and times, without what a link
+among them leads to; of a disk image its time and some of its content are looked at, and of the directory beside it
+nothing. A file that is cut short or damaged is refused too. A state belongs to the build that wrote it: another one
+takes it only as long as the machine is the same there, and refuses it with the build's name and the part of the
+machine that is new, gone or made of other things. A memory of 3 GB with a Windows in it is a file of some hundred
+megabytes to a gigabyte; pages of zeros take no room.
 
 The variables, the mode of secure boot and the record of the images that were not started are the state's. A file
 given with `--variables` has the state's variables from then on, whatever a later run had put into it: whoever wants
@@ -1086,15 +1140,12 @@ gets another meaning and stays of the same type.
   and does not write the card's memory of settings (`NvData`). `PxeBaseCode` has no IPv6, no servers that are looked for
   besides the one the address came with (`Discover`), and no boot integrity services; of `Mtftp` it has what reads, by TFTP,
   and nothing that writes, lists a directory or takes a file that is sent to many at once.
-- Of disks: the machine has one, and a CD is a drive to it, without the sectors of 2048 bytes a CD has. Every partition
-  has a handle with Block I/O and its entry of the table, but the simple file system is on the one the machine starts
-  from alone, and FAT is all the firmware reads: no ISO 9660, no UDF, no NTFS. The partitions inside an extended one are
-  not looked for. Of the files of virtual
+- Of disks: no drive comes or goes while the machine runs, and a CD drive writes nothing, plays no music and keeps the medium
+  it has. FAT is all the firmware reads: no ISO 9660, no UDF, no NTFS. The partitions inside an extended one are
+  not looked for, and those a program makes have no handles before the next start. Of the files of virtual
   machines those that build on another one are not read (a snapshot), nor compressed ones, and the log of a VHDX is not
   played back.
-- Of the boot manager: options lead to the partition the machine starts from and to a device that loads its program
-  itself, as the network card does, and `OsRecovery####` and `Key####`
-  are kept and not acted on. A reset leaves nothing of the memory, also a warm one, but the capsules a system has handed
+- Of the boot manager: `OsRecovery####` and `Key####` are kept and not acted on. A reset leaves nothing of the memory, also a warm one, but the capsules a system has handed
   over.
 - No capsules for the firmware itself, which has nothing they could replace: they are `EFI_UNSUPPORTED`, and there is no
   table of what could be brought up to date (`EFI_SYSTEM_RESOURCE_TABLE`). There is no table of conformance profiles either,
@@ -1117,9 +1168,10 @@ gets another meaning and stays of the same type.
   and an answer of the modem to a call are not there. The keyboard has no third set of codes and no Pause key, the
   mouse no fourth and fifth button, and neither is there as a USB device. The functions of the PCI
   bus are of the conventional kind, with nothing behind the 256 bytes of their configuration space; the network card has
-  neither power management nor message signalled interrupts, and no function has the table of them (MSI-X); the
-  controller has no second disk, and the disk no SMART, no TRIM and no logs. The
-  namespace has no methods. One processor.
+  neither power management nor message signalled interrupts, and no function has the table of them (MSI-X). The
+  SATA controller has no port multipliers, and no states between a link that is on and one that is off; the
+  disk has no passwords, runs no tests of itself, and takes TRIM as a command of its own and not in the queue. One
+  processor.
 - A Windows boot application (`winload.efi`, `memtest.efi`: PE subsystem 16) is started by the Windows Boot
   Manager with parameters of its own. The firmware says so and does not start it.
 - Of secure boot: a signature list of RSA keys without a certificate is stored and authorizes nothing, an image's
@@ -1247,7 +1299,7 @@ enters VMX operation, and comes back into the loader, which is its guest from th
   subsystem's thread, waits without a time limit for an event of its own (`KeWaitForSingleObject` from
   `dxgkrnl+0x19eb82`, with no timeout), and no display driver is loaded. From there on the system is idle - the
   hypervisor's idle loop, the kernel's timers, and the disk's driver asking the disk how it is (SMART, READ LOG
-  EXT, which the disk does not have) - until the run's instructions are used up. No bug check comes. What the
+  EXT, which the disk did not have then) - until the run's instructions are used up. No bug check comes. What the
   graphics kernel waits for is the driver of the device `ROOT\BasicDisplay` that the registry names:
   `BasicDisplay.sys`, and with it `BasicRender.sys`, under `System32\DriverStore\FileRepository`, where the
   partition had nothing. It is not the display it waits for: with the two drivers there, the wait ended on a
@@ -1435,9 +1487,15 @@ its mouse; at 75 billion it waits for the first key. That is forty minutes on a 
 Without the medium's disk behind it, from a directory with the loader, the kernel and the first file system alone, the start
 ends in the shell of that first file system within ten billion instructions, and takes what is typed (`--input`).
 
-The kernel's own messages come out of the serial port (`--serial <file>`, for the medium names it as a console). What it says
-there that it misses is what "What is not there" names: message signalled interrupts and the memory-mapped configuration space
-of the PCI bus.
+The kernel's own messages come out of the serial port (`--serial <file>`, for the medium names it as a console), and a
+shell answers there (`--serial pipe:<name>`). It reaches the configuration space of the PCI bus in memory, gets the
+interrupts of the SATA controller as messages, and its own driver takes the display adapter. With `--network-card` the
+played network gives it an address, names and the answers to its pings, and `poweroff` switches the machine off. What
+it complains of are two things the machine does not have: TDX, and the ports of the chipset's bridge that are for
+general use.
+
+With the same file as the CD in the CD drive (`--cdrom <file>`) the kernel starts as well, but the medium's own system
+does not find its files there: it fails to attach the drive as a loop device, and goes no further.
 
 ## A store of boot configuration data without admin rights
 
@@ -1557,6 +1615,19 @@ not there.
 turns the SATA controller off and on by its power management; resets, slows down and turns off its link; and counts the
 messages it sends: one for what is new, none for what it has told already, another when a system says that all is done and
 something is left, and none, but the level of its pin, once messages are off.
+
+`efi-test-sata.efi` gives the disk behind the controller commands of its own: eight of the queue at a time, which are with the
+disk together and end one by one; one that fails, with all that are in the queue, and is found in the log; data for a region of
+memory that is too small, or is none; and a byte written to a register whose other bytes have something to tell. It sets the
+disk to something else, asks it for its health, gives sectors back that read as zeros then, sends it to sleep, and finds that
+nobody answers on a port without a disk.
+
+`efi-test-drives.efi` wants three more drives: a disk with a boot record, an empty one, and a CD. It finds them and their
+partitions by their device paths, reads the CD in blocks of 2048 bytes, writes to the empty disk by the firmware and by the
+controller, and gives the CD drive its packets - what it is, what is in it, blocks that are there and blocks that are not -, with
+the tray locked, open and closed again. `efi-test-install.efi`, on a further disk as well, makes a file there, loads itself from
+there, and copies the disk onto an empty one with an option that names the copy's partition; the machine starts from the copy, and
+from its own disk again when the copy has lost its table. `efi-test-files.efi`, started from a CD, finds its file there and nothing it can change.
 
 `efi-test-adapter.efi` holds the display adapter's registers against the graphics output, moves its memory and turns it off
 with a picture in it, and leaves a mode of its own behind, which has to be the run's last picture.

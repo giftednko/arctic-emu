@@ -494,6 +494,31 @@ static VOID check_next_stage(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded
     delete (stage);
 }
 
+// A CD: its files are there to read, and stay as they are.
+static VOID check_read_only(EFI_LOADED_IMAGE_PROTOCOL* loaded)
+{
+    static UINT8 block[2048];
+    static UINT8 later[2048];
+    static CHAR16 label[] = L"Arctic ice";
+    const CHAR16* own_name = (const CHAR16*)((const UINT8*)loaded->FilePath + 4);
+    EFI_FILE_PROTOCOL* file = open(own_name, TO_READ, 0);
+    const EFI_FILE_INFO* info = file ? information_of(file) : NULL;
+    const UINT64 size = info ? info->FileSize : 0;
+    const BOOLEAN whole = file && has(file, 0, (const UINT8*)"MZ", 2) && file->SetPosition(file, ~0ULL) == EFI_SUCCESS &&
+                          file->GetPosition(file, &g_information[0]) == EFI_SUCCESS && g_information[0] == size && size != 0;
+    check(whole && g_blocks->Media->BlockSize == sizeof(block) && g_blocks->Media->ReadOnly && g_blocks->Media->RemovableMedia,
+          L"the program is on a medium with blocks of 2048 bytes that is only read, and its file is there");
+
+    g_blocks->ReadBlocks(g_blocks, g_blocks->Media->MediaId, 0, sizeof(block), block);
+    const BOOLEAN refused = status_of(g_root, own_name, TO_WRITE, 0) == EFI_WRITE_PROTECTED &&
+                            status_of(g_root, L"\\new.txt", TO_CREATE, 0) == EFI_WRITE_PROTECTED &&
+                            status_of(g_root, L"\\new.txt", TO_READ, 0) == EFI_NOT_FOUND &&
+                            ((SET_INFORMATION)g_root->SetInfo)(g_root, &g_label_id, sizeof(label), label) == EFI_WRITE_PROTECTED &&
+                            g_blocks->WriteBlocks(g_blocks, g_blocks->Media->MediaId, 0, sizeof(block), later) == EFI_WRITE_PROTECTED;
+    g_blocks->ReadBlocks(g_blocks, g_blocks->Media->MediaId, 0, sizeof(later), later);
+    check(refused && same_bytes(block, later, sizeof(block)), L"no file is made or changed on it, by its name or by its blocks");
+}
+
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 {
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL* volume = NULL;
@@ -512,6 +537,12 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
         EFI_FILE_PROTOCOL* file = open(L"\\left behind\\With a long name.txt", TO_CREATE, 0);
         check(folder && file && put(file, 0, g_pattern, FIRST_SIZE) == EFI_SUCCESS && put(file, 100000, "end", 3) == EFI_SUCCESS,
               L"files are left on the disk");
+        return;
+    }
+
+    if (volume_information()->ReadOnly)
+    {
+        check_read_only(loaded);
         return;
     }
 

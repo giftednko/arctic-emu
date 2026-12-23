@@ -2,30 +2,11 @@
 
 #if __has_include(<unicorn/unicorn.h>)
 
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4505)
-#endif
-
-#ifdef __clang__
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#endif
-
-#include <unicorn/unicorn.h>
-
-#ifdef __clang__
-#pragma GCC diagnostic pop
-#endif
-
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
+#include "engine.hpp"
 
 #include <array>
 #include <cstdint>
 #include <span>
-#include <stdexcept>
 #include <vector>
 
 // The modes of the processor that the firmware never puts it in, asked of the engine itself: a virtual-8086 task and a
@@ -70,14 +51,6 @@ namespace sogen::test
         constexpr uint32_t code = 0x7000;
         constexpr uint32_t own_handler = 0x7100;
         constexpr uint32_t stack = 0x8000;
-
-        void must(const uc_err error)
-        {
-            if (error != UC_ERR_OK)
-            {
-                throw std::runtime_error(uc_strerror(error));
-            }
-        }
 
         void deliver(uc_engine* uc, uint32_t, void*)
         {

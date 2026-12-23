@@ -121,6 +121,27 @@ static ANSWER answer_to(UINT32 offset, BOOLEAN write)
     return ALLOWED;
 }
 
+static UINT64 time_of(SVM_HOST* host, const UINT8* code, UINTN size, UINT64 address)
+{
+    prepare(host, code, size);
+    host->registers->rsi = address;
+    host->registers->rcx = 0;
+    const UINT64 begin = __rdtsc();
+    const UINT64 exit = svm_run(host);
+    const UINT64 passed = __rdtsc() - begin;
+    return exit == EXIT_VMMCALL ? passed : 0;
+}
+
+static VOID check_time(SVM_HOST* host)
+{
+    const EFI_EVENT timer = begin_time();
+    const UINT64 none = time_of(host, g_calls, sizeof(g_calls), 0);
+    const UINT64 usual = time_of(host, g_writes, sizeof(g_writes), (UINT64)g_other + APIC_TASK_PRIORITY);
+    const UINT64 acts = time_of(host, g_writes, sizeof(g_writes), GUEST_APIC + APIC_TASK_PRIORITY);
+    g_system->BootServices->CloseEvent(timer);
+    check(none != 0 && usual > none && acts == usual, L"a write the processor does something with takes the time of one instruction");
+}
+
 // 15.29.3.1, 15.29.9.2
 static VOID check_registers(SVM_HOST* host)
 {
@@ -369,6 +390,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     }
     check((g_host.features & SVM_AVIC) != 0, L"the processor has a virtual interrupt controller for its guests");
     check_registers(&g_host);
+    check_time(&g_host);
     check_priorities(&g_host);
     check_commands(&g_host);
     check_doorbell(&g_host);

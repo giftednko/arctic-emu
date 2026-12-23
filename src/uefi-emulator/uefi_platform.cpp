@@ -142,6 +142,10 @@ namespace sogen
             {
                 return uefi::access_denied;
             }
+            if (size > this->ram_top)
+            {
+                return uefi::out_of_resources;
+            }
             auto described = this->read_root_tables();
             uefi::acpi::table bytes(size);
             if (!this->try_read_memory(c.arg(1), bytes.data(), bytes.size()))
@@ -208,7 +212,7 @@ namespace sogen
 
         // The namespace: the PCI bus under the system bus, with what it hands its devices - the bus numbers, the
         // ports but for the two of the configuration space, which are its own, and the memory behind the machine's -
-        // and with the ways of the devices' interrupt pins to their lines of the I/O APIC.
+        // and with the ways of the devices' interrupt pins.
         constexpr uint8_t bus_numbers = 2;
         constexpr uint8_t ports = 1;
         constexpr uint8_t whole_range = 3;
@@ -221,20 +225,7 @@ namespace sogen
             aml::memory_range(static_cast<uint32_t>(windows.front().first), static_cast<uint32_t>(windows.front().second)),
             aml::memory_range(static_cast<uint32_t>(windows.back().first), static_cast<uint32_t>(windows.back().second)),
         });
-        std::vector<aml::code> ways{};
-        for (const auto& function : this->pci_functions)
-        {
-            if (const auto pin = function.space[uefi::pci::interrupt_pin]; pin != 0)
-            {
-                ways.push_back(aml::package({
-                    aml::integer((uint64_t{function.device} << 16) | 0xFFFF),
-                    aml::integer(pin - uint64_t{1}),
-                    aml::integer(0),
-                    aml::integer(function.space[uefi::pci::interrupt_line]),
-                }));
-            }
-        }
-        const auto routing = aml::package(ways);
+        const auto pins = this->describe_pins();
         // Below the bus the two devices of the keyboard controller, as a PC names them: the keyboard with the
         // controller's two ports and its line, and the mouse with a line of its own (ACPI 6.5, 6.4.2: a port
         // descriptor that decodes 16 bits, and an interrupt descriptor without flags, an edge that is high).
@@ -271,7 +262,7 @@ namespace sogen
                                                  aml::named("_UID", aml::integer(0)),
                                                  aml::named("_BBN", aml::integer(0)),
                                                  aml::named("_CRS", resources),
-                                                 aml::named("_PRT", routing),
+                                                 pins.on_the_bus,
                                                  below_the_bus,
                                              }));
         const auto space = aml::scope("\\_SB", aml::join({the_processor, bus}));
@@ -281,6 +272,7 @@ namespace sogen
             space,
             aml::named("\\_S5", aml::package({aml::integer(uefi::power::off_type), aml::integer(uefi::power::off_type), aml::integer(0),
                                               aml::integer(0)})),
+            pins.at_the_root,
         });
         auto differentiated = description_table("DSDT", acpi::header::size + definitions.size(), acpi::definition_block_revision);
         std::ranges::copy(definitions, differentiated.begin() + static_cast<std::ptrdiff_t>(acpi::header::size));

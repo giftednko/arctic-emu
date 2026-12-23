@@ -16,6 +16,9 @@ namespace sogen
         std::function<void(uint32_t line, bool held)> hold_line{};
         // Whether any interrupt controller lets an interrupt of the line through.
         std::function<bool(uint32_t line)> line_is_heard{};
+        // Has the lines as they are now, for whoever is to look at them or to let them through: what happens on a line nobody hears is
+        // put off.
+        std::function<void()> settle_lines{};
         // The device resets the processor; the text says how.
         std::function<void(std::string_view how)> reset{};
     };

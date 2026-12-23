@@ -1,5 +1,6 @@
 #include "uefi_acpi.hpp"
 
+#include <algorithm>
 #include <numeric>
 
 namespace sogen::uefi::acpi
@@ -62,14 +63,29 @@ namespace sogen::uefi::aml
     code name(std::string_view text)
     {
         code result{};
-        if (!text.empty() && text.front() == '\\')
+        if (text.starts_with('\\'))
         {
             result.push_back('\\');
             text.remove_prefix(1);
         }
-        for (size_t i = 0; i < 4; ++i)
+        const auto names = std::ranges::count(text, '.') + 1;
+        if (names == 2)
         {
-            result.push_back(i < text.size() ? static_cast<uint8_t>(text[i]) : uint8_t{'_'});
+            result.push_back(0x2E);
+        }
+        else if (names > 2)
+        {
+            result.push_back(0x2F);
+            result.push_back(static_cast<uint8_t>(names));
+        }
+        for (std::ptrdiff_t i = 0; i < names; ++i)
+        {
+            const auto one = text.substr(0, text.find('.'));
+            text.remove_prefix(std::min(one.size() + 1, text.size()));
+            for (size_t letter = 0; letter < 4; ++letter)
+            {
+                result.push_back(letter < one.size() ? static_cast<uint8_t>(one[letter]) : uint8_t{'_'});
+            }
         }
         return result;
     }
@@ -166,6 +182,28 @@ namespace sogen::uefi::aml
         return block({0x5B, 0x82}, join({name(text), body}));
     }
 
+    code method(const std::string_view text, const uint8_t arguments, const bool serialized, const code& body)
+    {
+        constexpr uint8_t serialized_flag = 0x08;
+        const auto flags = static_cast<uint8_t>(arguments | (serialized ? serialized_flag : 0));
+        return block({0x14}, join({name(text), {flags}, body}));
+    }
+
+    code operation(const uint8_t opcode, const std::initializer_list<code> operands)
+    {
+        return join({{opcode}, join(operands)});
+    }
+
+    code returned(const code& value)
+    {
+        return join({{0xA4}, value});
+    }
+
+    code when(const code& condition, const code& body)
+    {
+        return block({0xA0}, join({condition, body}));
+    }
+
     uint32_t eisa_id(const std::string_view id)
     {
         const auto letter = [id](const size_t i) { return static_cast<uint32_t>(id[i] - 0x40); };
@@ -208,6 +246,15 @@ namespace sogen::uefi::aml
     {
         code result{0x22};
         append(result, static_cast<uint16_t>(uint32_t{1} << line));
+        return result;
+    }
+
+    code shared_lines(const uint16_t lines)
+    {
+        constexpr uint8_t low_level_shared = 0x18;
+        code result{0x23};
+        append(result, lines);
+        result.push_back(low_level_shared);
         return result;
     }
 

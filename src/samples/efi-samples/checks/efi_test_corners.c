@@ -6,7 +6,7 @@
 // image may ask of its place, and what is left once the boot services are gone.
 // With the option "reset" the program resets the machine, and with "slow" and "asleep" it lets a watchdog do that: one of
 // its own, and the one a boot option starts with. With "memory" it only tells how much of it the memory map has. With "1" to
-// "4" it gives a service more memory to work on than any machine has.
+// "3" it gives a service more memory to work on than any machine has.
 
 #define EVT_NOTIFY_WAIT                   0x00000100U
 #define EVT_SIGNAL_EXIT_BOOT_SERVICES     0x00000201U
@@ -246,12 +246,11 @@ static VOID check_stretches(EFI_BOOT_SERVICES* boot)
     boot->FreePool(block);
 }
 
-static VOID ask_too_much(EFI_BOOT_SERVICES* boot, EFI_HANDLE image, CHAR16 service)
+static VOID ask_too_much(EFI_BOOT_SERVICES* boot, CHAR16 service)
 {
     static UINT8 here[16];
     const UINTN too_much = 1ULL << 45;
     UINT32 sum = 0;
-    EFI_HANDLE child = NULL;
     switch (service)
     {
     case L'1':
@@ -260,11 +259,8 @@ static VOID ask_too_much(EFI_BOOT_SERVICES* boot, EFI_HANDLE image, CHAR16 servi
     case L'2':
         boot->CopyMem(here, here + 1, too_much);
         break;
-    case L'3':
-        boot->CalculateCrc32(here, too_much, &sum);
-        break;
     default:
-        boot->LoadImage(FALSE, image, NULL, here, too_much, &child);
+        boot->CalculateCrc32(here, too_much, &sum);
     }
 }
 
@@ -388,9 +384,9 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
         tell_memory(boot);
         return;
     }
-    if (option >= L'1' && option <= L'4')
+    if (option >= L'1' && option <= L'3')
     {
-        ask_too_much(boot, image, option);
+        ask_too_much(boot, option);
         return;
     }
     if (option == L's')

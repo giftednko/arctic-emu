@@ -447,6 +447,8 @@ namespace sogen
         }
         else if (io.selected >= reg::first_redirection && io.selected < reg::first_redirection + 2 * io.redirection.size())
         {
+            // An edge that has come so far meets the entry as it was: on a masked line it is lost (82093AA data sheet, 3.2.4).
+            this->settle_unheard_lines();
             auto& entry = io.redirection[(io.selected - reg::first_redirection) / 2];
             const auto sent = (entry & redirection_sent) != 0 && (value & redirection_level) != 0 ? redirection_sent : 0;
             entry = (io.selected & 1) != 0 ? (entry & 0xFFFFFFFF) | (uint64_t{value} << 32)
@@ -481,6 +483,10 @@ namespace sogen
             return;
         }
         this->held_lines.set(line, held);
+        if (line >= uefi::pin_routes::first_line_of_io_apic)
+        {
+            this->lead_pins_to_legacy_controllers();
+        }
         if (!this->event_timer_levels().test(line))
         {
             this->change_interrupt_level(line, held);
@@ -949,20 +955,27 @@ namespace sogen
 
     // --[ Time and delivery ]-----------------------------------------------------------------------------------------
 
+    static std::optional<uint64_t> earliest(const std::optional<uint64_t> one, const std::optional<uint64_t> other)
+    {
+        return one && other ? std::min(*one, *other) : one ? one : other;
+    }
+
     std::optional<uint64_t> uefi_emulator::impl::next_device_event() const
     {
-        auto next = this->next_interrupt_event();
-        const auto sooner = [&](const uint64_t time) { next = std::min(next.value_or(time), time); };
-        if (const auto stroke = this->next_input_event())
-        {
-            sooner(*stroke);
-        }
-        // One that waits is on the processor's line, and nothing has to happen for it.
-        if (const auto tick = this->next_timer_interrupt(); tick && *tick > this->machine_time())
-        {
-            sooner(*tick);
-        }
-        return next;
+        return earliest(this->next_event_besides_inputs(), this->next_timed_input());
+    }
+
+    std::optional<uint64_t> uefi_emulator::impl::next_event_besides_inputs() const
+    {
+        // A timer's interrupt that waits is on the processor's line, and nothing has to happen for it.
+        const auto tick = this->next_timer_interrupt();
+        const auto next = earliest(this->next_interrupt_event(), this->next_stroke());
+        return earliest(next, tick && *tick > this->machine_time() ? tick : std::nullopt);
+    }
+
+    std::optional<uint64_t> uefi_emulator::impl::next_input_event() const
+    {
+        return earliest(this->next_stroke(), this->next_timed_input());
     }
 
     std::optional<uint64_t> uefi_emulator::impl::next_interrupt_event() const
@@ -1031,24 +1044,29 @@ namespace sogen
                std::ranges::any_of(this->devices, [](const auto& device) { return device->next_event().has_value(); });
     }
 
-    size_t uefi_emulator::impl::next_slice() const
+    // How many instructions a stretch of the run has.
+    static constexpr uint64_t shortest_stretch = 1'000;
+    static constexpr uint64_t longest_stretch = 10'000'000;
+
+    void uefi_emulator::impl::measure_stretch()
     {
-        constexpr size_t shortest = 1'000;
+        auto& current = *this->unfinished;
+        const auto done = current.length - current.left;
         const auto asked = this->settings.poll_interval;
-        auto longest = asked == 0 ? size_t{10'000'000} : static_cast<size_t>(std::clamp<uint64_t>(asked, shortest, 10'000'000));
+        const auto longest = asked == 0 ? longest_stretch : std::clamp(asked, shortest_stretch, longest_stretch);
+        current.next_event = earliest(current.event_besides_inputs, this->next_timed_input());
+        current.length = longest;
+        if (current.next_event)
+        {
+            current.length = std::clamp(*current.next_event - std::min(current.began, *current.next_event), shortest_stretch, longest);
+        }
         const auto inputs = this->inputs_by_count();
         if (this->next_input < inputs.size() && inputs[this->next_input].at > this->executed)
         {
-            longest = static_cast<size_t>(std::clamp<uint64_t>(inputs[this->next_input].at - this->executed, shortest, longest));
+            current.length = std::clamp(inputs[this->next_input].at - this->executed, shortest_stretch, current.length);
         }
-        const auto next = this->next_device_event();
-        if (!next)
-        {
-            return longest;
-        }
-
-        const auto now = this->machine_time();
-        return *next <= now ? shortest : static_cast<size_t>(std::clamp<uint64_t>(*next - now, shortest, longest));
+        current.length = std::max(current.length, done);
+        current.left = current.length - done;
     }
 
     bool uefi_emulator::impl::deliver_exception(const int raw_interrupt)
@@ -1722,5 +1740,6 @@ namespace sogen
         });
         this->build_pci_bus();
         this->add_devices();
+        this->build_pin_routes();
     }
 }

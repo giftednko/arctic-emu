@@ -1,4 +1,5 @@
 #include "disk_builder.hpp"
+#include "firmware_run.hpp"
 
 #include <algorithm>
 #include <array>
@@ -210,5 +211,13 @@ namespace sogen::test
             return make_cd(volume, kind == table::catalog_and_boot_record);
         }
         return {};
+    }
+
+    std::vector<uefi_drive> make_drives(const std::filesystem::path& directory, const bytes& program)
+    {
+        const auto volume = make_volume(12, program);
+        write_file(directory / "other.img", make_disk(table::boot_record, volume));
+        write_file(directory / "other.iso", make_disk(table::catalog, volume));
+        return {{.image = directory / "other.img"}, {.megabytes = 8}, {.image = directory / "other.iso", .is_cd = true}};
     }
 }

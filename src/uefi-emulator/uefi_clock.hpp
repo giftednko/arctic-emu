@@ -67,6 +67,7 @@ namespace sogen
 
             uint32_t days_in_month() const;
             void next_day();
+            void previous_day();
             void next_second();
             uefi::time to_time() const;
         };
@@ -102,7 +103,14 @@ namespace sogen
         std::optional<calendar> read_calendar() const;
         void write_calendar(const calendar& value);
         alarm_condition read_alarm_condition() const;
-        std::optional<calendar> next_alarm(const alarm_condition& condition) const;
+        // The alarm names no month. The time it stands for is the next one that has what it asks, or when it has come and waits for
+        // somebody to take notice, the last.
+        enum class alarm_time : uint8_t
+        {
+            next,
+            last,
+        };
+        std::optional<calendar> find_alarm(const alarm_condition& condition, alarm_time which) const;
 
         bool divider_runs() const;
         bool updates_stopped() const;

@@ -13,7 +13,7 @@ namespace sogen::test
         // Most of the program is waiting for the seconds of the machine.
         auto settings = settings_for("efi-test-clock.efi");
         settings.instruction_limit = 20'000'000'000;
-        expect_all_passed(run_firmware(std::move(settings)), 13);
+        expect_all_passed(run_firmware(std::move(settings)), 15);
     }
 
     TEST(ClockTest, TheBatteryKeepsTheClockAndItsMemoryOverAReset)

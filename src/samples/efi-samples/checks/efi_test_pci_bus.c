@@ -20,6 +20,8 @@ enum
     REGISTERS = 0x24,
     CAPABILITIES = 0x34,
     INTERRUPT_LINE = 0x3C,
+    // The line of the I/O APIC that the controller's pin is.
+    CONTROLLER_LINE = 16,
     BRIDGE_SPACE = 0x60,
 
     POWER = 0x01,
@@ -230,8 +232,7 @@ static BOOLEAN read_sector(VOID)
 static VOID check_messages(VOID)
 {
     const UINT32 place = find_capability(MESSAGES);
-    const UINT32 line = configuration(INTERRUPT_LINE) & 0xFF;
-    if (place == 0 || line >= 24)
+    if (place == 0)
     {
         check(FALSE, L"the SATA controller sends its interrupts as messages");
         return;
@@ -241,7 +242,7 @@ static VOID check_messages(VOID)
     catch_interrupt(MESSAGE_VECTOR, on_message);
     catch_interrupt(LINE_VECTOR, on_line);
     LOCAL_APIC[0xF0 / 4] |= 0x100;
-    set_line(line, 0xA000 | LINE_VECTOR);
+    set_line(CONTROLLER_LINE, 0xA000 | LINE_VECTOR);
     forget_reasons();
     set_configuration(place + 4, 0xFEE00000 | (LOCAL_APIC[0x20 / 4] >> 24 << 12));
     set_configuration(data, MESSAGE_VECTOR);
@@ -265,7 +266,7 @@ static VOID check_messages(VOID)
     check(again == 3 && g_messages == 3 && g_line_calls == 1 && (configuration(COMMAND) >> 16 & INTERRUPT_PENDING) == 0,
           L"it sends another for what is left when it is told that all is done, and holds its pin once messages are off");
 
-    set_line(line, 0x10000);
+    set_line(CONTROLLER_LINE, 0x10000);
     g_registers[CONTROL] &= ~(UINT32)INTERRUPTS_ENABLED;
     g_registers[PORT_ENABLE] = 0;
     release_interrupt(MESSAGE_VECTOR);

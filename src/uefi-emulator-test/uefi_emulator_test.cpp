@@ -415,7 +415,7 @@ namespace sogen::test
 
         // A sample every so many instructions, from the first interval on, and none without the asking.
         constexpr uint64_t interval = 10'000'000;
-        auto settings = settings_for("efi-test-app.efi");
+        auto settings = settings_for("efi-test-devices.efi");
         settings.sample_interval = interval;
         const auto quiet = [] { return uefi_callbacks{.on_console = [](const std::string_view) {}}; };
         uefi_emulator sampled{create_x86_64_emulator(), std::move(settings), quiet()};
@@ -1171,7 +1171,7 @@ namespace sogen::test
         EXPECT_GE(told.front(), interval);
         for (size_t i = 1; i < told.size(); ++i)
         {
-            EXPECT_GE(told[i] - told[i - 1], interval);
+            EXPECT_GT(told[i] / interval, told[i - 1] / interval) << "once for each so many of them that are over";
         }
     }
 

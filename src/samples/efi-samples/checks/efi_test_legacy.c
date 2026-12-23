@@ -32,6 +32,9 @@ enum
     NULL_COUNT = 0x40,
 
     BOARD = 0x61,
+    PROGRESS = 0x80,
+    CLOCK = 0x71,
+    SERIAL_STATUS = 0x3FD,
     GATE = 0x01,
     REFRESH = 0x10,
     SPEAKER = 0x20,
@@ -538,6 +541,83 @@ static VOID check_lines(void)
           L"they reach the processor through the first local interrupt of its APIC, which the firmware leaves open for them");
 }
 
+// Whether the timer has come once a millisecond while a program did nothing but use a port, again and again.
+static BOOLEAN comes_while_using(UINT16 port, BOOLEAN writes)
+{
+    forget_calls();
+    const UINT64 begin = now();
+    _enable();
+    for (UINT32 i = 0; i < 20 * 1000; ++i)
+    {
+        if (writes)
+        {
+            __outbyte(port, 0);
+        }
+        else
+        {
+            __inbyte(port);
+        }
+    }
+    _disable();
+    const UINT64 took = (now() - begin) / (1000 * MICROSECOND);
+    return took >= 10 && about(g_timer_calls, took, 1);
+}
+
+static VOID check_busy_ports(void)
+{
+    set_counter(0, 2, 1193);
+    open_lines(TRUE, FALSE);
+    const BOOLEAN status = comes_while_using(SERIAL_STATUS, FALSE);
+    const BOOLEAN board = comes_while_using(BOARD, FALSE);
+    const BOOLEAN clock = comes_while_using(CLOCK, FALSE);
+    const BOOLEAN progress = comes_while_using(PROGRESS, TRUE);
+    check(status && board && clock && progress, L"they come at their time while a program waits at a port of another device");
+}
+
+static VOID check_masked_lines(void)
+{
+    // Whether anybody hears the line or not, the controller has a request for each edge. Setting it up anew forgets the last one.
+    __outbyte(FIRST_MASK, 0xFF);
+    UINT32 requests = 0;
+    const UINT64 begin = now();
+    while (now() - begin < 20 * 1000 * MICROSECOND)
+    {
+        if ((read_controller(FIRST, READ_REQUESTS) & 1) != 0)
+        {
+            ++requests;
+            set_up_controllers(0x01);
+        }
+    }
+    set_counter(0, 0, 100);
+    const BOOLEAN early = (read_controller(FIRST, READ_REQUESTS) & 1) != 0;
+    wait(200 * MICROSECOND);
+    const BOOLEAN ended = (read_controller(FIRST, READ_REQUESTS) & 1) != 0;
+    check(about(requests, 20, 1) && !early && ended, L"a line that is masked at the controllers is among their requests all the same");
+
+    // Opened between two ticks: the old controller has kept the one before, and the I/O APIC waits for the next.
+    set_counter(0, 2, 1193);
+    wait(3500 * MICROSECOND);
+    forget_calls();
+    _enable();
+    open_lines(TRUE, FALSE);
+    wait(100 * MICROSECOND);
+    _disable();
+    const BOOLEAN kept = g_timer_calls == 1;
+    __outbyte(FIRST_MASK, 0xFF);
+    set_counter(0, 2, 1193);
+    wait(3500 * MICROSECOND);
+    forget_calls();
+    _enable();
+    set_io_apic_line(2, THROUGH_IO_APIC);
+    wait(300 * MICROSECOND);
+    const BOOLEAN lost = g_apic_calls == 0;
+    wait(400 * MICROSECOND);
+    _disable();
+    set_io_apic_line(2, MASKED);
+    check(kept && lost && g_apic_calls == 1,
+          L"an edge that comes while its line is masked waits at the old controllers, and is lost at the I/O APIC");
+}
+
 static VOID check_waiting_service(void)
 {
     open_lines(TRUE, FALSE);
@@ -838,6 +918,8 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_periods();
     check_reading();
     check_lines();
+    check_busy_ports();
+    check_masked_lines();
     check_waiting_service();
     check_priorities();
     check_rotation();

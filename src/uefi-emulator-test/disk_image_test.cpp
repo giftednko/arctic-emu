@@ -12,12 +12,6 @@ namespace sogen::test
 {
     namespace
     {
-        bytes read_whole(const std::filesystem::path& file)
-        {
-            std::ifstream stream{file, std::ios::binary};
-            return {std::istreambuf_iterator{stream}, {}};
-        }
-
         uefi_settings settings_for_disk(const std::filesystem::path& disk)
         {
             uefi_settings settings{};
@@ -152,6 +146,81 @@ namespace sogen::test
         EXPECT_EQ(next.exit_status(), uefi::status{uefi::success}) << rest;
         EXPECT_FALSE(rest.empty());
         EXPECT_TRUE(whole.ends_with(rest)) << rest;
+    }
+
+    TEST(DiskImageTest, AMachineHasFurtherDisksAndACdBesideItsOwn)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        const temporary_directory directory{"arctic-disk-image"};
+        auto settings = settings_for("efi-test-drives.efi");
+        settings.drives = make_drives(directory.path(), read_whole(get_partition() / "efi-test-disk.efi"));
+        const auto run = run_firmware_and_keep_all(settings);
+        expect_all_passed(run, 9);
+
+        ASSERT_EQ(run.more_disks.size(), 3U);
+        bytes expected(size_t{8} * 1024 * 1024);
+        std::fill_n(expected.begin() + 5 * 512, 512, uint8_t{0xC5});
+        std::fill_n(expected.begin() + 6 * 512, 512, uint8_t{0xC6});
+        EXPECT_EQ(run.more_disks[1].size(), expected.size());
+        EXPECT_TRUE(std::ranges::equal(std::as_bytes(std::span{expected}), run.more_disks[1]));
+        for (const auto& [place, name] : {std::pair{size_t{0}, "other.img"}, std::pair{size_t{2}, "other.iso"}})
+        {
+            const auto file = read_whole(directory.path() / name);
+            EXPECT_TRUE(std::ranges::equal(std::as_bytes(std::span{file}), run.more_disks[place])) << name;
+        }
+    }
+
+    TEST(DiskImageTest, AMachineStartsFromTheCdInItsDrive)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        const temporary_directory directory{"arctic-disk-image"};
+        const auto file = directory.path() / "machine.iso";
+        // In a CD drive the boot record that makes the same file a drive is not looked at.
+        for (const auto kind : {table::catalog, table::catalog_and_boot_record})
+        {
+            write_file(file, make_disk(kind, make_volume(12, read_whole(get_partition() / "efi-test-files.efi"))));
+            auto settings = settings_for_disk(file);
+            settings.disk_is_cd = true;
+            settings.drives = {{.megabytes = 1}};
+            expect_all_passed(run_firmware(settings), 2);
+        }
+
+        write_file(file, make_disk(table::boot_record, make_volume(12, read_whole(get_partition() / "efi-test-files.efi"))));
+        auto settings = settings_for_disk(file);
+        settings.disk_is_cd = true;
+        EXPECT_THROW(run_firmware(settings), std::runtime_error);
+
+        settings.disk_is_cd = false;
+        settings.drives.assign(6, {.megabytes = 1});
+        EXPECT_THROW(run_firmware(settings), std::runtime_error);
+    }
+
+    // The program is on a further disk as well. It copies that one onto the empty one, starts the machine again from the copy, and once
+    // more when the copy has no partitions any longer.
+    TEST(DiskImageTest, AMachineStartsFromAFurtherDiskThatAProgramFilled)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        const temporary_directory directory{"arctic-disk-image"};
+        auto settings = settings_for("efi-test-install.efi");
+        settings.drives = make_drives(directory.path(), read_whole(settings.image));
+        settings.drives.pop_back();
+        const auto runs = run_firmware_with_restarts(std::move(settings), 3);
+        ASSERT_EQ(runs.size(), 3U) << describe(runs.back());
+        EXPECT_EQ(count_of(runs[0].console, "PASS: "), 5U) << describe(runs[0]);
+        EXPECT_EQ(count_of(runs[1].console, "PASS: "), 3U) << describe(runs[1]);
+        expect_all_passed(runs[2], 3);
     }
 
     TEST(DiskImageTest, AMachineIsGivenSomethingToStart)

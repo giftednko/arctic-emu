@@ -25,6 +25,8 @@ namespace sogen::test
         bool boot_services_exited{};
         std::vector<std::byte> memory{};
         std::vector<std::byte> disk{};
+        // The drives behind it on the machine's controller.
+        std::vector<std::vector<std::byte>> more_disks{};
     };
 
     // A directory of the test's own below the host's temporary one. It is gone when the object is, however the test ends.
@@ -70,6 +72,7 @@ namespace sogen::test
     // Bytes that each say where they are.
     std::vector<uint8_t> pattern(size_t size);
     void write_file(const std::filesystem::path& file, const std::vector<uint8_t>& data);
+    std::vector<uint8_t> read_whole(const std::filesystem::path& file);
     // What the checks of the start from the network (efi-test-pxe.efi) look for, and that program beside it.
     void write_network_files(const std::filesystem::path& directory);
 

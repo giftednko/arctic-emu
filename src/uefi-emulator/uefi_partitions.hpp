@@ -1,5 +1,6 @@
 #pragma once
 
+#include "uefi_archive.hpp"
 #include "uefi_layout.hpp"
 
 #include <cstddef>
@@ -39,6 +40,12 @@ namespace sogen::uefi
 
         // Whether a firmware looks for what it starts here.
         bool is_system() const;
+
+        friend auto fields_of(archive::is<partition> auto& value)
+        {
+            auto& [kind, number, first_sector, sectors, type, mbr_type, disk_signature, id, entry] = value;
+            return std::tie(kind, number, first_sector, sectors, type, mbr_type, disk_signature, id, entry);
+        }
     };
 
     // Whole sectors of 512 bytes, from a sector of the disk on. False where they are not all on the disk.
@@ -46,4 +53,6 @@ namespace sogen::uefi
 
     // The partitions of a disk with so many sectors. None when it has no table, or one in which something is wrong.
     std::vector<partition> read_partitions(uint64_t sectors, const sector_reader& read);
+    // The images of the boot catalog of a CD (El Torito) that are for a machine with this firmware.
+    std::vector<partition> read_boot_catalog(uint64_t sectors, const sector_reader& read);
 }

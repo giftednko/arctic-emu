@@ -791,6 +791,8 @@ namespace sogen::uefi
         constexpr uint16_t ports_enabled = 0x1;
         constexpr uint16_t memory_enabled = 0x2;
         constexpr uint16_t master_enabled = 0x4;
+        // In the kind of the header.
+        constexpr uint8_t has_siblings = 0x80;
         constexpr uint16_t interrupt_disabled = 0x400;
         constexpr uint16_t command_bits = 0x407;
         constexpr uint16_t interrupt_pending = 0x8;
@@ -819,27 +821,23 @@ namespace sogen::uefi
         constexpr uint16_t intel = 0x8086;
         constexpr uint8_t bridge_device = 0;
         constexpr uint16_t bridge_id = 0x29C0;
-        constexpr uint8_t storage_device = 0x1F;
+        constexpr uint8_t chipset_device = 0x1F;
         constexpr uint16_t old_devices_id = 0x2918;
         // Of the registers of the chipset's bridge (Intel I/O Controller Hub 9 datasheet, 13.1): where the ports of the power
-        // management are, that they are on, and where each of the eight interrupt pins goes.
+        // management are, and that they are on.
         constexpr size_t power_ports_register = 0x40;
         constexpr size_t power_control_register = 0x44;
         constexpr uint8_t power_ports_on = 0x80;
-        constexpr std::array<size_t, 8> pin_routes{0x60, 0x61, 0x62, 0x63, 0x68, 0x69, 0x6A, 0x6B};
-        constexpr uint8_t pin_goes_nowhere = 0x80;
-        constexpr uint8_t storage_function = 2;
         constexpr uint16_t storage_id = 0x2922;
         constexpr uint8_t storage_power_management = 0x70;
         constexpr uint8_t storage_messages = 0x80;
         // The controller's registers are behind its sixth base address register: 2 KiB of the memory the bus hands
         // its devices, which lies behind the machine's own memory and ends below the APICs.
-        constexpr size_t storage_base_register = 0x24;
-        constexpr uint64_t storage_registers = 0xFEBF0000;
-        constexpr uint64_t storage_registers_size = 0x800;
+        constexpr uint32_t storage_registers = 0xFEBF0000;
+        constexpr uint32_t storage_registers_size = 0x800;
         constexpr uint64_t memory_window_top = 0xFEBFFFFF;
         // Its interrupt is pin A, which the ACPI tables lead to this line of the I/O APIC.
-        constexpr uint32_t storage_interrupt_line = 16;
+        constexpr uint8_t storage_interrupt_line = 16;
     }
 
     // The registers of the SATA controller (Serial ATA AHCI 1.3.1): those of the controller, and from 0x100 on those
@@ -886,6 +884,8 @@ namespace sogen::uefi
         constexpr uint32_t receives = 0x10;
         constexpr uint32_t current_slot = 0x1F00;
         constexpr uint32_t current_slot_shift = 8;
+        // The system keeps in mind that the drive takes packets.
+        constexpr uint32_t drive_takes_packets = 0x01000000;
         constexpr uint32_t receiving = 0x4000;
         constexpr uint32_t running = 0x8000;
         // What a port tells its system: an answer of the disk in one of three forms, a change of the link, an
@@ -893,8 +893,10 @@ namespace sogen::uefi
         constexpr uint32_t register_received = 0x1;
         constexpr uint32_t setup_received = 0x2;
         constexpr uint32_t bits_received = 0x8;
+        constexpr uint32_t region_done = 0x20;
         constexpr uint32_t connect_changed = 0x40;
         constexpr uint32_t link_state_changed = 0x400000;
+        constexpr uint32_t overflow = 0x1000000;
         constexpr uint32_t bus_error = 0x20000000;
         constexpr uint32_t task_file_error = 0x40000000;
         constexpr uint32_t port_enable_bits = 0xFDC000FF;
@@ -906,9 +908,9 @@ namespace sogen::uefi
         constexpr uint32_t link_detect = 0xF;
         constexpr uint32_t link_reset = 0x1;
         constexpr uint32_t link_speed = 0xF0;
+        constexpr uint32_t link_speed_shift = 4;
         constexpr uint32_t link_changed = 0x00010000;
         constexpr uint32_t link_exchanged = 0x04000000;
-        constexpr uint32_t disk_signature = 0x00000101;
         constexpr uint32_t no_signature = 0xFFFFFFFF;
         constexpr uint32_t reset_task_file = 0x0150;
         constexpr uint32_t no_task_file = 0x7F;
@@ -922,34 +924,64 @@ namespace sogen::uefi
         constexpr uint64_t setup_fis = 0x20;
         constexpr uint64_t register_fis = 0x40;
         constexpr uint64_t bits_fis = 0x58;
+        constexpr size_t frame_size = 64;
         // A command's header in the list, and in its table the regions of memory behind the frame.
         constexpr size_t header_size = 0x20;
+        constexpr uint16_t clears_busy_once_sent = 0x400;
+        // The command is one in a packet, which is in the table too.
+        constexpr uint16_t has_packet = 0x20;
+        constexpr uint64_t packet = 0x40;
+        constexpr uint64_t bytes_moved = 0x04;
         constexpr uint64_t first_region = 0x80;
+        constexpr uint32_t region_size = 0x3FFFFF;
+        constexpr uint32_t region_interrupts = 0x80000000;
+
+        // How long a drive takes for a command, in nanoseconds, and the bytes a link of the first generation carries in a
+        // microsecond. Each generation is twice as fast as the one before it.
+        constexpr uint64_t drive_latency = 20'000;
+        constexpr uint64_t slowest_link = 150;
     }
 
-    // The commands of a SATA disk (ACS-3) and the bits of its status.
+    // The commands of a disk and what it answers (ACS-3).
     namespace ata
     {
+        constexpr uint8_t nop = 0x00;
+        constexpr uint8_t manage_data = 0x06;
+        constexpr uint8_t reset_device = 0x08;
         constexpr uint8_t read_sectors = 0x20;
         constexpr uint8_t read_sectors_ext = 0x24;
         constexpr uint8_t read_dma_ext = 0x25;
+        constexpr uint8_t read_multiple_ext = 0x29;
+        constexpr uint8_t read_log_ext = 0x2F;
         constexpr uint8_t write_sectors = 0x30;
         constexpr uint8_t write_sectors_ext = 0x34;
         constexpr uint8_t write_dma_ext = 0x35;
+        constexpr uint8_t write_multiple_ext = 0x39;
         constexpr uint8_t write_dma_fua_ext = 0x3D;
         constexpr uint8_t verify = 0x40;
         constexpr uint8_t verify_ext = 0x42;
+        constexpr uint8_t read_log_dma_ext = 0x47;
         constexpr uint8_t read_queued = 0x60;
         constexpr uint8_t write_queued = 0x61;
+        constexpr uint8_t diagnose = 0x90;
+        constexpr uint8_t packet = 0xA0;
+        constexpr uint8_t identify_packet = 0xA1;
+        constexpr uint8_t smart = 0xB0;
+        constexpr uint8_t read_multiple = 0xC4;
+        constexpr uint8_t write_multiple = 0xC5;
+        constexpr uint8_t set_multiple = 0xC6;
         constexpr uint8_t read_dma = 0xC8;
         constexpr uint8_t write_dma = 0xCA;
+        constexpr uint8_t write_multiple_fua_ext = 0xCE;
         constexpr uint8_t standby_immediate = 0xE0;
         constexpr uint8_t idle_immediate = 0xE1;
         constexpr uint8_t standby = 0xE2;
         constexpr uint8_t idle = 0xE3;
+        constexpr uint8_t read_buffer = 0xE4;
         constexpr uint8_t check_power = 0xE5;
         constexpr uint8_t sleep = 0xE6;
         constexpr uint8_t flush = 0xE7;
+        constexpr uint8_t write_buffer = 0xE8;
         constexpr uint8_t flush_ext = 0xEA;
         constexpr uint8_t identify = 0xEC;
         constexpr uint8_t set_features = 0xEF;
@@ -960,8 +992,146 @@ namespace sogen::uefi
         constexpr uint8_t ready = 0x40;
         constexpr uint8_t busy = 0x80;
         constexpr uint8_t aborted = 0x04;
+        constexpr uint8_t not_found = 0x10;
         constexpr uint8_t uncorrectable = 0x40;
         constexpr uint8_t software_reset = 0x04;
+
+        constexpr uint32_t disk_signature = 0x00000101;
+        constexpr uint32_t packet_signature = 0xEB140101;
+        // The most sectors a block of READ MULTIPLE and WRITE MULTIPLE has.
+        constexpr uint8_t largest_block = 16;
+        // What CHECK POWER MODE answers.
+        constexpr uint8_t power_standby = 0x00;
+        constexpr uint8_t power_idle = 0x80;
+        constexpr uint8_t power_active = 0xFF;
+        // DATA SET MANAGEMENT with sectors the system no longer needs, named by lists of 512 bytes.
+        constexpr uint16_t is_discard = 0x0001;
+        constexpr uint16_t most_discard_blocks = 8;
+        // PACKET whose data the drive moves by itself, and what its count says when it is over.
+        constexpr uint16_t packet_by_dma = 0x0001;
+        constexpr uint16_t packet_is_over = 0x0003;
+
+        namespace feature
+        {
+            constexpr uint8_t write_cache_on = 0x02;
+            constexpr uint8_t transfer_mode = 0x03;
+            constexpr uint8_t look_ahead_off = 0x55;
+            constexpr uint8_t outlive_reset = 0x66;
+            constexpr uint8_t write_cache_off = 0x82;
+            constexpr uint8_t look_ahead_on = 0xAA;
+            constexpr uint8_t end_with_reset = 0xCC;
+        }
+
+        namespace log
+        {
+            constexpr uint8_t directory = 0x00;
+            constexpr uint8_t queue_error = 0x10;
+            constexpr uint8_t identity = 0x30;
+            constexpr uint16_t identity_pages = 3;
+        }
+
+        // SMART: its subcommands, and what it keeps count of (the numbers the makers of disks have in common).
+        namespace health
+        {
+            constexpr uint8_t values = 0xD0;
+            constexpr uint8_t thresholds = 0xD1;
+            constexpr uint8_t keep_values = 0xD2;
+            constexpr uint8_t turn_on = 0xD8;
+            constexpr uint8_t turn_off = 0xD9;
+            constexpr uint8_t status = 0xDA;
+            // In the address of each of them.
+            constexpr uint16_t signature = 0xC24F;
+
+            constexpr uint16_t version = 0x0010;
+            constexpr size_t first_value = 2;
+            constexpr size_t value_size = 12;
+            constexpr uint8_t hours_on = 9;
+            constexpr uint8_t times_on = 12;
+            constexpr uint8_t temperature = 194;
+            constexpr uint8_t sectors_written = 241;
+            constexpr uint8_t sectors_read = 242;
+            constexpr std::array numbers{hours_on, times_on, temperature, sectors_written, sectors_read};
+        }
+    }
+
+    // The commands a drive for CDs and DVDs is given in packets of twelve bytes (Multi-Media Commands - 6, SCSI Primary Commands - 3).
+    // Numbers of more than one byte have the highest one first.
+    namespace mmc
+    {
+        constexpr size_t block_size = 2048;
+        constexpr size_t packet_size = 12;
+
+        constexpr uint8_t test_unit_ready = 0x00;
+        constexpr uint8_t request_sense = 0x03;
+        constexpr uint8_t inquiry = 0x12;
+        constexpr uint8_t start_stop_unit = 0x1B;
+        constexpr uint8_t prevent_removal = 0x1E;
+        constexpr uint8_t read_capacity = 0x25;
+        constexpr uint8_t read_10 = 0x28;
+        constexpr uint8_t seek = 0x2B;
+        constexpr uint8_t read_toc = 0x43;
+        constexpr uint8_t get_configuration = 0x46;
+        constexpr uint8_t get_event_status = 0x4A;
+        constexpr uint8_t read_disc_information = 0x51;
+        constexpr uint8_t mode_sense = 0x5A;
+        constexpr uint8_t read_12 = 0xA8;
+        constexpr uint8_t read_dvd_structure = 0xAD;
+        constexpr uint8_t set_cd_speed = 0xBB;
+        constexpr uint8_t mechanism_status = 0xBD;
+
+        constexpr uint8_t kind_of_drive = 0x05;
+        constexpr uint8_t is_removable = 0x80;
+        constexpr uint8_t lead_out = 0xAA;
+        constexpr uint8_t data_track = 0x14;
+        constexpr uint16_t profile_dvd_rom = 0x0010;
+
+        // What was wrong: the key, and what it is about in two bytes.
+        namespace sense
+        {
+            constexpr uint8_t not_ready = 0x02;
+            constexpr uint8_t medium_error = 0x03;
+            constexpr uint8_t illegal_request = 0x05;
+            constexpr uint8_t unit_attention = 0x06;
+
+            constexpr uint16_t unrecovered_read = 0x1100;
+            constexpr uint16_t unknown_command = 0x2000;
+            constexpr uint16_t behind_the_end = 0x2100;
+            constexpr uint16_t invalid_field = 0x2400;
+            constexpr uint16_t medium_has_changed = 0x2800;
+            constexpr uint16_t nothing_saved = 0x3900;
+            constexpr uint16_t no_medium = 0x3A00;
+            constexpr uint16_t removal_prevented = 0x5302;
+        }
+
+        namespace feature
+        {
+            constexpr uint16_t profiles = 0x0000;
+            constexpr uint16_t core = 0x0001;
+            constexpr uint16_t morphing = 0x0002;
+            constexpr uint16_t removable_medium = 0x0003;
+            constexpr uint16_t random_readable = 0x0010;
+            constexpr uint16_t dvd_read = 0x001F;
+            constexpr uint16_t power_management = 0x0100;
+            constexpr uint16_t timeouts = 0x0105;
+        }
+
+        namespace mode_page
+        {
+            constexpr uint8_t error_recovery = 0x01;
+            constexpr uint8_t power = 0x1A;
+            constexpr uint8_t timeouts = 0x1D;
+            constexpr uint8_t capabilities = 0x2A;
+            constexpr uint8_t all = 0x3F;
+        }
+
+        // The events of the medium, the one kind the drive tells of.
+        namespace event
+        {
+            constexpr uint8_t of_medium = 4;
+            constexpr uint8_t none = 0;
+            constexpr uint8_t new_medium = 2;
+            constexpr uint8_t medium_removed = 3;
+        }
     }
 
     // The width of a physical address of the processor, as CPUID has it.
@@ -1448,8 +1618,10 @@ namespace sogen::uefi
 
         constexpr uint32_t the_media_id = 1;
         constexpr uint64_t media_id = 0x00;
+        constexpr uint64_t removable_media = 0x04;
         constexpr uint64_t media_present = 0x05;
         constexpr uint64_t logical_partition = 0x06;
+        constexpr uint64_t read_only = 0x07;
         constexpr uint64_t block_size = 0x0C;
         constexpr uint64_t last_block = 0x18;
         constexpr uint64_t logical_blocks_per_physical_block = 0x28;

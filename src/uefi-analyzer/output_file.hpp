@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -21,6 +22,8 @@ namespace sogen
         output_file& operator=(const output_file&) = delete;
 
         void write(std::span<const std::byte> data);
+        // So many bytes that are zeros, which take no room on the drive where its file system can leave them out.
+        void write_zeros(uint64_t count);
         // False when not everything could be written: the drive is full, or the file is in use.
         bool finish();
 
@@ -30,6 +33,9 @@ namespace sogen
         std::filesystem::path file_;
         std::filesystem::path unfinished_;
         std::ofstream stream_{};
+        // Of the zeros that were not written, those that are at the end.
+        uint64_t open_zeros_{};
+        bool has_zeros_{};
         bool finished_{};
     };
 }

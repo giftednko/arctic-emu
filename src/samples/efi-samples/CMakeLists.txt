@@ -30,7 +30,7 @@ file(GLOB CHECKS CONFIGURE_DEPENDS checks/*.c)
 foreach(source ${CHECKS})
   get_filename_component(name ${source} NAME_WE)
   string(REPLACE "_" "-" sample ${name})
-  add_efi_sample(${sample} ${source} efi_checks.c efi_checks.h)
+  add_efi_sample(${sample} ${source} efi_checks.c efi_checks.h efi_sata.c efi_sata.h)
 endforeach()
 
 # The firmware's tests run these programs, and where they are built none of the tests is skipped for want of them.

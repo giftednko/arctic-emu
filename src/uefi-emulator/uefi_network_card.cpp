@@ -656,7 +656,7 @@ namespace sogen
         if (wanted != this->interrupts_)
         {
             this->interrupts_ = wanted;
-            this->machine_.set_interrupt(wanted);
+            this->machine_.set_interrupt(wanted ? 1 : 0, 0);
         }
     }
 

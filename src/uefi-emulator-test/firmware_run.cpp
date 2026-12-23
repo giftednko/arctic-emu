@@ -45,6 +45,11 @@ namespace sogen::test
                 EXPECT_TRUE(firmware.read_memory(0, result.memory));
                 result.disk.resize(static_cast<size_t>(firmware.disk_sectors() * 512));
                 EXPECT_TRUE(firmware.read_disk(0, result.disk));
+                for (size_t i = 1; firmware.disk_sectors(i) != 0; ++i)
+                {
+                    auto& other = result.more_disks.emplace_back(static_cast<size_t>(firmware.disk_sectors(i) * 512));
+                    EXPECT_TRUE(firmware.read_disk(0, other, i));
+                }
             }
             return result;
         }
@@ -172,6 +177,12 @@ namespace sogen::test
             data[i] = static_cast<uint8_t>(i * 7 + (i >> 8) * 13 + (i >> 16));
         }
         return data;
+    }
+
+    std::vector<uint8_t> read_whole(const std::filesystem::path& file)
+    {
+        std::ifstream stream{file, std::ios::binary};
+        return {std::istreambuf_iterator{stream}, {}};
     }
 
     void write_file(const std::filesystem::path& file, const std::vector<uint8_t>& data)

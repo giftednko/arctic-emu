@@ -687,6 +687,38 @@ static VOID check_virtual_registers(VMX_HOST* host)
                  L"a write with virtual interrupts also where they are ended and sent, and both only at the register's first byte");
 }
 
+static UINT64 time_of(VMX_HOST* host, const UINT8* code, UINTN size, UINT64 address)
+{
+    memory_guest(host, code, size, SECONDARY_APIC_ACCESSES);
+    __vmx_vmwrite(VMCS_PROCESSOR, field(VMCS_PROCESSOR) | PROCESSOR_TPR_SHADOW);
+    __vmx_vmwrite(VMCS_APIC_ACCESS, (UINT64)page_at(PAGE_TARGET));
+    __vmx_vmwrite(VMCS_VIRTUAL_APIC, (UINT64)page_at(PAGE_VIRTUAL_APIC));
+    host->state[STATE_RAX] = 0;
+    host->state[STATE_RCX] = address;
+    const UINT64 begin = __rdtsc();
+    const UINT32 reason = run_guest(host);
+    const UINT64 passed = __rdtsc() - begin;
+    return reason == REASON_VMCALL ? passed : 0;
+}
+
+static VOID check_time(VMX_HOST* host)
+{
+    enum
+    {
+        TASK_PRIORITY = 0x80,
+    };
+
+    // mov [rcx], eax; vmcall
+    static const UINT8 writes[] = {0x89, 0x01, 0x0F, 0x01, 0xC1};
+
+    const EFI_EVENT timer = begin_time();
+    const UINT64 none = time_of(host, g_calls, sizeof(g_calls), 0);
+    const UINT64 usual = time_of(host, writes, sizeof(writes), (UINT64)page_at(PAGE_NEXT) + TASK_PRIORITY);
+    const UINT64 acts = time_of(host, writes, sizeof(writes), (UINT64)page_at(PAGE_TARGET) + TASK_PRIORITY);
+    g_system->BootServices->CloseEvent(timer);
+    check(none != 0 && usual > none && acts == usual, L"a write to the virtual APIC takes the time of one instruction");
+}
+
 // A hook of a hypervisor's in a service: the guest runs a copy of the service's page, which begins otherwise, and reads and
 // writes neither of them.
 static VOID check_hooked_service(VMX_HOST* host)
@@ -785,6 +817,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_pae(&host);
     check_apic_page(&host);
     check_virtual_registers(&host);
+    check_time(&host);
     check_service(&host);
     check_hooked_service(&host);
 

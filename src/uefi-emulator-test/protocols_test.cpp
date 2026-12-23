@@ -24,6 +24,15 @@ namespace sogen::test
         expect_all_passed(run_image("efi-test-pci-bus.efi"), 8);
     }
 
+    TEST(ProtocolsTest, TheDiskTakesItsTimeAndTellsWhatGoesWrong)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        expect_all_passed(run_image("efi-test-sata.efi"), 11);
+    }
+
     TEST(ProtocolsTest, TheDisplayAdapterShowsWhatItsRegistersSay)
     {
         if (!has_samples())

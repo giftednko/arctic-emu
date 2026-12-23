@@ -54,6 +54,28 @@ namespace sogen
         }
     }
 
+    void uefi_clock::calendar::previous_day()
+    {
+        if (this->weekday)
+        {
+            this->weekday = (*this->weekday + 5) % 7 + 1;
+        }
+        if (--this->day != 0)
+        {
+            return;
+        }
+        if (--this->month == 0)
+        {
+            this->month = 12;
+            if (this->year == 0 && this->century)
+            {
+                this->century = (*this->century + 99) % 100;
+            }
+            this->year = (this->year + 99) % 100;
+        }
+        this->day = this->days_in_month();
+    }
+
     void uefi_clock::calendar::next_second()
     {
         if (++this->second < 60)
@@ -198,7 +220,7 @@ namespace sogen
         return result;
     }
 
-    std::optional<uefi_clock::calendar> uefi_clock::next_alarm(const alarm_condition& condition) const
+    std::optional<uefi_clock::calendar> uefi_clock::find_alarm(const alarm_condition& condition, const alarm_time which) const
     {
         const auto now = this->read_calendar();
         if (!now || condition.never || !condition.second || !condition.minute || !condition.hour)
@@ -210,10 +232,12 @@ namespace sogen
         at.second = *condition.second;
         at.minute = *condition.minute;
         at.hour = *condition.hour;
+        const auto go_on = which == alarm_time::next ? &calendar::next_day : &calendar::previous_day;
         const auto time_of_day = [](const calendar& value) { return (value.hour * 60 + value.minute) * 60 + value.second; };
-        if (time_of_day(at) <= time_of_day(*now))
+        const auto is_later = time_of_day(at) > time_of_day(*now);
+        if (is_later != (which == alarm_time::next))
         {
-            at.next_day();
+            (at.*go_on)();
         }
         for (uint64_t days = 0; days <= longest_wait_in_days; ++days)
         {
@@ -221,7 +245,7 @@ namespace sogen
             {
                 return at;
             }
-            at.next_day();
+            (at.*go_on)();
         }
         return std::nullopt;
     }
@@ -334,11 +358,15 @@ namespace sogen
 
     void uefi_clock::settle_line()
     {
+        const auto asked = this->holds_line();
         auto& happened = this->bytes[reg::register_c];
         happened &= reg::interrupts;
         const auto asks = (happened & this->bytes[reg::register_b]) != 0;
         happened |= asks ? reg::interrupt_requested : uint8_t{0};
-        this->bus.hold_line(uefi::legacy::clock_line, asks);
+        if (asks != asked)
+        {
+            this->bus.hold_line(uefi::legacy::clock_line, asks);
+        }
     }
 
     std::optional<uint64_t> uefi_clock::next_event() const
@@ -471,7 +499,7 @@ namespace sogen
         case reg::register_a:
             return static_cast<uint8_t>(value | (this->is_updating() ? reg::update_in_progress : 0));
         case reg::register_c:
-            this->bytes[reg::register_c] = 0;
+            this->bytes[reg::register_c] &= reg::interrupt_requested;
             this->settle_line();
             return value;
         case reg::register_d:
@@ -598,10 +626,11 @@ namespace sogen
     {
         this->bring_up(this->bus.now());
         const auto enabled = (this->bytes[reg::register_b] & reg::alarm_interrupt) != 0;
-        const auto at = this->next_alarm(this->read_alarm_condition());
+        const auto pending = enabled && (this->bytes[reg::register_c] & reg::alarm_interrupt) != 0;
+        const auto at = this->find_alarm(this->read_alarm_condition(), pending ? alarm_time::last : alarm_time::next);
         return alarm{
             .enabled = enabled,
-            .pending = enabled && (this->bytes[reg::register_c] & reg::alarm_interrupt) != 0,
+            .pending = pending,
             .time = at ? std::optional{at->to_time()} : std::nullopt,
         };
     }
@@ -612,7 +641,7 @@ namespace sogen
         if (time)
         {
             const auto next =
-                this->next_alarm(alarm_condition{.second = time->second, .minute = time->minute, .hour = time->hour, .day = time->day});
+                this->find_alarm({.second = time->second, .minute = time->minute, .hour = time->hour, .day = time->day}, alarm_time::next);
             const auto same_date = [](const uefi::time& a, const uefi::time& b) { return a.year == b.year && a.month == b.month; };
             if (!next || !same_date(next->to_time(), *time))
             {

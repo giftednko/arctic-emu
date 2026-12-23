@@ -1091,11 +1091,9 @@ namespace sogen
 
     void uefi_emulator::impl::update_crc(const uint64_t table)
     {
-        const auto size = this->read<uint32_t>(table + uefi::table_header::header_size);
         this->write<uint32_t>(table + uefi::table_header::crc32, 0);
-        std::vector<std::byte> bytes(size);
-        this->emu.read_memory(table, bytes.data(), bytes.size());
-        this->write<uint32_t>(table + uefi::table_header::crc32, uefi::crc32(bytes));
+        const auto sum = this->checksum(table, this->read<uint32_t>(table + uefi::table_header::header_size));
+        this->write<uint32_t>(table + uefi::table_header::crc32, sum);
     }
 
     void uefi_emulator::impl::build_tables()
@@ -1223,6 +1221,7 @@ namespace sogen
         {
             if (notify.protocol == protocol)
             {
+                std::erase(notify.handles, handle);
                 notify.handles.push_back(handle);
                 this->signal_event(notify.event);
             }
@@ -2124,6 +2123,7 @@ namespace sogen
             .settings = this->settings,
             .callbacks = this->callbacks,
             .disk = std::move(this->disk),
+            .more_disks = std::move(this->more_disks),
             .variables = this->variable_rules.file_contents(),
             .started = this->started,
             .real_time_clock = clock_state.move_buffer(),
@@ -2357,13 +2357,15 @@ namespace sogen
         // machine's.
         if (!this->unfinished)
         {
-            const auto length = this->next_slice();
-            this->unfinished = stretch{
-                .length = length, .left = length, .counts_time = this->devices_are_awake(), .next_event = this->next_device_event()};
+            const auto now = this->machine_time();
+            this->unfinished =
+                stretch{.counts_time = this->devices_are_awake(), .began = now, .event_besides_inputs = this->next_event_besides_inputs()};
+            this->measure_stretch();
             this->emu.forget_translations();
         }
 
         auto& current = *this->unfinished;
+        const auto part = this->up_to_next_state(current.left);
         try
         {
             if (!this->interrupted.empty())
@@ -2374,14 +2376,14 @@ namespace sogen
             if (current.left != 0 && !this->should_stop)
             {
                 this->in_stretch = true;
-                this->emu.start(static_cast<size_t>(current.left));
+                this->emu.start(static_cast<size_t>(part));
             }
         }
         catch (const std::exception& e)
         {
             this->fail(e.what());
         }
-        const auto run = this->run_of_stretch();
+        const auto run = std::min(this->run_of_stretch(), current.length - current.left + part);
         this->in_stretch = false;
 
         if (this->paused)
@@ -2395,11 +2397,21 @@ namespace sogen
         const auto goes_on = this->halted && !this->emu.in_guest_mode() && this->halt_is_over();
         this->halted = this->halted && !goes_on;
         const auto wakes_with_clock = this->halted && !this->apic.requested.any() && this->next_tick_for_halted().has_value();
-        const auto ends_here = std::exchange(this->stretch_is_over, false) || goes_on || wakes_with_clock;
+        const auto ends_here = std::exchange(this->stretch_is_over, false) || goes_on || wakes_with_clock || this->should_stop;
+        if (part < current.left && !ends_here && !this->halted)
+        {
+            current.left -= part;
+            return;
+        }
         const auto length = ends_here ? run : current.length;
         this->executed += length;
         this->run_time += current.counts_time ? length : 0;
         this->unfinished.reset();
+    }
+
+    uint64_t uefi_emulator::impl::executed_instructions() const
+    {
+        return this->executed + (this->unfinished ? this->run_of_stretch() : 0);
     }
 
     // What is done between two stretches of the run, besides what the devices do.
@@ -2408,7 +2420,6 @@ namespace sogen
         this->start_due_inputs();
 
         const auto before = std::exchange(this->looked_after, this->executed);
-        const auto has_come_to = [&](const uint64_t instructions) { return before < instructions && instructions <= this->executed; };
         const auto has_passed = [&](const uint64_t interval) { return interval != 0 && before / interval < this->executed / interval; };
 
         if (has_passed(this->settings.sample_interval))
@@ -2425,14 +2436,7 @@ namespace sogen
         {
             this->callbacks.on_progress(this->executed);
         }
-        while (this->state_is_due() && this->what_prevents_saving().empty())
-        {
-            const auto at = this->settings.state_at[this->next_state++];
-            if (this->callbacks.on_state)
-            {
-                this->callbacks.on_state(at);
-            }
-        }
+        this->hand_over_due_states();
         if (this->callbacks.on_poll)
         {
             this->callbacks.on_poll();
@@ -2463,6 +2467,11 @@ namespace sogen
             if (!this->halted)
             {
                 this->run_stretch();
+            }
+            if (this->unfinished && !this->should_stop)
+            {
+                this->hand_over_due_states();
+                continue;
             }
             if (!this->should_stop)
             {
@@ -2504,7 +2513,13 @@ namespace sogen
         {
             return uefi::read_file(this->settings.image);
         }
-        auto data = this->read_boot_file(uefi::file_of_a_drive);
+        const auto* system = this->file_system_at(this->boot_device);
+        if (!system)
+        {
+            throw std::runtime_error("The partition to start from on the disk in " + utf8_path_string(this->partition) +
+                                     " has no FAT file system, which is the one a firmware reads");
+        }
+        auto data = this->read_file_of(*system, uefi::file_of_a_drive);
         if (!data)
         {
             throw std::runtime_error("The disk in " + utf8_path_string(this->settings.disk_image) +
@@ -2563,12 +2578,15 @@ namespace sogen
         constexpr uint64_t most_memory = 0xC0000000;
         this->ram_top = std::clamp<uint64_t>(this->settings.memory_size & ~(uefi::page_size - 1), least_memory, most_memory);
         uefi::check_inputs(this->settings.input);
-        std::ranges::stable_sort(this->settings.input, {}, [](const uefi_input& input) { return std::pair{input.time, input.at}; });
+        this->sort_inputs();
         std::ranges::sort(this->settings.state_at);
         this->settle_network();
         if (is_restart)
         {
             this->disk = std::move(remains.disk);
+            this->more_disks = std::move(remains.more_disks);
+            this->disk->find_partitions();
+            std::ranges::for_each(this->more_disks, [](const auto& other) { other->find_partitions(); });
             this->started = remains.started;
             this->time_zone = remains.time_zone;
             this->daylight = remains.daylight;
@@ -2653,7 +2671,7 @@ namespace sogen
         this->build_machine_description();
         this->build_performance_table();
         this->show_logo();
-        this->build_boot_device();
+        this->build_drives();
         this->build_utilities();
         this->build_decompression();
         this->build_memory_attributes();
@@ -2662,6 +2680,14 @@ namespace sogen
         this->build_pci_protocols();
         this->build_network();
         this->build_package_database();
+        this->build_security_protocols();
+        this->build_debug_tables();
+        const auto stack = this->allocate_pages(uefi::boot_services_data, stack_pages);
+        this->emu.reg(x86_register::rsp, stack + stack_pages * uefi::page_size - 0x100);
+        // Behind everything that is at the same place in each machine of these settings.
+        this->add_partitions();
+        this->hand_over_capsules(remains.capsules);
+
         this->seed_variables(remains.variables);
         std::optional<uint16_t> given{};
         if (!is_restart)
@@ -2675,13 +2701,7 @@ namespace sogen
         {
             this->raise_monotonic_count();
         }
-        this->build_security_protocols();
-        this->build_debug_tables();
-
-        const auto stack = this->allocate_pages(uefi::boot_services_data, stack_pages);
-        this->emu.reg(x86_register::rsp, stack + stack_pages * uefi::page_size - 0x100);
-        // Behind everything that is at the same place in each machine of these settings.
-        this->hand_over_capsules(remains.capsules);
+        this->offer_drives();
         this->begin_boot(given);
     }
 
@@ -2751,6 +2771,11 @@ namespace sogen
     bool uefi_emulator::can_go_on() const
     {
         return this->impl_->paused || !this->impl_->should_stop;
+    }
+
+    uint64_t uefi_emulator::executed_instructions() const
+    {
+        return this->impl_->executed_instructions();
     }
 
     std::optional<uefi::status> uefi_emulator::exit_status() const
@@ -2843,14 +2868,16 @@ namespace sogen
         return address <= top && data.size() <= top - address && this->emu_->try_read_memory(address, data.data(), data.size());
     }
 
-    uint64_t uefi_emulator::disk_sectors() const
+    uint64_t uefi_emulator::disk_sectors(const size_t drive) const
     {
-        return this->impl_->disk ? this->impl_->disk->sectors() : 0;
+        const auto* disk = this->impl_->disk_on(drive);
+        return disk ? disk->sectors() : 0;
     }
 
-    bool uefi_emulator::read_disk(const uint64_t sector, const std::span<std::byte> data) const
+    bool uefi_emulator::read_disk(const uint64_t sector, const std::span<std::byte> data, const size_t drive) const
     {
-        return this->impl_->disk && this->impl_->disk->read(sector, data);
+        const auto* disk = this->impl_->disk_on(drive);
+        return disk && disk->read(sector, data);
     }
 
     x86_64_emulator& uefi_emulator::emu()

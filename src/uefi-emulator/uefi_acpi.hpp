@@ -32,8 +32,24 @@ namespace sogen::uefi::aml
 {
     using code = std::vector<uint8_t>;
 
+    // The operations that the methods here are made of.
+    namespace opcode
+    {
+        constexpr uint8_t first_local = 0x60;
+        constexpr uint8_t first_argument = 0x68;
+        constexpr uint8_t store = 0x70;
+        constexpr uint8_t decrement = 0x76;
+        constexpr uint8_t shift_left = 0x79;
+        constexpr uint8_t bits_of_both = 0x7B;
+        constexpr uint8_t find_lowest_bit = 0x82;
+        constexpr uint8_t create_word_field = 0x8B;
+        // In the place for a result: it is only the operation's value.
+        constexpr uint8_t kept_nowhere = 0x00;
+    }
+
     code join(std::initializer_list<code> parts);
-    // A name of four characters, filled up with underscores, behind the root's backslash where it has one.
+    // A name of four characters, filled up with underscores, or a path of such names with dots between them, behind the root's
+    // backslash where it has one.
     code name(std::string_view text);
     code integer(uint64_t value);
     code text(std::string_view characters);
@@ -45,6 +61,13 @@ namespace sogen::uefi::aml
     code package(const std::vector<code>& elements);
     code scope(std::string_view text, const code& body);
     code device(std::string_view text, const code& body);
+    // A method that takes so many arguments. One that makes names of its own must not run twice at a time.
+    code method(std::string_view text, uint8_t arguments, bool serialized, const code& body);
+    // An operation with its operands, the place for the result among them where it has one.
+    code operation(uint8_t opcode, std::initializer_list<code> operands);
+    code returned(const code& value);
+    // What is done where a value is not zero.
+    code when(const code& condition, const code& body);
     // The compressed form of an identifier of three letters and four hexadecimal digits.
     uint32_t eisa_id(std::string_view id);
 
@@ -58,6 +81,8 @@ namespace sogen::uefi::aml
     // place.
     code ports_at(uint16_t first, uint8_t count);
     code interrupt_line(uint32_t line);
+    // Any of the lines whose bits are set, as devices share one: a level that is low.
+    code shared_lines(uint16_t lines);
     code memory_at(uint32_t first, uint32_t size, bool writable);
     code resources(std::initializer_list<code> descriptors);
 }

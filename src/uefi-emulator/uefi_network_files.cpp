@@ -1,10 +1,13 @@
 #include "uefi_network_files.hpp"
+#include "uefi_fingerprint.hpp"
 
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <ranges>
 #include <string>
+#include <utility>
 
 namespace sogen::uefi
 {
@@ -48,5 +51,39 @@ namespace sogen::uefi
         const auto name = server.substr(0, server.find(':'));
         auto page = name.empty() ? std::nullopt : read_shared_file(directory, std::string{name} + '/' + path);
         return page ? page : read_shared_file(directory, path);
+    }
+
+    uint64_t fingerprint_of_files(const std::filesystem::path& directory)
+    {
+        if (directory.empty())
+        {
+            return 0;
+        }
+
+        // A file system hands out what is in a directory in an order of its own.
+        std::map<std::u8string, std::pair<uint64_t, int64_t>> files{};
+        std::error_code error{};
+        const std::filesystem::recursive_directory_iterator end{};
+        for (std::filesystem::recursive_directory_iterator entry{directory, std::filesystem::directory_options::skip_permission_denied,
+                                                                 error};
+             !error && entry != end; entry.increment(error))
+        {
+            std::error_code unknown{};
+            if (entry->is_regular_file(unknown))
+            {
+                files.emplace(entry->path().lexically_relative(directory).generic_u8string(),
+                              std::pair{entry->file_size(unknown), entry->last_write_time(unknown).time_since_epoch().count()});
+            }
+        }
+
+        fingerprint result{};
+        for (const auto& [path, details] : files)
+        {
+            result.add(uint64_t{path.size()});
+            result.add(std::as_bytes(std::span{path}));
+            result.add(details.first);
+            result.add(details.second);
+        }
+        return result.value();
     }
 }

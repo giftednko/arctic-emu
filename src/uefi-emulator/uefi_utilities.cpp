@@ -473,12 +473,5 @@ namespace sogen
         };
         speak(uefi::guids::unicode_collation2, "UnicodeCollation2", "en");
         speak(uefi::guids::unicode_collation, "UnicodeCollation", "eng");
-
-        // --[ What the disk's partition is, for who looks for its kind ]---------------------------------------------
-
-        if (const auto& own = this->disk->system_partition(); own.kind == uefi::partition::table::gpt)
-        {
-            this->install_protocol(this->boot_device, own.type, 0);
-        }
     }
 }

@@ -23,7 +23,7 @@ namespace sogen::test
                  program{.name = "efi-test-svm.efi", .answers = 24},
                  program{.name = "efi-test-svm-events.efi", .answers = 30},
                  program{.name = "efi-test-svm-memory.efi", .answers = 15},
-                 program{.name = "efi-test-svm-avic.efi", .answers = 11},
+                 program{.name = "efi-test-svm-avic.efi", .answers = 12},
              })
         {
             SCOPED_TRACE(program.name);

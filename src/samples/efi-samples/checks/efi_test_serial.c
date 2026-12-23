@@ -68,8 +68,16 @@ enum
     ERROR_BEHIND = 0x80,
 
     SERIAL_VECTOR = 0x72,
+    TICK_VECTOR = 0x73,
     SERIAL_LINE = 4,
     END_OF_INTERRUPT = 0xB0,
+    SPURIOUS = 0xF0,
+    LVT_TIMER = 0x320,
+    TIMER_COUNT = 0x380,
+    TIMER_DIVISOR = 0x3E0,
+    PERIODIC = 0x20000,
+    MASKED = 0x10000,
+    BY_ONE = 0x0B,
 };
 
 typedef struct SERIAL_MODE
@@ -115,6 +123,7 @@ static volatile UINT32 g_calls;
 static volatile UINT8 g_cause;
 static volatile UINT8 g_received[64];
 static volatile UINT32 g_received_count;
+static volatile UINT32 g_ticks;
 // Signaled when the port has interrupted, where a program waits for it.
 static EFI_EVENT g_came;
 
@@ -216,6 +225,39 @@ static VOID check_loop(void)
     __outbyte(DATA, 0xFF);
     status_once(READY);
     check(same && __inbyte(DATA) == 0x1F, L"each of the 256 bytes comes back in loopback, and of five bits as many as there are");
+}
+
+static VOID EFIAPI on_tick(UINT64* frame)
+{
+    (VOID) frame;
+    ++g_ticks;
+    *(volatile UINT32*)(LOCAL_APIC + END_OF_INTERRUPT) = 0;
+}
+
+static VOID check_string_input(void)
+{
+    // The timer of the local APIC interrupts the instruction between two bytes, again and again: each byte is read once.
+    set_up(1, EIGHT_BITS, FIFOS_ON, LOOP);
+    catch_interrupt(TICK_VECTOR, on_tick);
+    *(volatile UINT32*)(LOCAL_APIC + SPURIOUS) = 0x1FF;
+    *(volatile UINT32*)(LOCAL_APIC + TIMER_DIVISOR) = BY_ONE;
+    *(volatile UINT32*)(LOCAL_APIC + LVT_TIMER) = PERIODIC | TICK_VECTOR;
+    *(volatile UINT32*)(LOCAL_APIC + TIMER_COUNT) = 10000;
+    UINT32 wrong = 0;
+    for (UINT32 round = 0; round < 50; ++round)
+    {
+        UINT8 got[14];
+        send_and_wait(sizeof(got));
+        __inbytestring(DATA, got, sizeof(got));
+        for (UINT32 i = 0; i < sizeof(got); ++i)
+        {
+            wrong += got[i] != 0x30 + i ? 1 : 0;
+        }
+    }
+    *(volatile UINT32*)(LOCAL_APIC + TIMER_COUNT) = 0;
+    *(volatile UINT32*)(LOCAL_APIC + LVT_TIMER) = MASKED;
+    release_interrupt(TICK_VECTOR);
+    check(g_ticks > 100 && wrong == 0, L"a string instruction reads each character once, whatever interrupts it");
 }
 
 static UINT64 time_of(UINT32 count)
@@ -758,6 +800,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_tables();
     check_registers();
     check_loop();
+    check_string_input();
     check_time();
     check_transmitter();
     check_receiver();

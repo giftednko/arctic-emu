@@ -281,6 +281,12 @@ static VOID ask_protocols(EFI_HANDLE image)
     EFI_GUID* const ignored = (EFI_GUID*)0x123456789000ULL;
     ASK(g_boot->LocateHandle(ByRegisterNotify, ignored, found, &size, &one), EFI_NOT_FOUND);
     ASK(g_boot->LocateHandleBuffer(ByRegisterNotify, ignored, found, &count, &handles), EFI_NOT_FOUND);
+    // A handle a protocol came to more than once is still one.
+    ASK(((REINSTALL)g_boot->ReinstallProtocolInterface)(handle, &g_here, &interface, &interface), EFI_SUCCESS);
+    ASK(((REINSTALL)g_boot->ReinstallProtocolInterface)(handle, &g_here, &interface, &interface), EFI_SUCCESS);
+    ASK(g_boot->LocateHandle(ByRegisterNotify, NULL, found, &size, &one), EFI_SUCCESS);
+    g_right &= one == handle;
+    ASK(g_boot->LocateHandle(ByRegisterNotify, NULL, found, &size, &one), EFI_NOT_FOUND);
     g_boot->CloseEvent(event);
     static UINT8 path[] = {4, 4, 6, 0, 'x', 0, 0x7F, 0xFF, 4, 0};
     EFI_DEVICE_PATH_PROTOCOL* rest = (EFI_DEVICE_PATH_PROTOCOL*)path;

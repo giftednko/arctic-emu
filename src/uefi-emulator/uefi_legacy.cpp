@@ -45,6 +45,7 @@ namespace sogen
             .now = [this] { return this->machine_time(); },
             .hold_line = [this](const uint32_t line, const bool held) { this->hold_legacy_line(line, held); },
             .line_is_heard = [this](const uint32_t line) { return this->legacy_line_is_heard(line); },
+            .settle_lines = [this] { this->settle_unheard_lines(); },
             .reset =
                 [this](const std::string_view how) {
                     this->reset_machine("The program reset the machine at " + this->describe_address(this->emu.read_instruction_pointer()) +
@@ -71,9 +72,12 @@ namespace sogen
     {
         const auto replaced = (line == uefi::legacy::timer_line || line == uefi::legacy::clock_line) && this->event_timer_replaces_legacy();
         this->set_interrupt_level(io_apic_line_of(line), held && !replaced);
+        // The clock tells of a change of its line, so that this is its rise: one event, whatever becomes of the line behind it (ACPI
+        // 6.5, 4.8.3.1.1).
         if (line == uefi::legacy::clock_line && held)
         {
             this->power.status |= uefi::power::clock_event;
+            this->settle_power_events(this->machine_time());
         }
     }
 
@@ -96,11 +100,16 @@ namespace sogen
         return (entry & masked) == 0 || this->legacy_controllers->hears(line);
     }
 
+    void uefi_emulator::impl::settle_unheard_lines()
+    {
+        this->interval_timer->service(this->machine_time());
+    }
+
     void uefi_emulator::impl::hold_line_of_legacy_controllers(const uint32_t line, const bool held)
     {
         if (const auto legacy_line = legacy_line_of(line))
         {
-            this->legacy_controllers->hold_line(*legacy_line, held);
+            this->legacy_controllers->hold_line(*legacy_line, held || this->is_held_by_pin(*legacy_line));
         }
     }
 

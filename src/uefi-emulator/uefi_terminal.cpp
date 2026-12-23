@@ -29,7 +29,7 @@ namespace sogen
             uint16_t scan{};
         };
 
-        // Those of the VT220 and of xterm, and the short ones of VT-UTF8 (SPCR's terminal type 3), with their scan codes (UEFI
+        // Those of the VT220 and of xterm, and the short ones of VT-UTF8 (SPCR's terminal type 2), with their scan codes (UEFI
         // 2.10, table 12.2).
         constexpr std::array key_sequences{
             key_sequence{"[A", 0x01},   key_sequence{"[B", 0x02},   key_sequence{"[C", 0x03},   key_sequence{"[D", 0x04},

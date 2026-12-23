@@ -85,6 +85,9 @@ static VOID check_controller(VOID)
     *(UINT64*)(table + 0x80) = (UINT64)(UINTN)(port + 0x28 / 4);
     *(UINT32*)(table + 0x8C) = 511;
     port[0x38 / 4] = 1;
+    for (UINTN turns = 0; port[0x10 / 4] == 0 && turns < 1000000; ++turns)
+    {
+    }
 
     check((port[0x10 / 4] & (1u << 30)) != 0 || (port[0x10 / 4] & (1u << 29)) != 0,
           L"a command whose data has no memory to go to ends with an error of the port");

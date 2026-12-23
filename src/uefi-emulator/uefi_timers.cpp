@@ -174,6 +174,7 @@ namespace sogen
     void uefi_emulator::impl::settle_after_access()
     {
         this->update_interrupt_line();
+        this->look_for_due_event();
         if (!this->in_stretch || this->stretch_is_over)
         {
             return;
@@ -260,12 +261,13 @@ namespace sogen
         }
     }
 
-    std::optional<uint64_t> uefi_emulator::impl::next_timer_for(const std::span<const uint64_t> waited) const
+    std::optional<uint64_t> uefi_emulator::impl::next_timer_for(const std::span<const awaited> waited) const
     {
         std::optional<uint64_t> next{this->network_due != 0 ? std::optional{this->network_due} : std::nullopt};
         for (const auto& [handle, entry] : this->events)
         {
-            const auto matters = (entry.type & uefi::evt_notify_signal) != 0 || std::ranges::find(waited, handle) != waited.end();
+            const auto matters =
+                (entry.type & uefi::evt_notify_signal) != 0 || std::ranges::find(waited, handle, &awaited::event) != waited.end();
             if (entry.due != 0 && matters && (!next || entry.due < *next))
             {
                 next = entry.due;

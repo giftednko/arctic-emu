@@ -142,73 +142,71 @@ namespace sogen::uefi
             }
             return partitions;
         }
-
-        // --[ The boot catalog of a CD ]----------------------------------------------------------------------------------
-
-        constexpr uint64_t sectors_of_a_block = 4;
-
-        // The images of the catalog that are for a machine with this firmware.
-        std::vector<partition> read_catalog(const uint64_t sectors, const sector_reader& read)
-        {
-            constexpr uint64_t boot_descriptor = 17;
-            constexpr size_t catalog_at = 0x47;
-            constexpr size_t entry_bytes = 32;
-            constexpr uint8_t platform_efi = 0xEF;
-            constexpr uint8_t bootable = 0x88;
-            constexpr uint8_t header_more = 0x90;
-            constexpr uint8_t header_last = 0x91;
-
-            std::vector<std::byte> block(static_cast<size_t>(sectors_of_a_block * sector_bytes));
-            if (!read(boot_descriptor * sectors_of_a_block, block) || get<uint8_t>(block, 0) != 0 || !has_text(block, 1, "CD001") ||
-                !has_text(block, 7, "EL TORITO SPECIFICATION") ||
-                !read(uint64_t{get<uint32_t>(block, catalog_at)} * sectors_of_a_block, block) || get<uint8_t>(block, 0) != 1 ||
-                get<uint16_t>(block, 30) != 0xAA55)
-            {
-                return {};
-            }
-
-            std::vector<partition> images{};
-            uint32_t number{};
-            const auto take = [&](const bytes_view entry, const uint8_t platform) {
-                const auto own = number++;
-                const auto first = uint64_t{get<uint32_t>(entry, 8)} * sectors_of_a_block;
-                if (platform != platform_efi || get<uint8_t>(entry, 0) != bootable || first >= sectors)
-                {
-                    return;
-                }
-                // The field has 16 bits. An image that is longer has 0 or 1 there, and goes on to the end of the disk.
-                const auto told = uint64_t{get<uint16_t>(entry, 6)};
-                const auto left = sectors - first;
-                images.push_back({.kind = partition::table::cd,
-                                  .number = own,
-                                  .first_sector = first,
-                                  .sectors = told < 2 ? left : std::min(told, left),
-                                  .entry = {entry.begin(), entry.end()}});
-            };
-            const auto entry_at = [&](const size_t index) { return bytes_view{block}.subspan(index * entry_bytes, entry_bytes); };
-            take(entry_at(1), get<uint8_t>(block, 1));
-            for (size_t index = 2, more = 1; more != 0 && (index + 1) * entry_bytes <= block.size();)
-            {
-                const auto header = entry_at(index++);
-                const auto kind = get<uint8_t>(header, 0);
-                if (kind != header_more && kind != header_last)
-                {
-                    break;
-                }
-                more = kind == header_more ? 1 : 0;
-                for (uint16_t i = 0; i < get<uint16_t>(header, 2) && (index + 1) * entry_bytes <= block.size(); ++i)
-                {
-                    take(entry_at(index++), get<uint8_t>(header, 1));
-                }
-            }
-            return images;
-        }
     }
 
     bool partition::is_system() const
     {
         return this->kind == table::cd || (this->kind == table::gpt && this->type == guids::system_partition_type) ||
                (this->kind == table::mbr && this->mbr_type == mbr_type_system);
+    }
+
+    // --[ The boot catalog of a CD ]----------------------------------------------------------------------------------
+
+    std::vector<partition> read_boot_catalog(const uint64_t sectors, const sector_reader& read)
+    {
+        constexpr uint64_t sectors_of_a_block = 4;
+        constexpr uint64_t boot_descriptor = 17;
+        constexpr size_t catalog_at = 0x47;
+        constexpr size_t entry_bytes = 32;
+        constexpr uint8_t platform_efi = 0xEF;
+        constexpr uint8_t bootable = 0x88;
+        constexpr uint8_t header_more = 0x90;
+        constexpr uint8_t header_last = 0x91;
+
+        std::vector<std::byte> block(static_cast<size_t>(sectors_of_a_block * sector_bytes));
+        if (!read(boot_descriptor * sectors_of_a_block, block) || get<uint8_t>(block, 0) != 0 || !has_text(block, 1, "CD001") ||
+            !has_text(block, 7, "EL TORITO SPECIFICATION") ||
+            !read(uint64_t{get<uint32_t>(block, catalog_at)} * sectors_of_a_block, block) || get<uint8_t>(block, 0) != 1 ||
+            get<uint16_t>(block, 30) != 0xAA55)
+        {
+            return {};
+        }
+
+        std::vector<partition> images{};
+        uint32_t number{};
+        const auto take = [&](const bytes_view entry, const uint8_t platform) {
+            const auto own = number++;
+            const auto first = uint64_t{get<uint32_t>(entry, 8)} * sectors_of_a_block;
+            if (platform != platform_efi || get<uint8_t>(entry, 0) != bootable || first >= sectors)
+            {
+                return;
+            }
+            // The field has 16 bits. An image that is longer has 0 or 1 there, and goes on to the end of the disk.
+            const auto told = uint64_t{get<uint16_t>(entry, 6)};
+            const auto left = sectors - first;
+            images.push_back({.kind = partition::table::cd,
+                              .number = own,
+                              .first_sector = first,
+                              .sectors = told < 2 ? left : std::min(told, left),
+                              .entry = {entry.begin(), entry.end()}});
+        };
+        const auto entry_at = [&](const size_t index) { return bytes_view{block}.subspan(index * entry_bytes, entry_bytes); };
+        take(entry_at(1), get<uint8_t>(block, 1));
+        for (size_t index = 2, more = 1; more != 0 && (index + 1) * entry_bytes <= block.size();)
+        {
+            const auto header = entry_at(index++);
+            const auto kind = get<uint8_t>(header, 0);
+            if (kind != header_more && kind != header_last)
+            {
+                break;
+            }
+            more = kind == header_more ? 1 : 0;
+            for (uint16_t i = 0; i < get<uint16_t>(header, 2) && (index + 1) * entry_bytes <= block.size(); ++i)
+            {
+                take(entry_at(index++), get<uint8_t>(header, 1));
+            }
+        }
+        return images;
     }
 
     std::vector<partition> read_partitions(const uint64_t sectors, const sector_reader& read)
@@ -222,6 +220,6 @@ namespace sogen::uefi
             table = table ? std::move(table) : read_table(sectors - 1, sectors, read);
             return table.value_or(std::vector<partition>{});
         }
-        return record && !record->partitions.empty() ? std::move(record->partitions) : read_catalog(sectors, read);
+        return record && !record->partitions.empty() ? std::move(record->partitions) : read_boot_catalog(sectors, read);
     }
 }

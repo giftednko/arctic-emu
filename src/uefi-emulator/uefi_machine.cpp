@@ -73,7 +73,7 @@ namespace sogen
     {
         namespace pci = uefi::pci;
         const auto name = this->names_of_functions.insert("the configuration of " + std::string{device.name()}).first;
-        auto& function = this->add_pci_function(*name, identity, 0);
+        auto& function = this->add_pci_function(*name, identity, identity.has_siblings ? pci::has_siblings : 0);
         const std::span<uint8_t> space{function.space};
         const std::span<uint8_t> writable{function.writable};
         uint16_t command = pci::master_enabled;
@@ -89,11 +89,18 @@ namespace sogen
         if (identity.interrupt_line != 0)
         {
             function.space[pci::interrupt_pin] = 1;
-            function.space[pci::interrupt_line] = identity.interrupt_line;
             function.writable[pci::interrupt_line] = 0xFF;
         }
         function.writable[pci::cache_line_size] = 0xFF;
         function.writable[pci::latency_timer] = 0xFF;
+        if (identity.power_management != 0)
+        {
+            add_power_management(function, identity.power_management);
+        }
+        if (identity.messages != 0)
+        {
+            add_messages(function, identity.messages);
+        }
 
         const auto windows = identity.windows.size();
         this->pci_devices.push_back(
@@ -112,9 +119,10 @@ namespace sogen
     {
         const auto masters_the_bus = [this, device, function] {
             const auto* entry = this->find_pci_function(device, function);
-            return entry && entry->is_on() && (entry->command() & uefi::pci::master_enabled) != 0;
+            return entry && entry->masters_bus();
         };
         return {
+            .masters_bus = masters_the_bus,
             .read_memory =
                 [this, masters_the_bus](const uint64_t address, const std::span<uint8_t> data) {
                     return masters_the_bus() && this->read_for_device(address, data);
@@ -124,13 +132,17 @@ namespace sogen
                     return masters_the_bus() && this->write_for_device(address, data);
                 },
             .set_interrupt =
-                [this, device, function](const bool held) {
+                [this, device, function](const uint32_t reasons, const uint32_t again) {
                     for (auto& entry : this->pci_devices)
                     {
                         if (entry.identity.device == device && entry.identity.function == function)
                         {
-                            entry.holds_interrupt = held;
+                            entry.reasons = reasons;
                         }
+                    }
+                    if (auto* entry = this->find_pci_function(device, function))
+                    {
+                        entry->reported &= ~again;
                     }
                     this->update_pci_interrupts();
                 },
@@ -141,13 +153,24 @@ namespace sogen
 
     void uefi_emulator::impl::place_registers()
     {
-        if (this->storage.placement_is_stale)
-        {
-            this->place_storage_registers();
-        }
         if (this->pci_placement_is_stale)
         {
             this->place_pci_windows();
+        }
+    }
+
+    void uefi_emulator::impl::forget_places()
+    {
+        for (const auto& [address, size] : std::exchange(this->unanswered, {}))
+        {
+            this->memory.release_mmio(address, static_cast<size_t>(size));
+        }
+        for (auto& device : this->pci_devices)
+        {
+            for (size_t i = 0; i < device.windows.size(); ++i)
+            {
+                this->map_pci_window(device, i, std::nullopt);
+            }
         }
     }
 
@@ -280,9 +303,36 @@ namespace sogen
     {
         for (const auto& device : this->pci_devices)
         {
-            this->report_of_function(*this->find_pci_function(device.identity.device, device.identity.function),
-                                     device.holds_interrupt ? 1 : 0, device.identity.interrupt_line);
+            this->report_of_function(*this->find_pci_function(device.identity.device, device.identity.function), device.reasons,
+                                     device.identity.interrupt_line);
         }
+        this->lead_pins_to_legacy_controllers();
+    }
+
+    // --[ The memory, as a device reaches it ]----------------------------------------------------------------------------
+
+    bool uefi_emulator::impl::is_device_reachable(const uint64_t address, const uint64_t size) const
+    {
+        const auto within = [&](const uint64_t base, const uint64_t end) {
+            return address >= base && address <= end && size <= end - address;
+        };
+        const auto display = this->display_memory_on_bus();
+        return within(0, this->ram_top) || (display && within(display->first, display->first + display->second));
+    }
+
+    bool uefi_emulator::impl::read_for_device(const uint64_t address, const std::span<uint8_t> data) const
+    {
+        return this->is_device_reachable(address, data.size()) && this->emu.try_read_memory(address, data.data(), data.size());
+    }
+
+    bool uefi_emulator::impl::write_for_device(const uint64_t address, const std::span<const uint8_t> data)
+    {
+        if (!this->is_device_reachable(address, data.size()))
+        {
+            return false;
+        }
+        this->notice_write({.address = address, .data = std::as_bytes(data), .writer = this->emu.read_instruction_pointer()});
+        return this->emu.try_write_memory(address, data.data(), data.size());
     }
 
     // --[ Ports and registers ]---------------------------------------------------------------------------------------------
@@ -367,7 +417,6 @@ namespace sogen
 
     void uefi_emulator::impl::settle_network()
     {
-        auto& shared = this->settings.network_files;
         const auto boots = this->settings.network_boot || this->settings.http_boot;
         this->settings.network_boot = boots;
         if (this->starts_from_disk() && (boots || this->settings.disk_image.empty()))
@@ -375,27 +424,31 @@ namespace sogen
             throw std::runtime_error(boots ? "A machine that starts from the network is given an EFI image, and no disk"
                                            : "There is nothing to start: neither an EFI image nor a disk");
         }
-        const auto image = std::filesystem::absolute(this->given_file()).lexically_normal();
-        if (boots && shared.empty())
+        this->settings.network_files = uefi::shared_directory(this->settings);
+        this->settings.network |= !this->settings.network_files.empty();
+        if (boots && this->image_on_network().empty())
         {
-            shared = image.parent_path();
+            throw std::runtime_error(utf8_path_string(this->settings.image) + " is not among the files the network hands out, " +
+                                     utf8_path_string(this->settings.network_files));
         }
-        if (!shared.empty())
+    }
+
+    std::string uefi_emulator::impl::image_on_network() const
+    {
+        if (!this->settings.network_boot)
         {
-            shared = std::filesystem::absolute(shared).lexically_normal();
-            this->settings.network = true;
+            return {};
         }
-        const auto inside = image.lexically_relative(shared);
-        if (boots && (inside.empty() || *inside.begin() == ".."))
-        {
-            throw std::runtime_error(utf8_path_string(image) + " is not among the files the network hands out, " +
-                                     utf8_path_string(shared));
-        }
+        const auto image = std::filesystem::absolute(this->settings.image).lexically_normal();
+        const auto inside = image.lexically_relative(this->settings.network_files);
+        const auto path = inside.empty() || *inside.begin() == ".." ? std::u8string{} : inside.generic_u8string();
+        return {path.begin(), path.end()};
     }
 
     void uefi_emulator::impl::add_devices()
     {
         this->add_legacy_devices();
+        this->add_storage_controller();
         this->add_display_adapter();
         if (this->settings.network)
         {
@@ -418,13 +471,7 @@ namespace sogen
                     return uefi::read_shared_file(files, path);
                 };
             }
-            if (this->settings.network_boot)
-            {
-                network.boot_file = std::filesystem::absolute(this->settings.image)
-                                        .lexically_normal()
-                                        .lexically_relative(this->settings.network_files)
-                                        .generic_string();
-            }
+            network.boot_file = this->image_on_network();
             this->add_device(std::make_unique<network_card>(this->connect_pci_device(network_card::pci_device, 0), std::move(network)));
         }
     }

@@ -125,45 +125,91 @@ namespace sogen
         this->free_file_objects.push_back(object);
     }
 
-    std::optional<std::vector<std::byte>> uefi_emulator::impl::read_boot_file(const std::u16string_view path)
+    // --[ The partitions with files ]-------------------------------------------------------------------------------------
+
+    const uefi_emulator::impl::file_system* uefi_emulator::impl::file_system_at(const uint64_t address) const
+    {
+        const auto found = std::ranges::find_if(
+            this->file_systems, [address](const file_system& entry) { return entry.protocol == address || entry.handle == address; });
+        return found != this->file_systems.end() ? &*found : nullptr;
+    }
+
+    uefi::file_volume& uefi_emulator::impl::volume_of(const open_file& file) const
+    {
+        return *this->file_system_at(file.file_system)->volume;
+    }
+
+    void uefi_emulator::impl::watch_file_system(const uint64_t protocol)
+    {
+        constexpr std::array<std::string_view, 1> names{"OpenVolume"};
+        this->watch_pointers(protocol, uefi::file_system::size, "SimpleFileSystem", uefi::file_system::open_volume, names);
+    }
+
+    void uefi_emulator::impl::make_volume(file_system& target)
+    {
+        target.volume = target.boot_sector.empty() ? uefi::make_host_volume(this->partition)
+                                                   : uefi::make_fat_volume(*this->disk_on(target.place.port), target.place.first_sector,
+                                                                           target.place.sectors, target.boot_sector);
+    }
+
+    void uefi_emulator::impl::add_file_system(uint64_t& handle, const block_device& place, const bool is_started_from)
+    {
+        file_system added{.place = place, .boot_sector = std::vector<std::byte>(uefi::virtual_disk::sector_size)};
+        if (!this->disk_on(place.port)->read(place.first_sector, added.boot_sector) || !uefi::is_fat_volume(added.boot_sector))
+        {
+            // Of a file system it has no driver of the firmware shows what the disk was made from.
+            if (!is_started_from || this->starts_from_disk())
+            {
+                return;
+            }
+            added.boot_sector.clear();
+        }
+        this->make_volume(added);
+
+        added.protocol = this->allocate_firmware(uefi::file_system::size);
+        this->write<uint64_t>(added.protocol, uefi::file_system::revision_value);
+        this->write<uint64_t>(added.protocol + uefi::file_system::open_volume, this->volume_service);
+        this->watch_file_system(added.protocol);
+        this->install_protocol(handle, uefi::guids::simple_file_system, added.protocol);
+        added.handle = handle;
+        this->file_systems.push_back(std::move(added));
+    }
+
+    std::optional<std::vector<std::byte>> uefi_emulator::impl::read_file_of(const file_system& from, const std::u16string_view path)
     {
         try
         {
-            const auto found = uefi::locate(*this->volume, {}, path);
+            const auto found = uefi::locate(*from.volume, {}, path);
             if (found.result != uefi::success || found.file.directory)
             {
                 return std::nullopt;
             }
-            std::vector<std::byte> data(static_cast<size_t>(this->volume->describe(found.file).size));
-            this->volume->read(found.file, 0, data);
+            std::vector<std::byte> data(static_cast<size_t>(from.volume->describe(found.file).size));
+            from.volume->read(found.file, 0, data);
             return data;
         }
         catch (const uefi::volume_error&)
         {
-            this->note_unreadable_file();
+            this->note_unreadable_file(*this->disk_on(from.place.port));
             return std::nullopt;
         }
     }
 
-    void uefi_emulator::impl::build_file_system()
+    void uefi_emulator::impl::build_file_services()
     {
-        this->volume = uefi::make_fat_volume(*this->disk);
-        if (!this->volume)
-        {
-            if (this->starts_from_disk())
+        const auto note = [this](call& c, const open_file& changed, std::string what) {
+            if (const auto* own = this->file_system_at(changed.file_system); own->handle != this->boot_device)
             {
-                throw std::runtime_error("The partition to start from on the disk in " + utf8_path_string(this->partition) +
-                                         " has no FAT file system, which is the one a firmware reads");
+                what += ", on a partition of " + this->name_of_disk(own->place.port);
             }
-            this->volume = uefi::make_host_volume(this->partition);
-        }
-
-        const auto note = [this](call& c, std::string what) {
             this->observe(uefi_observation{.what = uefi_observation::kind::file_changed, .actor = c.caller(), .target = std::move(what)});
         };
+        const auto note_unreadable = [this](const open_file& file) {
+            this->note_unreadable_file(*this->disk_on(this->file_system_at(file.file_system)->place.port));
+        };
         using file_handler = std::function<uefi::status(call&, open_file&)>;
-        const auto on_file = [this](file_handler function) -> handler {
-            return [this, function = std::move(function)](call& c) {
+        const auto on_file = [this, note_unreadable](file_handler function) -> handler {
+            return [this, note_unreadable, function = std::move(function)](call& c) {
                 const auto entry = this->files.find(c.arg(0));
                 if (entry == this->files.end())
                 {
@@ -179,7 +225,7 @@ namespace sogen
                 }
                 catch (const uefi::volume_error& error)
                 {
-                    this->note_unreadable_file();
+                    note_unreadable(entry->second);
                     return error.reason;
                 }
             };
@@ -199,38 +245,40 @@ namespace sogen
                 return uefi::invalid_parameter;
             }
 
+            auto& volume = this->volume_of(from);
             const auto name = this->read_string(c.arg(2));
             const auto shown = uefi::to_utf8(name);
-            if (writes && this->volume->details().read_only)
+            if (writes && volume.details().read_only)
             {
                 this->log.info("UEFI: %s asked to open %s for writing; the partition is read-only through the file protocol\n",
                                c.caller().c_str(), shown.c_str());
                 return uefi::write_protected;
             }
 
-            auto found = uefi::locate(*this->volume, from.file, name);
+            auto found = uefi::locate(volume, from.file, name);
             if (creates && found.result == uefi::not_found && !found.missing.empty())
             {
                 if (found.names_directory && (attributes & uefi::file::attribute_directory) == 0)
                 {
                     return uefi::invalid_parameter;
                 }
-                found.file = this->volume->create(found.file, found.missing, attributes, this->time_of_day());
+                found.file = volume.create(found.file, found.missing, attributes, this->time_of_day());
                 found.result = uefi::success;
-                note(c, (found.file.directory ? "made the directory " : "created the file ") + uefi::to_utf8(found.file.path));
+                note(c, from, (found.file.directory ? "made the directory " : "created the file ") + uefi::to_utf8(found.file.path));
             }
             if (found.result != uefi::success)
             {
-                this->log.info("UEFI: %s asked to open %s, which is not on the system partition\n", c.caller().c_str(), shown.c_str());
+                this->log.info("UEFI: %s asked to open %s, which is not there\n", c.caller().c_str(), shown.c_str());
                 return found.result;
             }
-            if (writes && !found.file.directory && (this->volume->describe(found.file).attributes & uefi::file::attribute_read_only) != 0)
+            if (writes && !found.file.directory && (volume.describe(found.file).attributes & uefi::file::attribute_read_only) != 0)
             {
                 return uefi::access_denied;
             }
 
             this->log.info("UEFI: %s opened %s\n", c.caller().c_str(), shown.c_str());
-            this->write<uint64_t>(c.arg(1), this->open_guest_file(open_file{.file = std::move(found.file), .for_writing = writes}));
+            this->write<uint64_t>(c.arg(1), this->open_guest_file(open_file{
+                                                .file_system = from.file_system, .file = std::move(found.file), .for_writing = writes}));
             return uefi::success;
         };
         handlers["Open"] = on_file(open);
@@ -246,7 +294,7 @@ namespace sogen
         };
 
         // The handle is closed in any case.
-        handlers["Delete"] = [this, note](call& c) {
+        handlers["Delete"] = [this, note, note_unreadable](call& c) {
             const auto entry = this->files.find(c.arg(0));
             if (entry == this->files.end())
             {
@@ -260,18 +308,18 @@ namespace sogen
             }
             try
             {
-                this->volume->remove(state.file);
+                this->volume_of(state).remove(state.file);
             }
             catch (const uefi::volume_error&)
             {
-                this->note_unreadable_file();
+                note_unreadable(state);
                 return warn_delete_failure;
             }
             for (auto& [object, other] : this->files)
             {
-                other.gone = other.gone || is_same(other.file, state.file);
+                other.gone = other.gone || (other.file_system == state.file_system && is_same(other.file, state.file));
             }
-            note(c, "deleted " + uefi::to_utf8(state.file.path));
+            note(c, state, "deleted " + uefi::to_utf8(state.file.path));
             return uefi::success;
         };
 
@@ -284,7 +332,7 @@ namespace sogen
             {
                 if (!state.entries)
                 {
-                    state.entries = this->volume->list(state.file);
+                    state.entries = this->volume_of(state).list(state.file);
                 }
                 if (state.next_entry >= state.entries->size())
                 {
@@ -296,7 +344,7 @@ namespace sogen
                 return result;
             }
 
-            const auto size = this->volume->describe(state.file).size;
+            const auto size = this->volume_of(state).describe(state.file).size;
             if (state.position > size)
             {
                 return uefi::device_error;
@@ -304,12 +352,12 @@ namespace sogen
             const auto count = std::min(this->read<uint64_t>(size_place), size - state.position);
             if (count != 0)
             {
-                if (buffer == 0)
+                if (buffer == 0 || count > this->ram_top)
                 {
                     return uefi::invalid_parameter;
                 }
                 std::vector<std::byte> bytes(static_cast<size_t>(count));
-                this->volume->read(state.file, state.position, bytes);
+                this->volume_of(state).read(state.file, state.position, bytes);
                 this->write_memory(buffer, bytes.data(), bytes.size());
             }
             state.position += count;
@@ -347,11 +395,11 @@ namespace sogen
 
             std::vector<std::byte> bytes(static_cast<size_t>(size));
             this->read_memory(buffer, bytes.data(), bytes.size());
-            this->volume->write(state.file, state.position, bytes, this->time_of_day());
+            this->volume_of(state).write(state.file, state.position, bytes, this->time_of_day());
             state.position += size;
             if (!std::exchange(state.written, true))
             {
-                note(c, "wrote to the file " + uefi::to_utf8(state.file.path));
+                note(c, state, "wrote to the file " + uefi::to_utf8(state.file.path));
             }
             return uefi::success;
         };
@@ -396,7 +444,7 @@ namespace sogen
                 state.entries.reset();
                 return uefi::success;
             }
-            state.position = c.arg(1) == ~uint64_t{0} ? this->volume->describe(state.file).size : c.arg(1);
+            state.position = c.arg(1) == ~uint64_t{0} ? this->volume_of(state).describe(state.file).size : c.arg(1);
             return uefi::success;
         });
 
@@ -409,9 +457,9 @@ namespace sogen
             const auto kind = this->read<uefi::guid>(c.arg(1));
             if (kind == uefi::guids::file_info)
             {
-                return write_sized(*this, file_info(this->volume->describe(state.file)), c.arg(2), c.arg(3));
+                return write_sized(*this, file_info(this->volume_of(state).describe(state.file)), c.arg(2), c.arg(3));
             }
-            const auto details = this->volume->details();
+            const auto details = this->volume_of(state).details();
             if (kind == uefi::guids::file_system_volume_label)
             {
                 return write_sized(*this, text_bytes(details.label), c.arg(2), c.arg(3));
@@ -433,7 +481,8 @@ namespace sogen
         });
 
         const auto set_file_info = [this, note](call& c, open_file& state, const std::vector<std::byte>& info) {
-            const auto present = this->volume->describe(state.file);
+            auto& volume = this->volume_of(state);
+            const auto present = volume.describe(state.file);
             const auto get = [&]<typename T>(const uint64_t offset, T value) {
                 std::memcpy(&value, info.data() + offset, sizeof(T));
                 return value;
@@ -469,8 +518,8 @@ namespace sogen
             {
                 // The name may lead into another directory. It begins at the one the file is in.
                 const auto last = state.file.path.rfind(u'\\');
-                const auto directory = uefi::locate(*this->volume, {}, last == 0 ? u"\\" : state.file.path.substr(0, last));
-                auto target = uefi::locate(*this->volume, directory.file, wanted.name);
+                const auto directory = uefi::locate(volume, {}, last == 0 ? u"\\" : state.file.path.substr(0, last));
+                auto target = uefi::locate(volume, directory.file, wanted.name);
                 auto name = target.missing;
                 if (target.result == uefi::success)
                 {
@@ -492,9 +541,13 @@ namespace sogen
                     return uefi::access_denied;
                 }
 
-                const auto moved = this->volume->move(before, target.file, name);
+                const auto moved = volume.move(before, target.file, name);
                 for (auto& [object, other] : this->files)
                 {
+                    if (other.file_system != state.file_system)
+                    {
+                        continue;
+                    }
                     if (is_below(other.file.path, before.path))
                     {
                         other.file.path.replace(0, before.path.size(), moved.path);
@@ -504,14 +557,14 @@ namespace sogen
                         other.file = moved;
                     }
                 }
-                note(c, "renamed " + uefi::to_utf8(before.path) + " to " + uefi::to_utf8(moved.path));
+                note(c, state, "renamed " + uefi::to_utf8(before.path) + " to " + uefi::to_utf8(moved.path));
             }
             if (resizes)
             {
-                this->volume->resize(state.file, wanted.size, this->time_of_day());
-                note(c, "made the file " + uefi::to_utf8(state.file.path) + " " + std::to_string(wanted.size) + " bytes long");
+                volume.resize(state.file, wanted.size, this->time_of_day());
+                note(c, state, "made the file " + uefi::to_utf8(state.file.path) + " " + std::to_string(wanted.size) + " bytes long");
             }
-            this->volume->change(state.file, wanted);
+            volume.change(state.file, wanted);
             return uefi::success;
         };
         handlers["SetInfo"] = on_file([this, set_file_info](call& c, open_file& state) {
@@ -527,7 +580,7 @@ namespace sogen
             {
                 return uefi::unsupported;
             }
-            if (this->volume->details().read_only)
+            if (this->volume_of(state).details().read_only)
             {
                 return uefi::write_protected;
             }
@@ -548,7 +601,7 @@ namespace sogen
             {
                 return uefi::access_denied;
             }
-            this->volume->set_label(text_of(std::span{info}.subspan(name)));
+            this->volume_of(state).set_label(text_of(std::span{info}.subspan(name)));
             return uefi::success;
         });
         const auto flush = [](const open_file& state) { return state.for_writing ? uefi::success : uefi::access_denied; };
@@ -559,20 +612,21 @@ namespace sogen
         this->file_services = this->allocate_firmware(uefi::file::names.size() * 8);
         this->fill_table(this->file_services, 0, "File", uefi::file::names, handlers);
 
-        const auto file_system = this->allocate_firmware(uefi::file_system::size);
-        this->write<uint64_t>(file_system, uefi::file_system::revision_value);
+        // OpenVolume is one function as well, and the first argument says of which partition.
         const std::array<std::string_view, 1> volume_names{"OpenVolume"};
         std::map<std::string_view, handler> volume_handlers{};
         volume_handlers["OpenVolume"] = [this](call& c) {
-            if (c.arg(1) == 0)
+            const auto* own = this->file_system_at(c.arg(0));
+            if (c.arg(1) == 0 || !own)
             {
                 return uefi::invalid_parameter;
             }
-            this->write<uint64_t>(c.arg(1), this->open_guest_file(open_file{.for_writing = !this->volume->details().read_only}));
+            this->write<uint64_t>(
+                c.arg(1), this->open_guest_file(open_file{.file_system = own->protocol, .for_writing = !own->volume->details().read_only}));
             return uefi::success;
         };
-        this->fill_table(file_system, uefi::file_system::open_volume, "SimpleFileSystem", volume_names, volume_handlers);
-        this->boot_file_system = file_system;
-        this->boot_open_volume = this->read<uint64_t>(file_system + uefi::file_system::open_volume);
+        const auto volume_table = this->allocate_firmware(uefi::file_system::size);
+        this->fill_table(volume_table, uefi::file_system::open_volume, "SimpleFileSystem", volume_names, volume_handlers);
+        this->volume_service = this->read<uint64_t>(volume_table + uefi::file_system::open_volume);
     }
 }
