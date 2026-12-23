@@ -18,6 +18,8 @@ namespace sogen
             std::optional<T> value{};
             std::exception_ptr error{};
             std::coroutine_handle<> waiting{std::noop_coroutine()};
+            // The task at the beginning of those that wait for this one, which may be this one.
+            const void* outermost{};
 
             struct hand_back
             {
@@ -38,7 +40,9 @@ namespace sogen
 
             guest_task get_return_object()
             {
-                return guest_task{std::coroutine_handle<promise_type>::from_promise(*this)};
+                const auto handle = std::coroutine_handle<promise_type>::from_promise(*this);
+                this->outermost = handle.address();
+                return guest_task{handle};
             }
 
             std::suspend_always initial_suspend() const noexcept
@@ -104,14 +108,21 @@ namespace sogen
             return this->handle_.promise().error;
         }
 
+        const void* id() const
+        {
+            return this->handle_.address();
+        }
+
         bool await_ready() const noexcept
         {
             return false;
         }
 
-        std::coroutine_handle<> await_suspend(const std::coroutine_handle<> waiting) const noexcept
+        template <typename Promise>
+        std::coroutine_handle<> await_suspend(const std::coroutine_handle<Promise> waiting) const noexcept
         {
             this->handle_.promise().waiting = waiting;
+            this->handle_.promise().outermost = waiting.promise().outermost;
             return this->handle_;
         }
 

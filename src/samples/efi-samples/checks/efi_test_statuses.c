@@ -10,10 +10,7 @@
 #define SHOWN             0x6U
 #define APPENDS           0x40U
 
-typedef EFI_STATUS(EFIAPI* INFORMATION)(EFI_HANDLE handle, EFI_GUID* protocol, VOID** entries, UINTN* count);
 typedef EFI_STATUS(EFIAPI* PROTOCOLS)(EFI_HANDLE handle, EFI_GUID*** protocols, UINTN* count);
-typedef EFI_STATUS(EFIAPI* REINSTALL)(EFI_HANDLE handle, EFI_GUID* protocol, VOID* old, VOID* replacement);
-typedef EFI_STATUS(EFIAPI* DISCONNECT)(EFI_HANDLE controller, EFI_HANDLE driver, EFI_HANDLE child);
 
 static EFI_GUID g_here = {0x5D1C6A10, 0x71E2, 0x4B0F, {0x91, 0x0C, 1, 2, 3, 4, 5, 6}};
 static EFI_GUID g_nowhere = {0x5D1C6A11, 0x71E2, 0x4B0F, {0x91, 0x0C, 1, 2, 3, 4, 5, 6}};
@@ -236,11 +233,12 @@ static VOID ask_protocols(EFI_HANDLE image)
 
     const INFORMATION information = (INFORMATION)g_boot->OpenProtocolInformation;
     const PROTOCOLS protocols_of = (PROTOCOLS)g_boot->ProtocolsPerHandle;
+    OPEN_ENTRY* entries = NULL;
     EFI_GUID** protocols = NULL;
     UINTN count = 0;
     ASK(information(handle, &g_here, NULL, &count), EFI_INVALID_PARAMETER);
-    ASK(information(handle, &g_here, &found, NULL), EFI_INVALID_PARAMETER);
-    ASK(information(handle, &g_nowhere, &found, &count), EFI_NOT_FOUND);
+    ASK(information(handle, &g_here, &entries, NULL), EFI_INVALID_PARAMETER);
+    ASK(information(handle, &g_nowhere, &entries, &count), EFI_NOT_FOUND);
     ASK(protocols_of(NULL, &protocols, &count), EFI_INVALID_PARAMETER);
     ASK(protocols_of(g_nothing, &protocols, &count), EFI_INVALID_PARAMETER);
     ASK(protocols_of(handle, NULL, &count), EFI_INVALID_PARAMETER);
@@ -279,6 +277,10 @@ static VOID ask_protocols(EFI_HANDLE image)
     ASK(g_boot->RegisterProtocolNotify(&g_here, NULL, &found), EFI_INVALID_PARAMETER);
     ASK(g_boot->RegisterProtocolNotify(&g_here, event, NULL), EFI_INVALID_PARAMETER);
     ASK(g_boot->RegisterProtocolNotify(&g_here, event, &found), EFI_SUCCESS);
+    // A search by the registration leaves the protocol alone.
+    EFI_GUID* const ignored = (EFI_GUID*)0x123456789000ULL;
+    ASK(g_boot->LocateHandle(ByRegisterNotify, ignored, found, &size, &one), EFI_NOT_FOUND);
+    ASK(g_boot->LocateHandleBuffer(ByRegisterNotify, ignored, found, &count, &handles), EFI_NOT_FOUND);
     g_boot->CloseEvent(event);
     static UINT8 path[] = {4, 4, 6, 0, 'x', 0, 0x7F, 0xFF, 4, 0};
     EFI_DEVICE_PATH_PROTOCOL* rest = (EFI_DEVICE_PATH_PROTOCOL*)path;
@@ -328,7 +330,7 @@ static VOID ask_images(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     static UINT64 interface;
     EFI_HANDLE handle = NULL;
     VOID* found = NULL;
-    VOID* entries = NULL;
+    OPEN_ENTRY* entries = NULL;
     UINTN count = 0;
     ASK(g_boot->InstallProtocolInterface(&handle, &g_here, 0, &interface), EFI_SUCCESS);
     ASK(((OPEN)g_boot->OpenProtocol)(handle, &g_here, &found, child, NULL, BY_GET), EFI_SUCCESS);
@@ -442,6 +444,44 @@ static VOID ask_variables(VOID)
     g_right &= left <= most && largest <= most && largest != 0;
     ASK(runtime->SetVariable(name, &g_vendor, 0, 0, NULL), EFI_SUCCESS);
     conclude(L"QueryVariableInfo");
+}
+
+// A name can take up what a variable can, and every letter of it counts.
+static VOID ask_long_names(VOID)
+{
+    enum
+    {
+        LETTERS = 5000,
+        NO_END = 0x20000,
+    };
+
+    EFI_RUNTIME_SERVICES* runtime = g_system->RuntimeServices;
+    static CHAR16 name[LETTERS + 1];
+    static CHAR16 next[LETTERS + 1];
+    static CHAR16 no_end[NO_END];
+    UINT8 value = 1;
+    UINTN size = sizeof(value);
+    g_boot->SetMem(name, sizeof(name) - sizeof(CHAR16), 'a');
+    g_boot->SetMem(no_end, sizeof(no_end), 'a');
+    ASK(runtime->SetVariable(name, &g_vendor, STORED, sizeof(value), &value), EFI_SUCCESS);
+    ++name[LETTERS - 1];
+    ASK(runtime->GetVariable(name, &g_vendor, NULL, &size, &value), EFI_NOT_FOUND);
+    --name[LETTERS - 1];
+    EFI_GUID vendor = g_vendor;
+    EFI_STATUS status = EFI_SUCCESS;
+    BOOLEAN seen = FALSE;
+    for (UINTN i = 0; i < 200 && status == EFI_SUCCESS; ++i)
+    {
+        size = sizeof(next);
+        status = runtime->GetNextVariableName(&size, next, &vendor);
+        seen |= status == EFI_SUCCESS && size == sizeof(name) && same_bytes(next, name, sizeof(name));
+    }
+    ASK(status, EFI_NOT_FOUND);
+    g_right &= seen;
+    ASK(runtime->SetVariable(name, &g_vendor, 0, 0, NULL), EFI_SUCCESS);
+    ASK(runtime->SetVariable(no_end, &g_vendor, STORED, sizeof(value), &value), EFI_INVALID_PARAMETER);
+    ASK(runtime->GetVariable(no_end, &g_vendor, NULL, &size, &value), EFI_NOT_FOUND);
+    conclude(L"names of thousands of letters");
 }
 
 // The variables that have a meaning of their own have the attributes and the form the specification gives them.
@@ -607,7 +647,7 @@ static VOID ask_without_memory(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* load
     EFI_HANDLE* found = NULL;
     EFI_HANDLE child = NULL;
     EFI_GUID** protocols = NULL;
-    VOID* entries = NULL;
+    OPEN_ENTRY* entries = NULL;
     UINTN count = 0;
     ASK(g_boot->LocateHandleBuffer(AllHandles, NULL, NULL, &count, &found), EFI_OUT_OF_RESOURCES);
     ASK(((PROTOCOLS)g_boot->ProtocolsPerHandle)(image, &protocols, &count), EFI_OUT_OF_RESOURCES);
@@ -651,6 +691,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     ask_protocols(image);
     ask_images(image, loaded);
     ask_variables();
+    ask_long_names();
     ask_documented_variables();
     ask_without_memory(image, loaded);
 }

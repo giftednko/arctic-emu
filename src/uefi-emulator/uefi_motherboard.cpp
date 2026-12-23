@@ -31,6 +31,8 @@ namespace sogen
             aml::ports_at(uefi::power::base, uefi::power::size),
             aml::memory_at(static_cast<uint32_t>(uefi::io_apic::address), page, true),
             aml::memory_at(static_cast<uint32_t>(uefi::apic::address), page, true),
+            aml::memory_at(static_cast<uint32_t>(uefi::pci::configuration_memory),
+                           static_cast<uint32_t>(uefi::pci::configuration_memory_size), true),
         });
         return aml::device("MBRD", aml::join({
                                        aml::named("_HID", aml::integer(aml::eisa_id("PNP0C02"))),

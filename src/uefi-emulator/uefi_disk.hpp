@@ -85,7 +85,8 @@ namespace sogen::uefi
       private:
         struct file_extent
         {
-            std::filesystem::path host{};
+            // Shared, since the disk of a virtual machine is in many pieces of one file.
+            std::shared_ptr<const std::filesystem::path> host{};
             uint64_t size{};
             // Where in the file it begins.
             uint64_t offset{};

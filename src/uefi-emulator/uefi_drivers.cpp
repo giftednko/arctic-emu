@@ -219,7 +219,7 @@ namespace sogen
         }
     }
 
-    guest_task<bool> uefi_emulator::impl::free_protocol(const uint64_t handle, const uefi::guid protocol)
+    guest_task<uefi::status> uefi_emulator::impl::free_protocol(const uint64_t handle, const uefi::guid protocol, const uint64_t interface)
     {
         if (co_await this->stop_drivers(handle, protocol))
         {
@@ -228,44 +228,50 @@ namespace sogen
                           [&](const protocol_open& entry) { return entry.is_of(handle, protocol) && (entry.attributes & passing) != 0; });
             if (std::ranges::none_of(this->opens, [&](const protocol_open& entry) { return entry.is_of(handle, protocol); }))
             {
-                co_return true;
+                co_return this->find_protocol(handle, protocol) == interface ? uefi::success : uefi::not_found;
             }
         }
         // It stays, and so do its drivers.
         co_await this->connect_controller(handle, {}, 0, true);
-        co_return false;
+        co_return uefi::access_denied;
+    }
+
+    guest_task<uefi::status> uefi_emulator::impl::take_protocol_away(const uint64_t handle, const uefi::guid protocol,
+                                                                     const uint64_t interface)
+    {
+        const auto status = co_await this->free_protocol(handle, protocol, interface);
+        co_return status == uefi::success ? this->uninstall_protocol(handle, protocol, interface) : status;
     }
 
     guest_task<uefi::status> uefi_emulator::impl::take_protocols_away(const uint64_t handle, const protocol_list wanted)
     {
         for (auto entry = wanted.begin(); entry != wanted.end(); ++entry)
         {
-            if (co_await this->free_protocol(handle, entry->first))
+            if (co_await this->take_protocol_away(handle, entry->first, entry->second) == uefi::success)
             {
-                this->uninstall_protocol(handle, entry->first, entry->second);
                 continue;
             }
-            // All of them or none.
+            // All of them or none, and one status for whatever kept one of them (UEFI 2.10, 7.3.18).
             for (auto gone = wanted.begin(); gone != entry; ++gone)
             {
                 auto same_handle = handle;
                 this->install_protocol(same_handle, gone->first, gone->second);
             }
-            co_return uefi::access_denied;
+            co_return uefi::invalid_parameter;
         }
         co_return uefi::success;
     }
 
     guest_task<uefi::status> uefi_emulator::impl::replace_protocol(const uint64_t handle, const uefi::guid protocol,
-                                                                   const uint64_t interface)
+                                                                   const uint64_t interface, const uint64_t replacement)
     {
-        if (!co_await this->free_protocol(handle, protocol))
+        if (const auto status = co_await this->free_protocol(handle, protocol, interface); status != uefi::success)
         {
-            co_return uefi::access_denied;
+            co_return status;
         }
         for (auto& [id, place] : this->handles.at(handle))
         {
-            place = id == protocol ? interface : place;
+            place = id == protocol ? replacement : place;
         }
         this->announce_protocol(handle, protocol);
         co_await this->connect_controller(handle, {}, 0, true);

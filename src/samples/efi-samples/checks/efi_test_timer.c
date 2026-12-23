@@ -221,6 +221,42 @@ static VOID check_levels(EFI_BOOT_SERVICES* boot)
     boot->CloseEvent(event);
 }
 
+static VOID EFIAPI stay_at_highest(EFI_EVENT event, VOID* context)
+{
+    (VOID) event;
+    (VOID) context;
+    g_system->BootServices->RaiseTPL(TPL_HIGH_LEVEL);
+}
+
+// A program that works is told of its timer, at the level it has always had.
+static BOOLEAN is_as_before(EFI_BOOT_SERVICES* boot)
+{
+    TOLD told = {0};
+    const EFI_EVENT event = start_timer(boot, TPL_CALLBACK, tell, &told, TimerRelative, MILLISECONDS(2));
+    const BOOLEAN came = compute_until(&told.calls, 1, 20);
+    boot->CloseEvent(event);
+    const EFI_TPL level = boot->RaiseTPL(TPL_HIGH_LEVEL);
+    boot->RestoreTPL(level);
+    return came && level == TPL_APPLICATION;
+}
+
+static VOID check_highest_left_behind(EFI_BOOT_SERVICES* boot, EFI_HANDLE image)
+{
+    static CHAR16 returns[] = L"return";
+    static CHAR16 exits[] = L"exit";
+    const EFI_STATUS returned = boot->StartImage(load_again(image, returns, sizeof(returns)), NULL, NULL);
+    const BOOLEAN after_return = is_as_before(boot);
+    const EFI_STATUS left = boot->StartImage(load_again(image, exits, sizeof(exits)), NULL, NULL);
+    const BOOLEAN after_exit = is_as_before(boot);
+    check(returned == EFI_SUCCESS && after_return && left == EFI_SUCCESS && after_exit,
+          L"an image that ends at the highest level leaves interrupts on, however it ends");
+    EFI_EVENT event = NULL;
+    boot->CreateEvent(EVT_NOTIFY_SIGNAL, TPL_CALLBACK, stay_at_highest, NULL, &event);
+    boot->SignalEvent(event);
+    check(is_as_before(boot), L"and so does a function that stays there");
+    boot->CloseEvent(event);
+}
+
 // --[ While the processor is halted ]-----------------------------------------------------------------------------------
 
 static VOID check_halted(EFI_BOOT_SERVICES* boot)
@@ -306,12 +342,23 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 {
     const UINT64 flags = __readeflags();
     EFI_BOOT_SERVICES* boot = g_system->BootServices;
-    if (loaded->LoadOptionsSize > 2 && *(const CHAR16*)loaded->LoadOptions == L's')
+    const CHAR16 option = loaded->LoadOptionsSize > 2 ? *(const CHAR16*)loaded->LoadOptions : L' ';
+    if (option == L's')
     {
         for (;;)
         {
             __halt();
         }
+    }
+    if (option == L'r' || option == L'e')
+    {
+        // As a child of the program.
+        boot->RaiseTPL(TPL_HIGH_LEVEL);
+        if (option == L'e')
+        {
+            boot->Exit(image, EFI_SUCCESS, 0, NULL);
+        }
+        return;
     }
 
     const UINT64 begin = __rdtsc();
@@ -320,6 +367,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_computing(boot, flags);
     check_registers(boot);
     check_levels(boot);
+    check_highest_left_behind(boot, image);
     check_halted(boot);
     check_table(boot);
     check_exit(boot, image);

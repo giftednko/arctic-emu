@@ -18,7 +18,7 @@ namespace sogen
 
     void uefi_emulator::impl::take(const notified& step, steps then, uint64_t /*returned*/)
     {
-        this->task_priority = step.interrupted;
+        this->set_task_priority(step.interrupted);
         this->run_notifications(std::move(then));
     }
 

@@ -679,7 +679,7 @@ namespace sogen
         archive::write(buffer, this->storage);
         for (const auto& function : this->pci_functions)
         {
-            archive::write(buffer, std::tie(function.device, function.function, function.space));
+            archive::write(buffer, std::tie(function.device, function.function, function.space, function.reported));
         }
         for (const auto& device : this->pci_devices)
         {
@@ -698,12 +698,14 @@ namespace sogen
         this->map_storage_registers(registers_at);
         for (auto& function : this->pci_functions)
         {
-            const auto [device, number, space] = archive::read<std::tuple<uint8_t, uint8_t, decltype(function.space)>>(buffer);
+            const auto [device, number, space, reported] =
+                archive::read<std::tuple<uint8_t, uint8_t, decltype(function.space), uint32_t>>(buffer);
             if (device != function.device || number != function.function)
             {
                 throw std::runtime_error("The PCI bus has other functions");
             }
             function.space = space;
+            function.reported = reported;
         }
         for (auto& device : this->pci_devices)
         {

@@ -531,15 +531,19 @@ namespace sogen
         // A line that is masked loses its edge. An unmasked one asks the local APIC for the entry's vector, or is the
         // processor's non-maskable interrupt; only the delivery to the one processor there is has a meaning here.
         const auto entry = this->io_apic.redirection[line];
-        const auto mode = (entry >> 8) & 7;
         if ((entry & redirection_masked) != 0 ||
             !this->reaches_processor(static_cast<uint32_t>(entry >> 56), (entry & redirection_logical) != 0))
         {
             return;
         }
+        this->take_interrupt(static_cast<uint32_t>((entry >> 8) & 7), static_cast<uint32_t>(entry & 0xFF), false);
+    }
+
+    void uefi_emulator::impl::take_interrupt(const uint32_t mode, const uint32_t vector, const bool level)
+    {
         if (mode <= 1)
         {
-            (void)this->request_interrupt(entry & 0xFF);
+            (void)this->request_interrupt(vector, level);
         }
         else if (mode == delivery_nmi)
         {

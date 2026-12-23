@@ -359,6 +359,11 @@ static VOID check_files(VOID)
     UINT64 size = 0;
     UINTN block = BLOCK;
     check(size_of("small.txt", &size) == EFI_SUCCESS && size == sizeof(text) - 1, L"the size of a file is told");
+    enter_elsewhere("small.txt", 10);
+    size = 0;
+    const EFI_STATUS elsewhere = size_of((const char*)ADDRESS_ELSEWHERE, &size);
+    leave_elsewhere();
+    check(elsewhere == EFI_SUCCESS && size == sizeof(text) - 1, L"its name is read where the caller's page tables have it");
     size = sizeof(g_buffer);
     check(read("small.txt", &size, NULL) == EFI_SUCCESS && size == sizeof(text) - 1 && same(g_buffer, text, sizeof(text) - 1),
           L"a small file comes");

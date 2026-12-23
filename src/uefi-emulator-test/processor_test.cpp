@@ -22,7 +22,7 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
-        expect_all_passed(run_image("efi-test-instructions.efi", false, {}, x86_processor::intel), 15);
+        expect_all_passed(run_image("efi-test-instructions.efi", false, {}, x86_processor::intel), 16);
         expect_all_passed(run_image("efi-test-instructions.efi", false, {}, x86_processor::amd), 13);
     }
 }

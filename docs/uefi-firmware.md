@@ -57,11 +57,13 @@ machines with EFI. The partition is read as FAT12, FAT16 or FAT32, whichever it 
 disk without partitions, a partition without a FAT file system and one without that program are each refused with
 what is missing. The machine has it as a drive with sectors of 512 bytes on its SATA controller, not as a CD.
 
-The file is the disk itself, sector for sector, or one a virtual machine keeps its disk in: a VHD or a VHDX, of a fixed
-size or one that grows with what is written, as Hyper-V and Windows make them. It too is only read, and `--dump-disk`
-writes the disk sector for sector. A file that has only what differs from another one, one with changes still in its log -
-it is in use, or was not closed in order - and one with sectors of 4096 bytes are refused with that reason, and so is a
-damaged one; of the parts that are there twice the second is taken where the first is not whole.
+The file is the disk itself, sector for sector, or one a virtual machine keeps its disk in: a VHD or a VHDX of Hyper-V
+and Windows, a VMDK of VMware, a VDI of VirtualBox or a QCOW2 of QEMU, of a fixed size or one that grows with what is
+written. Of a VMDK in several files the one with the text that lists them is named, and they lie beside it: a name that
+leads out of that directory is refused. All of them are only read, and `--dump-disk` writes the disk sector for sector. A
+file that has only what differs from another one, one with changes still in its log - it is in use, or was not closed in
+order -, one whose sectors are compressed or encrypted and one with sectors of 4096 bytes are refused with that reason,
+and so is a damaged one; of the parts a VHD and a VHDX have twice the second is taken where the first is not whole.
 
 The variables of the firmware last as long as the run. With `--variables <file>` those that are not volatile are
 read from the file at the start and written to it whenever one changes, and the file is made if it is not there: a
@@ -330,17 +332,18 @@ error of the run. Each image has five minutes of the machine's time to stop the 
 - The ACPI tables, through the configuration table: the root pointer, the RSDT and the XSDT, the fixed table (`FACP`)
   with the firmware's control structure (`FACS`), the differentiated table (`DSDT`) with the namespace, the APIC table
   with the one processor, the I/O APIC, the old interrupt controllers, the interval timer's line 0 as line 2 of the
-  I/O APIC and the line of ACPI's own interrupt, the table of the event timer (`HPET`), and the serial port as the
-  console's (`SPCR`) and as a debugger's (`DBG2`). They describe the machine as it is: of ACPI's fixed hardware it has
+  I/O APIC and the line of ACPI's own interrupt, the table of the event timer (`HPET`), the one of the PCI bus's
+  configuration space in memory (`MCFG`), and the serial port as the console's (`SPCR`) and as a debugger's (`DBG2`). They describe the machine as it is: of ACPI's fixed hardware it has
   the power management registers and their timer, the power button and the event of the real-time clock; and it has
   the keyboard controller and the old devices, the clock's place for the century, and no display adapter. The
   namespace has `\_SB.PCI0`: a PCI bus (`PNP0A03`) with what it has for its devices (`_CRS`) - the bus numbers, the
-  ports, and the memory between the display's frame buffer and the APICs (`0x81000000` to `0xFEBFFFFF`) - and with
-  where the interrupt pins of its functions lead (`_PRT`), the SATA controller's to line 16 of the I/O APIC; and below
+  ports, and the memory between the display's frame buffer and the APICs (`0x81000000` to `0xFEBFFFFF`) but for the
+  bus's own configuration space in it - and with where the interrupt pins of its functions lead (`_PRT`), the SATA controller's to line 16 of the I/O APIC; and below
   the bus the keyboard (`PNP0303`, with the two ports of the keyboard controller and line 1), the mouse (`PNP0F13`,
   with line 12), the interrupt controllers (`PNP0000`), the interval timer (`PNP0100`), the speaker (`PNP0800`), the
   clock (`PNP0B00`), the serial port (`PNP0501`), the event timer (`PNP0103`) and what belongs to the board
-  (`PNP0C02`): its ports, those of the power management, and the registers of the APICs. `\_S5` is the state the
+  (`PNP0C02`): its ports, those of the power management, the registers of the APICs, and the PCI bus's configuration
+  space. `\_S5` is the state the
   machine is off in, and `\_SB.CPU0` the processor (`ACPI0007`), which has no states of rest but the one of `HLT`.
 - The interrupt hardware of a PC, where a PC has it: the local APIC of the processor at `0xFEE00000`, with its timer
   in the one-shot, the periodic and the deadline mode; an I/O APIC of 24 lines at `0xFEC00000`; and a high precision
@@ -403,8 +406,8 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   eleven a second to begin with. The mouse is a PS/2 mouse: it reports its buttons and how far it was moved in
   three bytes, by itself or when it is asked, tells its state, and reports in four bytes, with its wheel, once a
   driver has asked for that with the three rates.
-- A PCI bus behind the two ports of its configuration mechanism (`0xCF8` and `0xCFC`), with what the chipset of a
-  PC has on it: the host bridge at `00:00.0`, the bridge to the old devices at `00:1F.0`, and at `00:1F.2` - the
+- A PCI bus behind the two ports of its configuration mechanism (`0xCF8` and `0xCFC`) and, the same once more, in the
+  256 MiB of memory from `0xE0000000` on, with 4 KiB for each function; and on it what the chipset of a PC has: the host bridge at `00:00.0`, the bridge to the old devices at `00:1F.0`, and at `00:1F.2` - the
   place the device path of the boot device names - a SATA controller. Any other function reads as every bit set.
   The controller's registers are 2 KiB of memory behind its sixth base address register, where the firmware has
   put them (`0xFEBF0000`) and turned them on. A program that sizes the register finds the size, and one that
@@ -417,7 +420,9 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   sector by sector, and queued; verification, the flushes of its cache, SET FEATURES and the power commands. A
   command it does not have it aborts, and the port takes no other until its engine was stopped and started. The
   controller interrupts through its pin A, as a level on line 16 of the I/O APIC that it holds until its status
-  is taken back.
+  is taken back, or, once a system has turned that on in its configuration space, by a message to the local APIC for
+  everything new. Its power management turns it off, which leaves its registers unanswered, and on again as it was; and
+  the link to the disk is reset, turned off and limited in its speed by the port's control register.
 - With `--network-card`, an Intel 82540EM on the PCI bus at `00:03.0` (`8086:100E`), the gigabit card systems have had a
   driver for the longest: 128 KiB of registers behind its first base address register (`0xFEBC0000`), the same ones
   through 64 ports behind its third (`0xC000`), and its interrupt pin on line 17 of the I/O APIC. It has the rings of
@@ -518,9 +523,10 @@ a millisecond, on vector 0x68 as EDK II has the timer of a PC, and with the tick
 the interrupt through the firmware's gate - also while the program computes and asks for nothing. The functions of the
 timers' events run then, in front of the instruction the program has come to, with interrupts on, so that a function of a
 higher task priority level comes while one of a lower level works; the program has its registers and its flags again
-afterwards. A level that is kept out comes with `RestoreTPL`, the highest level is without interrupts, and `HLT` ends with
-the next tick. A program that loads an interrupt table without that gate, or puts one of its own in its place, has the tick
-no more: its timers come due when it asks for an event or waits. `ExitBootServices` ends the tick and turns interrupts off.
+afterwards. A level that is kept out comes with `RestoreTPL`, and the highest level is without interrupts, until
+`RestoreTPL` or the end of the image or of the function that has raised it. `HLT` ends with the next tick. A program that
+loads an interrupt table without that gate, or puts one of its own in its place, has the tick no more: its timers come due
+when it asks for an event or waits. `ExitBootServices` ends the tick and turns interrupts off.
 
 The interrupts of a device a program has set up itself - the local APIC's timer, the event timer, a device of the PCI
 bus - come on time as well, while the program computes and while `Stall` and `WaitForEvent` wait, where the caller has
@@ -976,12 +982,18 @@ for: a processor that is halted uses the count up without running any, as the ti
 The tables are ordinary memory of the machine and the services are addresses in it, so a hook works as it does on a
 PC: the program's function is called by whoever calls the service, and calls the firmware's. A hook in the code of a
 service works too: each begins with two instructions of 9 and 7 bytes that do nothing, and a program that moves them
-into a trampoline of its own and jumps back behind them has the service as before.
+into a trampoline of its own and jumps back behind them has the service as before. A hypervisor can put the hook into a
+copy of the page and have its guest run that.
+
+A service is entered by a `SYSCALL` in that code, and it is one only where the processor runs the firmware's code in ring 0,
+at whatever address the page tables have it. A system that has a page of its own at the address of a service, and a process
+in ring 3, have their system calls to themselves.
 
 What a service is given it finds where the caller's page tables have it: the arguments, the buffers they lead to and
 the stack, before `ExitBootServices` as behind it, and for the guest of a hypervisor behind the hypervisor's tables
 too. An address no page is mapped at ends the run with a message, where a PC would have a page fault, or an exit to
-the hypervisor whose tables lack the page; once the boot services are left it is `EFI_INVALID_PARAMETER`.
+the hypervisor whose tables lack the page; once the boot services are left it is `EFI_INVALID_PARAMETER`. It is the
+same with a size that goes beyond the last page there is: the service comes as far as the pages do.
 
 ## A machine that is put away and gone on with
 
@@ -1071,7 +1083,9 @@ gets another meaning and stays of the same type.
 - Of disks: the machine has one, and a CD is a drive to it, without the sectors of 2048 bytes a CD has. Every partition
   has a handle with Block I/O and its entry of the table, but the simple file system is on the one the machine starts
   from alone, and FAT is all the firmware reads: no ISO 9660, no UDF, no NTFS. The partitions inside an extended one are
-  not looked for. Of the files of virtual machines VMDK, VDI and QCOW2 are not read, and the log of a VHDX is not played back.
+  not looked for. Of the files of virtual
+  machines those that build on another one are not read (a snapshot), nor compressed ones, and the log of a VHDX is not
+  played back.
 - Of the boot manager: options lead to the partition the machine starts from and to a device that loads its program
   itself, as the network card does, and `OsRecovery####` and `Key####`
   are kept and not acted on. A reset leaves nothing of the memory, also a warm one, but the capsules a system has handed
@@ -1095,9 +1109,10 @@ gets another meaning and stays of the same type.
   as it is written and does not act on it, and the power management registers are where they are whatever the bridge's
   configuration space is told. The old interrupt controllers know the 8086 mode alone. A transmitter that works by DMA
   and an answer of the modem to a call are not there. The keyboard has no third set of codes and no Pause key, the
-  mouse no fourth and fifth button, and neither is there as a USB device. The PCI bus has the configuration space of
-  the two ports alone - 256 bytes for a function, no `MCFG` table and no memory-mapped configuration -, the controller
-  has no message signalled interrupts and no second disk, and the disk has no SMART, no TRIM and no logs. The
+  mouse no fourth and fifth button, and neither is there as a USB device. The functions of the PCI
+  bus are of the conventional kind, with nothing behind the 256 bytes of their configuration space; the network card has
+  neither power management nor message signalled interrupts, and no function has the table of them (MSI-X); the
+  controller has no second disk, and the disk no SMART, no TRIM and no logs. The
   namespace has no methods. One processor.
 - A Windows boot application (`winload.efi`, `memtest.efi`: PE subsystem 16) is started by the Windows Boot
   Manager with parameters of its own. The firmware says so and does not start it.
@@ -1394,6 +1409,30 @@ from its symbol file, and walk the processes and their threads - the state of ea
 when, the system call it is in, and the return addresses on its kernel and its user stack, named by the kernel's
 symbols and by what the system's DLLs export.
 
+## How far Linux gets
+
+The installation medium of a distribution starts as it is, by its ISO file, and comes up to the program it is there for:
+
+```
+arctic.exe --memory 3072 --max-instructions 80000000000 --dump-screen linux.bmp <file>.iso
+```
+
+It was a medium of an Arch Linux derivative with a kernel 7.3.3, made for sticks and for CDs. The firmware finds the EFI system
+partition by the medium's boot record and starts the loader on it (systemd-boot), which reads the kernel and 220 MiB of its
+first file system through the firmware's file protocol and starts the kernel by its EFI stub. The kernel leaves the boot
+services, takes the machine's time from the event timer and the power management timer, its interrupts from the I/O APIC,
+finds the disk on the SATA controller and the display by the firmware's frame buffer, and calls the runtime services for the
+variables. Behind it the medium's own system comes up from the 7 GB of compressed files on the disk: systemd, the logon of
+`root` on the console after some 47 billion instructions, and after 61 billion the graphical installer, with the pointer of
+its mouse; at 75 billion it waits for the first key. That is forty minutes on a PC that did other things besides.
+
+Without the medium's disk behind it, from a directory with the loader, the kernel and the first file system alone, the start
+ends in the shell of that first file system within ten billion instructions, and takes what is typed (`--input`).
+
+The kernel's own messages come out of the serial port (`--serial <file>`, for the medium names it as a console). What it says
+there that it misses is what "What is not there" names: message signalled interrupts and the memory-mapped configuration space
+of the PCI bus.
+
 ## A store of boot configuration data without admin rights
 
 The boot manager wants `\EFI\Microsoft\Boot\BCD`, a registry hive, on the system partition. `bcdedit` writes one
@@ -1508,6 +1547,11 @@ directory, whose index is a tree of blocks over blocks - to a reader that goes d
 the names as a file system does, in whatever case a name is asked for, and that finds none of the names that are
 not there.
 
+`efi-test-pci-bus.efi` holds the configuration space in memory against the one behind the ports, function by function;
+turns the SATA controller off and on by its power management; resets, slows down and turns off its link; and counts the
+messages it sends: one for what is new, none for what it has told already, another when a system says that all is done and
+something is left, and none, but the level of its pin, once messages are off.
+
 `efi-test-power.efi` asks for the power management: the turn of the timer's highest bit is an event that only a written 1
 takes back, it wakes a halted processor with the interrupt the tables name, and as a level that comes again until it is
 taken back. With a load option it brings its machine to an end, each in another way, and the test looks at what end the
@@ -1545,9 +1589,10 @@ FAT12 or FAT16 behind other data. From each the machine starts `efi-test-disk.ef
 of its own and holds the paths, the descriptions and the sectors of all partitions to it, and `efi-test-files.efi`,
 which makes, grows, renames and deletes files and finds them again by the clusters of the volume; and the file with the
 image is byte for byte what it was. The files of virtual machines are made there by their specifications too, with the
-blocks of the disk in the file from the last to the first, and leave the same disk behind as the plain image. And files
+blocks of the disk in the file from the last to the first, and leave the same disk behind as the plain image. Files
 that Windows wrote (`CreateVirtualDisk`; VHD and VHDX, fixed and growing, 100 MiB and 9 GiB with data on both sides of
-the fourth and the eighth) were read back sector for sector.
+the fourth and the eighth) were read back sector for sector. For VMDK, VDI and QCOW2 there was no file of VMware,
+VirtualBox or QEMU at hand: ones made by the specifications, of 100 MiB, are the same disk to 7-Zip as to the machine.
 
 The disk was also held to readers not written here: 7-Zip reads the partition table and the FAT32 volume of a
 dumped disk and extracts its files, long names and all, byte for byte as they are on the host, and the Windows

@@ -534,6 +534,12 @@ static VOID check_names(IP4* server)
     check(dns->HostNameToIp(dns, L"nobody.local", &token) == EFI_SUCCESS && outcome((TOKEN*)&token) == EFI_NOT_FOUND &&
               dns->HostNameToIp(dns, L"", &token) == EFI_INVALID_PARAMETER,
           L"a name that nobody has has none");
+    static const CHAR16 name[] = L"example.com";
+    enter_elsewhere(name, sizeof(name));
+    const EFI_STATUS elsewhere = dns->HostNameToIp(dns, (CHAR16*)ADDRESS_ELSEWHERE, &token);
+    leave_elsewhere();
+    check(elsewhere == EFI_SUCCESS && outcome((TOKEN*)&token) == EFI_SUCCESS && same(&token.Answer->List[0], server, 4),
+          L"a name is read where the caller's page tables have it");
     dns->Configure(dns, NULL);
     IP4 silent = {{10, 0, 2, 77}};
     config.ServerCount = 1;

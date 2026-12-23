@@ -63,6 +63,11 @@ namespace sogen::uefi
             return stream.good() && stream.gcount() == static_cast<std::streamsize>(data.size());
         }
 
+        std::shared_ptr<const std::filesystem::path> shared(std::filesystem::path file)
+        {
+            return std::make_shared<const std::filesystem::path>(std::move(file));
+        }
+
         // A file that is the disk, sector for sector.
         disk_layout layout_of_sectors(const std::filesystem::path& file)
         {
@@ -72,7 +77,7 @@ namespace sogen::uefi
             {
                 throw std::runtime_error(utf8_path_string(file) + " is no image of a disk");
             }
-            return {.sectors = size / sector_bytes, .stretches = {{.size = size}}};
+            return {.sectors = size / sector_bytes, .files = {file}, .stretches = {{.size = size}}};
         }
 
         std::vector<node> scan(const std::filesystem::path& directory, size_t& count)
@@ -314,7 +319,7 @@ namespace sogen::uefi
         }
         for (auto& [sector, file] : volume.files)
         {
-            this->files_[partition_start + sector] = file_extent{.host = std::move(file.first), .size = file.second};
+            this->files_[partition_start + sector] = file_extent{.host = shared(std::move(file.first)), .size = file.second};
         }
         for (auto& [sector, owner] : volume.owners)
         {
@@ -372,7 +377,7 @@ namespace sogen::uefi
                 }
                 else if (current.clusters != 0)
                 {
-                    this->files_[sector_of(current.cluster)] = file_extent{.host = current.host, .size = current.size};
+                    this->files_[sector_of(current.cluster)] = file_extent{.host = shared(current.host), .size = current.size};
                     this->owners_[sector_of(current.cluster)] = {uint64_t{current.clusters}, std::move(path)};
                 }
             }
@@ -427,9 +432,14 @@ namespace sogen::uefi
     {
         const auto layout = is_virtual_disk_file(image) ? read_virtual_disk_file(image) : layout_of_sectors(image);
         this->sectors_ = layout.sectors;
-        for (const auto& [sector, offset, size] : layout.stretches)
+        std::vector<std::shared_ptr<const std::filesystem::path>> hosts{};
+        for (const auto& file : layout.files)
         {
-            this->files_.emplace_hint(this->files_.end(), sector, file_extent{.host = openable(image), .size = size, .offset = offset});
+            hosts.push_back(shared(openable(file)));
+        }
+        for (const auto& [sector, file, offset, size] : layout.stretches)
+        {
+            this->files_.emplace_hint(this->files_.end(), sector, file_extent{.host = hosts.at(file), .size = size, .offset = offset});
         }
         this->find_partitions();
         if (this->partitions_.empty())
@@ -474,10 +484,10 @@ namespace sogen::uefi
             --file;
             const auto offset = (sector - file->first) * sector_bytes;
             if (offset < file->second.size &&
-                !read_host(file->second.host, file->second.offset + offset,
+                !read_host(*file->second.host, file->second.offset + offset,
                            data.first(static_cast<size_t>(std::min<uint64_t>(sector_bytes, file->second.size - offset)))))
             {
-                this->unreadable_ = file->second.host;
+                this->unreadable_ = *file->second.host;
                 return false;
             }
         }
@@ -510,10 +520,10 @@ namespace sogen::uefi
                     const auto run = std::min(unwritten, file_sectors);
                     const auto target = data.subspan(static_cast<size_t>(i * sector_bytes), static_cast<size_t>(run * sector_bytes));
                     std::ranges::fill(target, std::byte{});
-                    if (!read_host(file->second.host, file->second.offset + offset,
+                    if (!read_host(*file->second.host, file->second.offset + offset,
                                    target.first(static_cast<size_t>(std::min<uint64_t>(target.size(), file->second.size - offset)))))
                     {
-                        this->unreadable_ = file->second.host;
+                        this->unreadable_ = *file->second.host;
                         return false;
                     }
                     i += run;
@@ -539,16 +549,16 @@ namespace sogen::uefi
             result.add(sector);
             result.add(std::span<const std::byte>{made});
         }
-        const std::filesystem::path* last{};
+        std::shared_ptr<const std::filesystem::path> last{};
         for (const auto& [sector, file] : this->files_)
         {
             result.add(sector);
             result.add(file.size);
-            if (!last || *last != file.host)
+            if (last != file.host)
             {
                 std::error_code error{};
-                result.add(static_cast<int64_t>(std::filesystem::last_write_time(openable(file.host), error).time_since_epoch().count()));
-                last = &file.host;
+                result.add(static_cast<int64_t>(std::filesystem::last_write_time(openable(*file.host), error).time_since_epoch().count()));
+                last = file.host;
             }
         }
 

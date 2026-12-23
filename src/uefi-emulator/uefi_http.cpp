@@ -164,7 +164,7 @@ namespace sogen
         const auto place = token != 0 ? this->read<uint64_t>(token + offsetof(uefi::ip4::token, packet)) : 0;
         const auto message = place != 0 ? this->read<http::message>(place) : http::message{};
         if (place == 0 || message.data == 0 || message.header_count > most_fields || (message.header_count != 0 && message.headers == 0) ||
-            (message.body_length != 0 && message.body == 0))
+            (message.body_length != 0 && message.body == 0) || message.body_length > this->ram_top)
         {
             return uefi::invalid_parameter;
         }

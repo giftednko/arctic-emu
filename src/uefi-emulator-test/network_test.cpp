@@ -340,7 +340,7 @@ namespace sogen::test
         settings.network_files = shared.path();
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
-            expect_all_passed(run_firmware(settings, processor), 67);
+            expect_all_passed(run_firmware(settings, processor), 68);
         }
     }
 
@@ -371,7 +371,7 @@ namespace sogen::test
         settings.network_files = shared.path();
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
-            expect_all_passed(run_firmware(settings, processor), 50);
+            expect_all_passed(run_firmware(settings, processor), 51);
         }
 
         settings.network_files.clear();
@@ -380,13 +380,13 @@ namespace sogen::test
         settings.network_boot = true;
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
-            expect_all_passed(run_firmware(settings, processor), 54);
+            expect_all_passed(run_firmware(settings, processor), 55);
         }
 
         settings.load_options = u"reset";
         const auto runs = run_firmware_with_restarts(settings, 1);
         ASSERT_EQ(runs.size(), 2U) << describe(runs.back());
-        expect_all_passed(runs[1], 54);
+        expect_all_passed(runs[1], 55);
 
         settings.network_files = shared.path() / "deep";
         EXPECT_THROW(run_firmware(settings), std::runtime_error);

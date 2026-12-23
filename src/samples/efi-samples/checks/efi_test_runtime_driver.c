@@ -7,6 +7,7 @@
 
 #define EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE 0x60000202U
 #define EFI_MEMORY_RUNTIME                0x8000000000000000ULL
+#define TPL_NOTIFY                        16
 
 typedef struct
 {
@@ -89,6 +90,8 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     UINTN key = 0;
     UINTN each = 0;
     UINT32 version = 0;
+    // The driver's function has a lower level than this one.
+    boot->RaiseTPL(TPL_NOTIFY);
     boot->GetMemoryMap(&size, (EFI_MEMORY_DESCRIPTOR*)g_map, &key, &each, &version);
     const EFI_STATUS left = boot->ExitBootServices(image, key);
     for (UINTN at = 0; at < size; at += each)
@@ -104,7 +107,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     __writecr3(tables);
 
     check(left == EFI_SUCCESS && moved == EFI_SUCCESS && after.WereOldAtTheEvent,
-          L"a driver is told of the change while its image has the old addresses");
+          L"a driver is told of the change while its image has the old addresses, whatever level the system left at");
     check((UINT64)after.Numbers == g_everything + (UINT64)before.Numbers && answer == 55,
           L"behind the change the addresses in its image are the system's, and its functions run there");
     check((UINT64)after.Converted == g_everything + (UINT64)before.Converted && (UINT64)after.Replaced == 0x1234,

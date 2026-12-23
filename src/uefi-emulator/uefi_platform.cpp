@@ -212,12 +212,14 @@ namespace sogen
         constexpr uint8_t bus_numbers = 2;
         constexpr uint8_t ports = 1;
         constexpr uint8_t whole_range = 3;
+        const auto windows = this->memory_of_bus();
         const auto resources = aml::resources({
             aml::word_range(bus_numbers, 0, 0, 0xFF),
             {0x47, 0x01, 0xF8, 0x0C, 0xF8, 0x0C, 0x01, 0x08},
             aml::word_range(ports, whole_range, 0, uefi::pci::address_port - 1),
             aml::word_range(ports, whole_range, uefi::pci::data_port + 4, 0xFFFF),
-            aml::memory_range(static_cast<uint32_t>(this->pci_memory_base), static_cast<uint32_t>(uefi::pci::memory_window_top)),
+            aml::memory_range(static_cast<uint32_t>(windows.front().first), static_cast<uint32_t>(windows.front().second)),
+            aml::memory_range(static_cast<uint32_t>(windows.back().first), static_cast<uint32_t>(windows.back().second)),
         });
         std::vector<aml::code> ways{};
         for (const auto& function : this->pci_functions)
@@ -330,8 +332,7 @@ namespace sogen
         put(fixed, acpi::fadt::level3_latency, acpi::fadt::no_level3);
         fixed[acpi::fadt::minor_version] = acpi::fadt::minor_revision;
         put(fixed, acpi::fadt::iapc_boot_arch,
-            static_cast<uint16_t>(acpi::fadt::legacy_devices | acpi::fadt::keyboard_controller | acpi::fadt::vga_not_present |
-                                  acpi::fadt::msi_not_supported));
+            static_cast<uint16_t>(acpi::fadt::legacy_devices | acpi::fadt::keyboard_controller | acpi::fadt::vga_not_present));
         fixed[acpi::fadt::day_alarm] = static_cast<uint8_t>(uefi::cmos::register_d);
         fixed[acpi::fadt::century] = static_cast<uint8_t>(uefi::cmos::century);
         put(fixed, acpi::fadt::flags,
@@ -361,8 +362,12 @@ namespace sogen
         block(acpi::fadt::pm_timer_block, acpi::fadt::pm_timer_length, acpi::fadt::x_pm_timer_block, uefi::power::timer, 4,
               acpi::generic_address::double_words);
 
+        auto configuration = description_table("MCFG", acpi::mcfg::size, acpi::mcfg::revision);
+        put(configuration, acpi::mcfg::address, uefi::pci::configuration_memory);
+        configuration[acpi::mcfg::last_bus] = 0xFF;
+
         // The tables the root tables name, the fixed one first.
-        std::vector<table> descriptions{std::move(fixed), std::move(processors), std::move(event_timer)};
+        std::vector<table> descriptions{std::move(fixed), std::move(processors), std::move(event_timer), std::move(configuration)};
         for (const auto& device : this->devices)
         {
             std::ranges::move(device->description_tables(), std::back_inserter(descriptions));

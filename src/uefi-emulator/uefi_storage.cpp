@@ -99,99 +99,7 @@ namespace sogen
         }
     }
 
-    // --[ The PCI bus ]-----------------------------------------------------------------------------------------------
-
-    void uefi_emulator::impl::build_pci_bus()
-    {
-        namespace pci = uefi::pci;
-        const auto add = [this](const std::string_view name, const uint8_t device, const uint8_t function, const uint16_t id,
-                                const uint8_t base_class, const uint8_t subclass, const uint8_t interface,
-                                const uint8_t header) -> pci_function& {
-            return this->add_pci_function(name,
-                                          {.device = device,
-                                           .function = function,
-                                           .vendor = pci::intel,
-                                           .id = id,
-                                           .revision = 2,
-                                           .base_class = base_class,
-                                           .subclass = subclass,
-                                           .interface = interface,
-                                           .subsystem_vendor = pci::intel,
-                                           .subsystem = id},
-                                          header);
-        };
-
-        constexpr uint8_t multifunction = 0x80;
-        add("the configuration of the PCI host bridge", pci::bridge_device, 0, pci::bridge_id, 0x06, 0x00, 0x00, 0);
-        add("the configuration of the bridge to the old devices", pci::storage_device, 0, pci::old_devices_id, 0x06, 0x01, 0x00,
-            multifunction);
-
-        // The SATA controller: mass storage, serial ATA, AHCI. Its registers are behind the sixth base address
-        // register, where the firmware has put them and turned them on, and its interrupt is pin A.
-        auto& controller = add("the configuration of the SATA controller", pci::storage_device, pci::storage_function, pci::storage_id,
-                               0x01, 0x06, 0x01, multifunction);
-        const std::span<uint8_t> space{controller.space};
-        put(space, pci::storage_base_register, static_cast<uint32_t>(pci::storage_registers));
-        put(std::span<uint8_t>{controller.writable}, pci::storage_base_register, static_cast<uint32_t>(~(pci::storage_registers_size - 1)));
-        put(space, pci::command, static_cast<uint16_t>(pci::memory_enabled | pci::master_enabled));
-        controller.space[pci::interrupt_pin] = 1;
-        controller.space[pci::interrupt_line] = static_cast<uint8_t>(pci::storage_interrupt_line);
-        controller.writable[pci::interrupt_line] = 0xFF;
-        controller.writable[pci::cache_line_size] = 0xFF;
-        controller.writable[pci::latency_timer] = 0xFF;
-
-        // One disk, on the first port.
-        auto& first = this->storage.ports.front();
-        first.present = true;
-        this->reset_storage_port(0);
-        this->place_storage_registers();
-    }
-
-    uefi_emulator::impl::pci_function* uefi_emulator::impl::addressed_pci_function()
-    {
-        const auto address = this->pci_address;
-        if ((address & uefi::pci::address_enabled) == 0 || ((address >> 16) & 0xFF) != 0)
-        {
-            return nullptr;
-        }
-        return this->find_pci_function(static_cast<uint8_t>((address >> 11) & 0x1F), static_cast<uint8_t>((address >> 8) & 7));
-    }
-
-    namespace
-    {
-        // An access may begin before the four ports of the data register, or go past them: the rest is not the bus's.
-        bool is_pci_data(const uint16_t port)
-        {
-            return port >= uefi::pci::data_port && port < uefi::pci::data_port + sizeof(uint32_t);
-        }
-    }
-
-    uint32_t uefi_emulator::impl::read_pci_port(const uint16_t port, const size_t size)
-    {
-        namespace pci = uefi::pci;
-        // The address is a register of 32 bits. A byte in the middle of it is the chipset's reset control.
-        if (port == uefi::power::reset_port && size == 1)
-        {
-            return this->reset_control;
-        }
-        uint32_t value{};
-        for (size_t i = 0; i < size; ++i)
-        {
-            const auto at = static_cast<uint16_t>(port + i);
-            uint8_t byte = 0xFF;
-            if (at >= pci::address_port && at < pci::data_port)
-            {
-                byte = static_cast<uint8_t>(this->pci_address >> (8 * (at - pci::address_port)));
-            }
-            else if (const auto* function = is_pci_data(at) ? this->addressed_pci_function() : nullptr)
-            {
-                byte = function->space[(this->pci_address & 0xFC) + (at - pci::data_port)];
-            }
-            value |= uint32_t{byte} << (8 * i);
-        }
-        this->note_pci_access(port, size, false, value);
-        return value;
-    }
+    // --[ The SATA controller ]---------------------------------------------------------------------------------------
 
     bool uefi_emulator::impl::note_unreadable_file()
     {
@@ -207,121 +115,6 @@ namespace sogen
         return true;
     }
 
-    void uefi_emulator::impl::write_reset_control(const uint8_t value)
-    {
-        namespace reg = uefi::power;
-        const auto resets = (value & reg::reset_processor) != 0 && (this->reset_control & reg::reset_processor) == 0;
-        this->reset_control = value & reg::reset_bits;
-        if (resets)
-        {
-            // A machine that is reset starts its firmware again, which is where this run began.
-            this->reset_machine("The program reset the machine at " + this->describe_address(this->emu.read_instruction_pointer()) +
-                                ": a " + ((value & reg::reset_system) != 0 ? "hard" : "soft") +
-                                " reset through the reset control register (port 0xCF9)");
-        }
-    }
-
-    void uefi_emulator::impl::note_pci_access(const uint16_t port, const size_t size, const bool write, const uint32_t value)
-    {
-        namespace pci = uefi::pci;
-        if (port + size <= pci::data_port || (this->pci_address & pci::address_enabled) == 0)
-        {
-            return;
-        }
-
-        const auto first = static_cast<uint16_t>(std::max(port, pci::data_port));
-        const auto offset = (this->pci_address & 0xFC) + (first - pci::data_port);
-        if (const auto* function = this->addressed_pci_function())
-        {
-            this->note_device_access(function->name, offset, write, value >> (8 * (first - port)));
-            return;
-        }
-
-        // What is looked for on the one bus there is is named function by function, the other buses once.
-        const auto place = (this->pci_address >> 8) & 0xFFFF;
-        const auto bus = place >> 8;
-        if (!this->missed_pci_functions.insert(bus == 0 ? place : 0x100).second)
-        {
-            return;
-        }
-        const auto from = this->describe_address(this->emu.read_instruction_pointer());
-        if (bus == 0)
-        {
-            this->log.print(color::dark_gray, "UEFI: %s looked for the PCI function 00:%02x.%x, which the machine does not have\n",
-                            from.c_str(), (place >> 3) & 0x1F, place & 7);
-        }
-        else
-        {
-            this->log.print(color::dark_gray, "UEFI: %s looked for a device on PCI bus %02x; the machine has the one bus, 00\n",
-                            from.c_str(), bus);
-        }
-    }
-
-    void uefi_emulator::impl::write_pci_port(const uint16_t port, const size_t size, const uint32_t value)
-    {
-        namespace pci = uefi::pci;
-        // The address is a register of 32 bits, and written as one.
-        if (port == pci::address_port && size == sizeof(uint32_t))
-        {
-            this->pci_address = value;
-            return;
-        }
-        if (port == uefi::power::reset_port && size == 1)
-        {
-            this->write_reset_control(static_cast<uint8_t>(value));
-            return;
-        }
-        if (port + size <= pci::data_port)
-        {
-            return;
-        }
-
-        this->note_pci_access(port, size, true, value);
-        auto* function = this->addressed_pci_function();
-        if (!function)
-        {
-            return;
-        }
-        const auto placed = [function] {
-            const std::span<const uint8_t> space{function->space};
-            constexpr uint16_t windows_enabled = pci::memory_enabled | pci::ports_enabled;
-            return std::pair{get<uint16_t>(space, pci::command) & windows_enabled,
-                             get<std::array<uint32_t, pci::base_registers>>(space, pci::first_base_register)};
-        };
-        const auto before = placed();
-        for (size_t i = 0; i < size; ++i)
-        {
-            const auto place = static_cast<uint16_t>(port + i);
-            if (!is_pci_data(place))
-            {
-                continue;
-            }
-            const auto at = (this->pci_address & 0xFC) + (place - pci::data_port);
-            const auto mask = function->writable[at];
-            function->space[at] = static_cast<uint8_t>((function->space[at] & ~mask) | (static_cast<uint8_t>(value >> (8 * i)) & mask));
-        }
-
-        if (function->device == pci::storage_device && function->function == pci::storage_function)
-        {
-            // Where the controller's registers answer has changed: they move once this instruction is over.
-            if (placed() != before)
-            {
-                this->storage.placement_is_stale = true;
-                this->emu.stop();
-            }
-            this->update_storage_interrupt();
-            return;
-        }
-        if (placed() != before)
-        {
-            this->pci_placement_is_stale = true;
-            this->emu.stop();
-        }
-        this->update_pci_interrupts();
-    }
-
-    // --[ The SATA controller ]---------------------------------------------------------------------------------------
-
     void uefi_emulator::impl::place_storage_registers()
     {
         namespace pci = uefi::pci;
@@ -336,13 +129,10 @@ namespace sogen
         }
 
         const std::span<const uint8_t> space{controller->space};
-        const auto enabled = (get<uint16_t>(space, pci::command) & pci::memory_enabled) != 0;
+        const auto enabled = controller->is_on() && (controller->command() & pci::memory_enabled) != 0;
         const auto base = uint64_t{get<uint32_t>(space, pci::storage_base_register)} & ~(pci::storage_registers_size - 1);
-        // Above the memory and the display's frame buffer and below the APICs is where a device's registers can be.
-        const auto wanted = enabled && base >= this->pci_memory_base && base + pci::storage_registers_size - 1 <= pci::memory_window_top
-                                ? std::optional{base}
-                                : std::nullopt;
-        this->map_storage_registers(wanted);
+        this->map_storage_registers(enabled && this->is_window_of_bus(base, pci::storage_registers_size) ? std::optional{base}
+                                                                                                         : std::nullopt);
     }
 
     void uefi_emulator::impl::map_storage_registers(const std::optional<uint64_t> address)
@@ -401,12 +191,10 @@ namespace sogen
     {
         namespace reg = uefi::ahci;
         auto& port = this->storage.ports[index];
-        port.status = 0;
         port.active = 0;
         port.issued = 0;
         port.halted = false;
         port.resetting = false;
-        port.link_control = 0;
         if (!port.present)
         {
             port.task_file = reg::no_task_file;
@@ -419,7 +207,8 @@ namespace sogen
         // The disk answers a reset with its signature, and the link has come up.
         port.task_file = reg::reset_task_file;
         port.signature = reg::disk_signature;
-        port.link_status = reg::link_up;
+        const auto limit = port.link_control & reg::link_speed;
+        port.link_status = limit == 0 ? reg::link_up : (reg::link_up & ~reg::link_speed) | std::min(limit, reg::link_up & reg::link_speed);
         port.link_error = reg::link_exchanged | reg::link_changed;
         this->post_storage_fis(index, reg::register_fis, false, 0, reg::disk_signature >> 8, reg::disk_signature & 0xFF);
     }
@@ -457,12 +246,8 @@ namespace sogen
         {
             return;
         }
-        const auto pending = hba.interrupt_status != 0 && (hba.control & reg::interrupts_enabled) != 0;
-        const std::span<uint8_t> space{controller->space};
-        const auto status = get<uint16_t>(space, pci::status);
-        put(space, pci::status, static_cast<uint16_t>(pending ? status | pci::interrupt_pending : status & ~pci::interrupt_pending));
-        this->set_interrupt_level(pci::storage_interrupt_line,
-                                  pending && (get<uint16_t>(space, pci::command) & pci::interrupt_disabled) == 0);
+        this->report_of_function(*controller, (hba.control & reg::interrupts_enabled) != 0 ? hba.interrupt_status : 0,
+                                 pci::storage_interrupt_line);
     }
 
     uint32_t uefi_emulator::impl::read_storage_register(const uint64_t offset) const
@@ -545,6 +330,8 @@ namespace sogen
                     {
                         hba.ports[i].command = 0;
                         hba.ports[i].enable = 0;
+                        hba.ports[i].status = 0;
+                        hba.ports[i].link_control = 0;
                         this->reset_storage_port(i);
                     }
                 }
@@ -555,7 +342,11 @@ namespace sogen
             }
             else if (offset == reg::interrupt_status)
             {
-                hba.interrupt_status &= ~value;
+                // What is left behind it is worth a message of its own (Serial ATA AHCI 1.3.1, 10.7.2).
+                if ((std::exchange(hba.interrupt_status, hba.interrupt_status & ~value) & value) != 0)
+                {
+                    this->find_pci_function(uefi::pci::storage_device, uefi::pci::storage_function)->reported = 0;
+                }
             }
             this->update_storage_interrupt();
             return;
@@ -608,21 +399,7 @@ namespace sogen
             break;
         }
         case reg::link_control:
-            // The link is reset while the field asks for it, and comes up again when it lets go.
-            if ((port.link_control & reg::link_detect) == reg::link_reset && (value & reg::link_detect) != reg::link_reset)
-            {
-                port.link_control = value;
-                this->reset_storage_port(index);
-            }
-            else
-            {
-                port.link_control = value;
-                if ((value & reg::link_detect) == reg::link_reset)
-                {
-                    port.link_status = 0;
-                    port.task_file = reg::no_task_file;
-                }
-            }
+            this->control_storage_link(index, value);
             break;
         case reg::link_error:
             port.link_error &= ~value;
@@ -639,6 +416,27 @@ namespace sogen
 
         this->run_storage_commands(index);
         this->update_storage_interrupt();
+    }
+
+    // The link is reset, or off, for as long as the field asks for it, and comes up when it lets go.
+    void uefi_emulator::impl::control_storage_link(const size_t index, const uint32_t value)
+    {
+        namespace reg = uefi::ahci;
+        auto& port = this->storage.ports[index];
+        const auto holds_down = [](const uint32_t control) {
+            const auto wanted = control & reg::link_detect;
+            return wanted == reg::link_reset || wanted == reg::link_off;
+        };
+        const auto was_down = holds_down(std::exchange(port.link_control, value));
+        if (holds_down(value))
+        {
+            port.link_status = (value & reg::link_detect) == reg::link_off ? reg::link_off : 0;
+            port.task_file = reg::no_task_file;
+        }
+        else if (was_down)
+        {
+            this->reset_storage_port(index);
+        }
     }
 
     bool uefi_emulator::impl::is_device_reachable(const uint64_t address, const uint64_t size) const

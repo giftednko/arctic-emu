@@ -22,6 +22,18 @@ typedef EFI_STATUS(EFIAPI* OPEN)(EFI_HANDLE handle, EFI_GUID* protocol, VOID** i
                                  UINT32 how);
 typedef EFI_STATUS(EFIAPI* CLOSE)(EFI_HANDLE handle, EFI_GUID* protocol, EFI_HANDLE agent, EFI_HANDLE controller);
 typedef EFI_STATUS(EFIAPI* CONNECT)(EFI_HANDLE controller, EFI_HANDLE* drivers, const UINT8* path, BOOLEAN recursive);
+typedef EFI_STATUS(EFIAPI* DISCONNECT)(EFI_HANDLE controller, EFI_HANDLE driver, EFI_HANDLE child);
+typedef EFI_STATUS(EFIAPI* REINSTALL)(EFI_HANDLE handle, EFI_GUID* protocol, VOID* old, VOID* replacement);
+
+typedef struct
+{
+    EFI_HANDLE Agent;
+    EFI_HANDLE Controller;
+    UINT32 Attributes;
+    UINT32 Count;
+} OPEN_ENTRY;
+
+typedef EFI_STATUS(EFIAPI* INFORMATION)(EFI_HANDLE handle, EFI_GUID* protocol, OPEN_ENTRY** entries, UINTN* count);
 
 #define BY_GET    0x02
 #define BY_TEST   0x04
@@ -41,6 +53,13 @@ EFI_FILE_PROTOCOL* open_own_volume(EFI_LOADED_IMAGE_PROTOCOL* loaded);
 UINT8* own_file_as(EFI_LOADED_IMAGE_PROTOCOL* loaded, UINT16 subsystem, UINTN* size);
 // The same, loaded once more as a driver of the runtime, or NULL.
 EFI_HANDLE load_as_runtime_driver(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded);
+// The program, loaded once more with load options, or NULL.
+EFI_HANDLE load_again(EFI_HANDLE image, VOID* options, UINT32 size);
+// Gives the program page tables of its own, with everything that was there before and with two pages more at an address nothing
+// else has. They begin with the data, and are returned with the address they have in memory.
+#define ADDRESS_ELSEWHERE 0x0000200000000000ULL
+UINT8* enter_elsewhere(const VOID* data, UINTN size);
+VOID leave_elsewhere(VOID);
 // What a program has for an interrupt: the code of a handler that calls a function and returns from the interrupt,
 // which is as far as the code goes that comes back; and a gate of an interrupt table that leads to it.
 UINT8* make_handler(UINT8* code, VOID(EFIAPI* function)(UINT64*), BOOLEAN error_code);

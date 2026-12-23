@@ -22,7 +22,7 @@ namespace sogen
     std::optional<std::string> uefi_emulator::impl::plain_text(const uint64_t place, const size_t longest) const
     {
         std::string text{};
-        for (char16_t letter{}; this->try_read(place + text.size() * sizeof(letter), letter) && letter != 0;)
+        for (char16_t letter{}; this->try_read_memory(place + text.size() * sizeof(letter), &letter, sizeof(letter)) && letter != 0;)
         {
             if (letter <= u' ' || letter > u'~' || text.size() == longest)
             {

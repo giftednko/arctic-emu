@@ -162,6 +162,8 @@ enum
 
 #define MSR_EFER           0xC0000080U
 #define MSR_STAR           0xC0000081U
+#define MSR_LSTAR          0xC0000082U
+#define MSR_SFMASK         0xC0000084U
 #define MSR_FS_BASE        0xC0000100U
 #define MSR_GS_BASE        0xC0000101U
 #define MSR_KERNEL_GS_BASE 0xC0000102U

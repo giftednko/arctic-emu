@@ -132,7 +132,14 @@ namespace sogen
             return value;
         }
 
-        // Ports are of 32 bits at the most, and so are the registers of the configuration space.
+        if (space == bus_space::configuration)
+        {
+            const auto value = this->access_configuration(address, static_cast<size_t>(size), written);
+            this->place_registers();
+            return value;
+        }
+
+        // Ports are of 32 bits at the most.
         if (size > sizeof(uint32_t))
         {
             const auto half = size / 2;
@@ -140,13 +147,7 @@ namespace sogen
             const auto high = this->access_bus(space, address + half, half, written ? std::optional{*written >> 32} : std::nullopt);
             return low | high << 32;
         }
-        auto port = static_cast<uint16_t>(address);
-        const auto before = this->pci_address;
-        if (space == bus_space::configuration)
-        {
-            this->pci_address = pci::address_enabled | static_cast<uint32_t>(address & 0xFFFFFC);
-            port = static_cast<uint16_t>(pci::data_port + (address & 3));
-        }
+        const auto port = static_cast<uint16_t>(address);
         auto value = nothing;
         if (written)
         {
@@ -155,10 +156,6 @@ namespace sogen
         else
         {
             value = this->read_port(port, static_cast<size_t>(size));
-        }
-        if (space == bus_space::configuration)
-        {
-            this->pci_address = before;
         }
         this->place_registers();
         return value;
@@ -367,11 +364,11 @@ namespace sogen
                 const auto offset = place >> 32 != 0 ? place >> 32 : place & 0xFF;
                 const auto device = place >> 16 & 0xFF;
                 const auto function = place >> 8 & 0xFF;
-                if (offset + unit->span(c.arg(3)) > pci::configuration_size || device > 0x1F || function > 7)
+                if (offset + unit->span(c.arg(3)) > pci::extended_configuration_size || device > 0x1F || function > 7)
                 {
                     return uefi::unsupported;
                 }
-                const auto address = (place >> 24 & 0xFF) << 16 | device << 11 | function << 8 | offset;
+                const auto address = (place >> 24 & 0xFF) << 20 | device << 15 | function << 12 | offset;
                 return this->move_on_bus(bus_space::configuration, c.arg<uint32_t>(1), address, c.arg(3), c.arg(4), writes);
             };
         };
@@ -412,7 +409,10 @@ namespace sogen
         auto ranges = describe_range(range_of_buses, 0, 0x100, 0);
         const auto add = [&ranges](const std::vector<uint8_t>& range) { ranges.insert(ranges.end(), range.begin(), range.end()); };
         add(describe_range(range_of_ports, 0, 0x10000, 0));
-        add(describe_range(range_of_memory, this->pci_memory_base, pci::memory_window_top + 1 - this->pci_memory_base, 32));
+        for (const auto& [first, last] : this->memory_of_bus())
+        {
+            add(describe_range(range_of_memory, first, last + 1 - first, 32));
+        }
         ranges.insert(ranges.end(), end_of_ranges.begin(), end_of_ranges.end());
         const auto resources = this->allocate_firmware(ranges.size());
         this->write_memory(resources, ranges.data(), ranges.size());
@@ -502,11 +502,11 @@ namespace sogen
                     return uefi::invalid_parameter;
                 }
                 const auto offset = c.arg<uint32_t>(2);
-                if (offset + unit->span(c.arg(3)) > pci::configuration_size)
+                if (offset + unit->span(c.arg(3)) > pci::extended_configuration_size)
                 {
                     return uefi::unsupported;
                 }
-                const auto address = uint64_t{function.device} << 11 | uint64_t{function.function} << 8 | offset;
+                const auto address = uint64_t{function.device} << 15 | uint64_t{function.function} << 12 | offset;
                 return this->move_on_bus(bus_space::configuration, c.arg<uint32_t>(1), address, c.arg(3), c.arg(4), writes);
             });
         };
@@ -579,7 +579,7 @@ namespace sogen
                 return uefi::unsupported;
             }
             const auto next = wanted == set ? attributes : wanted == enable ? now | attributes : now & ~attributes;
-            const auto place = uint64_t{function.device} << 11 | uint64_t{function.function} << 8 | pci::command;
+            const auto place = uint64_t{function.device} << 15 | uint64_t{function.function} << 12 | pci::command;
             this->access_bus(bus_space::configuration, place, sizeof(uint16_t),
                              (command & ~command_bits) | (next >> command_shift & command_bits));
             if (result != 0)

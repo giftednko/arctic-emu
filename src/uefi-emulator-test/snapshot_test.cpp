@@ -581,6 +581,28 @@ namespace sogen::test
         EXPECT_EQ(end_of(next), end_of(system));
     }
 
+    TEST(SnapshotTest, AnImageThatLeavesOutOfItsDriverPutsNoStateOff)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        auto settings = settings_for_states("efi-test-drivers.efi");
+        settings.poll_interval = 1'000;
+        for (uint64_t i = 1; i <= 1'000; ++i)
+        {
+            settings.state_at.push_back(i * settings.poll_interval);
+        }
+        size_t states_behind{};
+        const machine drivers{settings, x86_processor::intel, [&](const machine& own, uint64_t) {
+                                  states_behind += own.console.find("an image can leave") != std::string::npos;
+                              }};
+        drivers.firmware->start();
+        EXPECT_EQ(drivers.firmware->exit_status(), uefi::status{uefi::success}) << drivers.console;
+        EXPECT_GE(states_behind, 1U) << drivers.firmware->why_state_waits();
+    }
+
     TEST(SnapshotTest, AStateOfAnotherMachineIsRefused)
     {
         if (!has_samples())

@@ -41,7 +41,7 @@ namespace sogen
         {
             const auto place = table + ((address >> (12 + 9 * level)) & 0x1FF) * sizeof(uint64_t);
             uint64_t entry{};
-            if (!this->try_read(place, entry) || entry == 0)
+            if (!this->try_read_physical(place, entry) || entry == 0)
             {
                 return std::nullopt;
             }

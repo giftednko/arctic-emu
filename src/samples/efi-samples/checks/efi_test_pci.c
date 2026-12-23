@@ -106,12 +106,14 @@ static ROOT_BRIDGE* check_root_bridge(VOID)
     UINT32 id = 0;
     UINT32 none = 0;
     UINT8 bytes[4] = {0, 0, 0, 0};
+    UINT32 behind[2] = {1, 1};
     const EFI_STATUS whole = bridge->PciRead(bridge, WIDTH_32, storage, 1, &id);
     const EFI_STATUS parts = bridge->PciRead(bridge, WIDTH_8, storage | 1, 3, bytes + 1);
     const EFI_STATUS absent = bridge->PciRead(bridge, WIDTH_32, nobody, 1, &none);
     check(whole == EFI_SUCCESS && id == by_ports(0x1F, 2, 0) && parts == EFI_SUCCESS && same_bytes(bytes + 1, (const UINT8*)&id + 1, 3) &&
               absent == EFI_SUCCESS && none == 0xFFFFFFFF && bridge->PciRead(bridge, 12, storage, 1, &id) == EFI_INVALID_PARAMETER &&
-              bridge->PciRead(bridge, WIDTH_32, storage | 0xFC, 2, bytes) == EFI_UNSUPPORTED,
+              bridge->PciRead(bridge, WIDTH_32, storage | (0xFF8ULL << 32), 2, behind) == EFI_SUCCESS && behind[0] == 0 && behind[1] == 0 &&
+              bridge->PciRead(bridge, WIDTH_32, storage | (0xFFCULL << 32), 2, behind) == EFI_UNSUPPORTED,
           L"it reads the configuration space as the ports do, and nothing where no device is");
 
     UINT8* ranges = NULL;

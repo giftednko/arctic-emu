@@ -1,16 +1,12 @@
 #pragma once
 
-#include <cstdint>
-#include <string_view>
-#include <vector>
+#include "bytes_builder.hpp"
 
-// Disks as other machines write them, made by the specifications of the tables a disk has of its partitions, of the FAT volumes on
-// them and of the files a virtual machine keeps its disk in.
+// Disks as other machines write them, made by the specifications of the tables a disk has of its partitions and of the FAT
+// volumes on them.
 
 namespace sogen::test
 {
-    using bytes = std::vector<uint8_t>;
-
     // A FAT volume of 12 or 16 bits with a program in \EFI\BOOT, on clusters of one sector each.
     bytes make_volume(uint32_t bits, const bytes& program, std::string_view name = "BOOTX64 EFI");
 

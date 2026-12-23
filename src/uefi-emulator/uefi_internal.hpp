@@ -240,6 +240,8 @@ namespace sogen
         struct own_work
         {
             std::function<void(uint64_t)> go_on{};
+            // The task that goes on then, by its id, if it is the work of one.
+            const void* task{};
         };
 
         using step =
@@ -439,12 +441,15 @@ namespace sogen
         }
 
         std::optional<uint64_t> moved_address(uint64_t address) const;
+        // Where the memory is that the system has at an address of its own, or the address itself.
+        uint64_t address_before_move(uint64_t address) const;
         void move_tables();
-        // The stub at an address of the program: at its own, or where the system has it.
-        uint64_t stub_at(uint64_t address);
+        // The stub the processor runs at an address, if what it runs there is one: a system can have code of its own at the same
+        // address, and so can its processes.
+        std::optional<uint64_t> stub_at(uint64_t address);
 
         template <typename T>
-        bool try_read(const uint64_t address, T& value) const
+        bool try_read_physical(const uint64_t address, T& value) const
         {
             return this->emu.try_read_memory(address, &value, sizeof(value));
         }
@@ -494,6 +499,8 @@ namespace sogen
         frame keep_registers() const;
         void give_back_registers(const frame& kept);
         void call_guest(uint64_t function, std::span<const uint64_t> arguments, steps then, uint64_t image = 0);
+        // The calls from one on never come back, nor does the work of the firmware that waits for one of them.
+        void abandon_calls(size_t first);
         void go_on(steps then, uint64_t returned = 0);
         void take(const answer& step, const steps& then, uint64_t returned);
         void take(const notified& step, steps then, uint64_t returned);
@@ -648,6 +655,15 @@ namespace sogen
             std::string_view name{};
             std::array<uint8_t, uefi::pci::configuration_size> space{};
             std::array<uint8_t, uefi::pci::configuration_size> writable{};
+            // Where the two capabilities are that change what the function does, or 0.
+            uint8_t power_management{};
+            uint8_t messages{};
+            // What a message has gone out for and is there still.
+            uint32_t reported{};
+
+            uint16_t command() const;
+            bool is_on() const;
+            bool sends_messages() const;
         };
 
         struct storage_port
@@ -874,6 +890,8 @@ namespace sogen
         // What the counter of the event timer has come to meanwhile becomes interrupts and status bits.
         void service_event_timer(uint64_t now);
         void raise_interrupt_line(uint32_t line);
+        // An interrupt that is for this processor, by its way of delivery.
+        void take_interrupt(uint32_t mode, uint32_t vector, bool level);
         // Whether a message of the interrupt hardware is for this processor.
         bool reaches_processor(uint32_t destination, bool logical) const;
         // The registers of a device in memory: where they answer, and by whom. A place that nobody took before may be one a
@@ -980,6 +998,10 @@ namespace sogen
         // The connection to the machine for a device that is to be the function there.
         pci_connection connect_pci_device(uint8_t device, uint8_t function);
         pci_function* find_pci_function(uint8_t device, uint8_t function);
+        // The memory the bus has for the windows of its devices, from the first to the last byte: in front of the configuration
+        // space and behind it.
+        std::array<std::pair<uint64_t, uint64_t>, 2> memory_of_bus() const;
+        bool is_window_of_bus(uint64_t base, uint64_t size) const;
         void place_pci_windows();
         void map_pci_window(pci_device& device, size_t window, std::optional<uint64_t> address);
         void update_pci_interrupts();
@@ -1037,7 +1059,19 @@ namespace sogen
         void change_interrupt_level(uint32_t line, bool held);
         void deliver_levels();
         void build_pci_bus();
-        pci_function* addressed_pci_function();
+        static void add_capability(pci_function& function, uint8_t place, uint8_t kind);
+        static void add_power_management(pci_function& function, uint8_t place);
+        static void add_messages(pci_function& function, uint8_t place);
+        void report_of_function(pci_function& function, uint32_t reasons, uint32_t line);
+        void take_message(uint32_t address, uint32_t data);
+        // What the two ways to the configuration space have in common: a place in it as the memory has it, and what is written there, if
+        // anything is.
+        pci_function* pci_function_at(uint64_t address);
+        uint64_t access_configuration(uint64_t address, size_t size, std::optional<uint64_t> written);
+        void write_configuration(pci_function& function, size_t offset, size_t size, uint64_t value);
+        void note_configuration_access(uint64_t address, bool write, uint64_t value);
+        // The place the address port names, if it names one.
+        std::optional<uint64_t> addressed_configuration() const;
 
         // The database of the human interface: lists of packages, of which those of strings are taken apart.
         struct hii_block
@@ -1471,12 +1505,12 @@ namespace sogen
         void write_reset_control(uint8_t value);
         // Says once of a file of the host that the disk could not read it, and whether the last read failed by one.
         bool note_unreadable_file();
-        void note_pci_access(uint16_t port, size_t size, bool write, uint32_t value);
         void write_pci_port(uint16_t port, size_t size, uint32_t value);
         void place_storage_registers();
         // The controller's registers answer at this address, or nowhere.
         void map_storage_registers(std::optional<uint64_t> address);
         void reset_storage_port(size_t index);
+        void control_storage_link(size_t index, uint32_t value);
         uint32_t storage_port_status(size_t index) const;
         void update_storage_interrupt();
         uint32_t read_storage_register(uint64_t offset) const;
@@ -1548,11 +1582,13 @@ namespace sogen
 
         guest_task<uefi::status> open_protocol(protocol_open wanted, uint64_t result, std::string caller);
         uefi::status close_protocol(const protocol_open& closed);
-        // Has the drivers that manage a protocol stopped, and all who only looked at it forgotten.
         guest_task<bool> stop_drivers(uint64_t handle, uefi::guid protocol);
-        guest_task<bool> free_protocol(uint64_t handle, uefi::guid protocol);
+        // Has the drivers that manage a protocol stopped, and all who only looked at it forgotten. A driver may have taken the
+        // protocol away itself meanwhile, which is not found then.
+        guest_task<uefi::status> free_protocol(uint64_t handle, uefi::guid protocol, uint64_t interface);
+        guest_task<uefi::status> take_protocol_away(uint64_t handle, uefi::guid protocol, uint64_t interface);
         guest_task<uefi::status> take_protocols_away(uint64_t handle, protocol_list wanted);
-        guest_task<uefi::status> replace_protocol(uint64_t handle, uefi::guid protocol, uint64_t interface);
+        guest_task<uefi::status> replace_protocol(uint64_t handle, uefi::guid protocol, uint64_t interface, uint64_t replacement);
         guest_task<std::vector<uint64_t>> drivers_for(uint64_t controller, std::vector<uint64_t> preferred);
         guest_task<uefi::status> connect_drivers(uint64_t controller, std::vector<uint64_t> preferred, uint64_t remaining_path);
         guest_task<uefi::status> connect_controller(uint64_t controller, std::vector<uint64_t> preferred, uint64_t remaining_path,
@@ -1820,6 +1856,8 @@ namespace sogen
         std::optional<uint64_t> next_tick_for_halted() const;
         void take_timer_interrupt();
         void turn_interrupts(bool on);
+        // The highest level is without interrupts, and only the way to it and away from it changes them.
+        void set_task_priority(uint64_t level);
 
         // The interrupts of the devices a program has set up come while a service waits, too.
         bool can_be_interrupted() const;
@@ -2194,13 +2232,15 @@ namespace sogen
             return this->firmware.pass_time_alone(this->until);
         }
 
-        void await_suspend(const std::coroutine_handle<> waiting) const
+        template <typename Promise>
+        void await_suspend(const std::coroutine_handle<Promise> waiting) const
         {
             auto& machine = this->firmware;
-            machine.pass_time(this->until, {own_work{[&machine, waiting](uint64_t) {
-                                  waiting.resume();
-                                  machine.end_tasks();
-                              }}});
+            const auto resume = [&machine, waiting](uint64_t) {
+                waiting.resume();
+                machine.end_tasks();
+            };
+            machine.pass_time(this->until, {own_work{.go_on = resume, .task = waiting.promise().outermost}});
         }
 
         void await_resume() const noexcept
@@ -2220,7 +2260,8 @@ namespace sogen
             return false;
         }
 
-        void await_suspend(const std::coroutine_handle<> waiting)
+        template <typename Promise>
+        void await_suspend(const std::coroutine_handle<Promise> waiting)
         {
             const auto resume = [this, waiting](const uint64_t returned) {
                 auto& owner = this->firmware;
@@ -2228,7 +2269,7 @@ namespace sogen
                 waiting.resume();
                 owner.end_tasks();
             };
-            this->firmware.call_guest(this->function, this->arguments, {own_work{resume}});
+            this->firmware.call_guest(this->function, this->arguments, {own_work{.go_on = resume, .task = waiting.promise().outermost}});
         }
 
         uefi::status await_resume() const noexcept

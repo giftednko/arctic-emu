@@ -28,11 +28,16 @@ enum
 #define KEEP            (1ULL << 63)
 #define MSR_XSS         0xDA0
 #define MSR_DEBUG_CTL   0x1D9
+#define MSR_MISC_ENABLE 0x1A0
 #define MSR_EFER        0xC0000080U
 #define MSR_STAR        0xC0000081U
 #define MSR_LSTAR       0xC0000082U
 #define MSR_FMASK       0xC0000084U
 #define DEBUG_CTL_BTF   (1U << 1)
+#define FAST_STRINGS    (1U << 0)
+#define NO_BRANCH_STORE (1U << 11)
+#define NO_SAMPLING     (1U << 12)
+#define MONITOR_ON      (1U << 18)
 // Where a save area has the XMM registers, its header, and what comes behind it.
 #define AREA_XMM        (160 / 8)
 #define AREA_STATES     (512 / 8)
@@ -611,6 +616,24 @@ static VOID check_leaves_out_of_range(VOID)
     check(right, L"CPUID answers for a leaf that is past the last one as a processor of this make does");
 }
 
+// IA32_MISC_ENABLE (volume 4, table 2-2) as the firmware of a PC leaves it to a system, which goes without fast strings where it
+// finds them off.
+static VOID check_enabled_features(VOID)
+{
+    const int intel = 0x756E6547;
+    int basic[4] = {0, 0, 0, 0};
+    __cpuid(basic, 0);
+    if (basic[1] != intel)
+    {
+        return;
+    }
+    const UINT64 enabled = __readmsr(MSR_MISC_ENABLE);
+    const BOOLEAN stores = has(1, 0, 3, 21);
+    check((enabled & FAST_STRINGS) != 0 && ((enabled & NO_BRANCH_STORE) == 0) == stores && ((enabled & NO_SAMPLING) == 0) == stores &&
+              ((enabled & MONITOR_ON) != 0) == has(1, 0, 2, 3),
+          L"the firmware leaves fast strings on, and the register that has them says of the rest what CPUID says");
+}
+
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 {
     (VOID) image;
@@ -633,6 +656,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_steps_into_system_calls();
     check_operands_of_32_bits();
     check_leaves_out_of_range();
+    check_enabled_features();
 
     stop_catching(&g_catcher);
     __writecr4(cr4);

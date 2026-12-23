@@ -23,10 +23,25 @@ namespace sogen::test
             GTEST_SKIP() << "The EFI samples are not built";
         }
         const auto run = run_image("efi-test-corners.efi");
-        expect_all_passed(run, 15);
+        expect_all_passed(run, 16);
         // It writes to the console after the exit, which a PC would not have anymore.
         EXPECT_LT(place_of(run, uefi_observation::kind::boot_service_called_late, "ConOut.OutputString"), run.observations.size())
             << describe(run);
+    }
+
+    TEST(ServicesTest, AProgramCanNameMoreMemoryThanThereIs)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        for (const auto& [service, option] :
+             {std::pair{"SetMem", u"1."}, std::pair{"CopyMem", u"2."}, std::pair{"CalculateCrc32", u"3."}, std::pair{"LoadImage", u"4."}})
+        {
+            const auto run = run_image("efi-test-corners.efi", false, {}, x86_processor::intel, {}, option);
+            const auto expected = "BootServices." + std::string{service} + " was called with an address that no page is mapped at";
+            EXPECT_NE(run.stop_reason.find(expected), std::string::npos) << describe(run);
+        }
     }
 
     TEST(ServicesTest, AServiceHasTheStatusesOfTheSpecification)
@@ -36,7 +51,7 @@ namespace sogen::test
             GTEST_SKIP() << "The EFI samples are not built";
         }
         const auto run = run_image("efi-test-statuses.efi");
-        expect_all_passed(run, 22);
+        expect_all_passed(run, 23);
         // What was appended to it was nothing, and it was not there before.
         EXPECT_EQ(place_of(run, uefi_observation::kind::variable_written, "Missing"), run.observations.size()) << describe(run);
     }
@@ -47,9 +62,9 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
-        expect_all_passed(run_image("efi-test-callers.efi", false, {}, x86_processor::intel), 12);
+        expect_all_passed(run_image("efi-test-callers.efi", false, {}, x86_processor::intel), 14);
         // The guest of a hypervisor is one of SVM's; the one of VMX is in efi-test-vmx-memory.efi.
-        expect_all_passed(run_image("efi-test-callers.efi", false, {}, x86_processor::amd), 13);
+        expect_all_passed(run_image("efi-test-callers.efi", false, {}, x86_processor::amd), 15);
     }
 
     TEST(ServicesTest, TimersInterruptWhateverTheProgramDoes)
@@ -60,7 +75,7 @@ namespace sogen::test
         }
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
-            expect_all_passed(run_image("efi-test-timer.efi", false, {}, processor), 19);
+            expect_all_passed(run_image("efi-test-timer.efi", false, {}, processor), 21);
         }
         const auto still = run_image("efi-test-timer.efi", false, {}, x86_processor::intel, {}, u"still");
         EXPECT_FALSE(still.status.has_value()) << describe(still);

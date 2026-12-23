@@ -4,9 +4,11 @@
 
 EFI_GUID g_binding_id = {0x18A031AB, 0xB443, 0x4D1A, {0xA5, 0xC0, 0x0C, 0x09, 0x26, 0x1E, 0x9F, 0x71}};
 static EFI_GUID g_loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+static EFI_GUID g_image_path = {0xBC62157E, 0x3E33, 0x4FEC, {0x99, 0x20, 0x2D, 0x3B, 0x36, 0xD7, 0x50, 0xDF}};
 static EFI_GUID g_file_system = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
 static EFI_GUID g_file_info = EFI_FILE_INFO_GUID;
 static UINTN g_failures;
+static UINT64 g_usual_tables;
 
 VOID check(BOOLEAN condition, const CHAR16* text)
 {
@@ -188,6 +190,59 @@ EFI_HANDLE load_as_runtime_driver(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* l
         g_system->BootServices->FreePool(data);
     }
     return driver;
+}
+
+EFI_HANDLE load_again(EFI_HANDLE image, VOID* options, UINT32 size)
+{
+    EFI_BOOT_SERVICES* boot = g_system->BootServices;
+    EFI_DEVICE_PATH_PROTOCOL* path = NULL;
+    EFI_HANDLE child = NULL;
+    EFI_LOADED_IMAGE_PROTOCOL* loaded = NULL;
+    if (boot->HandleProtocol(image, &g_image_path, (VOID**)&path) != EFI_SUCCESS ||
+        boot->LoadImage(FALSE, image, path, NULL, 0, &child) != EFI_SUCCESS ||
+        boot->HandleProtocol(child, &g_loaded_image, (VOID**)&loaded) != EFI_SUCCESS)
+    {
+        return NULL;
+    }
+    loaded->LoadOptions = options;
+    loaded->LoadOptionsSize = size;
+    return child;
+}
+
+// The four levels of the tables and the two pages.
+enum
+{
+    PAGES_ELSEWHERE = 6,
+};
+
+UINT8* enter_elsewhere(const VOID* data, UINTN size)
+{
+    EFI_BOOT_SERVICES* boot = g_system->BootServices;
+    EFI_PHYSICAL_ADDRESS block = 0;
+    boot->AllocatePages(AllocateAnyPages, EfiLoaderData, PAGES_ELSEWHERE, &block);
+    boot->SetMem((VOID*)block, PAGES_ELSEWHERE * 0x1000, 0);
+    UINT64* level4 = (UINT64*)block;
+    UINT64* level3 = (UINT64*)(block + 0x1000);
+    UINT64* level2 = (UINT64*)(block + 0x2000);
+    UINT64* level1 = (UINT64*)(block + 0x3000);
+    UINT8* pages = (UINT8*)(block + 0x4000);
+    boot->CopyMem(pages, (VOID*)data, size);
+    g_usual_tables = __readcr3();
+    boot->CopyMem(level4, (VOID*)(g_usual_tables & ~0xFFFULL), 0x1000);
+    level4[(ADDRESS_ELSEWHERE >> 39) & 511] = (UINT64)level3 | 3;
+    level3[0] = (UINT64)level2 | 3;
+    level2[0] = (UINT64)level1 | 3;
+    level1[0] = (UINT64)pages | 3;
+    level1[1] = (UINT64)(pages + 0x1000) | 3;
+    __writecr3((UINT64)level4);
+    return pages;
+}
+
+VOID leave_elsewhere(VOID)
+{
+    const UINT64 own_tables = __readcr3();
+    __writecr3(g_usual_tables);
+    g_system->BootServices->FreePages(own_tables, PAGES_ELSEWHERE);
 }
 
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* system)

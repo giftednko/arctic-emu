@@ -371,7 +371,16 @@ namespace sogen::uefi
             constexpr uint16_t legacy_devices = 1U << 0;
             constexpr uint16_t keyboard_controller = 1U << 1;
             constexpr uint16_t vga_not_present = 1U << 2;
-            constexpr uint16_t msi_not_supported = 1U << 3;
+        }
+
+        // The table of the configuration space in memory ("MCFG"), with its one entry: the address, the segment and the first bus,
+        // which are 0, and the last bus.
+        namespace mcfg
+        {
+            constexpr uint64_t address = 0x2C;
+            constexpr uint64_t last_bus = 0x37;
+            constexpr uint64_t size = 0x3C;
+            constexpr uint8_t revision = 1;
         }
 
         // How a table names a register: the kind of address space, the width and the offset of the register in
@@ -528,6 +537,18 @@ namespace sogen::uefi
         constexpr uint32_t lvt_line_bits = 0x0001A7FF;
         constexpr uint32_t lvt_error_bits = 0x000100FF;
         constexpr uint32_t command_bits = 0x000CCFFF;
+
+        // A write of a device that is an interrupt: the addresses, with the processor it is for and how that is named, and of what is
+        // written the bit for one by its level.
+        namespace message
+        {
+            constexpr uint32_t address_mask = 0xFFF00000;
+            constexpr uint32_t address_value = 0xFEE00000;
+            constexpr uint32_t destination_shift = 12;
+            constexpr uint32_t logical_destination = 0x4;
+            constexpr uint32_t by_level = 0x8000;
+        }
+
         // The spurious vector register's bit that has the APIC on.
         constexpr uint32_t software_enabled = 0x100;
         // The vectors below this one are the processor's own, and the errors it is to send one, to be given one, and to
@@ -738,6 +759,12 @@ namespace sogen::uefi
         constexpr uint16_t data_port = 0xCFC;
         constexpr uint32_t address_enabled = 0x80000000;
         constexpr size_t configuration_size = 0x100;
+        constexpr size_t extended_configuration_size = 0x1000;
+        // The same space in memory, with 4 KiB for each function of 256 buses, and the bridge's register that says where it is.
+        constexpr uint64_t configuration_memory = 0xE0000000;
+        constexpr uint64_t configuration_memory_size = 0x10000000;
+        constexpr uint64_t configuration_memory_on = 1;
+        constexpr size_t configuration_memory_register = 0x60;
 
         constexpr size_t vendor_id = 0x00;
         constexpr size_t device_id = 0x02;
@@ -756,6 +783,7 @@ namespace sogen::uefi
         constexpr uint32_t window_of_ports = 0x1;
         constexpr size_t subsystem_vendor = 0x2C;
         constexpr size_t subsystem = 0x2E;
+        constexpr size_t first_capability = 0x34;
         constexpr size_t interrupt_line = 0x3C;
         constexpr size_t interrupt_pin = 0x3D;
         // The command register: ports, memory, bus mastering, and the interrupt pin off.
@@ -765,14 +793,44 @@ namespace sogen::uefi
         constexpr uint16_t interrupt_disabled = 0x400;
         constexpr uint16_t command_bits = 0x407;
         constexpr uint16_t interrupt_pending = 0x8;
+        constexpr uint8_t has_capabilities = 0x10;
+
+        namespace power
+        {
+            constexpr uint8_t kind = 0x01;
+            constexpr size_t abilities = 0x02;
+            constexpr size_t control = 0x04;
+            constexpr uint16_t version = 3;
+            constexpr uint8_t state = 0x3;
+            constexpr uint8_t keeps_all = 0x8;
+        }
+
+        namespace messages
+        {
+            constexpr uint8_t kind = 0x05;
+            constexpr size_t control = 0x02;
+            constexpr size_t address = 0x04;
+            constexpr size_t data = 0x08;
+            constexpr uint16_t enabled = 1;
+            constexpr uint32_t address_bits = 0xFFFFFFFC;
+        }
 
         constexpr uint16_t intel = 0x8086;
         constexpr uint8_t bridge_device = 0;
         constexpr uint16_t bridge_id = 0x29C0;
         constexpr uint8_t storage_device = 0x1F;
         constexpr uint16_t old_devices_id = 0x2918;
+        // Of the registers of the chipset's bridge (Intel I/O Controller Hub 9 datasheet, 13.1): where the ports of the power
+        // management are, that they are on, and where each of the eight interrupt pins goes.
+        constexpr size_t power_ports_register = 0x40;
+        constexpr size_t power_control_register = 0x44;
+        constexpr uint8_t power_ports_on = 0x80;
+        constexpr std::array<size_t, 8> pin_routes{0x60, 0x61, 0x62, 0x63, 0x68, 0x69, 0x6A, 0x6B};
+        constexpr uint8_t pin_goes_nowhere = 0x80;
         constexpr uint8_t storage_function = 2;
         constexpr uint16_t storage_id = 0x2922;
+        constexpr uint8_t storage_power_management = 0x70;
+        constexpr uint8_t storage_messages = 0x80;
         // The controller's registers are behind its sixth base address register: 2 KiB of the memory the bus hands
         // its devices, which lies behind the machine's own memory and ends below the APICs.
         constexpr size_t storage_base_register = 0x24;
@@ -843,8 +901,10 @@ namespace sogen::uefi
         // The link: a disk is there and talks at the third generation's speed; the field of the control register
         // that resets it; what the error register keeps of a link that came up.
         constexpr uint32_t link_up = 0x133;
+        constexpr uint32_t link_off = 0x4;
         constexpr uint32_t link_detect = 0xF;
         constexpr uint32_t link_reset = 0x1;
+        constexpr uint32_t link_speed = 0xF0;
         constexpr uint32_t link_changed = 0x00010000;
         constexpr uint32_t link_exchanged = 0x04000000;
         constexpr uint32_t disk_signature = 0x00000101;
@@ -913,6 +973,11 @@ namespace sogen::uefi
         constexpr uint32_t feature_control = 0x3A;
         constexpr uint64_t feature_control_locked = 1;
         constexpr uint64_t vmx_allowed = 4;
+        constexpr uint32_t misc_enable = 0x1A0;
+        constexpr uint64_t fast_strings = 1;
+        constexpr uint64_t no_branch_trace_store = uint64_t{1} << 11;
+        constexpr uint64_t no_event_sampling = uint64_t{1} << 12;
+        constexpr uint64_t monitor_and_wait = uint64_t{1} << 18;
         // The memory type range registers: the first variable range, the fixed ranges of the first 512 KiB and of
         // the 128 KiB behind them, and the register that turns them on and has the type of everything else.
         constexpr uint32_t variable_range_base = 0x200;

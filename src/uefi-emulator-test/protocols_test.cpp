@@ -15,6 +15,15 @@ namespace sogen::test
         expect_all_passed(run_image("efi-test-pci.efi"), 14);
     }
 
+    TEST(ProtocolsTest, TheBusAnswersInMemoryAndItsDevicesSendMessages)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        expect_all_passed(run_image("efi-test-pci-bus.efi"), 8);
+    }
+
     TEST(ProtocolsTest, TheFirmwareKeepsPackagesAndStrings)
     {
         if (!has_samples())

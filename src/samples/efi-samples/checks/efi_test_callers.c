@@ -5,19 +5,9 @@
 #include "svm_host.h"
 
 // Services for callers of every kind: with page tables of their own, with a stack elsewhere, through a hook in the code of
-// a service, with interrupts of their own that go on while a service waits, and in the guest of a hypervisor.
+// a service, with interrupts of their own that go on while a service waits, and in the guest of a hypervisor. And system
+// calls that are none of a service's, where the firmware has one.
 
-#define ELSEWHERE 0x0000200000000000ULL
-
-typedef struct
-{
-    EFI_HANDLE Agent;
-    EFI_HANDLE Controller;
-    UINT32 Attributes;
-    UINT32 Count;
-} OPEN_ENTRY;
-
-typedef EFI_STATUS(EFIAPI* INFORMATION)(EFI_HANDLE handle, EFI_GUID* protocol, OPEN_ENTRY** entries, UINTN* count);
 typedef EFI_STATUS(EFIAPI* ONE_ARGUMENT)(UINTN argument);
 typedef EFI_STATUS(EFIAPI* DECOMPRESS)(VOID* This, const VOID* source, UINT32 size, VOID* target, UINT32 room, VOID* scratch,
                                        UINT32 scratch_size);
@@ -34,20 +24,14 @@ static UINT8* allocate_code(UINTN pages)
     return (UINT8*)place;
 }
 
-// Tables with everything that is there now, and with two pages at an address of their own.
-static VOID use_own_tables(UINT8* pages, const UINT8* data)
+// The selector of the segment that the operand of the instruction names, 0xC8 for CS and 0xD0 for SS.
+static UINT16 read_selector(UINT8* code, UINT8 operand)
 {
-    UINT64* level4 = (UINT64*)pages;
-    UINT64* level3 = (UINT64*)(pages + 0x1000);
-    UINT64* level2 = (UINT64*)(pages + 0x2000);
-    UINT64* level1 = (UINT64*)(pages + 0x3000);
-    g_boot->CopyMem(level4, (VOID*)(__readcr3() & ~0xFFFULL), 0x1000);
-    level4[(ELSEWHERE >> 39) & 511] = (UINT64)level3 | 3;
-    level3[0] = (UINT64)level2 | 3;
-    level2[0] = (UINT64)level1 | 3;
-    level1[0] = (UINT64)data | 3;
-    level1[1] = (UINT64)(data + 0x1000) | 3;
-    __writecr3((UINT64)level4);
+    // mov eax, the selector; ret
+    code[0] = 0x8C;
+    code[1] = operand;
+    code[2] = 0xC3;
+    return ((UINT16(EFIAPI*)(void))code)();
 }
 
 // 256 times the letter x, packed, comes out across the border of two pages.
@@ -80,11 +64,9 @@ static VOID check_unpacked(const UINT8* data, UINT8* there)
 
 static VOID check_own_tables(VOID)
 {
-    UINT8* pages = allocate_code(7);
-    UINT8* data = pages + 0x4000;
-    UINT8* const there = (UINT8*)ELSEWHERE;
-    const UINT64 tables = __readcr3();
-    use_own_tables(pages, data);
+    UINT8* const code = allocate_code(1);
+    UINT8* const data = enter_elsewhere(NULL, 0);
+    UINT8* const there = (UINT8*)ADDRESS_ELSEWHERE;
 
     UINT32 crc = 0;
     g_boot->CopyMem(there + 0xFFC, "123456789", 9);
@@ -113,13 +95,12 @@ static VOID check_own_tables(VOID)
     // push rbx; mov rbx, rsp; mov rsp, rdx; sub rsp, 0x20; mov rax, rcx; mov rcx, r8; call rax; mov rsp, rbx; pop rbx; ret
     static const UINT8 with_stack[] = {0x53, 0x48, 0x89, 0xE3, 0x48, 0x89, 0xD4, 0x48, 0x83, 0xEC, 0x20, 0x48,
                                        0x89, 0xC8, 0x4C, 0x89, 0xC1, 0xFF, 0xD0, 0x48, 0x89, 0xDC, 0x5B, 0xC3};
-    UINT8* const code = pages + 0x6000;
     g_boot->CopyMem(code, (VOID*)with_stack, sizeof(with_stack));
     typedef EFI_STATUS(EFIAPI * ON_STACK)(ONE_ARGUMENT function, UINT8 * stack, UINTN argument);
     const EFI_STATUS stalled = ((ON_STACK)code)(g_boot->Stall, there + 0x2000, 10);
-    __writecr3(tables);
+    leave_elsewhere();
     check(stalled == EFI_SUCCESS, L"a service is called on a stack that only the caller's page tables have");
-    g_boot->FreePages((EFI_PHYSICAL_ADDRESS)pages, 7);
+    g_boot->FreePages((EFI_PHYSICAL_ADDRESS)code, 1);
 }
 
 static UINTN g_hooked;
@@ -216,10 +197,7 @@ static VOID check_interrupts(VOID)
     __sidt(&table);
     UINT8* const code = allocate_code(1);
     make_handler(code, on_interrupt, FALSE);
-    // mov ax, cs; ret
-    static const UINT8 segment[] = {0x66, 0x8C, 0xC8, 0xC3};
-    g_boot->CopyMem(code + 0x800, (VOID*)segment, sizeof(segment));
-    set_gate((UINT8*)table.Base, VECTOR, code, ((UINT16(EFIAPI*)(void))(code + 0x800))());
+    set_gate((UINT8*)table.Base, VECTOR, code, read_selector(code + 0x800, 0xC8));
     const UINT32 spurious = g_apic[0xF0 / 4];
     g_apic[0xF0 / 4] = 0x1FF;
     g_apic[0x3E0 / 4] = 3;
@@ -273,6 +251,90 @@ static VOID check_interrupts(VOID)
     g_boot->CloseEvent(timer);
     g_boot->CloseEvent(g_event);
     g_boot->FreePages((EFI_PHYSICAL_ADDRESS)code, 1);
+}
+
+// Tables, in four pages, with everything that is there now, but with another page in the place of one, which code of ring 3 may
+// use as well.
+static VOID replace_page(UINT8* tables, UINT64 address, UINT64 page)
+{
+    enum
+    {
+        LARGE = 0x80,
+        EVERY_RIGHT = 7,
+    };
+
+    const UINT64 frame = 0x000FFFFFFFFFF000ULL;
+    UINT64* level = (UINT64*)tables;
+    g_boot->CopyMem(level, (VOID*)(__readcr3() & frame), 0x1000);
+    for (UINTN shift = 39; shift > 12; shift -= 9)
+    {
+        UINT64* const entry = &level[(address >> shift) & 511];
+        level += 512;
+        const UINT64 below = 1ULL << (shift - 9);
+        for (UINT64 i = 0; i < 512; ++i)
+        {
+            const UINT64 part = (*entry & frame & ~(512 * below - 1)) + i * below;
+            level[i] = (*entry & LARGE) == 0 ? ((UINT64*)(*entry & frame))[i] : part | 3 | (below != 0x1000 ? LARGE : 0);
+        }
+        *entry = (UINT64)level | EVERY_RIGHT;
+    }
+    level[(address >> 12) & 511] = page | EVERY_RIGHT;
+}
+
+// The address of a service is one like others to a system that has page tables of its own, and a system call from there is the
+// system's: from a page the system has there, and from ring 3 whatever is there.
+static VOID check_system_calls(VOID)
+{
+    enum
+    {
+        ANSWER = 0x1234,
+        USER_SELECTORS = 0x43,
+    };
+
+    // The system's kernel, whose caller has its stack: mov ss, edx; mov eax, ANSWER; ret
+    static const UINT8 kernel[] = {0x8E, 0xD2, 0xB8, 0x34, 0x12, 0x00, 0x00, 0xC3};
+    // mov r11d, 2; sysretq, which goes on at RCX in ring 3
+    static const UINT8 enters[] = {0x41, 0xBB, 0x02, 0x00, 0x00, 0x00, 0x48, 0x0F, 0x07};
+    typedef UINT64(EFIAPI * CALL)(UINT64 place, UINT64 stack_segment);
+
+    UINT8* const pages = allocate_code(10);
+    UINT8* const tables = pages;
+    UINT8* const other_tables = pages + 0x4000;
+    UINT8* const own = pages + 0x8000;
+    UINT8* const code = pages + 0x9000;
+    const UINT64 service = (UINT64)g_boot->Stall;
+    UINT64 trap = service;
+    while (*(const UINT16*)trap != 0x050F)
+    {
+        ++trap;
+    }
+    g_boot->CopyMem(own + (trap & 0xFFF), (VOID*)trap, 2);
+    g_boot->CopyMem(code, (VOID*)kernel, sizeof(kernel));
+    g_boot->CopyMem(code + 0x100, (VOID*)enters, sizeof(enters));
+    const UINT64 code_segment = read_selector(code + 0x200, 0xC8);
+    const UINT16 stack_segment = read_selector(code + 0x200, 0xD0);
+    replace_page(tables, trap, (UINT64)own);
+    replace_page(other_tables, trap, trap & ~0xFFFULL);
+
+    _disable();
+    const UINT64 before = __readcr3();
+    const UINT64 efer = __readmsr(MSR_EFER);
+    __writemsr(MSR_EFER, efer | 1);
+    __writemsr(MSR_STAR, ((UINT64)USER_SELECTORS << 48) | (code_segment << 32));
+    __writemsr(MSR_LSTAR, (UINT64)code);
+    __writemsr(MSR_SFMASK, 0);
+    __writecr3((UINT64)tables);
+    const UINT64 from_own_page = ((CALL)trap)(0, stack_segment);
+    __writecr3((UINT64)other_tables);
+    const UINT64 from_ring_3 = ((CALL)(code + 0x100))(trap, stack_segment);
+    __writecr3(before);
+    __writemsr(MSR_LSTAR, 0);
+    __writemsr(MSR_STAR, 0);
+    __writemsr(MSR_EFER, efer);
+    _enable();
+    check(from_own_page == ANSWER, L"a system call at the address of a service, from another page, comes to who handles system calls");
+    check(from_ring_3 == ANSWER, L"and so does one of ring 3 from the page of the service");
+    g_boot->FreePages((EFI_PHYSICAL_ADDRESS)pages, 10);
 }
 
 // A guest whose hypervisor has one page elsewhere: what is given to a service begins at the end of that page and goes on in
@@ -351,5 +413,6 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_hook();
     check_interrupts();
     check_firmware_image(image, loaded);
+    check_system_calls();
     check_guest();
 }

@@ -8,7 +8,6 @@
 // the program that lie in one another. Each part looks at the end whether the machine kept to the manuals meanwhile.
 
 // The device path the image was loaded by.
-static EFI_GUID g_image_path = {0xBC62157E, 0x3E33, 0x4FEC, {0x99, 0x20, 0x2D, 0x3B, 0x36, 0xD7, 0x50, 0xDF}};
 static EFI_GUID g_loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
 static EFI_GUID g_file_system = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
 static EFI_GUID g_random_numbers = {0x3152BCA5, 0xEADE, 0x433D, {0x86, 0x2E, 0xC0, 0x1C, 0xDC, 0x29, 0x1F, 0x44}};
@@ -737,21 +736,8 @@ static VOID wait_as_child(EFI_HANDLE image)
 
 static VOID check_calls(EFI_HANDLE image)
 {
-    EFI_BOOT_SERVICES* boot = g_system->BootServices;
     static CHAR16 options[] = L"child";
-    VOID* path = NULL;
-    EFI_HANDLE child = NULL;
-    EFI_LOADED_IMAGE_PROTOCOL* loaded = NULL;
-    if (boot->HandleProtocol(image, &g_image_path, &path) != EFI_SUCCESS ||
-        boot->LoadImage(FALSE, image, path, NULL, 0, &child) != EFI_SUCCESS ||
-        boot->HandleProtocol(child, &g_loaded_image, (VOID**)&loaded) != EFI_SUCCESS)
-    {
-        check(FALSE, L"the image can be loaded once more");
-        return;
-    }
-    loaded->LoadOptions = options;
-    loaded->LoadOptionsSize = sizeof(options);
-    check(boot->StartImage(child, NULL, NULL) == CHILD_ENDED,
+    check(g_system->BootServices->StartImage(load_again(image, options, sizeof(options)), NULL, NULL) == CHILD_ENDED,
           L"an image that was started waits, is told of its timer meanwhile, and comes back to whoever started it");
 }
 

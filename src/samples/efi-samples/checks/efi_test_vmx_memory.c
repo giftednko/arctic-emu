@@ -687,6 +687,41 @@ static VOID check_virtual_registers(VMX_HOST* host)
                  L"a write with virtual interrupts also where they are ended and sent, and both only at the register's first byte");
 }
 
+// A hook of a hypervisor's in a service: the guest runs a copy of the service's page, which begins otherwise, and reads and
+// writes neither of them.
+static VOID check_hooked_service(VMX_HOST* host)
+{
+    // sub rsp, 0x28; call rbx; vmcall
+    static const UINT8 calls[] = {0x48, 0x83, 0xEC, 0x28, 0xFF, 0xD3, 0x0F, 0x01, 0xC1};
+    // inc rsi
+    static const UINT8 counts[] = {0x48, 0xFF, 0xC6};
+
+    memory_guest(host, calls, sizeof(calls), 0);
+    const UINT64 service = (UINT64)g_system->BootServices->CalculateCrc32;
+    UINT64* const directory = &level_of(PAGE_EXTENDED, LEVEL_DIRECTORY)[(service >> 21) & 511];
+    if ((*directory & LARGE) != 0)
+    {
+        for (UINT64 i = 0; i < 512; ++i)
+        {
+            level_of(PAGE_OTHER, 0)[i] = (*directory & FRAME) + (i << 12) + EXTENDED_LEAF;
+        }
+        *directory = (UINT64)page_at(PAGE_OTHER) | EXTENDED_TABLE;
+    }
+    UINT8* const page = page_at(PAGE_OTHER + 1);
+    copy(page, (const VOID*)(service & FRAME), 0x1000);
+    g_system->BootServices->SetMem(page + (service & 0xFFF), 16, 0x90);
+    copy(page + (service & 0xFFF), counts, sizeof(counts));
+    ((UINT64*)(*directory & FRAME))[(service >> 12) & 511] = (UINT64)page | WRITE_BACK | EXECUTE;
+    host->state[STATE_RBX] = service;
+    host->state[STATE_RCX] = (UINT64) "123456789";
+    host->state[STATE_RDX] = 9;
+    host->state[STATE_R8] = (UINT64)page_at(PAGE_TARGET);
+    host->state[STATE_RSI] = 0;
+    check(run_guest(host) == REASON_VMCALL && host->state[STATE_RAX] == EFI_SUCCESS && *(UINT32*)page_at(PAGE_TARGET) == 0xCBF43926 &&
+              host->state[STATE_RSI] == 1,
+          L"a service works that a guest runs in a copy with the hypervisor's hook in it");
+}
+
 // A service of the firmware's that a guest calls, with what it is given at the end of a page that is elsewhere and at the
 // beginning of the next.
 static VOID check_service(VMX_HOST* host)
@@ -751,6 +786,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_apic_page(&host);
     check_virtual_registers(&host);
     check_service(&host);
+    check_hooked_service(&host);
 
     __writemsr(EFER, efer);
     _enable();

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cstring>
 
 namespace sogen::test
 {
@@ -10,34 +9,9 @@ namespace sogen::test
     {
         constexpr size_t sector_bytes = 512;
 
-        template <typename T>
-        void put(bytes& data, const size_t offset, const T value)
-        {
-            std::memcpy(data.data() + offset, &value, sizeof(T));
-        }
-
-        void put_text(bytes& data, const size_t offset, const std::string_view text)
-        {
-            std::memcpy(data.data() + offset, text.data(), text.size());
-        }
-
         void place(bytes& disk, const uint64_t sector, const bytes& data)
         {
             std::ranges::copy(data, disk.begin() + static_cast<ptrdiff_t>(sector * sector_bytes));
-        }
-
-        uint32_t checksum(const bytes& data, const size_t offset, const size_t size)
-        {
-            uint32_t value = 0xFFFFFFFF;
-            for (size_t i = 0; i < size; ++i)
-            {
-                value ^= data[offset + i];
-                for (int bit = 0; bit < 8; ++bit)
-                {
-                    value = (value >> 1) ^ ((value & 1) != 0 ? 0xEDB88320 : 0);
-                }
-            }
-            return ~value;
         }
 
         void put_record_entry(bytes& disk, const size_t index, const uint8_t type, const uint32_t first, const uint32_t count)

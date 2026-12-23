@@ -113,6 +113,16 @@ namespace sogen
         this->emu.reg<uint64_t>(x86_register::rflags, on ? flags | uefi::interrupt_flag : flags & ~uefi::interrupt_flag);
     }
 
+    void uefi_emulator::impl::set_task_priority(const uint64_t level)
+    {
+        const auto was_highest = std::exchange(this->task_priority, level) == uefi::tpl_high_level;
+        const auto is_highest = level == uefi::tpl_high_level;
+        if (was_highest != is_highest)
+        {
+            this->turn_interrupts(was_highest);
+        }
+    }
+
     bool uefi_emulator::impl::can_be_interrupted() const
     {
         return !this->exited_boot_services && !this->emu.in_guest_mode() &&

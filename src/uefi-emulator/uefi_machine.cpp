@@ -110,7 +110,7 @@ namespace sogen
     {
         const auto masters_the_bus = [this, device, function] {
             const auto* entry = this->find_pci_function(device, function);
-            return entry && (get<uint16_t>(entry->space, uefi::pci::command) & uefi::pci::master_enabled) != 0;
+            return entry && entry->is_on() && (entry->command() & uefi::pci::master_enabled) != 0;
         };
         return {
             .read_memory =
@@ -149,23 +149,36 @@ namespace sogen
         }
     }
 
+    std::array<std::pair<uint64_t, uint64_t>, 2> uefi_emulator::impl::memory_of_bus() const
+    {
+        namespace pci = uefi::pci;
+        return {std::pair{this->pci_memory_base, pci::configuration_memory - 1},
+                std::pair{pci::configuration_memory + pci::configuration_memory_size, pci::memory_window_top}};
+    }
+
+    bool uefi_emulator::impl::is_window_of_bus(const uint64_t base, const uint64_t size) const
+    {
+        return std::ranges::any_of(this->memory_of_bus(),
+                                   [&](const auto& range) { return base >= range.first && base + size - 1 <= range.second; });
+    }
+
     void uefi_emulator::impl::place_pci_windows()
     {
         namespace pci = uefi::pci;
         this->pci_placement_is_stale = false;
         for (auto& device : this->pci_devices)
         {
-            const std::span<const uint8_t> space{this->find_pci_function(device.identity.device, device.identity.function)->space};
-            const auto command = get<uint16_t>(space, pci::command);
+            const auto& function = *this->find_pci_function(device.identity.device, device.identity.function);
+            const std::span<const uint8_t> space{function.space};
             for (size_t i = 0; i < device.windows.size(); ++i)
             {
                 const auto& window = device.identity.windows[i];
                 const auto base =
                     uint64_t{get<uint32_t>(space, pci::first_base_register + window.base_register * sizeof(uint32_t)) & ~(window.size - 1)};
-                const auto last = base + window.size - 1;
-                const auto enabled = (command & (window.of_ports ? pci::ports_enabled : pci::memory_enabled)) != 0;
+                const auto enabled =
+                    function.is_on() && (function.command() & (window.of_ports ? pci::ports_enabled : pci::memory_enabled)) != 0;
                 const auto fits =
-                    window.of_ports ? base != 0 && last <= 0xFFFF : base >= this->pci_memory_base && last <= pci::memory_window_top;
+                    window.of_ports ? base != 0 && base + window.size - 1 <= 0xFFFF : this->is_window_of_bus(base, window.size);
                 this->map_pci_window(device, i, enabled && fits ? std::optional{base} : std::nullopt);
             }
         }
@@ -250,15 +263,10 @@ namespace sogen
 
     void uefi_emulator::impl::update_pci_interrupts()
     {
-        namespace pci = uefi::pci;
         for (const auto& device : this->pci_devices)
         {
-            const std::span<uint8_t> space{this->find_pci_function(device.identity.device, device.identity.function)->space};
-            const auto status = get<uint16_t>(space, pci::status);
-            put(space, pci::status,
-                static_cast<uint16_t>(device.holds_interrupt ? status | pci::interrupt_pending : status & ~pci::interrupt_pending));
-            this->set_interrupt_level(device.identity.interrupt_line,
-                                      device.holds_interrupt && (get<uint16_t>(space, pci::command) & pci::interrupt_disabled) == 0);
+            this->report_of_function(*this->find_pci_function(device.identity.device, device.identity.function),
+                                     device.holds_interrupt ? 1 : 0, device.identity.interrupt_line);
         }
     }
 

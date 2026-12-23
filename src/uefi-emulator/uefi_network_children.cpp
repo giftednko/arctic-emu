@@ -331,7 +331,7 @@ namespace sogen
         for (uint32_t i = 0; i < count; ++i)
         {
             const auto piece = this->read<ip4::fragment>(table + i * sizeof(ip4::fragment));
-            if (piece.length == 0 || piece.buffer == 0 || piece.length > length - data.size())
+            if (piece.length == 0 || piece.buffer == 0 || piece.length > length - data.size() || piece.length > this->ram_top)
             {
                 return std::nullopt;
             }
@@ -346,7 +346,7 @@ namespace sogen
     {
         std::string text{};
         char letter{};
-        while (text.size() < longest && this->try_read(place + text.size(), letter) && letter != 0)
+        while (text.size() < longest && this->try_read_memory(place + text.size(), &letter, sizeof(letter)) && letter != 0)
         {
             text += letter;
         }

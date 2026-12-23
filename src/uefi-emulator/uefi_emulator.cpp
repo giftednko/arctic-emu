@@ -15,7 +15,7 @@ namespace sogen
     namespace
     {
         // A program that hooks a service in its code moves the first instructions elsewhere and comes back behind them. They
-        // are two that do nothing, so that the trap, which the firmware knows by its address, stays where it is.
+        // are two that do nothing, so that the trap, which the firmware knows by the memory it is in, stays where it is.
         constexpr uint64_t stub_size = 32;
         constexpr uint64_t trap_offset = 16;
         constexpr uint64_t trap_size = 2;
@@ -32,6 +32,9 @@ namespace sogen
         constexpr uint16_t subsystem_windows_boot_application = 16;
 
         constexpr uint32_t section_executable = 0x20000000;
+
+        // The privilege level the processor runs at, in the selector of its code segment.
+        constexpr uint64_t ring_bits = 3;
 
         uint64_t pages_of(const uint64_t size)
         {
@@ -574,7 +577,7 @@ namespace sogen
         {
             uint64_t entry{};
             const auto index = (address >> (12 + 9 * level)) & 0x1FF;
-            if (!this->try_read(table + index * 8, entry) || (entry & present) == 0)
+            if (!this->try_read_physical(table + index * 8, entry) || (entry & present) == 0)
             {
                 return std::nullopt;
             }
@@ -598,7 +601,7 @@ namespace sogen
         for (int level = 3; level >= 0; --level)
         {
             uint64_t entry{};
-            if (!this->try_read(table + ((address >> (12 + 9 * level)) & 0x1FF) * 8, entry))
+            if (!this->try_read_physical(table + ((address >> (12 + 9 * level)) & 0x1FF) * 8, entry))
             {
                 return text + " (a table at " + hex(table) + " is no memory)";
             }
@@ -636,7 +639,7 @@ namespace sogen
         {
             return std::pair{address, size};
         }
-        const auto physical = this->emu.translate_access(address, is_write);
+        const auto physical = this->emu.translate_access(address, is_write ? memory_operation::write : memory_operation::read);
         const auto up_to_next_page = static_cast<size_t>(uefi::page_size - (address & (uefi::page_size - 1)));
         return physical ? std::optional{std::pair{*physical, std::min(size, up_to_next_page)}} : std::nullopt;
     }
@@ -800,21 +803,42 @@ namespace sogen
         return range == this->moved_ranges.end() ? std::nullopt : std::optional{range->moved_to + (address - range->start)};
     }
 
+    uint64_t uefi_emulator::impl::address_before_move(const uint64_t address) const
+    {
+        const auto range = std::ranges::find_if(
+            this->moved_ranges, [&](const moved_range& r) { return address >= r.moved_to && address - r.moved_to < r.size; });
+        return range == this->moved_ranges.end() ? address : range->start + (address - range->moved_to);
+    }
+
     bool uefi_emulator::impl::is_visible(const variable& entry) const
     {
         return !this->exited_boot_services || (entry.attributes & uefi::variable_runtime_access) != 0;
     }
 
-    uint64_t uefi_emulator::impl::stub_at(const uint64_t address)
+    std::optional<uint64_t> uefi_emulator::impl::stub_at(const uint64_t address)
     {
-        const auto first = this->runtime_stubs.end - uefi::page_size;
-        const auto moved = this->moved_address(first);
-        if (!moved || address < *moved || address - *moved >= uefi::page_size)
+        if ((this->emu.reg<uint64_t>(x86_register::cs) & ring_bits) != 0)
         {
-            return address;
+            return std::nullopt;
         }
-        const auto stub = first + (address - *moved);
-        return this->emu.translate_access(address, false) == stub ? stub : address;
+        const auto place = this->emu.translate_access(address, memory_operation::exec);
+        if (!place || this->service_at.contains(*place))
+        {
+            return place;
+        }
+
+        // A hypervisor can have its guest run a copy of the page, with a hook in the code of another service or of this one.
+        const auto stub = this->address_before_move(address);
+        if (!this->emu.in_guest_mode() || !this->service_at.contains(stub))
+        {
+            return std::nullopt;
+        }
+        const auto code_from_trap = [this](const uint64_t from) {
+            std::array<std::byte, stub_size - trap_offset> code{};
+            this->emu.read_memory(from + trap_offset, code.data(), code.size());
+            return code;
+        };
+        return code_from_trap(*place) == code_from_trap(stub) ? std::optional{stub} : std::nullopt;
     }
 
     // What the system finds in the tables from now on are the addresses it has given (as in EDK II's runtime core): of the
@@ -842,6 +866,14 @@ namespace sogen
     {
         const auto through_page_tables = this->reach_through_page_tables(true);
         const auto address = this->stub_at(this->emu.read_instruction_pointer() - trap_offset);
+        if (!address)
+        {
+            // No service of the firmware: the instruction of a system that has a kernel of its own, or of a program
+            // that finds the processor's system calls off.
+            this->emu.run_system_call();
+            return instruction_hook_continuation::run_instruction;
+        }
+
         if (address == this->return_stub)
         {
             if (this->frames.empty())
@@ -864,18 +896,9 @@ namespace sogen
             return instruction_hook_continuation::finalized_instruction_pointer;
         }
 
-        const auto found = this->service_at.find(address);
-        if (found == this->service_at.end())
-        {
-            // No service of the firmware: the instruction of a system that has a kernel of its own, or of a program
-            // that finds the processor's system calls off.
-            this->emu.run_system_call();
-            return instruction_hook_continuation::run_instruction;
-        }
-
         this->idle_ticks = 0;
-        const auto& target = this->services[found->second];
-        call current{.firmware = *this, .stub = address};
+        const auto& target = this->services[this->service_at.at(*address)];
+        call current{.firmware = *this, .stub = *address};
         const auto stack = this->emu.read_stack_pointer();
         if (!this->try_read_memory(stack, &current.return_address, sizeof(current.return_address)))
         {
@@ -885,7 +908,7 @@ namespace sogen
         // The first calls of a service from a place are logged each, and then every time their number doubles.
         constexpr uint64_t logged_each = 16;
         this->writer = current.return_address;
-        const auto count = ++this->call_counts[{address, current.return_address}];
+        const auto count = ++this->call_counts[{*address, current.return_address}];
         if (count <= logged_each)
         {
             this->calls.push_back(target.name);
@@ -994,7 +1017,7 @@ namespace sogen
         this->writer = kept.writer;
         if (kept.image != 0)
         {
-            this->task_priority = kept.task_priority;
+            this->set_task_priority(kept.task_priority);
         }
     }
 
@@ -1025,6 +1048,18 @@ namespace sogen
         }
         this->emu.reg(x86_register::rsp, stack);
         this->emu.reg(x86_register::rip, function);
+    }
+
+    void uefi_emulator::impl::abandon_calls(const size_t first)
+    {
+        const auto abandoned = this->frames.begin() + static_cast<ptrdiff_t>(first);
+        for (const auto& step :
+             std::ranges::subrange{abandoned, this->frames.end()} | std::views::transform(&frame::then) | std::views::join)
+        {
+            const auto* work = std::get_if<own_work>(&step);
+            std::erase_if(this->tasks, [&](const auto& task) { return work && task.id() == work->task; });
+        }
+        this->frames.erase(abandoned, this->frames.end());
     }
 
     bool uefi_emulator::impl::take_interrupts(steps& then)
@@ -2295,6 +2330,13 @@ namespace sogen
         // locked. A processor without VMX has no such register and takes no notice.
         this->emu.write_system_register(uefi::msr::feature_control, uefi::msr::feature_control_locked | uefi::msr::vmx_allowed);
 
+        // Strings are moved the fast way, and of the rest the register says what CPUID does.
+        if (this->emu.processor_make() == x86_processor::intel)
+        {
+            this->emu.write_system_register(uefi::msr::misc_enable, uefi::msr::fast_strings | uefi::msr::no_branch_trace_store |
+                                                                        uefi::msr::no_event_sampling | uefi::msr::monitor_and_wait);
+        }
+
         // And the memory type range registers, which are on: memory is write-back; the 640 KiB at the bottom have
         // fixed ranges that say so again, and those from there to 1 MiB stay at not cached; and one variable range
         // takes what lies between the end of the memory and 4 GiB, where the devices of a PC answer, out of the
@@ -2373,7 +2415,6 @@ namespace sogen
         {
             // Where a program is that has gone quiet: the place, the ring, and the return addresses on its stack.
             this->samples.push_back(this->executed);
-            constexpr uint64_t ring_bits = 3;
             this->log.info("UEFI: after %" PRIu64 " instructions the processor is at %s in ring %d%s, called from: %s\n", this->executed,
                            this->describe_address(this->emu.read_instruction_pointer()).c_str(),
                            static_cast<int>(this->emu.reg<uint64_t>(x86_register::cs) & ring_bits),

@@ -5,7 +5,8 @@
 // Services in the cases few programs meet: a clock that is set, the groups of events the firmware signals itself, what an
 // image may ask of its place, and what is left once the boot services are gone.
 // With the option "reset" the program resets the machine, and with "slow" and "asleep" it lets a watchdog do that: one of
-// its own, and the one a boot option starts with. With "memory" it only tells how much of it the memory map has.
+// its own, and the one a boot option starts with. With "memory" it only tells how much of it the memory map has. With "1" to
+// "4" it gives a service more memory to work on than any machine has.
 
 #define EVT_NOTIFY_WAIT                   0x00000100U
 #define EVT_SIGNAL_EXIT_BOOT_SERVICES     0x00000201U
@@ -202,6 +203,71 @@ static VOID check_places(EFI_BOOT_SERVICES* boot, EFI_HANDLE image, EFI_LOADED_I
           L"an image for a 32-bit processor is one the machine does not support");
 }
 
+static UINT32 checksum(const UINT8* data, UINTN size, UINTN left_out)
+{
+    UINT32 value = 0xFFFFFFFF;
+    for (UINTN i = 0; i < size; ++i)
+    {
+        value ^= i - left_out < 4 ? 0 : data[i];
+        for (UINTN bit = 0; bit < 8; ++bit)
+        {
+            value = (value >> 1) ^ ((value & 1) != 0 ? 0xEDB88320 : 0);
+        }
+    }
+    return ~value;
+}
+
+// Stretches of more than one piece the firmware works in, which are copied over themselves in both directions.
+static VOID check_stretches(EFI_BOOT_SERVICES* boot)
+{
+    enum
+    {
+        SIZE = 0x34567,
+        DISTANCE = 0x4321,
+    };
+
+    UINT8* block = NULL;
+    UINT32 whole = 0;
+    boot->AllocatePool(EfiLoaderData, SIZE + DISTANCE, (VOID**)&block);
+    boot->SetMem(block, SIZE + DISTANCE, 0xA5);
+    BOOLEAN set = TRUE;
+    for (UINTN i = 0; i < SIZE + DISTANCE; ++i)
+    {
+        set = set && block[i] == 0xA5;
+        block[i] = (UINT8)(i * 7 + (i >> 8));
+    }
+    boot->CalculateCrc32(block, SIZE, &whole);
+    const BOOLEAN summed = whole == checksum(block, SIZE, SIZE);
+    boot->CopyMem(block + DISTANCE, block, SIZE);
+    const BOOLEAN up = checksum(block + DISTANCE, SIZE, SIZE) == whole;
+    boot->CopyMem(block, block + DISTANCE, SIZE);
+    const BOOLEAN down = checksum(block, SIZE, SIZE) == whole;
+    check(set && summed && up && down, L"memory is set, summed and copied over itself in stretches of any size");
+    boot->FreePool(block);
+}
+
+static VOID ask_too_much(EFI_BOOT_SERVICES* boot, EFI_HANDLE image, CHAR16 service)
+{
+    static UINT8 here[16];
+    const UINTN too_much = 1ULL << 45;
+    UINT32 sum = 0;
+    EFI_HANDLE child = NULL;
+    switch (service)
+    {
+    case L'1':
+        boot->SetMem((VOID*)0x100000, too_much, 0);
+        break;
+    case L'2':
+        boot->CopyMem(here, here + 1, too_much);
+        break;
+    case L'3':
+        boot->CalculateCrc32(here, too_much, &sum);
+        break;
+    default:
+        boot->LoadImage(FALSE, image, NULL, here, too_much, &child);
+    }
+}
+
 static UINT8 g_map[0x8000];
 
 static BOOLEAN read_map(EFI_BOOT_SERVICES* boot, UINTN* size, UINTN* key, UINTN* step)
@@ -270,20 +336,6 @@ static VOID check_properties(EFI_RUNTIME_SERVICES* runtime)
 
 // --[ The end of the boot services ]------------------------------------------------------------------------------------
 
-static UINT32 checksum(const UINT8* data, UINTN size, UINTN left_out)
-{
-    UINT32 value = 0xFFFFFFFF;
-    for (UINTN i = 0; i < size; ++i)
-    {
-        value ^= i - left_out < 4 ? 0 : data[i];
-        for (UINTN bit = 0; bit < 8; ++bit)
-        {
-            value = (value >> 1) ^ ((value & 1) != 0 ? 0xEDB88320 : 0);
-        }
-    }
-    return ~value;
-}
-
 static VOID check_exit(EFI_BOOT_SERVICES* boot, EFI_RUNTIME_SERVICES* runtime, EFI_HANDLE image)
 {
     UINTN size = 0;
@@ -336,6 +388,11 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
         tell_memory(boot);
         return;
     }
+    if (option >= L'1' && option <= L'4')
+    {
+        ask_too_much(boot, image, option);
+        return;
+    }
     if (option == L's')
     {
         static const CHAR16 reason[] = L"the disk does not answer";
@@ -355,6 +412,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_event_types(boot);
     check_handles(boot, loaded);
     check_places(boot, image, loaded);
+    check_stretches(boot);
     check_map(boot);
     check_properties(runtime);
     boot->SetWatchdogTimer(2, 0x10000, 0, NULL);
