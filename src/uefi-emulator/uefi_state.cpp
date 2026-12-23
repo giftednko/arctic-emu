@@ -42,9 +42,9 @@
         own_file_authentication_, volume_, files_, free_file_objects_, file_services_, disk_, block_devices_, block_services_,             \
         disk_services_, block_services2_, disk_services2_, last_owner_read_, console_out_, text_state_, text_modes_, text_mode_,           \
         text_display_mode_, text_cursor_, console_in_, own_image_, keyboard_handle_, key_event_, extended_key_event_, pointer_event_,      \
-        frame_buffer_, display_handle_, graphics_protocol_, graphics_mode_, graphics_information_, display_mode_, display_users_,          \
-        unfinished_, stretch_is_over_, told_place_, in_stretch_, paused_, incomplete_, names_from_state_, program_fingerprint_,            \
-        next_state_, should_stop_, exited_boot_services_, announced_exit_, exit_status_, stop_reason_, executed_, was_reset_, watch_hooks_
+        adapter_, display_handle_, graphics_protocol_, graphics_mode_, graphics_information_, display_mode_, display_users_, unfinished_,  \
+        stretch_is_over_, told_place_, in_stretch_, paused_, incomplete_, names_from_state_, program_fingerprint_, next_state_,            \
+        should_stop_, exited_boot_services_, announced_exit_, exit_status_, stop_reason_, executed_, was_reset_, watch_hooks_
 
 namespace sogen::uefi
 {
@@ -660,9 +660,8 @@ namespace sogen
              this->own_image, this->volume, this->file_services, this->keys_fingerprint, this->logo_fingerprint, this->image_security,
              this->own_file_authentication, this->block_devices, this->block_services, this->disk_services, this->block_services2,
              this->disk_services2, this->console_out, this->text_state, this->console_in, this->keyboard_handle, this->display_handle,
-             this->key_event, this->extended_key_event, this->pointer_event, this->frame_buffer, this->graphics_protocol,
-             this->graphics_mode, this->graphics_information, this->program_fingerprint, this->watched_slots, this->write_watches,
-             this->watch_hooks);
+             this->key_event, this->extended_key_event, this->pointer_event, this->adapter, this->graphics_protocol, this->graphics_mode,
+             this->graphics_information, this->program_fingerprint, this->watched_slots, this->write_watches, this->watch_hooks);
         // These are of the run and its host and not of the machine.
         know(this->owner, this->emu, this->log, this->settings, this->callbacks, this->next_input, this->next_input_by_time,
              this->waits_for_input, this->tasks, this->begun_digests, this->looked_after, this->owed_to_host, this->in_stretch,
@@ -781,13 +780,13 @@ namespace sogen
         // seen, and what is made again and not in the state.
         uefi::fingerprint firmware{};
         for (const auto address :
-             {this->keyboard_handle,    this->display_handle,    this->return_stub,      this->timer_handler,        this->timer_stub,
-              this->system_table,       this->boot_services,     this->runtime_services, this->boot_device,          this->boot_file_system,
-              this->boot_open_volume,   this->file_services,     this->block_services,   this->disk_services,        this->block_services2,
-              this->disk_services2,     this->console_out,       this->text_state,       this->console_in,           this->key_event,
-              this->extended_key_event, this->pointer_event,     this->platform_tables,  this->boot_times,           this->frame_buffer,
-              this->pci_memory_base,    this->graphics_protocol, this->graphics_mode,    this->graphics_information, this->image_security,
-              this->image_table,        this->own_image})
+             {this->keyboard_handle,    this->display_handle, this->return_stub,          this->timer_handler,  this->timer_stub,
+              this->system_table,       this->boot_services,  this->runtime_services,     this->boot_device,    this->boot_file_system,
+              this->boot_open_volume,   this->file_services,  this->block_services,       this->disk_services,  this->block_services2,
+              this->disk_services2,     this->console_out,    this->text_state,           this->console_in,     this->key_event,
+              this->extended_key_event, this->pointer_event,  this->platform_tables,      this->boot_times,     this->pci_memory_base,
+              this->graphics_protocol,  this->graphics_mode,  this->graphics_information, this->image_security, this->image_table,
+              this->own_image})
         {
             firmware.add(address);
         }

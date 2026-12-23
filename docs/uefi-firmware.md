@@ -335,9 +335,9 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   I/O APIC and the line of ACPI's own interrupt, the table of the event timer (`HPET`), the one of the PCI bus's
   configuration space in memory (`MCFG`), and the serial port as the console's (`SPCR`) and as a debugger's (`DBG2`). They describe the machine as it is: of ACPI's fixed hardware it has
   the power management registers and their timer, the power button and the event of the real-time clock; and it has
-  the keyboard controller and the old devices, the clock's place for the century, and no display adapter. The
+  the keyboard controller and the old devices, the clock's place for the century, and no VGA. The
   namespace has `\_SB.PCI0`: a PCI bus (`PNP0A03`) with what it has for its devices (`_CRS`) - the bus numbers, the
-  ports, and the memory between the display's frame buffer and the APICs (`0x81000000` to `0xFEBFFFFF`) but for the
+  ports, and the memory between the machine's own and the APICs (`0x80000000` to `0xFEBFFFFF`) but for the
   bus's own configuration space in it - and with where the interrupt pins of its functions lead (`_PRT`), the SATA controller's to line 16 of the I/O APIC; and below
   the bus the keyboard (`PNP0303`, with the two ports of the keyboard controller and line 1), the mouse (`PNP0F13`,
   with line 12), the interrupt controllers (`PNP0000`), the interval timer (`PNP0100`), the speaker (`PNP0800`), the
@@ -407,12 +407,18 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   three bytes, by itself or when it is asked, tells its state, and reports in four bytes, with its wheel, once a
   driver has asked for that with the three rates.
 - A PCI bus behind the two ports of its configuration mechanism (`0xCF8` and `0xCFC`) and, the same once more, in the
-  256 MiB of memory from `0xE0000000` on, with 4 KiB for each function; and on it what the chipset of a PC has: the host bridge at `00:00.0`, the bridge to the old devices at `00:1F.0`, and at `00:1F.2` - the
-  place the device path of the boot device names - a SATA controller. Any other function reads as every bit set.
-  The controller's registers are 2 KiB of memory behind its sixth base address register, where the firmware has
+  256 MiB of memory from `0xE0000000` on, with 4 KiB for each function; and on it what the chipset of a PC has: the
+  host bridge at `00:00.0`, the bridge to the old devices at `00:1F.0`, and at `00:1F.2` - the place the device path of
+  the boot device names - a SATA controller; and the display adapter at `00:02.0`. Any other function reads as every bit
+  set. The controller's registers are 2 KiB of memory behind its sixth base address register, where the firmware has
   put them (`0xFEBF0000`) and turned them on. A program that sizes the register finds the size, and one that
   moves the registers finds them where it put them. Any other port is one no device answers: a read finds every
   bit set, a write is lost, and the log names the port the first time.
+- The display adapter is the one QEMU has for machines without the old VGA (`1234:1111`, its `bochs-display`): 16 MiB for
+  the picture behind the first base address register, which are the frame buffer of the graphics output, and behind the
+  third (`0xFEBE0000`) the few registers of Bochs' display interface - the size of the picture, the length of its lines,
+  and the part of the memory that is shown - and the 128 bytes the display tells of itself. The firmware sets it to its own
+  modes; a system with a driver for it, as Linux has, sets any other.
 - The SATA controller is one of AHCI (1.3.1) with six ports, and the disk on its first port is the firmware's
   disk: what a program reads through the controller's registers is what Block I/O reads, and a sector written the
   one way is there the other way. The disk says what it is (`ARCTIC DISK`), takes addresses of 48 bits and queued
@@ -1099,9 +1105,9 @@ gets another meaning and stays of the same type.
   devices meanwhile.
 - No set-up pages: the database of the human interface keeps packages of forms, images and fonts and hands them out
   again, but nothing shows them, and there is no protocol for the settings behind them.
-- The display is a frame buffer and the firmware's protocol for it, and no device of the PCI bus: no display
-  adapter is at the place its device path names, and none with registers of its own. The picture is seen as files, or
-  in a window.
+- The display adapter has a picture and its mode, and nothing that draws: no 3D, no pointer of its own, no interrupt when a
+  picture was shown, and pixels of 32 bits alone. It is no VGA, with none of the old ports and modes. The picture is seen as
+  files, or in a window.
 - No devices but the interrupt hardware, the power management registers, the keyboard controller, the PCI bus with its
   SATA controller and, if it is asked for, its network card, and the old devices of a PC: none of the chipset's other
   functions, no second serial port, no parallel port, no floppy disks and no sound. The local APIC stays on and at its
@@ -1551,6 +1557,9 @@ not there.
 turns the SATA controller off and on by its power management; resets, slows down and turns off its link; and counts the
 messages it sends: one for what is new, none for what it has told already, another when a system says that all is done and
 something is left, and none, but the level of its pin, once messages are off.
+
+`efi-test-adapter.efi` holds the display adapter's registers against the graphics output, moves its memory and turns it off
+with a picture in it, and leaves a mode of its own behind, which has to be the run's last picture.
 
 `efi-test-power.efi` asks for the power management: the turn of the timer's highest bit is an event that only a written 1
 takes back, it wakes a halted processor with the interrupt the tables name, and as a level that comes again until it is

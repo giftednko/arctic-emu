@@ -351,6 +351,8 @@ namespace sogen::test
                   program{.image = "efi-test-protocols.efi", .interval = 4'000, .count = 5},
                   program{.image = "efi-test-library.efi", .interval = 5'000, .count = 5},
                   program{.image = "efi-test-pci.efi", .interval = 5'000, .count = 5},
+                  program{.image = "efi-test-pci-bus.efi", .interval = 40'000, .count = 5},
+                  program{.image = "efi-test-adapter.efi", .interval = 300, .count = 5},
                   program{.image = "efi-test-text.efi", .interval = 10'000, .count = 5},
                   program{.image = "efi-test-tokens.efi", .interval = 5'000, .count = 5},
                   program{.image = "efi-test-hii.efi", .interval = 5'000, .count = 5},

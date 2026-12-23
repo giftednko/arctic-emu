@@ -781,6 +781,7 @@ namespace sogen::uefi
         constexpr size_t base_registers = 6;
         // The bit of a base address register that says its window is of ports.
         constexpr uint32_t window_of_ports = 0x1;
+        constexpr uint32_t window_is_prefetchable = 0x8;
         constexpr size_t subsystem_vendor = 0x2C;
         constexpr size_t subsystem = 0x2E;
         constexpr size_t first_capability = 0x34;
@@ -1151,8 +1152,9 @@ namespace sogen::uefi
         constexpr uint64_t buffer_to_video = 2;
         constexpr uint64_t video_to_video = 3;
 
-        // The memory the display has for its picture, whatever the mode.
+        // The memory the display has for its picture, whatever the mode, and where the firmware puts its adapter's registers.
         constexpr uint64_t frame_buffer_size = 0x1000000;
+        constexpr uint32_t adapter_registers = 0xFEBE0000;
     }
 
     // EFI_SIMPLE_TEXT_INPUT_PROTOCOL

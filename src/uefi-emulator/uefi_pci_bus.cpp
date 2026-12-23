@@ -166,7 +166,10 @@ namespace sogen
         const auto fresh = reasons & ~std::exchange(function.reported, sends ? reasons : 0);
         const auto holds_pin =
             reasons != 0 && !function.sends_messages() && function.is_on() && (function.command() & pci::interrupt_disabled) == 0;
-        this->set_interrupt_level(line, holds_pin);
+        if (function.space[pci::interrupt_pin] != 0)
+        {
+            this->set_interrupt_level(line, holds_pin);
+        }
         if (sends && fresh != 0)
         {
             this->take_message(get<uint32_t>(space, function.messages + pci::messages::address),

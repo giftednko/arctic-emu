@@ -1,3 +1,4 @@
+#include "uefi_display_adapter.hpp"
 #include "uefi_internal.hpp"
 #include "uefi_network_card.hpp"
 #include "uefi_network_files.hpp"
@@ -79,7 +80,8 @@ namespace sogen
         for (const auto& window : identity.windows)
         {
             const auto place = pci::first_base_register + window.base_register * sizeof(uint32_t);
-            put(space, place, window.address | (window.of_ports ? pci::window_of_ports : 0));
+            const auto kind = window.of_ports ? pci::window_of_ports : window.memory ? pci::window_is_prefetchable : 0;
+            put(space, place, window.address | kind);
             put(writable, place, ~(window.size - 1));
             command |= window.of_ports ? pci::ports_enabled : pci::memory_enabled;
         }
@@ -193,13 +195,26 @@ namespace sogen
         }
         const auto& range = device.identity.windows[window];
         const auto pages = std::max<uint64_t>(range.size, uefi::page_size);
-        if (placed && !range.of_ports)
+        if (placed && range.memory)
+        {
+            this->memory.release_memory(*placed, range.size);
+        }
+        else if (placed && !range.of_ports)
         {
             this->unmap_registers(*placed & ~(pages - 1));
         }
         placed = address;
         if (!address || range.of_ports)
         {
+            return;
+        }
+        if (range.memory)
+        {
+            this->take_back_unanswered(*address, range.size);
+            if (!this->memory.allocate_host_memory(*address, range.size, range.memory, memory_permission::read_write))
+            {
+                throw std::runtime_error("The memory of " + std::string{device.device->name()} + " cannot be put on the bus");
+            }
             return;
         }
 
@@ -284,7 +299,7 @@ namespace sogen
         return offset < range.first ? std::pair{range.second, offset} : std::pair<uefi_device*, uint16_t>{};
     }
 
-    void uefi_emulator::impl::map_registers(const uint64_t address, const uint64_t size, register_read read, register_write write)
+    void uefi_emulator::impl::take_back_unanswered(const uint64_t address, const uint64_t size)
     {
         std::erase_if(this->unanswered, [&](const auto& range) {
             const auto taken = overlap(range, address, size);
@@ -294,6 +309,18 @@ namespace sogen
             }
             return taken;
         });
+    }
+
+    std::optional<std::pair<uint64_t, uint64_t>> uefi_emulator::impl::display_memory_on_bus() const
+    {
+        const auto place = std::ranges::find(this->pci_devices, this->adapter, &pci_device::device);
+        const auto is_there = place != this->pci_devices.end() && place->windows.front();
+        return is_there ? std::optional{std::pair{*place->windows.front(), uint64_t{this->adapter->memory().size()}}} : std::nullopt;
+    }
+
+    void uefi_emulator::impl::map_registers(const uint64_t address, const uint64_t size, register_read read, register_write write)
+    {
+        this->take_back_unanswered(address, size);
         this->memory.allocate_mmio(address, static_cast<size_t>(size), std::move(read), std::move(write));
         this->register_ranges[address] = size;
     }
@@ -316,7 +343,8 @@ namespace sogen
 
         const auto is_free = [this](const uint64_t base, const uint64_t size) {
             const auto taken = [&](const auto& range) { return overlap(range, base, size); };
-            return base >= this->ram_top && !overlap({this->frame_buffer, uefi::graphics::frame_buffer_size}, base, size) &&
+            const auto display = this->display_memory_on_bus();
+            return base >= this->ram_top && !(display && overlap(*display, base, size)) &&
                    std::ranges::none_of(this->register_ranges, taken) && std::ranges::none_of(this->unanswered, taken);
         };
         constexpr uint64_t megabyte = 0x100000;
@@ -368,6 +396,7 @@ namespace sogen
     void uefi_emulator::impl::add_devices()
     {
         this->add_legacy_devices();
+        this->add_display_adapter();
         if (this->settings.network)
         {
             uefi::virtual_lan::host network{

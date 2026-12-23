@@ -1,6 +1,7 @@
-#include "uefi_internal.hpp"
 #include "uefi_acpi.hpp"
+#include "uefi_display_adapter.hpp"
 #include "uefi_fingerprint.hpp"
+#include "uefi_internal.hpp"
 
 // What the firmware leaves a system of the start itself: when each part of it was reached, and the picture it showed meanwhile.
 namespace sogen
@@ -125,8 +126,8 @@ namespace sogen
                 line[x] = 0;
                 std::memcpy(&line[x], source + size_t{x} * logo.bits / 8, colors);
             }
-            const auto place = this->frame_buffer + (uint64_t{top + y} * width + left) * uefi::graphics::bytes_per_pixel;
-            this->emu.write_memory(place, line.data(), line.size() * sizeof(line[0]));
+            const auto place = (uint64_t{top + y} * width + left) * uefi::graphics::bytes_per_pixel;
+            std::memcpy(this->adapter->memory().data() + place, line.data(), line.size() * sizeof(line[0]));
         }
 
         const auto image = this->allocate_firmware(file.size(), uefi::boot_services_data);

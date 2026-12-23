@@ -115,8 +115,8 @@ namespace sogen
         if (space == bus_space::memory)
         {
             const auto answers = [&](const auto& range) { return address >= range.first && address + size <= range.first + range.second; };
-            const auto in_frame_buffer = answers(std::pair{this->frame_buffer, uefi::graphics::frame_buffer_size});
-            if (!in_frame_buffer && std::ranges::none_of(this->register_ranges, answers))
+            const auto display = this->display_memory_on_bus();
+            if (!(display && answers(*display)) && std::ranges::none_of(this->register_ranges, answers))
             {
                 return nothing;
             }
@@ -317,7 +317,7 @@ namespace sogen
         std::map<std::string_view, handler> handlers{};
         // Memory is that of the devices alone, and ports are all there are.
         const auto is_within = [this](const bus_space space, const uint64_t address, const uint64_t size) {
-            const auto first = space == bus_space::memory ? this->frame_buffer : 0;
+            const auto first = space == bus_space::memory ? this->pci_memory_base : 0;
             const auto last = space == bus_space::memory ? pci::memory_window_top : 0xFFFF;
             return address >= first && address <= last && size - 1 <= last - address;
         };

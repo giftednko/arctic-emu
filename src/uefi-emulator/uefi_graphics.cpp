@@ -1,10 +1,11 @@
+#include "uefi_display_adapter.hpp"
 #include "uefi_internal.hpp"
 
 #include <algorithm>
 #include <array>
 
-// The machine's display: a frame buffer in the memory right behind the machine's own, and the firmware's Graphics
-// Output Protocol on it (UEFI 2.10, 12.9). A boot program draws through the protocol or into the frame buffer; a
+// The machine's display: an adapter on the PCI bus (uefi_display_adapter.hpp), and the firmware's Graphics Output Protocol on
+// it (UEFI 2.10, 12.9). A boot program draws through the protocol or into the frame buffer; a
 // system takes the frame buffer over as the firmware left it, with the mode the boot program set last.
 
 namespace sogen
@@ -150,12 +151,12 @@ namespace sogen
         this->write<uint32_t>(this->graphics_mode + gop::mode_mode, mode);
         this->write<uint64_t>(this->graphics_mode + gop::mode_info, this->graphics_information);
         this->write<uint64_t>(this->graphics_mode + gop::mode_size_of_info, gop::info_size);
-        this->write<uint64_t>(this->graphics_mode + gop::mode_frame_buffer, this->frame_buffer);
+        this->write<uint64_t>(this->graphics_mode + gop::mode_frame_buffer, this->device_memory_base);
         this->write<uint64_t>(this->graphics_mode + gop::mode_frame_buffer_size, uint64_t{width} * height * gop::bytes_per_pixel);
 
         // A mode begins with a black screen.
-        const std::vector<std::byte> black(static_cast<size_t>(gop::frame_buffer_size));
-        this->emu.write_memory(this->frame_buffer, black.data(), black.size());
+        this->adapter->show({.width = width, .height = height});
+        std::ranges::fill(this->adapter->memory(), uint8_t{0});
         this->text_cursor.reset();
     }
 
@@ -229,7 +230,7 @@ namespace sogen
             const auto row_size = width * gop::bytes_per_pixel;
             const auto stride = c.arg(9) != 0 ? c.arg(9) : row_size;
             const auto on_screen = [&](const uint64_t left, const uint64_t top) {
-                return this->frame_buffer + (top * screen_width + left) * gop::bytes_per_pixel;
+                return this->adapter->memory().data() + (top * screen_width + left) * gop::bytes_per_pixel;
             };
             const auto in_buffer = [&](const uint64_t left, const uint64_t top) {
                 return buffer + top * stride + left * gop::bytes_per_pixel;
@@ -251,16 +252,24 @@ namespace sogen
             }
             for (uint64_t line = 0; line < height && operation != gop::fill; ++line)
             {
-                const auto from = reads_video ? on_screen(source_x, source_y + line) : in_buffer(source_x, source_y + line);
-                if (!this->try_read_memory(from, pixels.data() + line * row_size, static_cast<size_t>(row_size)))
+                auto* row = pixels.data() + line * row_size;
+                if (reads_video)
+                {
+                    std::memcpy(row, on_screen(source_x, source_y + line), static_cast<size_t>(row_size));
+                }
+                else if (!this->try_read_memory(in_buffer(source_x, source_y + line), row, static_cast<size_t>(row_size)))
                 {
                     return uefi::invalid_parameter;
                 }
             }
             for (uint64_t line = 0; line < height; ++line)
             {
-                const auto to = writes_video ? on_screen(x, y + line) : in_buffer(x, y + line);
-                if (!this->try_write_memory(to, pixels.data() + line * row_size, static_cast<size_t>(row_size)))
+                const auto* row = pixels.data() + line * row_size;
+                if (writes_video)
+                {
+                    std::memcpy(on_screen(x, y + line), row, static_cast<size_t>(row_size));
+                }
+                else if (!this->try_write_memory(in_buffer(x, y + line), row, static_cast<size_t>(row_size)))
                 {
                     return uefi::invalid_parameter;
                 }
@@ -280,11 +289,11 @@ namespace sogen
         // PciRoot(0x0)/Pci(0x2,0x0)/AcpiAdr(0x80010100): the output of a display adapter, as a PC's firmware names it.
         std::vector<uint8_t> path{};
         constexpr std::array<uint8_t, 8> root{0xD0, 0x41, 0x03, 0x0A, 0x00, 0x00, 0x00, 0x00};
-        constexpr std::array<uint8_t, 2> adapter{0x00, 0x02};
+        constexpr std::array<uint8_t, 2> place{0x00, display_adapter::pci_device};
         constexpr std::array<uint8_t, 4> output{0x00, 0x01, 0x01, 0x80};
         constexpr uint8_t subtype_address = 0x03;
         uefi::put_node(path, uefi::device_path::type_acpi, uefi::device_path::subtype_acpi, root);
-        uefi::put_node(path, uefi::device_path::type_hardware, uefi::device_path::subtype_pci, adapter);
+        uefi::put_node(path, uefi::device_path::type_hardware, uefi::device_path::subtype_pci, place);
         uefi::put_node(path, uefi::device_path::type_acpi, subtype_address, output);
         uefi::put_node(path, uefi::device_path::type_end, uefi::device_path::subtype_end_entire, {});
         const auto device_path = this->allocate_firmware(path.size());
@@ -312,11 +321,19 @@ namespace sogen
 
     uefi_screen uefi_emulator::impl::screen() const
     {
-        const auto& [width, height] = display_modes.at(this->display_mode);
-        uefi_screen result{.width = width, .height = height, .pixels = std::vector<uint32_t>(size_t{width} * height)};
-        if (!this->emu.try_read_memory(this->frame_buffer, result.pixels.data(), result.pixels.size() * sizeof(uint32_t)))
+        const auto shown = this->adapter->shown();
+        if (!shown)
         {
-            return {};
+            const auto [width, height] = this->display_size();
+            return {.width = width, .height = height, .pixels = std::vector<uint32_t>(size_t{width} * height)};
+        }
+        uefi_screen result{
+            .width = shown->width, .height = shown->height, .pixels = std::vector<uint32_t>(size_t{shown->width} * shown->height)};
+        for (size_t line = 0; line < shown->height; ++line)
+        {
+            const auto first = shown->first_pixel + line * shown->pixels_per_line;
+            std::memcpy(result.pixels.data() + line * shown->width, this->adapter->memory().data() + first * sizeof(uint32_t),
+                        shown->width * sizeof(uint32_t));
         }
         // The byte the display does not use is not part of a colour.
         for (auto& pixel : result.pixels)
@@ -324,5 +341,16 @@ namespace sogen
             pixel &= 0x00FFFFFF;
         }
         return result;
+    }
+
+    void uefi_emulator::impl::add_display_adapter()
+    {
+        const auto& picture =
+            this->host_memory.emplace(this->device_memory_base, utils::shared_host_buffer{size_t{gop::frame_buffer_size}}).first->second;
+        auto device = std::make_unique<display_adapter>(
+            this->connect_pci_device(display_adapter::pci_device, 0), std::span{picture.data(), picture.size()},
+            static_cast<uint32_t>(this->device_memory_base), gop::adapter_registers, describe_display(this->settings.display));
+        this->adapter = device.get();
+        this->add_device(std::move(device));
     }
 }

@@ -444,7 +444,8 @@ namespace sogen
         const auto within = [&](const uint64_t base, const uint64_t end) {
             return address >= base && address <= end && size <= end - address;
         };
-        return within(0, this->ram_top) || within(this->frame_buffer, this->frame_buffer + uefi::graphics::frame_buffer_size);
+        const auto display = this->display_memory_on_bus();
+        return within(0, this->ram_top) || (display && within(display->first, display->first + display->second));
     }
 
     bool uefi_emulator::impl::read_for_device(const uint64_t address, const std::span<uint8_t> data) const

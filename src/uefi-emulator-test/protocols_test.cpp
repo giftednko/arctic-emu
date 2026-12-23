@@ -24,6 +24,21 @@ namespace sogen::test
         expect_all_passed(run_image("efi-test-pci-bus.efi"), 8);
     }
 
+    TEST(ProtocolsTest, TheDisplayAdapterShowsWhatItsRegistersSay)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+        const auto run = run_image("efi-test-adapter.efi");
+        expect_all_passed(run, 5);
+        ASSERT_EQ(run.screen.width, 1152U);
+        ASSERT_EQ(run.screen.height, 864U);
+        EXPECT_EQ(run.screen.pixels.front(), 0x123456U);
+        EXPECT_EQ(run.screen.pixels.back(), 0x654321U);
+        EXPECT_EQ(std::ranges::count(run.screen.pixels, 0U), 1152 * 864 - 2);
+    }
+
     TEST(ProtocolsTest, TheFirmwareKeepsPackagesAndStrings)
     {
         if (!has_samples())

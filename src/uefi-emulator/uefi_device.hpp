@@ -37,7 +37,7 @@ namespace sogen
             uint16_t count{};
         };
 
-        // Registers behind one of the six base address registers of a function of the PCI bus.
+        // Registers, or memory, behind one of the six base address registers of a function of the PCI bus.
         struct pci_window
         {
             size_t base_register{};
@@ -46,6 +46,8 @@ namespace sogen
             bool of_ports{};
             // Where the firmware puts them.
             uint32_t address{};
+            // The host's memory behind the window, which the processor then reaches without the device, or nothing for registers.
+            uint8_t* memory{};
         };
 
         struct pci_identity

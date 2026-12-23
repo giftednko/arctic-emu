@@ -1,3 +1,4 @@
+#include "uefi_display_adapter.hpp"
 #include "uefi_font.hpp"
 #include "uefi_internal.hpp"
 
@@ -164,9 +165,9 @@ namespace sogen
                 return (static_cast<int32_t>(this->display_.height) - static_cast<int32_t>(this->size_.rows) * cell_height) / 2;
             }
 
-            uint64_t place_of(const int32_t x, const int32_t y) const
+            uint8_t* place_of(const int32_t x, const int32_t y) const
             {
-                return this->firmware_.frame_buffer +
+                return this->firmware_.adapter->memory().data() +
                        (static_cast<uint64_t>(y) * this->display_.width + static_cast<uint64_t>(x)) * uefi::graphics::bytes_per_pixel;
             }
 
@@ -189,7 +190,7 @@ namespace sogen
                 const auto shown = this->visible(x, y, pixels);
                 if (!shown.empty())
                 {
-                    this->firmware_.emu.write_memory(this->place_of(x, y), shown.data(), shown.size_bytes());
+                    std::memcpy(this->place_of(x, y), shown.data(), shown.size_bytes());
                 }
             }
 
@@ -198,7 +199,7 @@ namespace sogen
                 const auto shown = this->visible(x, y, pixels);
                 if (!shown.empty())
                 {
-                    this->firmware_.emu.read_memory(this->place_of(x, y), shown.data(), shown.size_bytes());
+                    std::memcpy(shown.data(), this->place_of(x, y), shown.size_bytes());
                 }
             }
 

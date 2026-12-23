@@ -2598,9 +2598,7 @@ namespace sogen
             hole /= 2;
         }
         this->device_memory_base = four_gigabytes - hole;
-        this->frame_buffer = this->device_memory_base;
-        this->pci_memory_base = this->frame_buffer + uefi::graphics::frame_buffer_size;
-        this->map_machine_memory(this->frame_buffer, uefi::graphics::frame_buffer_size, memory_permission::read_write);
+        this->pci_memory_base = this->device_memory_base;
         this->setup_hooks();
         this->build_devices();
         if (is_restart)

@@ -37,6 +37,7 @@
 namespace sogen
 {
     class uefi_interval_timer;
+    class display_adapter;
 
     namespace uefi
     {
@@ -902,6 +903,10 @@ namespace sogen
         std::map<uint64_t, uint64_t> unanswered{};
         void map_registers(uint64_t address, uint64_t size, register_read read, register_write write);
         void unmap_registers(uint64_t address);
+        // What answered with every bit set, for nobody was there, is somebody's from now on.
+        void take_back_unanswered(uint64_t address, uint64_t size);
+        // The address and the size, unless the adapter is turned off.
+        std::optional<std::pair<uint64_t, uint64_t>> display_memory_on_bus() const;
         // Has an address behind the memory answer as one no device claims.
         bool leave_unanswered(uint64_t address);
         void map_unanswered(uint64_t address, uint64_t size);
@@ -2074,7 +2079,7 @@ namespace sogen
         void build_console();
 
         // The display
-        uint64_t frame_buffer{};
+        display_adapter* adapter{};
         uint64_t display_handle{};
         uint64_t graphics_protocol{};
         uint64_t graphics_mode{};
@@ -2083,6 +2088,7 @@ namespace sogen
         // The places the graphics output was asked for from, and got.
         std::set<std::string> display_users{};
         void note_protocol_user(const uefi::guid& protocol, const std::string& user);
+        void add_display_adapter();
         void build_graphics();
         void write_mode_information(uint64_t information, uint32_t mode);
         void set_display_mode(uint32_t mode);
