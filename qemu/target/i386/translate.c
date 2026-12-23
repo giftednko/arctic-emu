@@ -5073,7 +5073,7 @@ static void gen_note_shadow(DisasContext *s, bool mov_ss)
 static void check_exit_request_between_instructions(TCGContext *tcg_ctx)
 {
     TCGv_ptr puc = tcg_const_ptr(tcg_ctx, tcg_ctx->uc);
-    TCGv_i32 place = tcg_const_i32(tcg_ctx, 2);
+    TCGv_i32 place = tcg_const_i32(tcg_ctx, 2 | 4);
 
     gen_helper_check_exit_request(tcg_ctx, puc, place);
     tcg_temp_free_i32(tcg_ctx, place);

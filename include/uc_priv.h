@@ -395,6 +395,11 @@ struct uc_struct {
     bool init_tcg;       // already initialized local TCGv variables?
     bool stop_request;   // request to immediately stop emulation - for
                          // uc_emu_stop()
+    // Sogen: a device's callback runs - of a register in memory or of a port -,
+    // and the stop was asked for by one. What the device did cannot be done
+    // again, so that the instruction ends first (helper_check_exit_request).
+    bool in_device_access;
+    bool stop_behind_instruction;
     bool quit_request;   // request to quit the current TB, but continue to
                          // emulate - for uc_mem_protect()
     bool emulation_done; // emulation is done by uc_emu_start()
@@ -615,6 +620,16 @@ static inline uc_err break_translation_loop(uc_engine *uc)
 // otherwise take exceptions for ever in no time at all. Returns true where the
 // run ends in front of the instruction.
 bool uc_count_unfetched(uc_engine *uc);
+
+// Sogen: an instruction that was counted is left before it has done anything,
+// and is counted when it is begun again. So how many instructions a run has
+// is the same wherever it was cut into two.
+static inline void uc_count_again(uc_engine *uc)
+{
+    if (uc->count_hook && uc->emu_counter != 0) {
+        uc->emu_counter--;
+    }
+}
 
 static inline void revert_uc_emu_stop(uc_engine *uc)
 {

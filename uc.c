@@ -1053,6 +1053,12 @@ static void enable_emu_timer(uc_engine *uc, uint64_t timeout)
 static void hook_count_cb(struct uc_struct *uc, uint64_t address, uint32_t size,
                           void *user_data)
 {
+    // Sogen: a run that was stopped by the instruction in front of this one is
+    // over, and the next one counts it.
+    if (uc->stop_request) {
+        return;
+    }
+
     // count this instruction. ah ah ah.
     uc->emu_counter++;
     // printf(":: emu counter = %u, at %lx\n", uc->emu_counter, address);
@@ -1060,6 +1066,8 @@ static void hook_count_cb(struct uc_struct *uc, uint64_t address, uint32_t size,
     if (uc->emu_counter > uc->emu_count) {
         // printf(":: emu counter = %u, stop emulation\n", uc->emu_counter);
         uc_emu_stop(uc);
+        // Sogen: the next run counts it.
+        uc->emu_counted--;
     }
 }
 
@@ -1072,11 +1080,7 @@ bool uc_count_unfetched(uc_engine *uc)
         return true;
     }
     hook_count_cb(uc, 0, 0, NULL);
-    if (!uc->stop_request) {
-        return false;
-    }
-    uc->emu_counted--;
-    return true;
+    return uc->stop_request;
 }
 
 static void clear_deleted_hooks(uc_engine *uc)
@@ -1294,6 +1298,7 @@ uc_err uc_emu_stop(uc_engine *uc)
 {
     UC_INIT(uc);
     uc->stop_request = true;
+    uc->stop_behind_instruction = uc->in_device_access;
     uc_err err = break_translation_loop(uc);
     restore_jit_state(uc);
     return err;
@@ -2600,7 +2605,8 @@ void helper_uc_tracecode(int32_t size, uc_hook_idx index, void *handle,
         } else if (!not_allow_stop && uc->stop_request) {
             // Sogen: the instruction that is stopped here was counted and does
             // not run: the next run counts it.
-            if (index == UC_HOOK_CODE_IDX && uc->count_hook) {
+            if (index == UC_HOOK_CODE_IDX && uc->count_hook &&
+                hook->callback != hook_count_cb) {
                 uc->emu_counted--;
             }
             break;

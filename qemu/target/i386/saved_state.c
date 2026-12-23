@@ -112,6 +112,17 @@ static void clear_hole(floatx80 *number)
     memset(bytes + end, 0, sizeof(*number) - end);
 }
 
+/* The flags are kept as what the last instruction that changed them has left
+ * for them to be made of, and a run that begins makes them. Where one began
+ * is not to be seen: the same flags are always the same bytes. */
+static void keep_flags_as_bits(CPUX86State *env)
+{
+    CC_SRC = cpu_cc_compute_all(env, CC_OP);
+    CC_SRC2 = 0;
+    CC_DST = 0;
+    CC_OP = CC_OP_EFLAGS;
+}
+
 size_t x86_save_state(struct uc_struct *uc, void *state)
 {
     CPUState *cs = uc->cpu;
@@ -142,6 +153,7 @@ size_t x86_save_state(struct uc_struct *uc, void *state)
     tlb_save_translations(cs, (struct tlb_translation *)target);
     target += translations * sizeof(struct tlb_translation);
 
+    keep_flags_as_bits(env);
     clear_hole(&env->ft0);
     for (i = 0; i < ARRAY_SIZE(env->fpregs); ++i) {
         clear_hole(&env->fpregs[i].d);

@@ -1134,6 +1134,9 @@ static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t l
     const int fault_error_code = lookup_env->error_code;
     const int fault_in_delivery = lookup_env->old_exception;
 #endif
+    // Sogen: nor is the lookup an instruction that cannot be fetched.
+    const uc_hook count_hook = uc->count_hook;
+    uc->count_hook = 0;
 
 #ifdef TARGET_X86_64
     // Sogen: unmapping names memory by its physical address, and the kernel
@@ -1149,6 +1152,7 @@ static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t l
     if (sigsetjmp(uc->jmp_bufs[uc->nested_level - 1], 0) != 0) {
         // We a get cpu fault in get_page_addr_code, ignore it.
         uc->nested_level--;
+        uc->count_hook = count_hook;
         uc->cpu->exception_index = exception_index;
 #ifdef TARGET_X86_64
         lookup_env->cr[2] = fault_address;
@@ -1168,6 +1172,7 @@ static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t l
     start = get_page_addr_code(uc->cpu->env_ptr, start_addr) & (target_ulong)(-1);
 
     uc->nested_level--;
+    uc->count_hook = count_hook;
 
     // For 32bit target.
     end = (start + len) & (target_ulong)(-1);
@@ -1998,6 +2003,7 @@ tb_invalidate_phys_page_range__locked(struct uc_struct *uc, struct page_collecti
         page_collection_unlock(pages);
         /* Force execution of one insn next time.  */
         cpu->cflags_next_tb = 1 | curr_cflags();
+        uc_count_again(uc);
         mmap_unlock();
         cpu_loop_exit_noexc(cpu);
     }

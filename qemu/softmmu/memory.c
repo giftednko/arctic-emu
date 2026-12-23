@@ -135,7 +135,12 @@ static uint64_t mmio_read_wrapper(struct uc_struct *uc, void *opaque, hwaddr add
     // We have to care about 32bit target.
     addr = addr & ( (target_ulong)(-1) );
     if (cbs->read) {
-        return cbs->read(uc, addr, size, cbs->user_data_read);
+        uint64_t value;
+
+        uc->in_device_access = true;
+        value = cbs->read(uc, addr, size, cbs->user_data_read);
+        uc->in_device_access = false;
+        return value;
     } else {
         return 0;
     }
@@ -148,7 +153,9 @@ static void mmio_write_wrapper(struct uc_struct *uc, void *opaque, hwaddr addr, 
     // We have to care about 32bit target.
     addr = addr & ( (target_ulong)(-1) );
     if (cbs->write) {
+        uc->in_device_access = true;
         cbs->write(uc, addr, size, data, cbs->user_data_write);
+        uc->in_device_access = false;
     }
 }
 

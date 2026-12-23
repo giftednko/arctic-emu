@@ -2138,6 +2138,7 @@ hwaddr vmx_apic_access(CPUState *cs, hwaddr paddr, int size, MMUAccessType acces
             env->vmx.monitor_step = true;
         }
         cs->cflags_next_tb = 1 | curr_cflags();
+        uc_count_again(env->uc);
         cpu_loop_exit_noexc(cs);
     }
     if (write) {

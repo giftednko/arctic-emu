@@ -1198,6 +1198,7 @@ hwaddr svm_avic_access(CPUState *cs, hwaddr gphys, hwaddr paddr, MMUAccessType a
             env->svm.avic_step = true;
             env->svm.avic_step_eip = env->eip;
             cs->cflags_next_tb = 1 | curr_cflags();
+            uc_count_again(env->uc);
             cpu_loop_exit_noexc(cs);
         }
         env->svm.avic_written = true;

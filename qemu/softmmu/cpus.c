@@ -188,7 +188,9 @@ static inline gboolean uc_exit_invalidate_iter(gpointer key, gpointer val, gpoin
     uint64_t exit = *((uint64_t*)key);
     uc_engine *uc = (uc_engine*)data;
     
-    if (exit != 0) {
+    // Sogen: a run without an end is given the last address. To look that up
+    // would mark the page tables on the way to it.
+    if (exit != 0 && exit != UINT64_MAX) {
         // Unicorn: Why addr - 1?
         // 
         // 0: INC ecx
