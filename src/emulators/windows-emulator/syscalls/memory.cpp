@@ -23,7 +23,8 @@ namespace sogen
             };
 
             // Windows rounds a given base down to the allocation granularity when it reserves and to the page when it
-            // only commits, and the region covers every page that [base, base + size) touches.
+            // only commits or replaces a placeholder, which can be split at any page. The region covers every page that
+            // [base, base + size) touches.
             allocation_range get_requested_allocation_range(
                 const uint64_t base,
                 const uint64_t size,
@@ -35,8 +36,10 @@ namespace sogen
                     return {.size = page_align_up(size)};
                 }
 
-                const auto start = (allocation_type & MEM_RESERVE) ? align_down(base, ALLOCATION_GRANULARITY)
-                                                                   : page_align_down(base);
+                const auto starts_at_a_page = !(allocation_type & MEM_RESERVE)
+                    || (allocation_type & MEM_REPLACE_PLACEHOLDER);
+
+                const auto start = starts_at_a_page ? page_align_down(base) : align_down(base, ALLOCATION_GRANULARITY);
 
                 return {.base = start, .size = page_align_up(base + size) - start};
             }

@@ -1157,4 +1157,47 @@ namespace sogen::test
                 .status
         );
     }
+
+    TEST_F(FileSectionViewTest, AViewReplacesAPlaceholderAtAnyPage)
+    {
+        if (!this->emu->memory.can_alias_host_memory_anywhere())
+        {
+            GTEST_SKIP() << "The backend cannot map host memory at a second address";
+        }
+
+        constexpr uint64_t split_size = 0x3000;
+        constexpr uint64_t view_size = ALLOCATION_GRANULARITY - split_size;
+        constexpr uint64_t view_offset = 0x1000;
+
+        const auto file = this->open_data_file();
+        const auto section = this->create_section(file, PAGE_READONLY);
+
+        const auto first = this->emu->memory.allocate_memory(
+            ALLOCATION_GRANULARITY, memory_permission::none, true, 0, memory_region_kind::placeholder
+        );
+
+        ASSERT_NE(0u, first);
+        ASSERT_TRUE(this->emu->memory.preserve_placeholder(first, split_size));
+
+        const auto second = first + split_size;
+
+        const auto replace = [&](const uint64_t base, const uint64_t offset) {
+            return this->map_view(
+                section, static_cast<int64_t>(offset), view_size, PAGE_READONLY, base, MEM_REPLACE_PLACEHOLDER
+            );
+        };
+
+        EXPECT_EQ(STATUS_MAPPED_ALIGNMENT, replace(second + 0x800, view_offset).status);
+        EXPECT_EQ(STATUS_MAPPED_ALIGNMENT, replace(second, view_offset + 0x800).status);
+        EXPECT_EQ(memory_region_kind::placeholder, this->emu->memory.get_region_kind(second));
+
+        const auto view = replace(second, view_offset);
+
+        ASSERT_EQ(STATUS_SUCCESS, view.status);
+        EXPECT_EQ(second, view.address);
+        EXPECT_EQ(view_size, view.size);
+        EXPECT_EQ(static_cast<int64_t>(view_offset), view.offset);
+        EXPECT_EQ(data_file_bytes(view_offset, view_size), this->read_guest(view.address, view_size));
+        EXPECT_EQ(memory_region_kind::placeholder, this->emu->memory.get_region_kind(first));
+    }
 }

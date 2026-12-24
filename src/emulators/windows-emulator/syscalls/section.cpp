@@ -374,6 +374,8 @@ namespace sogen
                 return STATUS_SUCCESS;
             }
 
+            constexpr uint64_t page_size = 0x1000;
+
             struct data_view_range
             {
                 uint64_t offset{};
@@ -384,7 +386,8 @@ namespace sogen
             std::optional<data_view_range> get_data_view_range(
                 const uint64_t section_size,
                 const uint64_t offset,
-                const uint64_t requested_size
+                const uint64_t requested_size,
+                const uint64_t alignment
             )
             {
                 if (offset > section_size || requested_size > section_size - offset)
@@ -392,7 +395,7 @@ namespace sogen
                     return std::nullopt;
                 }
 
-                const auto aligned_offset = align_down(offset, ALLOCATION_GRANULARITY);
+                const auto aligned_offset = align_down(offset, alignment);
 
                 const auto size = (requested_size != 0 ? requested_size : section_size - offset)
                     + (offset - aligned_offset);
@@ -666,7 +669,9 @@ namespace sogen
                 }
 
                 const auto requested_size = view_size ? static_cast<uint64_t>(view_size.read()) : 0;
-                const auto range = get_data_view_range(section_entry.maximum_size, offset, requested_size);
+                const auto replaces_placeholder = (allocation_type & MEM_REPLACE_PLACEHOLDER) != 0;
+                const auto alignment = replaces_placeholder ? page_size : ALLOCATION_GRANULARITY;
+                const auto range = get_data_view_range(section_entry.maximum_size, offset, requested_size, alignment);
 
                 if (!range)
                 {
@@ -680,9 +685,8 @@ namespace sogen
                     return STATUS_INVALID_PAGE_PROTECTION;
                 }
 
-                auto address = align_down(base_address.read(), ALLOCATION_GRANULARITY);
+                auto address = align_down(base_address.read(), alignment);
                 const auto requested_address = address;
-                const auto replaces_placeholder = (allocation_type & MEM_REPLACE_PLACEHOLDER) != 0;
 
                 const auto at_placeholder = requested_address != 0
                     && c.win_emu.memory.get_region_kind(requested_address) == memory_region_kind::placeholder;
@@ -1329,6 +1333,14 @@ namespace sogen
             {
                 offset = section_offset.read().QuadPart;
                 offset = std::max<int64_t>(offset, 0);
+            }
+
+            // Windows places a view that replaces a placeholder at any page and starts it at any page of the section,
+            // but rounds neither of the two.
+            if ((allocation_type & MEM_REPLACE_PLACEHOLDER) != 0
+                && ((base_address && base_address.read() % page_size != 0) || offset % page_size != 0))
+            {
+                return STATUS_MAPPED_ALIGNMENT;
             }
 
             const auto protection = map_nt_to_emulator_protection(section_entry->section_page_protection);

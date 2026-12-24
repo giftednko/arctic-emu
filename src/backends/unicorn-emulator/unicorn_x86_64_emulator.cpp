@@ -325,6 +325,23 @@ namespace sogen::unicorn
                 this->write_register(x86_register::msr, &msr_val, sizeof(msr_val));
             }
 
+            // What RDRAND and RDSEED return next is the processor's and not a thread's, so the registers leave it out.
+            void serialize_state(utils::buffer_serializer& buffer, const bool is_snapshot) const override
+            {
+                unicorn_emulator::serialize_state(buffer, is_snapshot);
+
+                msr_value random_seed{.id = UC_X86_MSR_RDRAND_SEED};
+                uce(uc_reg_read(*this, static_cast<int>(x86_register::msr), &random_seed));
+
+                buffer.write(random_seed.value);
+            }
+
+            void deserialize_state(utils::buffer_deserializer& buffer, const bool is_snapshot) override
+            {
+                unicorn_emulator::deserialize_state(buffer, is_snapshot);
+                this->seed_random_instructions(buffer.read<uint64_t>());
+            }
+
             size_t read_raw_register(const int reg, void* value, const size_t size) override
             {
                 if (reg != static_cast<int>(x86_register::fptag))

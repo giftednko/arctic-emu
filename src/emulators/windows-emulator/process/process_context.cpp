@@ -1976,7 +1976,7 @@ namespace sogen
         {
             if (auto* cpu = dynamic_cast<x86_64_cpu*>(&win_emu.vcpu(i).cpu))
             {
-                cpu->load_gdt(this->gdt_base + i * GDT_LIMIT, GDT_LIMIT);
+                cpu->load_gdt(this->gdt_base + i * GDT_LIMIT, GDT_TABLE_LIMIT);
             }
         }
 

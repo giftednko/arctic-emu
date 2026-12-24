@@ -33,6 +33,13 @@ namespace sogen
                 );
             }
         }
+
+        void set_file_times(struct compat_stat& destination, const struct compat_stat& source)
+        {
+            destination.st_atimespec = source.st_atimespec;
+            destination.st_mtimespec = source.st_mtimespec;
+            destination.st_ctimespec = source.st_ctimespec;
+        }
     }
 
     guest_file::guest_file(
@@ -188,7 +195,15 @@ namespace sogen
         }
         else
         {
-            buffer.write_optional(this->opened_stat_);
+            // The host changes a directory's times on its own, also when something only reads it.
+            auto saved_stat = this->opened_stat_;
+
+            if (saved_stat)
+            {
+                set_file_times(*saved_stat, {});
+            }
+
+            buffer.write_optional(saved_stat);
         }
     }
 
@@ -238,6 +253,14 @@ namespace sogen
         if (!buffer.read<bool>())
         {
             buffer.read_optional(this->opened_stat_);
+
+            const auto current_stat = this->file_sys_->stat(this->path_);
+
+            if (this->opened_stat_ && current_stat)
+            {
+                set_file_times(*this->opened_stat_, *current_stat);
+            }
+
             return;
         }
 
