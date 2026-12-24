@@ -4,35 +4,78 @@
 
 <h1 align="center">Arctic Emu</h1>
 
-Arctic Emu - Arctic for short - runs Windows, Linux and [macOS](#macos-programs-rudimentary) programs without a real operating system: it lets you see and control everything they do. It can also load Windows kernel drivers next to the programs that talk to them, and run the EFI programs a PC runs before Windows in an emulated UEFI firmware ([docs/uefi-firmware.md](docs/uefi-firmware.md)).
+<p align="center">
+  <b>Run Windows programs, kernel drivers and UEFI boot programs in an emulator, and see everything they do.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/giftednko/arctic-emu/releases/latest">Download</a> &nbsp;·&nbsp;
+  <a href="#try-it-in-a-minute">Try it in a minute</a> &nbsp;·&nbsp;
+  <a href="docs/windows-11-boot-chain.md">How Windows 11 boots on it</a> &nbsp;·&nbsp;
+  <a href="docs/uefi-firmware.md">UEFI</a> &nbsp;·&nbsp;
+  <a href="docs/kernel-drivers.md">Drivers</a> &nbsp;·&nbsp;
+  <a href="docs/stealth.md">Stealth</a>
+</p>
+
+<p align="center">
+  <img src="docs/windows-11-boot.gif" alt="Windows 11 starting on Arctic's emulated PC: the logo, the services, the desktop with its taskbar, and the Start menu after the Windows key was pressed" width="768">
+  <br>
+  <em>Windows 11 starts on Arctic's emulated PC, up to the Start menu. No hardware virtualization: the boot manager, Windows' own hypervisor, the kernel and the desktop all run on a software CPU. The pictures are the machine's display, taken every billion instructions; stretches without a change are cut, and the account's name is covered.</em>
+</p>
+
+Arctic - Arctic Emu in full - is made for reverse engineering and malware analysis. Give it
+
+- **a program** (`.exe`): it runs on the real system DLLs, without a real Windows under it, and every instruction, memory access, system call and API call can be hooked;
+- **a kernel driver** (`.sys`): it runs in ring 0 next to the program that talks to it, and finds the kernel's structures where Windows has them;
+- **a boot program** (`.efi`): a loader or a bootkit runs in an emulated UEFI firmware, which lists what it did to the firmware and to other images;
+- **a whole disk** (`.iso`, `.vhdx`, `.vmdk`, `.qcow2` ...): the emulated PC starts from it.
+
+It also runs Linux and, at an early stage, [macOS](#macos-programs-rudimentary) programs.
+
+Arctic is based on [Sogen](https://github.com/momo5502/sogen) by momo5502 and the Sogen contributors, and carries the custom Sogen build of [lauralex](https://github.com/lauralex). See [Credits and License](#credits-and-license).
+
+## Try it in a minute
+
+This one needs no set-up and no Windows files. Take the zip from the [latest release](https://github.com/giftednko/arctic-emu/releases/latest) (Windows x64, with the Visual C++ Redistributable 2015-2022), unpack it, and run this in its folder:
+
+```
+arctic.exe -s samples\efi-hook-sample.efi
+```
+
+The sample does, harmlessly, what a bootkit does to take hold of the next stage of a boot, and Arctic lists it:
+
+```
+What it did to the firmware and to other images:
+  efi-hook-sample.efi+0x1080 replaced BootServices.LoadImage: it leads to efi-hook-sample.efi+0x1010 now
+  efi-hook-sample.efi+0x1112 loaded the image efi-test-child.efi at 0x1fe5e000
+  efi-hook-sample.efi+0x11b9 wrote 16 bytes into efi-test-child.efi+0x100e (.text)
+  efi-hook-sample.efi+0x127d allocated 0x40 bytes of RuntimeServicesCode at 0x1fe22000, which outlive the boot services
+  ...
+  efi-hook-sample.efi+0x12d8 replaced BootServices.ExitBootServices: it leads to efi-hook-sample.efi+0x1000 now
+```
+
+For Windows programs and drivers Arctic needs an emulation root, which a script makes from your own Windows: see [Quick Start](#quick-start-windows--visual-studio) and the `README.txt` in the zip.
 
 <p align="center">
   <img src="docs/demo.gif" alt="Arctic running a boot program in its emulated UEFI firmware, then a kernel driver with the program that talks to it, then the detection checks under --stealth" width="838">
+  <br>
+  <em>A boot program, a kernel driver with the program that talks to it, and the detection checks under <code>--stealth</code>.</em>
 </p>
-
-Arctic is based on [Sogen](https://github.com/momo5502/sogen) by momo5502 and the Sogen contributors. On top of Sogen it carries the custom Sogen build of [lauralex](https://github.com/lauralex), with recorded-input modes for the registry, networking, SSPI, CNG, activation contexts, file-system snapshots and captured tokens, and a high-level emulation of Windows kernel drivers modeled on Mandiant's Speakeasy. See [Credits and License](#credits-and-license).
 
 ## What Arctic adds to Sogen
 
 Arctic follows Sogen's `main` branch (last merged at `7a481e4e2`, 21 December 2026) and keeps everything Sogen does. On top of it:
 
 - **Windows kernel drivers.** A `.sys` driver is loaded next to the program that talks to it and runs on the CPU in ring 0, in the kernel half of the address space. The exports of `ntoskrnl.exe` and `hal.dll` are implemented in C++, and the kernel's image, page tables, objects, handle tables, threads and file objects are where a driver looks for them. Requests reach the driver as IRPs. ([docs/kernel-drivers.md](docs/kernel-drivers.md))
-- **An emulated UEFI firmware.** `arctic.exe boot.efi` runs EFI applications, drivers, boot loaders and bootkits on a machine with ACPI tables, interrupt controllers, timers, PCI, a SATA disk, a display, a keyboard and a mouse, and lists what they did to the firmware - services replaced, images patched, sectors written -, whichever way they did it. Windows 11's boot manager, its hypervisor and its kernel start there from a directory served as a disk, FAT32 or NTFS, and Windows comes up to its desktop - wallpaper, taskbar, Start button - and is used there: its own driver finds the keyboard and the mouse, the pointer follows the mouse, the Windows key opens the Start menu, and a command prompt takes what is typed. A Linux starts from its ISO file (`arctic.exe linux.iso`) and comes up to its graphical installer. The disk may be the image of a drive or of a CD, or a virtual machine's VHD, VHDX, VMDK, VDI or QCOW2. `--window` shows the display in a window, with the host's keyboard and mouse for the machine's. `--network-card` gives the machine an Intel network adapter with a network behind it that Arctic plays itself: EFI programs open connections, look up names and fetch pages there (`Tcp4`, `Udp4`, `Dns4`, `Http`), `--network-files` names the files its servers hand out, and `--network-boot` and `--http-boot` start the machine from them, by PXE or by HTTP. `--secure-boot-keys` enrols the keys of its secure boot, `--restarts` lets it start again where a program resets it, and `--save-state` puts the whole machine away in a file to go on with later. ([docs/uefi-firmware.md](docs/uefi-firmware.md); how that boot went, stage by stage: [docs/windows-11-boot-chain.md](docs/windows-11-boot-chain.md))
+- **An emulated UEFI firmware.** `arctic.exe boot.efi` runs EFI applications, drivers, boot loaders and bootkits, and lists what they did to the firmware - services replaced, images patched, sectors written -, whichever way they did it. ([docs/uefi-firmware.md](docs/uefi-firmware.md))
+  - *A PC around it:* ACPI tables, interrupt controllers, timers, PCI, SATA disks, a CD drive, a display, a keyboard and a mouse, a serial port. `--window` shows the display in a window, with the host's keyboard and mouse for the machine's.
+  - *Windows 11* starts from a directory served as a disk, comes up to its desktop and is used there: the pointer follows the mouse, the Windows key opens the Start menu, a command prompt takes what is typed.
+  - *Linux* starts from its ISO file (`arctic.exe linux.iso`) and comes up to its graphical installer. Virtual machines' disks work the same way: VHD, VHDX, VMDK, VDI and QCOW2.
+  - *A network* that Arctic plays itself (`--network-card`): EFI programs open connections, look up names and fetch pages there, and the machine starts from it by PXE or HTTP.
+  - *Secure boot* with keys of your own (`--secure-boot-keys`), restarts (`--restarts`), and saved machines (`--save-state-at`).
 - **Processor virtualization.** The emulated processor has VMX (Intel) or SVM (AMD), so a hypervisor - Windows' own, or a driver that is one - runs its guest.
 - **One machine, described the same everywhere.** Processor model, firmware tables, disk, volumes, network adapter and registry belong to one PC, and the program runs in ring 3 as it does on Windows. `--stealth` adds a clock that follows the executed instructions and the processes of a running desktop; `--secure-platform` adds secure boot, a TPM 2.0 and HVCI. ([docs/stealth.md](docs/stealth.md))
 - **Recorded inputs**, from lauralex's build: registry, network, SSPI, CNG, activation contexts, file-system snapshots and tokens captured on a real machine and replayed.
-
-<p align="center">
-  <img src="docs/windows-11-desktop.png" alt="The Windows 11 desktop on the emulated machine's display: the wallpaper, the recycle bin's icon, and the taskbar with the Start button, the search box, the notification area and the clock" width="768">
-  <br>
-  <em>Windows 11 at its desktop on the emulated firmware's machine: the display as <code>--dump-screen</code> wrote it.</em>
-</p>
-
-<p align="center">
-  <img src="docs/windows-11-desktop-menu.png" alt="The same desktop with the mouse's pointer on it and the desktop's menu open at the pointer: View, Sort by, Refresh, New, Display settings, Personalize, Show more options" width="768">
-  <br>
-  <em>The machine's mouse at work: <code>--input</code> moved it and pressed its right button, and Windows opened the desktop's menu at the pointer.</em>
-</p>
 
 Instead of reimplementing thousands of OS APIs, Arctic emulates binaries at CPU and syscall level and runs the **real system DLLs**, so behavior closely matches the real OS.
 

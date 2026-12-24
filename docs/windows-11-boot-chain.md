@@ -2,7 +2,9 @@
 
 *[Arctic Emu](../README.md) is an emulator for Windows programs, Windows kernel drivers and UEFI boot programs, based on [Sogen](https://github.com/momo5502/sogen). This is about its UEFI firmware, and about the boot program that showed what a PC has to be before Windows believes in it: Windows 11's own boot chain.*
 
-![Arctic running a boot program, a kernel driver and its detection checks](demo.gif)
+![Windows 11 starting on Arctic's emulated PC: the logo, the services, the desktop and the Start menu](windows-11-boot.gif)
+
+*The machine's display, taken every billion instructions. Stretches without a change are cut, and the account's name is covered.*
 
 ## Why a firmware
 
@@ -39,7 +41,7 @@ The most demanding program to hold "is this a PC" against is the Windows Boot Ma
 
 ## The machine
 
-What the firmware's machine has now, nearly all of it because some stage of Windows asked:
+What the firmware's machine has, as far as Windows' start is concerned, nearly all of it because some stage of Windows asked:
 
 - memory laid out as a PC's, 512 MiB by default and up to 3 GiB;
 - ACPI tables: RSDP, RSDT/XSDT, FACP with FACS, a DSDT with one PCI bus, the APIC table, HPET;
@@ -141,7 +143,9 @@ The second start is a Windows that is set up: the logon after thirty-two billion
 
 That picture is the machine's display, 1024 by 768, as `--dump-screen` wrote it after eighty-four billion instructions of a second start.
 
-What is not there, so nobody has to find out: no TPM, no network, no SMBIOS, no real-time clock, one processor. Secure boot is a variable and images are not verified. The keyboard and the mouse are a PS/2 pair, and there is no USB. The display is seen as picture files, every so many instructions or when the run is over, or in a window. And none of Windows' files are part of Arctic: the partition is a directory you fill from an installation of your own.
+The machine has grown since that start. It has SMBIOS tables, a real-time clock, a serial port, further disks, a CD drive and a network card with a network behind it that Arctic plays itself, and with keys of your own its secure boot verifies every image. It starts from the ISO file of a Linux, too, up to the graphical installer.
+
+What is not there, so nobody has to find out: no TPM, no USB, no sound, and one processor. The keyboard and the mouse are a PS/2 pair. The display is seen as picture files, every so many instructions or when the run is over, or in a window. And none of Windows' files are part of Arctic: the partition is a directory you fill from an installation of your own.
 
 For the purpose the firmware has, this is the useful range: a bootkit is seen while the boot manager and the loader run, through the hand-over, and while the hypervisor, the kernel and the system above them run.
 
