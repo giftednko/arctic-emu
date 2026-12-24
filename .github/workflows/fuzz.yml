@@ -1,7 +1,7 @@
 name: Fuzz
 
 # Host-side fuzzing of the emulator's IO device handlers (libFuzzer + ASAN). This fuzzes the
-# emulator ITSELF with untrusted guest input; it is not the guest-application fuzzer in src/fuzzer.
+# emulator ITSELF with untrusted guest input; it is not the guest-application fuzzer in src/fuzzing/fuzzer.
 # Runs nightly for an hour and can be dispatched manually. Not attached to PRs.
 
 on:

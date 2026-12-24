@@ -51,7 +51,7 @@ Real emulation goal is stronger: builtin controls, dialogs, and custom `WM_PAINT
   - `NtGdiSelectBrushLocal`
   - `NtGdiSelectPenLocal`
 - temporary debug bitmap font added:
-  - `src/windows-emulator/debug_font.hpp`
+  - `src/emulators/windows-emulator/windowing/debug_font.hpp`
 - `NtUserGetClientRect` added so `GetClientRect` returns correct dimensions
 - DC-backed paint surface storage in `gdi_dc_state`
 - child-control paint is now composited into top-level window surface instead of relying on separate host child HWNDs

@@ -3220,7 +3220,6 @@ namespace sogen::kvm
 
             throw std::runtime_error("Unsupported KVM register");
         }
-
     }
 
     std::unique_ptr<x86_64_emulator> create_x86_64_emulator()

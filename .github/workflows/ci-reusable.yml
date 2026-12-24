@@ -242,17 +242,17 @@ jobs:
           path: build/release/artifacts
 
       - name: Create Emulation Root
-        run: src/tools/create-root.bat
+        run: src/tools/emulation-root/create-root.bat
 
       - name: Install DXVK, vkd3d-proton and Vulkan Shim
         shell: pwsh
-        run: ./src/tools/install-gpu-runtime.ps1 -WindowsDir root/filesys/c/windows -Shim64 build/release/artifacts/vulkan-shim-x64.dll -Shim32 build/release/artifacts/vulkan-shim-x86.dll
+        run: ./src/tools/emulation-root/install-gpu-runtime.ps1 -WindowsDir root/filesys/c/windows -Shim64 build/release/artifacts/vulkan-shim-x64.dll -Shim32 build/release/artifacts/vulkan-shim-x86.dll
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
       - name: Install Steam Shim
         shell: pwsh
-        run: ./src/tools/install-steam-shim.ps1 -SteamDir root/filesys/c/steam -Shim64 build/release/artifacts/steamclient64.dll -Shim32 build/release/artifacts/steamclient.dll
+        run: ./src/tools/emulation-root/install-steam-shim.ps1 -SteamDir root/filesys/c/steam -Shim64 build/release/artifacts/steamclient64.dll -Shim32 build/release/artifacts/steamclient.dll
 
       - name: Upload Artifacts
         uses: pyTooling/upload-artifact@v7
@@ -270,7 +270,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Create Emulation Root
-        run: src/tools/create-root.bat
+        run: src/tools/emulation-root/create-root.bat
 
       - name: Upload Artifacts
         uses: pyTooling/upload-artifact@v7
@@ -664,7 +664,7 @@ jobs:
       # Built from the runner's own system files and kept out of the artifacts: it must never be published.
       - name: Create macOS Emulation Root
         if: ${{ runner.os == 'macOS' }}
-        run: src/tools/create-macos-root.sh "${{ runner.temp }}/macos-root"
+        run: src/tools/emulation-root/create-macos-root.sh "${{ runner.temp }}/macos-root"
 
       - name: CMake Test
         run: cd build/${{matrix.preset}} && ctest --verbose -j
@@ -1391,7 +1391,7 @@ jobs:
       # installs the first root.
       - name: Create Emulation Root zip
         run: |
-          python3 ./src/tools/create-root-blobs.py ./build/release/artifacts/root ./page/public/root "${{ github.sha }}"
+          python3 ./src/tools/emulation-root/create-root-blobs.py ./build/release/artifacts/root ./page/public/root "${{ github.sha }}"
           cd ./build/release/artifacts && zip -r "${{github.workspace}}/page/public/root.zip" ./root
 
       - name: Create Linux Emulation Root zip
@@ -1774,7 +1774,7 @@ jobs:
         run: cp build/release/artifacts/test-sample.exe build/release/artifacts/root/filesys/c/
 
       - name: Run Python Test Script
-        run: python src/python-bindings/test.py
+        run: python src/bindings/python-bindings/test.py
         env:
           EMULATOR_ROOT: ${{github.workspace}}/build/release/artifacts/root
           EMULATOR_VERBOSE: ${{ inputs.verbose }}
@@ -1796,7 +1796,7 @@ jobs:
         run: cp arm64-artifacts/hello_crt.exe arm64-root/filesys/c/
 
       - name: Run Python ARM64 Test Script
-        run: python src/python-bindings/test_arm64.py
+        run: python src/bindings/python-bindings/test_arm64.py
         env:
           EMULATOR_ARM64_ROOT: ${{github.workspace}}/arm64-root
           EMULATOR_VERBOSE: ${{ inputs.verbose }}
@@ -1804,8 +1804,8 @@ jobs:
       - name: Run Python Linux Unicorn Test Script
         if: ${{ startsWith(matrix.runner, 'ubuntu') }}
         run: |
-          python src/python-bindings/test_linux.py
-          python src/python-bindings/test_linux_gc.py
+          python src/bindings/python-bindings/test_linux.py
+          python src/bindings/python-bindings/test_linux_gc.py
         env:
           LINUX_PYTHON_TEST_BINARY: /bin/true
           LINUX_PYTHON_TEST_ROOT: /
@@ -1821,8 +1821,8 @@ jobs:
       - name: Run Python Linux KVM Test Script
         if: ${{ startsWith(matrix.runner, 'ubuntu') }}
         run: |
-          python src/python-bindings/test_linux.py
-          python src/python-bindings/test_linux_gc.py
+          python src/bindings/python-bindings/test_linux.py
+          python src/bindings/python-bindings/test_linux_gc.py
         env:
           LINUX_PYTHON_TEST_BINARY: /bin/true
           LINUX_PYTHON_TEST_ROOT: /

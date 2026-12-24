@@ -1,0 +1,1064 @@
+#include "../std_include.hpp"
+
+namespace sogen
+{
+    struct file_system_test_access
+    {
+        static std::filesystem::path translate(const file_system& fs, const windows_path& path)
+        {
+            if (!path.is_absolute())
+            {
+                throw std::runtime_error("Only absolute paths can be translated: " + path.string());
+            }
+
+            return fs.translate(path).value_or(std::filesystem::path{});
+        }
+    };
+} // namespace sogen
+
+#include <devices/mount_point_manager.hpp>
+#include "../emulation_test_utils.hpp"
+#include <syscalls/syscall_utils.hpp>
+
+namespace sogen::syscalls
+{
+    NTSTATUS handle_NtOpenFile(
+        const syscall_context&,
+        emulator_object<handle>,
+        ACCESS_MASK,
+        emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>>,
+        emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>>,
+        ULONG,
+        ULONG
+    );
+
+    NTSTATUS handle_NtQueryInformationFile(
+        const syscall_context&,
+        handle,
+        emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>>,
+        uint64_t,
+        uint32_t,
+        uint32_t
+    );
+
+    NTSTATUS handle_NtClose(const syscall_context&, handle);
+
+    NTSTATUS handle_NtQueryInformationProcess(
+        const syscall_context&,
+        handle,
+        uint32_t,
+        uint64_t,
+        uint32_t,
+        emulator_object<uint32_t>
+    );
+}
+
+namespace sogen::test
+{
+    namespace
+    {
+        void check_mount_query(
+            windows_emulator& emu,
+            const std::u16string& name,
+            const char16_t drive,
+            const NTSTATUS expected = STATUS_SUCCESS
+        )
+        {
+            const auto memory = emu.memory.allocate_memory(4096, memory_permission::read_write);
+            const auto length = static_cast<USHORT>(name.size() * sizeof(char16_t));
+
+            emu.emu().write_memory(memory, length);
+            emu.emu().write_memory(memory + sizeof(length), name.data(), length);
+            emu.emu().write_memory<char16_t>(memory + sizeof(length) + length, u'L');
+
+            const std::array<uint8_t, 16> sentinel{
+                0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5
+            };
+
+            emu.emu().write_memory(memory + 0x100, sentinel.data(), sentinel.size());
+
+            io_device_context context{emu.emu()};
+            context.io_status_block = {emu.emu(), memory + 0x100};
+            context.io_control_code = 0x6d0030;
+            context.input_buffer = memory;
+            context.input_buffer_length = sizeof(length) + length + sizeof(char16_t);
+            context.output_buffer = memory + 0x200;
+            context.output_buffer_length = 512;
+
+            auto device = create_mount_point_manager({});
+            ASSERT_EQ(expected, device->io_control(emu, context));
+
+            if (expected == STATUS_SUCCESS)
+            {
+                const auto block = context.io_status_block.read();
+                EXPECT_EQ(STATUS_SUCCESS, block.Status);
+                EXPECT_EQ(12u, block.Information);
+                EXPECT_EQ(0xa5a5a5a5u, emu.emu().read_memory<uint32_t>(memory + 0x104));
+                EXPECT_EQ(8u, emu.emu().read_memory<uint32_t>(context.output_buffer));
+
+                const auto response = emu.emu().read_memory(context.output_buffer + 4, 8);
+                std::array<char16_t, 4> actual{};
+
+                memcpy(actual.data(), response.data(), response.size());
+                EXPECT_EQ((std::array<char16_t, 4>{drive, u':', u'\0', u'\0'}), actual);
+            }
+        }
+
+        void check_open_completion(windows_emulator& emu, const std::u16string& name, const NTSTATUS expected)
+        {
+            using traits = EmulatorTraits<Emu64>;
+
+            const auto memory = emu.memory.allocate_memory(4096, memory_permission::read_write);
+            emu.emu().write_memory(memory + 0x400, name.data(), name.size() * sizeof(char16_t));
+
+            UNICODE_STRING<traits> string{};
+            string.Buffer = memory + 0x400;
+            string.Length = static_cast<USHORT>(name.size() * sizeof(char16_t));
+            string.MaximumLength = string.Length;
+
+            emu.emu().write_memory(memory + 0x300, string);
+
+            OBJECT_ATTRIBUTES<traits> attributes{};
+            attributes.Length = sizeof(attributes);
+            attributes.ObjectName = memory + 0x300;
+            attributes.Attributes = 0x40;
+
+            emu.emu().write_memory(memory + 0x200, attributes);
+
+            IO_STATUS_BLOCK<traits> sentinel{};
+            sentinel.Status = 0x12345678;
+            sentinel.Information = 0x1122334455667788;
+            emu.emu().write_memory(memory + 0x100, sentinel);
+            emu.emu().write_memory<uint32_t>(memory + 0x104, 0xa5a5a5a5);
+
+            const syscall_context context{
+                .win_emu = emu,
+                .emu = emu.vcpu(0).cpu,
+                .vcpu = emu.vcpu(0),
+                .proc = emu.process,
+            };
+
+            ASSERT_EQ(
+                expected,
+                syscalls::handle_NtOpenFile(
+                    context,
+                    {emu.emu(), memory},
+                    0x120089,
+                    {emu.emu(), memory + 0x200},
+                    {emu.emu(), memory + 0x100},
+                    5,
+                    0x20
+                )
+            );
+
+            if (expected == STATUS_SUCCESS)
+            {
+                const auto iosb = emu.emu().read_memory<IO_STATUS_BLOCK<traits>>(memory + 0x100);
+                EXPECT_EQ(STATUS_SUCCESS, iosb.Status);
+                EXPECT_EQ(FILE_OPENED, iosb.Information);
+                EXPECT_EQ(0xa5a5a5a5u, emu.emu().read_memory<uint32_t>(memory + 0x104));
+                EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtClose(context, emu.emu().read_memory<handle>(memory)));
+            }
+        }
+    }
+
+    TEST(FileSystemProfileTest, AllInformationPartialNameReportsNativeOverflow)
+    {
+        using traits = EmulatorTraits<Emu64>;
+
+        auto emu = create_emulator({});
+        emu.file_sys.map(u"C:\\fixture\\sample.exe", std::filesystem::current_path() / "test-sample.exe");
+
+        const auto memory = emu.memory.allocate_memory(4096, memory_permission::read_write);
+        const std::u16string path = u"\\??\\C:\\fixture\\sample.exe";
+
+        emu.emu().write_memory(memory + 0x400, path.data(), path.size() * sizeof(char16_t));
+
+        UNICODE_STRING<traits> name{};
+        name.Buffer = memory + 0x400;
+        name.Length = static_cast<USHORT>(path.size() * sizeof(char16_t));
+        name.MaximumLength = name.Length;
+
+        emu.emu().write_memory(memory + 0x300, name);
+
+        OBJECT_ATTRIBUTES<traits> attributes{};
+        attributes.Length = sizeof(attributes);
+        attributes.ObjectName = memory + 0x300;
+        attributes.Attributes = 0x40;
+
+        emu.emu().write_memory(memory + 0x200, attributes);
+
+        const syscall_context context{.win_emu = emu, .emu = emu.vcpu(0).cpu, .vcpu = emu.vcpu(0), .proc = emu.process};
+
+        ASSERT_EQ(
+            STATUS_SUCCESS,
+            syscalls::handle_NtOpenFile(
+                context,
+                {emu.emu(), memory},
+                0x120089,
+                {emu.emu(), memory + 0x200},
+                {emu.emu(), memory + 0x100},
+                5,
+                0x20
+            )
+        );
+
+        const auto file = emu.emu().read_memory<handle>(memory);
+        constexpr uint64_t output_offset = 0x800;
+
+        const std::u16string expected_name = u"\\fixture\\sample.exe";
+
+        for (const uint32_t capacity : {104u, 512u})
+        {
+            const std::array<uint8_t, 544> sentinel = [] {
+                std::array<uint8_t, 544> a{};
+                a.fill(0xa5);
+
+                return a;
+            }();
+
+            emu.emu().write_memory(memory + output_offset, sentinel.data(), sentinel.size());
+
+            const auto expected_status = capacity == 104 ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+
+            EXPECT_EQ(
+                expected_status,
+                syscalls::handle_NtQueryInformationFile(
+                    context, file, {emu.emu(), memory + 0x100}, memory + output_offset, capacity, FileAllInformation
+                )
+            );
+
+            const auto iosb = emu.emu().read_memory<IO_STATUS_BLOCK<traits>>(memory + 0x100);
+            EXPECT_EQ(expected_status, iosb.Status);
+
+            const auto expected_bytes = capacity == 104 ? 104 : 100 + expected_name.size() * sizeof(char16_t);
+            EXPECT_EQ(expected_bytes, iosb.Information);
+
+            EXPECT_EQ(
+                expected_name.size() * sizeof(char16_t), emu.emu().read_memory<uint32_t>(memory + output_offset + 96)
+            );
+
+            const auto copied = emu.emu().read_memory(memory + output_offset + 100, expected_bytes - 100);
+            EXPECT_EQ(0, memcmp(expected_name.data(), copied.data(), copied.size()));
+
+            const auto tail = emu.emu().read_memory(
+                memory + output_offset + expected_bytes, sentinel.size() - expected_bytes
+            );
+
+            EXPECT_TRUE(std::ranges::all_of(tail, [](std::byte b) { return b == std::byte{0xa5}; }));
+        }
+
+        EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtClose(context, file));
+    }
+
+    TEST(FileSystemProfileTest, NativeDirectoryAliasOpenWritesCompletion)
+    {
+        auto emu = create_emulator({});
+        emu.file_sys.install_volume_device_mappings({{'c', u"\\Device\\HarddiskVolume4"}});
+        emu.file_sys.map(u"C:\\fixture", std::filesystem::current_path());
+
+        for (const auto& name : {
+                 u"\\??\\C:\\fixture\\",
+                 u"\\??\\GLOBALROOT\\Device\\HarddiskVolume4\\fixture\\",
+                 u"\\device\\harddiskvolume4\\fixture\\",
+             })
+        {
+            check_open_completion(emu, name, STATUS_SUCCESS);
+        }
+
+        check_open_completion(emu, u"\\Device\\HarddiskVolume3\\fixture\\", STATUS_NO_SUCH_DEVICE);
+        check_open_completion(emu, u"\\??\\GLOBALROOT\\Device\\", STATUS_OBJECT_NAME_INVALID);
+        check_open_completion(emu, u"\\??\\GLOBALROOT\\Device", STATUS_OBJECT_TYPE_MISMATCH);
+    }
+
+    TEST(FileSystemProfileTest, NativeRegularFileOpenWritesCompletion)
+    {
+        auto emu = create_emulator({});
+        emu.file_sys.map(u"C:\\fixture\\sample.exe", std::filesystem::current_path() / "test-sample.exe");
+        check_open_completion(emu, u"\\??\\C:\\fixture\\sample.exe", STATUS_SUCCESS);
+    }
+
+    TEST(FileSystemProfileTest, DeclaredVolumeIdentityRoundTripsGlobalRoot)
+    {
+        file_system fs{std::filesystem::current_path()};
+        fs.install_volume_device_mappings({{'c', u"\\Device\\HarddiskVolume4"}, {'d', u"\\Device\\HarddiskVolume1"}});
+
+        const windows_path directory{u"C:\\fixture\\"};
+        EXPECT_EQ(u"\\Device\\HarddiskVolume4\\fixture", fs.to_device_path(directory));
+
+        EXPECT_EQ(
+            directory,
+            windows_path(fs.resolve_volume_device_path(u"\\??\\GLOBALROOT\\Device\\HarddiskVolume4\\fixture\\"))
+        );
+
+        EXPECT_EQ(
+            windows_path(u"D:\\fixture"),
+            windows_path(fs.resolve_volume_device_path(u"\\device\\harddiskvolume1\\fixture"))
+        );
+
+        EXPECT_EQ(
+            windows_path(u"C:\\"),
+            windows_path(fs.resolve_volume_device_path(u"\\??\\globalroot\\device\\harddiskvolume4\\"))
+        );
+
+        EXPECT_EQ(
+            u"\\Device\\HarddiskVolume3\\fixture", fs.resolve_volume_device_path(u"\\Device\\HarddiskVolume3\\fixture")
+        );
+
+        EXPECT_EQ(u"\\Device\\HarddiskVolume4", fs.resolve_volume_device_path(u"\\Device\\HarddiskVolume4"));
+        EXPECT_EQ(u"\\Device\\", fs.resolve_volume_device_path(u"\\??\\GLOBALROOT\\Device\\"));
+        EXPECT_THROW(fs.volume_device_name('e'), std::runtime_error);
+    }
+
+    TEST(FileSystemProfileTest, SyntheticVolumesRemainAvailableWithoutProfile)
+    {
+        file_system fs{std::filesystem::current_path()};
+        const windows_path path{u"C:\\fixture"};
+
+        EXPECT_EQ(path.to_device_path(), fs.to_device_path(path));
+        EXPECT_EQ(path, windows_path(fs.resolve_volume_device_path(path.to_device_path())));
+    }
+
+    TEST(FileSystemProfileTest, MountManagerUsesDeclaredVolumeIdentityAndNativeCompletion)
+    {
+        auto emu = create_emulator({});
+        const auto root = std::filesystem::temp_directory_path() / "sogen-mountmgr-test-root";
+
+        std::filesystem::create_directories(root);
+
+        emu.file_sys = file_system{root};
+
+        emu.file_sys.install_volume_device_mappings(
+            {{'c', u"\\Device\\HarddiskVolume4"}, {'d', u"\\Device\\HarddiskVolume1"}}
+        );
+
+        emu.file_sys.map(u"C:\\fixture", std::filesystem::current_path());
+        emu.file_sys.map(u"D:\\fixture", std::filesystem::current_path());
+
+        check_mount_query(emu, u"\\Device\\HarddiskVolume4", u'C');
+        check_mount_query(emu, u"\\device\\harddiskvolume1", u'D');
+        check_mount_query(emu, u"\\Device\\HarddiskVolume3", u'C', STATUS_NOT_SUPPORTED);
+        check_mount_query(emu, u"\\Device\\HarddiskVolume4\\file", u'C', STATUS_NOT_SUPPORTED);
+    }
+
+    TEST(FileSystemProfileTest, ProcessImageNameUsesDeclaredVolumeIdentity)
+    {
+        auto emu = create_sample_emulator();
+        emu.file_sys.install_volume_device_mappings({{'c', u"\\Device\\HarddiskVolume4"}});
+        emu.setup_process_if_necessary();
+
+        const auto image = emu.mod_manager.executable->module_path;
+        ASSERT_EQ('c', image.get_drive());
+
+        const auto expected = u"\\Device\\HarddiskVolume4\\" + image.without_drive().u16string();
+        const auto memory = emu.memory.allocate_memory(4096, memory_permission::read_write);
+        const syscall_context context{.win_emu = emu, .emu = emu.vcpu(0).cpu, .vcpu = emu.vcpu(0), .proc = emu.process};
+
+        ASSERT_EQ(
+            STATUS_SUCCESS,
+            syscalls::handle_NtQueryInformationProcess(
+                context, CURRENT_PROCESS, 27, memory, 4096, {emu.emu(), memory + 0x800}
+            )
+        );
+
+        const auto name = emu.emu().read_memory<UNICODE_STRING<EmulatorTraits<Emu64>>>(memory);
+        EXPECT_EQ(expected.size() * sizeof(char16_t), name.Length);
+        EXPECT_EQ(name.Length + sizeof(char16_t), name.MaximumLength);
+        EXPECT_EQ(sizeof(name) + name.MaximumLength, emu.emu().read_memory<uint32_t>(memory + 0x800));
+
+        const auto bytes = emu.emu().read_memory(name.Buffer, name.Length);
+        EXPECT_EQ(0, memcmp(expected.data(), bytes.data(), bytes.size()));
+    }
+
+    TEST(FileSystemProfileTest, LegacyMountManagerRetainsUnprofiledVolumeMapping)
+    {
+        auto emu = create_emulator({});
+        check_mount_query(emu, u"\\Device\\HarddiskVolume3", u'C');
+    }
+
+    TEST(FileSystemProfileTest, RejectsAmbiguousVolumeProfiles)
+    {
+        file_system fs{std::filesystem::current_path()};
+
+        EXPECT_THROW(
+            fs.install_volume_device_mappings(
+                {{'c', u"\\Device\\HarddiskVolume4"}, {'C', u"\\Device\\HarddiskVolume1"}}
+            ),
+            std::invalid_argument
+        );
+
+        EXPECT_THROW(
+            fs.install_volume_device_mappings({{'c', u"\\Device\\HarddiskVolume4\\escape"}}), std::invalid_argument
+        );
+
+        EXPECT_FALSE(fs.has_volume_device_mappings());
+    }
+
+    namespace
+    {
+        void write_host_file(const std::filesystem::path& path, const std::string_view contents)
+        {
+            std::ofstream stream(path, std::ios::binary);
+            stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+        }
+
+        std::string read_host_file(const std::filesystem::path& path)
+        {
+            std::ifstream stream(path, std::ios::binary);
+            return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+        }
+
+        std::string read_guest_file(const guest_file& file, const size_t size)
+        {
+            std::string contents(size, '\0');
+            contents.resize(file.read(std::as_writable_bytes(std::span(contents))));
+
+            return contents;
+        }
+
+        bool host_directory_is_case_sensitive(const std::filesystem::path& directory)
+        {
+            const auto probe = directory / "SogenCaseProbe";
+            std::error_code ec{};
+
+            write_host_file(probe, "probe");
+
+            if (!std::filesystem::exists(probe, ec))
+            {
+                return false;
+            }
+
+            const auto lowercase_resolves = std::filesystem::exists(directory / "sogencaseprobe", ec);
+
+            std::filesystem::remove(probe, ec);
+
+            return !lowercase_resolves;
+        }
+
+        class FileSystemTest : public testing::Test
+        {
+          protected:
+            void SetUp() override
+            {
+                this->root = std::filesystem::temp_directory_path()
+                    / ("sogen-file-system-test-" + std::to_string(std::random_device{}())
+                       + std::to_string(std::random_device{}()));
+
+                std::filesystem::create_directories(this->root / "c" / "windows");
+                std::filesystem::create_directories(this->root / "a");
+                std::filesystem::create_directories(this->root / "mapped" / "deep");
+                std::filesystem::create_directories(this->root / "other");
+
+                this->root = std::filesystem::canonical(this->root);
+
+                write_host_file(this->root / "c" / "x.txt", "root");
+                write_host_file(this->root / "mapped" / "x.txt", "mapped");
+                write_host_file(this->root / "other" / "y.txt", "other");
+                write_host_file(this->root / "single.txt", "single");
+            }
+
+            void TearDown() override
+            {
+                std::error_code ec{};
+                std::filesystem::remove_all(this->root, ec);
+            }
+
+            std::filesystem::path root{};
+        };
+
+        class CaseSensitiveFileSystemTest : public FileSystemTest
+        {
+          protected:
+            void SetUp() override
+            {
+                FileSystemTest::SetUp();
+
+                if (!host_directory_is_case_sensitive(this->root))
+                {
+                    GTEST_SKIP() << "host filesystem is case insensitive";
+                }
+            }
+        };
+    }
+
+    TEST_F(FileSystemTest, ParentComponentsResolveInGuestSpace)
+    {
+        file_system fs{this->root};
+        fs.map(windows_path{'c', {u"mnt"}}, this->root / "mapped");
+
+        EXPECT_EQ(
+            this->root / "a" / "a.txt",
+            file_system_test_access::translate(fs, windows_path{'a', {u"..", u"..", u"..", u"a.txt"}})
+        );
+
+        EXPECT_EQ(
+            this->root / "a" / "a.txt",
+            file_system_test_access::translate(fs, windows_path{'a', {u"b", u"..", u"..", u"b", u"..", u"a.txt"}})
+        );
+
+        EXPECT_EQ(
+            this->root / "c" / "x.txt",
+            file_system_test_access::translate(fs, windows_path{'c', {u"mnt", u"..", u"x.txt"}})
+        );
+
+        EXPECT_EQ(
+            this->root / "c" / "x.txt",
+            file_system_test_access::translate(fs, windows_path{'c', {u"mnt", u"..", u"..", u"x.txt"}})
+        );
+    }
+
+    TEST_F(FileSystemTest, DeepestMountWins)
+    {
+        file_system fs{this->root};
+        fs.map(windows_path{'c', {u"mnt"}}, this->root / "mapped");
+        fs.map(windows_path{'c', {u"mnt", u"deep"}}, this->root / "other");
+        fs.map(windows_path{'c', {u"mnt", u"exact.txt"}}, this->root / "single.txt");
+
+        EXPECT_EQ(
+            this->root / "mapped" / "sub" / "a.txt",
+            file_system_test_access::translate(fs, windows_path{'c', {u"mnt", u"sub", u"a.txt"}})
+        );
+
+        EXPECT_EQ(
+            this->root / "other" / "y.txt",
+            file_system_test_access::translate(fs, windows_path{'c', {u"mnt", u"deep", u"y.txt"}})
+        );
+
+        EXPECT_EQ(
+            this->root / "single.txt", file_system_test_access::translate(fs, windows_path{'c', {u"mnt", u"exact.txt"}})
+        );
+
+        const auto result = fs.open(windows_path{'c', {u"mnt", u"exact.txt"}}, u"rb");
+        ASSERT_TRUE(result.file);
+        EXPECT_EQ(6, result.file->size());
+    }
+
+    TEST_F(FileSystemTest, UnknownDrivesDoNotResolve)
+    {
+        file_system fs{this->root};
+
+        EXPECT_TRUE(file_system_test_access::translate(fs, windows_path{'z', {u"x.txt"}}).empty());
+        EXPECT_FALSE(fs.stat(windows_path{'z', {}}));
+
+        const auto result = fs.open(windows_path{'z', {u"x.txt"}}, u"wb");
+        EXPECT_FALSE(result.file);
+        EXPECT_EQ(STATUS_OBJECT_PATH_NOT_FOUND, result.status);
+        EXPECT_FALSE(std::filesystem::exists(this->root / "z"));
+    }
+
+    TEST_F(FileSystemTest, DrivesComeFromMounts)
+    {
+        file_system fs{this->root};
+        EXPECT_EQ((std::set<char>{'a', 'c'}), fs.list_drives());
+
+        fs.map(windows_path{'d', {}}, this->root / "other");
+        EXPECT_EQ((std::set<char>{'a', 'c', 'd'}), fs.list_drives());
+
+        EXPECT_EQ(
+            this->root / "other" / "y.txt", file_system_test_access::translate(fs, windows_path{'d', {u"y.txt"}})
+        );
+    }
+
+    TEST_F(FileSystemTest, ListingIncludesChildMounts)
+    {
+        file_system fs{this->root};
+        fs.map(windows_path{'c', {u"mnt"}}, this->root / "mapped");
+        fs.map(windows_path{'c', {u"windows"}}, this->root / "single.txt");
+        fs.map(windows_path{'c', {u"missing"}}, this->root / "does-not-exist");
+
+        std::map<std::u16string, bool> entries{};
+
+        for (const auto& entry : fs.list_directory(windows_path{'c', {}}))
+        {
+            EXPECT_FALSE(entries.contains(entry.name));
+
+            entries[entry.name] = entry.is_directory;
+        }
+
+        EXPECT_EQ((std::map<std::u16string, bool>{{u"mnt", true}, {u"windows", false}, {u"x.txt", false}}), entries);
+
+        auto names = fs.list_directory_names(windows_path{'c', {}});
+        std::ranges::sort(names);
+
+        EXPECT_EQ((std::vector<std::u16string>{u"mnt", u"windows", u"x.txt"}), names);
+    }
+
+    TEST_F(FileSystemTest, RenameAcrossMountsCopiesFile)
+    {
+        file_system fs{this->root, filesystem_mode::read_write};
+        fs.map(windows_path{'c', {u"mnt"}}, this->root / "mapped", filesystem_mode::read_write);
+
+        EXPECT_EQ(STATUS_SUCCESS, fs.rename(windows_path{'c', {u"mnt", u"x.txt"}}, windows_path{'c', {u"moved.txt"}}));
+        EXPECT_FALSE(std::filesystem::exists(this->root / "mapped" / "x.txt"));
+        EXPECT_EQ("mapped", read_host_file(this->root / "c" / "moved.txt"));
+
+        EXPECT_EQ(
+            STATUS_NOT_SAME_DEVICE, fs.rename(windows_path{'c', {u"moved.txt"}}, windows_path{'a', {u"moved.txt"}})
+        );
+
+        EXPECT_EQ(
+            STATUS_NOT_SAME_DEVICE, fs.rename(windows_path{'c', {u"mnt", u"deep"}}, windows_path{'c', {u"deep"}})
+        );
+    }
+
+    TEST_F(FileSystemTest, DirectoryMountPointsCannotBeRemovedOrRenamed)
+    {
+        file_system fs{this->root, filesystem_mode::read_write};
+        fs.map(windows_path{'c', {u"mnt"}}, this->root / "mapped", filesystem_mode::read_write);
+
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.remove(windows_path{'c', {u"mnt"}}));
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.remove(windows_path{'c', {}}));
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.rename(windows_path{'c', {u"mnt"}}, windows_path{'c', {u"renamed"}}));
+        EXPECT_TRUE(std::filesystem::exists(this->root / "mapped" / "x.txt"));
+    }
+
+    TEST_F(FileSystemTest, FileMountsCanBeRemovedAndRenamed)
+    {
+        file_system fs{this->root, filesystem_mode::read_write};
+        fs.map(windows_path{'c', {u"single.txt"}}, this->root / "single.txt", filesystem_mode::read_write);
+        fs.map(windows_path{'c', {u"other.txt"}}, this->root / "other" / "y.txt", filesystem_mode::read_write);
+
+        EXPECT_EQ(STATUS_SUCCESS, fs.rename(windows_path{'c', {u"x.txt"}}, windows_path{'c', {u"single.txt"}}));
+        EXPECT_FALSE(std::filesystem::exists(this->root / "c" / "x.txt"));
+        EXPECT_EQ("root", read_host_file(this->root / "single.txt"));
+
+        EXPECT_EQ(STATUS_SUCCESS, fs.rename(windows_path{'c', {u"other.txt"}}, windows_path{'c', {u"moved.txt"}}));
+        EXPECT_FALSE(std::filesystem::exists(this->root / "other" / "y.txt"));
+        EXPECT_EQ("other", read_host_file(this->root / "c" / "moved.txt"));
+
+        EXPECT_EQ(STATUS_SUCCESS, fs.remove(windows_path{'c', {u"single.txt"}}));
+        EXPECT_FALSE(std::filesystem::exists(this->root / "single.txt"));
+    }
+
+    TEST_F(FileSystemTest, ReadOnlyMountsRejectWrites)
+    {
+        file_system fs{this->root, filesystem_mode::read_only};
+        fs.map(windows_path{'c', {u"mnt"}}, this->root / "mapped", filesystem_mode::read_write);
+
+        const windows_path existing{'c', {u"x.txt"}};
+        const windows_path missing{'c', {u"new.txt"}};
+
+        EXPECT_FALSE(fs.is_writable(existing));
+        EXPECT_TRUE(fs.open(existing, u"rb").file);
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.open(existing, u"r+b").status);
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.open(existing, u"ab").status);
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.open(missing, u"wb").status);
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.create_directory(windows_path{'c', {u"dir"}}));
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.remove(existing));
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.rename(existing, missing));
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.rename(windows_path{'c', {u"mnt", u"x.txt"}}, missing));
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.rename(existing, windows_path{'c', {u"mnt", u"moved.txt"}}));
+
+        EXPECT_FALSE(std::filesystem::exists(this->root / "c" / "new.txt"));
+        EXPECT_FALSE(std::filesystem::exists(this->root / "c" / "dir"));
+        EXPECT_EQ("root", read_host_file(this->root / "c" / "x.txt"));
+        EXPECT_EQ("mapped", read_host_file(this->root / "mapped" / "x.txt"));
+
+        const windows_path writable{'c', {u"mnt", u"new.txt"}};
+        EXPECT_TRUE(fs.is_writable(writable));
+        EXPECT_TRUE(fs.open(writable, u"wb").file);
+        EXPECT_EQ(STATUS_SUCCESS, fs.create_directory(windows_path{'c', {u"mnt", u"dir"}}));
+        EXPECT_EQ(STATUS_SUCCESS, fs.remove(writable));
+    }
+
+    TEST_F(FileSystemTest, CopyOnWriteRootKeepsChangesInItsLayerAcrossInstances)
+    {
+        const auto layer = this->root / "layer";
+
+        write_host_file(this->root / "c" / "deleted.txt", "deleted");
+
+        const windows_path modified{'c', {u"x.txt"}};
+        const windows_path deleted{'c', {u"deleted.txt"}};
+
+        constexpr std::string_view contents = "changed";
+
+        {
+            file_system fs{this->root, filesystem_mode::copy_on_write, layer};
+            guest_file file{fs, modified, u"wb", fs.open(modified, u"wb").file};
+
+            ASSERT_TRUE(file);
+            ASSERT_EQ(contents.size(), file.write(std::as_bytes(std::span(contents))));
+            ASSERT_TRUE(file.flush());
+            ASSERT_EQ(STATUS_SUCCESS, fs.remove(deleted));
+        }
+
+        file_system fs{this->root, filesystem_mode::copy_on_write, layer};
+        EXPECT_EQ(contents, read_guest_file(guest_file{fs, modified, u"rb", fs.open_read(modified).file}, 16));
+        EXPECT_FALSE(fs.stat(deleted));
+
+        EXPECT_EQ("root", read_host_file(this->root / "c" / "x.txt"));
+        EXPECT_EQ("deleted", read_host_file(this->root / "c" / "deleted.txt"));
+        EXPECT_EQ(contents, read_host_file(layer / "c" / "upper" / "x.txt"));
+    }
+
+    TEST_F(FileSystemTest, ReadOnlyFileMountOverridesDownloadedAndCopyOnWriteVersions)
+    {
+        const auto layer = this->root / "layer";
+        const windows_path path{'c', {u"x.txt"}};
+
+        {
+            file_system fs{this->root, filesystem_mode::copy_on_write, layer};
+            guest_file file{fs, path, u"wb", fs.open(path, u"wb").file};
+
+            ASSERT_TRUE(file);
+
+            constexpr std::string_view contents = "game-layer";
+
+            ASSERT_EQ(contents.size(), file.write(std::as_bytes(std::span(contents))));
+            ASSERT_TRUE(file.flush());
+        }
+
+        const auto bundled = this->root / "bundled.dll";
+        write_host_file(bundled, "apk-version");
+
+        file_system fs{this->root, filesystem_mode::copy_on_write, layer};
+        fs.map(path, bundled, filesystem_mode::read_only);
+        write_host_file(this->root / "c" / "x.txt", "new-download");
+
+        guest_file file{fs, path, u"rb", fs.open_read(path).file};
+        ASSERT_TRUE(file);
+        EXPECT_EQ("apk-version", read_guest_file(file, 32));
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.open(path, u"wb").status);
+        EXPECT_EQ(STATUS_ACCESS_DENIED, fs.remove(path));
+        EXPECT_EQ("game-layer", read_host_file(layer / "c" / "upper" / "x.txt"));
+        EXPECT_EQ("new-download", read_host_file(this->root / "c" / "x.txt"));
+        EXPECT_EQ("apk-version", read_host_file(bundled));
+    }
+
+    TEST_F(FileSystemTest, RootLayerRequiresCopyOnWriteRoot)
+    {
+        EXPECT_THROW(file_system(this->root, filesystem_mode::copy_on_write), std::runtime_error);
+        EXPECT_THROW(file_system({}, filesystem_mode::copy_on_write, this->root / "layer"), std::runtime_error);
+        EXPECT_THROW(file_system(this->root, filesystem_mode::read_write, this->root / "layer"), std::runtime_error);
+    }
+
+    TEST_F(FileSystemTest, CreatedEntriesKeepTheGuestSpelling)
+    {
+        file_system fs{this->root, filesystem_mode::read_only};
+        fs.map(windows_path{'c', {u"mnt"}}, this->root / "mapped", filesystem_mode::read_write);
+
+        ASSERT_EQ(STATUS_SUCCESS, fs.create_directory(windows_path{u"C:\\Mnt\\RiotClientElectron"}));
+        ASSERT_TRUE(fs.open(windows_path{u"C:\\MNT\\RiotClientElectron\\Snapshot_Blob.bin"}, u"wb").file);
+
+        std::set<std::string> names{};
+
+        for (const auto& entry : std::filesystem::directory_iterator(this->root / "mapped"))
+        {
+            names.insert(entry.path().filename().string());
+        }
+
+        EXPECT_TRUE(names.contains("RiotClientElectron"));
+
+        EXPECT_EQ(
+            "Snapshot_Blob.bin",
+            std::filesystem::directory_iterator(this->root / "mapped" / "RiotClientElectron")->path().filename()
+        );
+
+        EXPECT_TRUE(fs.stat(windows_path{u"c:\\mnt\\riotclientelectron\\snapshot_blob.bin"}));
+    }
+
+    TEST_F(FileSystemTest, ExplicitMountReplacesRootDrive)
+    {
+        file_system fs{this->root, filesystem_mode::read_only};
+        fs.map(windows_path{'c', {}}, this->root / "mapped", filesystem_mode::read_write);
+
+        EXPECT_EQ(
+            this->root / "mapped" / "x.txt", file_system_test_access::translate(fs, windows_path{'c', {u"x.txt"}})
+        );
+
+        EXPECT_TRUE(fs.is_writable(windows_path{'c', {u"x.txt"}}));
+        EXPECT_FALSE(fs.is_writable(windows_path{'a', {u"x.txt"}}));
+    }
+
+    TEST_F(FileSystemTest, HandlesReportWriteAccess)
+    {
+        file_system fs{this->root, filesystem_mode::read_write};
+        const windows_path path{'c', {u"x.txt"}};
+
+        const guest_file reader{fs, path, u"rb", fs.open(path, u"rb").file};
+        const guest_file writer{fs, path, u"r+b", fs.open(path, u"r+b").file};
+        const guest_file directory{fs, windows_path{'c', {}}};
+
+        EXPECT_FALSE(reader.is_writable());
+        EXPECT_TRUE(writer.is_writable());
+        EXPECT_FALSE(directory.is_writable());
+    }
+
+    TEST_F(FileSystemTest, DeferredOperationsRunOnClose)
+    {
+        file_system fs{this->root, filesystem_mode::read_write};
+        const windows_path source{'c', {u"x.txt"}};
+        const windows_path target{'c', {u"renamed.txt"}};
+
+        {
+            guest_file file{fs, source, u"rb", fs.open(source, u"rb").file};
+            file.defer_rename(target);
+        }
+
+        EXPECT_FALSE(std::filesystem::exists(this->root / "c" / "x.txt"));
+        EXPECT_EQ("root", read_host_file(this->root / "c" / "renamed.txt"));
+
+        {
+            guest_file file{fs, target, u"rb", fs.open(target, u"rb").file};
+            file.set_delete_on_close(true);
+        }
+
+        EXPECT_FALSE(std::filesystem::exists(this->root / "c" / "renamed.txt"));
+    }
+
+    TEST_F(FileSystemTest, SnapshotRestoreKeepsWrittenContents)
+    {
+        file_system fs{this->root, filesystem_mode::read_write};
+        const windows_path path{'c', {u"new.bin"}};
+
+        constexpr std::string_view contents = "snapshot";
+
+        guest_file file{fs, path, u"w+b", fs.open(path, u"w+b").file};
+        ASSERT_TRUE(file);
+        ASSERT_EQ(contents.size(), file.write(std::as_bytes(std::span(contents))));
+        ASSERT_TRUE(file.flush());
+        ASSERT_TRUE(file.seek_to(4));
+
+        utils::buffer_serializer serializer{};
+        serializer.write(file);
+
+        utils::buffer_deserializer deserializer{serializer};
+        deserializer.register_factory<file_system_wrapper>([&] { return file_system_wrapper{fs}; });
+
+        guest_file restored{};
+        deserializer.read(restored);
+
+        ASSERT_TRUE(restored);
+        EXPECT_EQ(4, restored.tell());
+        EXPECT_EQ("shot", read_guest_file(restored, 16));
+        EXPECT_EQ(contents, read_host_file(this->root / "c" / "new.bin"));
+    }
+
+    TEST_F(FileSystemTest, SnapshotRestoreKeepsDeletePendingAndItsPosixOwner)
+    {
+        file_system saved_fs{this->root, filesystem_mode::read_write};
+        file_system restored_fs{this->root, filesystem_mode::read_write};
+        const windows_path path{'c', {u"x.txt"}};
+
+        utils::buffer_serializer serializer{};
+
+        {
+            guest_file setter{saved_fs, path, u"rb", saved_fs.open(path, u"rb").file};
+            const guest_file other{saved_fs, path, u"rb", saved_fs.open(path, u"rb").file};
+
+            setter.mark_delete_pending(true);
+
+            serializer.write(setter);
+            serializer.write(other);
+            setter.cancel_delete();
+        }
+
+        utils::buffer_deserializer deserializer{serializer};
+        deserializer.register_factory<file_system_wrapper>([&] { return file_system_wrapper{restored_fs}; });
+
+        guest_file restored_setter{};
+        guest_file restored_other{};
+
+        deserializer.read(restored_setter);
+        deserializer.read(restored_other);
+
+        EXPECT_TRUE(restored_other.is_delete_pending());
+        EXPECT_TRUE(restored_fs.is_delete_pending(path));
+
+        restored_setter = {};
+        EXPECT_FALSE(std::filesystem::exists(this->root / "c" / "x.txt"));
+        EXPECT_FALSE(restored_fs.is_delete_pending(path));
+    }
+
+    TEST_F(FileSystemTest, SnapshotRestoreRequiresWritableMountForPendingWrites)
+    {
+        file_system saved_fs{this->root, filesystem_mode::read_write};
+        file_system read_only_fs{this->root, filesystem_mode::read_only};
+        const windows_path path{'c', {u"x.txt"}};
+
+        const auto get_restore_error = [](const guest_file& file, file_system& fs) -> std::string {
+            utils::buffer_serializer serializer{};
+            serializer.write(file);
+
+            utils::buffer_deserializer deserializer{serializer};
+            deserializer.register_factory<file_system_wrapper>([&] { return file_system_wrapper{fs}; });
+
+            try
+            {
+                guest_file restored{};
+                deserializer.read(restored);
+
+                return {};
+            }
+            catch (const std::runtime_error& e)
+            {
+                return e.what();
+            }
+        };
+
+        const guest_file reader{saved_fs, path, u"rb", saved_fs.open(path, u"rb").file};
+        EXPECT_EQ("", get_restore_error(reader, read_only_fs));
+
+        const guest_file writer{saved_fs, path, u"r+b", saved_fs.open(path, u"r+b").file};
+        EXPECT_NE(std::string::npos, get_restore_error(writer, read_only_fs).find("with a writable handle"));
+
+        guest_file deleter{saved_fs, path, u"rb", saved_fs.open(path, u"rb").file};
+        deleter.set_delete_on_close(true);
+
+        EXPECT_NE(std::string::npos, get_restore_error(deleter, read_only_fs).find("with delete-on-close set"));
+
+        deleter.set_delete_on_close(false);
+
+        guest_file renamer{saved_fs, path, u"rb", saved_fs.open(path, u"rb").file};
+        renamer.defer_rename(windows_path{'c', {u"renamed.txt"}});
+
+        EXPECT_NE(std::string::npos, get_restore_error(renamer, read_only_fs).find("with a pending rename"));
+    }
+
+    TEST_F(FileSystemTest, MissingPathsKeepTheRequestedSpelling)
+    {
+        file_system fs{this->root, filesystem_mode::read_write};
+
+        EXPECT_EQ(
+            this->root / "c" / "new.txt", file_system_test_access::translate(fs, windows_path{'c', {u"new.txt"}})
+        );
+
+        EXPECT_EQ(
+            this->root / "c" / "absent" / "deeper" / "new.txt",
+            file_system_test_access::translate(fs, windows_path{'c', {u"absent", u"deeper", u"new.txt"}})
+        );
+
+        ASSERT_TRUE(fs.open(windows_path{'c', {u"new.txt"}}, u"wb").file);
+        EXPECT_TRUE(std::filesystem::exists(this->root / "c" / "new.txt"));
+
+        EXPECT_EQ(STATUS_SUCCESS, fs.create_directory(windows_path{'c', {u"made"}}));
+        EXPECT_TRUE(std::filesystem::is_directory(this->root / "c" / "made"));
+    }
+
+    TEST_F(CaseSensitiveFileSystemTest, HostFilesResolveRegardlessOfCase)
+    {
+        write_host_file(this->root / "c" / "PROPSYS.dll.mun", "resource");
+
+        file_system fs{this->root};
+
+        EXPECT_EQ(
+            this->root / "c" / "PROPSYS.dll.mun",
+            file_system_test_access::translate(fs, windows_path{'c', {u"propsys.dll.mun"}})
+        );
+
+        const auto result = fs.open(windows_path{'c', {u"propsys.dll.mun"}}, u"rb");
+        ASSERT_TRUE(result.file);
+        EXPECT_EQ(8, result.file->size());
+
+        EXPECT_TRUE(fs.stat(windows_path{'c', {u"propsys.dll.mun"}}));
+    }
+
+    TEST_F(CaseSensitiveFileSystemTest, ADistinctCasedSiblingDoesNotDisableRecovery)
+    {
+        write_host_file(this->root / "mapped" / "CaseProbe", "upper");
+        write_host_file(this->root / "mapped" / "cASEpROBE", "lower");
+        write_host_file(this->root / "mapped" / "Mixed.txt", "content");
+
+        file_system fs{this->root};
+        fs.map(windows_path{'d', {}}, this->root / "mapped");
+
+        EXPECT_EQ(
+            this->root / "mapped" / "Mixed.txt",
+            file_system_test_access::translate(fs, windows_path{'d', {u"mixed.txt"}})
+        );
+    }
+
+    TEST_F(CaseSensitiveFileSystemTest, ADirectoryMountWithATrailingSeparatorRecoversCase)
+    {
+        write_host_file(this->root / "c" / "Mixed.txt", "content");
+
+        file_system fs{this->root};
+        fs.map(windows_path{'d', {}}, this->root / "c" / "");
+
+        EXPECT_EQ(
+            this->root / "c" / "Mixed.txt", file_system_test_access::translate(fs, windows_path{'d', {u"mixed.txt"}})
+        );
+    }
+
+#ifdef OS_WINDOWS
+    TEST_F(FileSystemTest, DriveRootCanBeMounted)
+    {
+        const auto* windows_directory_name = std::getenv("WINDIR");
+        ASSERT_NE(nullptr, windows_directory_name);
+
+        const std::filesystem::path windows_directory{windows_directory_name};
+        const auto drive_root = windows_directory.root_path();
+        std::error_code ec{};
+        file_system fs{this->root};
+
+        fs.map(windows_path{'d', {}}, drive_root);
+
+        const auto host_path = file_system_test_access::translate(
+            fs, windows_path{'d', {windows_directory.filename().u16string()}}
+        );
+
+        EXPECT_TRUE(std::filesystem::equivalent(host_path, windows_directory, ec));
+    }
+#endif
+
+    TEST_F(CaseSensitiveFileSystemTest, IntermediateDirectoriesResolveRegardlessOfCase)
+    {
+        std::filesystem::create_directories(this->root / "c" / "WinSxS" / "Manifests");
+        write_host_file(this->root / "c" / "WinSxS" / "Manifests" / "Common-Controls.manifest", "manifest");
+
+        file_system fs{this->root, filesystem_mode::read_write};
+
+        EXPECT_EQ(
+            this->root / "c" / "WinSxS" / "Manifests" / "Common-Controls.manifest",
+            file_system_test_access::translate(
+                fs, windows_path{'c', {u"winsxs", u"manifests", u"common-controls.manifest"}}
+            )
+        );
+
+        EXPECT_TRUE(fs.open(windows_path{'c', {u"winsxs", u"manifests", u"common-controls.manifest"}}, u"rb").file);
+
+        EXPECT_EQ(
+            this->root / "c" / "WinSxS" / "Manifests" / "new.manifest",
+            file_system_test_access::translate(fs, windows_path{'c', {u"winsxs", u"manifests", u"new.manifest"}})
+        );
+
+        EXPECT_EQ(STATUS_SUCCESS, fs.create_directory(windows_path{'c', {u"winsxs", u"policies"}}));
+        EXPECT_TRUE(std::filesystem::is_directory(this->root / "c" / "WinSxS" / "policies"));
+    }
+
+    TEST_F(CaseSensitiveFileSystemTest, AmbiguousMatchesResolveDeterministically)
+    {
+        write_host_file(this->root / "c" / "Ambiguous.txt", "upper");
+        write_host_file(this->root / "c" / "aMBIGUOUS.txt", "lower");
+
+        file_system fs{this->root};
+
+        EXPECT_EQ(
+            this->root / "c" / "Ambiguous.txt",
+            file_system_test_access::translate(fs, windows_path{'c', {u"ambiguous.txt"}})
+        );
+
+        write_host_file(this->root / "c" / "ambiguous.txt", "exact");
+
+        EXPECT_EQ(
+            this->root / "c" / "ambiguous.txt",
+            file_system_test_access::translate(fs, windows_path{'c', {u"ambiguous.txt"}})
+        );
+
+        EXPECT_EQ(
+            "exact", read_host_file(file_system_test_access::translate(fs, windows_path{'c', {u"ambiguous.txt"}}))
+        );
+    }
+
+    TEST_F(CaseSensitiveFileSystemTest, CaseRecoveryStaysInsideTheMount)
+    {
+        std::filesystem::create_directories(this->root / "Escape");
+        write_host_file(this->root / "Escape" / "secret.txt", "secret");
+
+        file_system fs{this->root};
+
+        const windows_path escaping{'c', {u"..", u"escape", u"secret.txt"}};
+        EXPECT_EQ(this->root / "c" / "escape" / "secret.txt", file_system_test_access::translate(fs, escaping));
+        EXPECT_FALSE(fs.open(escaping, u"rb").file);
+    }
+} // namespace sogen::test

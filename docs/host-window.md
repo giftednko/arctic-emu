@@ -31,8 +31,8 @@ The tests never open a host window; they give the emulator a backend of their ow
 
 ## What is the emulator's and what is the host's
 
-The host window only shows pixels and reports input (`src/windows-emulator/ui_backends/sdl_ui_backend.cpp`,
-behind `ui_backend` in `src/emulator-platform/platform/ui_backend.hpp`). The windows, their messages and the
+The host window only shows pixels and reports input (`src/emulators/windows-emulator/ui_backends/sdl_ui_backend.cpp`,
+behind `ui_backend` in `src/core/emulator-platform/platform/ui_backend.hpp`). The windows, their messages and the
 drawing are the emulator's USER and GDI (`syscalls/user.cpp`, `syscalls/gdi.cpp`), run by the program's own
 `user32.dll` and `gdi32.dll`. `docs/windows-ui-emulation.md` has the state of that emulation and what it lacks:
 text is drawn with one built-in 8x8 font whatever font the program selects, there are no clipping regions, and

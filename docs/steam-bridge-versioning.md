@@ -83,7 +83,7 @@ and clause 2.4 restricts reverse engineering. So:
 
 ## Remaining implementation
 
-1. **Front-end** (prototype: `src/tools/steam-bridge-generator/clang_frontend.py`): fold into `generate.py`,
+1. **Front-end** (prototype: `src/tools/generators/steam-bridge-generator/clang_frontend.py`): fold into `generate.py`,
    dropping the `steam_api.json`/regex path.
 2. **Version-exact emit**: emit guest proxies + host thunks per version with each version's own indices;
    route `create_proxy`/`dispatch` by version→tag; remove prefix-forwarding, `_DEPRECATED` aliasing, and

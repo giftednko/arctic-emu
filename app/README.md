@@ -7,7 +7,7 @@ textures, and touch, mouse and keyboard input is forwarded to the guest.
 
 ## Native libraries
 
-The emulator itself is `libsogen.so` (`src/android-runtime`), built by the regular CMake build for Android, together
+The emulator itself is `libsogen.so` (`src/bindings/android-runtime`), built by the regular CMake build for Android, together
 with `libsandbox.so`, which runs a game's child processes, and the shared libraries they link (the CPU backends and,
 on arm64, FEXCore). All `.so` files from the build's artifacts directory go into `android/app/src/main/jniLibs/<abi>/`,
 which is not checked in. CI builds them this way in the `build-android-app` job.

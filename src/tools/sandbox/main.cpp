@@ -1,10 +1,10 @@
 #include <windows_emulator.hpp>
 #include <subprocess_process_manager.hpp>
-#include <managed_process_start.hpp>
+#include <process/managed_process_start.hpp>
 #include <registry/registry_file.hpp>
 #include <filesystem/directory_mount.hpp>
 #include <filesystem/document_mount.hpp>
-#include <snapshot.hpp>
+#include <process/snapshot.hpp>
 #include <utils/finally.hpp>
 #include <utils/executable_path.hpp>
 

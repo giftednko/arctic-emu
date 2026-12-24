@@ -1,6 +1,6 @@
 #include <windows_emulator.hpp>
 #include <backend_selection.hpp>
-#include <syscall_utils.hpp>
+#include <syscalls/syscall_utils.hpp>
 #include <iostream>
 
 using sogen::NTSTATUS;

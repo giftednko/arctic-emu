@@ -9,8 +9,8 @@ their own, and spacing_by_indentation.py separates their paragraphs.
 
 clang-format 22 is taken from the variable CLANG_FORMAT, from the path or from Visual Studio.
 
-Before a C or C++ file is written its tokens are compared with those it had: only white space may differ, and where a long string
-literal or a comment is broken, and the comma behind the last member of a braced list.
+Before a C or C++ file is written its tokens are compared with those it had: only white space may differ, and where a
+long string literal or a comment is broken, and the comma behind the last member of a braced list.
 """
 
 import argparse
@@ -41,7 +41,7 @@ ROWS = (16, 8, 4, 2, 1)
 # Behind these a brace opens the body of a function and not a list of values.
 BEFORE_A_BODY = {")", "const", "noexcept", "override", "final", "mutable", "try", "else", "do"}
 
-# A string literal that was broken because its line was full is joined, so that it is broken again where the line is full now.
+# A string literal that was broken because its line was full is joined, and broken again where the line is full now.
 FULL_LINE = LINE - 2
 
 
@@ -71,6 +71,7 @@ def files_to_format(paths):
 
     left_out = (ROOT / ".clang-format-ignore").read_text(encoding="utf-8").split()
     names = [name for name in listed.stdout.splitlines() if SOURCES.search(name) or OTHER_SOURCES.search(name)]
+
     return [name for name in names if not any(fnmatch(name, pattern) for pattern in left_out)]
 
 
@@ -92,6 +93,7 @@ def clang_format(program, name, text):
 def prefix_of_string(token):
     """What stands before the quote of an ordinary string literal, or None for anything else."""
     found = re.match(r'(u8|u|U|L)?"', token.text) if token.kind == "string" else None
+
     return found.group()[:-1] if found else None
 
 
@@ -221,6 +223,7 @@ def meaning(text):
 
     code = [part for part in result if part[0] != "comment"]
     comments = "".join(content for kind, content in result if kind == "comment")
+
     return code, comments
 
 
@@ -301,7 +304,9 @@ def main():
         for name in changed:
             print(f"{name}: not formatted")
 
-    print(f"{len(results)} files, {len(changed)} {'not formatted' if arguments.check else 'changed'}, {len(failed)} failed")
+    outcome = "not formatted" if arguments.check else "changed"
+    print(f"{len(results)} files, {len(changed)} {outcome}, {len(failed)} failed")
+
     return 1 if failed or (arguments.check and changed) else 0
 
 

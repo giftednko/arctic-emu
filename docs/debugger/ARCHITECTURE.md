@@ -24,7 +24,7 @@ memory, breakpoints, threads, call stack, modules, CFG, and a Python console.
 | Transport | FlatBuffers event channel `events.fbs` ↔ `event_handler.cpp` |
 | Event pump (browser) | `analysis.cpp` calls `debugger::handle_events` every 0x20000 insns |
 | Client bridge | `page/src/emulator.ts` worker + id/tombstone request correlation |
-| Scripting model | existing nanobind `arctic` Python API (`src/python-bindings`) |
+| Scripting model | existing nanobind `arctic` Python API (`src/bindings/python-bindings`) |
 
 ## Components
 
@@ -35,7 +35,7 @@ memory, breakpoints, threads, call stack, modules, CFG, and a Python console.
         │        └───────────────┬──────────────────────────────────────────┘
         │  typed wrappers        │ Emulator.debugCommand(kind, json) -> Promise
         ▼                        ▼
-  page/src/debugger/*  ──>  emulator.ts  ──(postMessage)──>  emulator-worker.js
+  page/src/debugging/debugger/*  ──>  emulator.ts  ──(postMessage)──>  emulator-worker.js
                                                                   │ FlatBuffers
                                                                   ▼
                        event_handler.cpp  ──dispatch──>  debug_session (core)
@@ -43,7 +43,7 @@ memory, breakpoints, threads, call stack, modules, CFG, and a Python console.
                               windows_emulator (emu/memory/modules/threads)
 ```
 
-- **`debug_session` (core, `src/debugger/debug_session.hpp`)** — the first-class
+- **`debug_session` (core, `src/debugging/debugger/debug_session.hpp`)** — the first-class
   subsystem. Owns breakpoint registry, step engine, and introspection. Wraps a
   `windows_emulator&`. Backend-agnostic: only uses `emu()` interfaces that all
   emulator backends implement, so Unicorn/WHP/icicle/KVM behave identically.

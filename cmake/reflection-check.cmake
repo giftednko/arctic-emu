@@ -22,7 +22,7 @@ function(sogen_check_reflection_support)
 
   set(CMAKE_REQUIRED_INCLUDES
     "${PROJECT_SOURCE_DIR}/deps/reflect"
-    "${PROJECT_SOURCE_DIR}/src/windows-analyzer"
+    "${PROJECT_SOURCE_DIR}/src/analyzers/windows-analyzer"
   )
 
   set(CMAKE_REQUIRED_QUIET OFF)

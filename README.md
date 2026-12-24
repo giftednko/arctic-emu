@@ -140,7 +140,7 @@ cmake --preset=vs2022
 
 3\. Build the solution that was generated at `build/vs2022/arctic.sln`
 
-4\. Get an emulation root: download Sogen's [ready-made root](https://sogen.dev/root.zip), or create a registry dump by running [grab-registry.bat](src/tools/grab-registry.bat) as administrator and place it in the artifacts folder next to `arctic.exe`
+4\. Get an emulation root: download Sogen's [ready-made root](https://sogen.dev/root.zip), or create a registry dump by running [grab-registry.bat](src/tools/emulation-root/grab-registry.bat) as administrator and place it in the artifacts folder next to `arctic.exe`
 
 5\. Run a program:
 
@@ -170,7 +170,7 @@ Speakeasy. Drivers written for the Kernel-Mode Driver Framework run on the frame
 and the usual system processes and kernel modules are listed. See [docs/stealth.md](docs/stealth.md) for what a
 program can and cannot tell, and for the detection sample that measures it.
 
-Windows ARM64 executables run the same way, from an emulation root created with [create-root.bat](src/tools/create-root.bat) on a Windows ARM64 machine. They run on WHP on Windows ARM64, on Hypervisor.framework on Apple Silicon and on Unicorn elsewhere.
+Windows ARM64 executables run the same way, from an emulation root created with [create-root.bat](src/tools/emulation-root/create-root.bat) on a Windows ARM64 machine. They run on WHP on Windows ARM64, on Hypervisor.framework on Apple Silicon and on Unicorn elsewhere.
 
 `--backend` overrides environment-based selection (see [Backends](#backends)). Outside Windows ARM64, where Unicorn's ARM64 backend is not built, `EMULATOR_UNICORN=1` runs ARM64 guests on Unicorn instead of the hypervisor.
 
@@ -181,7 +181,7 @@ macOS support is at an early stage. Arctic runs x86-64 macOS command-line progra
 1\. Build an emulation root on a Mac whose system still ships x86-64 slices. The script copies dyld, `/bin/echo` and the x86-64 shared cache:
 
 ```bash
-src/tools/create-macos-root.sh /tmp/macos-root
+src/tools/emulation-root/create-macos-root.sh /tmp/macos-root
 ```
 
 The macOS license does not allow redistributing the root or running it on non-Apple hardware, so it is not available for download and must stay on the Mac that built it.
@@ -191,6 +191,26 @@ The macOS license does not allow redistributing the root or running it on non-Ap
 ```bash
 EMULATOR_MACOS=1 build/release/artifacts/arctic --root /tmp/macos-root /tmp/macos-root/bin/echo hello
 ```
+
+## Where Things Are
+
+| Folder | What is in it |
+| --- | --- |
+| [src/emulators](src/emulators) | The emulated systems: Windows with its kernel drivers, the UEFI firmware and its machine, Linux, macOS |
+| [src/backends](src/backends) | The processors they run on: Unicorn, icicle, WHP, KVM, Hypervisor.framework, Umi, FEX, seccomp |
+| [src/core](src/core) | What all of them share: the interface of a processor, the structures of Windows, sockets, files, signatures |
+| [src/analyzers](src/analyzers) | The command line, `arctic.exe`, with a part for each system |
+| [src/debugging](src/debugging) | The GDB servers, the debugger's protocol, and the symbols of Windows |
+| [src/bridges](src/bridges) | The ways out of the emulator to the host's GPU and to Steam |
+| [src/bindings](src/bindings) | The Python module and the library of the Android app |
+| [src/samples](src/samples) | Programs, drivers and EFI images that run inside the emulator, for the tests |
+| [src/tests](src/tests), [src/fuzzing](src/fuzzing) | The tests, in folders by subject, and the fuzzers |
+| [src/tools](src/tools) | The scripts that create an emulation root, the code generators, and the formatter of the code |
+| [app](app), [page](page) | The Android app and the web page |
+| [docs](docs), [examples](examples) | How the parts work, and small programs that use them |
+
+`python src/tools/code-format/format_code.py` formats the code: clang-format, and a blank line between the steps of a
+function.
 
 ## Credits and License
 
@@ -202,7 +222,7 @@ version 2 ([LICENSE](LICENSE)). [NOTICE.md](NOTICE.md) lists who wrote what and 
 - Kernel driver emulation, the UEFI firmware, the port of that build to current Sogen, and Arctic Emu: copyright
   2026 giftednko.
 - The kernel driver emulation follows the design of Mandiant's Speakeasy, under the MIT license
-  ([src/windows-emulator/kernel/SPEAKEASY_LICENSE.txt](src/windows-emulator/kernel/SPEAKEASY_LICENSE.txt)).
+  ([src/emulators/windows-emulator/kernel/SPEAKEASY_LICENSE.txt](src/emulators/windows-emulator/kernel/SPEAKEASY_LICENSE.txt)).
 - Unicorn and the other libraries in `deps/` keep their own licenses.
 
 The code inside keeps Sogen's internal names (the C++ namespace `sogen`, the `SOGEN_*` CMake options, file names),

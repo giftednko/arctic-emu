@@ -5,7 +5,7 @@
 `-f` (`--foreign`) logs a read **only if its target lies inside a known module**:
 
 ```cpp
-// src/windows-analyzer/main.cpp, in the block of options.log_foreign_module_access
+// src/analyzers/windows-analyzer/main.cpp, in the block of options.log_foreign_module_access
 const auto* mod = win_emu->mod_manager.find_by_address(address);
 if (!mod || mod == *accessor)
 {
@@ -118,11 +118,11 @@ Two pieces of advice, both measured:
 
 | file                                          | what                                                                 |
 |-----------------------------------------------|----------------------------------------------------------------------|
-| `src/windows-analyzer/main.cpp`               | `parse_memory_watch_spec`, `build_memory_watch_ranges`, `handle_memory_watch_access`, `build_memory_watch_summary`, the hooks `hook_memory_read` / `hook_memory_write`, the CLI options |
-| `src/windows-analyzer/analysis.hpp`           | `memory_watch_site`, `memory_watch_range`, `memory_watch_state`, the pointer in `analysis_context` |
-| `src/windows-analyzer/analysis_event.hpp`     | `watch_read_event`, `watch_write_event`, `watch_summary_event`        |
-| `src/windows-analyzer/analysis_reporter.cpp`  | the names and the fields in the jsonl                                |
-| `src/windows-analyzer/console_reporter.cpp`   | the lines on the console and `print_watch_summary`                   |
+| `src/analyzers/windows-analyzer/main.cpp`               | `parse_memory_watch_spec`, `build_memory_watch_ranges`, `handle_memory_watch_access`, `build_memory_watch_summary`, the hooks `hook_memory_read` / `hook_memory_write`, the CLI options |
+| `src/analyzers/windows-analyzer/analysis.hpp`           | `memory_watch_site`, `memory_watch_range`, `memory_watch_state`, the pointer in `analysis_context` |
+| `src/analyzers/windows-analyzer/analysis_event.hpp`     | `watch_read_event`, `watch_write_event`, `watch_summary_event`        |
+| `src/analyzers/windows-analyzer/analysis_reporter.cpp`  | the names and the fields in the jsonl                                |
+| `src/analyzers/windows-analyzer/console_reporter.cpp`   | the lines on the console and `print_watch_summary`                   |
 
 The execution context (rip, the rip's module, thread) is built **lazily**: at some millions of
 accesses per run, building it every time would be the whole cost of the option, because it allocates

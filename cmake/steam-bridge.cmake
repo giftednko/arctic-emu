@@ -78,7 +78,7 @@ if(SOGEN_ENABLE_STEAM AND SOGEN_STEAM_HOST_PLATFORM)
     else()
       math(EXPR _bits "${CMAKE_SIZEOF_VOID_P} * 8")
       set(SOGEN_STEAM_GEN_DIR "${CMAKE_BINARY_DIR}/steam-generated")
-      set(_gen_py "${CMAKE_CURRENT_SOURCE_DIR}/tools/steam-bridge-generator/generate.py")
+      set(_gen_py "${CMAKE_CURRENT_SOURCE_DIR}/tools/generators/steam-bridge-generator/generate.py")
       list(LENGTH SOGEN_STEAM_TAG_LIST _tag_count)
 
       # The generated output is fully determined by the generator script, the target width, and the SDK

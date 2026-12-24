@@ -85,7 +85,7 @@ Verified: the 32-bit samples + shim run under the 64-bit emulator (`analyzer.exe
 
 ### Wire protocol
 
-`src/gpu-bridge-protocol/gpu_bridge_protocol.hpp` is a dependency-free header (only `<cstdint>`),
+`src/bridges/gpu-bridge-protocol/gpu_bridge_protocol.hpp` is a dependency-free header (only `<cstdint>`),
 the single source of truth shared by host and guest:
 
 - IOCTL codes via the standard `CTL_CODE` encoding (FILE_DEVICE_UNKNOWN, METHOD_BUFFERED), one per
@@ -140,15 +140,15 @@ plus the surrounding calls needed to actually use them:
 
 - **`59103a59` — vk.xml marshalling generator (codegen foundation).** Hand-marshalling does not
   scale to Vulkan's pointer-rich structs, so this introduces a Venus-style generator:
-  - `src/tools/vulkan-bridge-generator/generate.py` parses `vk.xml` and emits concrete `encode`/`decode`
+  - `src/tools/generators/vulkan-bridge-generator/generate.py` parses `vk.xml` and emits concrete `encode`/`decode`
     overloads for an allowlist of structs into a checked-in header.
-  - `src/vulkan-bridge-marshal/` is the runtime: `writer`/`reader` over a byte stream plus an
+  - `src/bridges/vulkan-bridge-marshal/` is the runtime: `writer`/`reader` over a byte stream plus an
     `arena` that owns decoded pointees (so the host can pass rebuilt structs to the real driver).
     `encode` (guest) flattens; `decode` (host) rebuilds; the two are symmetric from one generated
     header so they cannot drift.
   - The `vulkan-bridge-generate` CMake target regenerates offline (Python is needed only to
     *regenerate*, never to build); verified it reproduces the checked-in header byte-for-byte.
-  - Round-trip gtests (`src/windows-emulator-test/vulkan_marshal_test.cpp`) cover scalars,
+  - Round-trip gtests (`src/tests/windows-emulator-test/graphics/vulkan_marshal_test.cpp`) cover scalars,
     null-terminated strings, `len="count,null-terminated"` string arrays, and nested struct
     pointers, on `VkApplicationInfo` and `VkInstanceCreateInfo`.
 
@@ -287,7 +287,7 @@ plus the surrounding calls needed to actually use them:
   - `vkEnumerateDeviceExtensionProperties` — forwards to the host device's real extension list.
   - `vkGetPhysicalDeviceFeatures2` — queries the host for the caller's pNext feature chain and fills
     it with real values. The new dependency-free-adjacent header
-    `src/gpu-bridge-protocol/vk_feature_chain.hpp` is the single, **cross-bitness** source of truth for
+    `src/bridges/gpu-bridge-protocol/vk_feature_chain.hpp` is the single, **cross-bitness** source of truth for
     the feature structs: a `VkPhysicalDevice*Features` struct is a `{sType, pNext}` header (8 bytes on
     x86, 16 on x64) followed by a `VkBool32` run, so only the pad-free body crosses the wire — the
     32-bit guest computes the body size and the 64-bit host echoes it. Adding a newly-required feature
@@ -528,16 +528,16 @@ Later: OpenGL via Zink, DirectX via DXVK — no new bridge work, just guest DLL 
 
 | Path | Role |
 | --- | --- |
-| `src/gpu-bridge-protocol/gpu_bridge_protocol.hpp` | Dependency-free wire protocol (IOCTL codes, request/response structs) |
-| `src/gpu-bridge-protocol/vk_feature_chain.hpp` | Shared cross-bitness `sType → sizeof` map + header-size for marshalling `VkPhysicalDevice*Features` pNext chains (host + shim only; needs Vulkan headers) |
-| `src/windows-emulator/devices/gpu_bridge.{hpp,cpp}` | `SogenGpu` io_device; IOCTL → command dispatch + marshalling |
-| `src/windows-emulator/devices/vulkan_host.{hpp,cpp}` | Emulator-free wrapper over the real driver; object-id tables. Kept in its own TU so host `<vulkan/vulkan_core.h>` + `<Windows.h>` don't clash with the emulated Windows types |
-| `src/vulkan-bridge-marshal/vk_bridge_serial.hpp` | Serializer runtime: `writer` / `reader` / `arena` + string/array helpers |
-| `src/vulkan-bridge-marshal/vk_bridge_marshal.generated.hxx` | **Generated** encode/decode (do not edit by hand) |
-| `src/tools/vulkan-bridge-generator/generate.py` | The generator (parses `vk.xml`); `STRUCT_ALLOWLIST` controls coverage |
+| `src/bridges/gpu-bridge-protocol/gpu_bridge_protocol.hpp` | Dependency-free wire protocol (IOCTL codes, request/response structs) |
+| `src/bridges/gpu-bridge-protocol/vk_feature_chain.hpp` | Shared cross-bitness `sType → sizeof` map + header-size for marshalling `VkPhysicalDevice*Features` pNext chains (host + shim only; needs Vulkan headers) |
+| `src/emulators/windows-emulator/devices/gpu_bridge.{hpp,cpp}` | `SogenGpu` io_device; IOCTL → command dispatch + marshalling |
+| `src/emulators/windows-emulator/devices/vulkan_host.{hpp,cpp}` | Emulator-free wrapper over the real driver; object-id tables. Kept in its own TU so host `<vulkan/vulkan_core.h>` + `<Windows.h>` don't clash with the emulated Windows types |
+| `src/bridges/vulkan-bridge-marshal/vk_bridge_serial.hpp` | Serializer runtime: `writer` / `reader` / `arena` + string/array helpers |
+| `src/bridges/vulkan-bridge-marshal/vk_bridge_marshal.generated.hxx` | **Generated** encode/decode (do not edit by hand) |
+| `src/tools/generators/vulkan-bridge-generator/generate.py` | The generator (parses `vk.xml`); `STRUCT_ALLOWLIST` controls coverage |
 | `src/samples/vulkan-shim/` | Guest `vulkan-1.dll` shim (the deliverable) |
 | `src/samples/vulkan-shim-test/` | Headless guest exe driving the shim (instance→device→fill/clear readback) |
-| `src/windows-emulator-test/vulkan_marshal_test.cpp` | Round-trip gtests for the generated marshalling |
+| `src/tests/windows-emulator-test/graphics/vulkan_marshal_test.cpp` | Round-trip gtests for the generated marshalling |
 | `deps/Vulkan-Headers` | Shallow submodule; `vulkan-headers` INTERFACE target |
 
 Registration points: device name in `io_device.cpp` (`create_device`) and `syscalls/file.cpp`

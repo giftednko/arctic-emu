@@ -1,15 +1,16 @@
 """Puts blank lines between the statements of Python, Dart, Kotlin, TypeScript, JavaScript and Rust code.
 
-The formatters of these languages indent every block, so the paragraphs of a function are read from the indentation here.
-The rules are those of spacing.py: a control statement, a statement of several lines and what leaves a block stand on their
-own, and a comment begins a paragraph. Only blank lines are added, and none within a string or between the members of a
-list, of a call or of an object.
+The formatters of these languages indent every block, so the paragraphs of a function are read from the indentation.
+The rules are those of spacing.py: a control statement, a statement of several lines and what leaves a block stand on
+their own, and a comment begins a paragraph. Only blank lines are added, and none within a string or between the members
+of a list, of a call or of an object.
 """
 
 import re
 
 OPENING = {"(": ")", "[": "]", "{": "}"}
 COMMENTS = {"py": ("#", None), "other": ("//", ("/*", "*/"))}
+
 LONG_STRINGS = {
     "py": ('"""', "'''"),
     "dart": ('"""', "'''"),
@@ -27,6 +28,7 @@ CONTROL = {
     "ts": r"(if|for|while|do|switch|try)\b",
     "rs": r"(if|for|while|loop|match|unsafe)\b(?!.*;$)",
 }
+
 GOES_ON = {
     "py": r"(elif|else|except|finally)\b|[)\]}]",
     "other": r"(else|catch|finally|while|on|where)\b|[)\]}.?:&|+,;=<>*/-]",
@@ -69,6 +71,7 @@ def read_lines(text, language):
 
                 place = end + len(closing)
                 closing = None
+
                 continue
 
             if text_of_line.startswith(line_comment, place):
@@ -77,6 +80,7 @@ def read_lines(text, language):
             if block_comment and text_of_line.startswith(block_comment[0], place):
                 closing = block_comment[1]
                 place += 2
+
                 continue
 
             opened = next((mark for mark in long_strings if text_of_line.startswith(mark, place)), None)
@@ -84,6 +88,7 @@ def read_lines(text, language):
             if opened:
                 closing = opened
                 place += len(opened)
+
                 continue
 
             character = text_of_line[place]
@@ -179,6 +184,7 @@ def wants_blank_above(lines, number, begins, language):
     if re.match(LABEL, line.text):
         is_case = line.text.startswith(("case", "default"))
         is_long_case = number > 1 and not re.match(LABEL, lines[number - 2].text)
+
         return is_case and (bool(ends_block) or above.indentation > line.indentation and is_long_case)
 
     if above.indentation != line.indentation:

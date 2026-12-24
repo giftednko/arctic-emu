@@ -222,7 +222,7 @@ their contention slow paths are syscalls, which the BEL serializes.
 
 ---
 
-## 3. Core interface changes (`src/emulator`)
+## 3. Core interface changes (`src/core/emulator`)
 
 Split "the machine" from "a CPU". Today `emulator` multiply-inherits
 `cpu_interface + memory_interface + hook_interface` (`emulator.hpp:12`). New shape:

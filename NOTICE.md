@@ -9,13 +9,13 @@ released under the same license; see [LICENSE](LICENSE).
 - Up to 1 November 2026: a custom build of Sogen, 94 patches on Sogen 4b43b2c, by lauralex
   (https://github.com/lauralex).
 - 2 November 2026: that build ported to Sogen 5ee705a6, by giftednko.
-- 4 November 2026: emulation of Windows kernel drivers (`src/windows-emulator/kernel/`, `docs/kernel-drivers.md`),
+- 4 November 2026: emulation of Windows kernel drivers (`src/emulators/windows-emulator/kernel/`, `docs/kernel-drivers.md`),
   by giftednko.
 - 4 November 2026: Sogen f0b113017 merged in, by giftednko.
 - 4 November 2026: renamed to Arctic, by giftednko. The emulator executable and the Python module are called
   `arctic`.
 - 5 to 14 November 2026: more of the kernel for drivers, a host window, an emulated UEFI firmware with its machine
-  (`src/uefi-emulator/`, `docs/uefi-firmware.md`) and processor virtualization (VMX and SVM), by giftednko.
+  (`src/emulators/uefi-emulator/`, `docs/uefi-firmware.md`) and processor virtualization (VMX and SVM), by giftednko.
 - 15 December 2026: published as Arctic Emu, by giftednko.
 - 15 December 2026: Sogen 08fe442e4 merged in, by giftednko.
 
@@ -31,7 +31,7 @@ git diff --stat 08fe442e48146f82938f9a195fac37ea11d07de6 HEAD
 ## Third-party code
 
 - The kernel driver emulation follows the design of Speakeasy, copyright FireEye, Inc. (now Mandiant), under the MIT
-  license: [src/windows-emulator/kernel/SPEAKEASY_LICENSE.txt](src/windows-emulator/kernel/SPEAKEASY_LICENSE.txt).
+  license: [src/emulators/windows-emulator/kernel/SPEAKEASY_LICENSE.txt](src/emulators/windows-emulator/kernel/SPEAKEASY_LICENSE.txt).
 - `deps/unicorn` is the Unicorn Engine (GPL v2) as Sogen uses it (https://github.com/momo5502/unicorn), with changes
   of lauralex's build and of Arctic Emu on top, kept on branch `unicorn-custom` of this repository.
 - The other libraries in `deps/` keep their own licenses.

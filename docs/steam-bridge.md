@@ -18,11 +18,11 @@ and the compiler — not hand-written marshalling — handles calling convention
       │  CreateInterface / Steam_BGetCallback / Steam_GetAPICallResult
       │  proxies derive from the real ISteam* interfaces (exact vtable)
       ▼
-  \\.\SogenSteam  io_device             src/windows-emulator/devices/steam_bridge.cpp
+  \\.\SogenSteam  io_device             src/emulators/windows-emulator/devices/steam_bridge.cpp
       │  IOCTLs: get_version / create_interface / release / invoke /
       │          run_callbacks / get_api_call_result
       ▼
-  steam-host-backend  (C ABI)           src/steam-host-backend/
+  steam-host-backend  (C ABI)           src/bridges/steam-host-backend/
       │  owns the SDK headers + generated thunks; loads the host steamclient64
       ▼
   host steamclient64.dll  →  real Steam client
@@ -38,11 +38,11 @@ callback/call-result pumps underneath it.
 
 | Path | Role |
 |------|------|
-| `src/tools/steam-bridge-generator/` | Parses the SDK headers and emits guest proxies + host thunks. |
-| `src/steam-generated/` | Generator output (`*.generated.hxx`). **Gitignored — Valve-derived, never committed.** Regenerate locally. |
-| `src/steam-bridge-protocol/` | Wire protocol: IOCTL codes and request/response structs. Arch-agnostic (fixed 8-byte scalar slots). |
-| `src/steam-host-backend/` | Static lib behind a pure-C ABI; owns SDK headers + thunks + the host `steamclient64` bring-up. |
-| `src/windows-emulator/devices/steam_bridge.cpp` | The `\\.\SogenSteam` io_device. Hardened: treats all guest input as hostile. |
+| `src/tools/generators/steam-bridge-generator/` | Parses the SDK headers and emits guest proxies + host thunks. |
+| `src/bridges/steam-generated/` | Generator output (`*.generated.hxx`). **Gitignored — Valve-derived, never committed.** Regenerate locally. |
+| `src/bridges/steam-bridge-protocol/` | Wire protocol: IOCTL codes and request/response structs. Arch-agnostic (fixed 8-byte scalar slots). |
+| `src/bridges/steam-host-backend/` | Static lib behind a pure-C ABI; owns SDK headers + thunks + the host `steamclient64` bring-up. |
+| `src/emulators/windows-emulator/devices/steam_bridge.cpp` | The `\\.\SogenSteam` io_device. Hardened: treats all guest input as hostile. |
 | `src/samples/steam-shim/` | The guest `steamclient(64).dll` shim (32- and 64-bit). |
 
 ## Code generation
@@ -256,6 +256,6 @@ first-run state; unrelated to the bridge).
   (`get_local_address`→`getsockname` returns loopback under the emulator). Harmless for the paths
   exercised so far, but a real defect for any peer that would dial the local address.
 - **Generated code is never committed** (Valve-derived; see "Building the bridge"). Only the
-  hand-written bridge is tracked; regenerate `src/steam-generated/` locally.
+  hand-written bridge is tracked; regenerate `src/bridges/steam-generated/` locally.
 - **Distribution rests on an open interoperability question** (Steamworks SDK license vs. EU Software
   Directive Art. 6 / US §1201(f)) — tracked in `steam-bridge-versioning.md`, not a settled clearance.

@@ -2,7 +2,7 @@
 
 Arctic can load Windows kernel drivers (`.sys`) into an emulated process, so user-mode code can open their devices and
 send them requests. There is no real kernel behind them. The kernel is emulated at a high level, in the way
-[Speakeasy](https://github.com/mandiant/speakeasy) (MIT, see `src/windows-emulator/kernel/SPEAKEASY_LICENSE.txt`) does
+[Speakeasy](https://github.com/mandiant/speakeasy) (MIT, see `src/emulators/windows-emulator/kernel/SPEAKEASY_LICENSE.txt`) does
 it: the exports of `ntoskrnl.exe` and `hal.dll` are implemented in C++, and the driver's own code runs on the CPU, in
 ring 0, in the kernel half of the address space.
 
@@ -692,7 +692,7 @@ integrity, a pool that is executable as `NonPagedPool` is, and no TPM (`TBS_E_TP
 
 ## How it works
 
-The emulated kernel lives in `src/windows-emulator/kernel/`:
+The emulated kernel lives in `src/emulators/windows-emulator/kernel/`:
 
 - `ntoskrnl.exe`, `hal.dll` and the other modules of the kernel are PE images built at startup, with the export
   names of the real ones (`kernel_export_names.hpp`). An exported function is one of three stubs. What the emulator

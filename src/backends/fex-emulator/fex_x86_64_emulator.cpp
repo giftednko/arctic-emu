@@ -1977,7 +1977,6 @@ namespace sogen::fex
             return uint64_t{1} << 39;
         }
 #endif
-
     }
 
     class fex_x86_64_emulator;

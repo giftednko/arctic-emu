@@ -1,8 +1,8 @@
-"""Puts blank lines between the statements of C and C++ code, so that every step of a function is a paragraph of its own.
+"""Puts blank lines between the statements of C and C++ code: every step of a function is a paragraph of its own.
 
-clang-format decides how a statement is broken into lines, but not which statements belong together. This module reads the
-structure of a file that clang-format has already been over and adds the blank lines it leaves out. It only ever adds blank
-lines: the tokens of the program stay as they are.
+clang-format decides how a statement is broken into lines, but not which statements belong together. This module reads
+the structure of a file that clang-format has already been over and adds the blank lines it leaves out. It only ever
+adds blank lines: the tokens of the program stay as they are.
 
 The paragraphs of a function:
   - A control statement (if, for, while, do, switch, try) stands on its own.
@@ -13,8 +13,9 @@ The paragraphs of a function:
     single lines of its case.
   - A comment begins a new paragraph.
 
-The cases of a switch are apart from each other unless each of them turns one value into one line. The members of a class and the
-declarations of a namespace are grouped by what they are, and long lists of them also by how their names begin.
+The cases of a switch are apart from each other unless each of them turns one value into one line. The members of a
+class and the declarations of a namespace are grouped by what they are, and long lists of them also by how their names
+begin.
 """
 
 import re
@@ -40,15 +41,18 @@ DIRECTIVE = re.compile(r"\#(?:/\*[\s\S]*?\*/|//[^\n]*|\\\r?\n|[^\n])*")
 CONTROL = {"if", "for", "while", "do", "switch", "try", "__try"}
 LEAVES = {"return", "break", "continue", "goto", "throw", "co_return"}
 RECORDS = {"struct", "class", "union"}
+
 QUALIFIERS = {
     "const", "constexpr", "consteval", "constinit", "static", "extern", "inline", "thread_local", "volatile", "mutable",
     "register", "explicit", "virtual", "friend", "typedef", "typename", "__declspec", "alignas", "__forceinline",
 }  # fmt: skip
+
 BUILT_IN = {
-    "auto", "void", "bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "wchar_t", "char8_t",
-    "char16_t", "char32_t", "decltype", "struct", "class", "union", "enum",
+    "auto", "void", "bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "wchar_t",
+    "char8_t", "char16_t", "char32_t", "decltype", "struct", "class", "union", "enum",
 }  # fmt: skip
 ASSIGNMENTS = {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="}
+BEFORE_A_SUBJECT = {"*", "++", "--", "(", "void", ")", "this", "->", "&", "::", "std"}
 GOES_ON = {";", ",", ")", ".", "->", "(", "{", "=", "?", ":", "&&", "||", "==", "!="}
 CHECK = re.compile(r"(EXPECT|ASSERT|CHECK|REQUIRE)_\w+$")
 LONG_RUN = 3
@@ -239,14 +243,17 @@ class Reader:
         item.commented = lead is not None
         item.last_line = last.last_line
         item.lines = last.last_line - begin.line + 1
+
         return index, item
 
     def continues_trailing_comment(self, index):
         """A comment behind a statement may go on in the lines below, in the same column."""
+
         if index == 0:
             return False
 
         before, comment = self.tokens[index - 1], self.tokens[index]
+
         return (
             before.kind == "comment"
             and before.last_line == comment.line - 1
@@ -275,6 +282,7 @@ class Reader:
         if token.text == "{":
             item.kind = "control"
             self.read_scope(index + 1, self.pairs[index], "block")
+
             return self.pairs[index] + 1
 
         if token.kind == "word":
@@ -292,6 +300,7 @@ class Reader:
 
         stop = self.read_simple(index, end, item)
         self.classify_statement(index, stop, item)
+
         return stop
 
     def read_label(self, index, end):
@@ -355,6 +364,7 @@ class Reader:
                     index = self.pairs[index] + 1
 
                 index = self.read_body(index, end)
+
                 continue
 
             return index
@@ -376,20 +386,28 @@ class Reader:
 
     def read_simple(self, index, end, item):
         """Up to the semicolon, and into every body on the way."""
+        record = False
+
         while index < end:
             token = self.tokens[index]
 
             if token.kind == "word":
                 item.uses.add(token.text)
+                record = record or token.text in RECORDS
             elif token.kind == "mark":
                 if token.text == ";":
                     return index + 1
+
+                if token.text in ("=", "("):
+                    record = False
 
                 if token.text in "([{" and index in self.pairs:
                     close = min(self.pairs[index], end)
                     self.note_words(index, close, item.uses)
 
-                    if token.text == "{":
+                    if token.text == "{" and record:
+                        self.read_scope(index + 1, close, "class")
+                    elif token.text == "{":
                         self.read_braces(index, close)
                     else:
                         self.read_nested(index + 1, close)
@@ -411,6 +429,7 @@ class Reader:
 
     def read_braces(self, index, close):
         """The braces are the body of a lambda if there are statements in them, and a list of values if not."""
+
         if self.holds_statements(index + 1, close):
             self.read_scope(index + 1, close, "block")
         else:
@@ -551,7 +570,7 @@ class Reader:
         texts = [token.text for token in tokens]
         skipped = 0
 
-        while skipped < len(texts) and texts[skipped] in ("*", "++", "--", "(", "void", ")", "this", "->", "&", "::", "std"):
+        while skipped < len(texts) and texts[skipped] in BEFORE_A_SUBJECT:
             skipped += 1
 
         subject = texts[skipped] if skipped < len(texts) else ""
@@ -615,6 +634,7 @@ class Reader:
                 if text == ";":
                     item.kind = self.kind_of_declaration(head, index, record, brackets, enumeration, assigned)
                     item.family = family_of(self.name_of_declaration(head, index))
+
                     return index + 1
 
                 if text == "=":
@@ -638,6 +658,7 @@ class Reader:
                     if nested_namespace or linkage:
                         self.read_scope(index + 1, close, "namespace")
                         item.kind = "definition"
+
                         return close + 1
 
                     if record and not brackets and not assigned:
@@ -656,6 +677,7 @@ class Reader:
             index += 1
 
         item.kind = self.kind_of_declaration(start, end, record, brackets, enumeration, assigned)
+
         return end
 
     def ends_behind_body(self, close, end, assigned):
@@ -663,7 +685,13 @@ class Reader:
             return False
 
         following = self.skip_comments(close + 1, end)
-        return following >= end or self.tokens[following].kind == "directive" or self.tokens[following].text not in GOES_ON
+
+        if following >= end:
+            return True
+
+        token = self.tokens[following]
+
+        return token.kind == "directive" or token.text not in GOES_ON
 
     def behind_template(self, index, end):
         depth = 0
@@ -775,6 +803,7 @@ class Reader:
         def is_short(group):
             statements = [item for item in group if item.kind != "label"]
             labels = len(group) - len(statements)
+
             return labels <= 1 and len(statements) <= 1 and not any(item.commented or item.lines > 1 for item in group)
 
         if all(is_short(group) for group in groups if group):
@@ -786,7 +815,8 @@ class Reader:
     def space_statements(self, items):
         statements = [item for item in items if not item.kind.startswith("directive")]
         paragraph = 1
-        runs = runs_of_equals([item.subject if item.kind == "expression" else place for place, item in enumerate(items)])
+        subjects = [item.subject if item.kind == "expression" else place for place, item in enumerate(items)]
+        runs = runs_of_equals(subjects)
 
         for place in range(1, len(items)):
             above, item = items[place - 1], items[place]
@@ -876,6 +906,7 @@ class Reader:
 def family_of(name):
     """How a name begins: "event" of event_timer_base and of eventTimerBase, and what follows a prefix of one letter."""
     parts = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+", name)
+
     return "".join(parts[:2]).lower() if parts and len(parts[0]) == 1 else "".join(parts[:1]).lower()
 
 
@@ -894,6 +925,7 @@ def braced_lists(text):
     """The tokens of a file, and the places of the braces around lists of values."""
     reader = Reader(text)
     reader.lines_wanting_a_blank_above()
+
     return reader.tokens, reader.lists
 
 
