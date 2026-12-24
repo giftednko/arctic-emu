@@ -4,8 +4,8 @@
 
 namespace sogen::test
 {
-    // Hypervisors for an AMD processor that hold its virtualization to the manual. An Intel processor has none of it, and
-    // is asked for that.
+    // Hypervisors for an AMD processor that hold its virtualization to the manual. An Intel processor has none of it,
+    // and is asked for that.
     TEST(SvmTest, AHypervisorFindsWhatTheManualSays)
     {
         if (!has_samples())

@@ -2,8 +2,13 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtQuerySystemInformation(const syscall_context& c, uint32_t info_class, uint64_t system_information,
-                                             uint32_t system_information_length, emulator_object<uint32_t> return_length);
+    NTSTATUS handle_NtQuerySystemInformation(
+        const syscall_context& c,
+        uint32_t info_class,
+        uint64_t system_information,
+        uint32_t system_information_length,
+        emulator_object<uint32_t> return_length
+    );
 }
 
 namespace sogen::test
@@ -13,8 +18,8 @@ namespace sogen::test
         constexpr size_t peer_slot = 7;
         constexpr uint64_t peer_value = 0x5EED5EED5EED5EED;
 
-        // Stands in for a guest thread on another vCPU: right after the emulator reads the TEB, that thread stores to one of
-        // its TLS slots. Every other access goes straight to the emulator's memory.
+        // Stands in for a guest thread on another vCPU: right after the emulator reads the TEB, that thread stores to
+        // one of its TLS slots. Every other access goes straight to the emulator's memory.
         class peer_writing_memory final : public memory_interface
         {
           public:
@@ -33,7 +38,9 @@ namespace sogen::test
             bool try_read_memory(const uint64_t address, void* data, const size_t size) const override
             {
                 const auto read = this->memory_->try_read_memory(address, data, size);
+
                 this->peer_writes_slot();
+
                 return read;
             }
 
@@ -87,10 +94,14 @@ namespace sogen::test
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
                 interfaces.ui = std::make_unique<null_ui_backend>();
-                this->emu =
-                    std::make_unique<windows_emulator>(create_x86_64_emulator_from_environment(),
-                                                       emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root()},
-                                                       emulator_callbacks{}, std::move(interfaces));
+
+                this->emu = std::make_unique<windows_emulator>(
+                    create_x86_64_emulator_from_environment(),
+                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root()},
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
+
                 this->querier = this->add_thread(8);
                 this->peer = this->add_thread(12);
                 this->emu->vcpu(0).active_thread = this->emu->process.threads.get(this->querier);
@@ -110,13 +121,19 @@ namespace sogen::test
 
             syscall_context context()
             {
-                return {.win_emu = *this->emu, .emu = this->emu->vcpu(0).cpu, .vcpu = this->emu->vcpu(0), .proc = this->emu->process};
+                return {
+                    .win_emu = *this->emu,
+                    .emu = this->emu->vcpu(0).cpu,
+                    .vcpu = this->emu->vcpu(0),
+                    .proc = this->emu->process,
+                };
             }
 
             handle add_thread(const uint32_t id)
             {
                 return this->emu->process.threads.store(
-                    emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, id, true});
+                    emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, id, true}
+                );
             }
 
             std::unique_ptr<windows_emulator> emu{};
@@ -136,13 +153,20 @@ namespace sogen::test
             peer_thread.teb64 = emulator_object<TEB64>{peer_memory, teb_address};
 
             constexpr uint32_t buffer_size = 0x20000;
+
             const auto buffer = this->allocator->reserve(buffer_size, 0x10);
             const auto return_length = this->allocator->reserve<uint32_t>();
-            ASSERT_EQ(STATUS_SUCCESS, syscalls::handle_NtQuerySystemInformation(this->context(), SystemProcessInformation, buffer,
-                                                                                buffer_size, return_length));
+
+            ASSERT_EQ(
+                STATUS_SUCCESS,
+                syscalls::handle_NtQuerySystemInformation(
+                    this->context(), SystemProcessInformation, buffer, buffer_size, return_length
+                )
+            );
 
             std::uint64_t slot{};
             this->emu->memory.read_memory(slot_address, &slot, sizeof(slot));
+
             EXPECT_EQ(slot, peer_value);
         }
     }

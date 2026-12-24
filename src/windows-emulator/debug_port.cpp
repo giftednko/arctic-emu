@@ -19,6 +19,7 @@ namespace sogen
     void debug_port::attach()
     {
         const std::scoped_lock lock(this->mutex_);
+
         this->attached_ = true;
     }
 
@@ -26,25 +27,30 @@ namespace sogen
     {
         {
             const std::scoped_lock lock(this->mutex_);
+
             this->attached_ = false;
             this->report_order_.clear();
+
             for (auto& stopped : this->stopped_ | std::views::values)
             {
                 stopped.undelivered.reset();
             }
         }
+
         this->condition_.notify_all();
     }
 
     void debug_port::begin_emulation()
     {
         const std::scoped_lock lock(this->mutex_);
+
         this->emulating_ = true;
     }
 
     void debug_port::end_emulation()
     {
         std::unique_lock lock(this->mutex_);
+
         this->emulating_ = false;
         this->run_tasks(lock);
     }
@@ -54,6 +60,7 @@ namespace sogen
         while (!this->tasks_.empty())
         {
             auto task = std::move(this->tasks_.front());
+
             this->tasks_.pop_front();
             lock.unlock();
             task.run();
@@ -79,6 +86,7 @@ namespace sogen
 
         {
             const std::scoped_lock lock(this->mutex_);
+
             if (!this->attached_)
             {
                 return DBG_CONTINUE;
@@ -88,6 +96,7 @@ namespace sogen
             stopped.continue_status.reset();
             stopped.undelivered = std::move(event);
             stopped.vcpu_index = vcpu_index;
+
             this->report_order_.push_back(thread_id);
         }
 
@@ -105,7 +114,9 @@ namespace sogen
 
             for (;;)
             {
-                this->condition_.wait(lock, [&] { return continued() || (runs_tasks && !this->tasks_.empty()) || !this->attached_; });
+                this->condition_.wait(lock, [&] {
+                    return continued() || (runs_tasks && !this->tasks_.empty()) || !this->attached_;
+                });
 
                 if (runs_tasks)
                 {
@@ -119,6 +130,7 @@ namespace sogen
             }
 
             auto status = static_cast<uint32_t>(DBG_CONTINUE);
+
             if (const auto entry = this->stopped_.find(thread_id); entry != this->stopped_.end())
             {
                 status = entry->second.continue_status.value_or(status);
@@ -126,6 +138,7 @@ namespace sogen
             }
 
             std::erase(this->report_order_, thread_id);
+
             return status;
         });
     }
@@ -137,9 +150,11 @@ namespace sogen
         while (!this->report_order_.empty())
         {
             const auto thread_id = this->report_order_.front();
+
             this->report_order_.pop_front();
 
             const auto entry = this->stopped_.find(thread_id);
+
             if (entry != this->stopped_.end() && entry->second.undelivered)
             {
                 return std::exchange(entry->second.undelivered, std::nullopt);
@@ -154,13 +169,17 @@ namespace sogen
         {
             const std::scoped_lock lock(this->mutex_);
             const auto entry = this->stopped_.find(thread_id);
+
             if (entry == this->stopped_.end() || entry->second.undelivered || entry->second.continue_status)
             {
                 return false;
             }
+
             entry->second.continue_status = status;
         }
+
         this->condition_.notify_all();
+
         return true;
     }
 
@@ -169,8 +188,10 @@ namespace sogen
         std::promise<void> done{};
         auto finished = done.get_future();
         bool stopped{};
+
         {
             const std::scoped_lock lock(this->mutex_);
+
             if (!this->emulating_)
             {
                 win_emu.synchronize(task);
@@ -181,8 +202,9 @@ namespace sogen
 
             // The task runs on vCPU 0, so it is woken: either it is parked in a report and runs the task from
             // there, or its emulation loop has to be interrupted to reach run_pending_tasks.
-            stopped = std::ranges::any_of(this->stopped_ | std::views::values,
-                                          [](const stopped_thread& entry) { return entry.vcpu_index == debugger_vcpu_index; });
+            stopped = std::ranges::any_of(this->stopped_ | std::views::values, [](const stopped_thread& entry) {
+                return entry.vcpu_index == debugger_vcpu_index;
+            });
         }
 
         if (stopped)

@@ -33,6 +33,7 @@ namespace sogen
             guid_bytes system_uuid{};
             std::string board_serial{};
             std::string disk_serial{};
+
             // The disk's world wide name, and the identifiers in its partition table.
             std::array<uint8_t, 8> disk_name{};
             guid_bytes disk_id{};
@@ -40,9 +41,11 @@ namespace sogen
             std::array<std::string, 4> memory_serials{};
             std::array<uint8_t, 6> network_address{};
             guid_bytes network_interface{};
+
             // The address the router gave the machine.
             std::array<uint8_t, 4> local_address{};
             uint32_t volume_serial{};
+
             // When the system volume was formatted, as a FILETIME.
             uint64_t volume_creation_time{};
         };
@@ -70,12 +73,16 @@ namespace sogen
         };
 
         constexpr uint64_t megabyte = 1024ULL * 1024;
-        constexpr std::array<partition, 4> partitions{{
-            {.offset = 1 * megabyte, .length = 100 * megabyte},      // EFI system partition
-            {.offset = 101 * megabyte, .length = 16 * megabyte},     // Microsoft reserved partition
-            {.offset = 117 * megabyte, .length = 953127 * megabyte}, // the system volume
-            {.offset = 953244 * megabyte, .length = 625 * megabyte}, // the recovery partition
-        }};
+
+        constexpr std::array<partition, 4> partitions{
+            {
+                {.offset = 1 * megabyte, .length = 100 * megabyte},      // EFI system partition
+                {.offset = 101 * megabyte, .length = 16 * megabyte},     // Microsoft reserved partition
+                {.offset = 117 * megabyte, .length = 953127 * megabyte}, // the system volume
+                {.offset = 953244 * megabyte, .length = 625 * megabyte}, // the recovery partition
+            },
+        };
+
         constexpr uint32_t system_partition_number = 3;
 
         constexpr uint64_t volume_cluster_count = (partitions[2].length - bytes_per_sector) / bytes_per_cluster;
@@ -85,6 +92,7 @@ namespace sogen
         // volume (\\?\Volume{...}). The system volume has the identity's.
         uint32_t volume_serial(const machine_identity& identity, char drive);
         guid_bytes volume_id(const machine_identity& identity, char drive);
+
         // The serial number as NTFS keeps it: 64 bits, of which the lower half is the one the volume shows.
         uint64_t volume_long_serial(const machine_identity& identity, char drive);
 
@@ -106,16 +114,22 @@ namespace sogen
         struct firmware_reply
         {
             NTSTATUS status{};
+
             // The table, or the list of table identifiers. With a status that is not a success, nothing of the caller's
             // buffer changes.
             std::vector<uint8_t> data{};
         };
 
-        firmware_reply query_firmware(const machine_identity& identity, const firmware_request& request, uint32_t processor_count,
-                                      uint64_t physical_memory);
+        firmware_reply query_firmware(
+            const machine_identity& identity,
+            const firmware_request& request,
+            uint32_t processor_count,
+            uint64_t physical_memory
+        );
 
         // An ACPI table by its signature, including the ones the enumeration does not list (DSDT, XSDT, FACS).
         std::vector<uint8_t> acpi_table(std::string_view table_signature, uint32_t processor_count);
+
         // The secondary description tables, in the order the firmware lists them.
         std::vector<std::vector<uint8_t>> acpi_secondary_tables(uint32_t processor_count);
 
@@ -130,6 +144,7 @@ namespace sogen
 
         constexpr std::u16string_view disk_device_name = u"Harddisk0\\DR0";
         constexpr std::u16string_view disk_partition_device_name = u"Harddisk0\\Partition0";
+
         // "HarddiskVolume" and a number.
         bool is_volume_device(std::u16string_view device);
 
@@ -150,19 +165,24 @@ namespace sogen
             std::string_view system_version;
             std::string_view system_sku;
             std::string_view system_family;
+
             std::string_view board_manufacturer;
             std::string_view board_product;
             std::string_view board_version;
+
             std::string_view firmware_vendor;
             std::string_view firmware_version;
             std::string_view firmware_date;
             uint8_t firmware_major;
             uint8_t firmware_minor;
+
             std::string_view acpi_oem;
             std::string_view acpi_oem_table;
             uint32_t acpi_oem_revision;
+
             std::string_view disk_model;
             std::string_view disk_firmware;
+
             // The model as a SCSI inquiry splits it.
             std::string_view disk_vendor_part;
             std::string_view disk_product_part;

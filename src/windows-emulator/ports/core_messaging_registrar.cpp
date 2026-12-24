@@ -41,9 +41,17 @@ namespace sogen
             registrar_method{.call = registrar_call::prepare_connection, .request = 0x03, .reply = 0x06},
             registrar_method{.call = registrar_call::register_port, .request = 0x0D, .reply = 0x10},
             registrar_method{.call = registrar_call::unregister_port, .request = 0x0E, .reply = 0x11},
-            registrar_method{.call = registrar_call::get_or_create_reverse_connection_port_id, .request = 0x0F, .reply = 0x12},
+            registrar_method{
+                .call = registrar_call::get_or_create_reverse_connection_port_id,
+                .request = 0x0F,
+                .reply = 0x12,
+            },
             registrar_method{.call = registrar_call::register_conversation_client, .request = 0x16, .reply = 0x1B},
-            registrar_method{.call = registrar_call::register_pending_conversation_client_for_server, .request = 0x17, .reply = 0x1C},
+            registrar_method{
+                .call = registrar_call::register_pending_conversation_client_for_server,
+                .request = 0x17,
+                .reply = 0x1C,
+            },
         };
 
         constexpr std::array windows_11_registrar_methods{
@@ -52,9 +60,17 @@ namespace sogen
             registrar_method{.call = registrar_call::get_extended_information, .request = 0x0A, .reply = 0x0D},
             registrar_method{.call = registrar_call::register_port, .request = 0x0E, .reply = 0x11},
             registrar_method{.call = registrar_call::unregister_port, .request = 0x0F, .reply = 0x12},
-            registrar_method{.call = registrar_call::get_or_create_reverse_connection_port_id, .request = 0x10, .reply = 0x13},
+            registrar_method{
+                .call = registrar_call::get_or_create_reverse_connection_port_id,
+                .request = 0x10,
+                .reply = 0x13,
+            },
             registrar_method{.call = registrar_call::register_conversation_client, .request = 0x17, .reply = 0x1D},
-            registrar_method{.call = registrar_call::register_pending_conversation_client_for_server, .request = 0x18, .reply = 0x1E},
+            registrar_method{
+                .call = registrar_call::register_pending_conversation_client_for_server,
+                .request = 0x18,
+                .reply = 0x1E,
+            },
         };
 
         constexpr ULONG o_kind = 0x10;
@@ -95,18 +111,20 @@ namespace sogen
         constexpr std::u16string_view input_system_conversation_name = u"System\\InputSystemConversation";
 
         // RegisteredConversation::IsKnownConversation: clients register these system conversations under an alias.
-        constexpr std::array<std::pair<std::u16string_view, std::u16string_view>, 5> conversation_aliases{{
-            {u"System\\MPCManagerConversation_BAMO", u"System\\MPCManagerConversation"},
-            {u"System\\InputSystemConversation_BAMO", u"System\\InputSystemConversation"},
-            {u"System\\CompositionEngineDataProvider_BAMO", u"System\\CompositionEngineDataProvider"},
-            {u"System\\WindowManagementConversation_BAMO", u"System\\WindowManagementConversation"},
-            {u"System\\WindowAdapterConversation_BAMO", u"System\\WindowAdapterConversation"},
-        }};
+        constexpr std::array<std::pair<std::u16string_view, std::u16string_view>, 5> conversation_aliases{
+            {
+                {u"System\\MPCManagerConversation_BAMO", u"System\\MPCManagerConversation"},
+                {u"System\\InputSystemConversation_BAMO", u"System\\InputSystemConversation"},
+                {u"System\\CompositionEngineDataProvider_BAMO", u"System\\CompositionEngineDataProvider"},
+                {u"System\\WindowManagementConversation_BAMO", u"System\\WindowManagementConversation"},
+                {u"System\\WindowAdapterConversation_BAMO", u"System\\WindowAdapterConversation"},
+            },
+        };
 
         bool uses_windows_10_registrar(const windows_emulator& win_emu)
         {
-            return win_emu.version.is_build_after_or_equal(WINDOWS_VERSION::WINDOWS_10_2004) &&
-                   win_emu.version.is_build_before_or_equal(WINDOWS_VERSION::WINDOWS_10_22H2);
+            return win_emu.version.is_build_after_or_equal(WINDOWS_VERSION::WINDOWS_10_2004)
+                && win_emu.version.is_build_before_or_equal(WINDOWS_VERSION::WINDOWS_10_22H2);
         }
 
         std::span<const registrar_method> registrar_methods(const windows_emulator& win_emu)
@@ -212,6 +230,7 @@ namespace sogen
             {
                 u32(offset, sizeof(value));
                 bytes(offset + sizeof(uint32_t), &value, sizeof(value));
+
                 return offset + static_cast<ULONG>(sizeof(uint32_t) + sizeof(value));
             }
 
@@ -249,6 +268,7 @@ namespace sogen
             }
 
             size_t chars = 0;
+
             while (text[chars])
             {
                 ++chars;
@@ -297,14 +317,16 @@ namespace sogen
         std::u16string read_conversation_name(windows_emulator& win_emu, const lpc_request_context& c)
         {
             const auto name_size = win_emu.emu().read_memory<uint32_t>(c.send_buffer + o_first_parameter_size);
-            if (name_size < sizeof(char16_t) || name_size % sizeof(char16_t) != 0 ||
-                static_cast<uint64_t>(o_first_parameter) + name_size > c.send_buffer_length)
+
+            if (name_size < sizeof(char16_t) || name_size % sizeof(char16_t) != 0
+                || static_cast<uint64_t>(o_first_parameter) + name_size > c.send_buffer_length)
             {
                 return {};
             }
 
             std::u16string name(name_size / sizeof(char16_t) - 1, u'\0');
             win_emu.emu().read_memory(c.send_buffer + o_first_parameter, name.data(), name.size() * sizeof(char16_t));
+
             return name;
         }
 
@@ -325,15 +347,21 @@ namespace sogen
         {
             packet out(0x30, request_id, 0x08);
             out.u32s(o_body0, {0x02, reply_selector(reply_method)});
+
             return out.finish();
         }
 
-        std::vector<uint8_t> make_register_thread_reply(const uint32_t request_id, const uint16_t reply_method, const bool windows_10)
+        std::vector<uint8_t> make_register_thread_reply(
+            const uint32_t request_id,
+            const uint16_t reply_method,
+            const bool windows_10
+        )
         {
             packet out(0x60, request_id, 0x38);
             out.u32s(o_body0, {0x0E, reply_selector(reply_method)});
 
             auto offset = out.parameter(o_first_parameter_size, k_messaging_succeeded);
+
             if (windows_10)
             {
                 offset = out.parameter(offset, guid_registered_thread_context);
@@ -346,6 +374,7 @@ namespace sogen
             }
 
             out.parameter(offset, k_first_group);
+
             return out.finish();
         }
 
@@ -353,21 +382,30 @@ namespace sogen
         {
             packet out(0x4C, request_id, 0x24);
             out.u32s(o_body0, {0x09, reply_selector(reply_method), 0x04, 0x00, 0x10});
+
             return out.finish();
         }
 
-        std::vector<uint8_t> make_reverse_connection_port_id_reply(const uint32_t request_id, const uint16_t reply_method)
+        std::vector<uint8_t> make_reverse_connection_port_id_reply(
+            const uint32_t request_id,
+            const uint16_t reply_method
+        )
         {
             packet out(0x44, request_id, 0x1C);
             out.u32s(o_body0, {0x07, reply_selector(reply_method), 0x10});
             out.guid(0x34, guid_generated_identity);
+
             return out.finish();
         }
 
-        std::vector<uint8_t> make_pending_conversation_client_reply(const uint32_t request_id, const uint16_t reply_method)
+        std::vector<uint8_t> make_pending_conversation_client_reply(
+            const uint32_t request_id,
+            const uint16_t reply_method
+        )
         {
             packet out(0x38, request_id, 0x10);
             out.u32s(o_body0, {0x04, reply_selector(reply_method), 0x04, 0x00});
+
             return out.finish();
         }
 
@@ -375,52 +413,78 @@ namespace sogen
         {
             if (input_system_conversation)
             {
-                out.u32s(0x3C, {0x23, 0x08, 0xF6, 0x00, 0x10, 0x03, 0x03, 0x02, 0x00, 0x38, 0x6C4, 0x8A8, 0x00200004, 0x8000});
+                out.u32s(
+                    0x3C, {0x23, 0x08, 0xF6, 0x00, 0x10, 0x03, 0x03, 0x02, 0x00, 0x38, 0x6C4, 0x8A8, 0x00200004, 0x8000}
+                );
+
                 out.guid(0x7C, guid_input_system_conversation);
                 out.u32s(0x8C, {0x00200005, 0x8000, 0x01, 0x280});
+
                 return;
             }
 
-            out.u32s(0x3C, {0x0A, 0x08, 0xF5, 0x00, 0x10, 0x05, 0x03, 0x01, 0x00, 0x38, 0x6C4, 0x8A8, 0x00200010, 0x8000});
+            out.u32s(
+                0x3C, {0x0A, 0x08, 0xF5, 0x00, 0x10, 0x05, 0x03, 0x01, 0x00, 0x38, 0x6C4, 0x8A8, 0x00200010, 0x8000}
+            );
+
             out.guid(0x7C, guid_input_delivery);
             out.u32s(0x8C, {0x00200011, 0x8000, 0x01, 0x280});
         }
 
-        std::vector<uint8_t> make_conversation_client_reply(windows_emulator& win_emu, const lpc_request_context& c, const request& req,
-                                                            const uint16_t reply_method, const bool windows_10)
+        std::vector<uint8_t> make_conversation_client_reply(
+            windows_emulator& win_emu,
+            const lpc_request_context& c,
+            const request& req,
+            const uint16_t reply_method,
+            const bool windows_10
+        )
         {
             packet out(0x9C, req.id, 0x74);
             out.u32s(o_body0, {0x1D, reply_selector(reply_method), 0x04, 0x00, 0x04});
-            const auto name = read_conversation_name(win_emu, c);
-            append_conversation_client_payload(out, canonical_conversation_name(name) == input_system_conversation_name);
 
-            // The peer's RoutingInfo names its partition on Windows 10, where MessageSessionCommon::CreateConnection compares it
-            // with the registered thread's, and its registrar client on Windows 11 24H2.
+            const auto name = read_conversation_name(win_emu, c);
+
+            append_conversation_client_payload(
+                out, canonical_conversation_name(name) == input_system_conversation_name
+            );
+
+            // The peer's RoutingInfo names its partition on Windows 10, where MessageSessionCommon::CreateConnection
+            // compares it with the registered thread's, and its registrar client on Windows 11 24H2.
             const auto peer_routing_id = windows_10 ? k_host_partition_id : k_input_host_client_id;
             out.bytes(o_conversation_peer_routing_id, &peer_routing_id, sizeof(peer_routing_id));
+
             return out.finish();
         }
 
-        std::vector<uint8_t> make_prepare_connection_reply(windows_emulator& win_emu, const lpc_request_context& c, const request& req,
-                                                           const uint16_t reply_method, const bool windows_10)
+        std::vector<uint8_t> make_prepare_connection_reply(
+            windows_emulator& win_emu,
+            const lpc_request_context& c,
+            const request& req,
+            const uint16_t reply_method,
+            const bool windows_10
+        )
         {
             std::array<uint8_t, 16> requested_guid{};
             win_emu.emu().read_memory(c.send_buffer + 0x4C, requested_guid.data(), requested_guid.size());
 
             const bool conversation_variant = guid_equal(requested_guid.data(), guid_input_system_conversation);
+
             const char16_t* name = conversation_variant
-                                       ? u"\\BaseNamedObjects\\[CoreUI]-PID(1732)-TID(2216) 1e7d5bf8-6dbd-4212-a1c5-59fe49dd3850"
-                                       : u"\\BaseNamedObjects\\[CoreUI]-PID(1732)-TID(2216) 7d079746-fc22-4da7-aa55-13c60d9136b0";
+                ? u"\\BaseNamedObjects\\[CoreUI]-PID(1732)-TID(2216) 1e7d5bf8-6dbd-4212-a1c5-59fe49dd3850"
+                : u"\\BaseNamedObjects\\[CoreUI]-PID(1732)-TID(2216) 7d079746-fc22-4da7-aa55-13c60d9136b0";
 
             const uint32_t tail_slot0 = conversation_variant ? 0x03 : 0x02;
             const uint32_t tail_slot1 = conversation_variant ? 0x4A : 0x49;
+
             const std::array<uint32_t, 25> tail = {
-                0x10,       0x00,   0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00,       0x00,       0x38,       0x00,   0x00,
-                0x00200000, 0x8000, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, tail_slot0, tail_slot1, 0x00200001, 0x8000,
+                0x10, 0x00, 0x00, 0x00,       0x00,       0x10,       0x00,   0x00, 0x00,
+                0x00, 0x38, 0x00, 0x00,       0x00200000, 0x8000,     0x00,   0x00, 0x00,
+                0x00, 0x00, 0x00, tail_slot0, tail_slot1, 0x00200001, 0x8000,
             };
 
             // Windows 11 24H2 put the partition's GUID before the port's; Windows 10's reply has only the port's.
             constexpr size_t partition_guid_parameter_words = 5;
+
             const auto parameters = std::span{tail}.subspan(windows_10 ? partition_guid_parameter_words : 0);
 
             const auto name_size = static_cast<uint32_t>(utf16z_size(name));
@@ -429,10 +493,22 @@ namespace sogen
             const auto call_size = data_size - o_body0;
 
             packet out(data_size, req.id, call_size);
-            out.u32s(o_body0, {call_size / static_cast<uint32_t>(sizeof(uint32_t)), reply_selector(reply_method), 0x04, 0x00, name_size});
+
+            out.u32s(
+                o_body0,
+                {
+                    call_size / static_cast<uint32_t>(sizeof(uint32_t)),
+                    reply_selector(reply_method),
+                    0x04,
+                    0x00,
+                    name_size,
+                }
+            );
+
             out.utf16z(0x3C, name);
 
             auto tail_offset = 0x3C + name_size;
+
             for (const auto value : parameters)
             {
                 out.u32(tail_offset, value);
@@ -448,7 +524,10 @@ namespace sogen
             {
                 if (c.send_buffer_length < k_min_request_size)
                 {
-                    win_emu.log.error("CoreMessagingRegistrar request too small: 0x%X\n", static_cast<uint32_t>(c.send_buffer_length));
+                    win_emu.log.error(
+                        "CoreMessagingRegistrar request too small: 0x%X\n", static_cast<uint32_t>(c.send_buffer_length)
+                    );
+
                     return STATUS_INVALID_PARAMETER;
                 }
 
@@ -456,18 +535,29 @@ namespace sogen
 
                 if (!req.common_shape())
                 {
-                    win_emu.log.error("Unsupported CoreMessagingRegistrar common shape: kind=0x%X flags=0x%X\n", req.kind, req.flags);
+                    win_emu.log.error(
+                        "Unsupported CoreMessagingRegistrar common shape: kind=0x%X flags=0x%X\n", req.kind, req.flags
+                    );
+
                     return STATUS_NOT_SUPPORTED;
                 }
 
                 if (!req.has_body())
                 {
-                    win_emu.log.error("Unsupported CoreMessagingRegistrar nested body: len=0x%X nested=0x%X body=[0x%X, 0x%X/0x%X]\n",
-                                      static_cast<uint32_t>(req.length), req.nested_size, req.body0, req.interface_id, req.method);
+                    win_emu.log.error(
+                        "Unsupported CoreMessagingRegistrar nested body: len=0x%X nested=0x%X body=[0x%X, 0x%X/0x%X]\n",
+                        static_cast<uint32_t>(req.length),
+                        req.nested_size,
+                        req.body0,
+                        req.interface_id,
+                        req.method
+                    );
+
                     return STATUS_NOT_SUPPORTED;
                 }
 
                 const bool windows_10 = uses_windows_10_registrar(win_emu);
+
                 if (const auto* method = find_method(win_emu, req))
                 {
                     switch (method->call)
@@ -477,6 +567,7 @@ namespace sogen
                         {
                             return {STATUS_SUCCESS, make_register_thread_reply(req.id, method->reply, windows_10)};
                         }
+
                         break;
 
                     case registrar_call::register_port:
@@ -484,13 +575,18 @@ namespace sogen
                         {
                             return {STATUS_SUCCESS, make_simple_reply(req.id, method->reply)};
                         }
+
                         break;
 
                     case registrar_call::register_conversation_client:
                         if (req.is_at_least(0x38, 0x60))
                         {
-                            return {STATUS_SUCCESS, make_conversation_client_reply(win_emu, c, req, method->reply, windows_10)};
+                            return {
+                                STATUS_SUCCESS,
+                                make_conversation_client_reply(win_emu, c, req, method->reply, windows_10),
+                            };
                         }
+
                         break;
 
                     case registrar_call::get_extended_information:
@@ -498,13 +594,18 @@ namespace sogen
                         {
                             return {STATUS_SUCCESS, make_extended_information_reply(req.id, method->reply)};
                         }
+
                         break;
 
                     case registrar_call::prepare_connection:
                         if (req.is_at_least(0x44, 0x6C))
                         {
-                            return {STATUS_SUCCESS, make_prepare_connection_reply(win_emu, c, req, method->reply, windows_10)};
+                            return {
+                                STATUS_SUCCESS,
+                                make_prepare_connection_reply(win_emu, c, req, method->reply, windows_10),
+                            };
                         }
+
                         break;
 
                     case registrar_call::get_or_create_reverse_connection_port_id:
@@ -512,6 +613,7 @@ namespace sogen
                         {
                             return {STATUS_SUCCESS, make_reverse_connection_port_id_reply(req.id, method->reply)};
                         }
+
                         break;
 
                     case registrar_call::register_pending_conversation_client_for_server:
@@ -519,6 +621,7 @@ namespace sogen
                         {
                             return {STATUS_SUCCESS, make_pending_conversation_client_reply(req.id, method->reply)};
                         }
+
                         break;
 
                     case registrar_call::unregister_port:
@@ -526,14 +629,24 @@ namespace sogen
                         {
                             return {STATUS_SUCCESS, make_simple_reply(req.id, method->reply)};
                         }
+
                         break;
                     }
                 }
 
-                win_emu.log.error("Unsupported CoreMessagingRegistrar request: len=0x%X kind=0x%X id=0x%X flags=0x%X "
-                                  "nested=0x%X body=[0x%X, 0x%X/0x%X]\n",
-                                  static_cast<uint32_t>(req.length), req.kind, req.id, req.flags, req.nested_size, req.body0,
-                                  req.interface_id, req.method);
+                win_emu.log.error(
+                    "Unsupported CoreMessagingRegistrar request: len=0x%X kind=0x%X id=0x%X flags=0x%X nested=0x%X "
+                    "body=[0x%X, 0x%X/0x%X]\n",
+                    static_cast<uint32_t>(req.length),
+                    req.kind,
+                    req.id,
+                    req.flags,
+                    req.nested_size,
+                    req.body0,
+                    req.interface_id,
+                    req.method
+                );
+
                 return STATUS_NOT_SUPPORTED;
             }
         };

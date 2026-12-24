@@ -69,6 +69,7 @@ namespace sogen
         lparam lParam;
         DWORD time{};
         POINT pt{};
+
 #ifdef _MAC
         DWORD lPrivate{};
 #endif
@@ -219,9 +220,11 @@ namespace sogen
         EMU_LOGFONTW lfSmCaptionFont;
         LONG iMenuWidth;
         LONG iMenuHeight;
+
         EMU_LOGFONTW lfMenuFont;
         EMU_LOGFONTW lfStatusFont;
         EMU_LOGFONTW lfMessageFont;
+
         LONG iPaddedBorderWidth;
     };
 
@@ -309,12 +312,14 @@ namespace sogen
     {
         UINT cbSize;
         DWORD dwFlags;
+
         DWORD iFSTextEffect;
         DWORD iFSTextEffectMSec;
         DWORD iFSTextEffectColorBits;
         DWORD iFSGrafEffect;
         DWORD iFSGrafEffectMSec;
         DWORD iFSGrafEffectColor;
+
         DWORD iWindowsEffect;
         DWORD iWindowsEffectMSec;
         pointer lpszWindowsEffectDLL;
@@ -880,8 +885,11 @@ namespace sogen
         EMULATOR_CAST(uint32_t, DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY) outputTechnology;
         EMULATOR_CAST(uint32_t, DISPLAYCONFIG_ROTATION) rotation;
         EMULATOR_CAST(uint32_t, DISPLAYCONFIG_SCALING) scaling;
+
         DISPLAYCONFIG_RATIONAL refreshRate;
+
         EMULATOR_CAST(uint32_t, DISPLAYCONFIG_SCANLINE_ORDERING) scanLineOrdering;
+
         BOOL targetAvailable;
         UINT32 statusFlags;
     };
@@ -985,8 +993,10 @@ namespace sogen
     struct EMU_DISPLAYCONFIG_TARGET_DEVICE_NAME
     {
         EMU_DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+
         EMULATOR_CAST(uint32_t, DISPLAYCONFIG_TARGET_DEVICE_NAME_FLAGS) flags;
         EMULATOR_CAST(uint32_t, DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY) outputTechnology;
+
         UINT16 edidManufactureId;
         UINT16 edidProductCodeId;
         UINT32 connectorInstance;
@@ -1019,6 +1029,7 @@ namespace sogen
         } u;
 
         EMULATOR_CAST(uint32_t, DISPLAYCONFIG_COLOR_ENCODING) colorEncoding;
+
         UINT32 bitsPerColorChannel;
     };
 

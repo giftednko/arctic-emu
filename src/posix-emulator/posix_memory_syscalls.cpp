@@ -23,6 +23,7 @@ namespace sogen
         std::optional<size_t> page_rounded_length(const uint64_t length)
         {
             const auto rounded = page_align_up(length);
+
             if (rounded < length)
             {
                 return std::nullopt;
@@ -37,16 +38,24 @@ namespace sogen
         }
 
         // Pages past the end of the file stay zero, as the fresh mapping already is.
-        void copy_file_to_memory(posix_memory_manager& memory, const posix_fd& file, const uint64_t offset, const uint64_t address,
-                                 const size_t length)
+        void copy_file_to_memory(
+            posix_memory_manager& memory,
+            const posix_fd& file,
+            const uint64_t offset,
+            const uint64_t address,
+            const size_t length
+        )
         {
             std::vector<std::byte> chunk(std::min(length, FILE_COPY_CHUNK_SIZE));
             size_t copied = 0;
+
             while (copied < length)
             {
                 const auto chunk_size = std::min(chunk.size(), length - copied);
                 const auto read = file.read_at(offset + copied, std::span{chunk}.first(chunk_size));
+
                 memory.write_memory(address + copied, chunk.data(), read);
+
                 if (read < chunk_size)
                 {
                     return;
@@ -72,6 +81,7 @@ namespace sogen
                 }
 
                 return request.address;
+
             case posix_map_placement::fixed:
                 if (!memory.replace_memory(request.address, length, memory_permission::read_write))
                 {
@@ -79,11 +89,13 @@ namespace sogen
                 }
 
                 return request.address;
+
             case posix_map_placement::hint:
                 break;
             }
 
             const auto address = memory.allocate_memory(length, memory_permission::read_write, request.address);
+
             if (address == 0)
             {
                 return posix_errno::enomem;
@@ -115,17 +127,23 @@ namespace sogen
         return permission;
     }
 
-    posix_result posix_mmap(posix_memory_manager& memory, const posix_fd_table& fds, const posix_map_request& request,
-                            const posix_errno oversized_length_error)
+    posix_result posix_mmap(
+        posix_memory_manager& memory,
+        const posix_fd_table& fds,
+        const posix_map_request& request,
+        const posix_errno oversized_length_error
+    )
     {
         const auto is_fixed = request.placement != posix_map_placement::hint;
-        if (request.length == 0 || !is_page_aligned(request.offset) ||
-            (is_fixed && (request.address == 0 || !is_page_aligned(request.address))))
+
+        if (request.length == 0 || !is_page_aligned(request.offset)
+            || (is_fixed && (request.address == 0 || !is_page_aligned(request.address))))
         {
             return posix_errno::einval;
         }
 
         const auto* file = request.fd ? fds.get(*request.fd) : nullptr;
+
         if (request.fd && !file)
         {
             return posix_errno::ebadf;
@@ -137,30 +155,35 @@ namespace sogen
         }
 
         const auto rounded_length = page_rounded_length(request.length);
+
         if (!rounded_length)
         {
             return oversized_length_error;
         }
 
         const auto length = *rounded_length;
+
         if (length > memory.get_max_mmap_end())
         {
             return posix_errno::enomem;
         }
 
         const auto mapped = map_region(memory, request, length);
+
         if (std::holds_alternative<posix_errno>(mapped))
         {
             return mapped;
         }
 
         const auto address = std::get<uint64_t>(mapped);
+
         if (file)
         {
             copy_file_to_memory(memory, *file, request.offset, address, length);
         }
 
         memory.protect_memory(address, length, posix_memory_permission(request.protection));
+
         return address;
     }
 
@@ -168,17 +191,25 @@ namespace sogen
     posix_result posix_munmap(posix_memory_manager& memory, const uint64_t address, const uint64_t length)
     {
         const auto rounded_length = page_rounded_length(length);
-        if (length == 0 || !rounded_length || !is_page_aligned(address) || address > std::numeric_limits<uint64_t>::max() - *rounded_length)
+
+        if (length == 0 || !rounded_length || !is_page_aligned(address)
+            || address > std::numeric_limits<uint64_t>::max() - *rounded_length)
         {
             return posix_errno::einval;
         }
 
         memory.release_memory(address, *rounded_length);
+
         return uint64_t{0};
     }
 
-    posix_result posix_mprotect(posix_memory_manager& memory, const uint64_t address, const uint64_t length, const uint64_t protection,
-                                const posix_errno oversized_length_error)
+    posix_result posix_mprotect(
+        posix_memory_manager& memory,
+        const uint64_t address,
+        const uint64_t length,
+        const uint64_t protection,
+        const posix_errno oversized_length_error
+    )
     {
         if (length == 0 || !is_page_aligned(address))
         {
@@ -186,6 +217,7 @@ namespace sogen
         }
 
         const auto rounded_length = page_rounded_length(length);
+
         if (!rounded_length)
         {
             return oversized_length_error;

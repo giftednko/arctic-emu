@@ -16,9 +16,10 @@
 
 namespace sogen::uefi
 {
-    // The machine's side of the network as the firmware's own protocols have it: IPv4 over one card, with datagrams, with
-    // connections it opens, and with the questions for an address of its own and for those of names. It has no clock and no
-    // card: it is told the time in nanoseconds with everything it is asked to do, and gives its frames away.
+    // The machine's side of the network as the firmware's own protocols have it: IPv4 over one card, with datagrams,
+    // with connections it opens, and with the questions for an address of its own and for those of names. It has no
+    // clock and no card: it is told the time in nanoseconds with everything it is asked to do, and gives its frames
+    // away.
     class ip_stack
     {
       public:
@@ -55,7 +56,8 @@ namespace sogen::uefi
             }
         };
 
-        // A port of the machine: what came to it, and the message that its last datagram could not be delivered, as ICMP has it.
+        // A port of the machine: what came to it, and the message that its last datagram could not be delivered, as
+        // ICMP has it.
         struct port
         {
             std::deque<datagram> came{};
@@ -91,6 +93,7 @@ namespace sogen::uefi
             uint32_t server{};
             uint32_t seconds{};
             settings offered{};
+
             // The options a client adds to its questions, each with its number and its length.
             std::vector<uint8_t> further_options{};
             std::vector<uint8_t> question{};
@@ -101,10 +104,23 @@ namespace sogen::uefi
                 requires(std::same_as<std::remove_const_t<T>, lease>)
             friend auto fields_of(T& value)
             {
-                auto& [how, waits_for, transaction, tries, again_at, server, seconds, offered, further_options, question, offer,
-                       confirmation] = value;
-                return std::tie(how, waits_for, transaction, tries, again_at, server, seconds, offered, further_options, question, offer,
-                                confirmation);
+                auto& [how, waits_for, transaction, tries, again_at, server, seconds, offered, further_options, question, offer, confirmation] =
+                    value;
+
+                return std::tie(
+                    how,
+                    waits_for,
+                    transaction,
+                    tries,
+                    again_at,
+                    server,
+                    seconds,
+                    offered,
+                    further_options,
+                    question,
+                    offer,
+                    confirmation
+                );
             }
         };
 
@@ -116,6 +132,7 @@ namespace sogen::uefi
             uint32_t tries{};
             uint64_t again_at{};
             std::vector<uint32_t> addresses{};
+
             // Who is asked, one after the other.
             std::vector<uint32_t> servers{};
 
@@ -152,12 +169,14 @@ namespace sogen::uefi
             uint32_t peers_largest_segment{};
             uint32_t tries{};
             uint64_t again_at{};
-            // What is to be sent and not confirmed, from first_unconfirmed on, and how much of it went out. The end of what
-            // this side has to say counts as one more.
+
+            // What is to be sent and not confirmed, from first_unconfirmed on, and how much of it went out. The end of
+            // what this side has to say counts as one more.
             std::vector<uint8_t> unconfirmed{};
             uint32_t sent{};
             bool finishing{};
             bool finished{};
+
             // What came and was not taken yet.
             std::vector<uint8_t> received{};
 
@@ -165,10 +184,26 @@ namespace sogen::uefi
                 requires(std::same_as<std::remove_const_t<T>, connection>)
             friend auto fields_of(T& value)
             {
-                auto& [address, port, own_port, state, next_wanted, first_unconfirmed, window, peers_largest_segment, tries, again_at,
-                       unconfirmed, sent, finishing, finished, received] = value;
-                return std::tie(address, port, own_port, state, next_wanted, first_unconfirmed, window, peers_largest_segment, tries,
-                                again_at, unconfirmed, sent, finishing, finished, received);
+                auto& [address, port, own_port, state, next_wanted, first_unconfirmed, window, peers_largest_segment, tries, again_at, unconfirmed, sent, finishing, finished, received] =
+                    value;
+
+                return std::tie(
+                    address,
+                    port,
+                    own_port,
+                    state,
+                    next_wanted,
+                    first_unconfirmed,
+                    window,
+                    peers_largest_segment,
+                    tries,
+                    again_at,
+                    unconfirmed,
+                    sent,
+                    finishing,
+                    finished,
+                    received
+                );
             }
         };
 
@@ -228,6 +263,7 @@ namespace sogen::uefi
         }
 
         void take(std::span<const uint8_t> frame, uint64_t now);
+
         // When something is to be asked again or given up, and the time for it.
         std::optional<uint64_t> next_event() const;
         void service(uint64_t now);
@@ -235,8 +271,10 @@ namespace sogen::uefi
         // The card of a neighbour; the question for it goes out where it is not known.
         std::optional<hardware_address> card_of(uint32_t address, uint64_t now);
         bool gave_up(uint32_t address) const;
+
         // The neighbour a packet for an address goes to.
         uint32_t next_hop(uint32_t address) const;
+
         // Packets are kept until the card of a neighbour is known.
         bool waits_for(uint32_t neighbour) const;
 
@@ -264,9 +302,10 @@ namespace sogen::uefi
             this->questions_.erase(id);
         }
 
-        // A port of the machine that datagrams are kept for: the one that is asked for, or 0 for any that is free. Nothing
-        // where it is taken.
+        // A port of the machine that datagrams are kept for: the one that is asked for, or 0 for any that is free.
+        // Nothing where it is taken.
         std::optional<uint16_t> open_port(uint16_t number);
+
         // What comes to a port that is not open is kept at this one, where that is open.
         static constexpr uint16_t every_port = 0;
 
@@ -289,6 +328,7 @@ namespace sogen::uefi
         connection* find_connection(uint32_t id);
         void send(uint32_t id, std::span<const uint8_t> data, uint64_t now);
         std::vector<uint8_t> receive(uint32_t id, size_t most, uint64_t now);
+
         // This side has nothing more to say.
         void finish(uint32_t id, uint64_t now);
         void abort(uint32_t id, uint64_t now);

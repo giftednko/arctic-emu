@@ -24,6 +24,7 @@ namespace sogen
             }
 
             first.thread->unlink_object_wait();
+
             return true;
         }
     }
@@ -37,6 +38,7 @@ namespace sogen
         : entries_(std::move(obj.entries_))
     {
         obj.entries_.clear();
+
         for (const auto& e : this->entries_)
         {
             point_thread_link(e, this);
@@ -50,6 +52,7 @@ namespace sogen
             this->clear();
             this->entries_ = std::move(obj.entries_);
             obj.entries_.clear();
+
             for (const auto& e : this->entries_)
             {
                 point_thread_link(e, this);
@@ -100,8 +103,11 @@ namespace sogen
     object_wait_list::entry object_wait_list::take_front()
     {
         const auto first = this->entries_.front();
+
         this->entries_.erase(this->entries_.begin());
-        if (first.thread && first.index < first.thread->await_object_lists.size() && first.thread->await_object_lists[first.index] == this)
+
+        if (first.thread && first.index < first.thread->await_object_lists.size()
+            && first.thread->await_object_lists[first.index] == this)
         {
             first.thread->await_object_lists[first.index] = nullptr;
         }
@@ -112,6 +118,7 @@ namespace sogen
     void object_wait_list::serialize(utils::buffer_serializer& buffer) const
     {
         buffer.write(static_cast<uint64_t>(this->entries_.size()));
+
         for (const auto& e : this->entries_)
         {
             buffer.write(e.thread_id);
@@ -124,6 +131,7 @@ namespace sogen
         this->clear();
 
         const auto count = buffer.read<uint64_t>();
+
         for (uint64_t i = 0; i < count; ++i)
         {
             entry e{};
@@ -141,6 +149,7 @@ namespace sogen
         for (auto e : this->entries_)
         {
             auto* thread = process.find_thread_by_id(e.thread_id);
+
             if (!thread || e.index >= thread->await_objects.size())
             {
                 continue;
@@ -167,9 +176,11 @@ namespace sogen
         }
 
         size_t readied = 0;
+
         while (e.is_signaled() && !e.waiters.empty())
         {
             const auto first = e.waiters.take_front();
+
             if (!first.thread)
             {
                 continue;
@@ -201,15 +212,18 @@ namespace sogen
         }
 
         size_t readied = 0;
+
         while (s.current_count > 0 && !s.waiters.empty())
         {
             const auto first = s.waiters.take_front();
+
             if (!first.thread)
             {
                 continue;
             }
 
             ++readied;
+
             if (nudge_if_waiting_for_more(first))
             {
                 continue;
@@ -225,15 +239,18 @@ namespace sogen
     size_t hand_over_mutant(mutant& m, const uint32_t process_id)
     {
         size_t readied = 0;
+
         while (!m.is_locked() && !m.waiters.empty())
         {
             const auto first = m.waiters.take_front();
+
             if (!first.thread)
             {
                 continue;
             }
 
             ++readied;
+
             if (nudge_if_waiting_for_more(first))
             {
                 continue;

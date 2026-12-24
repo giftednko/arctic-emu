@@ -19,14 +19,17 @@ namespace sogen::android
             while (!data.empty())
             {
                 const auto written = ::write(descriptor, data.data(), data.size());
+
                 if (written < 0 && errno == EINTR)
                 {
                     continue;
                 }
+
                 if (written <= 0)
                 {
                     return;
                 }
+
                 data.remove_prefix(static_cast<size_t>(written));
             }
         }
@@ -34,19 +37,23 @@ namespace sogen::android
         int open_master()
         {
             const auto master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+
             if (master < 0)
             {
                 throw std::runtime_error("Failed to open a pseudo-terminal");
             }
 
             std::array<char, 128> slave_name{};
-            if (grantpt(master) != 0 || unlockpt(master) != 0 || ptsname_r(master, slave_name.data(), slave_name.size()) != 0)
+
+            if (grantpt(master) != 0 || unlockpt(master) != 0
+                || ptsname_r(master, slave_name.data(), slave_name.size()) != 0)
             {
                 ::close(master);
                 throw std::runtime_error("Failed to set up the pseudo-terminal");
             }
 
             const auto slave = ::open(slave_name.data(), O_RDWR | O_NOCTTY);
+
             if (slave < 0)
             {
                 ::close(master);
@@ -56,6 +63,7 @@ namespace sogen::android
             ::dup2(slave, STDIN_FILENO);
             ::dup2(slave, STDOUT_FILENO);
             ::close(slave);
+
             return master;
         }
     }
@@ -65,6 +73,7 @@ namespace sogen::android
           handler_(std::move(handler))
     {
         std::array<int, 2> stop{};
+
         if (::pipe2(stop.data(), O_CLOEXEC) != 0)
         {
             ::close(this->master_);
@@ -105,6 +114,7 @@ namespace sogen::android
     void pseudo_terminal::read_output() const
     {
         std::array<char, 4096> buffer{};
+
         for (;;)
         {
             std::array descriptors{
@@ -118,6 +128,7 @@ namespace sogen::android
                 {
                     continue;
                 }
+
                 return;
             }
 
@@ -127,10 +138,12 @@ namespace sogen::android
             }
 
             const auto bytes_read = ::read(this->master_, buffer.data(), buffer.size());
+
             if (bytes_read < 0 && errno == EINTR)
             {
                 continue;
             }
+
             if (bytes_read <= 0)
             {
                 return;

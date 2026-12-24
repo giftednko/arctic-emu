@@ -14,8 +14,8 @@ namespace sogen
 
     bool procfs::is_procfs_path(const std::string_view path)
     {
-        return path.starts_with("/proc/self/") || path == "/proc/self" || path.starts_with("/proc/sys/") ||
-               path.starts_with("/proc/thread-self/");
+        return path.starts_with("/proc/self/") || path == "/proc/self" || path.starts_with("/proc/sys/")
+            || path.starts_with("/proc/thread-self/");
     }
 
     bool procfs::is_procfs_symlink(const std::string_view path)
@@ -48,26 +48,32 @@ namespace sogen
         {
             return procfs::generate_maps(emu);
         }
+
         if (effective_path == "/proc/self/cmdline")
         {
             return procfs::generate_cmdline(emu);
         }
+
         if (effective_path == "/proc/self/environ")
         {
             return procfs::generate_environ(emu);
         }
+
         if (effective_path == "/proc/self/status")
         {
             return procfs::generate_status(emu);
         }
+
         if (effective_path == "/proc/self/auxv")
         {
             return procfs::generate_auxv(emu);
         }
+
         if (effective_path == "/proc/self/stat")
         {
             return procfs::generate_proc_stat(emu);
         }
+
         if (effective_path == "/proc/sys/kernel/osrelease")
         {
             return procfs::generate_osrelease();
@@ -95,6 +101,7 @@ namespace sogen
             const std::string fd_string(fd_str);
             char* end = nullptr;
             const auto fd_num = static_cast<int>(strtol(fd_string.c_str(), &end, 10));
+
             if (end && *end == '\0')
             {
                 if (const auto* fd_entry = emu.process.fds.get(fd_num))
@@ -103,6 +110,7 @@ namespace sogen
                     {
                         return posix_file_system::normalize_guest_path_string(fd_entry->guest_path);
                     }
+
                     if (!fd_entry->host_path.empty())
                     {
                         return fd_entry->host_path;
@@ -114,10 +122,13 @@ namespace sogen
                     case fd_type::pipe_read:
                     case fd_type::pipe_write:
                         return "pipe:[" + std::to_string(fd_num) + "]";
+
                     case fd_type::socket:
                         return "socket:[" + std::to_string(fd_num) + "]";
+
                     case fd_type::eventfd:
                         return "anon_inode:[eventfd]";
+
                     default:
                         return "/dev/fd/" + std::to_string(fd_num);
                     }
@@ -142,6 +153,7 @@ namespace sogen
             st.st_size = 0;
             st.st_blksize = 1024;
             st.st_ino = static_cast<uint64_t>(std::hash<std::string_view>{}(path));
+
             return true;
         }
 
@@ -155,11 +167,13 @@ namespace sogen
             st.st_size = 0;
             st.st_blksize = 1024;
             st.st_ino = static_cast<uint64_t>(std::hash<std::string_view>{}(path));
+
             return true;
         }
 
         // Regular files (readable)
         auto content = procfs::generate_content(emu, path);
+
         if (content)
         {
             st.st_mode = 0100444; // S_IFREG | 0444
@@ -170,6 +184,7 @@ namespace sogen
             st.st_blksize = 1024;
             st.st_blocks = static_cast<int64_t>((content->size() + 511) / 512);
             st.st_ino = static_cast<uint64_t>(std::hash<std::string_view>{}(path));
+
             return true;
         }
 
@@ -189,22 +204,27 @@ namespace sogen
 
             // Decode permissions
             char perms[5] = "----";
+
             if ((region.permissions & memory_permission::read) != memory_permission::none)
             {
                 perms[0] = 'r';
             }
+
             if ((region.permissions & memory_permission::write) != memory_permission::none)
             {
                 perms[1] = 'w';
             }
+
             if ((region.permissions & memory_permission::exec) != memory_permission::none)
             {
                 perms[2] = 'x';
             }
+
             perms[3] = 'p'; // private mapping
 
             // Try to find a module at this address
             std::string pathname;
+
             for (const auto& [mod_base, mod] : emu.mod_manager.get_modules())
             {
                 if (addr >= mod.image_base && addr < mod.image_base + mod.size_of_image)
@@ -225,18 +245,30 @@ namespace sogen
                 {
                     pathname = "[heap]";
                 }
-                else if (emu.vdso.get_base() != 0 && addr >= emu.vdso.get_base() && addr < emu.vdso.get_base() + emu.vdso.get_size())
+                else if (
+                    emu.vdso.get_base() != 0 && addr >= emu.vdso.get_base()
+                    && addr < emu.vdso.get_base() + emu.vdso.get_size()
+                )
                 {
                     pathname = "[vdso]";
                 }
             }
 
             char line[256];
-            snprintf(line, sizeof(line), "%012" PRIx64 "-%012" PRIx64 " %s %08x %02x:%02x %-10u %s\n", addr, end, perms,
-                     0,    // offset
-                     0, 0, // dev major:minor
-                     0,    // inode
-                     pathname.c_str());
+
+            snprintf(
+                line,
+                sizeof(line),
+                "%012" PRIx64 "-%012" PRIx64 " %s %08x %02x:%02x %-10u %s\n",
+                addr,
+                end,
+                perms,
+                0, // offset
+                0,
+                0, // dev major:minor
+                0, // inode
+                pathname.c_str()
+            );
 
             result += line;
         }
@@ -248,11 +280,13 @@ namespace sogen
     {
         // /proc/self/cmdline: null-separated argv
         std::string result;
+
         for (const auto& arg : emu.process.argv)
         {
             result += arg;
             result += '\0';
         }
+
         return result;
     }
 
@@ -260,11 +294,13 @@ namespace sogen
     {
         // /proc/self/environ: null-separated envp
         std::string result;
+
         for (const auto& env : emu.process.envp)
         {
             result += env;
             result += '\0';
         }
+
         return result;
     }
 
@@ -276,6 +312,7 @@ namespace sogen
         // Name
         const auto& exe_path = emu.mod_manager.get_executable_path();
         auto name = exe_path.filename().string();
+
         if (name.size() > 15)
         {
             name = name.substr(0, 15);
@@ -289,16 +326,20 @@ namespace sogen
         result += "Pid:\t" + std::to_string(emu.process.pid) + "\n";
         result += "PPid:\t" + std::to_string(emu.process.ppid) + "\n";
         result += "TracerPid:\t0\n";
-        result += "Uid:\t" + std::to_string(emu.process.uid) + "\t" + std::to_string(emu.process.euid) + "\t" +
-                  std::to_string(emu.process.uid) + "\t" + std::to_string(emu.process.uid) + "\n";
-        result += "Gid:\t" + std::to_string(emu.process.gid) + "\t" + std::to_string(emu.process.egid) + "\t" +
-                  std::to_string(emu.process.gid) + "\t" + std::to_string(emu.process.gid) + "\n";
+
+        result += "Uid:\t" + std::to_string(emu.process.uid) + "\t" + std::to_string(emu.process.euid) + "\t"
+            + std::to_string(emu.process.uid) + "\t" + std::to_string(emu.process.uid) + "\n";
+
+        result += "Gid:\t" + std::to_string(emu.process.gid) + "\t" + std::to_string(emu.process.egid) + "\t"
+            + std::to_string(emu.process.gid) + "\t" + std::to_string(emu.process.gid) + "\n";
+
         result += "FDSize:\t64\n";
         result += "Groups:\t" + std::to_string(emu.process.gid) + "\n";
 
         // VmSize: estimate from mapped regions
         uint64_t vm_size = 0;
         uint64_t vm_rss = 0;
+
         for (const auto& [addr, region] : emu.memory.get_mapped_regions())
         {
             vm_size += region.length;
@@ -319,6 +360,7 @@ namespace sogen
 
         // Signal mask from active thread
         uint64_t sig_mask = 0;
+
         if (emu.process.active_thread)
         {
             sig_mask = emu.process.active_thread->signal_mask;
@@ -326,6 +368,7 @@ namespace sogen
 
         char mask_buf[32];
         snprintf(mask_buf, sizeof(mask_buf), "%016" PRIx64, sig_mask);
+
         result += "SigBlk:\t";
         result += mask_buf;
         result += "\n";
@@ -346,7 +389,9 @@ namespace sogen
         std::string result;
         result.reserve(emu.process.auxv.size() * sizeof(uint64_t) * 2);
 
-        const auto append_u64 = [&result](const uint64_t value) { result.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
+        const auto append_u64 = [&result](const uint64_t value) {
+            result.append(reinterpret_cast<const char*>(&value), sizeof(value));
+        };
 
         for (const auto& entry : emu.process.auxv)
         {
@@ -371,15 +416,20 @@ namespace sogen
         auto comm = exe_path.filename().string();
 
         char buf[512];
-        snprintf(buf, sizeof(buf),
-                 "%u (%s) R %u %u %u 0 -1 0 0 0 0 0 0 0 0 0 0 %zu 0 0 %" PRIu64 " 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-                 emu.process.pid,                  // pid
-                 comm.c_str(),                     // comm
-                 emu.process.ppid,                 // ppid
-                 emu.process.pid,                  // pgrp
-                 emu.process.pid,                  // session
-                 emu.process.threads.size(),       // num_threads
-                 emu.get_executed_instructions()); // vsize (repurpose)
+
+        snprintf(
+            buf,
+            sizeof(buf),
+            "%u (%s) R %u %u %u 0 -1 0 0 0 0 0 0 0 0 0 0 %zu 0 0 %" PRIu64
+            " 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+            emu.process.pid,            // pid
+            comm.c_str(),               // comm
+            emu.process.ppid,           // ppid
+            emu.process.pid,            // pgrp
+            emu.process.pid,            // session
+            emu.process.threads.size(), // num_threads
+            emu.get_executed_instructions()
+        ); // vsize (repurpose)
 
         return buf;
     }

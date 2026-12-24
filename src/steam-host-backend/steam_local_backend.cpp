@@ -21,9 +21,11 @@
 #include "steam_host_backend.h"
 
 #include "steam_tags.generated.hxx"
+
 #define SOGEN_STEAM_DECL_METADATA(tag)                                       \
     extern "C" uint32_t sogen_steam_method_count_##tag(const char* version); \
     extern "C" const char* sogen_steam_method_name_##tag(const char* version, uint32_t index);
+
 SOGEN_STEAM_TAGS(SOGEN_STEAM_DECL_METADATA)
 #undef SOGEN_STEAM_DECL_METADATA
 
@@ -62,19 +64,23 @@ namespace
     uint32_t read_u32(const std::vector<uint8_t>& bytes, const size_t offset)
     {
         uint32_t value{};
+
         for (size_t i = 0; i < 4; ++i)
         {
             value |= static_cast<uint32_t>(bytes[offset + i]) << (8 * i);
         }
+
         return value;
     }
 
     uint64_t read_u64(const std::vector<uint8_t>& bytes, const size_t offset)
     {
-        return static_cast<uint64_t>(read_u32(bytes, offset)) | (static_cast<uint64_t>(read_u32(bytes, offset + 4)) << 32);
+        return static_cast<uint64_t>(read_u32(bytes, offset))
+            | (static_cast<uint64_t>(read_u32(bytes, offset + 4)) << 32);
     }
 
     constexpr size_t ticket_steam_id_offset = 8;
+
     constexpr size_t ticket_app_id_offset = 16;
 
     // Keeps a ticket only when it is for the launch's account and app and its signed part lies inside it.
@@ -87,14 +93,17 @@ namespace
 
         std::vector<uint8_t> bytes(data, data + size);
         const auto signed_length = read_u32(bytes, 0);
+
         report("ownership ticket: %u bytes, signed length field %u", size, signed_length);
+
         if (signed_length < ticket_app_id_offset + 4 || signed_length >= size)
         {
             report("ownership ticket rejected: signed length outside the ticket");
             return {};
         }
 
-        if (read_u64(bytes, ticket_steam_id_offset) != g_launch.steam_id || read_u32(bytes, ticket_app_id_offset) != g_launch.app_id)
+        if (read_u64(bytes, ticket_steam_id_offset) != g_launch.steam_id
+            || read_u32(bytes, ticket_app_id_offset) != g_launch.app_id)
         {
             report("ownership ticket rejected: not for this account and app");
             return {};
@@ -107,12 +116,14 @@ namespace
     {
         va_list args;
         va_start(args, format);
+
 #ifdef __ANDROID__
         __android_log_vprint(ANDROID_LOG_INFO, "sogen-steam", format, args);
 #else
         std::vfprintf(stderr, format, args);
         std::fputc('\n', stderr);
 #endif
+
         va_end(args);
     }
 
@@ -120,17 +131,20 @@ namespace
     struct method_table
     {
         uint32_t count{};
+
         const char* (*name)(const char*, uint32_t){};
     };
 
     method_table find_method_table(const char* version)
     {
         method_table table{};
+
 #define SOGEN_STEAM_PICK_TABLE(tag)                                                              \
     if (const uint32_t methods = sogen_steam_method_count_##tag(version); methods > table.count) \
     {                                                                                            \
         table = {.count = methods, .name = &sogen_steam_method_name_##tag};                      \
     }
+
         SOGEN_STEAM_TAGS(SOGEN_STEAM_PICK_TABLE)
 #undef SOGEN_STEAM_PICK_TABLE
         return table;
@@ -148,6 +162,7 @@ namespace
     {
         const std::string name{version};
         const auto table = find_method_table(name.c_str());
+
         if (table.count == 0)
         {
             report("unknown interface %s", name.c_str());
@@ -170,6 +185,7 @@ namespace
 
         open_interface_record record{.version = name, .reported = std::vector<bool>(table.count)};
         record.method_names.reserve(table.count);
+
         for (uint32_t method = 0; method < table.count; ++method)
         {
             record.method_names.push_back(table.name(name.c_str(), method));
@@ -177,6 +193,7 @@ namespace
 
         const auto handle = g_next_handle++;
         g_interfaces.emplace(handle, std::move(record));
+
         return handle;
     }
 
@@ -215,6 +232,7 @@ namespace
         {
             // GetISteamUtils(pipe, version); every other getter takes (user, pipe, version).
             const auto handle_arguments = method == "GetISteamUtils" ? 1 : 2;
+
             for (int i = 0; i < handle_arguments; ++i)
             {
                 uint64_t ignored{};
@@ -222,6 +240,7 @@ namespace
             }
 
             ret = open_interface(in.get_cstr());
+
             return true;
         }
 
@@ -239,8 +258,9 @@ namespace
     // Per-frame calls that only pump input events Steam would deliver; there is nothing for them to do here.
     bool is_input_pump(const std::string& version, const std::string_view method)
     {
-        return method == "RunFrame" && (version.starts_with("SteamInput") || version.starts_with("SteamController") ||
-                                        version.starts_with("STEAMCONTROLLER_INTERFACE_VERSION") || version.starts_with("SteamUtils"));
+        return method == "RunFrame"
+            && (version.starts_with("SteamInput") || version.starts_with("SteamController")
+                || version.starts_with("STEAMCONTROLLER_INTERFACE_VERSION") || version.starts_with("SteamUtils"));
     }
 
     bool answer_apps_call(const std::string_view method, string_reply& reply)
@@ -337,39 +357,50 @@ extern "C" int sogen_steam_backend_init(void)
 extern "C" void sogen_steam_backend_start_session(const sogen_steam_launch_state* state)
 {
     std::lock_guard lock{g_mutex};
+
     g_interfaces.clear();
     g_next_handle = 1;
     g_launch = {};
+
     if (state && state->version >= 1)
     {
         g_launch.version = sogen_steam_launch_state_version;
         g_launch.app_id = state->app_id;
     }
+
     if (state && state->version >= 2)
     {
         g_launch.steam_id = state->steam_id;
     }
+
     if (state && state->version >= 3)
     {
         std::memcpy(g_launch.language, state->language, sizeof(g_launch.language));
         g_launch.language[sizeof(g_launch.language) - 1] = '\0';
     }
-    g_ticket = state && state->version >= 4 ? validate_ticket(state->ownership_ticket, state->ownership_ticket_size) : ownership_ticket{};
+
+    g_ticket = state && state->version >= 4 ? validate_ticket(state->ownership_ticket, state->ownership_ticket_size)
+                                            : ownership_ticket{};
+
     report("session for app %u", g_launch.app_id);
 }
 
 extern "C" void sogen_steam_backend_end_session(void)
 {
     std::lock_guard lock{g_mutex};
+
     g_interfaces.clear();
     g_next_handle = 1;
     g_launch = {};
+
     // A plain fill could be dropped as a dead store, since the bytes are released right after.
     volatile auto* ticket = g_ticket.bytes.data();
+
     for (size_t i = 0; i < g_ticket.bytes.size(); ++i)
     {
         ticket[i] = 0;
     }
+
     g_ticket = {};
 }
 
@@ -382,6 +413,7 @@ extern "C" uint64_t sogen_steam_backend_create_interface(const char* version)
 
     const std::string_view name{version, strnlen(version, 64)};
     std::lock_guard lock{g_mutex};
+
     if (!name.starts_with("SteamClient"))
     {
         report("refused root %.*s", static_cast<int>(name.size()), name.data());
@@ -394,16 +426,27 @@ extern "C" uint64_t sogen_steam_backend_create_interface(const char* version)
 extern "C" void sogen_steam_backend_release(uint64_t handle)
 {
     std::lock_guard lock{g_mutex};
+
     g_interfaces.erase(handle);
 }
 
-extern "C" int sogen_steam_backend_invoke(uint64_t handle, uint32_t method, const uint8_t* in, uint32_t in_len, uint8_t* out,
-                                          uint32_t out_cap, uint32_t* out_len, uint64_t* ret, uint32_t /*grants*/)
+extern "C" int sogen_steam_backend_invoke(
+    uint64_t handle,
+    uint32_t method,
+    const uint8_t* in,
+    uint32_t in_len,
+    uint8_t* out,
+    uint32_t out_cap,
+    uint32_t* out_len,
+    uint64_t* ret,
+    uint32_t /*grants*/
+)
 {
     if (out_len)
     {
         *out_len = 0;
     }
+
     if (ret)
     {
         *ret = 0;
@@ -411,6 +454,7 @@ extern "C" int sogen_steam_backend_invoke(uint64_t handle, uint32_t method, cons
 
     std::lock_guard lock{g_mutex};
     const auto entry = g_interfaces.find(handle);
+
     if (entry == g_interfaces.end())
     {
         return sh::steam_host_unknown_interface;
@@ -419,6 +463,7 @@ extern "C" int sogen_steam_backend_invoke(uint64_t handle, uint32_t method, cons
     auto& record = entry->second;
     const auto& version = record.version;
     const char* name = method < record.method_names.size() ? record.method_names[method] : nullptr;
+
     if (!name)
     {
         report("%s #%u: no such method", version.c_str(), method);
@@ -430,17 +475,20 @@ extern "C" int sogen_steam_backend_invoke(uint64_t handle, uint32_t method, cons
         return sh::steam_host_ok;
     }
 
-    if (version.starts_with("STEAMAPPTICKET_INTERFACE_VERSION") && std::string_view{name} == "GetAppOwnershipTicketData")
+    if (version.starts_with("STEAMAPPTICKET_INTERFACE_VERSION")
+        && std::string_view{name} == "GetAppOwnershipTicketData")
     {
         sh::steam_host_reader args{in, in + (in ? in_len : 0)};
         uint32_t app_id{};
         uint32_t capacity{};
+
         args.get_scalar(&app_id, sizeof(app_id));
         args.get_scalar(&capacity, sizeof(capacity));
 
         const auto& ticket = g_ticket.bytes;
         const bool fits = app_id == g_launch.app_id && !ticket.empty() && ticket.size() <= capacity;
         const auto ticket_size = static_cast<uint32_t>(ticket.size());
+
         const uint32_t offsets[] = {
             static_cast<uint32_t>(ticket_app_id_offset),
             static_cast<uint32_t>(ticket_steam_id_offset),
@@ -450,59 +498,76 @@ extern "C" int sogen_steam_backend_invoke(uint64_t handle, uint32_t method, cons
 
         // The reply holds the guest's whole buffer, then the four offsets.
         const uint64_t needed = uint64_t{capacity} + sizeof(offsets);
+
         if (needed > out_cap || !out)
         {
             if (out_len)
             {
                 *out_len = static_cast<uint32_t>(std::min<uint64_t>(needed, UINT32_MAX));
             }
+
             return sh::steam_host_output_too_small;
         }
+
         if (out_len)
         {
             *out_len = static_cast<uint32_t>(needed);
         }
+
         std::memset(out, 0, static_cast<size_t>(needed));
+
         if (fits)
         {
             std::memcpy(out, ticket.data(), ticket.size());
             std::memcpy(out + capacity, offsets, sizeof(offsets));
         }
+
         if (ret)
         {
             *ret = fits ? ticket_size : 0;
         }
+
         report("%s %s #%u -> %s", version.c_str(), name, method, fits ? "ticket" : "none");
+
         return sh::steam_host_ok;
     }
 
     if (string_reply reply{}; version.starts_with("STEAMAPPS_INTERFACE_VERSION") && answer_apps_call(name, reply))
     {
         const auto needed = static_cast<uint32_t>(reply.value.size() + 1);
+
         if (out_len)
         {
             *out_len = needed;
         }
+
         if (needed > out_cap)
         {
             return sh::steam_host_output_too_small;
         }
+
         if (out)
         {
             std::memcpy(out, reply.value.data(), reply.value.size());
             out[reply.value.size()] = 0;
         }
+
         if (ret)
         {
             *ret = reply.present && !reply.value.empty() ? 1 : 0;
         }
-        report("%s %s #%u -> %.*s", version.c_str(), name, method, static_cast<int>(reply.value.size()), reply.value.data());
+
+        report(
+            "%s %s #%u -> %.*s", version.c_str(), name, method, static_cast<int>(reply.value.size()), reply.value.data()
+        );
+
         return sh::steam_host_ok;
     }
 
     sh::steam_host_reader reader{in, in + (in ? in_len : 0)};
     uint64_t result{};
     bool answered = false;
+
     if (is_root(version))
     {
         answered = answer_root_call(name, reader, result);
@@ -515,22 +580,33 @@ extern "C" int sogen_steam_backend_invoke(uint64_t handle, uint32_t method, cons
     {
         answered = answer_user_call(name, result);
     }
+
     if (answered)
     {
         report("%s %s #%u -> %llu", version.c_str(), name, method, static_cast<unsigned long long>(result));
+
         if (ret)
         {
             *ret = result;
         }
+
         return sh::steam_host_ok;
     }
 
     report_unsupported(record, name, method);
+
     return sh::steam_host_unsupported;
 }
 
-extern "C" int sogen_steam_backend_run_callbacks(int32_t /*pipe*/, uint8_t* /*out*/, uint32_t /*out_cap*/, uint32_t* normal_len,
-                                                 uint32_t* normal_count, uint32_t* reverse_len, uint32_t* reverse_count)
+extern "C" int sogen_steam_backend_run_callbacks(
+    int32_t /*pipe*/,
+    uint8_t* /*out*/,
+    uint32_t /*out_cap*/,
+    uint32_t* normal_len,
+    uint32_t* normal_count,
+    uint32_t* reverse_len,
+    uint32_t* reverse_count
+)
 {
     for (auto* value : {normal_len, normal_count, reverse_len, reverse_count})
     {
@@ -539,20 +615,32 @@ extern "C" int sogen_steam_backend_run_callbacks(int32_t /*pipe*/, uint8_t* /*ou
             *value = 0;
         }
     }
+
     return sh::steam_host_ok;
 }
 
-extern "C" int sogen_steam_backend_get_api_call_result(int32_t /*pipe*/, uint64_t call, int32_t callback_id, uint32_t /*data_bytes*/,
-                                                       uint8_t* /*out*/, uint32_t /*out_cap*/, uint32_t* out_len, uint8_t* io_failure)
+extern "C" int sogen_steam_backend_get_api_call_result(
+    int32_t /*pipe*/,
+    uint64_t call,
+    int32_t callback_id,
+    uint32_t /*data_bytes*/,
+    uint8_t* /*out*/,
+    uint32_t /*out_cap*/,
+    uint32_t* out_len,
+    uint8_t* io_failure
+)
 {
     if (out_len)
     {
         *out_len = 0;
     }
+
     if (io_failure)
     {
         *io_failure = 0;
     }
+
     report("call result %llu (callback %d) unsupported", static_cast<unsigned long long>(call), callback_id);
+
     return sh::steam_host_unsupported;
 }

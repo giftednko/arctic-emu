@@ -38,6 +38,7 @@ class TransferPlanTest {
             "../outside", "a/../../b", "/absolute", "C:/drive", "C:relative", "a\\b", "file.txt:stream",
             "trailing.", "trailing ", "con", "NUL.txt", "com1.dll", "a//b", "",
         )
+
         for (path in unsafe) {
             assertThrows(path, InvalidPlanException::class.java) { TransferPlan.parse(plan(JSONArray().put(file(path)))) }
         }

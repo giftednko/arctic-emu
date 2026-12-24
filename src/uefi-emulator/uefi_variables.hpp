@@ -16,6 +16,7 @@ namespace sogen::uefi
     {
         uint32_t attributes{};
         std::vector<std::byte> data{};
+
         // Of an authenticated variable: the time stamp of its last write - or the nonce of it, which only the enhanced
         // authentication has -, and what the signer of the next one is held against.
         time time_stamp{};
@@ -38,13 +39,13 @@ namespace sogen::uefi
         deployed,
     };
 
-    // The firmware's variables under the rules of SetVariable (8.2.2): the attributes a variable can have, who may write
-    // it, and the modes of secure boot the keys among them bring about.
+    // The firmware's variables under the rules of SetVariable (8.2.2): the attributes a variable can have, who may
+    // write it, and the modes of secure boot the keys among them bring about.
     class variable_store
     {
       public:
-        // A variable with its name and what it has of an authentication takes up to so many bytes, and all of those that are
-        // kept so many.
+        // A variable with its name and what it has of an authentication takes up to so many bytes, and all of those
+        // that are kept so many.
         static constexpr uint64_t largest_variable = 0x10000;
         static constexpr uint64_t capacity = 0x40000;
 
@@ -54,9 +55,12 @@ namespace sogen::uefi
         }
 
         status write(const variable_key& key, uint32_t attributes, bytes data, bool boot_services_exited);
+
         // The data GetVariable hands out for a variable: with the enhanced authentication its metadata come first.
         static std::vector<std::byte> read(const variable& entry);
-        // The room for variables of these attributes that is not taken, or the status for attributes no variable can have.
+
+        // The room for variables of these attributes that is not taken, or the status for attributes no variable can
+        // have.
         status query(uint32_t attributes, uint64_t& remaining) const;
 
         // What the machine's maker has put into a database, which nobody had to sign, and what a program finds as the
@@ -86,18 +90,23 @@ namespace sogen::uefi
 
         // The mode follows from the platform key and from what the file of the variables says of the last run.
         void start();
-        // In setup mode secure boot is said to be on and nothing is behind it: there are no keys, and none can be written.
+
+        // In setup mode secure boot is said to be on and nothing is behind it: there are no keys, and none can be
+        // written.
         void only_report();
 
         // The variables that are not volatile live in a file from here on. Throws for a file that is none of variables.
         void open(std::filesystem::path file);
+
         // What such a file has in it, and the variables as those contents have them. False for contents that are none.
         std::vector<uint8_t> file_contents() const;
         bool restore(bytes contents);
+
         // Brings the file, where there is one, to what the variables are. False where it could not be written.
         bool save();
-        // The high half of the monotonic count, which is not volatile either, one more than it was (8.4.2). Nothing where that
-        // could not be kept.
+
+        // The high half of the monotonic count, which is not volatile either, one more than it was (8.4.2). Nothing
+        // where that could not be kept.
         std::optional<uint32_t> raise_high_count();
 
         // What a run changes of the rules, for the state of a machine: all but the variables themselves and their file.
@@ -113,6 +122,7 @@ namespace sogen::uefi
         secure_boot_mode mode_{secure_boot_mode::setup};
         bool enforces_{};
         bool only_reports_{};
+
         // The keys and the databases are what the machine's maker enrolled, or what these keys have let in since.
         bool vendor_keys_{};
         bool provisioned_{};
@@ -124,6 +134,7 @@ namespace sogen::uefi
         status write_mode(const variable_key& key, uint32_t attributes, bytes data, bool boot_services_exited);
         status write_time_based(const variable_key& key, uint32_t attributes, bytes data, bool boot_services_exited);
         status write_enhanced(const variable_key& key, uint32_t attributes, bytes data);
+
         // A write that may be done: the variable is deleted, gets a new value, or more behind the one it has.
         status change(const variable_key& key, uint32_t attributes, bytes value, const variable& authentication);
         status store(const variable_key& key, variable entry);

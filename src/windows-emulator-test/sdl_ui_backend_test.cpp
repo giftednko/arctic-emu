@@ -9,6 +9,7 @@
 #include <SDL3/SDL_vulkan.h>
 
 #define VK_NO_PROTOTYPES
+
 #include <vulkan/vulkan_core.h>
 
 namespace sogen::test
@@ -46,18 +47,23 @@ namespace sogen::test
             VkInstance open_for_vulkan()
             {
                 this->open("offscreen");
+
                 if (this->opened)
                 {
                     const auto instance = this->create_instance();
-                    if (instance != VK_NULL_HANDLE &&
-                        std::ranges::find(this->extensions, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME) != this->extensions.end())
+
+                    if (instance != VK_NULL_HANDLE
+                        && std::ranges::find(this->extensions, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME)
+                            != this->extensions.end())
                     {
                         return instance;
                     }
+
                     this->close(instance, {});
                 }
 
                 this->backend.reset();
+
                 if (!std::getenv(host_windows_variable))
                 {
                     return VK_NULL_HANDLE;
@@ -67,6 +73,7 @@ namespace sogen::test
                 this->origin = -30000;
                 this->host_windows = true;
                 this->open(nullptr);
+
                 return this->opened ? this->create_instance() : VK_NULL_HANDLE;
             }
 
@@ -80,11 +87,19 @@ namespace sogen::test
             {
                 ui_window_desc desc{};
                 desc.handle = handle;
-                desc.rect = RECT{.left = this->origin, .top = this->origin, .right = this->origin + 400, .bottom = this->origin + 300};
+
+                desc.rect = RECT{
+                    .left = this->origin,
+                    .top = this->origin,
+                    .right = this->origin + 400,
+                    .bottom = this->origin + 300,
+                };
+
                 desc.title = u"window";
                 desc.style = WS_OVERLAPPEDWINDOW | (visible ? WS_VISIBLE : 0);
                 desc.visible = visible;
                 desc.top_level = true;
+
                 return desc;
             }
 
@@ -92,12 +107,20 @@ namespace sogen::test
             {
                 constexpr int width = 64;
                 constexpr int height = 48;
+
                 const std::vector<uint32_t> pixels(static_cast<size_t>(width) * height, 0xFF336699);
-                this->backend->present_surface(handle, ui_surface_desc{.width = width,
-                                                                       .height = height,
-                                                                       .stride = width * static_cast<int>(sizeof(uint32_t)),
-                                                                       .format = ui_surface_format::bgra8,
-                                                                       .pixels = pixels.data()});
+
+                this->backend->present_surface(
+                    handle,
+                    ui_surface_desc{
+                        .width = width,
+                        .height = height,
+                        .stride = width * static_cast<int>(sizeof(uint32_t)),
+                        .format = ui_surface_format::bgra8,
+                        .pixels = pixels.data(),
+                    }
+                );
+
                 this->backend->pump_events();
             }
 
@@ -106,7 +129,9 @@ namespace sogen::test
                 int count{};
                 auto** list = SDL_GetWindows(&count);
                 std::vector<SDL_Window*> windows(list, list + (list ? count : 0));
+
                 SDL_free(list);
+
                 return windows;
             }
 
@@ -115,6 +140,7 @@ namespace sogen::test
             {
                 SDL_Window* found{};
                 size_t count{};
+
                 for (auto* window : host_windows_now())
                 {
                     if (std::ranges::find(known, SDL_GetWindowID(window)) == known.end())
@@ -123,6 +149,7 @@ namespace sogen::test
                         ++count;
                     }
                 }
+
                 return count == 1 ? found : nullptr;
             }
 
@@ -130,13 +157,18 @@ namespace sogen::test
             VkInstance create_instance()
             {
                 this->extensions = this->backend->vulkan_instance_extensions();
-                this->get_instance_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+
+                this->get_instance_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+                    SDL_Vulkan_GetVkGetInstanceProcAddr()
+                );
+
                 if (this->extensions.empty() || !this->get_instance_proc)
                 {
                     return VK_NULL_HANDLE;
                 }
 
                 std::vector<const char*> names{};
+
                 for (const auto& extension : this->extensions)
                 {
                     names.push_back(extension.c_str());
@@ -145,14 +177,19 @@ namespace sogen::test
                 VkApplicationInfo application{};
                 application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
                 application.apiVersion = VK_API_VERSION_1_0;
+
                 VkInstanceCreateInfo info{};
                 info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
                 info.pApplicationInfo = &application;
                 info.enabledExtensionCount = static_cast<uint32_t>(names.size());
                 info.ppEnabledExtensionNames = names.data();
 
-                const auto create = reinterpret_cast<PFN_vkCreateInstance>(this->get_instance_proc(VK_NULL_HANDLE, "vkCreateInstance"));
+                const auto create = reinterpret_cast<PFN_vkCreateInstance>(
+                    this->get_instance_proc(VK_NULL_HANDLE, "vkCreateInstance")
+                );
+
                 VkInstance instance{};
+
                 return create && create(&info, nullptr, &instance) == VK_SUCCESS ? instance : VK_NULL_HANDLE;
             }
 
@@ -161,8 +198,10 @@ namespace sogen::test
             {
                 if (instance != VK_NULL_HANDLE)
                 {
-                    const auto destroy_surface =
-                        reinterpret_cast<PFN_vkDestroySurfaceKHR>(this->get_instance_proc(instance, "vkDestroySurfaceKHR"));
+                    const auto destroy_surface = reinterpret_cast<PFN_vkDestroySurfaceKHR>(
+                        this->get_instance_proc(instance, "vkDestroySurfaceKHR")
+                    );
+
                     for (const auto surface : surfaces)
                     {
                         if (surface != 0 && destroy_surface)
@@ -171,19 +210,21 @@ namespace sogen::test
                         }
                     }
 
-                    if (const auto destroy_instance =
-                            reinterpret_cast<PFN_vkDestroyInstance>(this->get_instance_proc(instance, "vkDestroyInstance")))
+                    if (const auto destroy_instance = reinterpret_cast<PFN_vkDestroyInstance>(
+                            this->get_instance_proc(instance, "vkDestroyInstance")
+                        ))
                     {
                         destroy_instance(instance, nullptr);
                     }
                 }
+
                 this->backend.reset();
             }
 
             static std::string no_vulkan_surfaces()
             {
-                return std::string{"The host's Vulkan has no surfaces without a window. Set "} + host_windows_variable +
-                       " to run this with windows of the host, kept off the screen";
+                return std::string{"The host's Vulkan has no surfaces without a window. Set "} + host_windows_variable
+                    + " to run this with windows of the host, kept off the screen";
             }
 
             std::unique_ptr<ui_backend> backend{};
@@ -199,12 +240,14 @@ namespace sogen::test
     TEST_F(SdlUiBackendTest, AHiddenWindowHasNoRendererUntilPixelsArePresentedIntoIt)
     {
         this->open("dummy");
+
         if (!this->opened)
         {
             GTEST_SKIP() << "SDL has no dummy video driver";
         }
 
         constexpr hwnd handle = 0x10010;
+
         this->backend->create_window(top_level_window(handle, false));
         this->backend->pump_events();
 
@@ -215,6 +258,7 @@ namespace sogen::test
 
         this->present(handle);
         window = host_window_besides({});
+
         ASSERT_NE(window, nullptr);
         EXPECT_NE(SDL_GetRenderer(window), nullptr);
     }
@@ -222,6 +266,7 @@ namespace sogen::test
     TEST_F(SdlUiBackendTest, AWindowPresentedOnlyThroughVulkanIsNeverMadeAgain)
     {
         const auto instance = this->open_for_vulkan();
+
         if (instance == VK_NULL_HANDLE)
         {
             GTEST_SKIP() << no_vulkan_surfaces();
@@ -229,14 +274,18 @@ namespace sogen::test
 
         // The guest has not shown the window yet, as a program has not that makes its swap chain first.
         constexpr hwnd handle = 0x10010;
+
         this->backend->create_window(top_level_window(handle, false));
         this->backend->pump_events();
+
         auto* window = host_window_besides({});
         ASSERT_NE(window, nullptr);
+
         const auto id = SDL_GetWindowID(window);
 
         const auto surface = this->backend->create_vulkan_surface(handle, pack_vulkan_handle(instance));
         EXPECT_NE(surface, 0U) << SDL_GetError();
+
         window = host_window_besides({});
         ASSERT_NE(window, nullptr);
         EXPECT_EQ(SDL_GetWindowID(window), id);
@@ -247,6 +296,7 @@ namespace sogen::test
         // no renderer beside its surface.
         this->present(handle);
         window = host_window_besides({});
+
         ASSERT_NE(window, nullptr);
         EXPECT_EQ(SDL_GetWindowID(window), id);
         EXPECT_EQ(SDL_GetRenderer(window), nullptr);
@@ -257,6 +307,7 @@ namespace sogen::test
     TEST_F(SdlUiBackendTest, AWindowMadeAgainForVulkanIsAsTheGuestHasIt)
     {
         const auto instance = this->open_for_vulkan();
+
         if (instance == VK_NULL_HANDLE)
         {
             GTEST_SKIP() << no_vulkan_surfaces();
@@ -267,31 +318,48 @@ namespace sogen::test
         // first and shows that of the second.
         constexpr hwnd shown = 0x10010;
         constexpr hwnd hidden = 0x10020;
+
         this->backend->create_window(top_level_window(shown, false));
         this->backend->pump_events();
+
         auto* shown_window = host_window_besides({});
         ASSERT_NE(shown_window, nullptr);
+
         const auto shown_id = SDL_GetWindowID(shown_window);
+
         this->backend->set_window_visible(shown, true);
 
         this->backend->create_window(top_level_window(hidden, false));
         this->backend->pump_events();
+
         auto* hidden_window = host_window_besides({shown_id});
         ASSERT_NE(hidden_window, nullptr);
+
         const auto hidden_id = SDL_GetWindowID(hidden_window);
 
         this->present(shown);
         this->present(hidden);
+
         ASSERT_NE(SDL_GetRenderer(shown_window), nullptr);
         ASSERT_NE(SDL_GetRenderer(hidden_window), nullptr);
 
         // The guest keeps the pointer in the first window and reads its motion, as a game does. Not every video driver
         // of SDL's takes that.
         this->backend->set_cursor_clip(
-            shown, ui_rect{.left = this->origin + 50, .top = this->origin + 50, .right = this->origin + 200, .bottom = this->origin + 150},
-            true);
+            shown,
+            ui_rect{
+                .left = this->origin + 50,
+                .top = this->origin + 50,
+                .right = this->origin + 200,
+                .bottom = this->origin + 150,
+            },
+            true
+        );
+
         this->backend->pump_events();
+
         const auto keeps_pointer = SDL_GetWindowRelativeMouseMode(shown_window);
+
         if (this->host_windows)
         {
             ASSERT_TRUE(keeps_pointer) << SDL_GetError();
@@ -301,11 +369,13 @@ namespace sogen::test
         int height{};
         int x{};
         int y{};
+
         SDL_GetWindowSize(shown_window, &width, &height);
         SDL_GetWindowPosition(shown_window, &x, &y);
 
         SDL_HideWindow(shown_window);
         SDL_ShowWindow(hidden_window);
+
         ASSERT_NE(SDL_GetWindowFlags(shown_window) & SDL_WINDOW_HIDDEN, 0U);
         ASSERT_EQ(SDL_GetWindowFlags(hidden_window) & SDL_WINDOW_HIDDEN, 0U);
 
@@ -316,6 +386,7 @@ namespace sogen::test
         EXPECT_NE(first_surface, 0U) << SDL_GetError();
         EXPECT_NE(second_surface, 0U) << SDL_GetError();
         ASSERT_NE(new_shown_window, nullptr);
+
         auto* new_hidden_window = host_window_besides({shown_id, hidden_id, SDL_GetWindowID(new_shown_window)});
         ASSERT_NE(new_hidden_window, nullptr);
         EXPECT_EQ(host_windows_now().size(), 2U);
@@ -330,8 +401,10 @@ namespace sogen::test
         int new_height{};
         int new_x{};
         int new_y{};
+
         SDL_GetWindowSize(new_shown_window, &new_width, &new_height);
         SDL_GetWindowPosition(new_shown_window, &new_x, &new_y);
+
         EXPECT_EQ(new_width, width);
         EXPECT_EQ(new_height, height);
         EXPECT_EQ(new_x, x);

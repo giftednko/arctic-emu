@@ -10,12 +10,15 @@ glslc = pathlib.Path(os.environ.get("VULKAN_SDK", "")) / "Bin" / "glslc"
 
 with tempfile.TemporaryDirectory() as temporary:
     output = pathlib.Path(temporary) / "check_samples.spv"
+
     subprocess.run([str(glslc), "-fshader-stage=comp", "-O", str(directory / "check_samples.comp.glsl"), "-o", str(output)],
                    check=True)
+
     data = output.read_bytes()
 
 words = [int.from_bytes(data[i:i + 4], "little") for i in range(0, len(data), 4)]
 body = ", ".join(f"0x{word:08x}" for word in words)
+
 lines = [
     "#pragma once",
     "",

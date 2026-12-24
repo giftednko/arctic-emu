@@ -39,6 +39,7 @@ class TransferEngineTest {
         override fun fetch(source: ChunkSource, path: String, size: Long): ByteArray {
             val compressedMd5 = path.substringAfterLast('/')
             requests.add(compressedMd5)
+
             return chunks[compressedMd5] ?: throw IOException("Missing chunk")
         }
     }
@@ -50,6 +51,7 @@ class TransferEngineTest {
 
     private fun plan(): TransferPlan {
         val container = cdn.add(Stored("....".toByteArray() + small + "....".toByteArray()))
+
         val json = JSONObject()
             .put("format", TransferPlan.FORMAT)
             .put("productId", "1")
@@ -105,6 +107,7 @@ class TransferEngineTest {
         val data = "data".toByteArray()
         val stored = Stored(data, deflate("data and more".toByteArray()))
         cdn.add(stored)
+
         val chunk = JSONObject()
             .put("md5", md5(data))
             .put("size", data.size)
@@ -146,6 +149,7 @@ class TransferEngineTest {
         assertThrows(TransferStoppedException::class.java) {
             TransferEngine(staging(), plan, stopping, isStopped = { chunks >= 2 }).run()
         }
+
         assertArrayEquals(first, output("a.txt").readBytes())
 
         cdn.requests.clear()
@@ -161,6 +165,7 @@ class TransferEngineTest {
         assertThrows(MeteredNetworkException::class.java) {
             TransferEngine(staging(), plan, cdn, mayUseNetwork = { false }).run()
         }
+
         assertTrue(cdn.requests.isEmpty())
     }
 
@@ -168,6 +173,7 @@ class TransferEngineTest {
     fun aSliceLargerThanTheCopyBufferIsCutWhole() {
         val large = ByteArray(3 * 1024 * 1024 + 17) { (it * 7).toByte() }
         val container = cdn.add(Stored(ByteArray(5) + large))
+
         val plan = TransferPlan.parse(
             JSONObject()
                 .put("format", TransferPlan.FORMAT)
@@ -242,6 +248,7 @@ class TransferEngineTest {
             val buffer = ByteArray(bytes.size + 64)
             val length = deflater.deflate(buffer)
             deflater.end()
+
             return buffer.copyOf(length)
         }
     }

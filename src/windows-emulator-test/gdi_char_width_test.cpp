@@ -2,10 +2,25 @@
 
 namespace sogen::syscalls
 {
-    BOOL handle_NtGdiGetCharWidthW(const syscall_context& c, hdc dc, UINT first_char, UINT char_count, emulator_pointer chars, UINT flags,
-                                   emulator_pointer buffer);
-    BOOL handle_NtGdiGetCharABCWidthsW(const syscall_context& c, hdc dc, UINT first_char, UINT char_count, emulator_pointer chars,
-                                       UINT flags, emulator_pointer buffer);
+    BOOL handle_NtGdiGetCharWidthW(
+        const syscall_context& c,
+        hdc dc,
+        UINT first_char,
+        UINT char_count,
+        emulator_pointer chars,
+        UINT flags,
+        emulator_pointer buffer
+    );
+
+    BOOL handle_NtGdiGetCharABCWidthsW(
+        const syscall_context& c,
+        hdc dc,
+        UINT first_char,
+        UINT char_count,
+        emulator_pointer chars,
+        UINT flags,
+        emulator_pointer buffer
+    );
 }
 
 namespace sogen::test
@@ -28,22 +43,39 @@ namespace sogen::test
                 interfaces.ui = std::make_unique<null_ui_backend>();
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
+
                 this->emu = std::make_unique<windows_emulator>(
                     create_x86_64_emulator_from_environment(),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    emulator_callbacks{}, std::move(interfaces));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
             }
 
             syscall_context context()
             {
-                return {.win_emu = *this->emu, .emu = this->emu->vcpu(0).cpu, .vcpu = this->emu->vcpu(0), .proc = this->emu->process};
+                return {
+                    .win_emu = *this->emu,
+                    .emu = this->emu->vcpu(0).cpu,
+                    .vcpu = this->emu->vcpu(0),
+                    .proc = this->emu->process,
+                };
             }
 
             uint64_t first_page_committed(const size_t reserved_pages)
             {
-                const auto base = this->emu->memory.allocate_memory(reserved_pages * page_size, memory_permission::read_write, true);
+                const auto base = this->emu->memory.allocate_memory(
+                    reserved_pages * page_size, memory_permission::read_write, true
+                );
+
                 EXPECT_TRUE(this->emu->memory.commit_memory(base, page_size, memory_permission::read_write));
+
                 this->fill_with_sentinel(base, page_size);
+
                 return base;
             }
 
@@ -57,7 +89,9 @@ namespace sogen::test
             {
                 const auto base = this->emu->memory.allocate_memory(2 * page_size, memory_permission::read_write);
                 this->fill_with_sentinel(base, 2 * page_size);
+
                 EXPECT_TRUE(this->emu->memory.protect_memory(base + page_size, page_size, memory_permission::read));
+
                 return base;
             }
 
@@ -65,27 +99,36 @@ namespace sogen::test
             {
                 std::vector<uint32_t> values(size / sizeof(uint32_t));
                 this->emu->memory.read_memory(address, values.data(), values.size() * sizeof(uint32_t));
+
                 return values;
             }
 
             bool is_untouched(const uint64_t address, const size_t size)
             {
-                return std::ranges::all_of(this->read_values(address, size), [](const uint32_t value) { return value == sentinel; });
+                return std::ranges::all_of(this->read_values(address, size), [](const uint32_t value) {
+                    return value == sentinel;
+                });
             }
 
             bool is_fully_written(const uint64_t address, const size_t size)
             {
-                return std::ranges::none_of(this->read_values(address, size), [](const uint32_t value) { return value == sentinel; });
+                return std::ranges::none_of(this->read_values(address, size), [](const uint32_t value) {
+                    return value == sentinel;
+                });
             }
 
             BOOL widths(const UINT count, const uint64_t buffer, const uint64_t chars = 0)
             {
-                return syscalls::handle_NtGdiGetCharWidthW(this->context(), probe_dc, 0, count, chars, gcw_nofloat, buffer);
+                return syscalls::handle_NtGdiGetCharWidthW(
+                    this->context(), probe_dc, 0, count, chars, gcw_nofloat, buffer
+                );
             }
 
             BOOL abc_widths(const UINT count, const uint64_t buffer, const uint64_t chars = 0)
             {
-                return syscalls::handle_NtGdiGetCharABCWidthsW(this->context(), probe_dc, 0, count, chars, gcabcw_nofloat, buffer);
+                return syscalls::handle_NtGdiGetCharABCWidthsW(
+                    this->context(), probe_dc, 0, count, chars, gcabcw_nofloat, buffer
+                );
             }
 
             std::unique_ptr<windows_emulator> emu{};
@@ -103,14 +146,17 @@ namespace sogen::test
     TEST_F(GdiCharWidthTest, CountsAboveTheLimitFailBeforeWriting)
     {
         const auto page = this->first_page_committed(16);
+
         for (const UINT count : {0x01000000u, 0x40000001u, 0xFFFFFFFFu})
         {
             EXPECT_EQ(FALSE, this->widths(count, page));
         }
+
         for (const UINT count : {0x01000000u, 0x15555556u, 0xFFFFFFFFu})
         {
             EXPECT_EQ(FALSE, this->abc_widths(count, page));
         }
+
         EXPECT_TRUE(this->is_untouched(page, page_size));
     }
 
@@ -119,24 +165,30 @@ namespace sogen::test
         const auto buffer = this->emu->memory.allocate_memory(output_limit + page_size, memory_permission::read_write);
 
         constexpr auto width_count = static_cast<UINT>(output_limit / sizeof(int32_t));
+
         const auto last_width = buffer + ((width_count - 1) * sizeof(int32_t));
         const auto past_widths = buffer + (width_count * sizeof(int32_t));
+
         for (const auto slot : {buffer, last_width, past_widths})
         {
             this->fill_with_sentinel(slot, sizeof(int32_t));
         }
+
         ASSERT_EQ(TRUE, this->widths(width_count, buffer));
         EXPECT_FALSE(this->is_untouched(buffer, sizeof(int32_t)));
         EXPECT_FALSE(this->is_untouched(last_width, sizeof(int32_t)));
         EXPECT_TRUE(this->is_untouched(past_widths, sizeof(int32_t)));
 
         constexpr auto abc_count = static_cast<UINT>(output_limit / sizeof(ABC));
+
         const auto last_abc = buffer + ((abc_count - 1) * sizeof(ABC));
         const auto past_abc = buffer + (abc_count * sizeof(ABC));
+
         for (const auto slot : {buffer, last_abc, past_abc})
         {
             this->fill_with_sentinel(slot, sizeof(ABC));
         }
+
         ASSERT_EQ(TRUE, this->abc_widths(abc_count, buffer));
         EXPECT_FALSE(this->is_untouched(buffer, sizeof(ABC)));
         EXPECT_FALSE(this->is_untouched(last_abc, sizeof(ABC)));
@@ -149,16 +201,20 @@ namespace sogen::test
 
         constexpr auto width_count = static_cast<UINT>((output_limit / sizeof(int32_t)) + 1);
         const auto last_width = buffer + ((width_count - 1) * sizeof(int32_t));
+
         this->fill_with_sentinel(buffer, sizeof(int32_t));
         this->fill_with_sentinel(last_width, sizeof(int32_t));
+
         EXPECT_EQ(FALSE, this->widths(width_count, buffer));
         EXPECT_TRUE(this->is_untouched(buffer, sizeof(int32_t)));
         EXPECT_TRUE(this->is_untouched(last_width, sizeof(int32_t)));
 
         constexpr auto abc_count = static_cast<UINT>((output_limit / sizeof(ABC)) + 1);
         const auto last_abc = buffer + ((abc_count - 1) * sizeof(ABC));
+
         this->fill_with_sentinel(buffer, sizeof(ABC));
         this->fill_with_sentinel(last_abc, sizeof(ABC));
+
         EXPECT_EQ(FALSE, this->abc_widths(abc_count, buffer));
         EXPECT_TRUE(this->is_untouched(buffer, sizeof(ABC)));
         EXPECT_TRUE(this->is_untouched(last_abc, sizeof(ABC)));
@@ -170,6 +226,7 @@ namespace sogen::test
         {
             const auto base = this->writable_page_before_read_only_page();
             const auto buffer = base + page_size - writable;
+
             EXPECT_EQ(FALSE, this->widths(count, buffer));
             EXPECT_TRUE(this->is_fully_written(buffer, writable));
             EXPECT_TRUE(this->is_untouched(base + page_size, page_size));
@@ -184,7 +241,9 @@ namespace sogen::test
     {
         const auto page = this->first_page_committed(2);
         const auto tail = page + page_size - (3 * sizeof(ABC));
+
         EXPECT_EQ(FALSE, this->abc_widths(5, tail));
+
         for (size_t i = 0; i < 3; ++i)
         {
             EXPECT_NE(sentinel, this->emu->memory.read_memory<ABC>(tail + (i * sizeof(ABC))).abcB);
@@ -216,15 +275,17 @@ namespace sogen::test
         EXPECT_EQ(FALSE, this->abc_widths(5, buffer, chars));
     }
 
-    // Copying the character list faults on the guard page, which loses its guard as on Windows: the next call on the same
-    // list finds an ordinary page (NtGdiGetCharWidthW and NtGdiGetCharABCWidthsW on the host).
+    // Copying the character list faults on the guard page, which loses its guard as on Windows: the next call on the
+    // same list finds an ordinary page (NtGdiGetCharWidthW and NtGdiGetCharABCWidthsW on the host).
     TEST_F(GdiCharWidthTest, CharacterListOnAGuardPageFails)
     {
         const auto buffer = this->first_page_committed(1);
         const auto chars = this->first_page_committed(1);
+
         const auto guard = [&] {
-            return this->emu->memory.protect_memory(chars, page_size,
-                                                    nt_memory_permission(memory_permission::read_write, memory_permission_ext::guard));
+            return this->emu->memory.protect_memory(
+                chars, page_size, nt_memory_permission(memory_permission::read_write, memory_permission_ext::guard)
+            );
         };
 
         ASSERT_TRUE(guard());

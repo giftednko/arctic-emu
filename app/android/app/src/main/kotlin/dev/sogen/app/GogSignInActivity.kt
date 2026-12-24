@@ -11,7 +11,9 @@ class GogSignInActivity : StoreSignInActivity() {
         if (!isRedirect(url)) {
             return false
         }
+
         complete(url.toString())
+
         return true
     }
 

@@ -12,6 +12,7 @@ export class ReadMemoryResponse implements flatbuffers.IUnpackableObject<ReadMem
   __init(i:number, bb:flatbuffers.ByteBuffer):ReadMemoryResponse {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -37,6 +38,7 @@ mutate_address(value:bigint):boolean {
   }
 
   this.bb!.writeUint64(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -69,9 +71,11 @@ static addData(builder:flatbuffers.Builder, dataOffset:flatbuffers.Offset) {
 
 static createDataVector(builder:flatbuffers.Builder, data:number[]|Uint8Array):flatbuffers.Offset {
   builder.startVector(1, data.length, 1);
+
   for (let i = data.length - 1; i >= 0; i--) {
     builder.addInt8(data[i]!);
   }
+
   return builder.endVector();
 }
 
@@ -88,6 +92,7 @@ static createReadMemoryResponse(builder:flatbuffers.Builder, address:bigint, dat
   ReadMemoryResponse.startReadMemoryResponse(builder);
   ReadMemoryResponse.addAddress(builder, address);
   ReadMemoryResponse.addData(builder, dataOffset);
+
   return ReadMemoryResponse.endReadMemoryResponse(builder);
 }
 

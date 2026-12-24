@@ -132,6 +132,7 @@ namespace sogen
 
       private:
         void validate_registry_access_context(std::span<const uint8_t> descriptor) const;
+
         token_inheritance inheritance_{};
         std::string source_sha256_;
         std::vector<token_query_layout> queries_;

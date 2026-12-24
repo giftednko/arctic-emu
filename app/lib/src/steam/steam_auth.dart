@@ -127,6 +127,7 @@ class SteamAuth {
     final clientId = response.integer(1);
     final challengeUrl = response.string(2);
     final requestId = response.bytes(3);
+
     if (clientId == null || challengeUrl == null || !challengeUrl.startsWith('https://') || requestId == null) {
       throw const SteamException('Steam sent an answer Sogen does not understand.');
     }
@@ -150,6 +151,7 @@ class SteamAuth {
     final modulus = BigInt.tryParse(key.string(1) ?? '', radix: 16);
     final exponent = BigInt.tryParse(key.string(2) ?? '', radix: 16);
     final timestamp = key.integer(3);
+
     if (modulus == null || exponent == null || timestamp == null) {
       throw const SteamException('Steam sent an answer Sogen does not understand.');
     }
@@ -169,9 +171,11 @@ class SteamAuth {
     final clientId = response.integer(1);
     final requestId = response.bytes(2);
     final steamId = response.integer(5);
+
     if (clientId == null || requestId == null || steamId == null) {
       throw const SteamException('Steam sent an answer Sogen does not understand.');
     }
+
     return SteamCredentialsSession(
       clientId: clientId,
       requestId: Uint8List.fromList(requestId),
@@ -188,6 +192,7 @@ class SteamAuth {
   static String encryptPassword(String password, BigInt modulus, BigInt exponent, Random random) {
     final seed = Uint8List.fromList(List.generate(32, (_) => random.nextInt(256)));
     final secureRandom = FortunaRandom()..seed(KeyParameter(seed));
+
     final cipher = PKCS1Encoding(RSAEngine())
       ..init(
         true,
@@ -214,6 +219,7 @@ class SteamAuth {
 
     final refreshToken = response.string(3);
     final newClientId = response.integer(1);
+
     return SteamAuthPoll(
       newClientId: newClientId == null || newClientId == 0 ? null : newClientId,
       newChallengeUrl: response.string(2),
@@ -227,12 +233,14 @@ class SteamAuth {
   static Duration _interval(ProtoMessage response, int field) {
     final bits = response.integer(field);
     final seconds = bits == null ? 5.0 : (ByteData(4)..setUint32(0, bits)).getFloat32(0);
+
     return Duration(milliseconds: (seconds.clamp(1.0, 30.0) * 1000).round());
   }
 
   Future<ProtoMessage> _call(String method, ProtoWriter request, {bool get = false}) async {
     final uri = Uri.https('api.steampowered.com', '/IAuthenticationService/$method/v1/');
     final encoded = base64.encode(request.toBytes());
+
     final httpRequest = get
         ? http.Request('GET', uri.replace(queryParameters: {'input_protobuf_encoded': encoded}))
         : (http.Request('POST', uri)..bodyFields = {'input_protobuf_encoded': encoded});
@@ -243,10 +251,13 @@ class SteamAuth {
       httpRequest,
       maxBytes: 64 * 1024,
     );
+
     final eresult = int.tryParse(headers['x-eresult'] ?? '');
+
     if (status != 200) {
       throw SteamException('Steam answered with status $status.');
     }
+
     switch (eresult) {
       case EResult.ok:
         break;

@@ -4,19 +4,59 @@ namespace sogen::syscalls
 {
     NTSTATUS handle_NtSetEvent(const syscall_context& c, uint64_t handle, emulator_object<LONG> previous_state);
     NTSTATUS handle_NtPulseEvent(const syscall_context& c, uint64_t handle, emulator_object<LONG> previous_state);
-    NTSTATUS handle_NtReleaseSemaphore(const syscall_context& c, handle semaphore_handle, LONG release_count,
-                                       emulator_object<LONG> previous_count);
-    NTSTATUS handle_NtReleaseMutant(const syscall_context& c, handle mutant_handle, emulator_object<LONG> previous_count);
-    NTSTATUS handle_NtSuspendThread(const syscall_context& c, handle thread_handle, emulator_object<ULONG> previous_suspend_count);
-    NTSTATUS handle_NtResumeThread(const syscall_context& c, handle thread_handle, emulator_object<ULONG> previous_suspend_count);
-    NTSTATUS handle_NtAlertResumeThread(const syscall_context& c, handle thread_handle, emulator_object<ULONG> previous_suspend_count);
+
+    NTSTATUS handle_NtReleaseSemaphore(
+        const syscall_context& c,
+        handle semaphore_handle,
+        LONG release_count,
+        emulator_object<LONG> previous_count
+    );
+
+    NTSTATUS handle_NtReleaseMutant(
+        const syscall_context& c,
+        handle mutant_handle,
+        emulator_object<LONG> previous_count
+    );
+
+    NTSTATUS handle_NtSuspendThread(
+        const syscall_context& c,
+        handle thread_handle,
+        emulator_object<ULONG> previous_suspend_count
+    );
+
+    NTSTATUS handle_NtResumeThread(
+        const syscall_context& c,
+        handle thread_handle,
+        emulator_object<ULONG> previous_suspend_count
+    );
+
+    NTSTATUS handle_NtAlertResumeThread(
+        const syscall_context& c,
+        handle thread_handle,
+        emulator_object<ULONG> previous_suspend_count
+    );
+
     NTSTATUS handle_NtTestAlert(const syscall_context& c);
     NTSTATUS handle_NtClose(const syscall_context& c, handle h);
     NTSTATUS handle_NtAlertThread(const syscall_context& c, handle thread_handle);
-    NTSTATUS handle_NtQueueApcThread(const syscall_context& c, handle thread_handle, uint64_t apc_routine, uint64_t apc_argument1,
-                                     uint64_t apc_argument2, uint64_t apc_argument3);
-    DWORD handle_NtUserMsgWaitForMultipleObjectsEx(const syscall_context& c, ULONG count, emulator_object<handle> handles, DWORD timeout,
-                                                   DWORD wake_mask, DWORD flags);
+
+    NTSTATUS handle_NtQueueApcThread(
+        const syscall_context& c,
+        handle thread_handle,
+        uint64_t apc_routine,
+        uint64_t apc_argument1,
+        uint64_t apc_argument2,
+        uint64_t apc_argument3
+    );
+
+    DWORD handle_NtUserMsgWaitForMultipleObjectsEx(
+        const syscall_context& c,
+        ULONG count,
+        emulator_object<handle> handles,
+        DWORD timeout,
+        DWORD wake_mask,
+        DWORD flags
+    );
 }
 
 namespace sogen::test
@@ -32,10 +72,17 @@ namespace sogen::test
                 interfaces.ui = std::make_unique<null_ui_backend>();
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
+
                 this->emu = std::make_unique<windows_emulator>(
                     create_x86_64_emulator_from_environment(),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    emulator_callbacks{}, std::move(interfaces));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
 
                 this->runner = &this->add_thread(1);
                 this->emu->vcpu(0).active_thread = this->runner;
@@ -44,12 +91,16 @@ namespace sogen::test
             emulator_thread& add_thread(const uint32_t id)
             {
                 auto& threads = this->emu->process.threads;
-                return *threads.get(threads.store(emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, id, true}));
+
+                return *threads.get(
+                    threads.store(emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, id, true})
+                );
             }
 
             emulator_thread& thread(const uint32_t id)
             {
                 auto* found = this->emu->process.find_thread_by_id(id);
+
                 if (!found)
                 {
                     throw std::runtime_error("No thread " + std::to_string(id));
@@ -68,6 +119,7 @@ namespace sogen::test
                 event e{};
                 e.type = type;
                 e.set_signaled(signaled);
+
                 return this->emu->process.events.store(std::move(e));
             }
 
@@ -76,12 +128,14 @@ namespace sogen::test
                 semaphore s{};
                 s.current_count = count;
                 s.max_count = 10;
+
                 return this->emu->process.semaphores.store(std::move(s));
             }
 
             handle store_mutant(const std::optional<uint32_t> owner = {})
             {
                 mutant m{};
+
                 if (owner)
                 {
                     m.try_lock(mutant::make_owner(this->emu->process.process_id, *owner));
@@ -105,18 +159,27 @@ namespace sogen::test
                 return *this->emu->process.mutants.get(h);
             }
 
-            void wait(emulator_thread& t, std::vector<handle> objects, const bool any = true, const bool alertable = false)
+            void wait(
+                emulator_thread& t,
+                std::vector<handle> objects,
+                const bool any = true,
+                const bool alertable = false
+            )
             {
                 const auto ready = this->emu->synchronize([&] {
                     t.await_objects.clear();
+
                     for (const auto object : objects)
                     {
                         t.await_objects.push_back(this->emu->process.reference_of(object));
                     }
+
                     t.await_any = any;
                     t.apc_alertable = alertable;
+
                     return t.is_thread_ready(*this->emu);
                 });
+
                 ASSERT_FALSE(ready);
             }
 
@@ -127,7 +190,9 @@ namespace sogen::test
 
             bool parked(const emulator_thread& t)
             {
-                return this->emu->synchronize([&] { return t.is_parked(this->emu->clock().steady_now(), this->emu->process); });
+                return this->emu->synchronize([&] {
+                    return t.is_parked(this->emu->clock().steady_now(), this->emu->process);
+                });
             }
 
             template <typename Function>
@@ -135,51 +200,68 @@ namespace sogen::test
             {
                 return this->emu->synchronize([&] {
                     const syscall_context c{
-                        .win_emu = *this->emu, .emu = this->emu->vcpu(0).cpu, .vcpu = this->emu->vcpu(0), .proc = this->emu->process};
+                        .win_emu = *this->emu,
+                        .emu = this->emu->vcpu(0).cpu,
+                        .vcpu = this->emu->vcpu(0),
+                        .proc = this->emu->process,
+                    };
+
                     return function(c);
                 });
             }
 
             NTSTATUS set_event(const handle h)
             {
-                return this->call([&](const syscall_context& c) { return syscalls::handle_NtSetEvent(c, h.bits, {this->emu->memory}); });
+                return this->call([&](const syscall_context& c) {
+                    return syscalls::handle_NtSetEvent(c, h.bits, {this->emu->memory});
+                });
             }
 
             NTSTATUS pulse_event(const handle h)
             {
-                return this->call([&](const syscall_context& c) { return syscalls::handle_NtPulseEvent(c, h.bits, {this->emu->memory}); });
+                return this->call([&](const syscall_context& c) {
+                    return syscalls::handle_NtPulseEvent(c, h.bits, {this->emu->memory});
+                });
             }
 
             NTSTATUS release_semaphore(const handle h, const LONG count)
             {
-                return this->call(
-                    [&](const syscall_context& c) { return syscalls::handle_NtReleaseSemaphore(c, h, count, {this->emu->memory}); });
+                return this->call([&](const syscall_context& c) {
+                    return syscalls::handle_NtReleaseSemaphore(c, h, count, {this->emu->memory});
+                });
             }
 
             NTSTATUS release_mutant(const handle h, emulator_thread& owner)
             {
                 this->emu->vcpu(0).active_thread = &owner;
-                const auto status =
-                    this->call([&](const syscall_context& c) { return syscalls::handle_NtReleaseMutant(c, h, {this->emu->memory}); });
+
+                const auto status = this->call([&](const syscall_context& c) {
+                    return syscalls::handle_NtReleaseMutant(c, h, {this->emu->memory});
+                });
+
                 this->emu->vcpu(0).active_thread = this->runner;
+
                 return status;
             }
 
             NTSTATUS suspend(const emulator_thread& t)
             {
-                return this->call(
-                    [&](const syscall_context& c) { return syscalls::handle_NtSuspendThread(c, this->handle_of(t), {this->emu->memory}); });
+                return this->call([&](const syscall_context& c) {
+                    return syscalls::handle_NtSuspendThread(c, this->handle_of(t), {this->emu->memory});
+                });
             }
 
             NTSTATUS resume(const emulator_thread& t)
             {
-                return this->call(
-                    [&](const syscall_context& c) { return syscalls::handle_NtResumeThread(c, this->handle_of(t), {this->emu->memory}); });
+                return this->call([&](const syscall_context& c) {
+                    return syscalls::handle_NtResumeThread(c, this->handle_of(t), {this->emu->memory});
+                });
             }
 
             static std::vector<uint32_t> waiters(const object_wait_list& list)
             {
                 std::vector<uint32_t> ids{};
+
                 for (const auto& e : list.entries())
                 {
                     ids.push_back(e.thread_id);
@@ -204,9 +286,11 @@ namespace sogen::test
         auto& a = this->add_thread(11);
         auto& b = this->add_thread(12);
         auto& c = this->add_thread(13);
+
         this->wait(b, {e});
         this->wait(a, {e});
         this->wait(c, {e});
+
         EXPECT_EQ(this->waiters(this->event_of(e).waiters), (std::vector<uint32_t>{12, 11, 13}));
 
         EXPECT_EQ(STATUS_SUCCESS, this->set_event(e));
@@ -234,6 +318,7 @@ namespace sogen::test
         const auto e = this->store_event(NotificationEvent);
         auto& a = this->add_thread(11);
         auto& b = this->add_thread(12);
+
         this->wait(a, {e});
         this->wait(b, {e});
 
@@ -252,6 +337,7 @@ namespace sogen::test
         auto& b = this->add_thread(12);
         auto& c = this->add_thread(13);
         auto& d = this->add_thread(14);
+
         this->wait(a, {automatic});
         this->wait(b, {automatic});
         this->wait(c, {manual});
@@ -269,6 +355,7 @@ namespace sogen::test
 
         auto& late = this->add_thread(15);
         this->wait(late, {manual});
+
         EXPECT_FALSE(late.pending_status.has_value());
     }
 
@@ -278,6 +365,7 @@ namespace sogen::test
         auto& a = this->add_thread(11);
         auto& b = this->add_thread(12);
         auto& c = this->add_thread(13);
+
         this->wait(c, {s});
         this->wait(a, {s});
         this->wait(b, {s});
@@ -298,9 +386,12 @@ namespace sogen::test
     {
         auto& owner = this->add_thread(20);
         const auto m = this->store_mutant(owner.id);
+
         this->mutant_of(m).try_lock(mutant::make_owner(this->emu->process.process_id, owner.id));
+
         auto& a = this->add_thread(11);
         auto& b = this->add_thread(12);
+
         this->wait(a, {m});
         this->wait(b, {m});
 
@@ -325,6 +416,7 @@ namespace sogen::test
         const auto m = this->store_mutant(owner.id);
         const auto e = this->store_event(SynchronizationEvent);
         auto& a = this->add_thread(11);
+
         this->wait(a, {e, m});
 
         this->emu->synchronize([&] { this->emu->process.terminate_thread(*this->emu, owner, STATUS_SUCCESS); });
@@ -341,8 +433,10 @@ namespace sogen::test
         const auto s = this->store_semaphore(0);
         auto& a = this->add_thread(11);
         auto& b = this->add_thread(12);
+
         this->wait(a, {first, second});
         this->wait(b, {s, s});
+
         EXPECT_EQ(2u, this->semaphore_of(s).waiters.size());
 
         EXPECT_EQ(STATUS_SUCCESS, this->set_event(second));
@@ -360,6 +454,7 @@ namespace sogen::test
         const auto second = this->store_event(SynchronizationEvent);
         auto& a = this->add_thread(11);
         auto& b = this->add_thread(12);
+
         this->wait(a, {first, second}, false);
         EXPECT_EQ(this->waiters(this->event_of(first).waiters), (std::vector<uint32_t>{11}));
         EXPECT_EQ(this->waiters(this->event_of(second).waiters), (std::vector<uint32_t>{11}));
@@ -395,6 +490,7 @@ namespace sogen::test
         auto& a = this->add_thread(11);
         auto& b = this->add_thread(12);
         auto& c = this->add_thread(13);
+
         this->wait(a, {e, other}, false);
         this->emu->synchronize([&] { b.await_msg_mask = QS_ALLINPUT; });
         this->wait(b, {e}, false);
@@ -415,6 +511,7 @@ namespace sogen::test
         const auto s = this->store_semaphore(0);
         auto& owner = this->add_thread(20);
         const auto m = this->store_mutant(owner.id);
+
         this->wait(this->add_thread(11), {manual});
         this->wait(this->add_thread(12), {manual, other}, false);
         this->wait(this->add_thread(13), {manual});
@@ -422,22 +519,33 @@ namespace sogen::test
         this->wait(this->add_thread(15), {s});
         this->wait(this->add_thread(16), {m});
 
-        const auto count = [&](auto&& signal) { return this->emu->synchronize([&] { return signal(); }); };
+        const auto count = [&](auto&& signal) {
+            return this->emu->synchronize([&] { return signal(); });
+        };
+
         EXPECT_EQ(3u, count([&] { return sogen::signal_event(this->event_of(manual)).readied; }));
         EXPECT_EQ(0u, count([&] { return sogen::signal_event(this->event_of(manual)).readied; }));
+
         EXPECT_EQ(0u, count([&] {
                       const auto readied = sogen::signal_event(this->event_of(other)).readied;
+
                       this->event_of(other).set_signaled(false);
+
                       return readied;
                   }));
 
         this->semaphore_of(s).current_count = 1;
         EXPECT_EQ(1u, count([&] { return sogen::release_semaphore_units(this->semaphore_of(s), 0); }));
+
         this->semaphore_of(s).current_count = 2;
         EXPECT_EQ(0u, count([&] { return sogen::release_semaphore_units(this->semaphore_of(s), 1); }));
 
         this->mutant_of(m).release(mutant::make_owner(this->emu->process.process_id, owner.id));
-        EXPECT_EQ(1u, count([&] { return sogen::hand_over_mutant(this->mutant_of(m), this->emu->process.process_id); }));
+
+        EXPECT_EQ(1u, count([&] {
+                      return sogen::hand_over_mutant(this->mutant_of(m), this->emu->process.process_id);
+                  }));
+
         EXPECT_EQ(mutant::make_owner(this->emu->process.process_id, 16), this->mutant_of(m).owner());
     }
 
@@ -446,6 +554,7 @@ namespace sogen::test
     {
         const auto e = this->store_event(NotificationEvent);
         const auto other = this->store_event(NotificationEvent, true);
+
         if (!this->emu->process.share_object(e, false))
         {
             GTEST_SKIP() << "Sharing kernel objects needs host shared memory";
@@ -453,6 +562,7 @@ namespace sogen::test
 
         auto& all = this->add_thread(11);
         auto& any = this->add_thread(12);
+
         this->wait(all, {e, other}, false);
         this->wait(any, {e});
 
@@ -467,6 +577,7 @@ namespace sogen::test
     {
         auto& owner = this->add_thread(20);
         const auto m = this->store_mutant(owner.id);
+
         if (!this->emu->process.share_object(m, false))
         {
             GTEST_SKIP() << "Sharing kernel objects needs host shared memory";
@@ -486,6 +597,7 @@ namespace sogen::test
         auto& dying = this->add_thread(20);
         auto& first = this->add_thread(11);
         auto& second = this->add_thread(12);
+
         this->wait(first, {this->handle_of(dying)});
         this->wait(second, {this->handle_of(dying)});
 
@@ -500,6 +612,7 @@ namespace sogen::test
         auto& a = this->add_thread(11);
         auto& b = this->add_thread(12);
         auto& c = this->add_thread(13);
+
         this->wait(a, {e});
         this->wait(b, {e});
 
@@ -521,6 +634,7 @@ namespace sogen::test
     {
         const auto e = this->store_event(SynchronizationEvent);
         auto& a = this->add_thread(11);
+
         this->wait(a, {e});
 
         EXPECT_EQ(STATUS_SUCCESS, this->suspend(a));
@@ -540,6 +654,7 @@ namespace sogen::test
     {
         const auto e = this->store_event(SynchronizationEvent);
         auto& a = this->add_thread(11);
+
         this->wait(a, {e});
 
         this->emu->synchronize([&] { this->emu->process.terminate_thread(*this->emu, a, STATUS_SUCCESS); });
@@ -554,6 +669,7 @@ namespace sogen::test
     {
         const auto e = this->store_event(SynchronizationEvent);
         auto& a = this->add_thread(11);
+
         this->wait(a, {e});
         EXPECT_TRUE(this->parked(a));
 
@@ -574,7 +690,9 @@ namespace sogen::test
         const auto e = this->store_event(SynchronizationEvent);
         const auto s = this->store_semaphore(0);
         const auto m = this->store_mutant(20);
+
         this->add_thread(20);
+
         this->wait(this->add_thread(13), {e, s});
         this->wait(this->add_thread(11), {m, e});
         this->wait(this->add_thread(12), {e});
@@ -582,6 +700,7 @@ namespace sogen::test
 
         utils::buffer_serializer snapshot{};
         this->emu->serialize(snapshot);
+
         utils::buffer_deserializer input{snapshot};
         this->emu->deserialize(input);
         this->runner = &this->thread(1);
@@ -590,6 +709,7 @@ namespace sogen::test
         EXPECT_EQ(this->waiters(this->event_of(e).waiters), (std::vector<uint32_t>{13, 11, 12}));
         EXPECT_EQ(this->waiters(this->semaphore_of(s).waiters), (std::vector<uint32_t>{13, 14}));
         EXPECT_EQ(this->waiters(this->mutant_of(m).waiters), (std::vector<uint32_t>{11, 14}));
+
         for (const auto id : {11u, 12u, 13u, 14u})
         {
             EXPECT_TRUE(this->parked(this->thread(id))) << id;
@@ -607,20 +727,26 @@ namespace sogen::test
     TEST_F(ObjectWaitListTest, AMessageWaitWithoutAWakeMaskEndsOnAnObjectAlreadySignaled)
     {
         constexpr DWORD infinite_timeout = 0xFFFFFFFF;
+
         const auto e = this->store_event(SynchronizationEvent, true);
         const auto s = this->store_semaphore(1);
         const auto handles = this->emu->memory.allocate_memory(0x1000, memory_permission::read_write);
 
         uint32_t id = 11;
+
         for (const auto object : {e, s})
         {
             auto& t = this->add_thread(id++);
+
             this->emu->memory.write_memory(handles, &object, sizeof(object));
             this->emu->vcpu(0).active_thread = &t;
+
             this->call([&](const syscall_context& c) {
-                return static_cast<NTSTATUS>(
-                    syscalls::handle_NtUserMsgWaitForMultipleObjectsEx(c, 1, {this->emu->memory, handles}, infinite_timeout, 0, 0));
+                return static_cast<NTSTATUS>(syscalls::handle_NtUserMsgWaitForMultipleObjectsEx(
+                    c, 1, {this->emu->memory, handles}, infinite_timeout, 0, 0
+                ));
             });
+
             this->emu->vcpu(0).active_thread = this->runner;
 
             EXPECT_FALSE(this->parked(t)) << t.id;
@@ -635,15 +761,18 @@ namespace sogen::test
     TEST_F(ObjectWaitListTest, AWaitAUserApcEndedLeavesItsListsAndAReleaseGoesToTheNextWaiter)
     {
         constexpr uint64_t never_run_apc_routine = 0x10000;
+
         const auto s = this->store_semaphore(0);
         auto& a = this->add_thread(11);
         auto& b = this->add_thread(12);
+
         this->wait(a, {s}, true, true);
         this->wait(b, {s});
 
         EXPECT_EQ(STATUS_SUCCESS, this->call([&](const syscall_context& c) {
             return syscalls::handle_NtQueueApcThread(c, this->handle_of(a), never_run_apc_routine, 0, 0, 0);
         }));
+
         EXPECT_EQ(this->waiters(this->semaphore_of(s).waiters), (std::vector<uint32_t>{12}));
 
         EXPECT_EQ(STATUS_SUCCESS, this->release_semaphore(s, 1));
@@ -660,12 +789,16 @@ namespace sogen::test
     {
         const auto e = this->store_event(SynchronizationEvent);
         auto& a = this->add_thread(11);
+
         this->wait(a, {e}, true, true);
         EXPECT_TRUE(this->parked(a));
 
         EXPECT_EQ(STATUS_SUCCESS, this->suspend(a));
-        EXPECT_EQ(STATUS_SUCCESS,
-                  this->call([&](const syscall_context& c) { return syscalls::handle_NtAlertThread(c, this->handle_of(a)); }));
+
+        EXPECT_EQ(STATUS_SUCCESS, this->call([&](const syscall_context& c) {
+            return syscalls::handle_NtAlertThread(c, this->handle_of(a));
+        }));
+
         EXPECT_TRUE(a.user_alerted);
         EXPECT_EQ(STATUS_SUCCESS, this->resume(a));
 
@@ -679,12 +812,14 @@ namespace sogen::test
     {
         const auto e = this->store_event(SynchronizationEvent);
         auto& a = this->add_thread(11);
+
         this->wait(a, {e}, true, true);
         ASSERT_EQ(STATUS_SUCCESS, this->suspend(a));
 
         EXPECT_EQ(STATUS_SUCCESS, this->call([&](const syscall_context& c) {
             return syscalls::handle_NtAlertResumeThread(c, this->handle_of(a), {this->emu->memory});
         }));
+
         EXPECT_EQ(0u, a.suspended);
         EXPECT_FALSE(a.user_alerted);
         EXPECT_FALSE(this->parked(a));
@@ -698,6 +833,7 @@ namespace sogen::test
         EXPECT_EQ(STATUS_SUCCESS, this->call([&](const syscall_context& c) {
             return syscalls::handle_NtAlertResumeThread(c, CURRENT_THREAD, {this->emu->memory});
         }));
+
         EXPECT_EQ(STATUS_SUCCESS, this->call([](const syscall_context& c) { return syscalls::handle_NtTestAlert(c); }));
     }
 
@@ -705,16 +841,21 @@ namespace sogen::test
     {
         const auto e = this->store_event(SynchronizationEvent);
         auto& a = this->add_thread(11);
+
         this->wait(a, {e}, true, true);
+
         ASSERT_EQ(STATUS_SUCCESS, this->call([&](const syscall_context& c) {
             return syscalls::handle_NtQueueApcThread(c, this->handle_of(a), 0x10000, 0, 0, 0);
         }));
+
         ASSERT_EQ(STATUS_SUCCESS, this->suspend(a));
+
         ASSERT_EQ(STATUS_SUCCESS, this->call([&](const syscall_context& c) {
             return syscalls::handle_NtAlertResumeThread(c, this->handle_of(a), {this->emu->memory});
         }));
 
         EXPECT_FALSE(this->parked(a));
+
         this->check(a);
         EXPECT_FALSE(a.pending_status.has_value());
         EXPECT_TRUE(a.kernel_alerted);
@@ -723,6 +864,7 @@ namespace sogen::test
     TEST_F(ObjectWaitListTest, AlertResumeRejectsManagedThreadsInsteadOfResumingWithoutAnAlert)
     {
         const auto target = this->emu->process.managed_threads.store(managed_process_thread{});
+
         EXPECT_EQ(STATUS_NOT_SUPPORTED, this->call([&](const syscall_context& c) {
             return syscalls::handle_NtAlertResumeThread(c, target, {this->emu->memory});
         }));

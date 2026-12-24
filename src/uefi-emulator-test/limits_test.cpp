@@ -7,6 +7,7 @@ namespace sogen::test
     TEST(LimitsTest, AProgramStaysInItsPartitionHoweverThatIsNamed)
     {
         const std::string program = "efi-test-limits.efi";
+
         if (!has_samples())
         {
             GTEST_SKIP() << "The EFI samples are not built";
@@ -14,6 +15,7 @@ namespace sogen::test
 
         const temporary_directory directory{"arctic-limits"};
         const auto partition = directory.path() / "outer" / "partition";
+
         std::filesystem::create_directories(partition / "inner");
         std::filesystem::copy_file(get_partition() / program, partition / program);
 

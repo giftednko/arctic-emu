@@ -16,9 +16,11 @@ const ROW_BYTES = 16;
 const CHUNK_BYTES = 1024;
 const ROW_HEIGHT = 22;
 const FALLBACK_VIEW_SIZE = 0x1000;
+
 // Hex window size slider: powers of two from 256 B to 16 MiB.
 const MIN_WINDOW_EXP = 8;
 const MAX_WINDOW_EXP = 24;
+
 // Cap the rendered window so huge free/reserved ranges don't overflow the
 // virtual list (rowCount * rowHeight must stay within CSS limits). Navigate
 // large regions via the address jump or the size slider.

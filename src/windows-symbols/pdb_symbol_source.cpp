@@ -33,7 +33,8 @@ namespace sogen::symbols
 
         bool pdb_validation_failed(const pdb_validation_status status)
         {
-            return status == pdb_validation_status::invalid_artifact || status == pdb_validation_status::validation_error;
+            return status == pdb_validation_status::invalid_artifact
+                || status == pdb_validation_status::validation_error;
         }
 
         pdb_origin resolution_source(const symbol_server::source source)
@@ -51,9 +52,13 @@ namespace sogen::symbols
             return pdb_origin::download;
         }
 
-        std::optional<resolved_pdb> resolve_from_signature(const pdb_signature& sig, const pdb_symbol_options& options,
-                                                           const symbol_event_callback& on_event, const std::string_view module_name,
-                                                           const std::optional<std::filesystem::path>& module_pe_path = std::nullopt)
+        std::optional<resolved_pdb> resolve_from_signature(
+            const pdb_signature& sig,
+            const pdb_symbol_options& options,
+            const symbol_event_callback& on_event,
+            const std::string_view module_name,
+            const std::optional<std::filesystem::path>& module_pe_path = std::nullopt
+        )
         {
             if (!sig.valid() || !sig.has_safe_filename())
             {
@@ -81,18 +86,23 @@ namespace sogen::symbols
                     }
 
                     const auto validation = pdb_file{candidate}.validate(sig);
+
                     if (validation.status == pdb_validation_status::mismatch)
                     {
                         continue;
                     }
+
                     if (pdb_validation_failed(validation.status))
                     {
-                        on_event(pdb_lookup_event{
-                            .status = pdb_lookup_result::candidate_validation_failed,
-                            .module = std::string{module_name},
-                            .path = candidate,
-                            .error = validation.error,
-                        });
+                        on_event(
+                            pdb_lookup_event{
+                                .status = pdb_lookup_result::candidate_validation_failed,
+                                .module = std::string{module_name},
+                                .path = candidate,
+                                .error = validation.error,
+                            }
+                        );
+
                         continue;
                     }
 
@@ -153,20 +163,24 @@ namespace sogen::symbols
     loaded_symbols pdb_symbol_source::load(const mapped_module& mod) const
     {
         loaded_symbols result{};
+
         if (!this->options_.enabled())
         {
             return result;
         }
 
-        std::call_once(this->cache_initialized_, [this] { symbol_cache::initialize(this->on_event, this->options_.symbol_cache); });
+        std::call_once(this->cache_initialized_, [this] {
+            symbol_cache::initialize(this->on_event, this->options_.symbol_cache);
+        });
 
         std::vector<resolved_pdb> candidates{};
         auto auto_lookup = this->options_.auto_lookup;
 
         for (const auto& input : this->options_.inputs)
         {
-            if (input.module ? !(utils::string::equals_ignore_case(*input.module, mod.name) ||
-                                 (!mod.path.empty() && utils::string::equals_ignore_case(*input.module, mod.path.filename().string())))
+            if (input.module ? !(utils::string::equals_ignore_case(*input.module, mod.name)
+                                 || (!mod.path.empty()
+                                     && utils::string::equals_ignore_case(*input.module, mod.path.filename().string())))
                              : this->win_emu_->mod_manager.executable != &mod)
             {
                 continue;
@@ -178,62 +192,83 @@ namespace sogen::symbols
                 continue;
             }
 
-            candidates.emplace_back(resolved_pdb{
-                .path = input.path,
-                .explicit_input = true,
-                .source = pdb_origin::explicit_path,
-            });
+            candidates.emplace_back(
+                resolved_pdb{
+                    .path = input.path,
+                    .explicit_input = true,
+                    .source = pdb_origin::explicit_path,
+                }
+            );
         }
 
         if (auto_lookup && mod.pdb)
         {
             auto module_path = mod.path.u16string();
+
             if (module_path.size() > 2 && module_path[1] == u'/')
             {
                 module_path.insert(1, 1, u':');
             }
-            const auto module_pe_path = module_path.empty() ? std::nullopt : this->win_emu_->file_sys.translate(windows_path{module_path});
+
+            const auto module_pe_path = module_path.empty()
+                ? std::nullopt
+                : this->win_emu_->file_sys.translate(windows_path{module_path});
 
             if (!mod.pdb->has_safe_filename())
             {
-                this->on_event(pdb_lookup_event{
-                    .status = pdb_lookup_result::invalid_filename,
-                    .module = mod.name,
-                });
+                this->on_event(
+                    pdb_lookup_event{
+                        .status = pdb_lookup_result::invalid_filename,
+                        .module = mod.name,
+                    }
+                );
             }
-            else if (const auto resolved = resolve_from_signature(*mod.pdb, this->options_, this->on_event, mod.name, module_pe_path))
+            else if (
+                const auto resolved =
+                    resolve_from_signature(*mod.pdb, this->options_, this->on_event, mod.name, module_pe_path)
+            )
             {
                 candidates.emplace_back(*resolved);
-                this->on_event(pdb_lookup_event{
-                    .status = pdb_lookup_result::found,
-                    .module = mod.name,
-                });
+
+                this->on_event(
+                    pdb_lookup_event{
+                        .status = pdb_lookup_result::found,
+                        .module = mod.name,
+                    }
+                );
             }
             else
             {
-                this->on_event(pdb_lookup_event{
-                    .status = pdb_lookup_result::not_found,
-                    .module = mod.name,
-                });
+                this->on_event(
+                    pdb_lookup_event{
+                        .status = pdb_lookup_result::not_found,
+                        .module = mod.name,
+                    }
+                );
             }
         }
         else if (auto_lookup)
         {
-            this->on_event(pdb_lookup_event{
-                .status = pdb_lookup_result::no_reference,
-                .module = mod.name,
-            });
+            this->on_event(
+                pdb_lookup_event{
+                    .status = pdb_lookup_result::no_reference,
+                    .module = mod.name,
+                }
+            );
         }
 
         if (candidates.empty())
         {
-            this->on_event(pdb_lookup_event{
-                .status = pdb_lookup_result::no_candidates,
-                .module = mod.name,
-            });
+            this->on_event(
+                pdb_lookup_event{
+                    .status = pdb_lookup_result::no_candidates,
+                    .module = mod.name,
+                }
+            );
         }
 
         std::set<std::filesystem::path> loaded_candidates{};
+
         for (const auto& candidate : candidates)
         {
             if (!loaded_candidates.insert(candidate.path).second)
@@ -249,61 +284,79 @@ namespace sogen::symbols
                 }
             });
 
-            this->on_event(pdb_load_event{
-                .status = pdb_load_status::started,
-                .module = mod.name,
-                .path = candidate.path,
-                .origin = candidate.source,
-                .error = {},
-            });
+            this->on_event(
+                pdb_load_event{
+                    .status = pdb_load_status::started,
+                    .module = mod.name,
+                    .path = candidate.path,
+                    .origin = candidate.source,
+                    .error = {},
+                }
+            );
 
             pdb_file pdb{candidate.path};
             const auto read_result = pdb.read();
+
             if (!read_result.success)
             {
                 if (candidate.explicit_input)
                 {
-                    throw std::runtime_error("Failed to parse PDB " + candidate.path.string() + ": " + read_result.error);
+                    throw std::runtime_error(
+                        "Failed to parse PDB " + candidate.path.string() + ": " + read_result.error
+                    );
                 }
 
-                this->on_event(pdb_load_event{
-                    .status = pdb_load_status::parse_failed,
-                    .module = mod.name,
-                    .path = candidate.path,
-                    .origin = candidate.source,
-                    .error = read_result.error,
-                });
+                this->on_event(
+                    pdb_load_event{
+                        .status = pdb_load_status::parse_failed,
+                        .module = mod.name,
+                        .path = candidate.path,
+                        .origin = candidate.source,
+                        .error = read_result.error,
+                    }
+                );
+
                 continue;
             }
 
             if (!matches_module(mod, pdb))
             {
                 const auto candidate_filename = candidate.path.filename().string();
-                const auto same_pdb_name =
-                    mod.pdb && utils::string::equals_ignore_case(mod.pdb->filename(), std::string_view{candidate_filename});
+
+                const auto same_pdb_name = mod.pdb
+                    && utils::string::equals_ignore_case(mod.pdb->filename(), std::string_view{candidate_filename});
+
                 if (candidate.explicit_input && same_pdb_name)
                 {
-                    throw std::runtime_error("PDB signature mismatch for " + candidate.path.string() + " and module " + mod.name);
+                    throw std::runtime_error(
+                        "PDB signature mismatch for " + candidate.path.string() + " and module " + mod.name
+                    );
                 }
 
-                this->on_event(pdb_load_event{
-                    .status = pdb_load_status::mismatch,
-                    .module = mod.name,
-                    .path = candidate.path,
-                    .origin = candidate.source,
-                    .error = {},
-                });
+                this->on_event(
+                    pdb_load_event{
+                        .status = pdb_load_status::mismatch,
+                        .module = mod.name,
+                        .path = candidate.path,
+                        .origin = candidate.source,
+                        .error = {},
+                    }
+                );
+
                 continue;
             }
 
             merge_symbols(result, mod, pdb);
-            this->on_event(pdb_load_event{
-                .status = pdb_load_status::loaded,
-                .module = mod.name,
-                .path = candidate.path,
-                .origin = candidate.source,
-                .error = {},
-            });
+
+            this->on_event(
+                pdb_load_event{
+                    .status = pdb_load_status::loaded,
+                    .module = mod.name,
+                    .path = candidate.path,
+                    .origin = candidate.source,
+                    .error = {},
+                }
+            );
         }
 
         return result;

@@ -12,6 +12,7 @@ export class GetStateRequest implements flatbuffers.IUnpackableObject<GetStateRe
   __init(i:number, bb:flatbuffers.ByteBuffer):GetStateRequest {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 

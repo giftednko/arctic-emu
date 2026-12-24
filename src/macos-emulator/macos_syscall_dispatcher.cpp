@@ -40,6 +40,7 @@ namespace sogen
             }
 
             const auto name = MACOS_UNIX_SYSCALL_NAMES.at(static_cast<size_t>(number));
+
             return name.empty() ? "?" : name;
         }
     }
@@ -119,25 +120,44 @@ namespace sogen
         this->register_unix_handler(MACOS_SYS_abort_with_payload, sys_abort_with_payload);
         this->register_unix_handler(MACOS_SYS_map_with_linking_np, sys_map_with_linking_np);
 
-        this->register_machdep_handler(MACHDEP_THREAD_FAST_SET_CTHREAD_SELF, machdep_thread_fast_set_cthread_self,
-                                       "thread_fast_set_cthread_self");
+        this->register_machdep_handler(
+            MACHDEP_THREAD_FAST_SET_CTHREAD_SELF, machdep_thread_fast_set_cthread_self, "thread_fast_set_cthread_self"
+        );
 
         this->register_mach_handler(MACH_VM_ALLOCATE_TRAP, mach_vm_allocate_trap, "_kernelrpc_mach_vm_allocate_trap");
-        this->register_mach_handler(MACH_VM_DEALLOCATE_TRAP, mach_vm_deallocate_trap, "_kernelrpc_mach_vm_deallocate_trap");
+
+        this->register_mach_handler(
+            MACH_VM_DEALLOCATE_TRAP, mach_vm_deallocate_trap, "_kernelrpc_mach_vm_deallocate_trap"
+        );
+
         this->register_mach_handler(MACH_VM_PROTECT_TRAP, mach_vm_protect_trap, "_kernelrpc_mach_vm_protect_trap");
         this->register_mach_handler(MACH_VM_MAP_TRAP, mach_vm_map_trap, "_kernelrpc_mach_vm_map_trap");
-        this->register_mach_handler(MACH_PORT_DEALLOCATE_TRAP, mach_port_deallocate_trap, "_kernelrpc_mach_port_deallocate_trap");
-        this->register_mach_handler(MACH_PORT_MOD_REFS_TRAP, mach_port_mod_refs_trap, "_kernelrpc_mach_port_mod_refs_trap");
-        this->register_mach_handler(MACH_PORT_CONSTRUCT_TRAP, mach_port_construct_trap, "_kernelrpc_mach_port_construct_trap");
+
+        this->register_mach_handler(
+            MACH_PORT_DEALLOCATE_TRAP, mach_port_deallocate_trap, "_kernelrpc_mach_port_deallocate_trap"
+        );
+
+        this->register_mach_handler(
+            MACH_PORT_MOD_REFS_TRAP, mach_port_mod_refs_trap, "_kernelrpc_mach_port_mod_refs_trap"
+        );
+
+        this->register_mach_handler(
+            MACH_PORT_CONSTRUCT_TRAP, mach_port_construct_trap, "_kernelrpc_mach_port_construct_trap"
+        );
+
         this->register_mach_handler(MACH_REPLY_PORT, mach_reply_port, "mach_reply_port");
         this->register_mach_handler(MACH_THREAD_SELF_TRAP, mach_thread_self_trap, "thread_self_trap");
         this->register_mach_handler(MACH_TASK_SELF_TRAP, mach_task_self_trap, "task_self_trap");
         this->register_mach_handler(MACH_HOST_SELF_TRAP, mach_host_self_trap, "host_self_trap");
         this->register_mach_handler(MACH_MSG2_TRAP, mach_msg2_trap, "mach_msg2_trap");
-        this->register_mach_handler(MACH_THREAD_GET_SPECIAL_REPLY_PORT_TRAP, mach_thread_get_special_reply_port,
-                                    "thread_get_special_reply_port");
-        this->register_mach_handler(MACH_HOST_CREATE_MACH_VOUCHER_TRAP, mach_host_create_mach_voucher_trap,
-                                    "host_create_mach_voucher_trap");
+
+        this->register_mach_handler(
+            MACH_THREAD_GET_SPECIAL_REPLY_PORT_TRAP, mach_thread_get_special_reply_port, "thread_get_special_reply_port"
+        );
+
+        this->register_mach_handler(
+            MACH_HOST_CREATE_MACH_VOUCHER_TRAP, mach_host_create_mach_voucher_trap, "host_create_mach_voucher_trap"
+        );
     }
 
     void macos_syscall_dispatcher::register_unix_handler(const uint64_t number, const macos_syscall_handler handler)
@@ -146,19 +166,28 @@ namespace sogen
         this->unix_handlers_.at(index) = {.handler = handler, .name = std::string{MACOS_UNIX_SYSCALL_NAMES.at(index)}};
     }
 
-    void macos_syscall_dispatcher::register_mach_handler(const uint64_t number, const macos_syscall_handler handler,
-                                                         const std::string_view name)
+    void macos_syscall_dispatcher::register_mach_handler(
+        const uint64_t number,
+        const macos_syscall_handler handler,
+        const std::string_view name
+    )
     {
         this->mach_handlers_.at(static_cast<size_t>(number)) = {.handler = handler, .name = std::string{name}};
     }
 
-    void macos_syscall_dispatcher::register_machdep_handler(const uint64_t number, const macos_syscall_handler handler,
-                                                            const std::string_view name)
+    void macos_syscall_dispatcher::register_machdep_handler(
+        const uint64_t number,
+        const macos_syscall_handler handler,
+        const std::string_view name
+    )
     {
         this->machdep_handlers_.at(static_cast<size_t>(number)) = {.handler = handler, .name = std::string{name}};
     }
 
-    const macos_syscall_entry* macos_syscall_dispatcher::find_entry(const uint64_t syscall_class, const uint64_t number) const
+    const macos_syscall_entry* macos_syscall_dispatcher::find_entry(
+        const uint64_t syscall_class,
+        const uint64_t number
+    ) const
     {
         if (syscall_class == SYSCALL_CLASS_UNIX && number < this->unix_handlers_.size())
         {
@@ -185,17 +214,28 @@ namespace sogen
         const auto number = rax & SYSCALL_NUMBER_MASK;
 
         const auto* entry = this->find_entry(syscall_class, number);
+
         if (entry == nullptr || entry->handler == nullptr)
         {
             const auto name = unix_syscall_name(syscall_class, number);
-            emu.log.error("Unimplemented syscall %.*s: class %" PRIu64 ", number %" PRIu64 " (rax=0x%" PRIx64 ")\n",
-                          static_cast<int>(name.size()), name.data(), syscall_class, number, rax);
+
+            emu.log.error(
+                "Unimplemented syscall %.*s: class %" PRIu64 ", number %" PRIu64 " (rax=0x%" PRIx64 ")\n",
+                static_cast<int>(name.size()),
+                name.data(),
+                syscall_class,
+                number,
+                rax
+            );
+
             emu.stop();
+
             return instruction_hook_continuation::skip_instruction;
         }
 
         emu.log.log("%s (rip 0x%" PRIx64 ")\n", entry->name.c_str(), emu.emu().read_instruction_pointer());
         entry->handler({.emu_ref = emu, .emu = emu.emu()});
+
         return instruction_hook_continuation::skip_instruction;
     }
 }

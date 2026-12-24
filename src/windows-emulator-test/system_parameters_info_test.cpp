@@ -2,10 +2,22 @@
 
 namespace sogen::syscalls
 {
-    BOOL handle_NtUserSystemParametersInfo(const syscall_context& c, uint32_t action, uint32_t param, emulator_pointer value,
-                                           uint32_t win_ini);
-    BOOL handle_NtUserSystemParametersInfoForDpi(const syscall_context& c, uint32_t action, uint32_t param, emulator_pointer value,
-                                                 uint32_t win_ini, uint32_t dpi);
+    BOOL handle_NtUserSystemParametersInfo(
+        const syscall_context& c,
+        uint32_t action,
+        uint32_t param,
+        emulator_pointer value,
+        uint32_t win_ini
+    );
+
+    BOOL handle_NtUserSystemParametersInfoForDpi(
+        const syscall_context& c,
+        uint32_t action,
+        uint32_t param,
+        emulator_pointer value,
+        uint32_t win_ini,
+        uint32_t dpi
+    );
 }
 
 namespace sogen::test
@@ -24,9 +36,11 @@ namespace sogen::test
         constexpr uint32_t spi_get_accesstimeout = 0x3C;
         constexpr uint32_t spi_get_soundsentry = 0x40;
         constexpr uint32_t spi_get_animation = 0x48;
+
         constexpr uint32_t error_invalid_spi_value = 1439;
         constexpr uint32_t error_invalid_parameter = 87;
         constexpr uint32_t error_noaccess = 998;
+
         constexpr auto ncm_size = static_cast<uint32_t>(sizeof(EMU_NONCLIENTMETRICS));
         constexpr uint32_t ncm_without_padded_border_size = 500;
         constexpr auto icon_metrics_size = static_cast<uint32_t>(sizeof(EMU_ICONMETRICS));
@@ -58,17 +72,28 @@ namespace sogen::test
         constexpr uint32_t last_error_sentinel = 0xDEAD;
 
         constexpr auto added_scalar_gets = std::to_array<scalar_get>({
-            {.action = 0x0038, .value = 0, .rejects_param = false},    {.action = 0x005E, .value = 0, .rejects_param = false},
-            {.action = 0x0076, .value = 0, .rejects_param = false},    {.action = 0x0078, .value = 5000, .rejects_param = false},
-            {.action = 0x007A, .value = 5000, .rejects_param = false}, {.action = 0x007C, .value = 5000, .rejects_param = false},
-            {.action = 0x007E, .value = 1, .rejects_param = false},    {.action = 0x0080, .value = 30, .rejects_param = false},
-            {.action = 0x0084, .value = 20, .rejects_param = false},   {.action = 0x0086, .value = 30, .rejects_param = false},
-            {.action = 0x0088, .value = 50, .rejects_param = false},   {.action = 0x008A, .value = 50, .rejects_param = false},
-            {.action = 0x008C, .value = 1, .rejects_param = false},    {.action = 0x00A0, .value = 6, .rejects_param = false},
-            {.action = 0x101C, .value = 0, .rejects_param = true},     {.action = 0x101E, .value = 0, .rejects_param = true},
-            {.action = 0x1020, .value = 1, .rejects_param = true},     {.action = 0x104C, .value = 0, .rejects_param = true},
-            {.action = 0x2014, .value = 0, .rejects_param = true},     {.action = 0x201E, .value = 35, .rejects_param = true},
-            {.action = 0x2020, .value = 3, .rejects_param = true},     {.action = 0x2022, .value = 5000, .rejects_param = true},
+            {.action = 0x0038, .value = 0, .rejects_param = false},
+            {.action = 0x005E, .value = 0, .rejects_param = false},
+            {.action = 0x0076, .value = 0, .rejects_param = false},
+            {.action = 0x0078, .value = 5000, .rejects_param = false},
+            {.action = 0x007A, .value = 5000, .rejects_param = false},
+            {.action = 0x007C, .value = 5000, .rejects_param = false},
+            {.action = 0x007E, .value = 1, .rejects_param = false},
+            {.action = 0x0080, .value = 30, .rejects_param = false},
+            {.action = 0x0084, .value = 20, .rejects_param = false},
+            {.action = 0x0086, .value = 30, .rejects_param = false},
+            {.action = 0x0088, .value = 50, .rejects_param = false},
+            {.action = 0x008A, .value = 50, .rejects_param = false},
+            {.action = 0x008C, .value = 1, .rejects_param = false},
+            {.action = 0x00A0, .value = 6, .rejects_param = false},
+            {.action = 0x101C, .value = 0, .rejects_param = true},
+            {.action = 0x101E, .value = 0, .rejects_param = true},
+            {.action = 0x1020, .value = 1, .rejects_param = true},
+            {.action = 0x104C, .value = 0, .rejects_param = true},
+            {.action = 0x2014, .value = 0, .rejects_param = true},
+            {.action = 0x201E, .value = 35, .rejects_param = true},
+            {.action = 0x2020, .value = 3, .rejects_param = true},
+            {.action = 0x2022, .value = 5000, .rejects_param = true},
             {.action = 0x2024, .value = 0, .rejects_param = true},
         });
 
@@ -93,136 +118,178 @@ namespace sogen::test
         });
 
         constexpr auto added_struct_gets = std::to_array<struct_get>({
-            {.action = 0x74,
-             .param = 0,
-             .struct_size = 12,
-             .succeeds = true,
-             .error = last_error_sentinel,
-             .bytes = {0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x74,
-             .param = 12,
-             .struct_size = 12,
-             .succeeds = true,
-             .error = last_error_sentinel,
-             .bytes = {0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x74,
-             .param = 12,
-             .struct_size = 0,
-             .succeeds = false,
-             .error = last_error_sentinel,
-             .bytes = {0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x74,
-             .param = 12,
-             .struct_size = 16,
-             .succeeds = false,
-             .error = last_error_sentinel,
-             .bytes = {0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x74,
-             .param = 0,
-             .struct_size = 0,
-             .succeeds = false,
-             .error = last_error_sentinel,
-             .bytes = {0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x74,
-             .param = 1,
-             .struct_size = 12,
-             .succeeds = false,
-             .error = last_error_sentinel,
-             .bytes = {0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x74,
-             .param = 16,
-             .struct_size = 12,
-             .succeeds = false,
-             .error = last_error_sentinel,
-             .bytes = {0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x74,
-             .param = 24,
-             .struct_size = 12,
-             .succeeds = false,
-             .error = last_error_sentinel,
-             .bytes = {0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x74,
-             .param = 0,
-             .struct_size = 16,
-             .succeeds = false,
-             .error = last_error_sentinel,
-             .bytes = {0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x74,
-             .param = 12,
-             .struct_size = 100,
-             .succeeds = false,
-             .error = last_error_sentinel,
-             .bytes = {0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x9C,
-             .param = 0,
-             .struct_size = 16,
-             .succeeds = false,
-             .error = error_invalid_parameter,
-             .bytes = {0x10, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x9C,
-             .param = 16,
-             .struct_size = 16,
-             .succeeds = true,
-             .error = last_error_sentinel,
-             .bytes = {0x10, 0, 0, 0, 0x08, 0, 0, 0, 0x08, 0, 0, 0, 0x01, 0, 0, 0}},
-            {.action = 0x9C,
-             .param = 16,
-             .struct_size = 0,
-             .succeeds = true,
-             .error = last_error_sentinel,
-             .bytes = {0x00, 0, 0, 0, 0x08, 0, 0, 0, 0x08, 0, 0, 0, 0x01, 0, 0, 0}},
-            {.action = 0x9C,
-             .param = 16,
-             .struct_size = 20,
-             .succeeds = true,
-             .error = last_error_sentinel,
-             .bytes = {0x14, 0, 0, 0, 0x08, 0, 0, 0, 0x08, 0, 0, 0, 0x01, 0, 0, 0}},
-            {.action = 0x9C,
-             .param = 0,
-             .struct_size = 0,
-             .succeeds = false,
-             .error = error_invalid_parameter,
-             .bytes = {0x00, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x9C,
-             .param = 1,
-             .struct_size = 16,
-             .succeeds = false,
-             .error = error_invalid_parameter,
-             .bytes = {0x10, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x9C,
-             .param = 24,
-             .struct_size = 16,
-             .succeeds = false,
-             .error = error_invalid_parameter,
-             .bytes = {0x10, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x9C,
-             .param = 20,
-             .struct_size = 16,
-             .succeeds = false,
-             .error = error_invalid_parameter,
-             .bytes = {0x10, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x9C,
-             .param = 0,
-             .struct_size = 20,
-             .succeeds = false,
-             .error = error_invalid_parameter,
-             .bytes = {0x14, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC}},
-            {.action = 0x9C,
-             .param = 16,
-             .struct_size = 100,
-             .succeeds = true,
-             .error = last_error_sentinel,
-             .bytes = {0x64, 0, 0, 0, 0x08, 0, 0, 0, 0x08, 0, 0, 0, 0x01, 0, 0, 0}},
+            {
+                .action = 0x74,
+                .param = 0,
+                .struct_size = 12,
+                .succeeds = true,
+                .error = last_error_sentinel,
+                .bytes = {0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x74,
+                .param = 12,
+                .struct_size = 12,
+                .succeeds = true,
+                .error = last_error_sentinel,
+                .bytes = {0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x74,
+                .param = 12,
+                .struct_size = 0,
+                .succeeds = false,
+                .error = last_error_sentinel,
+                .bytes = {0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x74,
+                .param = 12,
+                .struct_size = 16,
+                .succeeds = false,
+                .error = last_error_sentinel,
+                .bytes = {0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x74,
+                .param = 0,
+                .struct_size = 0,
+                .succeeds = false,
+                .error = last_error_sentinel,
+                .bytes = {0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x74,
+                .param = 1,
+                .struct_size = 12,
+                .succeeds = false,
+                .error = last_error_sentinel,
+                .bytes = {0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x74,
+                .param = 16,
+                .struct_size = 12,
+                .succeeds = false,
+                .error = last_error_sentinel,
+                .bytes = {0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x74,
+                .param = 24,
+                .struct_size = 12,
+                .succeeds = false,
+                .error = last_error_sentinel,
+                .bytes = {0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x74,
+                .param = 0,
+                .struct_size = 16,
+                .succeeds = false,
+                .error = last_error_sentinel,
+                .bytes = {0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x74,
+                .param = 12,
+                .struct_size = 100,
+                .succeeds = false,
+                .error = last_error_sentinel,
+                .bytes = {0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x9C,
+                .param = 0,
+                .struct_size = 16,
+                .succeeds = false,
+                .error = error_invalid_parameter,
+                .bytes = {0x10, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x9C,
+                .param = 16,
+                .struct_size = 16,
+                .succeeds = true,
+                .error = last_error_sentinel,
+                .bytes = {0x10, 0, 0, 0, 0x08, 0, 0, 0, 0x08, 0, 0, 0, 0x01, 0, 0, 0},
+            },
+            {
+                .action = 0x9C,
+                .param = 16,
+                .struct_size = 0,
+                .succeeds = true,
+                .error = last_error_sentinel,
+                .bytes = {0x00, 0, 0, 0, 0x08, 0, 0, 0, 0x08, 0, 0, 0, 0x01, 0, 0, 0},
+            },
+            {
+                .action = 0x9C,
+                .param = 16,
+                .struct_size = 20,
+                .succeeds = true,
+                .error = last_error_sentinel,
+                .bytes = {0x14, 0, 0, 0, 0x08, 0, 0, 0, 0x08, 0, 0, 0, 0x01, 0, 0, 0},
+            },
+            {
+                .action = 0x9C,
+                .param = 0,
+                .struct_size = 0,
+                .succeeds = false,
+                .error = error_invalid_parameter,
+                .bytes = {0x00, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x9C,
+                .param = 1,
+                .struct_size = 16,
+                .succeeds = false,
+                .error = error_invalid_parameter,
+                .bytes = {0x10, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x9C,
+                .param = 24,
+                .struct_size = 16,
+                .succeeds = false,
+                .error = error_invalid_parameter,
+                .bytes = {0x10, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x9C,
+                .param = 20,
+                .struct_size = 16,
+                .succeeds = false,
+                .error = error_invalid_parameter,
+                .bytes = {0x10, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x9C,
+                .param = 0,
+                .struct_size = 20,
+                .succeeds = false,
+                .error = error_invalid_parameter,
+                .bytes = {0x14, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC},
+            },
+            {
+                .action = 0x9C,
+                .param = 16,
+                .struct_size = 100,
+                .succeeds = true,
+                .error = last_error_sentinel,
+                .bytes = {0x64, 0, 0, 0, 0x08, 0, 0, 0, 0x08, 0, 0, 0, 0x01, 0, 0, 0},
+            },
         });
 
-        constexpr std::array<wallpaper_get, 6> wallpaper_gets{{
-            {.capacity = 260, .written_bytes = 520},
-            {.capacity = 0, .written_bytes = 0},
-            {.capacity = 1, .written_bytes = 2},
-            {.capacity = 2, .written_bytes = 4},
-            {.capacity = 4, .written_bytes = 8},
-            {.capacity = 16, .written_bytes = 32},
-        }};
+        constexpr std::array<wallpaper_get, 6> wallpaper_gets{
+            {
+                {.capacity = 260, .written_bytes = 520},
+                {.capacity = 0, .written_bytes = 0},
+                {.capacity = 1, .written_bytes = 2},
+                {.capacity = 2, .written_bytes = 4},
+                {.capacity = 4, .written_bytes = 8},
+                {.capacity = 16, .written_bytes = 32},
+            },
+        };
 
         class SystemParametersInfoTest : public testing::Test
         {
@@ -262,6 +329,7 @@ namespace sogen::test
             {
                 uint64_t expected = 0xCCCCCCCCCCCCCCCC;
                 std::memcpy(&expected, &value, size);
+
                 return expected;
             }
 
@@ -273,6 +341,7 @@ namespace sogen::test
                 EXPECT_EQ(written_value(row.value, sizeof(row.value)), this->raw_output()) << row.action;
 
                 this->clear_output(last_error_sentinel);
+
                 if (row.rejects_param)
                 {
                     EXPECT_FALSE(this->query(row.action, 4, this->out)) << row.action;
@@ -299,12 +368,21 @@ namespace sogen::test
             void clear_output(const uint32_t last_error_before = 0)
             {
                 this->emu.memory.set_memory(this->out, 0xCC, 0x1000);
-                this->emu.vcpu(0).active_thread->teb64->access([last_error_before](TEB64& teb) { teb.LastErrorValue = last_error_before; });
+
+                this->emu.vcpu(0).active_thread->teb64->access([last_error_before](TEB64& teb) {
+                    teb.LastErrorValue = last_error_before;
+                });
             }
 
             windows_emulator emu = create_sample_emulator();
+
             syscall_context context{
-                .win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                .win_emu = this->emu,
+                .emu = this->emu.vcpu(0).cpu,
+                .vcpu = this->emu.vcpu(0),
+                .proc = this->emu.process,
+            };
+
             uint64_t out{};
         };
 
@@ -323,19 +401,55 @@ namespace sogen::test
     // Expected values captured on Windows 11 build 26300 (x64).
     TEST_F(SystemParametersInfoTest, MetricsScaleWithTheDpiTheCallerAsksFor)
     {
-        constexpr std::array<dpi_metrics, 5> captured{{
-            {.dpi = 1, .border = 0, .scroll = 0, .caption = 0, .menu = 0, .padded_border = 0, .font_height = 0},
-            {.dpi = 96, .border = 1, .scroll = 17, .caption = 22, .menu = 19, .padded_border = 4, .font_height = -12},
-            {.dpi = 120, .border = 1, .scroll = 21, .caption = 28, .menu = 24, .padded_border = 5, .font_height = -15},
-            {.dpi = 144, .border = 2, .scroll = 26, .caption = 33, .menu = 29, .padded_border = 6, .font_height = -18},
-            {.dpi = 192, .border = 2, .scroll = 34, .caption = 44, .menu = 38, .padded_border = 8, .font_height = -24},
-        }};
+        constexpr std::array<dpi_metrics, 5> captured{
+            {
+                {.dpi = 1, .border = 0, .scroll = 0, .caption = 0, .menu = 0, .padded_border = 0, .font_height = 0},
+                {
+                    .dpi = 96,
+                    .border = 1,
+                    .scroll = 17,
+                    .caption = 22,
+                    .menu = 19,
+                    .padded_border = 4,
+                    .font_height = -12,
+                },
+                {
+                    .dpi = 120,
+                    .border = 1,
+                    .scroll = 21,
+                    .caption = 28,
+                    .menu = 24,
+                    .padded_border = 5,
+                    .font_height = -15,
+                },
+                {
+                    .dpi = 144,
+                    .border = 2,
+                    .scroll = 26,
+                    .caption = 33,
+                    .menu = 29,
+                    .padded_border = 6,
+                    .font_height = -18,
+                },
+                {
+                    .dpi = 192,
+                    .border = 2,
+                    .scroll = 34,
+                    .caption = 44,
+                    .menu = 38,
+                    .padded_border = 8,
+                    .font_height = -24,
+                },
+            },
+        };
 
         for (const auto& expected : captured)
         {
             this->clear_output();
             this->set_struct_size(ncm_size);
-            ASSERT_TRUE(this->query_for_dpi(spi_get_nonclientmetrics, ncm_size, this->out, expected.dpi)) << expected.dpi;
+
+            ASSERT_TRUE(this->query_for_dpi(spi_get_nonclientmetrics, ncm_size, this->out, expected.dpi))
+                << expected.dpi;
 
             const auto metrics = this->emu.memory.read_memory<EMU_NONCLIENTMETRICS>(this->out);
             EXPECT_EQ(ncm_size, metrics.cbSize) << expected.dpi;
@@ -349,7 +463,9 @@ namespace sogen::test
 
         this->clear_output();
         this->set_struct_size(icon_metrics_size);
+
         ASSERT_TRUE(this->query_for_dpi(spi_get_iconmetrics, icon_metrics_size, this->out, 144));
+
         const auto icons = this->emu.memory.read_memory<EMU_ICONMETRICS>(this->out);
         EXPECT_EQ(113, icons.iHorzSpacing);
         EXPECT_EQ(113, icons.iVertSpacing);
@@ -361,6 +477,7 @@ namespace sogen::test
     {
         this->clear_output();
         ASSERT_TRUE(this->query(spi_get_nonclientmetrics, ncm_without_padded_border_size, this->out));
+
         const auto system_metrics = this->emu.memory.read_memory<EMU_NONCLIENTMETRICS>(this->out);
         EXPECT_EQ(ncm_without_padded_border_size, system_metrics.cbSize);
         EXPECT_EQ(19, system_metrics.iMenuWidth);
@@ -375,13 +492,16 @@ namespace sogen::test
 
         const auto unmapped = this->emu.memory.find_free_allocation_base(0x10000);
         ASSERT_NE(0u, unmapped);
+
         const auto read_only = this->emu.memory.allocate_memory(0x1000, memory_permission::read);
+
         for (const uint64_t pointer : {uint64_t{0}, uint64_t{0x10}, unmapped, read_only})
         {
             this->clear_output();
             EXPECT_FALSE(this->query(spi_get_workarea, 0, pointer)) << pointer;
             EXPECT_EQ(error_noaccess, this->last_error()) << pointer;
         }
+
         EXPECT_EQ(0u, this->emu.memory.read_memory<uint64_t>(read_only));
 
         struct for_dpi_failure
@@ -393,20 +513,26 @@ namespace sogen::test
             uint32_t struct_size{ncm_size};
         };
 
-        for (const auto& failure :
-             {for_dpi_failure{spi_get_nonclientmetrics, ncm_size, this->out, 0},
-              for_dpi_failure{spi_get_nonclientmetrics, 0, this->out, 96},
-              for_dpi_failure{spi_get_nonclientmetrics, ncm_without_padded_border_size, this->out, 96},
-              for_dpi_failure{spi_get_nonclientmetrics, ncm_size, 0, 96},
-              for_dpi_failure{spi_get_iconmetrics, 0, this->out, 96, icon_metrics_size},
-              for_dpi_failure{spi_get_icontitle_logfont, 0, this->out, 96}, for_dpi_failure{spi_get_icontitle_logfont, 1, this->out, 96},
-              for_dpi_failure{spi_get_icontitle_logfont, logfont_size - 1, this->out, 96},
-              for_dpi_failure{spi_get_icontitle_logfont, 200, this->out, 96}, for_dpi_failure{spi_get_workarea, 0, this->out, 96},
-              for_dpi_failure{spi_get_animation, 8, this->out, 96}})
+        for (const auto& failure : {
+                 for_dpi_failure{spi_get_nonclientmetrics, ncm_size, this->out, 0},
+                 for_dpi_failure{spi_get_nonclientmetrics, 0, this->out, 96},
+                 for_dpi_failure{spi_get_nonclientmetrics, ncm_without_padded_border_size, this->out, 96},
+                 for_dpi_failure{spi_get_nonclientmetrics, ncm_size, 0, 96},
+                 for_dpi_failure{spi_get_iconmetrics, 0, this->out, 96, icon_metrics_size},
+                 for_dpi_failure{spi_get_icontitle_logfont, 0, this->out, 96},
+                 for_dpi_failure{spi_get_icontitle_logfont, 1, this->out, 96},
+                 for_dpi_failure{spi_get_icontitle_logfont, logfont_size - 1, this->out, 96},
+                 for_dpi_failure{spi_get_icontitle_logfont, 200, this->out, 96},
+                 for_dpi_failure{spi_get_workarea, 0, this->out, 96},
+                 for_dpi_failure{spi_get_animation, 8, this->out, 96},
+             })
         {
             this->clear_output();
             this->set_struct_size(failure.struct_size);
-            EXPECT_FALSE(this->query_for_dpi(failure.action, failure.param, failure.value, failure.dpi)) << failure.action;
+
+            EXPECT_FALSE(this->query_for_dpi(failure.action, failure.param, failure.value, failure.dpi))
+                << failure.action;
+
             EXPECT_EQ(error_invalid_parameter, this->last_error()) << failure.action;
             EXPECT_EQ(failure.struct_size, this->emu.memory.read_memory<uint32_t>(this->out)) << failure.action;
             EXPECT_EQ(0xCC, this->emu.memory.read_memory<uint8_t>(this->out + sizeof(uint32_t))) << failure.action;
@@ -447,20 +573,24 @@ namespace sogen::test
             uint32_t struct_size;
         };
 
-        for (const auto& failure :
-             {size_mismatch{spi_get_nonclientmetrics, ncm_size, ncm_without_padded_border_size},
-              size_mismatch{spi_get_nonclientmetrics, ncm_size, 0}, size_mismatch{spi_get_iconmetrics, icon_metrics_size, 0},
-              size_mismatch{spi_get_iconmetrics, icon_metrics_size, 100}})
+        for (const auto& failure : {
+                 size_mismatch{spi_get_nonclientmetrics, ncm_size, ncm_without_padded_border_size},
+                 size_mismatch{spi_get_nonclientmetrics, ncm_size, 0},
+                 size_mismatch{spi_get_iconmetrics, icon_metrics_size, 0},
+                 size_mismatch{spi_get_iconmetrics, icon_metrics_size, 100},
+             })
         {
             this->clear_output();
             this->set_struct_size(failure.struct_size);
+
             EXPECT_FALSE(this->query_for_dpi(failure.action, failure.size, this->out, 96)) << failure.action;
             EXPECT_EQ(error_invalid_parameter, this->last_error()) << failure.action;
             EXPECT_EQ(failure.struct_size, this->emu.memory.read_memory<uint32_t>(this->out)) << failure.action;
 
             for (uint32_t offset = sizeof(uint32_t); offset < failure.size; ++offset)
             {
-                ASSERT_EQ(0x00, this->emu.memory.read_memory<uint8_t>(this->out + offset)) << failure.action << " +" << offset;
+                ASSERT_EQ(0x00, this->emu.memory.read_memory<uint8_t>(this->out + offset))
+                    << failure.action << " +" << offset;
             }
 
             EXPECT_EQ(0xCC, this->emu.memory.read_memory<uint8_t>(this->out + failure.size)) << failure.action;
@@ -476,9 +606,14 @@ namespace sogen::test
             uint32_t size;
         };
 
-        for (const auto& [action, size] :
-             {sized_structure{spi_get_filterkeys, 24}, sized_structure{spi_get_togglekeys, 8}, sized_structure{spi_get_mousekeys, 28},
-              sized_structure{spi_get_stickykeys, 8}, sized_structure{spi_get_accesstimeout, 12}, sized_structure{spi_get_soundsentry, 56}})
+        for (const auto& [action, size] : {
+                 sized_structure{spi_get_filterkeys, 24},
+                 sized_structure{spi_get_togglekeys, 8},
+                 sized_structure{spi_get_mousekeys, 28},
+                 sized_structure{spi_get_stickykeys, 8},
+                 sized_structure{spi_get_accesstimeout, 12},
+                 sized_structure{spi_get_soundsentry, 56},
+             })
         {
             struct call
             {
@@ -487,44 +622,69 @@ namespace sogen::test
                 bool succeeds;
             };
 
-            for (const auto& [param, struct_size, succeeds] :
-                 {call{0, size, true}, call{size, size, true}, call{size, 0, false}, call{size, size + 4, false}, call{0, 0, false},
-                  call{1, size, false}, call{16, size, false}, call{size + 4, size, false}, call{0, size + 4, false},
-                  call{size, 100, false}})
+            for (const auto& [param, struct_size, succeeds] : {
+                     call{0, size, true},
+                     call{size, size, true},
+                     call{size, 0, false},
+                     call{size, size + 4, false},
+                     call{0, 0, false},
+                     call{1, size, false},
+                     call{16, size, false},
+                     call{size + 4, size, false},
+                     call{0, size + 4, false},
+                     call{size, 100, false},
+                 })
             {
                 this->clear_output();
                 this->set_struct_size(struct_size);
-                EXPECT_EQ(succeeds, this->query(action, param, this->out) == TRUE) << action << " " << param << " " << struct_size;
+
+                EXPECT_EQ(succeeds, this->query(action, param, this->out) == TRUE)
+                    << action << " " << param << " " << struct_size;
+
                 EXPECT_EQ(0u, this->last_error()) << action << " " << param << " " << struct_size;
-                EXPECT_EQ(struct_size, this->emu.memory.read_memory<uint32_t>(this->out)) << action << " " << param << " " << struct_size;
+
+                EXPECT_EQ(struct_size, this->emu.memory.read_memory<uint32_t>(this->out))
+                    << action << " " << param << " " << struct_size;
+
                 EXPECT_EQ(!succeeds, this->emu.memory.read_memory<uint32_t>(this->out + sizeof(uint32_t)) == 0)
                     << action << " " << param << " " << struct_size;
-                EXPECT_EQ(0xCC, this->emu.memory.read_memory<uint8_t>(this->out + size)) << action << " " << param << " " << struct_size;
+
+                EXPECT_EQ(0xCC, this->emu.memory.read_memory<uint8_t>(this->out + size))
+                    << action << " " << param << " " << struct_size;
             }
 
             this->clear_output();
+
             const auto read_only = this->emu.memory.allocate_memory(0x1000, memory_permission::read);
             EXPECT_FALSE(this->query(action, size, read_only)) << action;
             EXPECT_EQ(error_noaccess, this->last_error()) << action;
         }
 
-        for (const auto& [param, struct_size] : {std::pair{0u, 20u}, std::pair{20u, 0u}, std::pair{1u, 24u}, std::pair{24u, 100u}})
+        for (const auto& [param, struct_size] :
+             {std::pair{0u, 20u}, std::pair{20u, 0u}, std::pair{1u, 24u}, std::pair{24u, 100u}})
         {
             this->clear_output();
             this->set_struct_size(struct_size);
+
             EXPECT_TRUE(this->query(spi_get_minimizedmetrics, param, this->out)) << param << " " << struct_size;
             EXPECT_EQ(20u, this->emu.memory.read_memory<uint32_t>(this->out)) << param << " " << struct_size;
-            EXPECT_EQ(154u, this->emu.memory.read_memory<uint32_t>(this->out + sizeof(uint32_t))) << param << " " << struct_size;
+
+            EXPECT_EQ(154u, this->emu.memory.read_memory<uint32_t>(this->out + sizeof(uint32_t)))
+                << param << " " << struct_size;
+
             EXPECT_EQ(0xCC, this->emu.memory.read_memory<uint8_t>(this->out + 20)) << param << " " << struct_size;
         }
     }
 
-    // Expected values captured on Windows 11 build 26100 (x64): the whole output structure is probed before cbSize is looked at.
+    // Expected values captured on Windows 11 build 26100 (x64): the whole output structure is probed before cbSize is
+    // looked at.
     TEST_F(SystemParametersInfoTest, UnwritableOutputFailsWithNoAccessEvenWhenTheStructSizeIsWrong)
     {
         const auto read_only = this->emu.memory.allocate_memory(0x1000, memory_permission::read);
         const auto split = this->emu.memory.allocate_memory(0x2000, memory_permission::read_write);
+
         ASSERT_TRUE(this->emu.memory.release_memory(split + 0x1000, 0x1000));
+
         const auto tail = split + 0x1000 - sizeof(uint32_t);
 
         for (const auto& [action, size] :
@@ -534,6 +694,7 @@ namespace sogen::test
             {
                 this->clear_output();
                 this->emu.memory.write_memory(tail, uint32_t{0x12345678});
+
                 EXPECT_FALSE(this->query_for_dpi(action, size, pointer, 96)) << action << " " << pointer;
                 EXPECT_EQ(error_noaccess, this->last_error()) << action << " " << pointer;
                 EXPECT_EQ(0x12345678u, this->emu.memory.read_memory<uint32_t>(tail)) << action << " " << pointer;
@@ -543,8 +704,8 @@ namespace sogen::test
         EXPECT_EQ(0u, this->emu.memory.read_memory<uint32_t>(read_only));
     }
 
-    // Expected values captured on Windows 11 build 26100 (x64) for a program linked at subsystem 6.0 and the same program patched
-    // to subsystem 5.2.
+    // Expected values captured on Windows 11 build 26100 (x64) for a program linked at subsystem 6.0 and the same
+    // program patched to subsystem 5.2.
     TEST_F(SystemParametersInfoTest, SystemBorderWidthsFollowTheExecutableSubsystemVersion)
     {
         struct border_widths
@@ -558,6 +719,7 @@ namespace sogen::test
         {
             this->set_subsystem_version(expected.major);
             this->clear_output();
+
             ASSERT_TRUE(this->query(spi_get_nonclientmetrics, ncm_size, this->out)) << expected.major;
 
             const auto metrics = this->emu.memory.read_memory<EMU_NONCLIENTMETRICS>(this->out);
@@ -571,11 +733,15 @@ namespace sogen::test
         this->set_subsystem_version(6);
 
         const auto image_base = this->emu.mod_manager.executable->image_base;
-        const auto headers_size = this->emu.memory.read_memory<PEDosHeader_t>(image_base).e_lfanew + sizeof(PENTHeaders_t<std::uint64_t>);
+
+        const auto headers_size = this->emu.memory.read_memory<PEDosHeader_t>(image_base).e_lfanew
+            + sizeof(PENTHeaders_t<std::uint64_t>);
+
         this->emu.memory.set_memory(image_base, 0, headers_size);
 
         this->clear_output();
         ASSERT_TRUE(this->query(spi_get_nonclientmetrics, ncm_size, this->out));
+
         const auto metrics = this->emu.memory.read_memory<EMU_NONCLIENTMETRICS>(this->out);
         EXPECT_EQ(1, metrics.iBorderWidth);
         EXPECT_EQ(4, metrics.iPaddedBorderWidth);
@@ -594,12 +760,15 @@ namespace sogen::test
         {
             this->clear_output(last_error_sentinel);
             this->set_struct_size(row.struct_size);
+
             EXPECT_EQ(row.succeeds, this->query(row.action, row.param, this->out) == TRUE)
                 << row.action << " " << row.param << " " << row.struct_size;
+
             EXPECT_EQ(row.error, this->last_error()) << row.action << " " << row.param << " " << row.struct_size;
 
             std::array<uint8_t, 16> actual{};
             this->emu.memory.read_memory(this->out, actual.data(), actual.size());
+
             EXPECT_EQ(row.bytes, actual) << row.action << " " << row.param << " " << row.struct_size;
         }
 
@@ -627,8 +796,8 @@ namespace sogen::test
         EXPECT_EQ(0x04090409u, this->raw_output());
     }
 
-    // Expected values captured on Windows 11 build 26300 (x64): SPI_GETLOGICALDPIOVERRIDE reports failure after writing a zero,
-    // and SPI_GETDESKWALLPAPER fills up to 260 characters of the buffer the caller names.
+    // Expected values captured on Windows 11 build 26300 (x64): SPI_GETLOGICALDPIOVERRIDE reports failure after writing
+    // a zero, and SPI_GETDESKWALLPAPER fills up to 260 characters of the buffer the caller names.
     TEST_F(SystemParametersInfoTest, RecapturedGetsFollowTheCapture)
     {
         for (const auto& row : recaptured_scalar_gets)
@@ -656,13 +825,16 @@ namespace sogen::test
 
             for (uint32_t offset = 0; offset < written_bytes + sizeof(uint32_t); ++offset)
             {
-                EXPECT_EQ(offset < written_bytes ? 0x00 : 0xCC, this->emu.memory.read_memory<uint8_t>(this->out + offset))
-                    << capacity << " +" << offset;
+                EXPECT_EQ(
+                    offset < written_bytes ? 0x00 : 0xCC, this->emu.memory.read_memory<uint8_t>(this->out + offset)
+                ) << capacity
+                  << " +" << offset;
             }
         }
     }
 
-    // Expected values read from NtUserSystemParametersInfo in win32kbase 10.0.26100.9974; the capture has no row for them.
+    // Expected values read from NtUserSystemParametersInfo in win32kbase 10.0.26100.9974; the capture has no row for
+    // them.
     TEST_F(SystemParametersInfoTest, GetsFollowTheRulesTheCaptureDoesNotCover)
     {
         for (const uint32_t action : {0x1028u, 0x2038u})
@@ -681,6 +853,7 @@ namespace sogen::test
         this->clear_output(last_error_sentinel);
         EXPECT_TRUE(this->query(0x73, 261, this->out));
         EXPECT_EQ(last_error_sentinel, this->last_error());
+
         for (uint32_t offset = 0; offset < 522; ++offset)
         {
             EXPECT_EQ(offset < 520 ? 0x00 : 0xCC, this->emu.memory.read_memory<uint8_t>(this->out + offset)) << offset;
@@ -688,9 +861,12 @@ namespace sogen::test
 
         const auto split = this->emu.memory.allocate_memory(0x2000, memory_permission::read_write);
         ASSERT_TRUE(this->emu.memory.release_memory(split + 0x1000, 0x1000));
+
         const auto tail = split + 0x1000 - 520;
+
         this->clear_output(last_error_sentinel);
         this->emu.memory.set_memory(tail, 0xCC, 520);
+
         EXPECT_FALSE(this->query(0x73, 261, tail));
         EXPECT_EQ(error_noaccess, this->last_error());
         EXPECT_EQ(0xCC, this->emu.memory.read_memory<uint8_t>(tail));
@@ -703,13 +879,18 @@ namespace sogen::test
         }
 
         constexpr std::array<std::pair<uint32_t, uint32_t>, 5> update_ini_file_gets{
-            {{0x201E, 0x23}, {0x2020, 3}, {0x2026, 0}, {0x2030, 1}, {0x2034, 0}}};
+            {{0x201E, 0x23}, {0x2020, 3}, {0x2026, 0}, {0x2030, 1}, {0x2034, 0}},
+        };
+
         for (const auto& [action, value] : update_ini_file_gets)
         {
             for (const uint32_t win_ini : {1u, 2u, 3u})
             {
                 this->clear_output(last_error_sentinel);
-                EXPECT_EQ((win_ini & 1) == 0, this->query(action, 0, this->out, win_ini) == TRUE) << action << " " << win_ini;
+
+                EXPECT_EQ((win_ini & 1) == 0, this->query(action, 0, this->out, win_ini) == TRUE)
+                    << action << " " << win_ini;
+
                 EXPECT_EQ(last_error_sentinel, this->last_error()) << action << " " << win_ini;
                 EXPECT_EQ(written_value(value, sizeof(value)), this->raw_output()) << action << " " << win_ini;
             }
@@ -723,7 +904,8 @@ namespace sogen::test
         }
     }
 
-    // Expected values read from NtUserSystemParametersInfo in win32kbase 10.0.26100.9974; the capture has no row for them.
+    // Expected values read from NtUserSystemParametersInfo in win32kbase 10.0.26100.9974; the capture has no row for
+    // them.
     TEST_F(SystemParametersInfoTest, MisalignedOutputsFailBeforeAnythingIsWritten)
     {
         constexpr std::array<std::pair<uint32_t, uint32_t>, 3> getters{{{0x9C, 16}, {0x74, 12}, {0x59, 0}}};
@@ -734,21 +916,29 @@ namespace sogen::test
             {
                 this->clear_output(last_error_sentinel);
                 this->emu.memory.write_memory(this->out + offset, uint32_t{action == 0x74 ? 12u : 0u});
+
                 EXPECT_FALSE(this->query(action, param, this->out + offset)) << action << " +" << offset;
                 EXPECT_EQ(error_noaccess, this->last_error()) << action << " +" << offset;
-                EXPECT_EQ(action == 0x74 ? uint32_t{12} : 0u, this->emu.memory.read_memory<uint32_t>(this->out + offset))
+
+                EXPECT_EQ(
+                    action == 0x74 ? uint32_t{12} : 0u, this->emu.memory.read_memory<uint32_t>(this->out + offset)
+                ) << action
+                  << " +" << offset;
+
+                EXPECT_EQ(0xCCCCCCCCCCCCCCCC, this->emu.memory.read_memory<uint64_t>(this->out + offset + 4))
                     << action << " +" << offset;
-                EXPECT_EQ(0xCCCCCCCCCCCCCCCC, this->emu.memory.read_memory<uint64_t>(this->out + offset + 4)) << action << " +" << offset;
             }
 
             this->clear_output(last_error_sentinel);
             this->emu.memory.write_memory(this->out + 4, uint32_t{action == 0x74 ? 12u : 0u});
+
             EXPECT_TRUE(this->query(action, param, this->out + 4)) << action;
             EXPECT_EQ(last_error_sentinel, this->last_error()) << action;
         }
 
         this->emu.process.is_wow64_process = true;
         this->clear_output(last_error_sentinel);
+
         EXPECT_TRUE(this->query(0x59, 0, this->out + 1));
         EXPECT_EQ(0x04090409u, this->emu.memory.read_memory<uint64_t>(this->out + 1));
     }
@@ -771,13 +961,16 @@ namespace sogen::test
         constexpr uint32_t spi_set_screenreader = 0x47;
         constexpr uint32_t spi_get_audiodescription = 0x74;
         constexpr uint32_t spi_set_audiodescription = 0x75;
+
         constexpr uint32_t spif_update_ini_file = 0x1;
         constexpr size_t sm_showsounds = 70;
         constexpr size_t high_contrast_scheme_size = 0x100;
+
         constexpr DWORD mouse_keys_on = 0x1;
         constexpr DWORD mouse_keys_replace_numbers = 0x80;
         constexpr DWORD mouse_keys_left_button_selected = 0x10000000;
         constexpr DWORD mouse_keys_mouse_mode = 0x80000000;
+
         constexpr uint8_t key_toggled = 0x01;
         constexpr uint64_t left_shift_scan_code = 0x2A;
         constexpr uint64_t left_alt_scan_code = 0x38;
@@ -809,8 +1002,12 @@ namespace sogen::test
             return emu.registry.get_key(utils::path_key{std::filesystem::path{u"\\Registry\\User"} / key});
         }
 
-        void set_user_value(windows_emulator& emu, const std::u16string_view key, const std::string_view name,
-                            const std::u16string_view text)
+        void set_user_value(
+            windows_emulator& emu,
+            const std::u16string_view key,
+            const std::string_view name,
+            const std::u16string_view text
+        )
         {
             const auto registry_key = user_key(emu, key);
             ASSERT_TRUE(registry_key.has_value());
@@ -820,55 +1017,81 @@ namespace sogen::test
             emu.registry.set_value(*registry_key, std::string{name}, REG_SZ, data);
         }
 
-        std::optional<std::u16string> user_string(windows_emulator& emu, const std::u16string_view key, const std::string_view name)
+        std::optional<std::u16string> user_string(
+            windows_emulator& emu,
+            const std::u16string_view key,
+            const std::string_view name
+        )
         {
             const auto registry_key = user_key(emu, key);
+
             if (!registry_key)
             {
                 return std::nullopt;
             }
 
             const auto value = emu.registry.get_value(*registry_key, name);
+
             return value ? value->as_string() : std::nullopt;
         }
 
-        EMU_FILTERKEYS make_filter_keys(const DWORD flags, const DWORD wait_ms = 0, const DWORD delay_ms = 0, const DWORD repeat_ms = 0,
-                                        const DWORD bounce_ms = 0)
+        EMU_FILTERKEYS make_filter_keys(
+            const DWORD flags,
+            const DWORD wait_ms = 0,
+            const DWORD delay_ms = 0,
+            const DWORD repeat_ms = 0,
+            const DWORD bounce_ms = 0
+        )
         {
-            return {.cbSize = sizeof(EMU_FILTERKEYS),
-                    .dwFlags = flags,
-                    .iWaitMSec = wait_ms,
-                    .iDelayMSec = delay_ms,
-                    .iRepeatMSec = repeat_ms,
-                    .iBounceMSec = bounce_ms};
+            return {
+                .cbSize = sizeof(EMU_FILTERKEYS),
+                .dwFlags = flags,
+                .iWaitMSec = wait_ms,
+                .iDelayMSec = delay_ms,
+                .iRepeatMSec = repeat_ms,
+                .iBounceMSec = bounce_ms,
+            };
         }
 
-        EMU_MOUSEKEYS make_mouse_keys(const DWORD flags, const DWORD max_speed, const DWORD time_to_max_speed, const DWORD ctrl_speed = 0)
+        EMU_MOUSEKEYS make_mouse_keys(
+            const DWORD flags,
+            const DWORD max_speed,
+            const DWORD time_to_max_speed,
+            const DWORD ctrl_speed = 0
+        )
         {
-            return {.cbSize = sizeof(EMU_MOUSEKEYS),
-                    .dwFlags = flags,
-                    .iMaxSpeed = max_speed,
-                    .iTimeToMaxSpeed = time_to_max_speed,
-                    .iCtrlSpeed = ctrl_speed,
-                    .dwReserved1 = 0,
-                    .dwReserved2 = 0};
+            return {
+                .cbSize = sizeof(EMU_MOUSEKEYS),
+                .dwFlags = flags,
+                .iMaxSpeed = max_speed,
+                .iTimeToMaxSpeed = time_to_max_speed,
+                .iCtrlSpeed = ctrl_speed,
+                .dwReserved1 = 0,
+                .dwReserved2 = 0,
+            };
         }
 
-        EMU_SOUNDSENTRY make_sound_sentry(const DWORD flags, const DWORD windows_effect, const DWORD text_effect = 0,
-                                          const DWORD graphics_effect = 0)
+        EMU_SOUNDSENTRY make_sound_sentry(
+            const DWORD flags,
+            const DWORD windows_effect,
+            const DWORD text_effect = 0,
+            const DWORD graphics_effect = 0
+        )
         {
-            return {.cbSize = sizeof(EMU_SOUNDSENTRY),
-                    .dwFlags = flags,
-                    .iFSTextEffect = text_effect,
-                    .iFSTextEffectMSec = 0,
-                    .iFSTextEffectColorBits = 0,
-                    .iFSGrafEffect = graphics_effect,
-                    .iFSGrafEffectMSec = 0,
-                    .iFSGrafEffectColor = 0,
-                    .iWindowsEffect = windows_effect,
-                    .iWindowsEffectMSec = 0,
-                    .lpszWindowsEffectDLL = 0,
-                    .iWindowsEffectOrdinal = 0};
+            return {
+                .cbSize = sizeof(EMU_SOUNDSENTRY),
+                .dwFlags = flags,
+                .iFSTextEffect = text_effect,
+                .iFSTextEffectMSec = 0,
+                .iFSTextEffectColorBits = 0,
+                .iFSGrafEffect = graphics_effect,
+                .iFSGrafEffectMSec = 0,
+                .iFSGrafEffectColor = 0,
+                .iWindowsEffect = windows_effect,
+                .iWindowsEffectMSec = 0,
+                .lpszWindowsEffectDLL = 0,
+                .iWindowsEffectOrdinal = 0,
+            };
         }
 
         class SystemParametersInfoAccessibilityTest : public SystemParametersInfoTest
@@ -886,7 +1109,9 @@ namespace sogen::test
             {
                 this->emu.memory.set_memory(this->out, 0, sizeof(T));
                 this->emu.memory.write_memory(this->out, static_cast<uint32_t>(sizeof(T)));
+
                 EXPECT_TRUE(this->query(action, sizeof(T), this->out)) << action;
+
                 return this->emu.memory.read_memory<T>(this->out);
             }
 
@@ -905,13 +1130,14 @@ namespace sogen::test
                 auto [handle, win] = this->emu.process.windows.create(this->emu.memory);
                 win.handle = handle.bits;
                 win.thread_id = this->emu.vcpu(0).active_thread->id;
+
                 return handle.bits;
             }
         };
     }
 
-    // win32kbase 10.0.19041 xxxUpdatePerUserAccessPackSettings reads these values when a user logs on, MouseKeys' speeds
-    // only within 10-360 and 1000-5000, and sets the mouse mode whether or not MouseKeys is on.
+    // win32kbase 10.0.19041 xxxUpdatePerUserAccessPackSettings reads these values when a user logs on, MouseKeys'
+    // speeds only within 10-360 and 1000-5000, and sets the mouse mode whether or not MouseKeys is on.
     TEST(SystemParametersInfoLogonTest, AccessibilitySettingsAreTheUsersRegistryValuesAtLogon)
     {
         auto emu = create_sample_emulator();
@@ -926,14 +1152,18 @@ namespace sogen::test
         set_user_value(emu, toggle_keys_key, "Flags", u"5");
         set_user_value(emu, time_out_key, "Flags", u"3");
         set_user_value(emu, time_out_key, "TimeToWait", u"600000");
+
         emu.setup_process_if_necessary();
 
         const syscall_context context{.win_emu = emu, .emu = emu.vcpu(0).cpu, .vcpu = emu.vcpu(0), .proc = emu.process};
         const auto out = emu.memory.allocate_memory(0x1000, memory_permission::read_write);
+
         const auto get = [&]<typename T>(const uint32_t action, T result) {
             emu.memory.write_memory(out, static_cast<uint32_t>(sizeof(T)));
             EXPECT_TRUE(syscalls::handle_NtUserSystemParametersInfo(context, action, sizeof(T), out, 0)) << action;
+
             emu.memory.read_memory(out, &result, sizeof(T));
+
             return result;
         };
 
@@ -947,7 +1177,11 @@ namespace sogen::test
         EXPECT_EQ(100u, filter_keys.iRepeatMSec);
 
         const auto mouse_keys = get(spi_get_mousekeys, EMU_MOUSEKEYS{});
-        EXPECT_EQ(mouse_keys_replace_numbers | mouse_keys_left_button_selected | mouse_keys_mouse_mode, mouse_keys.dwFlags);
+
+        EXPECT_EQ(
+            mouse_keys_replace_numbers | mouse_keys_left_button_selected | mouse_keys_mouse_mode, mouse_keys.dwFlags
+        );
+
         EXPECT_EQ(40u, mouse_keys.iMaxSpeed);
         EXPECT_EQ(2000u, mouse_keys.iTimeToMaxSpeed);
 
@@ -958,12 +1192,13 @@ namespace sogen::test
         EXPECT_EQ(600000u, timeout.iTimeOutMSec);
     }
 
-    // win32kbase 10.0.19041 SpiSetFilterKeys, SpiSetToggleKeys, SpiSetStickyKeys and SpiSetAccessTimeOut, and win32kfull's
-    // SPI_SETMOUSEKEYS, SPI_SETSOUNDSENTRY and SPI_SETAUDIODESCRIPTION: the *_AVAILABLE flag stays what it was, StickyKeys
-    // drops its state word and MouseKeys the flags only its GET reports.
+    // win32kbase 10.0.19041 SpiSetFilterKeys, SpiSetToggleKeys, SpiSetStickyKeys and SpiSetAccessTimeOut, and
+    // win32kfull's SPI_SETMOUSEKEYS, SPI_SETSOUNDSENTRY and SPI_SETAUDIODESCRIPTION: the *_AVAILABLE flag stays what it
+    // was, StickyKeys drops its state word and MouseKeys the flags only its GET reports.
     TEST_F(SystemParametersInfoAccessibilityTest, SetsChangeWhatTheNextGetReports)
     {
         ASSERT_TRUE(this->set(spi_set_filterkeys, make_filter_keys(0x5C, 0, 700, 300, 200)));
+
         const auto filter_keys = this->get<EMU_FILTERKEYS>(spi_get_filterkeys);
         EXPECT_EQ(0x5Eu, filter_keys.dwFlags);
         EXPECT_EQ(0u, filter_keys.iWaitMSec);
@@ -977,24 +1212,34 @@ namespace sogen::test
         ASSERT_TRUE(this->set(spi_set_stickykeys, EMU_STICKYKEYS{.cbSize = 8, .dwFlags = 0x101F8}));
         EXPECT_EQ(0x1FAu, this->get<EMU_STICKYKEYS>(spi_get_stickykeys).dwFlags);
 
-        ASSERT_TRUE(this->set(spi_set_mousekeys, make_mouse_keys(mouse_keys_left_button_selected | 0x3C, 200, 2000, 5)));
+        ASSERT_TRUE(
+            this->set(spi_set_mousekeys, make_mouse_keys(mouse_keys_left_button_selected | 0x3C, 200, 2000, 5))
+        );
+
         const auto mouse_keys = this->get<EMU_MOUSEKEYS>(spi_get_mousekeys);
         EXPECT_EQ(mouse_keys_left_button_selected | 0x3E, mouse_keys.dwFlags);
         EXPECT_EQ(200u, mouse_keys.iMaxSpeed);
         EXPECT_EQ(2000u, mouse_keys.iTimeToMaxSpeed);
         EXPECT_EQ(5u, mouse_keys.iCtrlSpeed);
 
-        ASSERT_TRUE(this->set(spi_set_accesstimeout, EMU_ACCESSTIMEOUT{.cbSize = 12, .dwFlags = 1, .iTimeOutMSec = 120000}));
+        ASSERT_TRUE(
+            this->set(spi_set_accesstimeout, EMU_ACCESSTIMEOUT{.cbSize = 12, .dwFlags = 1, .iTimeOutMSec = 120000})
+        );
+
         const auto timeout = this->get<EMU_ACCESSTIMEOUT>(spi_get_accesstimeout);
         EXPECT_EQ(1u, timeout.dwFlags);
         EXPECT_EQ(120000u, timeout.iTimeOutMSec);
 
         ASSERT_TRUE(this->set(spi_set_soundsentry, make_sound_sentry(1, 2)));
+
         const auto sentry = this->get<EMU_SOUNDSENTRY>(spi_get_soundsentry);
         EXPECT_EQ(3u, sentry.dwFlags);
         EXPECT_EQ(2u, sentry.iWindowsEffect);
 
-        ASSERT_TRUE(this->set(spi_set_audiodescription, EMU_AUDIODESCRIPTION{.cbSize = 12, .Enabled = TRUE, .Locale = 0x409}));
+        ASSERT_TRUE(
+            this->set(spi_set_audiodescription, EMU_AUDIODESCRIPTION{.cbSize = 12, .Enabled = TRUE, .Locale = 0x409})
+        );
+
         const auto description = this->get<EMU_AUDIODESCRIPTION>(spi_get_audiodescription);
         EXPECT_EQ(TRUE, description.Enabled);
         EXPECT_EQ(0x409u, description.Locale);
@@ -1002,14 +1247,17 @@ namespace sogen::test
 
     TEST_F(SystemParametersInfoAccessibilityTest, SetsRejectWhatWin32kRejects)
     {
-        const auto rejected = [&]<typename T>(const uint32_t action, const T& settings, const uint32_t param = sizeof(T)) {
-            this->clear_output(last_error_sentinel);
-            this->emu.memory.write_memory(this->out, settings);
-            return !this->query(action, param, this->out) && this->last_error() == last_error_sentinel;
-        };
+        const auto rejected =
+            [&]<typename T>(const uint32_t action, const T& settings, const uint32_t param = sizeof(T)) {
+                this->clear_output(last_error_sentinel);
+                this->emu.memory.write_memory(this->out, settings);
+
+                return !this->query(action, param, this->out) && this->last_error() == last_error_sentinel;
+            };
 
         const auto filter_keys = this->get<EMU_FILTERKEYS>(spi_get_filterkeys);
         auto short_filter_keys = make_filter_keys(0x7E);
+
         short_filter_keys.cbSize = 20;
         EXPECT_TRUE(rejected(spi_set_filterkeys, short_filter_keys));
         EXPECT_TRUE(rejected(spi_set_filterkeys, make_filter_keys(0x7E), 4));
@@ -1029,14 +1277,19 @@ namespace sogen::test
         EXPECT_TRUE(rejected(spi_set_mousekeys, make_mouse_keys(0x3E, 80, 5001)));
 
         EXPECT_TRUE(rejected(spi_set_accesstimeout, EMU_ACCESSTIMEOUT{.cbSize = 12, .dwFlags = 4, .iTimeOutMSec = 0}));
-        EXPECT_TRUE(rejected(spi_set_accesstimeout, EMU_ACCESSTIMEOUT{.cbSize = 12, .dwFlags = 1, .iTimeOutMSec = 3600001}));
+
+        EXPECT_TRUE(
+            rejected(spi_set_accesstimeout, EMU_ACCESSTIMEOUT{.cbSize = 12, .dwFlags = 1, .iTimeOutMSec = 3600001})
+        );
 
         EXPECT_TRUE(rejected(spi_set_soundsentry, make_sound_sentry(8, 0)));
         EXPECT_TRUE(rejected(spi_set_soundsentry, make_sound_sentry(2, 4)));
         EXPECT_TRUE(rejected(spi_set_soundsentry, make_sound_sentry(2, 0, 1)));
         EXPECT_TRUE(rejected(spi_set_soundsentry, make_sound_sentry(2, 0, 0, 1)));
 
-        EXPECT_TRUE(rejected(spi_set_audiodescription, EMU_AUDIODESCRIPTION{.cbSize = 16, .Enabled = TRUE, .Locale = 0}));
+        EXPECT_TRUE(
+            rejected(spi_set_audiodescription, EMU_AUDIODESCRIPTION{.cbSize = 16, .Enabled = TRUE, .Locale = 0})
+        );
     }
 
     // win32kfull 10.0.19041 SPI_SETMOUSEKEYS, which leaves the mouse mode alone while MouseKeys stays off.
@@ -1049,10 +1302,13 @@ namespace sogen::test
             bool mouse_mode;
         };
 
-        for (const auto& [num_lock_on, flags, mouse_mode] :
-             {mouse_keys_set{false, mouse_keys_on | mouse_keys_replace_numbers, true}, mouse_keys_set{false, mouse_keys_on, false},
-              mouse_keys_set{true, mouse_keys_on | mouse_keys_replace_numbers, false}, mouse_keys_set{true, mouse_keys_on, true},
-              mouse_keys_set{false, 0, true}})
+        for (const auto& [num_lock_on, flags, mouse_mode] : {
+                 mouse_keys_set{false, mouse_keys_on | mouse_keys_replace_numbers, true},
+                 mouse_keys_set{false, mouse_keys_on, false},
+                 mouse_keys_set{true, mouse_keys_on | mouse_keys_replace_numbers, false},
+                 mouse_keys_set{true, mouse_keys_on, true},
+                 mouse_keys_set{false, 0, true},
+             })
         {
             this->emu.process.key_state[VK_NUMLOCK] = num_lock_on ? key_toggled : uint8_t{0};
             ASSERT_TRUE(this->set(spi_set_mousekeys, make_mouse_keys(flags, 80, 3000))) << flags;
@@ -1060,19 +1316,30 @@ namespace sogen::test
         }
     }
 
-    // win32kbase 10.0.19041 xxxMKToggleMouseKeys, which leaves the mouse mode alone for the MouseKeys hotkey, Left Alt + Left
-    // Shift + NumLock; it sees only the keyboard's own keys, never SendInput's.
+    // win32kbase 10.0.19041 xxxMKToggleMouseKeys, which leaves the mouse mode alone for the MouseKeys hotkey, Left Alt
+    // + Left Shift + NumLock; it sees only the keyboard's own keys, never SendInput's.
     TEST_F(SystemParametersInfoAccessibilityTest, KeyboardNumLockPressesSetTheMouseModeWhileMouseKeysIsOn)
     {
         const auto window = this->create_input_window();
-        const auto key = [&](const uint32_t message, const uint32_t virtual_key, const uint64_t scan_code, const bool injected) {
-            this->emu.handle_ui_event(ui_event{
-                .window = window, .message = message, .wParam = virtual_key, .lParam = scan_code << scan_code_shift, .injected = injected});
-        };
+
+        const auto key =
+            [&](const uint32_t message, const uint32_t virtual_key, const uint64_t scan_code, const bool injected) {
+                this->emu.handle_ui_event(
+                    ui_event{
+                        .window = window,
+                        .message = message,
+                        .wParam = virtual_key,
+                        .lParam = scan_code << scan_code_shift,
+                        .injected = injected,
+                    }
+                );
+            };
+
         const auto press_num_lock = [&](const bool injected) {
             key(WM_KEYDOWN, VK_NUMLOCK, 0, injected);
             key(WM_KEYUP, VK_NUMLOCK, 0, injected);
         };
+
         const auto press_mouse_keys_hotkey = [&](const bool injected_modifiers) {
             key(WM_KEYDOWN, VK_SHIFT, left_shift_scan_code, injected_modifiers);
             key(WM_SYSKEYDOWN, VK_MENU, left_alt_scan_code, injected_modifiers);
@@ -1082,8 +1349,10 @@ namespace sogen::test
         };
 
         ASSERT_TRUE(this->set(spi_set_mousekeys, make_mouse_keys(mouse_keys_on, 80, 3000)));
+
         press_num_lock(false);
         EXPECT_TRUE(this->reports_mouse_mode());
+
         press_num_lock(false);
         EXPECT_FALSE(this->reports_mouse_mode());
 
@@ -1092,36 +1361,47 @@ namespace sogen::test
 
         press_num_lock(false);
         press_mouse_keys_hotkey(true);
+
         EXPECT_TRUE(this->reports_mouse_mode());
 
         press_num_lock(false);
         press_mouse_keys_hotkey(false);
+
         EXPECT_FALSE(this->reports_mouse_mode());
 
         ASSERT_TRUE(this->set(spi_set_mousekeys, make_mouse_keys(mouse_keys_replace_numbers, 80, 3000)));
+
         press_num_lock(false);
         EXPECT_FALSE(this->reports_mouse_mode());
     }
 
-    // win32kbase 10.0.19041 ProcessKeyboardInputWorker runs the MouseKeys filter, one input at a time, before xxxKeyEventEx
-    // calls the WH_KEYBOARD_LL hooks and changes the key state for the input they pass on.
+    // win32kbase 10.0.19041 ProcessKeyboardInputWorker runs the MouseKeys filter, one input at a time, before
+    // xxxKeyEventEx calls the WH_KEYBOARD_LL hooks and changes the key state for the input they pass on.
     TEST_F(SystemParametersInfoAccessibilityTest, NumLockPressesSetTheMouseModeBeforeTheLowLevelHooksRun)
     {
         const auto window = this->create_input_window();
         auto& thread = *this->emu.vcpu(0).active_thread;
+
         thread.low_level_hooks.push_back(
-            user_low_level_hook{.handle = keyboard_hook_handle, .id = wh_keyboard_ll, .proc = keyboard_hook_proc});
+            user_low_level_hook{.handle = keyboard_hook_handle, .id = wh_keyboard_ll, .proc = keyboard_hook_proc}
+        );
+
         const auto num_lock = [&](const uint32_t message) {
             this->emu.handle_ui_event(ui_event{.window = window, .message = message, .wParam = VK_NUMLOCK});
         };
+
         const auto mouse_mode_in_hook = [&](const bool swallow) {
             this->emu.synchronize([&] { EXPECT_TRUE(this->emu.begin_low_level_hook(thread).has_value()); });
+
             const bool reported = this->reports_mouse_mode();
+
             this->emu.synchronize([&] { this->emu.finish_low_level_hook(thread, swallow); });
+
             return reported;
         };
 
         ASSERT_TRUE(this->set(spi_set_mousekeys, make_mouse_keys(mouse_keys_on, 80, 3000)));
+
         num_lock(WM_KEYDOWN);
         EXPECT_TRUE(mouse_mode_in_hook(true));
         EXPECT_TRUE(this->reports_mouse_mode());
@@ -1133,6 +1413,7 @@ namespace sogen::test
         num_lock(WM_KEYDOWN);
         num_lock(WM_KEYUP);
         num_lock(WM_KEYDOWN);
+
         EXPECT_TRUE(mouse_mode_in_hook(false));
         EXPECT_TRUE(this->num_lock_toggled());
         EXPECT_TRUE(mouse_mode_in_hook(true));
@@ -1153,8 +1434,9 @@ namespace sogen::test
         }
     }
 
-    // SetFilterKeys, SpiSetStickyKeys, SetMouseKeys, SetSoundSentry and the other writers store each value as a decimal REG_SZ
-    // under HKCU\Control Panel\Accessibility; SetSoundSentry writes TextEffect, not the FSTextEffect logon reads.
+    // SetFilterKeys, SpiSetStickyKeys, SetMouseKeys, SetSoundSentry and the other writers store each value as a decimal
+    // REG_SZ under HKCU\Control Panel\Accessibility; SetSoundSentry writes TextEffect, not the FSTextEffect logon
+    // reads.
     TEST_F(SystemParametersInfoAccessibilityTest, UpdateIniFileWritesTheSettingsAsDecimalStrings)
     {
         ASSERT_TRUE(this->set(spi_set_stickykeys, EMU_STICKYKEYS{.cbSize = 8, .dwFlags = 0x1F8}, spif_update_ini_file));
@@ -1175,8 +1457,12 @@ namespace sogen::test
         ASSERT_TRUE(this->set(spi_set_togglekeys, EMU_TOGGLEKEYS{.cbSize = 8, .dwFlags = 0x3A}, spif_update_ini_file));
         EXPECT_EQ(u"58", user_string(this->emu, toggle_keys_key, "Flags"));
 
-        ASSERT_TRUE(
-            this->set(spi_set_accesstimeout, EMU_ACCESSTIMEOUT{.cbSize = 12, .dwFlags = 3, .iTimeOutMSec = 60000}, spif_update_ini_file));
+        ASSERT_TRUE(this->set(
+            spi_set_accesstimeout,
+            EMU_ACCESSTIMEOUT{.cbSize = 12, .dwFlags = 3, .iTimeOutMSec = 60000},
+            spif_update_ini_file
+        ));
+
         EXPECT_EQ(u"3", user_string(this->emu, time_out_key, "Flags"));
         EXPECT_EQ(u"60000", user_string(this->emu, time_out_key, "TimeToWait"));
 
@@ -1185,8 +1471,12 @@ namespace sogen::test
         EXPECT_EQ(u"0", user_string(this->emu, sound_sentry_key, "TextEffect"));
         EXPECT_EQ(u"3", user_string(this->emu, sound_sentry_key, "WindowsEffect"));
 
-        ASSERT_TRUE(
-            this->set(spi_set_audiodescription, EMU_AUDIODESCRIPTION{.cbSize = 12, .Enabled = TRUE, .Locale = 1033}, spif_update_ini_file));
+        ASSERT_TRUE(this->set(
+            spi_set_audiodescription,
+            EMU_AUDIODESCRIPTION{.cbSize = 12, .Enabled = TRUE, .Locale = 1033},
+            spif_update_ini_file
+        ));
+
         EXPECT_EQ(u"1", user_string(this->emu, audio_description_key, "On"));
         EXPECT_EQ(u"1033", user_string(this->emu, audio_description_key, "Locale"));
 
@@ -1214,43 +1504,62 @@ namespace sogen::test
         }
     }
 
-    // win32kfull 10.0.19041 SetHighContrastWorker keeps a scheme shorter than 0x100 bytes and drops HCF_OPTION_NOTHEMECHANGE from
-    // the flags; SPI_GETHIGHCONTRAST writes the 256-byte scheme buffer to the caller's lpszDefaultScheme. win32kbase fails a
-    // malformed scheme string with ERROR_NOACCESS.
+    // win32kfull 10.0.19041 SetHighContrastWorker keeps a scheme shorter than 0x100 bytes and drops
+    // HCF_OPTION_NOTHEMECHANGE from the flags; SPI_GETHIGHCONTRAST writes the 256-byte scheme buffer to the caller's
+    // lpszDefaultScheme. win32kbase fails a malformed scheme string with ERROR_NOACCESS.
     TEST_F(SystemParametersInfoAccessibilityTest, HighContrastKeepsItsSchemeAndFlags)
     {
         constexpr std::u16string_view scheme = u"High Contrast Black";
         const auto text = this->emu.memory.allocate_memory(0x1000, memory_permission::read_write);
+
         this->emu.memory.write_memory(text, scheme.data(), scheme.size() * sizeof(char16_t));
 
-        const internal_set_high_contrast request{.cbSize = 16,
-                                                 .dwFlags = 0x1001,
-                                                 .Length = static_cast<USHORT>(scheme.size() * sizeof(char16_t)),
-                                                 .MaximumLength = static_cast<USHORT>((scheme.size() + 1) * sizeof(char16_t)),
-                                                 .padding = 0,
-                                                 .Buffer = text};
+        const internal_set_high_contrast request{
+            .cbSize = 16,
+            .dwFlags = 0x1001,
+            .Length = static_cast<USHORT>(scheme.size() * sizeof(char16_t)),
+            .MaximumLength = static_cast<USHORT>((scheme.size() + 1) * sizeof(char16_t)),
+            .padding = 0,
+            .Buffer = text,
+        };
+
         ASSERT_TRUE(this->set(spi_set_highcontrast, request));
 
         const auto scheme_buffer = this->emu.memory.allocate_memory(0x1000, memory_permission::read_write);
         this->emu.memory.set_memory(scheme_buffer, 0xCC, 0x1000);
-        this->emu.memory.write_memory(this->out, EMU_HIGHCONTRAST{.cbSize = 16, .dwFlags = 0, .lpszDefaultScheme = scheme_buffer});
+
+        this->emu.memory.write_memory(
+            this->out, EMU_HIGHCONTRAST{.cbSize = 16, .dwFlags = 0, .lpszDefaultScheme = scheme_buffer}
+        );
+
         ASSERT_TRUE(this->query(spi_get_highcontrast, 0, this->out));
 
         EXPECT_EQ(0x1u, this->emu.memory.read_memory<EMU_HIGHCONTRAST>(this->out).dwFlags);
+
         std::u16string reported(scheme.size(), u'\0');
         this->emu.memory.read_memory(scheme_buffer, reported.data(), reported.size() * sizeof(char16_t));
+
         EXPECT_EQ(scheme, reported);
         EXPECT_EQ(0u, this->emu.memory.read_memory<uint16_t>(scheme_buffer + scheme.size() * sizeof(char16_t)));
-        EXPECT_EQ(0u, this->emu.memory.read_memory<uint16_t>(scheme_buffer + high_contrast_scheme_size - sizeof(char16_t)));
+
+        EXPECT_EQ(
+            0u, this->emu.memory.read_memory<uint16_t>(scheme_buffer + high_contrast_scheme_size - sizeof(char16_t))
+        );
+
         EXPECT_EQ(0xCCu, this->emu.memory.read_memory<uint8_t>(scheme_buffer + high_contrast_scheme_size));
 
         auto too_long = request;
         too_long.dwFlags = 0;
         too_long.Length = static_cast<USHORT>(high_contrast_scheme_size);
         too_long.MaximumLength = static_cast<USHORT>(high_contrast_scheme_size + sizeof(char16_t));
+
         EXPECT_TRUE(this->set(spi_set_highcontrast, too_long));
         EXPECT_FALSE(this->set(spi_set_highcontrast, too_long, spif_update_ini_file));
-        this->emu.memory.write_memory(this->out, EMU_HIGHCONTRAST{.cbSize = 16, .dwFlags = 0, .lpszDefaultScheme = scheme_buffer});
+
+        this->emu.memory.write_memory(
+            this->out, EMU_HIGHCONTRAST{.cbSize = 16, .dwFlags = 0, .lpszDefaultScheme = scheme_buffer}
+        );
+
         ASSERT_TRUE(this->query(spi_get_highcontrast, 0, this->out));
         EXPECT_EQ(0x1u, this->emu.memory.read_memory<EMU_HIGHCONTRAST>(this->out).dwFlags);
 
@@ -1261,14 +1570,18 @@ namespace sogen::test
             USHORT maximum_length;
         };
 
-        for (const auto& [buffer, length, maximum_length] :
-             {malformed_scheme{text + 1, 2, 4}, malformed_scheme{text, 4, 2}, malformed_scheme{text, 3, 4},
-              malformed_scheme{this->emu.highest_user_address() - 1, 0, 0}})
+        for (const auto& [buffer, length, maximum_length] : {
+                 malformed_scheme{text + 1, 2, 4},
+                 malformed_scheme{text, 4, 2},
+                 malformed_scheme{text, 3, 4},
+                 malformed_scheme{this->emu.highest_user_address() - 1, 0, 0},
+             })
         {
             auto malformed = request;
             malformed.Buffer = buffer;
             malformed.Length = length;
             malformed.MaximumLength = maximum_length;
+
             this->clear_output(last_error_sentinel);
             EXPECT_FALSE(this->set(spi_set_highcontrast, malformed)) << buffer << " " << length;
             EXPECT_EQ(error_noaccess, this->last_error()) << buffer << " " << length;
@@ -1279,28 +1592,43 @@ namespace sogen::test
     {
         constexpr std::u16string_view scheme = u"High Contrast White";
         const auto text = this->emu.memory.allocate_memory(0x1000, memory_permission::read_write);
+
         this->emu.memory.write_memory(text, scheme.data(), scheme.size() * sizeof(char16_t));
 
         ASSERT_TRUE(this->set(spi_set_filterkeys, make_filter_keys(0x5C, 0, 700, 300, 200)));
         ASSERT_TRUE(this->set(spi_set_togglekeys, EMU_TOGGLEKEYS{.cbSize = 8, .dwFlags = 0x39}));
         ASSERT_TRUE(this->set(spi_set_stickykeys, EMU_STICKYKEYS{.cbSize = 8, .dwFlags = 0x1F9}));
         ASSERT_TRUE(this->set(spi_set_mousekeys, make_mouse_keys(mouse_keys_replace_numbers | 0x3D, 200, 2000, 5)));
-        ASSERT_TRUE(this->set(spi_set_accesstimeout, EMU_ACCESSTIMEOUT{.cbSize = 12, .dwFlags = 1, .iTimeOutMSec = 120000}));
+
+        ASSERT_TRUE(
+            this->set(spi_set_accesstimeout, EMU_ACCESSTIMEOUT{.cbSize = 12, .dwFlags = 1, .iTimeOutMSec = 120000})
+        );
+
         ASSERT_TRUE(this->set(spi_set_soundsentry, make_sound_sentry(1, 2)));
-        ASSERT_TRUE(this->set(spi_set_audiodescription, EMU_AUDIODESCRIPTION{.cbSize = 12, .Enabled = TRUE, .Locale = 0x409}));
-        ASSERT_TRUE(this->set(spi_set_highcontrast,
-                              internal_set_high_contrast{.cbSize = 16,
-                                                         .dwFlags = 0x1,
-                                                         .Length = static_cast<USHORT>(scheme.size() * sizeof(char16_t)),
-                                                         .MaximumLength = static_cast<USHORT>(scheme.size() * sizeof(char16_t)),
-                                                         .padding = 0,
-                                                         .Buffer = text}));
+
+        ASSERT_TRUE(
+            this->set(spi_set_audiodescription, EMU_AUDIODESCRIPTION{.cbSize = 12, .Enabled = TRUE, .Locale = 0x409})
+        );
+
+        ASSERT_TRUE(this->set(
+            spi_set_highcontrast,
+            internal_set_high_contrast{
+                .cbSize = 16,
+                .dwFlags = 0x1,
+                .Length = static_cast<USHORT>(scheme.size() * sizeof(char16_t)),
+                .MaximumLength = static_cast<USHORT>(scheme.size() * sizeof(char16_t)),
+                .padding = 0,
+                .Buffer = text,
+            }
+        ));
+
         for (const uint32_t action : {spi_set_showsounds, spi_set_keyboardpref, spi_set_screenreader})
         {
             ASSERT_TRUE(this->query(action, 1, 0)) << action;
         }
 
         const auto scheme_buffer = this->emu.memory.allocate_memory(0x1000, memory_permission::read_write);
+
         const auto reported = [&] {
             struct reported_get
             {
@@ -1310,34 +1638,49 @@ namespace sogen::test
             };
 
             std::vector<std::byte> bytes{};
+
             const auto append = [&](const uint64_t address, const size_t size) {
                 const auto offset = bytes.size();
                 bytes.resize(offset + size);
                 this->emu.memory.read_memory(address, bytes.data() + offset, size);
             };
 
-            for (const auto& [action, param, size] :
-                 {reported_get{spi_get_filterkeys, 24, 24}, reported_get{spi_get_togglekeys, 8, 8}, reported_get{spi_get_mousekeys, 28, 28},
-                  reported_get{spi_get_stickykeys, 8, 8}, reported_get{spi_get_accesstimeout, 12, 12},
-                  reported_get{spi_get_soundsentry, 56, 56}, reported_get{spi_get_audiodescription, 12, 12},
-                  reported_get{spi_get_showsounds, 0, 4}, reported_get{spi_get_keyboardpref, 0, 4},
-                  reported_get{spi_get_screenreader, 0, 4}})
+            for (const auto& [action, param, size] : {
+                     reported_get{spi_get_filterkeys, 24, 24},
+                     reported_get{spi_get_togglekeys, 8, 8},
+                     reported_get{spi_get_mousekeys, 28, 28},
+                     reported_get{spi_get_stickykeys, 8, 8},
+                     reported_get{spi_get_accesstimeout, 12, 12},
+                     reported_get{spi_get_soundsentry, 56, 56},
+                     reported_get{spi_get_audiodescription, 12, 12},
+                     reported_get{spi_get_showsounds, 0, 4},
+                     reported_get{spi_get_keyboardpref, 0, 4},
+                     reported_get{spi_get_screenreader, 0, 4},
+                 })
             {
                 this->emu.memory.set_memory(this->out, 0, size);
                 this->emu.memory.write_memory(this->out, size);
+
                 EXPECT_TRUE(this->query(action, param, this->out)) << action;
+
                 append(this->out, size);
             }
 
-            this->emu.memory.write_memory(this->out, EMU_HIGHCONTRAST{.cbSize = 16, .dwFlags = 0, .lpszDefaultScheme = scheme_buffer});
+            this->emu.memory.write_memory(
+                this->out, EMU_HIGHCONTRAST{.cbSize = 16, .dwFlags = 0, .lpszDefaultScheme = scheme_buffer}
+            );
+
             EXPECT_TRUE(this->query(spi_get_highcontrast, 0, this->out));
+
             append(this->out, sizeof(EMU_HIGHCONTRAST));
             append(scheme_buffer, high_contrast_scheme_size);
+
             return bytes;
         };
 
         const auto before = reported();
         utils::buffer_serializer serializer{};
+
         this->emu.process.accessibility.serialize(serializer);
 
         this->emu.process.accessibility = {};
@@ -1345,6 +1688,7 @@ namespace sogen::test
 
         utils::buffer_deserializer deserializer{serializer.get_buffer()};
         this->emu.process.accessibility.deserialize(deserializer);
+
         EXPECT_EQ(before, reported());
     }
 }

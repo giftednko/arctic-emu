@@ -116,11 +116,13 @@ class _GameArtState extends State<GameArt> {
     super.didUpdateWidget(old);
     final source = widget.source;
     final previous = old.source;
+
     final changed = switch ((source, previous)) {
       (StoreArt(:final url), StoreArt(url: final oldUrl)) => url != oldUrl,
       (LocalArt(:final file), LocalArt(file: final oldFile)) => file.path != oldFile.path,
       _ => source.runtimeType != previous.runtimeType,
     };
+
     if (changed) {
       _resolve();
     }
@@ -146,6 +148,7 @@ class _GameArtState extends State<GameArt> {
     );
 
     final file = _file;
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(6),
       child: SizedBox(
@@ -157,12 +160,15 @@ class _GameArtState extends State<GameArt> {
                 future: file,
                 builder: (context, snapshot) {
                   final art = snapshot.data;
+
                   if (art == null) {
                     return placeholder;
                   }
+
                   // Art is up to 2560 pixels wide; decoded at full size, a few images would fill the image cache.
                   // Legacy square icons are cropped to the wide box like any other art.
                   final ratio = MediaQuery.devicePixelRatioOf(context);
+
                   return Image.file(
                     art,
                     cacheWidth: (GameArt.width * ratio).round(),
@@ -205,6 +211,7 @@ class GameRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final below = status ?? subtitle;
+
     final card = Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -237,6 +244,7 @@ class GameRow extends StatelessWidget {
         ),
       ),
     );
+
     return dimmed ? Opacity(opacity: 0.6, child: card) : card;
   }
 }

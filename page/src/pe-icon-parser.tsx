@@ -6,12 +6,14 @@ function patchExeFile(exe: PE.NtExecutable) {
   // As we only care about parsing though, just kill the other sections.
   const rsrc = exe.getSectionByEntry(PE.Format.ImageDirectoryEntry.Resource);
   const orig = exe.getAllSections.bind(exe);
+
   exe.getAllSections = function () {
     const x = { skip: false };
     return orig().filter((s) => {
       if (x.skip) {
         return false;
       }
+
       if (s == rsrc) {
         x.skip = true;
       }
@@ -24,9 +26,11 @@ function patchExeFile(exe: PE.NtExecutable) {
 function arrayBufferToBase64(bytes: Uint8Array) {
   let binary = "";
   const len = bytes.byteLength;
+
   for (let i = 0; i < len; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
+
   return btoa(binary);
 }
 
@@ -169,12 +173,14 @@ function getBiggestIcon(group: IconGroup) {
   }
 
   let biggest = group.icons[0];
+
   if (isMaxResIcon(biggest)) {
     return biggest;
   }
 
   for (let i = 1; i < group.icons.length; ++i) {
     const current = group.icons[i];
+
     if (isMaxResIcon(current)) {
       return current;
     }
@@ -190,6 +196,7 @@ function getBiggestIcon(group: IconGroup) {
 function getPeResources(data: Uint8Array) {
   const exe = PE.NtExecutable.from(data, { ignoreCert: true });
   patchExeFile(exe);
+
   return PE.NtExecutableResource.from(exe, true);
 }
 
@@ -224,6 +231,7 @@ function tryParsePeIcon(data: Uint8Array) {
   }
 
   const icon = icons.find((i) => i.id == iconEntry.id);
+
   if (!icon) {
     return null;
   }

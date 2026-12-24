@@ -16,17 +16,22 @@ namespace sogen::gdb_stub
         bool read_from_socket(stream_processor& processor, network::tcp_client_socket& client)
         {
             const auto data = client.receive();
+
             if (!data)
             {
                 return false;
             }
 
             processor.push_stream_data(*data);
+
             return true;
         }
     }
 
-    connection_handler::connection_handler(network::tcp_client_socket& client, utils::optional_function<bool()> should_stop)
+    connection_handler::connection_handler(
+        network::tcp_client_socket& client,
+        utils::optional_function<bool()> should_stop
+    )
         : should_stop_(std::move(should_stop)),
           client_(client)
     {
@@ -77,10 +82,12 @@ namespace sogen::gdb_stub
             if (repeat_count >= 3)
             {
                 result.push_back('*');
+
                 if (repeat_count == 6 || repeat_count == 7)
                 {
                     result.push_back(static_cast<char>(5 + 29));
                     result.push_back(symbol);
+
                     if (repeat_count == 7)
                     {
                         result.push_back(symbol);
@@ -94,6 +101,7 @@ namespace sogen::gdb_stub
             else if (repeat_count >= 1)
             {
                 result.push_back(symbol);
+
                 if (repeat_count == 2)
                 {
                     result.push_back(symbol);
@@ -133,6 +141,7 @@ namespace sogen::gdb_stub
     {
         const auto compressed = compress(data);
         const auto checksum = utils::string::to_hex_string(compute_checksum(compressed));
+
         this->send_raw_data("$" + compressed + "#" + checksum);
     }
 
@@ -140,6 +149,7 @@ namespace sogen::gdb_stub
     {
         {
             std::lock_guard _{this->mutex_};
+
             this->output_stream_.append(data);
         }
 
@@ -154,6 +164,7 @@ namespace sogen::gdb_stub
     void connection_handler::close()
     {
         std::unique_lock send_lock{this->send_mutex_, std::defer_lock};
+
         if (!send_lock.try_lock_for(close_timeout))
         {
             this->closing_ = true;
@@ -169,9 +180,10 @@ namespace sogen::gdb_stub
     void connection_handler::await_output()
     {
         std::unique_lock lock{this->mutex_};
+
         this->condition_variable_.wait_for(lock, 100ms, [this] {
             return this->stop_ || this->closing_ //
-                   || !this->output_stream_.empty();
+                || !this->output_stream_.empty();
         });
     }
 
@@ -188,9 +200,12 @@ namespace sogen::gdb_stub
             this->await_output();
 
             const std::scoped_lock send_lock{this->send_mutex_};
+
             if (!this->stop_ && !this->closing_)
             {
-                (void)this->client_.send(this->take_output(), std::chrono::steady_clock::time_point::max(), &this->closing_);
+                (void)this->client_.send(
+                    this->take_output(), std::chrono::steady_clock::time_point::max(), &this->closing_
+                );
             }
         }
     }

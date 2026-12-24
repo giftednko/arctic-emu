@@ -12,15 +12,24 @@ namespace sogen::test
         // The controller starts its watcher thread on construction.
         GTEST_SKIP() << "Requires host threads";
 #endif
-        const auto directory = std::filesystem::temp_directory_path() / ("sogen-snapshot-controller-test-" + std::to_string(getpid()));
+
+        const auto directory = std::filesystem::temp_directory_path()
+            / ("sogen-snapshot-controller-test-" + std::to_string(getpid()));
+
         std::filesystem::remove_all(directory);
 
         for (const bool keep_running : {true, false})
         {
             auto emu = create_sample_emulator();
             std::vector<snapshot::snapshot_outcome> outcomes{};
+
             snapshot::controller snapshots{
-                emu, {}, directory, [&](const snapshot::snapshot_outcome& outcome) { outcomes.push_back(outcome); }, keep_running};
+                emu,
+                {},
+                directory,
+                [&](const snapshot::snapshot_outcome& outcome) { outcomes.push_back(outcome); },
+                keep_running,
+            };
 
             ASSERT_TRUE(snapshots.request(directory / (keep_running ? "kept.snap" : "returned.snap")));
             EXPECT_EQ(!keep_running, snapshots.run());

@@ -4,6 +4,7 @@ import org.w3c.dom.Element
 
 plugins {
     id("com.android.application")
+
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
@@ -26,14 +27,17 @@ abstract class GenerateLauncherIcon : DefaultTask() {
 
         val elementsById = mutableMapOf<String, Element>()
         val allElements = svg.getElementsByTagName("*")
+
         for (i in 0 until allElements.length) {
             val element = allElements.item(i) as Element
+
             if (element.hasAttribute("id")) {
                 elementsById[element.getAttribute("id")] = element
             }
         }
 
         val paths = StringBuilder()
+
         fun addPath(element: Element, data: String) {
             val fill = element.getAttribute("fill").ifEmpty { "#000000" }
             val fillType = if (element.getAttribute("fill-rule") == "evenodd") "evenOdd" else "nonZero"
@@ -42,21 +46,25 @@ abstract class GenerateLauncherIcon : DefaultTask() {
 
         // Every use of the logo's definition draws the same fills; its strokes have no width.
         val drawnDefinitions = mutableSetOf<String>()
+
         fun addShapes(element: Element) {
             when (element.tagName) {
                 "title", "desc", "defs" -> {}
                 "svg", "g" -> {
                     val children = element.childNodes
+
                     for (i in 0 until children.length) {
                         (children.item(i) as? Element)?.let(::addShapes)
                     }
                 }
                 "use" -> {
                     val id = element.getAttribute("href").ifEmpty { element.getAttribute("xlink:href") }.removePrefix("#")
+
                     if (drawnDefinitions.add(id)) {
                         addShapes(elementsById[id] ?: throw GradleException("Logo uses undefined element '$id'"))
                     }
                 }
+
                 "path" -> addPath(element, element.getAttribute("d"))
                 "circle" -> {
                     val r = element.getAttribute("r").toDouble()
@@ -67,10 +75,12 @@ abstract class GenerateLauncherIcon : DefaultTask() {
                 else -> throw GradleException("Logo contains unsupported element '${element.tagName}'")
             }
         }
+
         addShapes(svg)
 
         val target = outputDirectory.get().dir("drawable").file("ic_launcher_logo.xml").asFile
         target.parentFile.mkdirs()
+
         target.writeText(
             """
             |<?xml version="1.0" encoding="utf-8"?>
@@ -100,6 +110,7 @@ androidComponents {
 android {
     namespace = "dev.sogen.app"
     compileSdk = flutter.compileSdkVersion
+
     // The NDK the native libraries in jniLibs are built with, so that CI installs only one. It has to be r29 or later:
     // FEXCore uses std::atomic_ref, which the libc++ of r28 lacks.
     ndkVersion = "29.0.14206865"
@@ -115,6 +126,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.sogen.app"
+
         // AAudio, which the native runtime uses for sound, needs API 26.
         minSdk = maxOf(26, flutter.minSdkVersion)
         targetSdk = flutter.targetSdkVersion
@@ -190,9 +202,11 @@ dependencies {
     // Steam compresses depot chunks with zstd and, in older depots, LZMA.
     implementation("com.github.luben:zstd-jni:1.5.7-3@aar")
     implementation("org.tukaani:xz:1.10")
+
     // The AAR only carries Android libraries; unit tests on the JVM need the desktop ones of the plain jar.
     testImplementation("com.github.luben:zstd-jni:1.5.7-3")
     testImplementation("junit:junit:4.13.2")
+
     // Android's org.json only exists on devices; unit tests on the JVM need the real implementation.
     testImplementation("org.json:json:20240303")
 }

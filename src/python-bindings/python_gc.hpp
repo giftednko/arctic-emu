@@ -26,10 +26,12 @@ namespace sogen::py
     int traverse_owner(PyObject* self, visitproc visit, void* arg)
     {
         Py_VISIT(Py_TYPE(self));
+
         if (nb::inst_ready(nb::handle(self)))
         {
             Py_VISIT(nb::inst_ptr<T>(nb::handle(self))->owner.ptr());
         }
+
         return 0;
     }
 
@@ -47,6 +49,7 @@ namespace sogen::py
             {
                 auto result = (self.get().*method)(std::forward<Args>(args)...);
                 result.owner = self.owner;
+
                 return result;
             }
             else
@@ -59,7 +62,9 @@ namespace sogen::py
     template <typename R, typename T, typename... Args>
     auto view_method(R (T::*method)(Args...) const)
     {
-        return [method](const owned_view<T>& self, Args... args) -> R { return (self.get().*method)(std::forward<Args>(args)...); };
+        return [method](const owned_view<T>& self, Args... args) -> R {
+            return (self.get().*method)(std::forward<Args>(args)...);
+        };
     }
 
     template <typename R, typename T, typename... Args>

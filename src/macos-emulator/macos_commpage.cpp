@@ -25,9 +25,11 @@ namespace sogen
         constexpr size_t CPUFAMILY_OFFSET = 0x040;
         constexpr size_t KERNEL_PAGE_SHIFT_OFFSET = 0x04D;
         constexpr size_t USER_PAGE_SHIFT_64_OFFSET = 0x04E;
+
         constexpr size_t NT_SCALE_OFFSET = 0x058;
         constexpr size_t NT_SHIFT_OFFSET = 0x05C;
         constexpr size_t NT_GENERATION_OFFSET = 0x068;
+
         constexpr size_t DYLD_FLAGS_OFFSET = 0x100;
 
         constexpr std::string_view SIGNATURE = "commpage 64-bit";
@@ -66,6 +68,7 @@ namespace sogen
             std::array<std::byte, COMMPAGE_SIZE> page{};
 
             std::memcpy(page.data() + SIGNATURE_OFFSET, SIGNATURE.data(), SIGNATURE.size());
+
             write_field(page, CPU_CAPABILITIES64_OFFSET, CPU_CAPABILITIES);
             write_field(page, VERSION_OFFSET, VERSION);
             write_field(page, CPU_CAPABILITIES_OFFSET, static_cast<uint32_t>(CPU_CAPABILITIES));

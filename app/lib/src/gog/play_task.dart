@@ -10,6 +10,7 @@ class PlayTask {
   /// Reads the primary task from the info file. Only tasks that start a program from the game folder are supported.
   factory PlayTask.fromInfo(List<int> info) {
     final Object? json;
+
     try {
       json = jsonDecode(utf8.decode(info));
     } on FormatException {
@@ -17,11 +18,13 @@ class PlayTask {
     }
 
     final tasks = json is Map<String, Object?> ? json['playTasks'] : null;
+
     if (tasks is! List<Object?>) {
       throw _unsupported;
     }
 
     final primary = tasks.whereType<Map<String, Object?>>().where((task) => task['isPrimary'] == true).toList();
+
     if (primary.length != 1 || primary.single['type'] != 'FileTask') {
       throw _unsupported;
     }
@@ -30,11 +33,13 @@ class PlayTask {
     final path = task['path'];
     final arguments = task['arguments'] ?? '';
     final workingDir = task['workingDir'] ?? '';
+
     if (path is! String || arguments is! String || workingDir is! String) {
       throw _unsupported;
     }
 
     final executable = DepotPath.parse(path);
+
     if (!executable.relative.toLowerCase().endsWith('.exe')) {
       throw _unsupported;
     }
@@ -65,6 +70,7 @@ List<String> splitWindowsCommandLine(String line) {
 
   for (var i = 0; i < line.length; i++) {
     final char = line[i];
+
     if (char == r'\') {
       var backslashes = 0;
       while (i < line.length && line[i] == r'\') {
@@ -83,6 +89,7 @@ List<String> splitWindowsCommandLine(String line) {
         current.write(r'\' * backslashes);
         i--;
       }
+
       inArgument = true;
     } else if (char == '"') {
       if (quoted && i + 1 < line.length && line[i + 1] == '"') {
@@ -91,6 +98,7 @@ List<String> splitWindowsCommandLine(String line) {
       } else {
         quoted = !quoted;
       }
+
       inArgument = true;
     } else if ((char == ' ' || char == '\t') && !quoted) {
       if (inArgument) {

@@ -14,8 +14,10 @@ namespace sogen::network_adapters
         // The modules of the network store are told apart by one byte of their identifier.
         constexpr module_id make_module(const uint8_t kind)
         {
-            return {0x18, 0,    0,    0,    1,    0,    0,    0,    kind, 0x4A, 0x00, 0xEB,
-                    0x1A, 0x9B, 0xD4, 0x11, 0x91, 0x23, 0x00, 0x50, 0x04, 0x77, 0x59, 0xBC};
+            return {
+                0x18, 0,    0,    0,    1,    0,    0,    0,    kind, 0x4A, 0x00, 0xEB,
+                0x1A, 0x9B, 0xD4, 0x11, 0x91, 0x23, 0x00, 0x50, 0x04, 0x77, 0x59, 0xBC,
+            };
         }
 
         constexpr auto ndis_module = make_module(0x11);
@@ -28,6 +30,7 @@ namespace sogen::network_adapters
         constexpr uint32_t ndis_compartment_table = 7;
         constexpr uint32_t ndis_global_table = 8;
         constexpr uint32_t ndis_guid_table = 11;
+
         constexpr uint32_t ip_best_route_table = 0;
         constexpr uint32_t ip_compartment_table = 2;
         constexpr uint32_t ip_global_table = 6;
@@ -37,6 +40,7 @@ namespace sogen::network_adapters
 
         constexpr uint32_t loopback_index = 1;
         constexpr uint32_t ethernet_index = 6;
+
         // An interface's locally unique identifier: its type, and its number among the interfaces of the type.
         constexpr uint64_t loopback_luid = 0x0018000000000000ULL;
         constexpr uint64_t ethernet_luid = 0x0006008000000000ULL;
@@ -88,6 +92,7 @@ namespace sogen::network_adapters
         {
             bytes data(sizeof(value));
             memcpy(data.data(), &value, sizeof(value));
+
             return data;
         }
 
@@ -102,6 +107,7 @@ namespace sogen::network_adapters
         void put_address(bytes& data, const size_t offset, const std::span<const uint8_t> address)
         {
             put<uint16_t>(data, offset, static_cast<uint16_t>(address.size()));
+
             if (!address.empty())
             {
                 memcpy(data.data() + offset + 2, address.data(), address.size());
@@ -123,6 +129,7 @@ namespace sogen::network_adapters
             uint32_t physical_medium{};
             bool connector{};
             uint64_t speed{};
+
             // What a physical adapter has set and a software interface has not.
             uint32_t capabilities{};
 
@@ -151,9 +158,12 @@ namespace sogen::network_adapters
 
             machine_network network{};
             network.loopback = identity.system_uuid;
+
             constexpr std::array<uint8_t, 8> setup_node{0xAA, 0xC8, 0x80, 0x6E, 0x6F, 0x6E, 0x69, 0x63};
+
             network.loopback[7] = 0x11;
             memcpy(network.loopback.data() + 8, setup_node.data(), setup_node.size());
+
             network.network = network.loopback;
             network.loopback[0] = static_cast<uint8_t>(network.loopback[0] | 1);
             network.network[0] = static_cast<uint8_t>(network.loopback[0] & ~1);
@@ -169,6 +179,7 @@ namespace sogen::network_adapters
                 .medium = 17,
                 .speed = loopback_speed,
             };
+
             network.interfaces[1] = network_interface{
                 .luid = ethernet_luid,
                 .index = ethernet_index,
@@ -191,12 +202,15 @@ namespace sogen::network_adapters
             // fe80::, and an interface identifier that the address of the adapter does not show.
             network.link_local[0] = 0xFE;
             network.link_local[1] = 0x80;
+
             memcpy(network.link_local.data() + 8, identity.disk_id.data(), 8);
             network.start_time = win_emu.boot_time() + 80000000;
+
             return network;
         }
 
-        // --- the tables of NDIS ---------------------------------------------------------------------------------------
+        // --- the tables of NDIS
+        // ---------------------------------------------------------------------------------------
 
         // The interface's row as Windows 10 had it: what can be set, what changes and what does not.
         row describe_interface(const machine_network& network, const network_interface& entry)
@@ -215,6 +229,7 @@ namespace sogen::network_adapters
             put<uint32_t>(result.dynamic, 0x14, entry.capabilities);
             put<uint64_t>(result.dynamic, 0x18, entry.speed);
             put<uint64_t>(result.dynamic, 0x20, entry.speed);
+
             if (!entry.is_loopback())
             {
                 // Some traffic since the machine came up: octets and packets received and sent.
@@ -233,19 +248,24 @@ namespace sogen::network_adapters
                 put<uint64_t>(result.dynamic, 0xC0, 461003);
                 put<uint64_t>(result.dynamic, 0xC8, 29416);
             }
+
             put<uint32_t>(result.dynamic, 0xD0, compartment_id);
 
             put<uint32_t>(result.statics, 0x000, entry.index);
             put_string(result.statics, 0x004, entry.description);
+
             put<uint32_t>(result.statics, 0x208, entry.type);
             put<uint32_t>(result.statics, 0x20C, entry.access);
             put<uint32_t>(result.statics, 0x214, 1); // a dedicated connection
+
             memcpy(result.statics.data() + 0x218, entry.guid.data(), entry.guid.size());
             put<uint16_t>(result.statics, 0x228, entry.connector ? 1 : 0);
             put_address(result.statics, 0x22A, entry.address);
+
             put<uint32_t>(result.statics, 0x24C, entry.flags);
             put<uint32_t>(result.statics, 0x250, entry.medium);
             put<uint32_t>(result.statics, 0x254, entry.physical_medium);
+
             return result;
         }
 
@@ -261,6 +281,7 @@ namespace sogen::network_adapters
             put<uint32_t>(result.dynamic, 0x220, mtu);
             put_address(result.dynamic, 0x224, entry.address);
             put_address(result.dynamic, 0x246, entry.address);
+
             put<uint32_t>(result.dynamic, 0x268, 1);
             put<uint64_t>(result.dynamic, 0x270, entry.speed);
             put<uint64_t>(result.dynamic, 0x278, entry.speed);
@@ -269,19 +290,25 @@ namespace sogen::network_adapters
             put<uint32_t>(result.dynamic, 0x288, 2);
 
             put<uint32_t>(result.statics, 0x000, entry.index);
+
             put_string(result.statics, 0x004, entry.description);
+
             put<uint32_t>(result.statics, 0x208, entry.type);
             put<uint32_t>(result.statics, 0x20C, entry.access);
             put<uint32_t>(result.statics, 0x214, 1);
+
             memcpy(result.statics.data() + 0x218, entry.guid.data(), entry.guid.size());
+
             put<uint32_t>(result.statics, 0x228, entry.connector ? 1 : 0);
             put<uint32_t>(result.statics, 0x22C, entry.flags);
             put<uint32_t>(result.statics, 0x230, entry.medium);
             put<uint32_t>(result.statics, 0x234, entry.physical_medium);
+
             return result;
         }
 
-        // --- the tables of IPv4 and IPv6 ------------------------------------------------------------------------------
+        // --- the tables of IPv4 and IPv6
+        // ------------------------------------------------------------------------------
 
         row describe_ip_interface(const machine_network& network, const network_interface& entry, const bool v6)
         {
@@ -294,19 +321,23 @@ namespace sogen::network_adapters
             put<uint32_t>(rw, 0x04, 0x00010000);
             put<uint32_t>(rw, 0x08, v6 ? 0 : 0x01010000);
             put<uint32_t>(rw, 0x10, loopback ? 0xFFFFFFFF : 0);
+
             // What differs between the two protocols, and between the loopback interface and an adapter.
             uint32_t discovery = 2;
             uint32_t address_checks = 0;
             uint32_t connectivity = 0xFFFFFFFF;
+
             if (v6)
             {
                 discovery = loopback ? 1 : 0;
             }
+
             if (!loopback)
             {
                 address_checks = v6 ? 1 : 3;
                 connectivity = v6 ? 0 : 3;
             }
+
             put<uint32_t>(rw, 0x14, discovery);
             put<uint32_t>(rw, 0x1C, loopback ? 75 : 20); // the metric
             put<uint32_t>(rw, 0x20, 30000);              // how long a neighbour stays reachable
@@ -315,33 +346,41 @@ namespace sogen::network_adapters
             put<uint32_t>(rw, 0x2C, address_checks); // duplicate address detection transmits
             put<uint32_t>(rw, 0x30, v6 ? 2 : 1);
             put<uint32_t>(rw, 0x34, v6 ? 0 : 0x1964);
+
             // The zones of the narrow scopes are the interface's own; the wider ones are the one zone there is.
             for (size_t offset = 0x38; offset < 0x48; offset += 4)
             {
                 put<uint32_t>(rw, offset, entry.index);
             }
+
             for (size_t offset = 0x48; offset < 0x70; offset += 4)
             {
                 put<uint32_t>(rw, offset, 1);
             }
+
             put<uint32_t>(rw, 0x74, 1);
             put<uint32_t>(rw, 0x78, loopback ? 0xFFFFFFFF : mtu);
             put<uint32_t>(rw, 0x7C, 0x40);
+
             if (v6 && !loopback)
             {
                 put<uint32_t>(rw, 0x84, 0x40);
                 memcpy(rw.data() + 0x88, network.link_local.data(), network.link_local.size());
             }
+
             put<uint32_t>(rw, 0x9C, 1800);
             put<uint32_t>(rw, 0xA0, 1);
             put<uint32_t>(rw, 0xB8, 3);
+
             if (!loopback)
             {
                 put<uint32_t>(rw, 0xB0, 10000000);
+
                 // The network the interface found itself on.
                 memcpy(rw.data() + 0xC0, network.network.data(), network.network.size());
                 rw[0xC0] = static_cast<uint8_t>(rw[0xC0] ^ 0x5A);
             }
+
             put<uint32_t>(rw, 0xD0, connectivity);
             put<uint32_t>(rw, 0xD8, 1000);
             put<uint32_t>(rw, 0xE0, 1);
@@ -350,10 +389,12 @@ namespace sogen::network_adapters
 
             put<uint32_t>(result.statics, 0x00, loopback ? 0x00010000 : 0x00010101);
             put<uint32_t>(result.statics, 0x04, entry.type);
+
             if (!loopback)
             {
                 put<uint64_t>(result.statics, 0x10, entry.luid);
             }
+
             return result;
         }
 
@@ -370,7 +411,13 @@ namespace sogen::network_adapters
 
         row describe_unicast(const machine_network& network, const unicast_address& entry)
         {
-            row result{.key = as_bytes(entry.luid), .rw = bytes(28), .dynamic = bytes(8), .statics = as_bytes(network.start_time)};
+            row result{
+                .key = as_bytes(entry.luid),
+                .rw = bytes(28),
+                .dynamic = bytes(8),
+                .statics = as_bytes(network.start_time),
+            };
+
             result.key.insert(result.key.end(), entry.address.begin(), entry.address.end());
             result.key.resize(entry.address.size() == 4 ? 16 : 24);
 
@@ -381,21 +428,29 @@ namespace sogen::network_adapters
             put<uint32_t>(result.rw, 0x10, entry.prefix_length);
             put<uint32_t>(result.dynamic, 0x00, entry.scope);
             put<uint32_t>(result.dynamic, 0x04, 4); // the address is preferred
+
             return result;
         }
 
         // A route of IPv4: the prefix, the interface it leaves by and the next hop, if it has one.
-        row describe_route(const std::array<uint8_t, 4> prefix, const uint8_t length, const uint64_t luid,
-                           const std::array<uint8_t, 4> next_hop = {})
+        row describe_route(
+            const std::array<uint8_t, 4> prefix,
+            const uint8_t length,
+            const uint64_t luid,
+            const std::array<uint8_t, 4> next_hop = {}
+        )
         {
             row result{.key = bytes(48)};
             put<uint32_t>(result.key, 0x00, 1);
             memcpy(result.key.data() + 0x04, prefix.data(), prefix.size());
             result.key[0x08] = length;
+
             put<uint32_t>(result.key, 0x14, 0x01000000);
             put<uint64_t>(result.key, 0x18, luid);
             put<uint64_t>(result.key, 0x20, luid);
+
             memcpy(result.key.data() + 0x28, next_hop.data(), next_hop.size());
+
             return result;
         }
 
@@ -425,23 +480,37 @@ namespace sogen::network_adapters
             if (v6)
             {
                 constexpr std::array<uint8_t, 16> loopback{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+
                 return {
                     describe_unicast(network, {.luid = loopback_luid, .address = loopback, .prefix_length = 128}),
-                    describe_unicast(network, {.luid = ethernet_luid,
-                                               .address = network.link_local,
-                                               .suffix_origin = 4,
-                                               .prefix_length = 64,
-                                               .scope = ethernet_index}),
+                    describe_unicast(
+                        network,
+                        {
+                            .luid = ethernet_luid,
+                            .address = network.link_local,
+                            .suffix_origin = 4,
+                            .prefix_length = 64,
+                            .scope = ethernet_index,
+                        }
+                    ),
                 };
             }
 
             constexpr std::array<uint8_t, 4> loopback{127, 0, 0, 1};
+
             return {
                 describe_unicast(network, {.luid = loopback_luid, .address = loopback, .prefix_length = 8}),
                 // Set by hand, as the interface's settings in the registry say.
                 describe_unicast(
                     network,
-                    {.luid = ethernet_luid, .address = network.address, .prefix_origin = 1, .suffix_origin = 1, .prefix_length = 24}),
+                    {
+                        .luid = ethernet_luid,
+                        .address = network.address,
+                        .prefix_origin = 1,
+                        .suffix_origin = 1,
+                        .prefix_length = 24,
+                    }
+                ),
             };
         }
 
@@ -449,21 +518,29 @@ namespace sogen::network_adapters
         row describe_ip_globals(const size_t interface_count)
         {
             constexpr std::array<uint8_t, 156> settings{
-                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0xE0, 0xAA, 0x74, 0x0F,
-                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x01, 0x00, 0x00, 0x2C, 0x01, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x00,
-                0x0A, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
-                0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x40, 0x02, 0x00, 0x00, 0x01, 0x01, 0x0A, 0x00, 0x00, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x20, 0x00,
-                0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xFE, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+                0x00, 0x10, 0x00, 0x00, 0xE0, 0xAA, 0x74, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x2C, 0x01, 0x00, 0x00, 0x2C, 0x01, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00,
+                0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+                0x04, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+                0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x02, 0x00, 0x00, 0x01, 0x01, 0x0A, 0x00,
+                0x00, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00,
+                0x01, 0x00, 0x00, 0x00, 0xFE, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00,
             };
 
-            row result{.rw = bytes(settings.begin(), settings.end()), .dynamic = bytes(208), .statics = as_bytes(uint32_t{60})};
+            row result{
+                .rw = bytes(settings.begin(), settings.end()),
+                .dynamic = bytes(208),
+                .statics = as_bytes(uint32_t{60}),
+            };
+
             put<uint32_t>(result.dynamic, 0x00, 1);
             put<uint32_t>(result.dynamic, 0x04, 5);
             put<uint32_t>(result.dynamic, 0x08, 5);
             put<uint32_t>(result.dynamic, 0x0C, static_cast<uint32_t>(interface_count));
+
             // Datagrams received, delivered and sent since the machine came up.
             put<uint64_t>(result.dynamic, 0x10, 843912);
             put<uint64_t>(result.dynamic, 0x28, 843107);
@@ -471,6 +548,7 @@ namespace sogen::network_adapters
             put<uint64_t>(result.dynamic, 0x40, 426780);
             put<uint32_t>(result.dynamic, 0x94, 2);
             put<uint32_t>(result.dynamic, 0x98, 1);
+
             return result;
         }
 
@@ -478,10 +556,12 @@ namespace sogen::network_adapters
         {
             const auto each_interface = [&](const auto& describe_one) {
                 table result{};
+
                 for (const auto& entry : network.interfaces)
                 {
                     result.push_back(describe_one(entry));
                 }
+
                 return result;
             };
 
@@ -490,25 +570,41 @@ namespace sogen::network_adapters
                 switch (id)
                 {
                 case ndis_interface_table:
-                    return each_interface([&](const network_interface& entry) { return describe_interface(network, entry); });
+                    return each_interface([&](const network_interface& entry) {
+                        return describe_interface(network, entry);
+                    });
+
                 case ndis_interface_table_v2:
-                    return each_interface([&](const network_interface& entry) { return describe_interface_v2(network, entry); });
+                    return each_interface([&](const network_interface& entry) {
+                        return describe_interface_v2(network, entry);
+                    });
+
                 case ndis_index_table:
                     return each_interface([&](const network_interface& entry) {
                         return row{.key = as_bytes(entry.index), .statics = as_bytes(entry.luid)}; //
                     });
+
                 case ndis_guid_table:
                     // The compartment an identifier names, by its number.
-                    return table{row{.key = bytes(network.network.begin(), network.network.end()), .statics = as_bytes(compartment_id)}};
+                    return table{
+                        row{
+                            .key = bytes(network.network.begin(), network.network.end()),
+                            .statics = as_bytes(compartment_id),
+                        },
+                    };
+
                 case ndis_compartment_table: {
                     // The compartment, by its number: what it has set, with the identifier of its network in it.
                     row entry{.key = as_bytes(compartment_id), .rw = bytes(0x664)};
                     memcpy(entry.rw.data() + 0x654, network.network.data(), network.network.size());
+
                     return table{std::move(entry)};
                 }
+
                 case ndis_global_table:
                     // The compartment of the caller, and nothing that would make it see the others' interfaces.
                     return table{row{.rw = as_bytes(uint64_t{compartment_id})}};
+
                 default:
                     return table{};
                 }
@@ -520,14 +616,20 @@ namespace sogen::network_adapters
             }
 
             const auto v6 = module == ipv6_module;
+
             switch (id)
             {
             case ip_interface_table:
-                return each_interface([&](const network_interface& entry) { return describe_ip_interface(network, entry, v6); });
+                return each_interface([&](const network_interface& entry) {
+                    return describe_ip_interface(network, entry, v6);
+                });
+
             case ip_unicast_table:
                 return build_unicast(network, v6);
+
             case ip_forward_table:
                 return v6 ? table{} : build_routes(network);
+
             case ip_compartment_table: {
                 // The compartment's settings - forwarding is off and datagrams live for 128 hops - and how many
                 // interfaces, addresses and routes it has.
@@ -537,10 +639,13 @@ namespace sogen::network_adapters
                 put<uint32_t>(compartment.dynamic, 0x00, static_cast<uint32_t>(network.interfaces.size()));
                 put<uint32_t>(compartment.dynamic, 0x04, static_cast<uint32_t>(build_unicast(network, v6).size()));
                 put<uint32_t>(compartment.dynamic, 0x0C, static_cast<uint32_t>(build_routes(network).size()));
+
                 return table{std::move(compartment)};
             }
+
             case ip_global_table:
                 return table{describe_ip_globals(network.interfaces.size())};
+
             default:
                 return table{};
             }
@@ -555,13 +660,17 @@ namespace sogen::network_adapters
                 return std::nullopt;
             }
 
-            const auto local = key[4] == 127 || std::equal(network.address.begin(), network.address.end(), key.begin() + 4);
+            const auto local = key[4] == 127
+                || std::equal(network.address.begin(), network.address.end(), key.begin() + 4);
+
             row result{.key = bytes(key.begin(), key.end()), .dynamic = bytes(0x60)};
             put<uint32_t>(result.dynamic, 0x58, local ? loopback_index : ethernet_index);
+
             return result;
         }
 
-        // --- the requests ---------------------------------------------------------------------------------------------
+        // --- the requests
+        // ---------------------------------------------------------------------------------------------
 
         constexpr uint32_t get_parameter = 0x120007;
         constexpr uint32_t get_all_parameters = 0x12000F;
@@ -605,6 +714,7 @@ namespace sogen::network_adapters
         const row* find_row(windows_emulator& win_emu, const table& rows, const buffer_descriptor& key)
         {
             bytes value(std::min<uint32_t>(key.size, 256));
+
             if (!value.empty() && !win_emu.emu().try_read_memory(key.address, value.data(), value.size()))
             {
                 return nullptr;
@@ -617,12 +727,18 @@ namespace sogen::network_adapters
                     return &entry;
                 }
             }
+
             return nullptr;
         }
 
         // A column of some rows, in the caller's array of elements of the size it asked for.
-        bool write_column(windows_emulator& win_emu, const table& rows, const size_t count, const size_t column,
-                          const buffer_descriptor& target)
+        bool write_column(
+            windows_emulator& win_emu,
+            const table& rows,
+            const size_t count,
+            const size_t column,
+            const buffer_descriptor& target
+        )
         {
             if (!target.address || !target.size)
             {
@@ -630,11 +746,13 @@ namespace sogen::network_adapters
             }
 
             bytes data(count * target.size);
+
             for (size_t i = 0; i < count; ++i)
             {
                 const auto& source = rows[i].column(column);
                 memcpy(data.data() + i * target.size, source.data(), std::min<size_t>(source.size(), target.size));
             }
+
             return data.empty() || win_emu.emu().try_write_memory(target.address, data.data(), data.size());
         }
 
@@ -658,6 +776,7 @@ namespace sogen::network_adapters
 
         const auto code = context.io_control_code;
         auto expected = sizeof(request_header) + 8;
+
         if (code == get_parameter)
         {
             expected = sizeof(parameter_request);
@@ -666,7 +785,9 @@ namespace sogen::network_adapters
         {
             expected = sizeof(request_header);
         }
-        if ((code != get_parameter && code != get_all_parameters && code != enumerate_all) || context.input_buffer_length < expected)
+
+        if ((code != get_parameter && code != get_all_parameters && code != enumerate_all)
+            || context.input_buffer_length < expected)
         {
             return std::nullopt;
         }
@@ -674,13 +795,17 @@ namespace sogen::network_adapters
         // The three requests begin alike.
         request_header header{};
         module_id module{};
-        if (!win_emu.emu().try_read_memory(context.input_buffer, &header, offsetof(request_header, buffers) + sizeof(buffer_descriptor)) ||
-            !win_emu.emu().try_read_memory(header.module, module.data(), module.size()))
+
+        if (!win_emu.emu().try_read_memory(
+                context.input_buffer, &header, offsetof(request_header, buffers) + sizeof(buffer_descriptor)
+            )
+            || !win_emu.emu().try_read_memory(header.module, module.data(), module.size()))
         {
             return STATUS_ACCESS_VIOLATION;
         }
 
         const auto rows = build_table(describe(win_emu), module, header.table);
+
         if (!rows)
         {
             return std::nullopt;
@@ -692,31 +817,38 @@ namespace sogen::network_adapters
             const auto* entry = find_row(win_emu, *rows, request.key);
 
             std::optional<row> route{};
+
             if (!entry && module == ipv4_module && header.table == ip_best_route_table)
             {
                 bytes key(std::min<uint32_t>(request.key.size, 64));
+
                 if (!key.empty() && win_emu.emu().try_read_memory(request.key.address, key.data(), key.size()))
                 {
                     route = find_best_route(describe(win_emu), key);
                     entry = route ? &*route : nullptr;
                 }
             }
+
             if (!entry || request.type > 2)
             {
                 return status_not_found;
             }
 
             const auto& column = entry->column(static_cast<size_t>(request.type) + 1);
+
             if (request.offset > column.size() || request.size > column.size() - request.offset)
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            if (request.size && !win_emu.emu().try_write_memory(request.output, column.data() + request.offset, request.size))
+
+            if (request.size
+                && !win_emu.emu().try_write_memory(request.output, column.data() + request.offset, request.size))
             {
                 return STATUS_ACCESS_VIOLATION;
             }
 
             set_information(context, sizeof(parameter_request));
+
             return STATUS_SUCCESS;
         }
 
@@ -728,12 +860,14 @@ namespace sogen::network_adapters
         if (code == get_all_parameters)
         {
             const auto* entry = find_row(win_emu, *rows, header.buffers[0]);
+
             if (!entry)
             {
                 return status_not_found;
             }
 
             const table single{*entry};
+
             for (size_t column = 1; column < header.buffers.size(); ++column)
             {
                 if (!write_column(win_emu, single, 1, column, header.buffers[column]))
@@ -743,12 +877,14 @@ namespace sogen::network_adapters
             }
 
             set_information(context, sizeof(request_header));
+
             return STATUS_SUCCESS;
         }
 
         // The caller says how many rows it has room for and learns how many there are.
         const auto capacity = win_emu.emu().read_memory<uint64_t>(context.input_buffer + sizeof(request_header));
         const auto count = static_cast<size_t>(std::min<uint64_t>(capacity, rows->size()));
+
         for (size_t column = 0; column < header.buffers.size(); ++column)
         {
             if (!write_column(win_emu, *rows, count, column, header.buffers[column]))
@@ -759,6 +895,7 @@ namespace sogen::network_adapters
 
         win_emu.emu().write_memory<uint64_t>(context.input_buffer + sizeof(request_header), rows->size());
         set_information(context, sizeof(request_header) + 8);
+
         return capacity != 0 && capacity < rows->size() ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
     }
 }

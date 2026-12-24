@@ -9,7 +9,8 @@
 #include <span>
 #include <vector>
 
-// How far the engine goes with a number of instructions, and that nothing but the program leaves a trace in its page tables.
+// How far the engine goes with a number of instructions, and that nothing but the program leaves a trace in its page
+// tables.
 
 namespace sogen::test
 {
@@ -20,6 +21,7 @@ namespace sogen::test
         constexpr uint64_t level_4 = 0x10000;
         constexpr uint64_t level_3 = 0x11000;
         constexpr uint64_t level_2 = 0x12000;
+
         // Memory of the machine that its page tables do not have.
         constexpr uint64_t device_memory = 0x40000000;
         constexpr uint64_t page_size = 0x1000;
@@ -38,6 +40,7 @@ namespace sogen::test
                 must(uc_open(UC_ARCH_X86, UC_MODE_64, &this->uc_));
                 must(uc_mem_map(this->uc_, 0, memory_size, UC_PROT_ALL));
                 must(uc_mem_map(this->uc_, device_memory, page_size, UC_PROT_ALL));
+
                 const std::vector<uint8_t> nops(page_size, 0x90);
                 must(uc_mem_write(this->uc_, code, nops.data(), nops.size()));
                 must(uc_mem_write(this->uc_, code, program.data(), program.size()));
@@ -46,15 +49,26 @@ namespace sogen::test
                 this->put(last_entry, level_3 | present);
                 this->put(level_3, level_2 | present);
                 this->put(level_2, present | large_page);
+
                 this->set(UC_X86_REG_CR3, level_4);
                 this->set(UC_X86_REG_CR4, 0x20);
+
                 uc_x86_msr efer{.rid = msr_efer, .value = 0x500};
                 must(uc_reg_write(this->uc_, UC_X86_REG_MSR, &efer));
                 this->set(UC_X86_REG_CR0, 0x80010033);
 
                 uc_hook hook{};
-                must(uc_hook_add(this->uc_, &hook, UC_HOOK_INSN, reinterpret_cast<void*>(&remove_device_memory), nullptr, 1, 0,
-                                 UC_X86_INS_OUT));
+
+                must(uc_hook_add(
+                    this->uc_,
+                    &hook,
+                    UC_HOOK_INSN,
+                    reinterpret_cast<void*>(&remove_device_memory),
+                    nullptr,
+                    1,
+                    0,
+                    UC_X86_INS_OUT
+                ));
             }
 
             ~machine_with_paging()
@@ -70,8 +84,10 @@ namespace sogen::test
             uint64_t run(const size_t instructions)
             {
                 must(uc_emu_start(this->uc_, code, UINT64_MAX, 0, instructions));
+
                 uint64_t place{};
                 must(uc_reg_read(this->uc_, UC_X86_REG_RIP, &place));
+
                 return place - code;
             }
 
@@ -79,6 +95,7 @@ namespace sogen::test
             {
                 uint64_t value{};
                 must(uc_mem_read(this->uc_, address, &value, sizeof(value)));
+
                 return value;
             }
 

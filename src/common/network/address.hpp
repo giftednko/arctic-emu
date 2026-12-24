@@ -2,6 +2,7 @@
 
 #if _WIN32
 #include "../utils/win.hpp"
+
 #ifdef __MINGW64__
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -96,7 +97,8 @@ namespace sogen::network
 
         static std::vector<address> resolve_multiple(const std::string& hostname);
 
-        // The unicast addresses of the given host family on the host's network interfaces that are up, without loopback.
+        // The unicast addresses of the given host family on the host's network interfaces that are up, without
+        // loopback.
         static std::vector<address> get_local_addresses(int family);
 
       private:

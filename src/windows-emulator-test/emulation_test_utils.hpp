@@ -36,6 +36,7 @@ namespace sogen::test
     inline std::filesystem::path get_emulator_root()
     {
         const auto* env = getenv("EMULATOR_ROOT");
+
         if (!env)
         {
             throw std::runtime_error("No EMULATOR_ROOT set!");
@@ -55,6 +56,7 @@ namespace sogen::test
         network::address make_ipv6_address(const char* value)
         {
             in6_addr addr{};
+
             if (inet_pton(AF_INET6, value, &addr) != 1)
             {
                 throw std::runtime_error("Invalid IPv6 address");
@@ -62,12 +64,16 @@ namespace sogen::test
 
             network::address result{};
             result.set_ipv6(addr);
+
             return result;
         }
 
         struct sample_dns_lookup final : network::dns_lookup
         {
-            std::vector<network::address> resolve_host(const std::string_view hostname, const std::optional<int> family) override
+            std::vector<network::address> resolve_host(
+                const std::string_view hostname,
+                const std::optional<int> family
+            ) override
             {
                 if (hostname != "google.com")
                 {
@@ -75,6 +81,7 @@ namespace sogen::test
                 }
 
                 std::vector<network::address> results{};
+
                 if (!family || *family == AF_INET)
                 {
                     results.emplace_back("203.0.113.10", AF_INET);
@@ -114,8 +121,11 @@ namespace sogen::test
         return settings;
     }
 
-    inline windows_emulator create_emulator(emulator_settings settings, emulator_callbacks callbacks = {},
-                                            emulator_interfaces interfaces = {})
+    inline windows_emulator create_emulator(
+        emulator_settings settings,
+        emulator_callbacks callbacks = {},
+        emulator_interfaces interfaces = {}
+    )
     {
         const auto is_verbose = enable_verbose_logging();
 
@@ -128,11 +138,14 @@ namespace sogen::test
 
         settings.emulation_root = get_emulator_root();
 
-        settings.mounts.push_back(mount_spec{
-            .host_path = std::filesystem::temp_directory_path() / ("emulator-test-file-" + std::to_string(getpid()) + ".txt"),
-            .guest_path = windows_path{'c', {u"a.txt"}},
-            .mode = filesystem_mode::read_write,
-        });
+        settings.mounts.push_back(
+            mount_spec{
+                .host_path = std::filesystem::temp_directory_path()
+                    / ("emulator-test-file-" + std::to_string(getpid()) + ".txt"),
+                .guest_path = windows_path{'c', {u"a.txt"}},
+                .mode = filesystem_mode::read_write,
+            }
+        );
 
         if (!interfaces.socket_factory)
         {
@@ -156,12 +169,17 @@ namespace sogen::test
         };
     }
 
-    inline windows_emulator create_sample_emulator(emulator_settings settings, const sample_configuration& config = {},
-                                                   emulator_callbacks callbacks = {}, emulator_interfaces interfaces = {})
+    inline windows_emulator create_sample_emulator(
+        emulator_settings settings,
+        const sample_configuration& config = {},
+        emulator_callbacks callbacks = {},
+        emulator_interfaces interfaces = {}
+    )
     {
         if (settings.cng_entropy.empty())
         {
             settings.cng_entropy.resize(4096);
+
             for (size_t i = 0; i < settings.cng_entropy.size(); ++i)
             {
                 settings.cng_entropy[i] = static_cast<uint8_t>((i * 73 + 19) & 0xff);
@@ -179,11 +197,14 @@ namespace sogen::test
 
         settings.emulation_root = get_emulator_root();
 
-        settings.mounts.push_back(mount_spec{
-            .host_path = std::filesystem::temp_directory_path() / ("emulator-test-file-" + std::to_string(getpid()) + ".txt"),
-            .guest_path = windows_path{'c', {u"a.txt"}},
-            .mode = filesystem_mode::read_write,
-        });
+        settings.mounts.push_back(
+            mount_spec{
+                .host_path = std::filesystem::temp_directory_path()
+                    / ("emulator-test-file-" + std::to_string(getpid()) + ".txt"),
+                .guest_path = windows_path{'c', {u"a.txt"}},
+                .mode = filesystem_mode::read_write,
+            }
+        );
 
         if (!interfaces.socket_factory)
         {
@@ -239,18 +260,23 @@ namespace sogen::test
         return create_emulator(std::move(settings), {}, std::move(interfaces));
     }
 
-    // DefWindowProc lets the activation go on: win32kfull's xxxLocalActivateWindow stops when WM_NCACTIVATE returns FALSE.
-    // One of the emulator's own devices, as opening its name makes it.
-    inline std::unique_ptr<io_device> create_device(const std::u16string_view name, device_creation_context context = {})
+    // DefWindowProc lets the activation go on: win32kfull's xxxLocalActivateWindow stops when WM_NCACTIVATE returns
+    // FALSE. One of the emulator's own devices, as opening its name makes it.
+    inline std::unique_ptr<io_device> create_device(
+        const std::u16string_view name,
+        device_creation_context context = {}
+    )
     {
         const auto& factories = get_device_registry();
         const auto factory = factories.find(name);
+
         if (factory == factories.end())
         {
             return nullptr;
         }
 
         context.device_name = name;
+
         return factory->second(context);
     }
 
@@ -265,6 +291,7 @@ namespace sogen::test
         emu.serialize(start_state);
 
         emu.start();
+
         const auto limit = emu.get_executed_instructions();
 
         const auto reset_emulator = [&] {
@@ -278,6 +305,7 @@ namespace sogen::test
 
             utils::buffer_serializer state{};
             emu.serialize(state);
+
             return state;
         };
 
@@ -315,6 +343,11 @@ namespace sogen::test
 
         const auto rip = emu.x64_emu().read_instruction_pointer();
 
-        printf("Diff detected after 0x%" PRIx64 " instructions at 0x%" PRIx64 " (%s)\n", lower_bound, rip, emu.mod_manager.find_name(rip));
+        printf(
+            "Diff detected after 0x%" PRIx64 " instructions at 0x%" PRIx64 " (%s)\n",
+            lower_bound,
+            rip,
+            emu.mod_manager.find_name(rip)
+        );
     }
 } // namespace sogen::test

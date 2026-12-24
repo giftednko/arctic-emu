@@ -40,6 +40,7 @@ namespace sogen::linux_test
     inline std::filesystem::path get_linux_test_root()
     {
         const auto* env = getenv("LINUX_TEST_ROOT");
+
         if (env)
         {
             return env;
@@ -47,6 +48,7 @@ namespace sogen::linux_test
 
 #ifdef LINUX_TEST_ROOT_DEFAULT
         std::filesystem::path default_root{LINUX_TEST_ROOT_DEFAULT};
+
         if (std::filesystem::exists(default_root))
         {
             return default_root;
@@ -59,6 +61,7 @@ namespace sogen::linux_test
     inline std::filesystem::path get_linux_emulation_root()
     {
         const auto* env = getenv("LINUX_EMULATION_ROOT");
+
         if (env)
         {
             return env;
@@ -66,6 +69,7 @@ namespace sogen::linux_test
 
 #ifdef LINUX_EMULATION_ROOT_DEFAULT
         std::filesystem::path default_root{LINUX_EMULATION_ROOT_DEFAULT};
+
         if (std::filesystem::exists(default_root))
         {
             return default_root;
@@ -114,8 +118,12 @@ namespace sogen::linux_test
 #endif
     }
 
-    inline linux_emulator_result run_linux_binary(const std::filesystem::path& binary, std::vector<std::string> argv = {},
-                                                  std::vector<std::string> envp = {}, std::filesystem::path emulation_root = {})
+    inline linux_emulator_result run_linux_binary(
+        const std::filesystem::path& binary,
+        std::vector<std::string> argv = {},
+        std::vector<std::string> envp = {},
+        std::filesystem::path emulation_root = {}
+    )
     {
         if (argv.empty())
         {
@@ -138,9 +146,13 @@ namespace sogen::linux_test
 
         linux_emulator_result result{};
 
-        linux_emu.on_stdout = [&result](const std::string_view data) { result.captured_stdout += data; };
+        linux_emu.on_stdout = [&result](const std::string_view data) {
+            result.captured_stdout += data;
+        };
 
-        linux_emu.on_stderr = [&result](const std::string_view data) { result.captured_stderr += data; };
+        linux_emu.on_stderr = [&result](const std::string_view data) {
+            result.captured_stderr += data;
+        };
 
         if (!enable_verbose_logging())
         {
@@ -155,9 +167,11 @@ namespace sogen::linux_test
         return result;
     }
 
-    inline linux_loader_fixture_result run_linux_loader_fixture(const std::filesystem::path& fixture,
-                                                                std::filesystem::path emulation_root = {},
-                                                                const size_t instruction_budget = 200000)
+    inline linux_loader_fixture_result run_linux_loader_fixture(
+        const std::filesystem::path& fixture,
+        std::filesystem::path emulation_root = {},
+        const size_t instruction_budget = 200000
+    )
     {
         linux_loader_fixture_result result{};
 
@@ -169,7 +183,11 @@ namespace sogen::linux_test
             }
 
             auto emu_backend = create_x86_64_emulator();
-            linux_emulator linux_emu(std::move(emu_backend), emulation_root, fixture, {fixture.generic_string()}, default_envp());
+
+            linux_emulator linux_emu(
+                std::move(emu_backend), emulation_root, fixture, {fixture.generic_string()}, default_envp()
+            );
+
             linux_emu.log.disable_output(true);
 
             linux_emu.start(instruction_budget);
@@ -181,6 +199,7 @@ namespace sogen::linux_test
         {
             result.loader_rejected = true;
             result.diagnostics = ex.what();
+
             return result;
         }
 

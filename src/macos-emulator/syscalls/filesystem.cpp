@@ -64,9 +64,11 @@ namespace sogen
             info.f_fsid = macos_file_ids::ROOT_FSID;
             info.f_type = APFS_FILESYSTEM_TYPE;
             info.f_flags = MNT_RDONLY | MNT_LOCAL | MNT_ROOTFS;
+
             copy_name(info.f_fstypename, "apfs");
             copy_name(info.f_mntonname, "/");
             copy_name(info.f_mntfromname, "/dev/disk1s1");
+
             return info;
         }
     }
@@ -84,8 +86,12 @@ namespace sogen
             }
 
             constexpr uint32_t reference_size = 2 * sizeof(uint32_t);
+
             const auto path_length = static_cast<uint32_t>(guest_path.size() + 1);
-            const auto total_length = static_cast<uint32_t>(sizeof(uint32_t) + reference_size + ((path_length + 3) & ~3U));
+
+            const auto total_length = static_cast<uint32_t>(
+                sizeof(uint32_t) + reference_size + ((path_length + 3) & ~3U)
+            );
 
             std::vector<std::byte> data(total_length);
             std::memcpy(data.data(), &total_length, sizeof(total_length));
@@ -96,6 +102,7 @@ namespace sogen
             const auto buffer = get_macos_syscall_argument(c.emu, 2);
             const auto buffer_size = get_macos_syscall_argument(c.emu, 3);
             const auto written = std::min<uint64_t>(buffer_size, data.size());
+
             if (!c.emu.try_write_memory(buffer, data.data(), static_cast<size_t>(written)))
             {
                 write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
@@ -117,11 +124,15 @@ namespace sogen
         constexpr uint32_t ATTR_VOL_INFO = 0x80000000;
 
         constexpr uint32_t SUPPORTED_COMMON_ATTRIBUTES = ATTR_CMN_DEVID | ATTR_CMN_FSID;
-        constexpr uint32_t SUPPORTED_VOLUME_ATTRIBUTES = ATTR_VOL_MOUNTFLAGS | ATTR_VOL_CAPABILITIES | ATTR_VOL_UUID | ATTR_VOL_INFO;
+
+        constexpr uint32_t SUPPORTED_VOLUME_ATTRIBUTES = ATTR_VOL_MOUNTFLAGS | ATTR_VOL_CAPABILITIES | ATTR_VOL_UUID
+            | ATTR_VOL_INFO;
 
         constexpr uint32_t VOL_CAP_FMT_PERSISTENTOBJECTIDS = 0x1;
-        constexpr std::array<uint8_t, 16> ROOT_VOLUME_UUID{0x53, 0x4F, 0x47, 0x45, 0x4E, 0x2D, 0x52, 0x4F,
-                                                           0x4F, 0x54, 0x2D, 0x56, 0x4F, 0x4C, 0x00, 0x01};
+
+        constexpr std::array<uint8_t, 16> ROOT_VOLUME_UUID{
+            0x53, 0x4F, 0x47, 0x45, 0x4E, 0x2D, 0x52, 0x4F, 0x4F, 0x54, 0x2D, 0x56, 0x4F, 0x4C, 0x00, 0x01,
+        };
 
         struct attribute_list
         {
@@ -147,14 +158,17 @@ namespace sogen
         std::optional<std::vector<std::byte>> pack_volume_attributes(const attribute_list& request)
         {
             const auto has_volume_attributes = request.volume != 0;
-            if ((request.common & ~SUPPORTED_COMMON_ATTRIBUTES) != 0 || (request.volume & ~SUPPORTED_VOLUME_ATTRIBUTES) != 0 ||
-                (has_volume_attributes && (request.volume & ATTR_VOL_INFO) == 0) || request.directory != 0 || request.file != 0 ||
-                request.fork != 0)
+
+            if ((request.common & ~SUPPORTED_COMMON_ATTRIBUTES) != 0
+                || (request.volume & ~SUPPORTED_VOLUME_ATTRIBUTES) != 0
+                || (has_volume_attributes && (request.volume & ATTR_VOL_INFO) == 0) || request.directory != 0
+                || request.file != 0 || request.fork != 0)
             {
                 return std::nullopt;
             }
 
             std::vector<std::byte> data(sizeof(uint32_t));
+
             if (request.common & ATTR_CMN_DEVID)
             {
                 append_attribute(data, macos_file_ids::ROOT_FSID[0]);
@@ -173,6 +187,7 @@ namespace sogen
             if (request.volume & ATTR_VOL_CAPABILITIES)
             {
                 constexpr std::array<uint32_t, 4> capabilities{VOL_CAP_FMT_PERSISTENTOBJECTIDS, 0, 0, 0};
+
                 append_attribute(data, capabilities);
                 append_attribute(data, capabilities);
             }
@@ -184,30 +199,40 @@ namespace sogen
 
             const auto length = static_cast<uint32_t>(data.size());
             std::memcpy(data.data(), &length, sizeof(length));
+
             return data;
         }
 
         void get_attributes(const macos_syscall_context& c, const std::string& guest_path)
         {
             attribute_list request{};
+
             if (!c.emu.try_read_memory(get_macos_syscall_argument(c.emu, 1), &request, sizeof(request)))
             {
                 write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
                 return;
             }
 
-            if (request.common == ATTR_CMN_FULLPATH && request.volume == 0 && request.directory == 0 && request.file == 0)
+            if (request.common == ATTR_CMN_FULLPATH && request.volume == 0 && request.directory == 0
+                && request.file == 0)
             {
                 write_full_path_attribute(c, guest_path);
                 return;
             }
 
             const auto attributes = pack_volume_attributes(request);
+
             if (!attributes)
             {
-                c.emu_ref.log.error("Unhandled getattrlist(%s, common 0x%x, volume 0x%x)\n", guest_path.c_str(), request.common,
-                                    request.volume);
+                c.emu_ref.log.error(
+                    "Unhandled getattrlist(%s, common 0x%x, volume 0x%x)\n",
+                    guest_path.c_str(),
+                    request.common,
+                    request.volume
+                );
+
                 c.emu_ref.stop();
+
                 return;
             }
 
@@ -218,8 +243,11 @@ namespace sogen
             }
 
             const auto buffer_size = get_macos_syscall_argument(c.emu, 3);
-            if (buffer_size < attributes->size() ||
-                !c.emu.try_write_memory(get_macos_syscall_argument(c.emu, 2), attributes->data(), attributes->size()))
+
+            if (buffer_size < attributes->size()
+                || !c.emu.try_write_memory(
+                    get_macos_syscall_argument(c.emu, 2), attributes->data(), attributes->size()
+                ))
             {
                 write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
                 return;
@@ -232,6 +260,7 @@ namespace sogen
     void sys_getattrlist(const macos_syscall_context& c)
     {
         const auto path = read_guest_string(c.emu, get_macos_syscall_argument(c.emu, 0));
+
         if (!path)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
@@ -250,7 +279,9 @@ namespace sogen
     void sys_fgetattrlist(const macos_syscall_context& c)
     {
         const auto* file = c.emu_ref.fds.get(static_cast<int>(get_macos_syscall_argument(c.emu, 0)));
-        if (file == nullptr || file->is_standard_stream() || (file->type != fd_type::file && file->type != fd_type::directory))
+
+        if (file == nullptr || file->is_standard_stream()
+            || (file->type != fd_type::file && file->type != fd_type::directory))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EBADF);
             return;
@@ -267,13 +298,15 @@ namespace sogen
 
         const auto path = read_guest_string(c.emu, get_macos_syscall_argument(c.emu, 0));
         const auto name = get_macos_syscall_argument(c.emu, 1);
+
         if (!path)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
             return;
         }
 
-        if (path->empty() || !std::filesystem::exists(c.emu_ref.file_system.translate(c.emu_ref.resolve_guest_path(*path))))
+        if (path->empty()
+            || !std::filesystem::exists(c.emu_ref.file_system.translate(c.emu_ref.resolve_guest_path(*path))))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_ENOENT);
             return;
@@ -284,12 +317,15 @@ namespace sogen
         case pc_name_max:
             write_macos_syscall_success(c, 255);
             return;
+
         case pc_path_max:
             write_macos_syscall_success(c, 1024);
             return;
+
         default:
             c.emu_ref.log.error("Unhandled pathconf(%s, %llu)\n", path->c_str(), static_cast<unsigned long long>(name));
             c.emu_ref.stop();
+
             return;
         }
     }
@@ -297,6 +333,7 @@ namespace sogen
     void sys_fstatfs64(const macos_syscall_context& c)
     {
         const auto* file = c.emu_ref.fds.get(static_cast<int>(get_macos_syscall_argument(c.emu, 0)));
+
         if (file == nullptr || !is_vnode(*file))
         {
             write_macos_syscall_error(c, file == nullptr ? macos_errno::MACOS_EBADF : macos_errno::MACOS_EINVAL);
@@ -304,6 +341,7 @@ namespace sogen
         }
 
         const auto info = root_filesystem();
+
         if (!c.emu.try_write_memory(get_macos_syscall_argument(c.emu, 1), &info, sizeof(info)))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
@@ -331,6 +369,7 @@ namespace sogen
         }
 
         const auto info = root_filesystem();
+
         if (!c.emu.try_write_memory(buffer, &info, sizeof(info)))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);

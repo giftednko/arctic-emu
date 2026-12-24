@@ -54,7 +54,9 @@ namespace sogen
         union
         {
             Traits::HANDLE AddressHandle;
+
             EMULATOR_CAST(Traits::PVOID, CONNECTION_CONTEXT) ConnectionContext;
+
             Traits::HANDLE ControlChannel;
         } Handle;
 
@@ -67,6 +69,7 @@ namespace sogen
     struct TDI_REQUEST_SEND_DATAGRAM
     {
         TDI_REQUEST<Traits> Request;
+
         EMULATOR_CAST(Traits::PVOID, PTDI_CONNECTION_INFORMATION) SendDatagramInformation;
     };
 
@@ -74,6 +77,7 @@ namespace sogen
     struct AFD_SEND_INFO
     {
         EMULATOR_CAST(Traits::PVOID, LPWSABUF) BufferArray;
+
         ULONG BufferCount;
         ULONG AfdFlags;
         ULONG TdiFlags;
@@ -83,6 +87,7 @@ namespace sogen
     struct AFD_SEND_DATAGRAM_INFO
     {
         EMULATOR_CAST(Traits::PVOID, LPWSABUF) BufferArray;
+
         ULONG BufferCount;
         ULONG AfdFlags;
         TDI_REQUEST_SEND_DATAGRAM<Traits> TdiRequest;
@@ -93,6 +98,7 @@ namespace sogen
     struct AFD_RECV_INFO
     {
         EMULATOR_CAST(Traits::PVOID, LPWSABUF) BufferArray;
+
         ULONG BufferCount;
         ULONG AfdFlags;
         ULONG TdiFlags;
@@ -102,10 +108,12 @@ namespace sogen
     struct AFD_RECV_DATAGRAM_INFO
     {
         EMULATOR_CAST(Traits::PVOID, LPWSABUF) BufferArray;
+
         ULONG BufferCount;
         ULONG AfdFlags;
         ULONG TdiFlags;
         Traits::PVOID Address;
+
         EMULATOR_CAST(Traits::PVOID, PULONG) AddressLength;
     };
 

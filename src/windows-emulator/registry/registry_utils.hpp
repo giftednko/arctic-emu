@@ -19,6 +19,7 @@ namespace sogen::registry_utils
 
         const auto* data = reinterpret_cast<const char16_t*>(value.data.data());
         auto char_count = value.data.size() / sizeof(char16_t);
+
         while (char_count > 0 && data[char_count - 1] == u'\0')
         {
             --char_count;
@@ -27,10 +28,14 @@ namespace sogen::registry_utils
         return std::u16string(data, char_count);
     }
 
-    inline std::optional<std::u16string> read_registry_string(registry_manager& registry, const registry_key& key,
-                                                              const std::string_view value_name)
+    inline std::optional<std::u16string> read_registry_string(
+        registry_manager& registry,
+        const registry_key& key,
+        const std::string_view value_name
+    )
     {
         const auto value = registry.get_value(key, value_name);
+
         if (!value)
         {
             return std::nullopt;
@@ -39,10 +44,14 @@ namespace sogen::registry_utils
         return decode_registry_string(*value);
     }
 
-    inline std::optional<std::u16string> read_registry_string(registry_manager& registry, const std::filesystem::path& key_path,
-                                                              const std::string_view value_name)
+    inline std::optional<std::u16string> read_registry_string(
+        registry_manager& registry,
+        const std::filesystem::path& key_path,
+        const std::string_view value_name
+    )
     {
         const auto key = registry.get_key(utils::path_key{key_path});
+
         if (!key)
         {
             return std::nullopt;
@@ -57,9 +66,12 @@ namespace sogen::registry_utils
         {
             return registry.profile_user_sid();
         }
-        const std::filesystem::path profile_list_path = R"(\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\ProfileList)";
+
+        const std::filesystem::path profile_list_path =
+            R"(\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\ProfileList)";
 
         const auto profile_list_key = registry.get_key(profile_list_path);
+
         if (!profile_list_key)
         {
             throw std::runtime_error("Failed to get ProfileList registry key");
@@ -68,18 +80,21 @@ namespace sogen::registry_utils
         for (size_t i = 0;; ++i)
         {
             const auto value = registry.get_sub_key_name(*profile_list_key, i);
+
             if (!value.has_value())
             {
                 break;
             }
 
             const auto profile_key = registry.get_key(profile_list_path / *value);
+
             if (!profile_key.has_value())
             {
                 continue;
             }
 
             const auto full_profile = registry.get_value(*profile_key, "FullProfile");
+
             if (full_profile && full_profile->as_dword().value_or(0) == 1)
             {
                 return std::string(*value);
@@ -91,21 +106,26 @@ namespace sogen::registry_utils
 
     inline std::u16string get_user_profile_path(registry_manager& registry)
     {
-        const std::filesystem::path profile_list_path = R"(\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\ProfileList)";
+        const std::filesystem::path profile_list_path =
+            R"(\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\ProfileList)";
 
         if (registry.profile_mode())
         {
             const auto sid = get_user_sid_string(registry);
             const auto path = read_registry_string(registry, profile_list_path / sid, "ProfileImagePath");
+
             if (!path || path->empty())
             {
                 throw std::runtime_error("Registry profile requires typed ProfileImagePath");
             }
+
             return *path;
         }
+
         try
         {
             const auto sid = get_user_sid_string(registry);
+
             if (auto profile_path = read_registry_string(registry, profile_list_path / sid, "ProfileImagePath");
                 profile_path && !profile_path->empty())
             {
@@ -128,6 +148,7 @@ namespace sogen::registry_utils
             }
 
             const auto slash = path.find_last_of(u"\\/");
+
             if (slash == std::u16string::npos)
             {
                 return path;
@@ -145,6 +166,7 @@ namespace sogen::registry_utils
         {
             throw std::runtime_error("Registry profile user name is empty");
         }
+
         return u"momo";
     }
 
@@ -157,7 +179,8 @@ namespace sogen::registry_utils
 
         for (const auto& key_path : key_paths)
         {
-            if (auto computer_name = read_registry_string(registry, key_path, "ComputerName"); computer_name && !computer_name->empty())
+            if (auto computer_name = read_registry_string(registry, key_path, "ComputerName");
+                computer_name && !computer_name->empty())
             {
                 return *computer_name;
             }
@@ -167,6 +190,7 @@ namespace sogen::registry_utils
         {
             throw std::runtime_error("Registry profile requires typed ComputerName");
         }
+
         return u"momo";
     }
 

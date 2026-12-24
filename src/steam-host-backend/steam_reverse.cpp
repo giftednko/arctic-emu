@@ -19,6 +19,7 @@ namespace sogen::steam_host
     namespace
     {
         std::mutex g_mutex;
+
         // Queued reverse calls: each record is uint64 token, int32 method, uint32 bytes, then the args.
         std::vector<unsigned char> g_queue;
         std::unordered_map<uint64_t, void*> g_proxies;            // token -> host proxy object (one per token)
@@ -60,6 +61,7 @@ namespace sogen::steam_host
                 {
                     s = "";
                 }
+
                 put(s, std::strlen(s) + 1);
             }
         };
@@ -69,10 +71,13 @@ namespace sogen::steam_host
             std::lock_guard lock{g_mutex};
             const auto bytes = static_cast<uint32_t>(a.b.size());
             const size_t off = g_queue.size();
+
             g_queue.resize(off + 16 + bytes);
+
             std::memcpy(g_queue.data() + off, &token, 8);
             std::memcpy(g_queue.data() + off + 8, &method, 4);
             std::memcpy(g_queue.data() + off + 12, &bytes, 4);
+
             if (bytes)
             {
                 std::memcpy(g_queue.data() + off + 16, a.b.data(), bytes);
@@ -87,18 +92,22 @@ namespace sogen::steam_host
         {
             std::lock_guard lock{g_mutex};
             const auto it = g_proxies.find(token);
+
             if (it == g_proxies.end() || it->second != self)
             {
                 return false;
             }
+
             if (const auto rc = g_proxy_refs.find(token); rc != g_proxy_refs.end() && rc->second > 1)
             {
                 --rc->second;
                 return false;
             }
+
             g_proxy_refs.erase(token);
             g_proxy_types.erase(token);
             g_proxies.erase(it);
+
             return true;
         }
 
@@ -109,7 +118,11 @@ namespace sogen::steam_host
             void ServerResponded(HServerListRequest hReq, int iServer) override
             {
                 args a;
-                a.u64(register_opaque_handle(reinterpret_cast<uint64_t>(hReq))); // send the opaque index, not the raw pointer
+
+                a.u64(
+                    register_opaque_handle(reinterpret_cast<uint64_t>(hReq))
+                ); // send the opaque index, not the raw pointer
+
                 a.i32(iServer);
                 enqueue(token, 0, a);
             }
@@ -128,6 +141,7 @@ namespace sogen::steam_host
                 a.u64(register_opaque_handle(reinterpret_cast<uint64_t>(hReq)));
                 a.i32(static_cast<int32_t>(response));
                 enqueue(token, 2, a);
+
                 if (retire_proxy(token, this))
                 {
                     delete this;
@@ -144,6 +158,7 @@ namespace sogen::steam_host
                 args a;
                 a.put(&server, sizeof(server));
                 enqueue(token, 0, a);
+
                 if (retire_proxy(token, this))
                 {
                     delete this;
@@ -154,6 +169,7 @@ namespace sogen::steam_host
             {
                 args a;
                 enqueue(token, 1, a);
+
                 if (retire_proxy(token, this))
                 {
                     delete this;
@@ -171,6 +187,7 @@ namespace sogen::steam_host
                 a.cstr(pchName);
                 a.i32(nScore);
                 a.f32(flTimePlayed);
+
                 enqueue(token, 0, a);
             }
 
@@ -178,6 +195,7 @@ namespace sogen::steam_host
             {
                 args a;
                 enqueue(token, 1, a);
+
                 if (retire_proxy(token, this))
                 {
                     delete this;
@@ -188,6 +206,7 @@ namespace sogen::steam_host
             {
                 args a;
                 enqueue(token, 2, a);
+
                 if (retire_proxy(token, this))
                 {
                     delete this;
@@ -211,6 +230,7 @@ namespace sogen::steam_host
             {
                 args a;
                 enqueue(token, 1, a);
+
                 if (retire_proxy(token, this))
                 {
                     delete this;
@@ -221,6 +241,7 @@ namespace sogen::steam_host
             {
                 args a;
                 enqueue(token, 2, a);
+
                 if (retire_proxy(token, this))
                 {
                     delete this;
@@ -236,19 +257,25 @@ namespace sogen::steam_host
     void* create_response_proxy(int32_t type, uint64_t token)
     {
         std::lock_guard lock{g_mutex};
+
         if (const auto it = g_proxies.find(token); it != g_proxies.end())
         {
             // A token may only be reused for the SAME interface type. Reusing it as a different type would
             // hand Steam a proxy of the wrong shape -> reject rather than type-confuse the existing object.
             const auto t = g_proxy_types.find(token);
+
             if (t == g_proxy_types.end() || t->second != type)
             {
                 return nullptr;
             }
+
             ++g_proxy_refs[token]; // another concurrent request reuses this response object
+
             return it->second;
         }
+
         void* p = nullptr;
+
         switch (static_cast<steam_bridge::response_type>(type))
         {
         case steam_bridge::response_type::matchmaking_server_list: {
@@ -257,30 +284,36 @@ namespace sogen::steam_host
             p = o;
             break;
         }
+
         case steam_bridge::response_type::matchmaking_ping: {
             auto* o = new PingProxy();
             o->token = token;
             p = o;
             break;
         }
+
         case steam_bridge::response_type::matchmaking_players: {
             auto* o = new PlayersProxy();
             o->token = token;
             p = o;
             break;
         }
+
         case steam_bridge::response_type::matchmaking_rules: {
             auto* o = new RulesProxy();
             o->token = token;
             p = o;
             break;
         }
+
         default:
             return nullptr;
         }
+
         g_proxies[token] = p;
         g_proxy_refs[token] = 1;
         g_proxy_types[token] = type;
+
         return p;
     }
 
@@ -290,7 +323,9 @@ namespace sogen::steam_host
         {
             return 0;
         }
+
         std::lock_guard lock{g_mutex};
+
         // Hand the guest a dense index, not the real steamclient pointer: the guest must never see a host
         // pointer (that defeats host ASLR), and it can later only name a handle the host actually issued.
         // Idempotent per real handle so a handle echoed back in a reverse callback keeps the same index.
@@ -298,9 +333,11 @@ namespace sogen::steam_host
         {
             return it->second;
         }
+
         const uint64_t index = g_next_opaque_index++;
         g_handle_to_index[real_handle] = index;
         g_index_to_handle[index] = real_handle;
+
         return index;
     }
 
@@ -310,16 +347,21 @@ namespace sogen::steam_host
         {
             return 0; // null is always safe; the real Steam method handles it
         }
+
         std::lock_guard lock{g_mutex};
+
         // A forged index the host never issued resolves to 0, so it can never become an arbitrary host pointer.
         const auto it = g_index_to_handle.find(opaque_index);
+
         return it == g_index_to_handle.end() ? 0 : it->second;
     }
 
     uint32_t drain_reverse_callbacks(std::vector<unsigned char>& out)
     {
         std::lock_guard lock{g_mutex};
+
         out.insert(out.end(), g_queue.begin(), g_queue.end()); // records are already reverse_record + args
+
         uint32_t count = 0;
         size_t off = 0;
 
@@ -330,7 +372,9 @@ namespace sogen::steam_host
             off += 16 + bytes;
             ++count;
         }
+
         g_queue.clear();
+
         return count;
     }
 }

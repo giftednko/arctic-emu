@@ -13,8 +13,8 @@
 
 namespace sogen::uefi
 {
-    // A file or a directory of a volume, by its path - "\" for the root - and, where the volume is FAT, by the directory
-    // its entry is in and the number of the entry there.
+    // A file or a directory of a volume, by its path - "\" for the root - and, where the volume is FAT, by the
+    // directory its entry is in and the number of the entry there.
     struct volume_file
     {
         std::u16string path{u"\\"};
@@ -37,6 +37,7 @@ namespace sogen::uefi
     {
         std::u16string name{};
         uint64_t size{};
+
         // What it takes of the volume.
         uint64_t space{};
         uint64_t attributes{};
@@ -72,17 +73,26 @@ namespace sogen::uefi
         file_volume& operator=(file_volume&&) = delete;
 
         virtual volume_details details() const = 0;
+
         // A file of a directory by its name, whatever the case of the letters.
         virtual std::optional<volume_file> find(const volume_file& directory, std::u16string_view name) const = 0;
         virtual std::vector<file_details> list(const volume_file& directory) const = 0;
         virtual file_details describe(const volume_file& file) const = 0;
+
         // Bytes that are all in the file.
         virtual void read(const volume_file& file, uint64_t offset, std::span<std::byte> data) const = 0;
 
-        virtual volume_file create(const volume_file& directory, std::u16string_view name, uint64_t attributes, const time& now);
+        virtual volume_file create(
+            const volume_file& directory,
+            std::u16string_view name,
+            uint64_t attributes,
+            const time& now
+        );
+
         // What is written behind the end makes the file longer, and what is between is zeros.
         virtual void write(const volume_file& file, uint64_t offset, std::span<const std::byte> data, const time& now);
         virtual void resize(const volume_file& file, uint64_t size, const time& now);
+
         // The attributes and the times; a time of zeros stays what it is.
         virtual void change(const volume_file& file, const file_details& wanted);
         virtual volume_file move(const volume_file& file, const volume_file& directory, std::u16string_view name);
@@ -92,19 +102,26 @@ namespace sogen::uefi
 
     // The directory of the host itself, to read from: for a partition whose file system the firmware has no driver of.
     std::unique_ptr<file_volume> make_host_volume(std::filesystem::path directory);
+
     // Whether a partition that begins with this sector has a FAT file system.
     bool is_fat_volume(std::span<const std::byte> boot_sector);
-    // That of the sectors of a disk from one on, as its boot sector describes it.
-    std::unique_ptr<file_volume> make_fat_volume(virtual_disk& disk, uint64_t first_sector, uint64_t sectors,
-                                                 std::span<const std::byte> boot_sector);
 
-    // Where a path leads from a file or directory on, by the rules of the firmware's driver: the file, or where only its
-    // last name is not there, not_found with the directory and the name it would have.
+    // That of the sectors of a disk from one on, as its boot sector describes it.
+    std::unique_ptr<file_volume> make_fat_volume(
+        virtual_disk& disk,
+        uint64_t first_sector,
+        uint64_t sectors,
+        std::span<const std::byte> boot_sector
+    );
+
+    // Where a path leads from a file or directory on, by the rules of the firmware's driver: the file, or where only
+    // its last name is not there, not_found with the directory and the name it would have.
     struct located_file
     {
         status result{};
         volume_file file{};
         std::u16string missing{};
+
         // The path ends in a backslash: what it names is to be a directory.
         bool names_directory{};
     };
@@ -145,6 +162,7 @@ namespace sogen::uefi
             uint8_t attributes{};
             uint32_t cluster{};
             uint32_t size{};
+
             // Two bytes of a date and two of a time.
             uint16_t created_on{};
             uint16_t created_at{};
@@ -153,8 +171,18 @@ namespace sogen::uefi
             uint16_t modified_at{};
         };
 
-        void put_entry(std::span<std::byte> entry, const short_name& alias, uint8_t case_flags, const file_record& record);
+        void put_entry(
+            std::span<std::byte> entry,
+            const short_name& alias,
+            uint8_t case_flags,
+            const file_record& record
+        );
+
         // All the entries of a file, one behind the other.
-        std::vector<std::byte> make_entries(std::u16string_view name, const file_names& names, const file_record& record);
+        std::vector<std::byte> make_entries(
+            std::u16string_view name,
+            const file_names& names,
+            const file_record& record
+        );
     }
 }

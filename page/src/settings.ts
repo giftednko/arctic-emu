@@ -48,12 +48,14 @@ export function loadSettings(): Settings {
   const defaultSettings = createDefaultSettings();
 
   const settingsStr = localStorage.getItem("settings");
+
   if (!settingsStr) {
     return defaultSettings;
   }
 
   try {
     const userSettings: Record<string, unknown> = JSON.parse(settingsStr);
+
     const knownSettings = Object.fromEntries(
       Object.entries(userSettings).filter(([key]) => key in defaultSettings),
     );
@@ -83,12 +85,15 @@ export function translateSettings(settings: Settings): TranslatedSettings {
       case "verbose":
         switches.push("--verbose");
         break;
+
       case "silent":
         switches.push("--silent");
         break;
+
       case "concise":
         switches.push("--concise");
         break;
+
       case "very-concise":
         switches.push("--very-concise");
         break;
@@ -127,6 +132,7 @@ export function translateSettings(settings: Settings): TranslatedSettings {
   if (settings.mode !== "linux") {
     settings.environmentVariables.forEach((variable) => {
       const name = variable.name.trim();
+
       if (!name) {
         return;
       }
@@ -136,6 +142,7 @@ export function translateSettings(settings: Settings): TranslatedSettings {
       switches.push(variable.value);
     });
   }
+
   try {
     const argv = parse(settings.commandLine) as string[];
     options.push(...argv);

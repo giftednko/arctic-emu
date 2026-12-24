@@ -5,7 +5,9 @@ namespace sogen::code_signing
     running_digest::running_digest(const mbedtls_md_type_t algorithm)
     {
         mbedtls_md_init(&this->context_);
+
         const auto* info = mbedtls_md_info_from_type(algorithm);
+
         if (info && mbedtls_md_setup(&this->context_, info, 0) == 0 && mbedtls_md_starts(&this->context_) == 0)
         {
             this->digest_.resize(mbedtls_md_get_size(info));
@@ -31,6 +33,7 @@ namespace sogen::code_signing
         {
             this->digest_.clear();
         }
+
         return std::move(this->digest_);
     }
 
@@ -38,16 +41,19 @@ namespace sogen::code_signing
     {
         running_digest digest{algorithm};
         digest.add(data);
+
         return digest.finish();
     }
 
     bytes digest_cache::of(const mbedtls_md_type_t algorithm)
     {
         const auto [entry, is_new] = this->known_.try_emplace(algorithm);
+
         if (is_new)
         {
             entry->second = this->compute_(algorithm);
         }
+
         return entry->second;
     }
 }

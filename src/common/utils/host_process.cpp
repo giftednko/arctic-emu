@@ -71,6 +71,7 @@ namespace sogen::utils
             ::CloseHandle(this->handle_);
         }
 #endif
+
         this->handle_ = nullptr;
         this->process_id_ = 0;
         this->opened_ = false;

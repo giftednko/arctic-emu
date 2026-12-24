@@ -19,10 +19,21 @@ namespace sogen::uefi::ip4
         constexpr uint64_t size = 0x10;
     }
 
-    constexpr std::array<std::string_view, 8> udp_names{"GetModeData", "Configure", "Groups", "Routes",
-                                                        "Transmit",    "Receive",   "Cancel", "Poll"};
-    constexpr std::array<std::string_view, 10> tcp_names{"GetModeData", "Configure", "Routes", "Connect", "Accept",
-                                                         "Transmit",    "Receive",   "Close",  "Cancel",  "Poll"};
+    constexpr std::array<std::string_view, 8>
+        udp_names{"GetModeData", "Configure", "Groups", "Routes", "Transmit", "Receive", "Cancel", "Poll"};
+
+    constexpr std::array<std::string_view, 10> tcp_names{
+        "GetModeData",
+        "Configure",
+        "Routes",
+        "Connect",
+        "Accept",
+        "Transmit",
+        "Receive",
+        "Close",
+        "Cancel",
+        "Poll",
+    };
 
     struct managed_config
     {
@@ -174,9 +185,11 @@ namespace sogen::uefi::ip4
         uint32_t data_retries{};
         uint32_t fin_timeout{};
         uint32_t time_wait_timeout{};
+
         uint32_t keep_alive_probes{};
         uint32_t keep_alive_time{};
         uint32_t keep_alive_interval{};
+
         uint8_t nagle{};
         uint8_t time_stamps{};
         uint8_t window_scaling{};
@@ -233,8 +246,8 @@ namespace sogen::uefi::ip4
 // ManagedNetwork (UEFI 2.10, 25.1).
 namespace sogen::uefi::managed_network
 {
-    constexpr std::array<std::string_view, 8> names{"GetModeData", "Configure", "McastIpToMac", "Groups",
-                                                    "Transmit",    "Receive",   "Cancel",       "Poll"};
+    constexpr std::array<std::string_view, 8>
+        names{"GetModeData", "Configure", "McastIpToMac", "Groups", "Transmit", "Receive", "Cancel", "Poll"};
 
     struct reception
     {
@@ -244,9 +257,11 @@ namespace sogen::uefi::managed_network
         uint32_t header_length{};
         uint32_t address_length{};
         uint32_t data_length{};
+
         uint8_t is_broadcast{};
         uint8_t is_multicast{};
         uint8_t is_promiscuous{};
+
         uint8_t padding_1{};
         uint16_t protocol{};
         uint16_t padding_2{};

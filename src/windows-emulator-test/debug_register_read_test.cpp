@@ -4,7 +4,11 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtGetContextThread(const syscall_context& c, handle thread_handle, emulator_object<CONTEXT64> thread_context);
+    NTSTATUS handle_NtGetContextThread(
+        const syscall_context& c,
+        handle thread_handle,
+        emulator_object<CONTEXT64> thread_context
+    );
 }
 
 namespace sogen::test
@@ -12,6 +16,7 @@ namespace sogen::test
     namespace
     {
         constexpr std::array<uint64_t, 4> breakpoints{0x10000, 0x20000, 0x30000, 0x40000};
+
         // DR6 after a single step: BS and the reserved bits the processor reads as 1.
         constexpr uint64_t stepped_dr6 = 0xFFFF4FF0;
         constexpr uint64_t dr7_l0 = 0x1;
@@ -29,23 +34,40 @@ namespace sogen::test
                 interfaces.ui = std::make_unique<null_ui_backend>();
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
+
                 this->emu = std::make_unique<windows_emulator>(
                     create_x86_64_emulator_from_environment(),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    emulator_callbacks{}, std::move(interfaces));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
+
                 this->storage = this->emu->memory.allocate_memory(0x1000, memory_permission::read_write);
-                const auto thread =
-                    this->emu->process.threads.store(emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 8, true});
+
+                const auto thread = this->emu->process.threads.store(
+                    emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 8, true}
+                );
+
                 auto* active = this->emu->process.threads.get(thread);
                 this->emu->vcpu(0).active_thread = active;
                 this->cpu().reg(x86_register::rsp, active->stack_base + active->stack_size - 0x1000);
+
                 // No GDT before process setup: a dispatch then reads no descriptor for CS and stays 64-bit.
                 this->cpu().load_gdt(0, 0);
             }
 
             syscall_context context()
             {
-                return {.win_emu = *this->emu, .emu = this->emu->vcpu(0).cpu, .vcpu = this->emu->vcpu(0), .proc = this->emu->process};
+                return {
+                    .win_emu = *this->emu,
+                    .emu = this->emu->vcpu(0).cpu,
+                    .vcpu = this->emu->vcpu(0),
+                    .proc = this->emu->process,
+                };
             }
 
             x86_64_cpu& cpu()
@@ -62,6 +84,7 @@ namespace sogen::test
                 this->cpu().reg(x86_register::dr3, breakpoints[3]);
                 this->cpu().reg(x86_register::dr6, stepped_dr6);
                 this->cpu().reg(x86_register::dr7, dr7);
+
                 this->held_dr6 = this->cpu().reg(x86_register::dr6);
                 this->held_dr7 = this->cpu().reg(x86_register::dr7);
             }
@@ -71,12 +94,15 @@ namespace sogen::test
             {
                 const emulator_object<CONTEXT64> buffer{this->emu->memory, this->storage};
                 CONTEXT64 value{};
+
                 value.ContextFlags = CONTEXT_DEBUG_REGISTERS_64;
                 value.Dr0 = value.Dr1 = value.Dr2 = value.Dr3 = value.Dr6 = value.Dr7 = buffer_junk;
                 value.DebugControl = value.LastBranchToRip = value.LastBranchFromRip = buffer_junk;
                 value.LastExceptionToRip = value.LastExceptionFromRip = buffer_junk;
+
                 buffer.write(value);
                 EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtGetContextThread(this->context(), CURRENT_THREAD, buffer));
+
                 return buffer.read();
             }
 
@@ -104,6 +130,7 @@ namespace sogen::test
                 EXPECT_EQ(breakpoints[2], context.Dr2);
                 EXPECT_EQ(breakpoints[3], context.Dr3);
                 EXPECT_EQ(this->held_dr6, context.Dr6);
+
                 // The processor reads bit 10 as set; Windows keeps the value the thread asked for, which has it clear.
                 EXPECT_EQ(this->held_dr7 & ~uint64_t{0x400}, context.Dr7);
             }
@@ -136,6 +163,7 @@ namespace sogen::test
     TEST_F(DebugRegisterReadTest, ContextsClearTheLastBranchRecordsAndKeepDebugControl)
     {
         this->set_debug_registers(dr7_l0);
+
         const auto context = this->thread_context();
         EXPECT_EQ(buffer_junk, context.DebugControl);
         EXPECT_EQ(0u, context.LastBranchToRip);

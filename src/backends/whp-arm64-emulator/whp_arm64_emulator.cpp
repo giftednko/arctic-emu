@@ -1,4 +1,5 @@
 #define WHP_ARM64_EMULATOR_IMPL
+
 #include "whp_arm64_emulator.hpp"
 
 #include <windows.h>
@@ -33,6 +34,7 @@ namespace sogen::whp
         constexpr uint64_t gicr_gpa = 0x08020000;
         constexpr uint64_t gicr_size = 0x20000;
         constexpr uint64_t user_address_limit = 1ull << 48;
+
         // Guest pages get physical addresses from this point up to the partition's physical address width,
         // above the private GIC, translation table and exception-vector ranges.
         constexpr uint64_t gpa_pool_base = 1ull << 32;
@@ -47,6 +49,7 @@ namespace sogen::whp
         constexpr int system_register_trap_class = 0x18;
         constexpr int software_step_class = 0x32;
         constexpr int svc_class = 0x15;
+
         // MRS Xt of CNTVCT_EL0 and PMCCNTR_EL0 without the Rt field.
         constexpr uint32_t mrs_virtual_counter = 0xD53BE040;
         constexpr uint32_t mrs_cycle_counter = 0xD53B9D00;
@@ -70,6 +73,7 @@ namespace sogen::whp
         {
             std::ostringstream message{};
             message << action << " failed with HRESULT 0x" << std::hex << static_cast<uint32_t>(hr);
+
             throw std::runtime_error(message.str());
         }
 
@@ -93,7 +97,9 @@ namespace sogen::whp
         {
             if (!FlushInstructionCache(GetCurrentProcess(), host, size))
             {
-                throw std::runtime_error("FlushInstructionCache failed for WHP ARM64 backing: " + std::to_string(GetLastError()));
+                throw std::runtime_error(
+                    "FlushInstructionCache failed for WHP ARM64 backing: " + std::to_string(GetLastError())
+                );
             }
         }
 
@@ -136,18 +142,26 @@ namespace sogen::whp
 
         std::shared_ptr<std::byte> allocate_page()
         {
-            auto* page = static_cast<std::byte*>(VirtualAlloc(nullptr, page_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+            auto* page = static_cast<std::byte*>(
+                VirtualAlloc(nullptr, page_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+            );
+
             if (!page)
             {
-                throw std::runtime_error("VirtualAlloc failed while backing WHP ARM64 memory: " + std::to_string(GetLastError()));
+                throw std::runtime_error(
+                    "VirtualAlloc failed while backing WHP ARM64 memory: " + std::to_string(GetLastError())
+                );
             }
 
-            return {page, [](std::byte* allocation) {
-                        if (!VirtualFree(allocation, 0, MEM_RELEASE))
-                        {
-                            std::fprintf(stderr, "VirtualFree failed during WHP ARM64 cleanup: %lu\n", GetLastError());
-                        }
-                    }};
+            return {
+                page,
+                [](std::byte* allocation) {
+                    if (!VirtualFree(allocation, 0, MEM_RELEASE))
+                    {
+                        std::fprintf(stderr, "VirtualFree failed during WHP ARM64 cleanup: %lu\n", GetLastError());
+                    }
+                },
+            };
         }
 
         struct mmio_region
@@ -186,40 +200,78 @@ namespace sogen::whp
         register_mapping map_register(const arm64_register reg)
         {
             const auto id = static_cast<int>(reg);
+
             if (reg >= arm64_register::bcr0 && reg <= arm64_register::bcr7)
             {
-                return {.name = static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterDbgbcr0El1 + id - static_cast<int>(arm64_register::bcr0)),
-                        .size = sizeof(uint32_t)};
+                return {
+                    .name = static_cast<WHV_REGISTER_NAME>(
+                        WHvArm64RegisterDbgbcr0El1 + id - static_cast<int>(arm64_register::bcr0)
+                    ),
+                    .size = sizeof(uint32_t),
+                };
             }
+
             if (reg >= arm64_register::bvr0 && reg <= arm64_register::bvr7)
             {
-                return {.name = static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterDbgbvr0El1 + id - static_cast<int>(arm64_register::bvr0))};
+                return {
+                    .name = static_cast<WHV_REGISTER_NAME>(
+                        WHvArm64RegisterDbgbvr0El1 + id - static_cast<int>(arm64_register::bvr0)
+                    ),
+                };
             }
+
             if (reg >= arm64_register::wcr0 && reg <= arm64_register::wcr1)
             {
-                return {.name = static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterDbgwcr0El1 + id - static_cast<int>(arm64_register::wcr0)),
-                        .size = sizeof(uint32_t)};
+                return {
+                    .name = static_cast<WHV_REGISTER_NAME>(
+                        WHvArm64RegisterDbgwcr0El1 + id - static_cast<int>(arm64_register::wcr0)
+                    ),
+                    .size = sizeof(uint32_t),
+                };
             }
+
             if (reg >= arm64_register::wvr0 && reg <= arm64_register::wvr1)
             {
-                return {.name = static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterDbgwvr0El1 + id - static_cast<int>(arm64_register::wvr0))};
+                return {
+                    .name = static_cast<WHV_REGISTER_NAME>(
+                        WHvArm64RegisterDbgwvr0El1 + id - static_cast<int>(arm64_register::wvr0)
+                    ),
+                };
             }
+
             if (reg >= arm64_register::x0 && reg <= arm64_register::x28)
             {
-                return {.name = static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterX0 + id - static_cast<int>(arm64_register::x0))};
+                return {
+                    .name =
+                        static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterX0 + id - static_cast<int>(arm64_register::x0)),
+                };
             }
+
             if (reg >= arm64_register::w0 && reg <= arm64_register::w30)
             {
-                return {.name = static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterX0 + id - static_cast<int>(arm64_register::w0)),
-                        .size = sizeof(uint32_t)};
+                return {
+                    .name =
+                        static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterX0 + id - static_cast<int>(arm64_register::w0)),
+                    .size = sizeof(uint32_t),
+                };
             }
+
             if (reg >= arm64_register::q0 && reg <= arm64_register::q31)
             {
-                return {.name = static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterQ0 + id - static_cast<int>(arm64_register::q0)), .size = 16};
+                return {
+                    .name =
+                        static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterQ0 + id - static_cast<int>(arm64_register::q0)),
+                    .size = 16,
+                };
             }
+
             if (reg >= arm64_register::v0 && reg <= arm64_register::v31)
             {
-                return {.name = static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterQ0 + id - static_cast<int>(arm64_register::v0)), .size = 16};
+                return {
+                    .name =
+                        static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterQ0 + id - static_cast<int>(arm64_register::v0)),
+                    .size = 16,
+                };
             }
 
             switch (reg)
@@ -264,20 +316,33 @@ namespace sogen::whp
         const auto saved_register_names = [] {
             std::array<WHV_REGISTER_NAME, 91> names;
             names.fill(WHvArm64RegisterX0);
+
             size_t index{};
+
             for (int reg = 0; reg < 31; ++reg)
             {
                 names[index++] = static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterX0 + reg);
             }
+
             for (int reg = 0; reg < 32; ++reg)
             {
                 names[index++] = static_cast<WHV_REGISTER_NAME>(WHvArm64RegisterQ0 + reg);
             }
-            for (const auto reg : {WHvArm64RegisterPc, WHvArm64RegisterPstate, WHvArm64RegisterSpEl0, WHvArm64RegisterTpidrEl0,
-                                   WHvArm64RegisterTpidrroEl0, WHvArm64RegisterFpcr, WHvArm64RegisterFpsr, WHvArm64RegisterCpacrEl1})
+
+            for (const auto reg : {
+                     WHvArm64RegisterPc,
+                     WHvArm64RegisterPstate,
+                     WHvArm64RegisterSpEl0,
+                     WHvArm64RegisterTpidrEl0,
+                     WHvArm64RegisterTpidrroEl0,
+                     WHvArm64RegisterFpcr,
+                     WHvArm64RegisterFpsr,
+                     WHvArm64RegisterCpacrEl1,
+                 })
             {
                 names[index++] = reg;
             }
+
             for (const auto group : {WHvArm64RegisterDbgbcr0El1, WHvArm64RegisterDbgbvr0El1})
             {
                 for (int reg = 0; reg < 8; ++reg)
@@ -285,6 +350,7 @@ namespace sogen::whp
                     names[index++] = static_cast<WHV_REGISTER_NAME>(group + reg);
                 }
             }
+
             for (const auto group : {WHvArm64RegisterDbgwcr0El1, WHvArm64RegisterDbgwvr0El1})
             {
                 for (int reg = 0; reg < 2; ++reg)
@@ -292,6 +358,7 @@ namespace sogen::whp
                     names[index++] = static_cast<WHV_REGISTER_NAME>(group + reg);
                 }
             }
+
             return names;
         }();
 
@@ -306,8 +373,12 @@ namespace sogen::whp
             whp_arm64_emulator()
             {
                 WHV_CAPABILITY capability{};
-                check_hr(WHvGetCapability(WHvCapabilityCodeHypervisorPresent, &capability, sizeof(capability), nullptr),
-                         "WHvGetCapability(HypervisorPresent)");
+
+                check_hr(
+                    WHvGetCapability(WHvCapabilityCodeHypervisorPresent, &capability, sizeof(capability), nullptr),
+                    "WHvGetCapability(HypervisorPresent)"
+                );
+
                 if (!capability.HypervisorPresent)
                 {
                     throw std::runtime_error("WHP ARM64 requires an enabled Windows hypervisor");
@@ -315,54 +386,111 @@ namespace sogen::whp
 
                 WHV_PARTITION_PROPERTY property{};
                 property.ProcessorCount = 1;
-                check_hr(WHvSetPartitionProperty(partition_.value, WHvPartitionPropertyCodeProcessorCount, &property, sizeof(property)),
-                         "WHvSetPartitionProperty(ProcessorCount)");
+
+                check_hr(
+                    WHvSetPartitionProperty(
+                        partition_.value, WHvPartitionPropertyCodeProcessorCount, &property, sizeof(property)
+                    ),
+                    "WHvSetPartitionProperty(ProcessorCount)"
+                );
+
                 property = {};
+
                 auto& gic = property.Arm64IcParameters;
                 gic.EmulationMode = WHvArm64IcEmulationModeGicV3;
                 gic.GicV3Parameters.GicdBaseAddress = gic_gpa;
                 gic.GicV3Parameters.GicLpiIntIdBits = 1;
                 gic.GicV3Parameters.GicPpiOverflowInterruptFromCntv = 20;
                 gic.GicV3Parameters.GicPpiPerformanceMonitorsInterrupt = 0x17;
-                check_hr(WHvSetPartitionProperty(partition_.value, WHvPartitionPropertyCodeArm64IcParameters, &property, sizeof(property)),
-                         "WHvSetPartitionProperty(Arm64IcParameters)");
+
+                check_hr(
+                    WHvSetPartitionProperty(
+                        partition_.value, WHvPartitionPropertyCodeArm64IcParameters, &property, sizeof(property)
+                    ),
+                    "WHvSetPartitionProperty(Arm64IcParameters)"
+                );
+
                 check_hr(WHvSetupPartition(partition_.value), "WHvSetupPartition");
                 property = {};
+
                 UINT32 written{};
-                check_hr(WHvGetPartitionProperty(partition_.value, WHvPartitionPropertyCodePhysicalAddressWidth, &property,
-                                                 sizeof(property), &written),
-                         "WHvGetPartitionProperty(PhysicalAddressWidth)");
+
+                check_hr(
+                    WHvGetPartitionProperty(
+                        partition_.value,
+                        WHvPartitionPropertyCodePhysicalAddressWidth,
+                        &property,
+                        sizeof(property),
+                        &written
+                    ),
+                    "WHvGetPartitionProperty(PhysicalAddressWidth)"
+                );
+
                 gpa_limit_ = property.PhysicalAddressWidth >= 64 ? ~uint64_t{} : 1ull << property.PhysicalAddressWidth;
 
                 vector_page_ = allocate_page();
+
                 // Complete preceding guest stores before the host inspects memory. STR XZR,[SP]
                 // then faults at SP_EL1 without clobbering a user register.
                 constexpr std::array<uint32_t, 2> report_exception{0xD5033F9F, 0xF90003FF};
+
                 for (size_t offset = 0; offset < 0x800; offset += 0x80)
                 {
                     std::memcpy(vector_page_.get() + offset, report_exception.data(), sizeof(report_exception));
                 }
+
                 // Refresh stage-1 translations before every entry, then ERET to the user's state.
-                constexpr std::array<uint32_t, 5> enter_user{0xD5033F9F, 0xD508831F, 0xD5033F9F, 0xD5033FDF, 0xD69F03E0};
+                constexpr std::array<uint32_t, 5> enter_user{
+                    0xD5033F9F, 0xD508831F, 0xD5033F9F, 0xD5033FDF, 0xD69F03E0
+                };
+
                 std::memcpy(vector_page_.get() + 0x800, enter_user.data(), sizeof(enter_user));
                 flush_instruction_cache(vector_page_.get(), page_size);
-                check_hr(WHvMapGpaRange(partition_.value, vector_page_.get(), vector_gpa, page_size,
-                                        WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagExecute),
-                         "WHvMapGpaRange(vector)");
+
+                check_hr(
+                    WHvMapGpaRange(
+                        partition_.value,
+                        vector_page_.get(),
+                        vector_gpa,
+                        page_size,
+                        WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagExecute
+                    ),
+                    "WHvMapGpaRange(vector)"
+                );
+
                 auto& root = translation_tables_
-                                 .emplace(std::pair{0u, uint64_t{0}}, translation_table{.backing = allocate_page(), .gpa = next_table_gpa_})
+                                 .emplace(
+                                     std::pair{0u, uint64_t{0}},
+                                     translation_table{.backing = allocate_page(), .gpa = next_table_gpa_}
+                                 )
                                  .first->second;
-                check_hr(WHvMapGpaRange(partition_.value, root.backing.get(), root.gpa, page_size,
-                                        WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite),
-                         "WHvMapGpaRange(root translation table)");
+
+                check_hr(
+                    WHvMapGpaRange(
+                        partition_.value,
+                        root.backing.get(),
+                        root.gpa,
+                        page_size,
+                        WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite
+                    ),
+                    "WHvMapGpaRange(root translation table)"
+                );
+
                 next_table_gpa_ += page_size;
                 map_translation(vector_gpa, false);
                 map_translation(exit_gpa, false);
                 processor_ = std::make_unique<processor_handle>(partition_.value);
+
                 constexpr auto debug_feature_name = WHvArm64RegisterIdAa64Dfr0El1;
                 WHV_REGISTER_VALUE debug_features{};
-                check_hr(WHvGetVirtualProcessorRegisters(partition_.value, WHV_ANY_VP, &debug_feature_name, 1, &debug_features),
-                         "WHvGetVirtualProcessorRegisters(ID_AA64DFR0_EL1)");
+
+                check_hr(
+                    WHvGetVirtualProcessorRegisters(
+                        partition_.value, WHV_ANY_VP, &debug_feature_name, 1, &debug_features
+                    ),
+                    "WHvGetVirtualProcessorRegisters(ID_AA64DFR0_EL1)"
+                );
+
                 breakpoint_count_ = static_cast<size_t>(((debug_features.Reg64 >> 12) & 0xF) + 1);
                 watchpoint_count_ = static_cast<size_t>(((debug_features.Reg64 >> 20) & 0xF) + 1);
 
@@ -372,10 +500,16 @@ namespace sogen::whp
                 set_register(WHvArm64RegisterSpEl1, exit_gpa);
                 set_register(WHvArm64RegisterVbarEl1, vector_gpa);
                 set_register(WHvArm64RegisterMairEl1, 0xFF);
-                set_register(WHvArm64RegisterTcrEl1, 16ull | (1ull << 8) | (1ull << 10) | (3ull << 12) | (1ull << 23) | (5ull << 32));
+
+                set_register(
+                    WHvArm64RegisterTcrEl1,
+                    16ull | (1ull << 8) | (1ull << 10) | (3ull << 12) | (1ull << 23) | (5ull << 32)
+                );
+
                 set_register(WHvArm64RegisterTtbr0El1, translation_tables_.at({0, 0}).gpa);
                 set_register(WHvArm64RegisterSctlrEl1, 0x30D01805);
                 set_register(WHvArm64RegisterCpacrEl1, 3ull << 20);
+
                 // EL0PCTEN keeps CNTFRQ_EL0 readable; CNTVCT_EL0 reads trap so the counter hook supplies them.
                 set_register(WHvArm64RegisterCntkctlEl1, 1);
             }
@@ -385,6 +519,7 @@ namespace sogen::whp
                 // Hook callbacks may own objects that delete other hooks when destroyed; release every
                 // container before any callback is destroyed.
                 destroying_ = true;
+
                 utils::reset_object_with_delayed_destruction(access_hooks_);
                 utils::reset_object_with_delayed_destruction(execution_hooks_);
                 utils::reset_object_with_delayed_destruction(violation_hooks_);
@@ -427,12 +562,15 @@ namespace sogen::whp
             void flush_host_memory_cache(const void* host, const size_t size) override
             {
                 flush_instruction_cache(host, size);
+
                 const auto begin = reinterpret_cast<uintptr_t>(host);
+
                 for (auto& page : pages_ | std::views::values)
                 {
                     const auto page_begin = reinterpret_cast<uintptr_t>(page.host);
-                    if ((page.flags & WHvMapGpaRangeFlagExecute) &&
-                        (page_begin <= begin ? begin - page_begin < page_size : page_begin - begin < size))
+
+                    if ((page.flags & WHvMapGpaRangeFlagExecute)
+                        && (page_begin <= begin ? begin - page_begin < page_size : page_begin - begin < size))
                     {
                         remap_executable_page(page);
                     }
@@ -456,9 +594,13 @@ namespace sogen::whp
                 };
             }
 
-            std::vector<host_reserved_range> reserved_host_ranges_in(const uint64_t address, const size_t size) const override
+            std::vector<host_reserved_range> reserved_host_ranges_in(
+                const uint64_t address,
+                const size_t size
+            ) const override
             {
                 std::vector<host_reserved_range> result{};
+
                 for (const auto& range : reserved_host_ranges())
                 {
                     if (range.address < address + size && address < range.address + range.size)
@@ -466,6 +608,7 @@ namespace sogen::whp
                         result.push_back(range);
                     }
                 }
+
                 return result;
             }
 
@@ -473,28 +616,37 @@ namespace sogen::whp
             {
                 {
                     std::lock_guard lock(run_mutex_);
+
                     if (running_)
                     {
                         throw std::logic_error("WHP ARM64 CPU is already running");
                     }
+
                     running_ = true;
                     stop_requested_ = false;
                     violation_ = false;
                     stepping_ = count != 0;
                 }
+
                 auto finish = utils::finally([this] {
                     std::lock_guard lock(run_mutex_);
+
                     in_hypervisor_ = false;
                     running_ = false;
                 });
+
                 set_register(WHvArm64RegisterOslarEl1, 0);
+
                 auto remaining = count;
+
                 // A hooked instruction whose hooks already ran is stepped once with its page executable. If another
                 // thread (TEB in X18) or PC resumes first, protect the page again so that context faults normally.
-                if (stepped_page_ && (get_register(WHvArm64RegisterPc).Reg64 != stepped_context_.first ||
-                                      get_register(WHvArm64RegisterX18).Reg64 != stepped_context_.second))
+                if (stepped_page_
+                    && (get_register(WHvArm64RegisterPc).Reg64 != stepped_context_.first
+                        || get_register(WHvArm64RegisterX18).Reg64 != stepped_context_.second))
                 {
                     const auto page = *stepped_page_;
+
                     stepped_page_.reset();
                     refresh_translation(page);
                 }
@@ -502,36 +654,49 @@ namespace sogen::whp
                 for (;;)
                 {
                     refresh_mmio();
+
                     {
                         std::lock_guard lock(run_mutex_);
+
                         if (stop_requested_)
                         {
                             return;
                         }
+
                         prepare_user_entry();
                         in_hypervisor_ = true;
                     }
+
                     WHV_RUN_VP_EXIT_CONTEXT exit{};
                     const auto hr = WHvRunVirtualProcessor(partition_.value, 0, &exit, sizeof(exit));
+
                     {
                         std::lock_guard lock(run_mutex_);
+
                         in_hypervisor_ = false;
                     }
+
                     check_hr(hr, "WHvRunVirtualProcessor");
+
                     if (exit.ExitReason == WHvRunVpExitReasonCanceled)
                     {
                         std::lock_guard lock(run_mutex_);
+
                         restore_user_view();
+
                         if (stop_requested_)
                         {
                             return;
                         }
+
                         // A cancellation that raced with an ordinary exit stays pending and cancels the
                         // next entry instead; nothing asked this run to stop, so resume the guest.
                         continue;
                     }
+
                     hook_only_exit_ = false;
                     handle_exit(exit);
+
                     if (stepping_ && !hook_only_exit_ && --remaining == 0)
                     {
                         return;
@@ -542,7 +707,9 @@ namespace sogen::whp
             void stop() override
             {
                 std::lock_guard lock(run_mutex_);
+
                 stop_requested_ = true;
+
                 if (in_hypervisor_)
                 {
                     check_hr(WHvCancelRunVirtualProcessor(partition_.value, 0, 0), "WHvCancelRunVirtualProcessor");
@@ -553,16 +720,21 @@ namespace sogen::whp
             {
                 const auto mapping = map_register(static_cast<arm64_register>(reg));
                 validate_register_buffer(value, size, mapping.size);
+
                 WHV_REGISTER_VALUE result{};
+
                 if (!mapping.zero && !absent_debug_register(mapping.name))
                 {
                     result = get_register(mapping.name);
+
                     if (mapping.nzcv)
                     {
                         result.Reg64 &= nzcv_mask;
                     }
                 }
+
                 std::memcpy(value, &result, mapping.size);
+
                 return mapping.size;
             }
 
@@ -570,23 +742,31 @@ namespace sogen::whp
             {
                 const auto mapping = map_register(static_cast<arm64_register>(reg));
                 validate_register_buffer(value, size, mapping.size);
+
                 if (mapping.name == WHvArm64RegisterMidrEl1 || partition_id_register(mapping.name))
                 {
                     throw std::invalid_argument("ARM64 identification registers are read-only");
                 }
+
                 if (absent_debug_register(mapping.name))
                 {
                     const auto* bytes = static_cast<const std::byte*>(value);
+
                     if (std::any_of(bytes, bytes + mapping.size, [](const auto byte) { return byte != std::byte{}; }))
                     {
-                        throw std::invalid_argument("ARM64 context uses a debug register not implemented by the virtual processor");
+                        throw std::invalid_argument(
+                            "ARM64 context uses a debug register not implemented by the virtual processor"
+                        );
                     }
+
                     return mapping.size;
                 }
+
                 if (!mapping.zero)
                 {
                     WHV_REGISTER_VALUE result{};
                     std::memcpy(&result, value, mapping.size);
+
                     if (mapping.nzcv)
                     {
                         result.Reg64 = (get_register(mapping.name).Reg64 & ~nzcv_mask) | (result.Reg64 & nzcv_mask);
@@ -595,9 +775,13 @@ namespace sogen::whp
                     {
                         throw std::invalid_argument("WHP ARM64 only exposes an AArch64 EL0 CPU");
                     }
-                    check_hr(WHvSetVirtualProcessorRegisters(partition_.value, 0, &mapping.name, 1, &result),
-                             "WHvSetVirtualProcessorRegisters");
+
+                    check_hr(
+                        WHvSetVirtualProcessorRegisters(partition_.value, 0, &mapping.name, 1, &result),
+                        "WHvSetVirtualProcessorRegisters"
+                    );
                 }
+
                 return mapping.size;
             }
 
@@ -605,6 +789,7 @@ namespace sogen::whp
             {
                 std::array<WHV_REGISTER_VALUE, saved_register_names.size()> values{};
                 std::vector<WHV_REGISTER_NAME> names{};
+
                 for (const auto name : saved_register_names)
                 {
                     if (!absent_debug_register(name))
@@ -612,11 +797,18 @@ namespace sogen::whp
                         names.push_back(name);
                     }
                 }
+
                 std::vector<WHV_REGISTER_VALUE> readable(names.size());
+
                 check_hr(
-                    WHvGetVirtualProcessorRegisters(partition_.value, 0, names.data(), static_cast<UINT32>(names.size()), readable.data()),
-                    "WHvGetVirtualProcessorRegisters(save)");
+                    WHvGetVirtualProcessorRegisters(
+                        partition_.value, 0, names.data(), static_cast<UINT32>(names.size()), readable.data()
+                    ),
+                    "WHvGetVirtualProcessorRegisters(save)"
+                );
+
                 size_t index{};
+
                 for (size_t i = 0; i < values.size(); ++i)
                 {
                     if (!absent_debug_register(saved_register_names[i]))
@@ -624,42 +816,60 @@ namespace sogen::whp
                         values[i] = readable[index++];
                     }
                 }
+
                 std::vector<std::byte> bytes(sizeof(values));
                 std::memcpy(bytes.data(), values.data(), bytes.size());
+
                 return bytes;
             }
 
             void restore_registers(const std::vector<std::byte>& bytes) override
             {
                 std::array<WHV_REGISTER_VALUE, saved_register_names.size()> values{};
+
                 if (bytes.size() != sizeof(values))
                 {
                     throw std::invalid_argument("Invalid WHP ARM64 saved register size");
                 }
+
                 std::memcpy(values.data(), bytes.data(), bytes.size());
+
                 if ((values[64].Reg64 & 0x1F) != 0)
                 {
                     throw std::invalid_argument("Saved WHP ARM64 CPU is not AArch64 EL0");
                 }
+
                 std::vector<WHV_REGISTER_NAME> names{};
                 std::vector<WHV_REGISTER_VALUE> writable{};
+
                 for (size_t i = 0; i < values.size(); ++i)
                 {
                     if (absent_debug_register(saved_register_names[i]))
                     {
                         const auto* first = reinterpret_cast<const std::byte*>(&values[i]);
-                        if (std::any_of(first, first + sizeof(values[i]), [](const auto byte) { return byte != std::byte{}; }))
+
+                        if (std::any_of(first, first + sizeof(values[i]), [](const auto byte) {
+                                return byte != std::byte{};
+                            }))
                         {
-                            throw std::invalid_argument("Saved ARM64 registers exceed this virtual processor's debug capabilities");
+                            throw std::invalid_argument(
+                                "Saved ARM64 registers exceed this virtual processor's debug capabilities"
+                            );
                         }
+
                         continue;
                     }
+
                     names.push_back(saved_register_names[i]);
                     writable.push_back(values[i]);
                 }
+
                 check_hr(
-                    WHvSetVirtualProcessorRegisters(partition_.value, 0, names.data(), static_cast<UINT32>(names.size()), writable.data()),
-                    "WHvSetVirtualProcessorRegisters(restore)");
+                    WHvSetVirtualProcessorRegisters(
+                        partition_.value, 0, names.data(), static_cast<UINT32>(names.size()), writable.data()
+                    ),
+                    "WHvSetVirtualProcessorRegisters(restore)"
+                );
             }
 
             void serialize_state(utils::buffer_serializer& buffer, bool) const override
@@ -691,17 +901,20 @@ namespace sogen::whp
                 {
                     return false;
                 }
+
                 if (size)
                 {
                     for (auto current = address & ~(page_size - 1); current < address + size; current += page_size)
                     {
                         auto& page = pages_.at(current);
+
                         if (page.flags & WHvMapGpaRangeFlagExecute)
                         {
                             remap_executable_page(page);
                         }
                     }
                 }
+
                 return true;
             }
 
@@ -721,18 +934,24 @@ namespace sogen::whp
                     {
                         throw std::logic_error("WHP ARM64 supports one counter instruction hook");
                     }
+
                     counter_hook_ = std::make_unique<syscall_hook>(syscall_hook{std::move(callback)});
+
                     return reinterpret_cast<emulator_hook*>(counter_hook_.get());
                 }
+
                 if (instruction != static_cast<int>(arm64_hookable_instructions::svc) || !callback)
                 {
                     throw std::invalid_argument("WHP ARM64 requires a nonempty SVC instruction hook");
                 }
+
                 if (syscall_hook_)
                 {
                     throw std::logic_error("WHP ARM64 supports one SVC instruction hook");
                 }
+
                 syscall_hook_ = std::make_unique<syscall_hook>(syscall_hook{std::move(callback)});
+
                 return reinterpret_cast<emulator_hook*>(syscall_hook_.get());
             }
 
@@ -742,50 +961,71 @@ namespace sogen::whp
                 {
                     return;
                 }
+
                 if (syscall_hook_ && hook == reinterpret_cast<emulator_hook*>(syscall_hook_.get()))
                 {
                     syscall_hook_.reset();
                     return;
                 }
+
                 if (counter_hook_ && hook == reinterpret_cast<emulator_hook*>(counter_hook_.get()))
                 {
                     counter_hook_.reset();
                     return;
                 }
-                const auto access = std::ranges::find_if(access_hooks_, [&](const std::unique_ptr<memory_access_hook_callback>& entry) {
-                    return reinterpret_cast<emulator_hook*>(entry.get()) == hook;
-                });
+
+                const auto access = std::ranges::find_if(
+                    access_hooks_, [&](const std::unique_ptr<memory_access_hook_callback>& entry) {
+                        return reinterpret_cast<emulator_hook*>(entry.get()) == hook;
+                    }
+                );
+
                 if (access != access_hooks_.end())
                 {
                     access_hooks_.erase(access);
                     return;
                 }
-                const auto violation = std::ranges::find_if(violation_hooks_, [&](const std::unique_ptr<violation_hook>& entry) {
-                    return reinterpret_cast<emulator_hook*>(entry.get()) == hook;
-                });
+
+                const auto violation = std::ranges::find_if(
+                    violation_hooks_, [&](const std::unique_ptr<violation_hook>& entry) {
+                        return reinterpret_cast<emulator_hook*>(entry.get()) == hook;
+                    }
+                );
+
                 if (violation != violation_hooks_.end())
                 {
                     violation_hooks_.erase(violation);
                     return;
                 }
-                const auto execution = std::ranges::find_if(execution_hooks_, [&](const std::unique_ptr<execution_hook>& entry) {
-                    return reinterpret_cast<emulator_hook*>(entry.get()) == hook;
-                });
+
+                const auto execution = std::ranges::find_if(
+                    execution_hooks_, [&](const std::unique_ptr<execution_hook>& entry) {
+                        return reinterpret_cast<emulator_hook*>(entry.get()) == hook;
+                    }
+                );
+
                 if (execution != execution_hooks_.end())
                 {
                     const auto address = (*execution)->address;
                     const auto size = (*execution)->size;
+
                     execution_hooks_.erase(execution);
                     refresh_translations(address, size);
+
                     return;
                 }
-                const auto interrupt = std::ranges::find_if(interrupt_hooks_, [&](const std::unique_ptr<interrupt_hook>& entry) {
-                    return reinterpret_cast<emulator_hook*>(entry.get()) == hook;
-                });
+
+                const auto interrupt = std::ranges::find_if(
+                    interrupt_hooks_, [&](const std::unique_ptr<interrupt_hook>& entry) {
+                        return reinterpret_cast<emulator_hook*>(entry.get()) == hook;
+                    }
+                );
+
                 if (interrupt == interrupt_hooks_.end())
                 {
                     throw std::invalid_argument("Unknown WHP ARM64 hook");
                 }
+
                 interrupt_hooks_.erase(interrupt);
             }
 
@@ -794,23 +1034,35 @@ namespace sogen::whp
                 return unsupported("memory execution hooks");
             }
 
-            emulator_hook* hook_memory_execution(const uint64_t address, memory_execution_hook_callback callback) override
+            emulator_hook* hook_memory_execution(
+                const uint64_t address,
+                memory_execution_hook_callback callback
+            ) override
             {
                 return hook_memory_range_execution(address, 1, std::move(callback));
             }
 
             // Hooked pages lose EL0 execute permission at stage 1. The instruction abort runs the hooks,
             // and the instruction then executes once, single-stepped, before the page is protected again.
-            emulator_hook* hook_memory_range_execution(const uint64_t address, const uint64_t size,
-                                                       memory_execution_hook_callback callback) override
+            emulator_hook* hook_memory_range_execution(
+                const uint64_t address,
+                const uint64_t size,
+                memory_execution_hook_callback callback
+            ) override
             {
                 if (!size || !callback || address > UINT64_MAX - size)
                 {
                     throw std::invalid_argument("WHP ARM64 execution hooks need a nonempty range and callback");
                 }
+
                 auto& hook = execution_hooks_.emplace_back(
-                    std::make_unique<execution_hook>(execution_hook{.address = address, .size = size, .callback = std::move(callback)}));
+                    std::make_unique<execution_hook>(
+                        execution_hook{.address = address, .size = size, .callback = std::move(callback)}
+                    )
+                );
+
                 refresh_translations(address, size);
+
                 return reinterpret_cast<emulator_hook*>(hook.get());
             }
 
@@ -832,7 +1084,11 @@ namespace sogen::whp
                 {
                     throw std::invalid_argument("WHP ARM64 requires a nonempty interrupt hook");
                 }
-                auto& hook = interrupt_hooks_.emplace_back(std::make_unique<interrupt_hook>(interrupt_hook{std::move(callback)}));
+
+                auto& hook = interrupt_hooks_.emplace_back(
+                    std::make_unique<interrupt_hook>(interrupt_hook{std::move(callback)})
+                );
+
                 return reinterpret_cast<emulator_hook*>(hook.get());
             }
 
@@ -842,7 +1098,11 @@ namespace sogen::whp
                 {
                     throw std::invalid_argument("WHP ARM64 requires a nonempty memory violation hook");
                 }
-                auto& hook = violation_hooks_.emplace_back(std::make_unique<violation_hook>(violation_hook{std::move(callback)}));
+
+                auto& hook = violation_hooks_.emplace_back(
+                    std::make_unique<violation_hook>(violation_hook{std::move(callback)})
+                );
+
                 return reinterpret_cast<emulator_hook*>(hook.get());
             }
 
@@ -916,6 +1176,7 @@ namespace sogen::whp
                         return static_cast<size_t>(reg - first) >= breakpoint_count_;
                     }
                 }
+
                 for (const auto first : {WHvArm64RegisterDbgwcr0El1, WHvArm64RegisterDbgwvr0El1})
                 {
                     if (reg >= first && reg < first + 16)
@@ -923,6 +1184,7 @@ namespace sogen::whp
                         return static_cast<size_t>(reg - first) >= watchpoint_count_;
                     }
                 }
+
                 return false;
             }
 
@@ -934,9 +1196,15 @@ namespace sogen::whp
             WHV_REGISTER_VALUE get_register(const WHV_REGISTER_NAME reg) const
             {
                 WHV_REGISTER_VALUE result{};
+
                 // Feature ID registers are partition-wide and only readable through WHV_ANY_VP; MIDR is per processor.
                 const auto processor = partition_id_register(reg) ? WHV_ANY_VP : 0;
-                check_hr(WHvGetVirtualProcessorRegisters(partition_.value, processor, &reg, 1, &result), "WHvGetVirtualProcessorRegisters");
+
+                check_hr(
+                    WHvGetVirtualProcessorRegisters(partition_.value, processor, &reg, 1, &result),
+                    "WHvGetVirtualProcessorRegisters"
+                );
+
                 return result;
             }
 
@@ -944,7 +1212,11 @@ namespace sogen::whp
             {
                 WHV_REGISTER_VALUE result{};
                 result.Reg64 = value;
-                check_hr(WHvSetVirtualProcessorRegisters(partition_.value, 0, &reg, 1, &result), "WHvSetVirtualProcessorRegisters");
+
+                check_hr(
+                    WHvSetVirtualProcessorRegisters(partition_.value, 0, &reg, 1, &result),
+                    "WHvSetVirtualProcessorRegisters"
+                );
             }
 
             static uint64_t* table_entries(const translation_table& table)
@@ -966,27 +1238,42 @@ namespace sogen::whp
             translation_table& leaf_table(const uint64_t address)
             {
                 auto* table = &translation_tables_.at(table_key(0, address));
+
                 for (unsigned level = 1; level <= 3; ++level)
                 {
                     auto found = translation_tables_.find(table_key(level, address));
+
                     if (found == translation_tables_.end())
                     {
                         if (free_table_gpas_.empty() && next_table_gpa_ >= page_table_limit)
                         {
                             throw std::runtime_error("WHP ARM64 translation table space exhausted");
                         }
+
                         const auto gpa = free_table_gpas_.empty() ? next_table_gpa_ : free_table_gpas_.back();
+
                         // Insert ownership before exposing the backing allocation to WHP.
                         found = translation_tables_
-                                    .emplace(table_key(level, address), translation_table{.backing = allocate_page(), .gpa = gpa})
+                                    .emplace(
+                                        table_key(level, address),
+                                        translation_table{.backing = allocate_page(), .gpa = gpa}
+                                    )
                                     .first;
-                        const auto hr = WHvMapGpaRange(partition_.value, found->second.backing.get(), gpa, page_size,
-                                                       WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite);
+
+                        const auto hr = WHvMapGpaRange(
+                            partition_.value,
+                            found->second.backing.get(),
+                            gpa,
+                            page_size,
+                            WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite
+                        );
+
                         if (FAILED(hr))
                         {
                             translation_tables_.erase(found);
                             throw_hr(hr, "WHvMapGpaRange(translation table)");
                         }
+
                         if (free_table_gpas_.empty())
                         {
                             next_table_gpa_ += page_size;
@@ -995,11 +1282,14 @@ namespace sogen::whp
                         {
                             free_table_gpas_.pop_back();
                         }
+
                         table_entries(*table)[table_index(level - 1, address)] = gpa | 3;
                         ++table->used;
                     }
+
                     table = &found->second;
                 }
+
                 return *table;
             }
 
@@ -1010,12 +1300,15 @@ namespace sogen::whp
                     clear_translation(address);
                     return;
                 }
+
                 auto& leaf = leaf_table(address);
                 auto& slot = table_entries(leaf)[table_index(3, address)];
+
                 if (!slot)
                 {
                     ++leaf.used;
                 }
+
                 slot = entry;
             }
 
@@ -1026,26 +1319,34 @@ namespace sogen::whp
                 for (unsigned level = 3;; --level)
                 {
                     const auto table = translation_tables_.find(table_key(level, address));
+
                     if (table == translation_tables_.end())
                     {
                         return;
                     }
+
                     auto& slot = table_entries(table->second)[table_index(level, address)];
+
                     if (!slot)
                     {
                         return;
                     }
+
                     slot = 0;
+
                     if (level == 0 || --table->second.used != 0)
                     {
                         return;
                     }
+
                     const auto hr = WHvUnmapGpaRange(partition_.value, table->second.gpa, page_size);
+
                     if (FAILED(hr))
                     {
                         log_cleanup_failure(hr, "WHvUnmapGpaRange(translation table)");
                         return;
                     }
+
                     free_table_gpas_.push_back(table->second.gpa);
                     translation_tables_.erase(table);
                 }
@@ -1055,12 +1356,17 @@ namespace sogen::whp
             {
                 // Normal WB memory with AF and inner-shareable attributes avoids the incompatible
                 // Device-vs-host-WB aliases created by running a user guest with the MMU disabled.
-                set_translation(address, address | 3 | (1ull << 10) | (3ull << 8) | (user ? (1ull << 6) : (1ull << 54)));
+                set_translation(
+                    address, address | 3 | (1ull << 10) | (3ull << 8) | (user ? (1ull << 6) : (1ull << 54))
+                );
             }
 
             emulator_hook* add_access_hook(memory_access_hook_callback callback)
             {
-                auto& hook = access_hooks_.emplace_back(std::make_unique<memory_access_hook_callback>(std::move(callback)));
+                auto& hook = access_hooks_.emplace_back(
+                    std::make_unique<memory_access_hook_callback>(std::move(callback))
+                );
+
                 return reinterpret_cast<emulator_hook*>(hook.get());
             }
 
@@ -1076,29 +1382,36 @@ namespace sogen::whp
             {
                 const auto readable = is_readable(page.permissions) || is_writable(page.permissions);
                 const auto executable = is_executable(page.permissions);
+
                 if (!readable && !executable)
                 {
                     return 0;
                 }
+
                 auto entry = page.gpa | 3 | (1ull << 10) | (3ull << 8) | (1ull << 53);
+
                 if (readable)
                 {
                     entry |= 1ull << 6;
+
                     if (!is_writable(page.permissions))
                     {
                         entry |= 1ull << 7;
                     }
                 }
+
                 if (!executable || (stepped_page_ != address && has_execution_hook(address)))
                 {
                     entry |= 1ull << 54;
                 }
+
                 return entry;
             }
 
             void refresh_translation(const uint64_t address)
             {
                 const auto page = pages_.find(address);
+
                 if (page != pages_.end())
                 {
                     set_translation(address, user_translation(address, page->second));
@@ -1109,6 +1422,7 @@ namespace sogen::whp
             {
                 const auto first = address & ~(page_size - 1);
                 const auto end = address + size;
+
                 for (auto page = pages_.lower_bound(first); page != pages_.end() && page->first < end; ++page)
                 {
                     set_translation(page->first, user_translation(page->first, page->second));
@@ -1130,13 +1444,17 @@ namespace sogen::whp
             {
                 const auto pstate = get_register(WHvArm64RegisterPstate).Reg64;
                 user_step_ = (pstate & software_step_bit) != 0;
+
                 auto user_pstate = pstate & ~software_step_bit;
                 const auto step = stepping_ || stepped_page_.has_value() || user_step_;
+
                 set_register(WHvArm64RegisterMdscrEl1, step ? (1ull << 15) | 1 : 0);
+
                 if (step)
                 {
                     user_pstate = (user_pstate & ~(1ull << 9)) | software_step_bit;
                 }
+
                 set_register(WHvArm64RegisterElrEl1, get_register(WHvArm64RegisterPc).Reg64);
                 set_register(WHvArm64RegisterSpsrEl1, user_pstate);
                 set_register(WHvArm64RegisterPc, resume_gpa);
@@ -1148,10 +1466,17 @@ namespace sogen::whp
                 // WHP can retain an old instruction after host edits even with host/guest I-cache
                 // flushes. Re-establishing the executable GPA mapping makes the new bytes visible.
                 const auto flags = page.flags;
+
                 check_hr(WHvUnmapGpaRange(partition_.value, page.gpa, page_size), "WHvUnmapGpaRange(code write)");
                 page.flags = 0;
-                check_hr(WHvMapGpaRange(partition_.value, page.host, page.gpa, page_size, static_cast<WHV_MAP_GPA_RANGE_FLAGS>(flags)),
-                         "WHvMapGpaRange(code write)");
+
+                check_hr(
+                    WHvMapGpaRange(
+                        partition_.value, page.host, page.gpa, page_size, static_cast<WHV_MAP_GPA_RANGE_FLAGS>(flags)
+                    ),
+                    "WHvMapGpaRange(code write)"
+                );
+
                 page.flags = flags;
             }
 
@@ -1160,15 +1485,21 @@ namespace sogen::whp
                 if (!free_gpas_.empty())
                 {
                     const auto gpa = free_gpas_.back();
+
                     free_gpas_.pop_back();
+
                     return gpa;
                 }
+
                 if (next_gpa_ >= gpa_limit_)
                 {
                     throw std::runtime_error("WHP ARM64 partition physical address space is exhausted");
                 }
+
                 const auto gpa = next_gpa_;
+
                 next_gpa_ += page_size;
+
                 return gpa;
             }
 
@@ -1183,22 +1514,33 @@ namespace sogen::whp
             void restore_user_view()
             {
                 const auto pc = get_register(WHvArm64RegisterPc).Reg64;
-                if (pc >= vector_gpa && pc < vector_gpa + page_size && (get_register(WHvArm64RegisterPstate).Reg64 & 0x1F) == 5)
+
+                if (pc >= vector_gpa && pc < vector_gpa + page_size
+                    && (get_register(WHvArm64RegisterPstate).Reg64 & 0x1F) == 5)
                 {
                     auto return_pc = get_register(WHvArm64RegisterElrEl1).Reg64;
-                    if (pc < resume_gpa && ((get_register(WHvArm64RegisterEsrEl1).Reg64 >> 26) & 0x3F) == 0x15 && return_pc >= 4)
+
+                    if (pc < resume_gpa && ((get_register(WHvArm64RegisterEsrEl1).Reg64 >> 26) & 0x3F) == 0x15
+                        && return_pc >= 4)
                     {
                         return_pc -= 4;
                     }
+
                     set_register(WHvArm64RegisterPc, return_pc);
+
                     // Canceled before the ERET: a requested user step has not run yet.
                     const auto pending_step = pc >= resume_gpa && user_step_ ? software_step_bit : 0;
-                    set_register(WHvArm64RegisterPstate, (get_register(WHvArm64RegisterSpsrEl1).Reg64 & ~software_step_bit) | pending_step);
+
+                    set_register(
+                        WHvArm64RegisterPstate,
+                        (get_register(WHvArm64RegisterSpsrEl1).Reg64 & ~software_step_bit) | pending_step
+                    );
                 }
                 else if (!user_step_)
                 {
                     // Canceled at EL0 after the ERET: PSTATE.SS may still hold the backend's own step request.
                     const auto pstate = get_register(WHvArm64RegisterPstate).Reg64;
+
                     if (pstate & software_step_bit)
                     {
                         set_register(WHvArm64RegisterPstate, pstate & ~software_step_bit);
@@ -1217,19 +1559,28 @@ namespace sogen::whp
             void handle_exit(const WHV_RUN_VP_EXIT_CONTEXT& exit)
             {
                 const auto pc = get_register(WHvArm64RegisterPc).Reg64;
-                const bool vector_exit = exit.ExitReason == WHvRunVpExitReasonUnmappedGpa && exit.MemoryAccess.Gpa == exit_gpa &&
-                                         pc >= vector_gpa && pc < vector_gpa + 0x800 && (pc - vector_gpa) % 0x80 == 4 &&
-                                         (get_register(WHvArm64RegisterPstate).Reg64 & 0x1F) == 5;
+
+                const bool vector_exit = exit.ExitReason == WHvRunVpExitReasonUnmappedGpa
+                    && exit.MemoryAccess.Gpa == exit_gpa && pc >= vector_gpa && pc < vector_gpa + 0x800
+                    && (pc - vector_gpa) % 0x80 == 4 && (get_register(WHvArm64RegisterPstate).Reg64 & 0x1F) == 5;
+
                 const auto esr = get_register(WHvArm64RegisterEsrEl1).Reg64;
+
                 if (!vector_exit)
                 {
                     violation_ = true;
+
                     std::ostringstream error{};
-                    error << "Unhandled WHP ARM64 exit 0x" << std::hex << static_cast<uint32_t>(exit.ExitReason) << " at PC 0x" << pc;
-                    if (exit.ExitReason == WHvRunVpExitReasonUnmappedGpa || exit.ExitReason == WHvRunVpExitReasonGpaIntercept)
+
+                    error << "Unhandled WHP ARM64 exit 0x" << std::hex << static_cast<uint32_t>(exit.ExitReason)
+                          << " at PC 0x" << pc;
+
+                    if (exit.ExitReason == WHvRunVpExitReasonUnmappedGpa
+                        || exit.ExitReason == WHvRunVpExitReasonGpaIntercept)
                     {
                         error << ", GPA 0x" << exit.MemoryAccess.Gpa;
                     }
+
                     throw std::runtime_error(error.str());
                 }
 
@@ -1237,70 +1588,91 @@ namespace sogen::whp
                 const auto user_pstate = get_register(WHvArm64RegisterSpsrEl1).Reg64 & ~software_step_bit;
                 const auto exception_class = static_cast<int>((esr >> 26) & 0x3F);
                 const auto from_user = pc == vector_gpa + user_vector_offset && (user_pstate & 0x1F) == 0;
+
                 // Any exit consumes a user step; only a completed step is reported.
                 const auto user_step = std::exchange(user_step_, false);
                 const auto hooked_step = stepped_page_.has_value();
+
                 if (hooked_step)
                 {
                     // The hooked instruction has run (or raised its own exception); protect its page again.
                     const auto page = *stepped_page_;
+
                     stepped_page_.reset();
                     refresh_translation(page);
                 }
+
                 if (from_user && exception_class == software_step_class && (stepping_ || hooked_step || user_step))
                 {
                     set_register(WHvArm64RegisterPstate, user_pstate);
                     set_register(WHvArm64RegisterPc, return_pc);
+
                     if (user_step)
                     {
                         if (interrupt_hooks_.empty())
                         {
                             throw std::runtime_error("WHP ARM64 software step without an interrupt hook");
                         }
+
                         report_exception(static_cast<int>(arm64_exception_class::software_step));
                     }
+
                     return;
                 }
-                if (from_user && (exception_class == instruction_abort_class || exception_class == data_abort_class) &&
-                    handle_abort(exception_class, esr, return_pc, user_pstate, user_step))
+
+                if (from_user && (exception_class == instruction_abort_class || exception_class == data_abort_class)
+                    && handle_abort(exception_class, esr, return_pc, user_pstate, user_step))
                 {
                     return;
                 }
-                if (from_user &&
-                    (exception_class == system_register_trap_class ||
-                     exception_class == static_cast<int>(arm64_exception_class::undefined_instruction)) &&
-                    handle_counter_read(return_pc, user_pstate, user_step))
+
+                if (from_user
+                    && (exception_class == system_register_trap_class
+                        || exception_class == static_cast<int>(arm64_exception_class::undefined_instruction))
+                    && handle_counter_read(return_pc, user_pstate, user_step))
                 {
                     return;
                 }
-                if (from_user && !interrupt_hooks_.empty() &&
-                    (exception_class == static_cast<int>(arm64_exception_class::undefined_instruction) ||
-                     exception_class == static_cast<int>(arm64_exception_class::breakpoint_instruction)))
+
+                if (from_user && !interrupt_hooks_.empty()
+                    && (exception_class == static_cast<int>(arm64_exception_class::undefined_instruction)
+                        || exception_class == static_cast<int>(arm64_exception_class::breakpoint_instruction)))
                 {
                     // ELR_EL1 holds the faulting instruction for both classes.
                     set_register(WHvArm64RegisterPstate, user_pstate);
                     set_register(WHvArm64RegisterPc, return_pc);
                     report_exception(exception_class);
+
                     return;
                 }
+
                 if (!from_user || exception_class != svc_class || return_pc < 4)
                 {
                     violation_ = true;
+
                     std::ostringstream error{};
-                    error << "Unhandled WHP ARM64 guest exception: ESR_EL1=0x" << std::hex << esr << ", ELR_EL1=0x" << return_pc
-                          << ", FAR_EL1=0x" << get_register(WHvArm64RegisterFarEl1).Reg64;
+
+                    error << "Unhandled WHP ARM64 guest exception: ESR_EL1=0x" << std::hex << esr << ", ELR_EL1=0x"
+                          << return_pc << ", FAR_EL1=0x" << get_register(WHvArm64RegisterFarEl1).Reg64;
+
                     restore_user_view();
+
                     throw std::runtime_error(error.str());
                 }
+
                 uint32_t instruction{};
                 read_memory(return_pc - 4, &instruction, sizeof(instruction));
+
                 if ((instruction & 0xFFE0001F) != 0xD4000001 || ((instruction >> 5) & 0xFFFF) != (esr & 0xFFFF))
                 {
                     violation_ = true;
                     restore_user_view();
+
                     std::ostringstream error{};
-                    error << "WHP ARM64 SVC instruction does not match ESR_EL1: instruction=0x" << std::hex << instruction << ", ESR_EL1=0x"
-                          << esr << ", ELR_EL1=0x" << return_pc;
+
+                    error << "WHP ARM64 SVC instruction does not match ESR_EL1: instruction=0x" << std::hex
+                          << instruction << ", ESR_EL1=0x" << esr << ", ELR_EL1=0x" << return_pc;
+
                     throw std::runtime_error(error.str());
                 }
 
@@ -1308,21 +1680,27 @@ namespace sogen::whp
                 // before invoking the callback so stop/save/register access never exposes EL1.
                 set_register(WHvArm64RegisterPstate, user_pstate);
                 set_register(WHvArm64RegisterPc, return_pc - 4);
+
                 if (!syscall_hook_)
                 {
                     throw std::runtime_error("WHP ARM64 guest issued SVC without a syscall hook");
                 }
+
                 auto callback = syscall_hook_->callback;
                 const auto continuation = callback(*this, (instruction >> 5) & 0xFFFF);
+
                 switch (continuation)
                 {
                 case instruction_hook_continuation::skip_instruction:
                     set_register(WHvArm64RegisterPc, get_register(WHvArm64RegisterPc).Reg64 + 4);
                     return;
+
                 case instruction_hook_continuation::finalized_instruction_pointer:
                     return;
+
                 case instruction_hook_continuation::run_instruction:
                     throw std::runtime_error("WHP ARM64 SVC hooks must handle the syscall (skip or finalized PC)");
+
                 default:
                     throw std::runtime_error("Invalid WHP ARM64 SVC hook continuation");
                 }
@@ -1332,22 +1710,30 @@ namespace sogen::whp
             {
                 std::vector<interrupt_hook_callback> callbacks{};
                 callbacks.reserve(interrupt_hooks_.size());
+
                 for (const auto& hook : interrupt_hooks_)
                 {
                     callbacks.push_back(hook->callback);
                 }
+
                 for (const auto& callback : callbacks)
                 {
                     callback(*this, exception_class);
                 }
             }
 
-            bool handle_abort(const int exception_class, const uint64_t esr, const uint64_t return_pc, const uint64_t user_pstate,
-                              const bool user_step)
+            bool handle_abort(
+                const int exception_class,
+                const uint64_t esr,
+                const uint64_t return_pc,
+                const uint64_t user_pstate,
+                const bool user_step
+            )
             {
                 const auto status = esr & 0x3C;
                 const auto translation_fault = status == 0x04;
                 const auto permission_fault = status == 0x0C;
+
                 if (!translation_fault && !permission_fault)
                 {
                     return false;
@@ -1357,8 +1743,10 @@ namespace sogen::whp
                 const auto address = get_register(WHvArm64RegisterFarEl1).Reg64;
                 const auto page_address = address & ~(page_size - 1);
                 const auto page = pages_.find(page_address);
-                const auto hooked_execution = instruction_abort && permission_fault && page != pages_.end() &&
-                                              is_executable(page->second.permissions) && has_execution_hook(page_address);
+
+                const auto hooked_execution = instruction_abort && permission_fault && page != pages_.end()
+                    && is_executable(page->second.permissions) && has_execution_hook(page_address);
+
                 if (!hooked_execution && violation_hooks_.empty())
                 {
                     return false;
@@ -1370,7 +1758,9 @@ namespace sogen::whp
                 {
                     // The hooked instruction has not run yet, so a requested user step is still pending.
                     set_register(WHvArm64RegisterPstate, user_pstate | (user_step ? software_step_bit : 0));
+
                     std::vector<memory_execution_hook_callback> callbacks{};
+
                     for (const auto& hook : execution_hooks_)
                     {
                         if (return_pc >= hook->address && return_pc - hook->address < hook->size)
@@ -1378,18 +1768,23 @@ namespace sogen::whp
                             callbacks.push_back(hook->callback);
                         }
                     }
+
                     for (const auto& callback : callbacks)
                     {
                         callback(*this, return_pc);
                     }
+
                     if (get_register(WHvArm64RegisterPc).Reg64 == return_pc && has_execution_hook(page_address))
                     {
                         stepped_page_ = page_address;
                         stepped_context_ = {return_pc, get_register(WHvArm64RegisterX18).Reg64};
                     }
+
                     refresh_translation(page_address);
+
                     // No guest instruction completed, so the exit does not consume a step.
                     hook_only_exit_ = true;
+
                     return true;
                 }
 
@@ -1397,40 +1792,53 @@ namespace sogen::whp
 
                 auto operation = memory_operation::exec;
                 size_t size = sizeof(uint32_t);
+
                 if (!instruction_abort)
                 {
                     operation = ((esr >> 6) & 1) != 0 ? memory_operation::write : memory_operation::read;
                     size = ((esr >> 24) & 1) != 0 ? size_t{1} << ((esr >> 22) & 3) : 0;
                 }
-                const auto type = translation_fault ? memory_violation_type::unmapped : memory_violation_type::protection;
+
+                const auto type = translation_fault ? memory_violation_type::unmapped
+                                                    : memory_violation_type::protection;
 
                 std::vector<memory_violation_hook_callback> callbacks{};
                 callbacks.reserve(violation_hooks_.size());
+
                 for (const auto& hook : violation_hooks_)
                 {
                     callbacks.push_back(hook->callback);
                 }
+
                 for (const auto& callback : callbacks)
                 {
                     if (callback(*this, address, size, operation, type) == memory_violation_continuation::stop)
                     {
                         violation_ = true;
+
                         std::ostringstream error{};
-                        error << "WHP ARM64 memory violation at 0x" << std::hex << address << " was not handled (PC 0x" << return_pc << ")";
+
+                        error << "WHP ARM64 memory violation at 0x" << std::hex << address << " was not handled (PC 0x"
+                              << return_pc << ")";
+
                         throw std::runtime_error(error.str());
                     }
                 }
+
                 return true;
             }
 
             bool handle_counter_read(const uint64_t return_pc, const uint64_t user_pstate, const bool user_step)
             {
                 uint32_t instruction{};
+
                 if (!counter_hook_ || !try_read_memory(return_pc, &instruction, sizeof(instruction)))
                 {
                     return false;
                 }
+
                 const auto encoding = instruction & ~0x1Fu;
+
                 if (encoding != mrs_virtual_counter && encoding != mrs_cycle_counter)
                 {
                     return false;
@@ -1438,14 +1846,18 @@ namespace sogen::whp
 
                 set_register(WHvArm64RegisterPstate, user_pstate);
                 set_register(WHvArm64RegisterPc, return_pc);
+
                 auto callback = counter_hook_->callback;
+
                 switch (callback(*this, static_cast<uint64_t>(general_register(instruction & 0x1F))))
                 {
                 case instruction_hook_continuation::skip_instruction:
                     set_register(WHvArm64RegisterPc, get_register(WHvArm64RegisterPc).Reg64 + 4);
                     break;
+
                 case instruction_hook_continuation::finalized_instruction_pointer:
                     break;
+
                 default:
                     throw std::runtime_error("WHP ARM64 counter hooks must supply the value (skip or finalized PC)");
                 }
@@ -1455,19 +1867,26 @@ namespace sogen::whp
                 {
                     report_exception(static_cast<int>(arm64_exception_class::software_step));
                 }
+
                 return true;
             }
 
             static void validate_range(const uint64_t address, const size_t size)
             {
-                if (!size || address % page_size != 0 || size % page_size != 0 || address >= user_address_limit ||
-                    size > user_address_limit - address)
+                if (!size || address % page_size != 0 || size % page_size != 0 || address >= user_address_limit
+                    || size > user_address_limit - address)
                 {
-                    throw std::invalid_argument("WHP ARM64 mappings must be nonempty, page-aligned, and within the 48-bit address space");
+                    throw std::invalid_argument(
+                        "WHP ARM64 mappings must be nonempty, page-aligned, and within the 48-bit address space"
+                    );
                 }
+
                 const auto end = address + size;
-                if ((address < exit_gpa + page_size && end > vector_gpa) || (address < gic_gpa + gic_size && end > gic_gpa) ||
-                    (address < gicr_gpa + gicr_size && end > gicr_gpa) || (address < page_table_limit && end > page_table_base))
+
+                if ((address < exit_gpa + page_size && end > vector_gpa)
+                    || (address < gic_gpa + gic_size && end > gic_gpa)
+                    || (address < gicr_gpa + gicr_size && end > gicr_gpa)
+                    || (address < page_table_limit && end > page_table_base))
                 {
                     throw std::invalid_argument("WHP ARM64 mapping overlaps the private exception or GIC region");
                 }
@@ -1476,18 +1895,22 @@ namespace sogen::whp
             static UINT32 map_flags(const memory_permission permissions)
             {
                 UINT32 flags{};
+
                 if (is_readable(permissions))
                 {
                     flags |= WHvMapGpaRangeFlagRead;
                 }
+
                 if (is_writable(permissions))
                 {
                     flags |= WHvMapGpaRangeFlagWrite;
                 }
+
                 if (is_executable(permissions))
                 {
                     flags |= WHvMapGpaRangeFlagExecute;
                 }
+
                 return flags;
             }
 
@@ -1501,48 +1924,71 @@ namespace sogen::whp
                 return true;
             }
 
-            bool map_host_memory(const uint64_t address, const size_t size, void* host, const memory_permission permissions) override
+            bool map_host_memory(
+                const uint64_t address,
+                const size_t size,
+                void* host,
+                const memory_permission permissions
+            ) override
             {
                 if (!host || reinterpret_cast<uintptr_t>(host) % page_size != 0)
                 {
                     throw std::invalid_argument("WHP ARM64 host backing must be nonnull and page-aligned");
                 }
+
                 map_pages(address, size, static_cast<std::byte*>(host), permissions);
+
                 return true;
             }
 
-            void map_pages(const uint64_t address, const size_t size, std::byte* host, const memory_permission permissions)
+            void map_pages(
+                const uint64_t address,
+                const size_t size,
+                std::byte* host,
+                const memory_permission permissions
+            )
             {
                 validate_range(address, size);
+
                 const auto existing = pages_.lower_bound(address);
+
                 if (existing != pages_.end() && existing->first < address + size)
                 {
                     throw std::invalid_argument("WHP ARM64 guest mapping overlaps an existing page");
                 }
+
                 std::map<uint64_t, mapped_page> pending{};
+
                 auto rollback = utils::finally([&] {
                     for (auto it = pending.begin(); it != pending.end();)
                     {
                         if (it->second.flags)
                         {
                             const auto hr = WHvUnmapGpaRange(partition_.value, it->second.gpa, page_size);
+
                             if (FAILED(hr))
                             {
                                 log_cleanup_failure(hr, "WHvUnmapGpaRange(rollback)");
+
                                 // Retain backing until partition teardown if WHP cannot unmap it.
                                 pages_.insert(pending.extract(it++));
+
                                 continue;
                             }
                         }
+
                         clear_translation(it->first);
                         release_gpa(it->second.gpa);
                         it = pending.erase(it);
                     }
                 });
+
                 const auto flags = map_flags(permissions);
+
                 for (size_t offset = 0; offset < size; offset += page_size)
                 {
                     mapped_page page{};
+
                     if (host)
                     {
                         page.host = host + offset;
@@ -1552,22 +1998,36 @@ namespace sogen::whp
                         page.owned = allocate_page();
                         page.host = page.owned.get();
                     }
+
                     page.permissions = permissions;
+
                     auto& inserted = pending.emplace(address + offset, std::move(page)).first->second;
                     inserted.gpa = allocate_gpa();
+
                     if (flags)
                     {
                         if (flags & WHvMapGpaRangeFlagExecute)
                         {
                             flush_instruction_cache(inserted.host, page_size);
                         }
-                        check_hr(WHvMapGpaRange(partition_.value, inserted.host, inserted.gpa, page_size,
-                                                static_cast<WHV_MAP_GPA_RANGE_FLAGS>(flags)),
-                                 "WHvMapGpaRange");
+
+                        check_hr(
+                            WHvMapGpaRange(
+                                partition_.value,
+                                inserted.host,
+                                inserted.gpa,
+                                page_size,
+                                static_cast<WHV_MAP_GPA_RANGE_FLAGS>(flags)
+                            ),
+                            "WHvMapGpaRange"
+                        );
+
                         inserted.flags = flags;
                     }
+
                     set_translation(address + offset, user_translation(address + offset, inserted));
                 }
+
                 pages_.merge(pending);
                 rollback.cancel();
             }
@@ -1575,6 +2035,7 @@ namespace sogen::whp
             void require_mapped_range(const uint64_t address, const size_t size) const
             {
                 validate_range(address, size);
+
                 for (uint64_t page = address; page < address + size; page += page_size)
                 {
                     if (!pages_.contains(page))
@@ -1587,27 +2048,38 @@ namespace sogen::whp
             void unmap_memory(const uint64_t address, const size_t size) override
             {
                 require_mapped_range(address, size);
+
                 for (uint64_t current = address; current < address + size; current += page_size)
                 {
                     const auto& page = pages_.at(current);
+
                     if (page.flags)
                     {
                         check_hr(WHvUnmapGpaRange(partition_.value, page.gpa, page_size), "WHvUnmapGpaRange");
                     }
+
                     clear_translation(current);
+
                     if (page.mmio)
                     {
                         mmio_regions_.erase(page.mmio->address);
                     }
+
                     release_gpa(page.gpa);
                     pages_.erase(current);
                 }
             }
 
-            void apply_memory_protection(const uint64_t address, const size_t size, const memory_permission permissions) override
+            void apply_memory_protection(
+                const uint64_t address,
+                const size_t size,
+                const memory_permission permissions
+            ) override
             {
                 require_mapped_range(address, size);
+
                 const auto flags = map_flags(permissions);
+
                 if (flags & WHvMapGpaRangeFlagExecute)
                 {
                     for (uint64_t current = address; current < address + size; current += page_size)
@@ -1615,37 +2087,59 @@ namespace sogen::whp
                         flush_instruction_cache(pages_.at(current).host, page_size);
                     }
                 }
+
                 for (uint64_t current = address; current < address + size; current += page_size)
                 {
                     auto& page = pages_.at(current);
+
                     if (page.flags == flags)
                     {
                         continue;
                     }
+
                     const auto old_flags = page.flags;
+
                     if (old_flags)
                     {
                         check_hr(WHvUnmapGpaRange(partition_.value, page.gpa, page_size), "WHvUnmapGpaRange(protect)");
                         page.flags = 0;
                     }
+
                     if (flags)
                     {
-                        const auto hr =
-                            WHvMapGpaRange(partition_.value, page.host, page.gpa, page_size, static_cast<WHV_MAP_GPA_RANGE_FLAGS>(flags));
+                        const auto hr = WHvMapGpaRange(
+                            partition_.value,
+                            page.host,
+                            page.gpa,
+                            page_size,
+                            static_cast<WHV_MAP_GPA_RANGE_FLAGS>(flags)
+                        );
+
                         if (FAILED(hr))
                         {
                             if (old_flags)
                             {
-                                check_hr(WHvMapGpaRange(partition_.value, page.host, page.gpa, page_size,
-                                                        static_cast<WHV_MAP_GPA_RANGE_FLAGS>(old_flags)),
-                                         "WHvMapGpaRange(protect rollback)");
+                                check_hr(
+                                    WHvMapGpaRange(
+                                        partition_.value,
+                                        page.host,
+                                        page.gpa,
+                                        page_size,
+                                        static_cast<WHV_MAP_GPA_RANGE_FLAGS>(old_flags)
+                                    ),
+                                    "WHvMapGpaRange(protect rollback)"
+                                );
+
                                 page.flags = old_flags;
                             }
+
                             throw_hr(hr, "WHvMapGpaRange(protect)");
                         }
                     }
+
                     page.flags = flags;
                 }
+
                 for (uint64_t current = address; current < address + size; current += page_size)
                 {
                     auto& page = pages_.at(current);
@@ -1656,19 +2150,32 @@ namespace sogen::whp
 
             // WHP ARM64 has no MMIO exits for EL0 loads, so an MMIO range is a read-only page that is refreshed
             // from the read callback before every guest entry. Host accesses go to the callbacks directly.
-            void map_mmio(const uint64_t address, const size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb) override
+            void map_mmio(
+                const uint64_t address,
+                const size_t size,
+                mmio_read_callback read_cb,
+                mmio_write_callback write_cb
+            ) override
             {
                 if (!read_cb)
                 {
                     throw std::invalid_argument("WHP ARM64 MMIO requires a read callback");
                 }
+
                 map_pages(address, size, nullptr, memory_permission::read);
-                auto region = std::make_shared<mmio_region>(
-                    mmio_region{.address = address, .size = size, .read = std::move(read_cb), .write = std::move(write_cb)});
+
+                auto region = std::make_shared<mmio_region>(mmio_region{
+                    .address = address,
+                    .size = size,
+                    .read = std::move(read_cb),
+                    .write = std::move(write_cb),
+                });
+
                 for (uint64_t offset = 0; offset < size; offset += page_size)
                 {
                     pages_.at(address + offset).mmio = region;
                 }
+
                 mmio_regions_.emplace(address, std::move(region));
             }
 
@@ -1678,11 +2185,14 @@ namespace sogen::whp
                 {
                     return true;
                 }
+
                 if (!data || address >= user_address_limit || size > user_address_limit - address)
                 {
                     return false;
                 }
+
                 const auto end = address + size;
+
                 for (auto page = address & ~(page_size - 1); page < end; page += page_size)
                 {
                     if (!pages_.contains(page))
@@ -1690,17 +2200,21 @@ namespace sogen::whp
                         return false;
                     }
                 }
+
                 auto current = address;
                 auto* bytes = static_cast<std::byte*>(data);
+
                 while (current < end)
                 {
                     const auto offset = current % page_size;
                     const auto& page = pages_.at(current - offset);
                     auto* host = page.host + offset;
                     const auto count = static_cast<size_t>((std::min)(page_size - offset, end - current));
+
                     if (page.mmio)
                     {
                         const auto mmio_offset = current - page.mmio->address;
+
                         if (!write)
                         {
                             page.mmio->read(mmio_offset, bytes, count);
@@ -1713,6 +2227,7 @@ namespace sogen::whp
                     else if (write)
                     {
                         std::memcpy(host, bytes, count);
+
                         if (pages_.at(current - offset).flags & WHvMapGpaRangeFlagExecute)
                         {
                             flush_instruction_cache(host, count);
@@ -1722,9 +2237,11 @@ namespace sogen::whp
                     {
                         std::memcpy(bytes, host, count);
                     }
+
                     bytes += count;
                     current += count;
                 }
+
                 return true;
             }
         };
@@ -1736,6 +2253,7 @@ namespace sogen::whp
         {
             throw std::invalid_argument("WHP ARM64 requires exactly one vCPU");
         }
+
         return std::make_unique<whp_arm64_emulator>();
     }
 }

@@ -36,10 +36,12 @@ namespace sogen::unicorn
             case UC_MEM_WRITE_PROT:
             case UC_MEM_FETCH_PROT:
                 return memory_violation_type::protection;
+
             case UC_MEM_READ_UNMAPPED:
             case UC_MEM_WRITE_UNMAPPED:
             case UC_MEM_FETCH_UNMAPPED:
                 return memory_violation_type::unmapped;
+
             default:
                 throw std::runtime_error("Memory type does not constitute a violation");
             }
@@ -54,14 +56,17 @@ namespace sogen::unicorn
             case UC_MEM_READ_AFTER:
             case UC_MEM_READ_UNMAPPED:
                 return memory_operation::read;
+
             case UC_MEM_WRITE:
             case UC_MEM_WRITE_PROT:
             case UC_MEM_WRITE_UNMAPPED:
                 return memory_operation::write;
+
             case UC_MEM_FETCH:
             case UC_MEM_FETCH_PROT:
             case UC_MEM_FETCH_UNMAPPED:
                 return memory_operation::exec;
+
             default:
                 return memory_operation::none;
             }
@@ -220,11 +225,13 @@ namespace sogen::unicorn
                 }
 
                 this->remove(begin, end);
+
                 auto inserted = this->ranges_.emplace(begin, end).first;
 
                 if (inserted != this->ranges_.begin())
                 {
                     const auto previous = std::prev(inserted);
+
                     if (previous->second == begin)
                     {
                         previous->second = inserted->second;
@@ -234,6 +241,7 @@ namespace sogen::unicorn
                 }
 
                 const auto next = std::next(inserted);
+
                 if (next != this->ranges_.end() && next->first == inserted->second)
                 {
                     inserted->second = next->second;
@@ -249,15 +257,18 @@ namespace sogen::unicorn
                 }
 
                 auto entry = this->first_overlap(begin);
+
                 while (entry != this->ranges_.end() && entry->first < end)
                 {
                     const auto [range_begin, range_end] = *entry;
+
                     entry = this->ranges_.erase(entry);
 
                     if (range_begin < begin)
                     {
                         this->ranges_.emplace(range_begin, begin);
                     }
+
                     if (range_end > end)
                     {
                         this->ranges_.emplace(end, range_end);
@@ -274,7 +285,8 @@ namespace sogen::unicorn
                     return;
                 }
 
-                for (auto entry = this->first_overlap(begin); entry != this->ranges_.end() && entry->first < end; ++entry)
+                for (auto entry = this->first_overlap(begin); entry != this->ranges_.end() && entry->first < end;
+                     ++entry)
                 {
                     function(std::max(entry->first, begin), std::min(entry->second, end));
                 }
@@ -286,20 +298,24 @@ namespace sogen::unicorn
             std::map<uint64_t, uint64_t>::const_iterator first_overlap(const uint64_t address) const
             {
                 auto entry = this->ranges_.upper_bound(address);
+
                 if (entry != this->ranges_.begin() && std::prev(entry)->second > address)
                 {
                     --entry;
                 }
+
                 return entry;
             }
 
             std::map<uint64_t, uint64_t>::iterator first_overlap(const uint64_t address)
             {
                 auto entry = this->ranges_.upper_bound(address);
+
                 if (entry != this->ranges_.begin() && std::prev(entry)->second > address)
                 {
                     --entry;
                 }
+
                 return entry;
             }
         };
@@ -321,12 +337,14 @@ namespace sogen::unicorn
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wconversion"
 #endif
+
             if (cpu_model)
             {
                 uce(uc_ctl_set_cpu_model(this->uc_, *cpu_model));
             }
 
             constexpr auto is_64_bit = sizeof(void*) >= 8;
+
             uce(uc_ctl_set_tcg_buffer_size(this->uc_, (is_64_bit ? 2 : 1) << 30 /* 2 gb */));
 
             uint32_t page_size{};
@@ -352,7 +370,9 @@ namespace sogen::unicorn
         void start(const size_t count) override
         {
             this->callback_ip_.reset();
+
             const auto start = this->violation_ip_.value_or(this->read_instruction_pointer());
+
             this->violation_ip_ = std::nullopt;
             this->hook_exception_ = nullptr;
 
@@ -364,10 +384,13 @@ namespace sogen::unicorn
             {
                 uce(uc_ctl_flush_tb(this->uc_));
             }
+
             this->counted_run_ = count > 0;
 
             this->in_emulation_ = true;
+
             const auto res = uc_emu_start(*this, start, end, 0, count);
+
             this->in_emulation_ = false;
             this->retired_hooks_.clear();
 
@@ -403,12 +426,15 @@ namespace sogen::unicorn
         size_t write_raw_register(const int reg, const void* value, const size_t size) override
         {
             this->callback_ip_.reset();
+
             auto result_size = size;
             uce(uc_reg_write2(*this, reg, value, &result_size));
 
             if (size < result_size)
             {
-                throw std::runtime_error("Register size mismatch: " + std::to_string(size) + " != " + std::to_string(result_size));
+                throw std::runtime_error(
+                    "Register size mismatch: " + std::to_string(size) + " != " + std::to_string(result_size)
+                );
             }
 
             return result_size;
@@ -423,12 +449,15 @@ namespace sogen::unicorn
             }
 
             size_t result_size = size;
+
             memset(value, 0, size);
             uce(uc_reg_read2(*this, reg, value, &result_size));
 
             if (size < result_size)
             {
-                throw std::runtime_error("Register size mismatch: " + std::to_string(size) + " != " + std::to_string(result_size));
+                throw std::runtime_error(
+                    "Register size mismatch: " + std::to_string(size) + " != " + std::to_string(result_size)
+                );
             }
 
             return result_size;
@@ -456,9 +485,15 @@ namespace sogen::unicorn
 
         // What decides whether a write invalidates translated code stays the protection of the mapping, so the
         // executable ranges are not touched here.
-        void apply_page_protection(const uint64_t address, const size_t size, const memory_permission permissions) override
+        void apply_page_protection(
+            const uint64_t address,
+            const size_t size,
+            const memory_permission permissions
+        ) override
         {
-            uce(uc_mem_protect_pages(*this, this->to_backend_address(address), size, static_cast<uint32_t>(permissions)));
+            uce(
+                uc_mem_protect_pages(*this, this->to_backend_address(address), size, static_cast<uint32_t>(permissions))
+            );
         }
 
         void set_host_write_observer(memory_interface::host_write_observer observer) override
@@ -476,21 +511,32 @@ namespace sogen::unicorn
             return this->kernel_access_;
         }
 
-        void map_mmio(const uint64_t address, const size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb) override
+        void map_mmio(
+            const uint64_t address,
+            const size_t size,
+            mmio_read_callback read_cb,
+            mmio_write_callback write_cb
+        ) override
         {
             const auto writable = static_cast<bool>(write_cb);
+
             auto read_wrapper = [this, c = std::move(read_cb)](uc_engine*, const uint64_t addr, const uint32_t s) {
                 uint64_t value{};
+
                 this->run_register_access([&] {
                     detail::assert_64bit_limit(s);
                     c(addr, &value, s);
                 });
+
                 return value;
             };
 
-            auto write_wrapper = [this, c = std::move(write_cb)](uc_engine*, const uint64_t addr, const uint32_t s, const uint64_t value) {
+            auto write_wrapper = [this, c = std::move(write_cb)](
+                                     uc_engine*, const uint64_t addr, const uint32_t s, const uint64_t value
+                                 ) {
                 this->run_register_access([&] {
                     detail::assert_64bit_limit(s);
+
                     if (c)
                     {
                         c(addr, &value, s);
@@ -504,8 +550,15 @@ namespace sogen::unicorn
             };
 
             // Unicorn maps a range without a write callback as read-only.
-            uce(uc_mmio_map(*this, this->to_backend_address(address), size, cb.read.get_c_function(), cb.read.get_user_data(),
-                            writable ? cb.write.get_c_function() : nullptr, writable ? cb.write.get_user_data() : nullptr));
+            uce(uc_mmio_map(
+                *this,
+                this->to_backend_address(address),
+                size,
+                cb.read.get_c_function(),
+                cb.read.get_user_data(),
+                writable ? cb.write.get_c_function() : nullptr,
+                writable ? cb.write.get_user_data() : nullptr
+            ));
 
             this->mmio_[address] = std::move(cb);
         }
@@ -521,10 +574,19 @@ namespace sogen::unicorn
             return true;
         }
 
-        bool map_host_memory(const uint64_t address, const size_t size, void* host_pointer, memory_permission permissions) override
+        bool map_host_memory(
+            const uint64_t address,
+            const size_t size,
+            void* host_pointer,
+            memory_permission permissions
+        ) override
         {
-            uce(uc_mem_map_ptr(*this, this->to_backend_address(address), size, static_cast<uint32_t>(permissions), host_pointer));
+            uce(uc_mem_map_ptr(
+                *this, this->to_backend_address(address), size, static_cast<uint32_t>(permissions), host_pointer
+            ));
+
             this->track_executable(address, size, permissions);
+
             return true;
         }
 
@@ -533,11 +595,14 @@ namespace sogen::unicorn
             {
                 // Unmapping discards the code that was translated from the pages.
                 const supervisor_scope supervisor{*this, address};
+
                 uce(uc_mem_unmap(*this, this->to_backend_address(address), size));
             }
+
             this->executable_.remove(address, address + size);
 
             const auto mmio_entry = this->mmio_.find(address);
+
             if (mmio_entry != this->mmio_.end())
             {
                 this->mmio_.erase(mmio_entry);
@@ -552,10 +617,12 @@ namespace sogen::unicorn
         void read_memory(const uint64_t address, void* data, const size_t size) const override
         {
             const auto result = uc_mem_read(*this, this->to_backend_address(address), data, size);
+
             if (result == UC_ERR_READ_UNMAPPED)
             {
                 throw guest_memory_fault(address, size, false);
             }
+
             uce(result);
         }
 
@@ -570,17 +637,21 @@ namespace sogen::unicorn
             {
                 this->host_write_observer_(address, size);
             }
+
             return true;
         }
 
         void write_memory(const uint64_t address, const void* data, const size_t size) override
         {
             const auto result = uc_mem_write(*this, this->to_backend_address(address), data, size);
+
             if (result == UC_ERR_WRITE_UNMAPPED)
             {
                 throw guest_memory_fault(address, size, true);
             }
+
             uce(result);
+
             if (this->host_write_observer_)
             {
                 this->host_write_observer_(address, size);
@@ -592,8 +663,10 @@ namespace sogen::unicorn
             {
                 // Protecting a part of a mapping unmaps the mapping and maps its parts.
                 const supervisor_scope supervisor{*this, address};
+
                 uce(uc_mem_protect(*this, this->to_backend_address(address), size, static_cast<uint32_t>(permissions)));
             }
+
             this->track_executable(address, size, permissions);
         }
 
@@ -606,12 +679,20 @@ namespace sogen::unicorn
                     block.size = size;
 
                     this->run_hook_guarded([&] { c(*this, block); });
-                });
+                }
+            );
 
             unicorn_hook hook{*this};
 
-            uce(uc_hook_add(*this, hook.make_reference(), UC_HOOK_BLOCK, wrapper.get_function(), wrapper.get_user_data(), 0,
-                            std::numeric_limits<pointer_type>::max()));
+            uce(uc_hook_add(
+                *this,
+                hook.make_reference(),
+                UC_HOOK_BLOCK,
+                wrapper.get_function(),
+                wrapper.get_user_data(),
+                0,
+                std::numeric_limits<pointer_type>::max()
+            ));
 
             return this->add_hook(std::move(wrapper), std::move(hook));
         }
@@ -619,17 +700,23 @@ namespace sogen::unicorn
         emulator_hook* hook_memory_violation(memory_violation_hook_callback callback) override
         {
             function_wrapper<bool, uc_engine*, uc_mem_type, uint64_t, int, int64_t> wrapper(
-                [c = std::move(callback), this](uc_engine*, const uc_mem_type type, const uint64_t backend_address, const int size,
-                                                const int64_t) {
+                [c = std::move(callback), this](
+                    uc_engine*, const uc_mem_type type, const uint64_t backend_address, const int size, const int64_t
+                ) {
                     const auto address = this->from_backend_address(backend_address);
                     const auto ip = this->read_instruction_pointer();
 
                     assert(size >= 0);
+
                     const auto operation = detail::map_memory_operation(type);
                     const auto violation = detail::map_memory_violation_type(type);
 
                     std::optional<memory_violation_continuation> continuation{};
-                    this->run_hook_guarded([&] { continuation = c(*this, address, static_cast<uint64_t>(size), operation, violation); });
+
+                    this->run_hook_guarded([&] {
+                        continuation = c(*this, address, static_cast<uint64_t>(size), operation, violation);
+                    });
+
                     if (!continuation)
                     {
                         return false;
@@ -662,31 +749,46 @@ namespace sogen::unicorn
                     }
 
                     return true;
-                });
+                }
+            );
 
             unicorn_hook hook{*this};
 
-            uce(uc_hook_add(*this, hook.make_reference(), UC_HOOK_MEM_INVALID, wrapper.get_function(), wrapper.get_user_data(), 0,
-                            std::numeric_limits<uint64_t>::max()));
+            uce(uc_hook_add(
+                *this,
+                hook.make_reference(),
+                UC_HOOK_MEM_INVALID,
+                wrapper.get_function(),
+                wrapper.get_user_data(),
+                0,
+                std::numeric_limits<uint64_t>::max()
+            ));
 
             return this->add_hook(std::move(wrapper), std::move(hook));
         }
 
-        emulator_hook* hook_memory_range_execution(const uint64_t address, const uint64_t size,
-                                                   memory_execution_hook_callback callback) override
+        emulator_hook* hook_memory_range_execution(
+            const uint64_t address,
+            const uint64_t size,
+            memory_execution_hook_callback callback
+        ) override
         {
-            auto exec_wrapper = [c = std::move(callback), this](uc_engine*, const uint64_t address, const uint32_t /*size*/) {
+            auto exec_wrapper = [c = std::move(callback),
+                                 this](uc_engine*, const uint64_t address, const uint32_t /*size*/) {
                 this->callback_ip_.reset();
+
                 const auto old_ip = this->read_instruction_pointer();
                 this->callback_ip_ = old_ip;
                 this->run_hook_guarded([&] { c(*this, address); });
                 this->callback_ip_.reset();
+
                 if (this->hook_exception_)
                 {
                     return;
                 }
 
                 const auto new_ip = this->read_instruction_pointer();
+
                 if (new_ip != old_ip)
                 {
                     this->violation_ip_ = new_ip;
@@ -698,11 +800,19 @@ namespace sogen::unicorn
 
             unicorn_hook hook{*this};
 
-            uce(uc_hook_add(*this, hook.make_reference(), UC_HOOK_CODE, wrapper.get_function(), wrapper.get_user_data(), address,
-                            detail::calc_end_address(address, size)));
+            uce(uc_hook_add(
+                *this,
+                hook.make_reference(),
+                UC_HOOK_CODE,
+                wrapper.get_function(),
+                wrapper.get_user_data(),
+                address,
+                detail::calc_end_address(address, size)
+            ));
 
             auto* result = this->add_hook(std::move(wrapper), std::move(hook));
             this->code_hook_ranges_[result] = {address, size};
+
             return result;
         }
 
@@ -716,15 +826,28 @@ namespace sogen::unicorn
             return this->hook_memory_range_execution(address, 1, std::move(callback));
         }
 
-        emulator_hook* hook_memory_read(const uint64_t address, const uint64_t size, memory_access_hook_callback callback) override
+        emulator_hook* hook_memory_read(
+            const uint64_t address,
+            const uint64_t size,
+            memory_access_hook_callback callback
+        ) override
         {
-            auto read_wrapper = [c = std::move(callback), this](uc_engine*, const uc_mem_type type, const uint64_t backend_address,
-                                                                const int length, const uint64_t value) {
+            auto read_wrapper = [c = std::move(callback), this](
+                                    uc_engine*,
+                                    const uc_mem_type type,
+                                    const uint64_t backend_address,
+                                    const int length,
+                                    const uint64_t value
+                                ) {
                 const auto operation = detail::map_memory_operation(type);
+
                 if (operation == memory_operation::read && length > 0)
                 {
                     const auto address = this->from_backend_address(backend_address);
-                    this->run_hook_guarded([&] { c(*this, address, &value, std::min(static_cast<size_t>(length), sizeof(value))); });
+
+                    this->run_hook_guarded([&] {
+                        c(*this, address, &value, std::min(static_cast<size_t>(length), sizeof(value)));
+                    });
                 }
             };
 
@@ -733,21 +856,42 @@ namespace sogen::unicorn
             unicorn_hook hook{*this};
 
             const auto [begin, end] = this->to_backend_range(address, size);
-            uce(uc_hook_add(*this, hook.make_reference(), UC_HOOK_MEM_READ_AFTER, wrapper.get_function(), wrapper.get_user_data(), begin,
-                            end));
+
+            uce(uc_hook_add(
+                *this,
+                hook.make_reference(),
+                UC_HOOK_MEM_READ_AFTER,
+                wrapper.get_function(),
+                wrapper.get_user_data(),
+                begin,
+                end
+            ));
 
             return this->add_hook(std::move(wrapper), std::move(hook));
         }
 
-        emulator_hook* hook_memory_write(const uint64_t address, const uint64_t size, memory_access_hook_callback callback) override
+        emulator_hook* hook_memory_write(
+            const uint64_t address,
+            const uint64_t size,
+            memory_access_hook_callback callback
+        ) override
         {
-            auto write_wrapper = [c = std::move(callback), this](uc_engine*, const uc_mem_type type, const uint64_t backend_address,
-                                                                 const int length, const uint64_t value) {
+            auto write_wrapper = [c = std::move(callback), this](
+                                     uc_engine*,
+                                     const uc_mem_type type,
+                                     const uint64_t backend_address,
+                                     const int length,
+                                     const uint64_t value
+                                 ) {
                 const auto operation = detail::map_memory_operation(type);
+
                 if (operation == memory_operation::write && length > 0)
                 {
                     const auto addr = this->from_backend_address(backend_address);
-                    this->run_hook_guarded([&] { c(*this, addr, &value, std::min(static_cast<size_t>(length), sizeof(value))); });
+
+                    this->run_hook_guarded([&] {
+                        c(*this, addr, &value, std::min(static_cast<size_t>(length), sizeof(value)));
+                    });
                 }
             };
 
@@ -756,7 +900,16 @@ namespace sogen::unicorn
             unicorn_hook hook{*this};
 
             const auto [begin, end] = this->to_backend_range(address, size);
-            uce(uc_hook_add(*this, hook.make_reference(), UC_HOOK_MEM_WRITE, wrapper.get_function(), wrapper.get_user_data(), begin, end));
+
+            uce(uc_hook_add(
+                *this,
+                hook.make_reference(),
+                UC_HOOK_MEM_WRITE,
+                wrapper.get_function(),
+                wrapper.get_user_data(),
+                begin,
+                end
+            ));
 
             return this->add_hook(std::move(wrapper), std::move(hook));
         }
@@ -764,11 +917,14 @@ namespace sogen::unicorn
         void delete_hook(emulator_hook* hook) override
         {
             const auto entry = std::ranges::find_if(
-                this->hooks_, [&](const std::unique_ptr<detail::hook_object>& hook_ptr) { return hook_ptr->as_opaque_hook() == hook; });
+                this->hooks_,
+                [&](const std::unique_ptr<detail::hook_object>& hook_ptr) { return hook_ptr->as_opaque_hook() == hook; }
+            );
 
             if (entry != this->hooks_.end())
             {
                 auto obj = std::move(*entry);
+
                 this->hooks_.erase(entry);
                 obj->release_hooks();
 
@@ -777,8 +933,12 @@ namespace sogen::unicorn
                 if (const auto range = this->code_hook_ranges_.find(hook); range != this->code_hook_ranges_.end())
                 {
                     const auto [address, size] = range->second;
+
                     this->code_hook_ranges_.erase(range);
-                    this->invalidate_translations(address, static_cast<size_t>(std::min<uint64_t>(size, UINT64_MAX - address)));
+
+                    this->invalidate_translations(
+                        address, static_cast<size_t>(std::min<uint64_t>(size, UINT64_MAX - address))
+                    );
                 }
 
                 // A hook may delete itself from its own callback; keep its wrapper alive until Unicorn returns.
@@ -811,6 +971,7 @@ namespace sogen::unicorn
         void deserialize_state(utils::buffer_deserializer& buffer, const bool is_snapshot) override
         {
             this->callback_ip_.reset();
+
             if (this->has_snapshots_ && !is_snapshot)
             {
                 // TODO: Investigate if this is really necessary
@@ -826,13 +987,16 @@ namespace sogen::unicorn
         {
             utils::buffer_serializer buffer{};
             const detail::uc_context_serializer serializer(this->uc_, false);
+
             serializer.serialize(buffer);
+
             return buffer.move_buffer();
         }
 
         void restore_registers(const std::vector<std::byte>& register_data) override
         {
             this->callback_ip_.reset();
+
             if (!this->saved_register_size_)
             {
                 this->saved_register_size_ = this->save_registers().size();
@@ -845,6 +1009,7 @@ namespace sogen::unicorn
 
             utils::buffer_deserializer buffer{register_data};
             const detail::uc_context_serializer serializer(this->uc_, false);
+
             serializer.deserialize(buffer);
             this->violation_ip_.reset();
         }
@@ -877,7 +1042,9 @@ namespace sogen::unicorn
             container->add(std::move(data), std::move(hook));
 
             auto* result = container->as_opaque_hook();
+
             this->hooks_.push_back(std::move(container));
+
             return result;
         }
 
@@ -905,6 +1072,7 @@ namespace sogen::unicorn
         uint64_t to_backend_address(const uint64_t address) const
         {
             constexpr uint64_t unbacked_address = 0x000F000000000000ULL;
+
             if (!this->kernel_half_ || address < kernel_half_start)
             {
                 return address;
@@ -916,7 +1084,10 @@ namespace sogen::unicorn
         uint64_t from_backend_address(const uint64_t address) const
         {
             constexpr uint64_t physical_kernel_start = kernel_half_start & UC_X86_KERNEL_PHYSICAL_MASK;
-            const auto is_kernel = this->kernel_half_ && address >= physical_kernel_start && address <= UC_X86_KERNEL_PHYSICAL_MASK;
+
+            const auto is_kernel = this->kernel_half_ && address >= physical_kernel_start
+                && address <= UC_X86_KERNEL_PHYSICAL_MASK;
+
             return is_kernel ? (address | ~UC_X86_KERNEL_PHYSICAL_MASK) : address;
         }
 
@@ -925,6 +1096,7 @@ namespace sogen::unicorn
         std::pair<uint64_t, uint64_t> to_backend_range(const uint64_t address, const uint64_t size) const
         {
             const auto end = detail::calc_end_address(address, size);
+
             if (!this->kernel_half_ || address < kernel_half_start)
             {
                 return {address, end};
@@ -950,8 +1122,8 @@ namespace sogen::unicorn
             }
         }
 
-        // The host reads and writes registers too, and hears of a failure itself: nothing of the engine's generated code
-        // is on its stack.
+        // The host reads and writes registers too, and hears of a failure itself: nothing of the engine's generated
+        // code is on its stack.
         template <typename F>
         void run_register_access(F&& function)
         {
@@ -960,6 +1132,7 @@ namespace sogen::unicorn
                 this->run_hook_guarded(std::forward<F>(function));
                 return;
             }
+
             std::forward<F>(function)();
         }
 
@@ -1013,6 +1186,7 @@ namespace sogen::unicorn
                 }
 
                 uce(uc_reg_read(emu.uc_, stack_selector, &this->selector_));
+
                 if ((this->selector_ & 3) != 0)
                 {
                     const auto supervisor = static_cast<uint16_t>(this->selector_ & ~3);
@@ -1045,12 +1219,17 @@ namespace sogen::unicorn
         void invalidate_translations(const uint64_t address, const size_t size)
         {
             const supervisor_scope supervisor{*this, address};
-            this->executable_.for_each_overlap(address, address + size, [this](const uint64_t begin, const uint64_t end) {
-                for (auto page = begin & ~(this->page_size_ - 1); page < end; page += this->page_size_)
-                {
-                    uce(uc_ctl_remove_cache(this->uc_, std::max(page, begin), std::min(page + this->page_size_, end)));
+
+            this->executable_.for_each_overlap(
+                address, address + size, [this](const uint64_t begin, const uint64_t end) {
+                    for (auto page = begin & ~(this->page_size_ - 1); page < end; page += this->page_size_)
+                    {
+                        uce(uc_ctl_remove_cache(
+                            this->uc_, std::max(page, begin), std::min(page + this->page_size_, end)
+                        ));
+                    }
                 }
-            });
+            );
         }
     };
 } // namespace sogen::unicorn

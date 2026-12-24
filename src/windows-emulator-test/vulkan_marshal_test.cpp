@@ -18,11 +18,13 @@ namespace sogen::test
 
         std::vector<std::byte> buffer;
         marshal::writer writer{buffer};
+
         marshal::encode(writer, source);
 
         marshal::reader reader{buffer.data(), buffer.size()};
         marshal::arena arena;
         VkApplicationInfo decoded{};
+
         ASSERT_TRUE(marshal::decode(reader, arena, decoded));
 
         EXPECT_EQ(decoded.sType, source.sType);
@@ -53,11 +55,13 @@ namespace sogen::test
 
         std::vector<std::byte> buffer;
         marshal::writer writer{buffer};
+
         marshal::encode(writer, source);
 
         marshal::reader reader{buffer.data(), buffer.size()};
         marshal::arena arena;
         VkInstanceCreateInfo decoded{};
+
         ASSERT_TRUE(marshal::decode(reader, arena, decoded));
 
         EXPECT_EQ(decoded.sType, source.sType);

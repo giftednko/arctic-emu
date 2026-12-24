@@ -21,14 +21,17 @@ namespace sogen
             {
                 return process_error::permission_denied;
             }
+
             if (error == std::errc::no_such_file_or_directory)
             {
                 return process_error::unavailable;
             }
+
             if (error == std::errc::not_enough_memory || error == std::errc::resource_unavailable_try_again)
             {
                 return process_error::resource_limit;
             }
+
             return process_error::internal_failure;
         }
 
@@ -56,6 +59,7 @@ namespace sogen
             {
                 std::array<uint8_t, 4096> buffer{};
                 bool killed = false;
+
                 for (;;)
                 {
                     if (this->kill_requested_ && !killed)
@@ -63,21 +67,27 @@ namespace sogen
                         killed = !this->process_.kill();
                     }
 
-                    const auto [events, poll_error] =
-                        this->process_.poll(reproc::event::out | reproc::event::err | reproc::event::exit, reproc::milliseconds(50));
+                    const auto [events, poll_error] = this->process_.poll(
+                        reproc::event::out | reproc::event::err | reproc::event::exit, reproc::milliseconds(50)
+                    );
+
                     if (poll_error && poll_error != std::errc::timed_out)
                     {
                         return std::nullopt;
                     }
 
-                    for (const auto& [event, stream, file] : {std::tuple{reproc::event::out, reproc::stream::out, stdout},
-                                                              std::tuple{reproc::event::err, reproc::stream::err, stderr}})
+                    for (const auto& [event, stream, file] : {
+                             std::tuple{reproc::event::out, reproc::stream::out, stdout},
+                             std::tuple{reproc::event::err, reproc::stream::err, stderr},
+                         })
                     {
                         if ((events & event) == 0)
                         {
                             continue;
                         }
+
                         const auto [size, read_error] = this->process_.read(stream, buffer.data(), buffer.size());
+
                         if (!read_error)
                         {
                             (void)fwrite(buffer.data(), 1, size, file);
@@ -88,10 +98,12 @@ namespace sogen
                     if ((events & reproc::event::exit) != 0)
                     {
                         const auto [status, wait_error] = this->process_.wait(reproc::infinite);
+
                         if (wait_error)
                         {
                             return std::nullopt;
                         }
+
                         return status;
                     }
                 }
@@ -110,19 +122,23 @@ namespace sogen
             {
                 reproc::process process{};
                 reproc::options options{};
+
                 options.redirect.in.type = reproc::redirect::parent;
                 options.redirect.out.type = reproc::redirect::pipe;
                 options.redirect.err.type = reproc::redirect::pipe;
+
                 if (const auto start_error = process.start(command, options))
                 {
                     return {.error = map_process_error(start_error)};
                 }
 
                 const auto [id, id_error] = process.pid();
+
                 if (id_error || id <= 0)
                 {
                     std::ignore = process.kill();
                     std::ignore = process.wait(reproc::infinite);
+
                     return {.error = process_error::internal_failure};
                 }
 

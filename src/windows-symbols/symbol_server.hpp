@@ -28,8 +28,12 @@ namespace sogen::symbols
             bool temporary{};
         };
 
-        static std::optional<result> find(const pdb_signature& sig, const pdb_symbol_options& options,
-                                          const symbol_event_callback& on_event, std::string_view module_name);
+        static std::optional<result> find(
+            const pdb_signature& sig,
+            const pdb_symbol_options& options,
+            const symbol_event_callback& on_event,
+            std::string_view module_name
+        );
 
         symbol_server() = delete;
     };

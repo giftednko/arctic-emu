@@ -7,8 +7,11 @@ namespace sogen
 
     namespace utils
     {
-        std::chrono::steady_clock::time_point convert_delay_interval_to_time_point(clock& c, const LARGE_INTEGER delay_interval,
-                                                                                   const LARGE_INTEGER infinite_value)
+        std::chrono::steady_clock::time_point convert_delay_interval_to_time_point(
+            clock& c,
+            const LARGE_INTEGER delay_interval,
+            const LARGE_INTEGER infinite_value
+        )
         {
             if (delay_interval.QuadPart == infinite_value.QuadPart)
             {
@@ -20,8 +23,9 @@ namespace sogen
                 const auto relative_time = -delay_interval.QuadPart;
                 const auto relative_ticks_in_ms = relative_time / 10;
                 const auto relative_fraction_ns = (relative_time % 10) * 100;
-                const auto relative_duration =
-                    std::chrono::microseconds(relative_ticks_in_ms) + std::chrono::nanoseconds(relative_fraction_ns);
+
+                const auto relative_duration = std::chrono::microseconds(relative_ticks_in_ms)
+                    + std::chrono::nanoseconds(relative_fraction_ns);
 
                 return c.steady_now() + relative_duration;
             }
@@ -31,8 +35,8 @@ namespace sogen
 
             const auto delay_seconds_since_1970 = delay_seconds_since_1601 - EPOCH_DIFFERENCE_1601_TO_1970_SECONDS;
 
-            const auto target_time =
-                std::chrono::system_clock::from_time_t(delay_seconds_since_1970) + std::chrono::nanoseconds(delay_fraction_ns);
+            const auto target_time = std::chrono::system_clock::from_time_t(delay_seconds_since_1970)
+                + std::chrono::nanoseconds(delay_fraction_ns);
 
             const auto now_system = c.system_now();
 
@@ -41,7 +45,9 @@ namespace sogen
                 return c.steady_now() + std::chrono::duration_cast<clock::steady_duration>(target_time - now_system);
             }
 
-            const auto duration_until_target = std::chrono::duration_cast<std::chrono::microseconds>(target_time - now_system);
+            const auto duration_until_target = std::chrono::duration_cast<std::chrono::microseconds>(
+                target_time - now_system
+            );
 
             return c.steady_now() + duration_until_target;
         }
@@ -73,6 +79,7 @@ namespace sogen
             totalTicks -= WINDOWS_EPOCH_DIFFERENCE;
 
             const auto duration = std::chrono::system_clock::duration(totalTicks * 100);
+
             return std::chrono::system_clock::time_point(duration);
         }
 
@@ -88,7 +95,10 @@ namespace sogen
         LARGE_INTEGER convert_unix_to_windows_time(const __time64_t unix_time)
         {
             LARGE_INTEGER windows_time{};
-            windows_time.QuadPart = (unix_time + EPOCH_DIFFERENCE_1601_TO_1970_SECONDS) * HUNDRED_NANOSECONDS_IN_ONE_SECOND;
+
+            windows_time.QuadPart = (unix_time + EPOCH_DIFFERENCE_1601_TO_1970_SECONDS)
+                * HUNDRED_NANOSECONDS_IN_ONE_SECOND;
+
             return windows_time;
         }
     }

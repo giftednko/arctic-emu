@@ -46,11 +46,12 @@ namespace sogen::test
         {
             auto address = network::address::resolve_address(text, AF_INET6);
             address.get_in6_addr().sin6_scope_id = scope_id;
+
             return address;
         }
 
-        // The query results were measured on Windows 11 by capturing mswsock's request for SIO_ADDRESS_LIST_QUERY. 32-bit
-        // processes send and receive the same bytes.
+        // The query results were measured on Windows 11 by capturing mswsock's request for SIO_ADDRESS_LIST_QUERY.
+        // 32-bit processes send and receive the same bytes.
         class AfdAddressListTest : public testing::Test
         {
           protected:
@@ -60,24 +61,44 @@ namespace sogen::test
                 interfaces.ui = std::make_unique<null_ui_backend>();
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
+
                 auto address_factory = std::make_unique<local_address_socket_factory>();
                 this->factory = address_factory.get();
                 interfaces.socket_factory = std::move(address_factory);
+
                 this->emu = std::make_unique<windows_emulator>(
                     create_x86_64_emulator_from_environment(),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    emulator_callbacks{}, std::move(interfaces));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
+
                 this->storage = this->emu->memory.allocate_memory(0x1000, memory_permission::read_write);
 
                 const endpoint_creation_data creation{};
                 this->emu->memory.write_memory(this->storage + creation_offset, &creation, sizeof(creation));
-                this->endpoint = this->emu->process.devices.store(io_device_container{
-                    u"Afd\\Endpoint", *this->emu, {.buffer = this->storage + creation_offset, .length = sizeof(creation)}});
+
+                this->endpoint = this->emu->process.devices.store(
+                    io_device_container{
+                        u"Afd\\Endpoint",
+                        *this->emu,
+                        {.buffer = this->storage + creation_offset, .length = sizeof(creation)},
+                    }
+                );
             }
 
-            NTSTATUS query(const uint16_t family, const ULONG output_length, const ULONG input_length = sizeof(uint16_t))
+            NTSTATUS query(
+                const uint16_t family,
+                const ULONG output_length,
+                const ULONG input_length = sizeof(uint16_t)
+            )
             {
                 this->emu->memory.write_memory(this->storage + input_offset, family);
+
                 const std::vector output_fill(output_capacity, untouched);
                 this->emu->memory.write_memory(this->storage + output_offset, output_fill.data(), output_fill.size());
 
@@ -89,18 +110,22 @@ namespace sogen::test
                 request.input_buffer_length = input_length;
                 request.output_buffer = this->storage + output_offset;
                 request.output_buffer_length = output_length;
+
                 return this->emu->process.devices.get(this->endpoint)->execute_ioctl(*this->emu, request);
             }
 
             uint64_t information() const
             {
-                return this->emu->memory.read_memory<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>>(this->storage + status_offset).Information;
+                return this->emu->memory
+                    .read_memory<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>>(this->storage + status_offset)
+                    .Information;
             }
 
             std::vector<std::byte> output(const size_t length) const
             {
                 std::vector<std::byte> bytes(length);
                 this->emu->memory.read_memory(this->storage + output_offset, bytes.data(), bytes.size());
+
                 return bytes;
             }
 
@@ -109,6 +134,7 @@ namespace sogen::test
             {
                 std::vector<std::byte> result(Size);
                 memcpy(result.data(), values.data(), Size);
+
                 return result;
             }
 
@@ -131,10 +157,14 @@ namespace sogen::test
 
         ASSERT_EQ(STATUS_SUCCESS, this->query(win_af_inet, 0x400));
         EXPECT_EQ(4u + (2 * ipv4_entry_size), this->information());
-        EXPECT_EQ(bytes(std::to_array<uint8_t>({0x02, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x02, 0x00, 0x00, 0x00, 0xac, 0x1f, 0x20, 0x01,
-                                                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x02, 0x00, 0x00, 0x00,
-                                                0xc0, 0xa8, 0xb2, 0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xcc})),
-                  this->output(4 + (2 * ipv4_entry_size) + 1));
+
+        EXPECT_EQ(
+            bytes(std::to_array<uint8_t>({0x02, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x02, 0x00, 0x00, 0x00, 0xac,
+                                          0x1f, 0x20, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                          0x0e, 0x00, 0x02, 0x00, 0x00, 0x00, 0xc0, 0xa8, 0xb2, 0x42, 0x00,
+                                          0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xcc})),
+            this->output(4 + (2 * ipv4_entry_size) + 1)
+        );
     }
 
     TEST_F(AfdAddressListTest, ListsTheIpv6AddressesWithTheirScope)
@@ -143,21 +173,33 @@ namespace sogen::test
 
         ASSERT_EQ(STATUS_SUCCESS, this->query(win_af_inet6, 0x400));
         EXPECT_EQ(34u, this->information());
-        EXPECT_EQ(bytes(std::to_array<uint8_t>({0x01, 0x00, 0x00, 0x00, 0x1a, 0x00, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00,
-                                                0x00, 0x00, 0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x9e, 0x7d,
-                                                0x3d, 0x3e, 0x28, 0x89, 0x65, 0x01, 0x16, 0x00, 0x00, 0x00, 0xcc})),
-                  this->output(35));
+
+        EXPECT_EQ(
+            bytes(std::to_array<uint8_t>({0x01, 0x00, 0x00, 0x00, 0x1a, 0x00, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                          0x00, 0x00, 0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x9e, 0x7d,
+                                          0x3d, 0x3e, 0x28, 0x89, 0x65, 0x01, 0x16, 0x00, 0x00, 0x00, 0xcc})),
+            this->output(35)
+        );
     }
 
     TEST_F(AfdAddressListTest, ShortOutputGetsTheCountAndTheWholeAddressesThatFit)
     {
-        this->factory->ipv4 = {network::address{"172.31.32.1", 0}, network::address{"172.30.48.1", 0}, network::address{"192.168.17.1", 0}};
+        this->factory->ipv4 = {
+            network::address{"172.31.32.1", 0},
+            network::address{"172.30.48.1", 0},
+            network::address{"192.168.17.1", 0},
+        };
+
         constexpr ULONG required = 4 + (3 * ipv4_entry_size);
 
         ASSERT_EQ(STATUS_BUFFER_OVERFLOW, this->query(win_af_inet, 4 + ipv4_entry_size + ipv4_entry_size - 1));
         EXPECT_EQ(required, this->information());
-        auto expected = bytes(std::to_array<uint8_t>({0x03, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x02, 0x00, 0x00, 0x00, 0xac,
-                                                      0x1f, 0x20, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}));
+
+        auto expected = bytes(
+            std::to_array<uint8_t>({0x03, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x02, 0x00, 0x00, 0x00, 0xac,
+                                    0x1f, 0x20, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
+        );
+
         expected.resize(required, untouched);
         EXPECT_EQ(expected, this->output(required));
 

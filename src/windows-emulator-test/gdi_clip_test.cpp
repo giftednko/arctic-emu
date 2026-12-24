@@ -10,12 +10,14 @@ namespace sogen::test
         std::map<std::pair<LONG, LONG>, int> visited_pixels(const gdi::clip_region& region, const RECT& area)
         {
             std::map<std::pair<LONG, LONG>, int> visits{};
+
             region.for_each_span(area, [&](const LONG x_begin, const LONG x_end, const LONG y) {
                 for (auto x = x_begin; x < x_end; ++x)
                 {
                     ++visits[{x, y}];
                 }
             });
+
             return visits;
         }
 
@@ -37,6 +39,7 @@ namespace sogen::test
         region.subtract(overlapping_sibling);
 
         const auto visits = visited_pixels(region, area);
+
         for (LONG y = -1; y < 12; ++y)
         {
             for (LONG x = -1; x < 16; ++x)
@@ -44,6 +47,7 @@ namespace sogen::test
                 const bool visible = inside(client, x, y) && !inside(child, x, y) && !inside(overlapping_sibling, x, y);
                 const auto it = visits.find({x, y});
                 const int count = it == visits.end() ? 0 : it->second;
+
                 EXPECT_EQ(visible && inside(area, x, y) ? 1 : 0, count) << "pixel " << x << "," << y;
                 EXPECT_EQ(visible, region.contains(x, y)) << "pixel " << x << "," << y;
             }
@@ -58,6 +62,7 @@ namespace sogen::test
 
         const auto visits = visited_pixels(region, {.left = 0, .top = 0, .right = 20, .bottom = 20});
         EXPECT_EQ(6u, visits.size());
+
         for (LONG y = 3; y < 6; ++y)
         {
             for (LONG x = 3; x < 5; ++x)
@@ -70,8 +75,10 @@ namespace sogen::test
     TEST(GdiClipRegionTest, FragmentedRegionsStillVisitEachVisiblePixelOnce)
     {
         constexpr RECT client{.left = 0, .top = 0, .right = 40, .bottom = 40};
+
         gdi::clip_region region{client};
         std::vector<RECT> holes{};
+
         for (LONG y = 2; y < 40; y += 8)
         {
             for (LONG x = 2; x < 40; x += 8)
@@ -80,15 +87,18 @@ namespace sogen::test
                 region.subtract(holes.back());
             }
         }
+
         ASSERT_GT(region.rects().size(), 16u);
 
         const auto visits = visited_pixels(region, client);
+
         for (LONG y = 0; y < 40; ++y)
         {
             for (LONG x = 0; x < 40; ++x)
             {
                 const bool visible = std::ranges::none_of(holes, [&](const RECT& hole) { return inside(hole, x, y); });
                 const auto it = visits.find({x, y});
+
                 EXPECT_EQ(visible ? 1 : 0, it == visits.end() ? 0 : it->second) << "pixel " << x << "," << y;
             }
         }

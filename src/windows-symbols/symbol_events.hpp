@@ -123,7 +123,14 @@ namespace sogen::symbols
         std::string error;
     };
 
-    using symbol_event = std::variant<map_load_event, pdb_lookup_event, pdb_load_event, cache_validation_event, cache_maintenance_event,
-                                      symbol_download_event, artifact_processing_event>;
+    using symbol_event = std::variant<
+        map_load_event,
+        pdb_lookup_event,
+        pdb_load_event,
+        cache_validation_event,
+        cache_maintenance_event,
+        symbol_download_event,
+        artifact_processing_event>;
+
     using symbol_event_callback = utils::optional_function<void(const symbol_event&)>;
 }

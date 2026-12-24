@@ -7,9 +7,9 @@
 
 namespace sogen
 {
-    // A disk without moving parts at the end of a link, with the commands of ACS-3 (ATA/ATAPI Command Set - 3) a system uses of one:
-    // sectors by addresses of 48 bits, up to 32 commands at a time, what it says of its health, its logs, and sectors that are given
-    // back.
+    // A disk without moving parts at the end of a link, with the commands of ACS-3 (ATA/ATAPI Command Set - 3) a system
+    // uses of one: sectors by addresses of 48 bits, up to 32 commands at a time, what it says of its health, its logs,
+    // and sectors that are given back.
     class ata_disk : public ata_device
     {
       public:
@@ -30,7 +30,9 @@ namespace sogen
         {
             bool caches_writes{true};
             bool looks_ahead{true};
-            // The sectors of a block of the commands that move several with one announcement, or 0 while there is no such size.
+
+            // The sectors of a block of the commands that move several with one announcement, or 0 while there is no
+            // such size.
             uint8_t block{};
 
             friend auto fields_of(uefi::archive::is<settings> auto& value)
@@ -64,6 +66,7 @@ namespace sogen
         struct sector_command;
 
         std::function<uefi::virtual_disk*()> content_;
+
         std::string serial_number_;
         disk_notes notes_;
 
@@ -80,13 +83,19 @@ namespace sogen
         void forget_settings() override;
 
         static const sector_command* find_sector_command(uint8_t code);
+
         static sector_range range_of(const sector_command& kind, const drive_command& command);
         static std::vector<sector_range> ranges_to_discard(std::span<const std::byte> data);
         bool has(const sector_range& range) const;
         bool has_size(const sector_command& kind) const;
         bool is_held() const;
 
-        drive_answer run_on_sectors(const sector_command& kind, const drive_command& command, std::span<const std::byte> data);
+        drive_answer run_on_sectors(
+            const sector_command& kind,
+            const drive_command& command,
+            std::span<const std::byte> data
+        );
+
         drive_answer read_sectors(const sector_range& range);
         drive_answer discard(const drive_command& command, std::span<const std::byte> data);
         drive_answer set_feature(uint8_t feature, uint8_t value);

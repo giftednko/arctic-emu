@@ -18,7 +18,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+
 #define WIN32_LEAN_AND_MEAN
+
 #include <intrin.h>
 
 #include <windows.h>
@@ -57,6 +59,7 @@ namespace
     std::string read_env(const char* env)
     {
         std::array<char, 0x1000> buffer{};
+
         if (!GetEnvironmentVariableA(env, buffer.data(), static_cast<DWORD>(buffer.size())))
         {
             return {};
@@ -80,6 +83,7 @@ namespace
                 ++counter;
                 std::this_thread::yield();
                 ++counter;
+
                 // Host scheduling/cpu performance can have impact on emulator scheduling
                 // std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 ++counter;
@@ -105,14 +109,17 @@ namespace
         static LPTHREAD_START_ROUTINE thread_proc = [](LPVOID lpParameter) -> DWORD {
             ctx_t& c = *static_cast<ctx_t*>(lpParameter);
             c.result = 0;
+
             for (int i = 1; i <= c.iterations; i++)
             {
                 ++c.result;
             }
+
             return 0;
         };
 
         constexpr int thread_count = 5;
+
         std::array<HANDLE, thread_count> threads = {};
         std::array<ctx_t, thread_count> ctxs = {};
 
@@ -120,6 +127,7 @@ namespace
         {
             ctxs[i] = {.iterations = 5 * (i + 1), .result = 0};
             threads[i] = CreateThread(nullptr, 0, thread_proc, &ctxs[i], 0, nullptr);
+
             if (!threads[i])
             {
                 return false;
@@ -129,12 +137,14 @@ namespace
         WaitForMultipleObjects(thread_count, threads.data(), TRUE, INFINITE);
 
         const std::array<int, thread_count> expected_results = {5, 10, 15, 20, 25};
+
         for (int i = 0; i < thread_count; i++)
         {
             if (ctxs[i].result != expected_results[i])
             {
                 return false;
             }
+
             CloseHandle(threads[i]);
         }
 
@@ -145,12 +155,15 @@ namespace
     {
         std::atomic_bool kill{false};
         std::atomic_uint32_t successes{0};
+
         constexpr uint32_t thread_count = 2;
 
         std::vector<std::thread> ts{};
+
         kill = false;
 
         ts.reserve(thread_count);
+
         for (size_t i = 0; i < thread_count; ++i)
         {
             ts.emplace_back([&] {
@@ -169,6 +182,7 @@ namespace
         LoadLibraryA("d3dcompiler_47.dll");
         LoadLibraryA("dsound.dll");
         LoadLibraryA("comctl32.dll");
+
         /*LoadLibraryA("d3d9.dll");
         LoadLibraryA("dxgi.dll");
         LoadLibraryA("wlanapi.dll");*/
@@ -200,6 +214,7 @@ namespace
     bool test_thread_context()
     {
         auto* const thread = CreateThread(nullptr, 0, context_original_start, nullptr, CREATE_SUSPENDED, nullptr);
+
         if (!thread)
         {
             return false;
@@ -207,6 +222,7 @@ namespace
 
         CONTEXT context{};
         context.ContextFlags = CONTEXT_FULL;
+
         bool success = GetThreadContext(thread, &context) != FALSE;
 
         // A new thread starts in RtlUserThreadStart(start routine, argument); redirect both.
@@ -243,19 +259,22 @@ namespace
         const auto profile = read_env("USERPROFILE");
         const auto app_data = read_env("APPDATA");
         const auto local_app_data = read_env("LOCALAPPDATA");
-        const auto has_profile_directories =
-            !profile.empty() && app_data == profile + "\\AppData\\Roaming" && local_app_data == profile + "\\AppData\\Local";
 
-        return !computername.empty() && blub == "LUL" && has_profile_directories && !read_env("ProgramData").empty() &&
-               !read_env("ProgramFiles").empty();
+        const auto has_profile_directories = !profile.empty() && app_data == profile + "\\AppData\\Roaming"
+            && local_app_data == profile + "\\AppData\\Local";
+
+        return !computername.empty() && blub == "LUL" && has_profile_directories && !read_env("ProgramData").empty()
+            && !read_env("ProgramFiles").empty();
     }
 
     bool test_critical_section_timeout()
     {
         constexpr size_t teb_peb_offset = sizeof(void*) == 8 ? 0x60 : 0x30;
         constexpr size_t peb_critical_section_timeout_offset = sizeof(void*) == 8 ? 0xC0 : 0x70;
+
         const auto* teb = reinterpret_cast<const uint8_t*>(NtCurrentTeb());
         const uint8_t* peb{};
+
         memcpy(&peb, teb + teb_peb_offset, sizeof(peb));
 
         int64_t timeout{};
@@ -273,6 +292,7 @@ namespace
     bool test_lookup_account_sid()
     {
         HANDLE token{};
+
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
         {
             return false;
@@ -282,18 +302,21 @@ namespace
 
         DWORD size = 0;
         GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+
         if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || size < sizeof(TOKEN_USER))
         {
             return false;
         }
 
         std::vector<std::byte> buffer(size);
+
         if (!GetTokenInformation(token, TokenUser, buffer.data(), size, &size))
         {
             return false;
         }
 
         const auto& token_user = *reinterpret_cast<const TOKEN_USER*>(buffer.data());
+
         if (token_user.User.Sid == nullptr || IsValidSid(token_user.User.Sid) == FALSE)
         {
             return false;
@@ -304,6 +327,7 @@ namespace
         SID_NAME_USE use = SidTypeUnknown;
 
         LookupAccountSidW(nullptr, token_user.User.Sid, nullptr, &name_size, nullptr, &domain_size, &use);
+
         if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || name_size == 0 || domain_size == 0)
         {
             return false;
@@ -312,7 +336,9 @@ namespace
         std::wstring name(name_size, L'\0');
         std::wstring domain(domain_size, L'\0');
 
-        if (!LookupAccountSidW(nullptr, token_user.User.Sid, name.data(), &name_size, domain.data(), &domain_size, &use))
+        if (!LookupAccountSidW(
+                nullptr, token_user.User.Sid, name.data(), &name_size, domain.data(), &domain_size, &use
+            ))
         {
             return false;
         }
@@ -327,6 +353,7 @@ namespace
     {
         std::error_code ec{};
         const auto absolute_file = absolute(filename, ec);
+
         (void)absolute_file;
 
         if (ec)
@@ -373,8 +400,10 @@ namespace
 
         std::ifstream t(filename2);
         t.seekg(0, std::ios::end);
+
         const size_t size = static_cast<size_t>(t.tellg());
         std::string buffer(size, ' ');
+
         t.seekg(0);
         t.read(buffer.data(), static_cast<std::streamsize>(size));
 
@@ -391,9 +420,23 @@ namespace
             ULONG_PTR information{};
         };
 
-        using lock_file_t = LONG(NTAPI*)(HANDLE, HANDLE, void*, void*, io_status*, LARGE_INTEGER*, LARGE_INTEGER*, ULONG, BOOLEAN, BOOLEAN);
+        using lock_file_t = LONG(NTAPI*)(
+            HANDLE,
+            HANDLE,
+            void*,
+            void*,
+            io_status*,
+            LARGE_INTEGER*,
+            LARGE_INTEGER*,
+            ULONG,
+            BOOLEAN,
+            BOOLEAN
+        );
+
         using unlock_file_t = LONG(NTAPI*)(HANDLE, io_status*, LARGE_INTEGER*, LARGE_INTEGER*, ULONG);
-        using transfer_file_t = LONG(NTAPI*)(HANDLE, HANDLE, void*, void*, io_status*, void*, ULONG, LARGE_INTEGER*, ULONG*);
+
+        using transfer_file_t =
+            LONG(NTAPI*)(HANDLE, HANDLE, void*, void*, io_status*, void*, ULONG, LARGE_INTEGER*, ULONG*);
 
         lock_file_t lock_file{};
         unlock_file_t unlock_file{};
@@ -403,22 +446,43 @@ namespace
         range_locks()
         {
             const auto ntdll = GetModuleHandleW(L"ntdll.dll");
-            this->lock_file = reinterpret_cast<lock_file_t>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtLockFile")));
-            this->unlock_file = reinterpret_cast<unlock_file_t>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtUnlockFile")));
-            this->read_file = reinterpret_cast<transfer_file_t>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtReadFile")));
-            this->write_file = reinterpret_cast<transfer_file_t>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtWriteFile")));
+
+            this->lock_file = reinterpret_cast<lock_file_t>(
+                reinterpret_cast<void*>(GetProcAddress(ntdll, "NtLockFile"))
+            );
+
+            this->unlock_file = reinterpret_cast<unlock_file_t>(
+                reinterpret_cast<void*>(GetProcAddress(ntdll, "NtUnlockFile"))
+            );
+
+            this->read_file = reinterpret_cast<transfer_file_t>(
+                reinterpret_cast<void*>(GetProcAddress(ntdll, "NtReadFile"))
+            );
+
+            this->write_file = reinterpret_cast<transfer_file_t>(
+                reinterpret_cast<void*>(GetProcAddress(ntdll, "NtWriteFile"))
+            );
         }
 
-        ULONG lock(const HANDLE file, const uint64_t offset, const uint64_t length, const bool exclusive, const ULONG key = 0,
-                   const bool fail_immediately = true) const
+        ULONG lock(
+            const HANDLE file,
+            const uint64_t offset,
+            const uint64_t length,
+            const bool exclusive,
+            const ULONG key = 0,
+            const bool fail_immediately = true
+        ) const
         {
             io_status block{};
             LARGE_INTEGER at{};
             LARGE_INTEGER size{};
+
             at.QuadPart = static_cast<LONGLONG>(offset);
             size.QuadPart = static_cast<LONGLONG>(length);
-            return static_cast<ULONG>(
-                this->lock_file(file, nullptr, nullptr, nullptr, &block, &at, &size, key, fail_immediately ? TRUE : FALSE, exclusive));
+
+            return static_cast<ULONG>(this->lock_file(
+                file, nullptr, nullptr, nullptr, &block, &at, &size, key, fail_immediately ? TRUE : FALSE, exclusive
+            ));
         }
 
         ULONG unlock(const HANDLE file, const uint64_t offset, const uint64_t length, const ULONG key = 0) const
@@ -426,8 +490,10 @@ namespace
             io_status block{};
             LARGE_INTEGER at{};
             LARGE_INTEGER size{};
+
             at.QuadPart = static_cast<LONGLONG>(offset);
             size.QuadPart = static_cast<LONGLONG>(length);
+
             return static_cast<ULONG>(this->unlock_file(file, &block, &at, &size, key));
         }
 
@@ -435,8 +501,11 @@ namespace
         {
             io_status block{};
             LARGE_INTEGER at{};
+
             at.QuadPart = static_cast<LONGLONG>(offset);
+
             char bytes[16]{};
+
             return static_cast<ULONG>(routine(file, nullptr, nullptr, nullptr, &block, bytes, sizeof(bytes), &at, key));
         }
 
@@ -464,6 +533,7 @@ namespace
         auto& wait = *static_cast<waiting_lock*>(parameter);
         wait.status = wait.locks->lock(wait.file, 0x3000, 0x100, true, 0, false);
         wait.granted_at = GetTickCount64();
+
         return 0;
     }
 
@@ -480,24 +550,38 @@ namespace
         constexpr ULONG invalid_parameter = 0xC000000D;
 
         const range_locks locks{};
-        const HANDLE second = CreateFileW(filename, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (second == INVALID_HANDLE_VALUE || !locks.lock_file || !locks.unlock_file || !locks.read_file || !locks.write_file)
+
+        const HANDLE second = CreateFileW(
+            filename,
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr
+        );
+
+        if (second == INVALID_HANDLE_VALUE || !locks.lock_file || !locks.unlock_file || !locks.read_file
+            || !locks.write_file)
         {
             puts("Failed to open a second handle for the lock rules");
             return false;
         }
+
         const auto cleanup_second = sogen::utils::finally([&] { CloseHandle(second); });
 
         std::string content(0x4000, 'Z');
         DWORD written{};
-        if (!WriteFile(first, content.data(), static_cast<DWORD>(content.size()), &written, nullptr) || written != content.size())
+
+        if (!WriteFile(first, content.data(), static_cast<DWORD>(content.size()), &written, nullptr)
+            || written != content.size())
         {
             puts("Failed to fill the file for the lock rules");
             return false;
         }
 
         bool ok = true;
+
         const auto expect = [&](const char* what, const ULONG status, const ULONG expected) {
             if (status != expected)
             {
@@ -550,6 +634,7 @@ namespace
         // The key of a request is part of who owns the lock.
         ULONG key = 7;
         ULONG other_key = 8;
+
         expect("lock with a key", locks.lock(first, 0x1000, 0x100, true, 7), granted);
         expect("read with the key", locks.read(first, 0x1000, &key), granted);
         expect("read without the key", locks.read(first, 0x1000), conflict);
@@ -567,18 +652,28 @@ namespace
         expect("unlock of a lock that was refused", locks.unlock(second, 0xBF0, 0x20), not_locked);
         expect("lock far past the end of the file", locks.lock(first, 0x10000000000ULL, 0x100, true), granted);
         expect("lock of the last byte there is", locks.lock(first, 0xFFFFFFFFFFFFFFFFULL, 1, true), granted);
-        expect("lock up to the last byte, over the handle's own", locks.lock(first, 0xFFFFFFFFFFFFFF00ULL, 0x100, true), not_granted);
+
+        expect(
+            "lock up to the last byte, over the handle's own",
+            locks.lock(first, 0xFFFFFFFFFFFFFF00ULL, 0x100, true),
+            not_granted
+        );
+
         expect("lock past the last byte", locks.lock(first, 0xFFFFFFFFFFFFFF00ULL, 0x101, true), invalid_range);
         expect("unlock where nothing is locked", locks.unlock(second, 0x5000, 0x10), not_locked);
 
         // A duplicate of a handle is another name for the same open: what is locked through one is locked through the
         // other, and stays locked when the duplicate is closed.
         HANDLE duplicate{};
-        if (!DuplicateHandle(GetCurrentProcess(), first, GetCurrentProcess(), &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS))
+
+        if (!DuplicateHandle(
+                GetCurrentProcess(), first, GetCurrentProcess(), &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS
+            ))
         {
             puts("Lock rules: the handle could not be duplicated");
             return false;
         }
+
         expect("lock a duplicate shares", locks.lock(first, 0x2000, 0x100, true), granted);
         expect("exclusive lock through the duplicate over it", locks.lock(duplicate, 0x2000, 0x100, true), not_granted);
         expect("shared lock through the duplicate over it", locks.lock(duplicate, 0x2000, 0x100, false), granted);
@@ -588,44 +683,67 @@ namespace
         expect("unlock of what the duplicate asked for", locks.unlock(first, 0x2000, 0x100), granted);
         expect("unlock of a third of the two", locks.unlock(first, 0x2000, 0x100), not_locked);
         expect("lock through the duplicate", locks.lock(duplicate, 0x2400, 0x100, true), granted);
+
         CloseHandle(duplicate);
-        expect("lock of another handle after the duplicate is closed", locks.lock(second, 0x2400, 0x100, true), not_granted);
+
+        expect(
+            "lock of another handle after the duplicate is closed", locks.lock(second, 0x2400, 0x100, true), not_granted
+        );
+
         expect("unlock of what was locked through the duplicate", locks.unlock(first, 0x2400, 0x100), granted);
 
         // A directory has no bytes to lock.
         const auto directory = std::filesystem::path(filename).parent_path();
-        const HANDLE folder =
-            CreateFileW(directory.c_str(), FILE_LIST_DIRECTORY | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+
+        const HANDLE folder = CreateFileW(
+            directory.c_str(),
+            FILE_LIST_DIRECTORY | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            nullptr
+        );
+
         if (folder == INVALID_HANDLE_VALUE)
         {
             puts("Lock rules: the directory of the file could not be opened");
             return false;
         }
+
         expect("exclusive lock of a directory", locks.lock(folder, 0, 0x100, true), invalid_parameter);
         expect("shared lock of a directory", locks.lock(folder, 0, 0x100, false), invalid_parameter);
         expect("unlock of a directory", locks.unlock(folder, 0, 0x100), invalid_parameter);
+
         CloseHandle(folder);
 
         // A request that may wait is granted once the range is unlocked.
         expect("lock another will wait for", locks.lock(first, 0x3000, 0x100, true), granted);
+
         waiting_lock wait{.locks = &locks, .file = second};
         const HANDLE waiter = CreateThread(nullptr, 0, lock_and_wait, &wait, 0, nullptr);
+
         Sleep(100);
         expect("a lock that waits, while it waits", wait.status, 0xFFFFFFFF);
+
         const auto released_at = GetTickCount64();
+
         expect("unlock a lock is waited for", locks.unlock(first, 0x3000, 0x100), granted);
+
         if (!waiter || WaitForSingleObject(waiter, INFINITE) != WAIT_OBJECT_0)
         {
             puts("Lock rules: the lock that waited was not granted");
             ok = false;
         }
+
         expect("a lock that waited", wait.status, granted);
+
         if (wait.granted_at < released_at)
         {
             puts("Lock rules: the lock that waited was granted before the unlock");
             ok = false;
         }
+
         if (waiter)
         {
             CloseHandle(waiter);
@@ -637,6 +755,7 @@ namespace
         CloseHandle(first);
         first = INVALID_HANDLE_VALUE;
         expect("lock of another handle after the close", locks.lock(second, 0x3800, 0x100, true), granted);
+
         return ok;
     }
 
@@ -657,7 +776,19 @@ namespace
             }
         };
 
-        using lock_file_t = LONG(NTAPI*)(HANDLE, HANDLE, void*, void*, io_status*, LARGE_INTEGER*, LARGE_INTEGER*, ULONG, BOOLEAN, BOOLEAN);
+        using lock_file_t = LONG(NTAPI*)(
+            HANDLE,
+            HANDLE,
+            void*,
+            void*,
+            io_status*,
+            LARGE_INTEGER*,
+            LARGE_INTEGER*,
+            ULONG,
+            BOOLEAN,
+            BOOLEAN
+        );
+
         using unlock_file_t = LONG(NTAPI*)(HANDLE, io_status*, LARGE_INTEGER*, LARGE_INTEGER*, ULONG);
         using cancel_io_file_t = LONG(NTAPI*)(HANDLE, io_status*);
         using cancel_io_file_ex_t = LONG(NTAPI*)(HANDLE, io_status*, io_status*);
@@ -674,16 +805,24 @@ namespace
         cancel_io_file_ex_t cancel_io_file_ex{routine<cancel_io_file_ex_t>("NtCancelIoFileEx")};
         cancel_io_file_ex_t cancel_synchronous_io_file{routine<cancel_io_file_ex_t>("NtCancelSynchronousIoFile")};
 
-        ULONG lock(const HANDLE file, const uint64_t offset, const bool wait, io_status* block = nullptr,
-                   const HANDLE event = nullptr) const
+        ULONG lock(
+            const HANDLE file,
+            const uint64_t offset,
+            const bool wait,
+            io_status* block = nullptr,
+            const HANDLE event = nullptr
+        ) const
         {
             io_status own{};
             LARGE_INTEGER at{};
             LARGE_INTEGER size{};
+
             at.QuadPart = static_cast<LONGLONG>(offset);
             size.QuadPart = 0x100;
-            return static_cast<ULONG>(
-                this->lock_file(file, event, nullptr, nullptr, block ? block : &own, &at, &size, 0, wait ? FALSE : TRUE, TRUE));
+
+            return static_cast<ULONG>(this->lock_file(
+                file, event, nullptr, nullptr, block ? block : &own, &at, &size, 0, wait ? FALSE : TRUE, TRUE
+            ));
         }
 
         ULONG unlock(const HANDLE file, const uint64_t offset) const
@@ -691,8 +830,10 @@ namespace
             io_status block{};
             LARGE_INTEGER at{};
             LARGE_INTEGER size{};
+
             at.QuadPart = static_cast<LONGLONG>(offset);
             size.QuadPart = 0x100;
+
             return static_cast<ULONG>(this->unlock_file(file, &block, &at, &size, 0));
         }
     };
@@ -727,6 +868,7 @@ namespace
         bool ends()
         {
             const auto ended = this->thread && WaitForSingleObject(this->thread, 600000) == WAIT_OBJECT_0;
+
             for (auto* handle : {&this->thread, &this->started})
             {
                 if (*handle)
@@ -735,17 +877,21 @@ namespace
                     *handle = nullptr;
                 }
             }
+
             return ended;
         }
 
         static DWORD WINAPI run(const LPVOID parameter)
         {
             auto& self = *static_cast<lock_waiter*>(parameter);
+
             if (self.started)
             {
                 SetEvent(self.started);
             }
+
             self.status = self.requests->lock(self.file, self.offset, true, &self.block, self.event);
+
             return 0;
         }
     };
@@ -773,28 +919,47 @@ namespace
         constexpr ULONG not_locked = 0xC000007E;
         constexpr ULONG cancelled = 0xC0000120;
         constexpr ULONG not_found = 0xC0000225;
+
         using io_status = lock_requests::io_status;
 
         const lock_requests requests{};
         const auto filename = std::filesystem::absolute("a.txt");
+
         const auto open = [&](const DWORD disposition, const DWORD flags) {
-            return CreateFileW(filename.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                               nullptr, disposition, flags, nullptr);
+            return CreateFileW(
+                filename.c_str(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                disposition,
+                flags,
+                nullptr
+            );
         };
+
         const HANDLE first = open(CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL);
         HANDLE second = open(OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
         HANDLE overlapped = open(OPEN_EXISTING, FILE_FLAG_OVERLAPPED);
         const HANDLE event = CreateEventW(nullptr, TRUE, TRUE, nullptr);
-        if (first == INVALID_HANDLE_VALUE || second == INVALID_HANDLE_VALUE || overlapped == INVALID_HANDLE_VALUE || !event ||
-            !requests.cancel_io_file || !requests.cancel_io_file_ex || !requests.cancel_synchronous_io_file)
+
+        if (first == INVALID_HANDLE_VALUE || second == INVALID_HANDLE_VALUE || overlapped == INVALID_HANDLE_VALUE
+            || !event || !requests.cancel_io_file || !requests.cancel_io_file_ex
+            || !requests.cancel_synchronous_io_file)
         {
-            printf("Lock cancellation: the file could not be opened three times (%d, %d, %d; event %d; error %lu)\n",
-                   first != INVALID_HANDLE_VALUE, second != INVALID_HANDLE_VALUE, overlapped != INVALID_HANDLE_VALUE, event != nullptr,
-                   GetLastError());
+            printf(
+                "Lock cancellation: the file could not be opened three times (%d, %d, %d; event %d; error %lu)\n",
+                first != INVALID_HANDLE_VALUE,
+                second != INVALID_HANDLE_VALUE,
+                overlapped != INVALID_HANDLE_VALUE,
+                event != nullptr,
+                GetLastError()
+            );
+
             return false;
         }
 
         bool ok = true;
+
         const auto expect = [&](const char* what, const bool holds) {
             if (!holds)
             {
@@ -802,26 +967,42 @@ namespace
                 ok = false;
             }
         };
-        const auto is_set = [](const HANDLE object, const DWORD wait = 0) { return WaitForSingleObject(object, wait) == WAIT_OBJECT_0; };
+
+        const auto is_set = [](const HANDLE object, const DWORD wait = 0) {
+            return WaitForSingleObject(object, wait) == WAIT_OBJECT_0;
+        };
 
         // A thread waits in NtLockFile through a synchronous open, and NtCancelSynchronousIoFile names the thread.
         {
             expect("the range could not be locked", requests.lock(first, 0x100, false) == 0);
+
             lock_waiter wait{.requests = &requests, .file = second, .offset = 0x100};
             wait.start();
             expect("the lock does not wait", wait.waits());
+
             io_status block{};
-            expect("NtCancelSynchronousIoFile does not find the wait",
-                   static_cast<ULONG>(requests.cancel_synchronous_io_file(wait.thread, nullptr, &block)) == 0 && block.is(0));
+
+            expect(
+                "NtCancelSynchronousIoFile does not find the wait",
+                static_cast<ULONG>(requests.cancel_synchronous_io_file(wait.thread, nullptr, &block)) == 0
+                    && block.is(0)
+            );
+
             expect("the cancelled wait does not end", wait.ends());
             expect("the cancelled lock is not STATUS_CANCELLED", wait.status == cancelled && wait.block.is(cancelled));
 
             const HANDLE idle = CreateThread(nullptr, 0, sleep_a_while, nullptr, 0, nullptr);
+
             Sleep(50);
+
             io_status idle_block{};
-            expect("a thread that does no I/O has something to cancel",
-                   static_cast<ULONG>(requests.cancel_synchronous_io_file(idle, nullptr, &idle_block)) == not_found &&
-                       idle_block.is(not_found));
+
+            expect(
+                "a thread that does no I/O has something to cancel",
+                static_cast<ULONG>(requests.cancel_synchronous_io_file(idle, nullptr, &idle_block)) == not_found
+                    && idle_block.is(not_found)
+            );
+
             WaitForSingleObject(idle, 600000);
             CloseHandle(idle);
 
@@ -834,70 +1015,128 @@ namespace
         // request's, and with none.
         {
             requests.lock(first, 0x100, false);
+
             lock_waiter wait{.requests = &requests, .file = second, .offset = 0x100};
             wait.start();
+
             io_status other{};
             io_status block{};
-            expect("NtCancelIoFileEx cancels for a status block that is not the request's",
-                   static_cast<ULONG>(requests.cancel_io_file_ex(second, &other, &block)) == not_found && block.is(not_found));
+
+            expect(
+                "NtCancelIoFileEx cancels for a status block that is not the request's",
+                static_cast<ULONG>(requests.cancel_io_file_ex(second, &other, &block)) == not_found
+                    && block.is(not_found)
+            );
+
             Sleep(50);
             expect("the lock no longer waits", wait.waits());
             block = {};
-            expect("NtCancelIoFileEx does not find the request by its status block",
-                   static_cast<ULONG>(requests.cancel_io_file_ex(second, &wait.block, &block)) == 0 && block.is(0));
+
+            expect(
+                "NtCancelIoFileEx does not find the request by its status block",
+                static_cast<ULONG>(requests.cancel_io_file_ex(second, &wait.block, &block)) == 0 && block.is(0)
+            );
+
             expect("the wait cancelled by its status block does not end", wait.ends() && wait.status == cancelled);
 
             lock_waiter again{.requests = &requests, .file = second, .offset = 0x100};
             again.start();
+
             io_status all{};
-            expect("NtCancelIoFileEx does not find the request of the handle",
-                   static_cast<ULONG>(requests.cancel_io_file_ex(second, nullptr, &all)) == 0 && all.is(0));
-            expect("the wait cancelled by its handle does not end", again.ends() && again.status == cancelled && again.block.is(cancelled));
+
+            expect(
+                "NtCancelIoFileEx does not find the request of the handle",
+                static_cast<ULONG>(requests.cancel_io_file_ex(second, nullptr, &all)) == 0 && all.is(0)
+            );
+
+            expect(
+                "the wait cancelled by its handle does not end",
+                again.ends() && again.status == cancelled && again.block.is(cancelled)
+            );
+
             io_status none{};
-            expect("NtCancelIoFileEx finds a request where none is left",
-                   static_cast<ULONG>(requests.cancel_io_file_ex(second, nullptr, &none)) == not_found && none.is(not_found));
+
+            expect(
+                "NtCancelIoFileEx finds a request where none is left",
+                static_cast<ULONG>(requests.cancel_io_file_ex(second, nullptr, &none)) == not_found
+                    && none.is(not_found)
+            );
+
             requests.unlock(first, 0x100);
         }
 
         // NtCancelIoFile is for the requests of the thread that calls it.
         {
             requests.lock(first, 0x100, false);
+
             lock_waiter wait{.requests = &requests, .file = second, .offset = 0x100};
             wait.start();
+
             io_status block{};
-            expect("NtCancelIoFile from another thread fails",
-                   static_cast<ULONG>(requests.cancel_io_file(second, &block)) == 0 && block.is(0));
+
+            expect(
+                "NtCancelIoFile from another thread fails",
+                static_cast<ULONG>(requests.cancel_io_file(second, &block)) == 0 && block.is(0)
+            );
+
             Sleep(50);
             expect("NtCancelIoFile cancelled the wait of another thread", wait.waits());
+
             io_status by_thread{};
             requests.cancel_synchronous_io_file(wait.thread, nullptr, &by_thread);
             wait.ends();
+
             io_status idle{};
-            expect("NtCancelIoFile with nothing to cancel fails",
-                   static_cast<ULONG>(requests.cancel_io_file(first, &idle)) == 0 && idle.is(0));
+
+            expect(
+                "NtCancelIoFile with nothing to cancel fails",
+                static_cast<ULONG>(requests.cancel_io_file(first, &idle)) == 0 && idle.is(0)
+            );
+
             requests.unlock(first, 0x100);
         }
 
         // The handle a thread waits through is closed by a third thread: whoever closes it waits too.
         {
             requests.lock(first, 0x100, false);
+
             lock_waiter wait{.requests = &requests, .file = second, .offset = 0x100};
             wait.start();
+
             const HANDLE closing = CreateThread(nullptr, 0, close_handle, second, 0, nullptr);
+
             Sleep(200);
-            expect("closing the handle does not wait for the lock that waits through it",
-                   closing && WaitForSingleObject(closing, 0) == WAIT_TIMEOUT && wait.waits());
+
+            expect(
+                "closing the handle does not wait for the lock that waits through it",
+                closing && WaitForSingleObject(closing, 0) == WAIT_TIMEOUT && wait.waits()
+            );
+
             io_status block{};
-            expect("the wait under a close is not cancelled",
-                   static_cast<ULONG>(requests.cancel_synchronous_io_file(wait.thread, nullptr, &block)) == 0);
-            expect("the wait under a close does not end", wait.ends() && wait.status == cancelled && wait.block.is(cancelled));
+
+            expect(
+                "the wait under a close is not cancelled",
+                static_cast<ULONG>(requests.cancel_synchronous_io_file(wait.thread, nullptr, &block)) == 0
+            );
+
+            expect(
+                "the wait under a close does not end",
+                wait.ends() && wait.status == cancelled && wait.block.is(cancelled)
+            );
+
             DWORD closed = 0;
-            expect("the close does not end",
-                   closing && WaitForSingleObject(closing, 600000) == WAIT_OBJECT_0 && GetExitCodeThread(closing, &closed) && closed == 1);
+
+            expect(
+                "the close does not end",
+                closing && WaitForSingleObject(closing, 600000) == WAIT_OBJECT_0 && GetExitCodeThread(closing, &closed)
+                    && closed == 1
+            );
+
             if (closing)
             {
                 CloseHandle(closing);
             }
+
             requests.unlock(first, 0x100);
             second = open(OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
         }
@@ -905,36 +1144,76 @@ namespace
         // An overlapped open: what the file system answers at once, and a lock that has to wait.
         {
             io_status at_once{};
-            expect("a free range is not locked at once", requests.lock(overlapped, 0x800, true, &at_once, event) == 0 && at_once.is(0));
+
+            expect(
+                "a free range is not locked at once",
+                requests.lock(overlapped, 0x800, true, &at_once, event) == 0 && at_once.is(0)
+            );
+
             expect("the event of a lock that is granted at once is not set", is_set(event));
             ResetEvent(event);
             requests.lock(first, 0x400, false);
+
             io_status refused{};
-            expect("a lock that must not wait is not refused", requests.lock(overlapped, 0x400, false, &refused, event) == not_granted);
-            expect("a refused lock leaves no status or does not set its event", refused.is(not_granted) && is_set(event));
+
+            expect(
+                "a lock that must not wait is not refused",
+                requests.lock(overlapped, 0x400, false, &refused, event) == not_granted
+            );
+
+            expect(
+                "a refused lock leaves no status or does not set its event", refused.is(not_granted) && is_set(event)
+            );
+
             requests.unlock(overlapped, 0x800);
 
             SetEvent(event);
+
             io_status block{};
-            expect("a lock that has to wait is not pending", requests.lock(overlapped, 0x400, true, &block, event) == pending);
-            expect("a pending lock touches its status block or leaves its event set",
-                   block.is(lock_requests::untouched, lock_requests::untouched) && !is_set(event));
+
+            expect(
+                "a lock that has to wait is not pending",
+                requests.lock(overlapped, 0x400, true, &block, event) == pending
+            );
+
+            expect(
+                "a pending lock touches its status block or leaves its event set",
+                block.is(lock_requests::untouched, lock_requests::untouched) && !is_set(event)
+            );
+
             io_status other{};
             io_status answer{};
-            expect("an overlapped request is cancelled for another status block",
-                   static_cast<ULONG>(requests.cancel_io_file_ex(overlapped, &other, &answer)) == not_found);
+
+            expect(
+                "an overlapped request is cancelled for another status block",
+                static_cast<ULONG>(requests.cancel_io_file_ex(overlapped, &other, &answer)) == not_found
+            );
+
             answer = {};
-            expect("an overlapped request is not found by its status block",
-                   static_cast<ULONG>(requests.cancel_io_file_ex(overlapped, &block, &answer)) == 0 && answer.is(0));
+
+            expect(
+                "an overlapped request is not found by its status block",
+                static_cast<ULONG>(requests.cancel_io_file_ex(overlapped, &block, &answer)) == 0 && answer.is(0)
+            );
+
             expect("a cancelled overlapped request does not tell", is_set(event, 2000) && block.is(cancelled));
             answer = {};
-            expect("a cancelled request is found again",
-                   static_cast<ULONG>(requests.cancel_io_file_ex(overlapped, &block, &answer)) == not_found && answer.is(not_found));
+
+            expect(
+                "a cancelled request is found again",
+                static_cast<ULONG>(requests.cancel_io_file_ex(overlapped, &block, &answer)) == not_found
+                    && answer.is(not_found)
+            );
 
             // The range is let go while the request waits.
             block = {};
             ResetEvent(event);
-            expect("a second lock that has to wait is not pending", requests.lock(overlapped, 0x400, true, &block, event) == pending);
+
+            expect(
+                "a second lock that has to wait is not pending",
+                requests.lock(overlapped, 0x400, true, &block, event) == pending
+            );
+
             expect("the range is not unlocked", requests.unlock(first, 0x400) == 0);
             expect("a request whose range is free is not granted", is_set(event, 2000) && block.is(0));
             expect("the granted request does not hold the range", requests.lock(first, 0x400, false) == not_granted);
@@ -944,10 +1223,19 @@ namespace
             requests.lock(first, 0x400, false);
             block = {};
             ResetEvent(event);
-            expect("a third lock that has to wait is not pending", requests.lock(overlapped, 0x400, true, &block, event) == pending);
+
+            expect(
+                "a third lock that has to wait is not pending",
+                requests.lock(overlapped, 0x400, true, &block, event) == pending
+            );
+
             answer = {};
-            expect("NtCancelIoFile by the thread that asked fails",
-                   static_cast<ULONG>(requests.cancel_io_file(overlapped, &answer)) == 0 && answer.is(0));
+
+            expect(
+                "NtCancelIoFile by the thread that asked fails",
+                static_cast<ULONG>(requests.cancel_io_file(overlapped, &answer)) == 0 && answer.is(0)
+            );
+
             expect("NtCancelIoFile leaves the thread's own request", is_set(event, 2000) && block.is(cancelled));
 
             // Without an event of its own the request has the file handle signaled when it is over.
@@ -955,27 +1243,53 @@ namespace
             expect("a lock without an event is not pending", requests.lock(overlapped, 0x400, true, &block) == pending);
             expect("the handle of a request that waits is signaled", !is_set(overlapped));
             answer = {};
-            expect("NtCancelIoFile fails for a request without an event",
-                   static_cast<ULONG>(requests.cancel_io_file(overlapped, &answer)) == 0 && answer.is(0));
-            expect("the handle is not signaled when its request is over", is_set(overlapped, 2000) && block.is(cancelled));
+
+            expect(
+                "NtCancelIoFile fails for a request without an event",
+                static_cast<ULONG>(requests.cancel_io_file(overlapped, &answer)) == 0 && answer.is(0)
+            );
+
+            expect(
+                "the handle is not signaled when its request is over", is_set(overlapped, 2000) && block.is(cancelled)
+            );
 
             // The handle is closed while its request waits.
             block = {};
             ResetEvent(event);
-            expect("a fourth lock that has to wait is not pending", requests.lock(overlapped, 0x400, true, &block, event) == pending);
+
+            expect(
+                "a fourth lock that has to wait is not pending",
+                requests.lock(overlapped, 0x400, true, &block, event) == pending
+            );
+
             CloseHandle(overlapped);
-            expect("a request whose handle is closed does not end as not locked", is_set(event, 2000) && block.is(not_locked));
+
+            expect(
+                "a request whose handle is closed does not end as not locked",
+                is_set(event, 2000) && block.is(not_locked)
+            );
+
             overlapped = open(OPEN_EXISTING, FILE_FLAG_OVERLAPPED);
 
             // A thread ends while its request waits.
             ResetEvent(event);
+
             lock_waiter from_thread{.requests = &requests, .file = overlapped, .offset = 0x400, .event = event};
             from_thread.thread = CreateThread(nullptr, 0, lock_waiter::run, &from_thread, 0, nullptr);
             expect("the thread of a pending request does not end", from_thread.ends() && from_thread.status == pending);
-            expect("the request of a thread that ended is not cancelled", is_set(event, 2000) && from_thread.block.is(cancelled));
+
+            expect(
+                "the request of a thread that ended is not cancelled",
+                is_set(event, 2000) && from_thread.block.is(cancelled)
+            );
+
             answer = {};
-            expect("the request of a thread that ended is still there",
-                   static_cast<ULONG>(requests.cancel_io_file_ex(overlapped, nullptr, &answer)) == not_found);
+
+            expect(
+                "the request of a thread that ended is still there",
+                static_cast<ULONG>(requests.cancel_io_file_ex(overlapped, nullptr, &answer)) == not_found
+            );
+
             requests.unlock(first, 0x400);
         }
 
@@ -983,7 +1297,9 @@ namespace
         CloseHandle(first);
         CloseHandle(second);
         CloseHandle(overlapped);
+
         expect("the file is not deleted", DeleteFileW(filename.c_str()) != FALSE);
+
         return ok;
     }
 
@@ -994,8 +1310,16 @@ namespace
 
         const auto cleanup_file = sogen::utils::finally([&] { DeleteFileW(filename.c_str()); });
 
-        HANDLE first = CreateFileW(filename.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                   nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE first = CreateFileW(
+            filename.c_str(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr
+        );
+
         if (first == INVALID_HANDLE_VALUE)
         {
             puts("Failed to create first lock handle");
@@ -1011,6 +1335,7 @@ namespace
 
         OVERLAPPED first_lock{};
         first_lock.Offset = pending_byte;
+
         if (!LockFileEx(first, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &first_lock))
         {
             puts("Failed to acquire first file lock");
@@ -1025,6 +1350,7 @@ namespace
 
         OVERLAPPED second_lock{};
         second_lock.Offset = pending_byte + 1;
+
         if (!LockFileEx(first, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &second_lock))
         {
             puts("Failed to reacquire file lock");
@@ -1041,8 +1367,15 @@ namespace
         constexpr DWORD negative_length_high = 0xFFFFFFFFUL;
 
         OVERLAPPED negative_lock{};
-        if (!LockFileEx(first, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, negative_length_low, negative_length_high,
-                        &negative_lock))
+
+        if (!LockFileEx(
+                first,
+                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                0,
+                negative_length_low,
+                negative_length_high,
+                &negative_lock
+            ))
         {
             puts("Failed to acquire negative-length file lock");
             return false;
@@ -1062,6 +1395,7 @@ namespace
         std::error_code ec{};
 
         const auto current_dir = std::filesystem::current_path(ec);
+
         if (ec)
         {
             puts("Failed to get current path");
@@ -1078,6 +1412,7 @@ namespace
         }
 
         const auto new_current_dir = std::filesystem::current_path();
+
         if (sys32 != new_current_dir)
         {
             puts("Updated directory is wrong!");
@@ -1091,6 +1426,7 @@ namespace
         }
 
         current_path(current_dir);
+
         return std::filesystem::current_path() == current_dir;
     }
 
@@ -1101,6 +1437,7 @@ namespace
         for (auto i : std::filesystem::directory_iterator(R"(C:\Windows\System32\)"))
         {
             ++count;
+
             if (count > 30)
             {
                 return true;
@@ -1113,6 +1450,7 @@ namespace
     std::optional<std::string> read_registry_string(const HKEY root, const char* path, const char* value)
     {
         HKEY key{};
+
         if (RegOpenKeyExA(root, path, 0, KEY_READ, &key) != ERROR_SUCCESS)
         {
             return std::nullopt;
@@ -1120,7 +1458,10 @@ namespace
 
         std::array<char, MAX_PATH> data{};
         auto length = static_cast<DWORD>(data.size());
-        const auto res = RegQueryValueExA(key, value, nullptr, nullptr, reinterpret_cast<uint8_t*>(data.data()), &length);
+
+        const auto res = RegQueryValueExA(
+            key, value, nullptr, nullptr, reinterpret_cast<uint8_t*>(data.data()), &length
+        );
 
         if (RegCloseKey(key) != ERROR_SUCCESS)
         {
@@ -1143,6 +1484,7 @@ namespace
     std::optional<std::vector<std::string>> get_all_registry_keys(const HKEY root, const char* path)
     {
         HKEY key{};
+
         if (RegOpenKeyExA(root, path, 0, KEY_READ | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
         {
             return std::nullopt;
@@ -1154,7 +1496,11 @@ namespace
         for (DWORD i = 0;; ++i)
         {
             auto name_buffer_len = static_cast<DWORD>(name_buffer.size());
-            const LSTATUS status = RegEnumKeyExA(key, i, name_buffer.data(), &name_buffer_len, nullptr, nullptr, nullptr, nullptr);
+
+            const LSTATUS status = RegEnumKeyExA(
+                key, i, name_buffer.data(), &name_buffer_len, nullptr, nullptr, nullptr, nullptr
+            );
+
             if (status == ERROR_SUCCESS)
             {
                 keys.emplace_back(name_buffer.data(), name_buffer_len);
@@ -1187,6 +1533,7 @@ namespace
     std::optional<std::vector<std::string>> get_all_registry_values(const HKEY root, const char* path)
     {
         HKEY key{};
+
         if (RegOpenKeyExA(root, path, 0, KEY_READ | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
         {
             return std::nullopt;
@@ -1198,7 +1545,11 @@ namespace
         for (DWORD i = 0;; ++i)
         {
             auto name_buffer_len = static_cast<DWORD>(name_buffer.size());
-            const auto status = RegEnumValueA(key, i, name_buffer.data(), &name_buffer_len, nullptr, nullptr, nullptr, nullptr);
+
+            const auto status = RegEnumValueA(
+                key, i, name_buffer.data(), &name_buffer_len, nullptr, nullptr, nullptr, nullptr
+            );
+
             if (status == ERROR_SUCCESS)
             {
                 values.emplace_back(name_buffer.data(), name_buffer_len);
@@ -1237,8 +1588,10 @@ namespace
 #endif
 
         // Basic Reading Test
-        const auto prog_files_dir =
-            read_registry_string(HKEY_LOCAL_MACHINE, R"(SOFTWARE\Microsoft\Windows\CurrentVersion)", "ProgramFilesDir");
+        const auto prog_files_dir = read_registry_string(
+            HKEY_LOCAL_MACHINE, R"(SOFTWARE\Microsoft\Windows\CurrentVersion)", "ProgramFilesDir"
+        );
+
         if (!prog_files_dir || *prog_files_dir != progDir)
         {
             return false;
@@ -1246,20 +1599,28 @@ namespace
 
         // WOW64 Redirection Test
         const auto pst_display = read_registry_string(
-            HKEY_LOCAL_MACHINE, R"(SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Time Zones\Pacific Standard Time)", "Display");
+            HKEY_LOCAL_MACHINE,
+            R"(SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Time Zones\Pacific Standard Time)",
+            "Display"
+        );
+
         if (!pst_display || pst_display->empty())
         {
             return false;
         }
 
         // Key Sub-keys Enumeration Test
-        const auto subkeys_opt = get_all_registry_keys(HKEY_LOCAL_MACHINE, R"(SOFTWARE\Microsoft\Windows NT\CurrentVersion)");
+        const auto subkeys_opt = get_all_registry_keys(
+            HKEY_LOCAL_MACHINE, R"(SOFTWARE\Microsoft\Windows NT\CurrentVersion)"
+        );
+
         if (!subkeys_opt)
         {
             return false;
         }
 
         bool found_fonts = false;
+
         for (const auto& key_name : *subkeys_opt)
         {
             if (key_name == "Fonts")
@@ -1270,6 +1631,7 @@ namespace
         }
 
         (void)found_fonts;
+
 #ifdef _WIN64
         if (!found_fonts)
         {
@@ -1278,13 +1640,17 @@ namespace
 #endif
 
         // Key Values Enumeration Test
-        const auto values_opt = get_all_registry_values(HKEY_LOCAL_MACHINE, R"(SOFTWARE\Microsoft\Windows NT\CurrentVersion)");
+        const auto values_opt = get_all_registry_values(
+            HKEY_LOCAL_MACHINE, R"(SOFTWARE\Microsoft\Windows NT\CurrentVersion)"
+        );
+
         if (!values_opt)
         {
             return false;
         }
 
         bool found_product_name = false;
+
         for (const auto& val_name : *values_opt)
         {
             if (val_name == "ProductName")
@@ -1293,6 +1659,7 @@ namespace
                 break;
             }
         }
+
         if (!found_product_name)
         {
             return false;
@@ -1304,10 +1671,12 @@ namespace
     bool test_system_info()
     {
         std::array<char, MAX_PATH> sys_dir{};
+
         if (GetSystemDirectoryA(sys_dir.data(), static_cast<DWORD>(sys_dir.size())) == 0)
         {
             return false;
         }
+
         if (strlen(sys_dir.data()) != 19)
         {
             return false;
@@ -1315,9 +1684,10 @@ namespace
 
         SYSTEM_INFO native_info{};
         GetNativeSystemInfo(&native_info);
+
 #if defined(_M_ARM64)
-        if (native_info.wProcessorArchitecture != PROCESSOR_ARCHITECTURE_ARM64 ||
-            !IsProcessorFeaturePresent(PF_ARM_V8_INSTRUCTIONS_AVAILABLE))
+        if (native_info.wProcessorArchitecture != PROCESSOR_ARCHITECTURE_ARM64
+            || !IsProcessorFeaturePresent(PF_ARM_V8_INSTRUCTIONS_AVAILABLE))
         {
             return false;
         }
@@ -1352,7 +1722,8 @@ namespace
             return false;
         }
 
-        if (mi.rcMonitor.left != 0 || mi.rcMonitor.top != 0 || mi.rcMonitor.right != 1920 || mi.rcMonitor.bottom != 1080)
+        if (mi.rcMonitor.left != 0 || mi.rcMonitor.top != 0 || mi.rcMonitor.right != 1920
+            || mi.rcMonitor.bottom != 1080)
         {
             return false;
         }
@@ -1369,6 +1740,7 @@ namespace
     {
         const POINT pt = {0, 0};
         auto* const hMonitor = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+
         if (!hMonitor)
         {
             return false;
@@ -1418,6 +1790,7 @@ namespace
     bool test_user_callback()
     {
         bool valid = false;
+
         if (!EnumDisplayMonitors(nullptr, nullptr, monitor_enum_proc, reinterpret_cast<LPARAM>(&valid)))
         {
             return false;
@@ -1436,29 +1809,31 @@ namespace
             return false;
         }
 
-        if (current_dtzi.Bias != -60 || current_dtzi.StandardBias != 0 || current_dtzi.DaylightBias != -60 ||
-            current_dtzi.DynamicDaylightTimeDisabled != FALSE)
+        if (current_dtzi.Bias != -60 || current_dtzi.StandardBias != 0 || current_dtzi.DaylightBias != -60
+            || current_dtzi.DynamicDaylightTimeDisabled != FALSE)
         {
             return false;
         }
 
-        if (wcscmp(current_dtzi.StandardName, L"W. Europe Standard Time") != 0 ||
-            wcscmp(current_dtzi.DaylightName, L"W. Europe Daylight Time") != 0 ||
-            wcscmp(current_dtzi.TimeZoneKeyName, L"W. Europe Standard Time") != 0)
+        if (wcscmp(current_dtzi.StandardName, L"W. Europe Standard Time") != 0
+            || wcscmp(current_dtzi.DaylightName, L"W. Europe Daylight Time") != 0
+            || wcscmp(current_dtzi.TimeZoneKeyName, L"W. Europe Standard Time") != 0)
         {
             return false;
         }
 
-        if (current_dtzi.StandardDate.wYear != 0 || current_dtzi.StandardDate.wMonth != 10 || current_dtzi.StandardDate.wDayOfWeek != 0 ||
-            current_dtzi.StandardDate.wDay != 5 || current_dtzi.StandardDate.wHour != 3 || current_dtzi.StandardDate.wMinute != 0 ||
-            current_dtzi.StandardDate.wSecond != 0 || current_dtzi.StandardDate.wMilliseconds != 0)
+        if (current_dtzi.StandardDate.wYear != 0 || current_dtzi.StandardDate.wMonth != 10
+            || current_dtzi.StandardDate.wDayOfWeek != 0 || current_dtzi.StandardDate.wDay != 5
+            || current_dtzi.StandardDate.wHour != 3 || current_dtzi.StandardDate.wMinute != 0
+            || current_dtzi.StandardDate.wSecond != 0 || current_dtzi.StandardDate.wMilliseconds != 0)
         {
             return false;
         }
 
-        if (current_dtzi.DaylightDate.wYear != 0 || current_dtzi.DaylightDate.wMonth != 3 || current_dtzi.DaylightDate.wDayOfWeek != 0 ||
-            current_dtzi.DaylightDate.wDay != 5 || current_dtzi.DaylightDate.wHour != 2 || current_dtzi.DaylightDate.wMinute != 0 ||
-            current_dtzi.DaylightDate.wSecond != 0 || current_dtzi.DaylightDate.wMilliseconds != 0)
+        if (current_dtzi.DaylightDate.wYear != 0 || current_dtzi.DaylightDate.wMonth != 3
+            || current_dtzi.DaylightDate.wDayOfWeek != 0 || current_dtzi.DaylightDate.wDay != 5
+            || current_dtzi.DaylightDate.wHour != 2 || current_dtzi.DaylightDate.wMinute != 0
+            || current_dtzi.DaylightDate.wSecond != 0 || current_dtzi.DaylightDate.wMilliseconds != 0)
         {
             return false;
         }
@@ -1492,6 +1867,7 @@ namespace
         wsa_initializer()
         {
             WSADATA wsa_data;
+
             if (WSAStartup(MAKEWORD(2, 2), &wsa_data))
             {
                 throw std::runtime_error("Unable to initialize WSA");
@@ -1511,6 +1887,7 @@ namespace
 
         PDNS_RECORDA records = nullptr;
         const auto query_status = DnsQuery_A(hostname, DNS_TYPE_A, DNS_QUERY_STANDARD, nullptr, &records, nullptr);
+
         if (query_status != ERROR_SUCCESS)
         {
             printf("DnsQuery_A failed: %ld\n", query_status);
@@ -1525,6 +1902,7 @@ namespace
         });
 
         auto has_ipv4_record = false;
+
         for (auto* current = records; current != nullptr; current = current->pNext)
         {
             if (current->wType == DNS_TYPE_A)
@@ -1547,6 +1925,7 @@ namespace
 
         addrinfo* results = nullptr;
         const auto resolve_status = getaddrinfo(hostname, "80", &hints, &results);
+
         if (resolve_status != 0)
         {
             puts("getaddrinfo failed");
@@ -1569,6 +1948,7 @@ namespace
         }
 
         puts("getaddrinfo returned no usable addresses");
+
         return false;
     }
 
@@ -1579,6 +1959,7 @@ namespace
 
         const auto sender = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         const auto receiver = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+
         if (sender == INVALID_SOCKET || receiver == INVALID_SOCKET)
         {
             puts("Socket creation failed");
@@ -1596,8 +1977,14 @@ namespace
             return false;
         }
 
-        const auto sent_bytes = sendto(sender, send_data.data(), static_cast<int>(send_data.size()), 0,
-                                       reinterpret_cast<sockaddr*>(&destination), sizeof(destination));
+        const auto sent_bytes = sendto(
+            sender,
+            send_data.data(),
+            static_cast<int>(send_data.size()),
+            0,
+            reinterpret_cast<sockaddr*>(&destination),
+            sizeof(destination)
+        );
 
         if (static_cast<size_t>(sent_bytes) != send_data.size())
         {
@@ -1609,8 +1996,15 @@ namespace
         sockaddr_in sender_addr{};
         int sender_length = sizeof(sender_addr);
 
-        const auto len = recvfrom(receiver, buffer.data(), static_cast<int>(buffer.size()), 0, reinterpret_cast<sockaddr*>(&sender_addr),
-                                  &sender_length);
+        const auto len = recvfrom(
+            receiver,
+            buffer.data(),
+            static_cast<int>(buffer.size()),
+            0,
+            reinterpret_cast<sockaddr*>(&sender_addr),
+            &sender_length
+        );
+
         const auto ulen = static_cast<size_t>(len);
 
         if (ulen != send_data.size())
@@ -1686,6 +2080,7 @@ namespace
     bool test_illegal_instruction_exception()
     {
         auto* const address = VirtualAlloc(nullptr, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+
         if (!address)
         {
             return false;
@@ -1693,6 +2088,7 @@ namespace
 
 #if defined(_M_ARM64)
         constexpr uint32_t undefined_instruction = 0x00000000; // udf #0
+
         memcpy(address, &undefined_instruction, sizeof(undefined_instruction));
         FlushInstructionCache(GetCurrentProcess(), address, sizeof(undefined_instruction));
 #else
@@ -1750,7 +2146,10 @@ namespace
 
         // Allocate a guarded memory region with the length of the system page
         // size.
-        auto* addr = static_cast<LPBYTE>(VirtualAlloc(nullptr, sys_info.dwPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD));
+        auto* addr = static_cast<LPBYTE>(
+            VirtualAlloc(nullptr, sys_info.dwPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD)
+        );
+
         if (addr == nullptr)
         {
             puts("Failed to allocate guard page");
@@ -1806,10 +2205,12 @@ namespace
     bool test_divide_by_zero_exception()
     {
         static volatile int zero = 0;
+
         __try
         {
             volatile int result = 10 / zero;
             (void)result;
+
             return false;
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
@@ -1823,7 +2224,9 @@ namespace
     bool test_debug_print()
     {
         using dbg_print_t = ULONG(__cdecl*)(PCSTR format, ...);
+
         const auto dbg_print = reinterpret_cast<dbg_print_t>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "DbgPrint"));
+
         if (!dbg_print)
         {
             return false;
@@ -1859,21 +2262,21 @@ namespace
 
     bool test_native_exceptions()
     {
-        return test_access_violation_exception()       //
-               && test_illegal_instruction_exception() //
-               && test_unhandled_exception()           //
+        return test_access_violation_exception()    //
+            && test_illegal_instruction_exception() //
+            && test_unhandled_exception()           //
 #if defined(_M_ARM64)
-               && test_divide_by_zero_exception() //
+            && test_divide_by_zero_exception() //
 #endif
 #ifdef _WIN64
-               && test_debug_print() //
+            && test_debug_print() //
 #endif
 #if defined(_M_ARM64)
-               && test_brk_exception<0xF001>(STATUS_ASSERTION_FAILURE)   //
-               && test_brk_exception<0x1234>(STATUS_ILLEGAL_INSTRUCTION) //
+            && test_brk_exception<0xF001>(STATUS_ASSERTION_FAILURE)   //
+            && test_brk_exception<0x1234>(STATUS_ILLEGAL_INSTRUCTION) //
 #endif
 #ifdef _WIN64
-               && test_guard_page_exception();
+            && test_guard_page_exception();
 #else
             ;
 #endif
@@ -1884,6 +2287,7 @@ namespace
     thread_local bool single_step_cleared = false;
     thread_local int single_step_count = 0;
     thread_local DWORD64 single_step_pc = 0;
+
     constexpr DWORD SOFTWARE_STEP_MASK = 0x200000;
 
     LONG NTAPI single_step_handler(PEXCEPTION_POINTERS exception_info)
@@ -1893,6 +2297,7 @@ namespace
             ++single_step_count;
             single_step_cleared = (exception_info->ContextRecord->Cpsr & SOFTWARE_STEP_MASK) == 0;
             single_step_pc = exception_info->ContextRecord->Pc;
+
             return EXCEPTION_CONTINUE_EXECUTION;
         }
 
@@ -1903,7 +2308,11 @@ namespace
     {
         // ARM64 has no trap flag; a continued context with PSTATE.SS set steps exactly one instruction.
         using nt_continue_t = NTSTATUS(NTAPI*)(PCONTEXT, BOOLEAN);
-        const auto nt_continue = reinterpret_cast<nt_continue_t>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtContinue"));
+
+        const auto nt_continue = reinterpret_cast<nt_continue_t>(
+            GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtContinue")
+        );
+
         if (!nt_continue)
         {
             return false;
@@ -1914,6 +2323,7 @@ namespace
         single_step_pc = 0;
 
         PVOID veh_handle = AddVectoredExceptionHandler(1, single_step_handler);
+
         if (!veh_handle)
         {
             return false;
@@ -1921,7 +2331,9 @@ namespace
 
         CONTEXT context{};
         volatile bool resumed = false;
+
         RtlCaptureContext(&context);
+
         if (!resumed)
         {
             resumed = true;
@@ -1935,6 +2347,7 @@ namespace
     }
 #else
     thread_local bool trap_flag_cleared = false;
+
     constexpr DWORD TRAP_FLAG_MASK = 0x100;
 
     LONG NTAPI single_step_handler(PEXCEPTION_POINTERS exception_info)
@@ -1943,6 +2356,7 @@ namespace
         {
             PCONTEXT context = exception_info->ContextRecord;
             trap_flag_cleared = (context->EFlags & TRAP_FLAG_MASK) == 0;
+
             return EXCEPTION_CONTINUE_EXECUTION;
         }
 
@@ -1954,6 +2368,7 @@ namespace
         trap_flag_cleared = false;
 
         PVOID veh_handle = AddVectoredExceptionHandler(1, single_step_handler);
+
         if (!veh_handle)
         {
             return false;
@@ -1988,6 +2403,7 @@ namespace
 
         std::array<wchar_t, 0x100> buffer{};
         auto size = static_cast<DWORD>(buffer.size() / 2);
+
         if (!GetComputerNameExW(ComputerNameNetBIOS, buffer.data(), &size))
         {
             return false;
@@ -1995,12 +2411,14 @@ namespace
 
         PWSTR path{};
         const auto hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &path);
+
         if (FAILED(hr))
         {
             return false;
         }
 
         CoTaskMemFree(path);
+
         return true;
     }
 
@@ -2023,6 +2441,7 @@ namespace
         }
 
         SleepEx(1, TRUE);
+
         return executions == 2;
     }
 
@@ -2035,6 +2454,7 @@ namespace
         };
 
         const auto event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
         if (!event)
         {
             return false;
@@ -2049,10 +2469,14 @@ namespace
         }
 
         using nt_wait_for_single_object = LONG(NTAPI*)(HANDLE, BOOLEAN, PLARGE_INTEGER);
-        const auto nt_wait =
-            std::bit_cast<nt_wait_for_single_object>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtWaitForSingleObject"));
+
+        const auto nt_wait = std::bit_cast<nt_wait_for_single_object>(
+            GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtWaitForSingleObject")
+        );
+
         FILETIME now{};
         GetSystemTimeAsFileTime(&now);
+
         LARGE_INTEGER expired{};
         expired.LowPart = now.dwLowDateTime;
         expired.HighPart = static_cast<LONG>(now.dwHighDateTime);
@@ -2068,6 +2492,7 @@ namespace
         SetEvent(event);
 
         const auto signaled = WaitForSingleObjectEx(event, 0, FALSE) == WAIT_OBJECT_0;
+
         SleepEx(1, TRUE);
         CloseHandle(event);
 
@@ -2109,8 +2534,10 @@ namespace
             constexpr LONG expected_client_width = 321;
 
             RECT adjusted_rect{0, 0, expected_client_width, expected_client_height};
+
             const BOOL adjusted = test.ex_style ? AdjustWindowRectEx(&adjusted_rect, test.style, FALSE, test.ex_style)
                                                 : AdjustWindowRect(&adjusted_rect, test.style, FALSE);
+
             if (!adjusted)
             {
                 puts("Failed to calculate nonclient insets");
@@ -2120,8 +2547,21 @@ namespace
             const auto adjusted_width = adjusted_rect.right - adjusted_rect.left;
             const auto adjusted_height = adjusted_rect.bottom - adjusted_rect.top;
 
-            const HWND hwnd = CreateWindowExA(test.ex_style, wc.lpszClassName, nullptr, test.style, 0, 0, adjusted_width, adjusted_height,
-                                              nullptr, nullptr, wc.hInstance, nullptr);
+            const HWND hwnd = CreateWindowExA(
+                test.ex_style,
+                wc.lpszClassName,
+                nullptr,
+                test.style,
+                0,
+                0,
+                adjusted_width,
+                adjusted_height,
+                nullptr,
+                nullptr,
+                wc.hInstance,
+                nullptr
+            );
+
             if (!hwnd)
             {
                 puts("Failed to create test window");
@@ -2132,6 +2572,7 @@ namespace
 
             RECT window_rect{};
             RECT client_rect{};
+
             if (!GetWindowRect(hwnd, &window_rect) || !GetClientRect(hwnd, &client_rect))
             {
                 return false;
@@ -2161,6 +2602,7 @@ namespace
     bool test_desktop_window_text()
     {
         auto* const desktop = GetDesktopWindow();
+
         if (desktop == nullptr)
         {
             return false;
@@ -2169,8 +2611,8 @@ namespace
         std::array<char, 32> text{};
         text.fill('x');
 
-        return GetWindowTextA(desktop, text.data(), static_cast<int>(text.size())) == 0 && text.front() == '\0' &&
-               GetWindowTextLengthA(desktop) == 0;
+        return GetWindowTextA(desktop, text.data(), static_cast<int>(text.size())) == 0 && text.front() == '\0'
+            && GetWindowTextLengthA(desktop) == 0;
     }
 
     bool test_message_queue()
@@ -2183,10 +2625,12 @@ namespace
         wc.cbSize = sizeof(wc);
         wc.lpszClassName = "TestMsgQueueClass";
         wc.hInstance = GetModuleHandleA(nullptr);
+
         wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
             if (msg == WM_CREATE)
             {
                 auto* const cs = reinterpret_cast<CREATESTRUCTA*>(lp);
+
                 if (cs->lpCreateParams == reinterpret_cast<void*>(0x1337))
                 {
                     wnd_proc_num += 1;
@@ -2203,6 +2647,7 @@ namespace
             else if (msg == WM_CLOSE)
             {
                 wnd_proc_num += 1;
+
                 if (wnd_proc_num == 2)
                 {
                     return 0;
@@ -2213,6 +2658,7 @@ namespace
                 ++destroy_count;
                 PostQuitMessage(42);
             }
+
             return DefWindowProcA(hwnd, msg, wp, lp);
         };
 
@@ -2224,8 +2670,21 @@ namespace
 
         const auto unregister_class = sogen::utils::finally([&] { UnregisterClassA(wc.lpszClassName, wc.hInstance); });
 
-        HWND hwnd = CreateWindowExA(0, wc.lpszClassName, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance,
-                                    reinterpret_cast<void*>(0x1337));
+        HWND hwnd = CreateWindowExA(
+            0,
+            wc.lpszClassName,
+            nullptr,
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            nullptr,
+            wc.hInstance,
+            reinterpret_cast<void*>(0x1337)
+        );
+
         if (!hwnd || wnd_proc_num != 1)
         {
             puts("Failed to create message window");
@@ -2243,6 +2702,7 @@ namespace
         }
 
         wnd_proc_num = 0;
+
         if (!PostMessageA(hwnd, wnd_msg_id, 123, 456))
         {
             puts("PostMessage failed");
@@ -2250,6 +2710,7 @@ namespace
         }
 
         MSG msg = {};
+
         if (GetMessageA(&msg, hwnd, 0, 0) <= 0)
         {
             puts("GetMessage failed or returned WM_QUIT unexpectedly");
@@ -2272,6 +2733,7 @@ namespace
         }
 
         SendMessageA(hwnd, WM_CLOSE, 0, 0);
+
         if (!IsWindow(hwnd) || destroy_count != 0)
         {
             puts("WndProc unexpectedly destroyed the window on cancelled WM_CLOSE");
@@ -2279,14 +2741,17 @@ namespace
         }
 
         SendMessageA(hwnd, WM_CLOSE, 0, 0);
+
         if (IsWindow(hwnd) || destroy_count != 1)
         {
             puts("DefWindowProc did not destroy the window on WM_CLOSE");
             return false;
         }
+
         hwnd = nullptr;
 
         const BOOL quit_result = GetMessageA(&msg, nullptr, 0, 0);
+
         if (quit_result != 0)
         {
             puts("GetMessage did not return 0 for WM_QUIT");
@@ -2324,7 +2789,9 @@ namespace
         wc.cbSize = sizeof(wc);
         wc.lpszClassName = "TestPaintMsgQueueClass";
         wc.hInstance = GetModuleHandleA(nullptr);
-        wc.lpfnWndProc = [](const HWND hwnd, const UINT message, const WPARAM w_param, const LPARAM l_param) -> LRESULT {
+
+        wc.lpfnWndProc =
+            [](const HWND hwnd, const UINT message, const WPARAM w_param, const LPARAM l_param) -> LRESULT {
             if (active_paint_state && hwnd == active_paint_state->window)
             {
                 if (message == WM_NCPAINT)
@@ -2334,17 +2801,21 @@ namespace
                 else if (message == WM_ERASEBKGND)
                 {
                     ++active_paint_state->erase;
+
                     RECT client_rect{};
                     GetClientRect(hwnd, &client_rect);
                     FillRect(reinterpret_cast<HDC>(w_param), &client_rect, reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1));
+
                     return TRUE;
                 }
                 else if (message == WM_PAINT)
                 {
                     ++active_paint_state->paint;
+
                     PAINTSTRUCT paint{};
                     BeginPaint(hwnd, &paint);
                     EndPaint(hwnd, &paint);
+
                     return 0;
                 }
             }
@@ -2360,8 +2831,10 @@ namespace
 
         const auto unregister_class = sogen::utils::finally([&] { UnregisterClassA(wc.lpszClassName, wc.hInstance); });
 
-        const HWND hwnd =
-            CreateWindowExA(0, wc.lpszClassName, nullptr, WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, nullptr, nullptr, wc.hInstance, nullptr);
+        const HWND hwnd = CreateWindowExA(
+            0, wc.lpszClassName, nullptr, WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, nullptr, nullptr, wc.hInstance, nullptr
+        );
+
         if (!hwnd)
         {
             puts("Failed to create paint window");
@@ -2372,21 +2845,25 @@ namespace
 
         paint_state state{.window = hwnd};
         active_paint_state = &state;
+
         const auto clear_paint_state = sogen::utils::finally([&] { active_paint_state = nullptr; });
 
         ShowWindow(hwnd, SW_SHOWDEFAULT);
 
         RECT update_rect{};
+
         if (state.ncpaint != 1 || state.erase != 1)
         {
             puts("ShowWindow did not synthesize nonclient and background paint");
             return false;
         }
+
         if (state.paint != 0 || !GetUpdateRect(hwnd, &update_rect, FALSE))
         {
             puts("ShowWindow background paint unexpectedly validated the window");
             return false;
         }
+
         if (!UpdateWindow(hwnd) || state.paint != 1 || GetUpdateRect(hwnd, &update_rect, FALSE))
         {
             puts("UpdateWindow did not paint and validate the window after ShowWindow");
@@ -2397,6 +2874,7 @@ namespace
         ValidateRect(hwnd, nullptr);
 
         MSG msg = {};
+
         while (PeekMessageA(&msg, hwnd, WM_PAINT, WM_PAINT, PM_REMOVE))
         {
             ValidateRect(hwnd, nullptr);
@@ -2455,12 +2933,14 @@ namespace
 
         thread_local test_state* active_state{};
         test_state state{};
+
         active_state = &state;
 
         WNDCLASSEXA wc{};
         wc.cbSize = sizeof(wc);
         wc.lpszClassName = "TestMutMsgQueueClass";
         wc.hInstance = GetModuleHandleA(nullptr);
+
         wc.lpfnWndProc = [](HWND hwnd, const UINT msg, const WPARAM wp, const LPARAM lp) -> LRESULT {
             if (active_state && msg == WM_WINDOWPOSCHANGING && active_state->mutate)
             {
@@ -2470,6 +2950,7 @@ namespace
                 position.cx = 800;
                 position.cy = 600;
                 position.flags &= ~(SWP_NOMOVE | SWP_NOSIZE);
+
                 ++active_state->changing_count;
             }
             else if (active_state && msg == WM_WINDOWPOSCHANGED)
@@ -2494,19 +2975,36 @@ namespace
         }
 
         HWND hwnd{};
+
         const auto cleanup = sogen::utils::finally([&] {
             state.mutate = false;
+
             if (hwnd)
             {
                 DestroyWindow(hwnd);
             }
+
             UnregisterClassA(wc.lpszClassName, wc.hInstance);
             active_state = nullptr;
         });
 
-        hwnd = CreateWindowExA(0, wc.lpszClassName, nullptr, WS_OVERLAPPEDWINDOW | WS_VISIBLE, 10, 20, 320, 240, nullptr, nullptr,
-                               wc.hInstance, nullptr);
+        hwnd = CreateWindowExA(
+            0,
+            wc.lpszClassName,
+            nullptr,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            10,
+            20,
+            320,
+            240,
+            nullptr,
+            nullptr,
+            wc.hInstance,
+            nullptr
+        );
+
         state.mutate = false;
+
         if (!hwnd)
         {
             return false;
@@ -2514,6 +3012,7 @@ namespace
 
         RECT window_rect{};
         RECT client_rect{};
+
         if (!GetWindowRect(hwnd, &window_rect) || !GetClientRect(hwnd, &client_rect))
         {
             return false;
@@ -2524,16 +3023,17 @@ namespace
         const auto client_width = client_rect.right - client_rect.left;
         const auto client_height = client_rect.bottom - client_rect.top;
 
-        return state.changing_count == 2 && state.saw_changed && (state.changed_flags & SWP_SHOWWINDOW) != 0 && state.saw_size &&
-               window_rect.left == -123 && window_rect.top == -456 && window_width == 800 && window_height == 600 &&
-               client_width < window_width && client_height < window_height && state.size_width == client_width &&
-               state.size_height == client_height;
+        return state.changing_count == 2 && state.saw_changed && (state.changed_flags & SWP_SHOWWINDOW) != 0
+            && state.saw_size && window_rect.left == -123 && window_rect.top == -456 && window_width == 800
+            && window_height == 600 && client_width < window_width && client_height < window_height
+            && state.size_width == client_width && state.size_height == client_height;
     }
 
     bool test_private_namespace()
     {
         auto create_boundary_descriptor = [](const wchar_t* name) -> HANDLE {
             auto* hBoundaryDescriptor = CreateBoundaryDescriptorW(name, 0);
+
             if (hBoundaryDescriptor == nullptr)
             {
                 puts("Failed to create boundary descriptor");
@@ -2541,6 +3041,7 @@ namespace
             }
 
             PSID pLocalAdmin{};
+
             if (ConvertStringSidToSidW(L"S-1-1-0", &pLocalAdmin) == FALSE)
             {
                 puts("ConvertStringSidToSid failed");
@@ -2548,6 +3049,7 @@ namespace
             }
 
             auto res = AddSIDToBoundaryDescriptor(&hBoundaryDescriptor, pLocalAdmin);
+
             LocalFree(pLocalAdmin);
 
             if (res == FALSE)
@@ -2581,12 +3083,14 @@ namespace
         });
 
         boundary[0] = create_boundary_descriptor(L"boundary1");
+
         if (boundary[0] == nullptr)
         {
             return false;
         }
 
         ns[0] = CreatePrivateNamespaceW(nullptr, boundary[0], L"ns");
+
         if (ns[0] == nullptr)
         {
             puts("CreatePrivateNamespaceW failed");
@@ -2594,6 +3098,7 @@ namespace
         }
 
         ns[1] = CreatePrivateNamespaceW(nullptr, boundary[0], L"alt_ns");
+
         if (ns[1] != nullptr)
         {
             puts("CreatePrivateNamespaceW did not refuse to associate another prefix with existing namespace");
@@ -2607,12 +3112,14 @@ namespace
         }
 
         boundary[1] = create_boundary_descriptor(L"boundary2");
+
         if (boundary[1] == nullptr)
         {
             return false;
         }
 
         ns[2] = CreatePrivateNamespaceW(nullptr, boundary[1], L"ns");
+
         if (ns[2] != nullptr)
         {
             puts("CreatePrivateNamespaceW did not refuse to create another namespace associated with existing prefix");
@@ -2626,6 +3133,7 @@ namespace
         }
 
         auto* mutex = CreateMutexW(nullptr, FALSE, L"ns\\mutex");
+
         if (mutex == nullptr)
         {
             puts("CreateMutex failed to create mutex in private namespace");
@@ -2635,6 +3143,7 @@ namespace
         CloseHandle(mutex);
 
         ns[3] = OpenPrivateNamespaceW(boundary[0], L"alt_ns");
+
         if (ns[3] == nullptr)
         {
             puts("OpenPrivateNamespaceW failed to open existing namespace and associate it with different prefix");
@@ -2642,9 +3151,13 @@ namespace
         }
 
         ns[4] = OpenPrivateNamespaceW(boundary[0], L"ns");
+
         if (ns[4])
         {
-            puts("OpenPrivateNamespaceW did not refuse to open existing namespace and associate it with existing prefix");
+            puts(
+                "OpenPrivateNamespaceW did not refuse to open existing namespace and associate it with existing prefix"
+            );
+
             return false;
         }
 
@@ -2679,6 +3192,7 @@ namespace
         actctx.lpResourceName = CREATEPROCESS_MANIFEST_RESOURCE_ID;
 
         auto* ctx = CreateActCtxA(&actctx);
+
         if (ctx == INVALID_HANDLE_VALUE)
         {
             printf("CreateActCtxA failed: %lu\n", GetLastError());
@@ -2686,6 +3200,7 @@ namespace
         }
 
         ReleaseActCtx(ctx);
+
         return true;
     }
 
@@ -2700,6 +3215,7 @@ namespace
                 std::this_thread::yield();
             }
         });
+
         dummy.join();
 
         const auto t1 = timeGetTime();
@@ -2710,11 +3226,13 @@ namespace
     bool test_settimer()
     {
         MSG msg = {};
+
         while (PeekMessageA(&msg, nullptr, WM_TIMER, WM_TIMER, PM_REMOVE))
         {
         }
 
         HANDLE dummy_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
         if (!dummy_event)
         {
             puts("CreateEventW failed");
@@ -2724,6 +3242,7 @@ namespace
         const auto cleanup_event = sogen::utils::finally([&] { CloseHandle(dummy_event); });
 
         const UINT_PTR timer_id = SetTimer(nullptr, 0, 10, nullptr);
+
         if (!timer_id)
         {
             puts("SetTimer failed");
@@ -2772,6 +3291,7 @@ namespace
         constexpr auto* name = "sogen-open-named-section";
 
         auto* const creator = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 0x1000, name);
+
         if (!creator)
         {
             puts("CreateFileMappingA failed");
@@ -2779,10 +3299,12 @@ namespace
         }
 
         auto* const opener = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, name);
+
         if (!opener)
         {
             puts("OpenFileMappingA failed");
             CloseHandle(creator);
+
             return false;
         }
 
@@ -2805,53 +3327,85 @@ namespace
         };
 
         using nt_open_section_t = LONG(NTAPI*)(HANDLE*, ACCESS_MASK, object_attributes*);
-        const auto nt_open_section =
-            reinterpret_cast<nt_open_section_t>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtOpenSection")));
+
+        const auto nt_open_section = reinterpret_cast<nt_open_section_t>(
+            reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtOpenSection"))
+        );
+
         const auto open_by_path = [&](const std::wstring& object_path, HANDLE& section) {
-            unicode_string object_name{static_cast<USHORT>(object_path.size() * sizeof(wchar_t)),
-                                       static_cast<USHORT>(object_path.size() * sizeof(wchar_t)), object_path.c_str()};
+            unicode_string object_name{
+                static_cast<USHORT>(object_path.size() * sizeof(wchar_t)),
+                static_cast<USHORT>(object_path.size() * sizeof(wchar_t)),
+                object_path.c_str(),
+            };
+
             constexpr ULONG case_insensitive = 0x40;
-            object_attributes attributes{sizeof(object_attributes), nullptr, &object_name, case_insensitive, nullptr, nullptr};
+
+            object_attributes attributes{
+                sizeof(object_attributes),
+                nullptr,
+                &object_name,
+                case_insensitive,
+                nullptr,
+                nullptr,
+            };
+
             return nt_open_section(&section, SECTION_MAP_READ, &attributes);
         };
 
         DWORD session = 0;
         ProcessIdToSessionId(GetCurrentProcessId(), &session);
-        const auto directory =
-            session ? L"\\Sessions\\" + std::to_wstring(session) + L"\\BaseNamedObjects\\" : std::wstring{L"\\BaseNamedObjects\\"};
+
+        const auto directory = session ? L"\\Sessions\\" + std::to_wstring(session) + L"\\BaseNamedObjects\\"
+                                       : std::wstring{L"\\BaseNamedObjects\\"};
 
         HANDLE by_path{};
         const auto path_status = nt_open_section ? open_by_path(directory + L"sogen-open-named-section", by_path) : -1;
         HANDLE nothing{};
         const auto nothing_status = nt_open_section ? open_by_path(L"\\Device\\sogen-no-such-section", nothing) : -1;
+
         if (by_path)
         {
             CloseHandle(by_path);
         }
+
         if (nothing)
         {
             CloseHandle(nothing);
         }
+
         CloseHandle(creator);
 
         if (path_status != 0)
         {
-            printf("NtOpenSection by the path of the session's named objects: 0x%08lX\n", static_cast<unsigned long>(path_status));
+            printf(
+                "NtOpenSection by the path of the session's named objects: 0x%08lX\n",
+                static_cast<unsigned long>(path_status)
+            );
+
             CloseHandle(opener);
+
             return false;
         }
+
         if (nothing_status != static_cast<LONG>(0xC0000034))
         {
-            printf("NtOpenSection of a path where there is nothing: 0x%08lX\n", static_cast<unsigned long>(nothing_status));
+            printf(
+                "NtOpenSection of a path where there is nothing: 0x%08lX\n", static_cast<unsigned long>(nothing_status)
+            );
+
             CloseHandle(opener);
+
             return false;
         }
 
         auto* const view = MapViewOfFile(opener, FILE_MAP_ALL_ACCESS, 0, 0, 0x1000);
+
         if (!view)
         {
             puts("MapViewOfFile failed");
             CloseHandle(opener);
+
             return false;
         }
 
@@ -2864,8 +3418,11 @@ namespace
     bool test_handle_tag_bits()
     {
         using nt_close_t = LONG(NTAPI*)(HANDLE);
-        const auto nt_close =
-            reinterpret_cast<nt_close_t>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtClose")));
+
+        const auto nt_close = reinterpret_cast<nt_close_t>(
+            reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtClose"))
+        );
+
         if (!nt_close)
         {
             puts("ntdll!NtClose not found");
@@ -2873,12 +3430,15 @@ namespace
         }
 
         const auto open_file = [](const char* path) {
-            return CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            return CreateFileA(
+                path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr
+            );
         };
 
         const auto is_open = [](const HANDLE file) {
             char byte{};
             DWORD read{};
+
             return ReadFile(file, &byte, sizeof(byte), &read, nullptr) != FALSE;
         };
 
@@ -2901,7 +3461,10 @@ namespace
 
             if (status != 0 || !is_open(before) || is_open(target) || !is_open(after))
             {
-                printf("NtClose(%p) with tag %u did not close exactly %p (status 0x%08lX)\n", tagged, tag, target, status);
+                printf(
+                    "NtClose(%p) with tag %u did not close exactly %p (status 0x%08lX)\n", tagged, tag, target, status
+                );
+
                 valid = false;
                 CloseHandle(target);
             }
@@ -2916,19 +3479,25 @@ namespace
     bool test_unicode_case_mapping()
     {
         using rtl_case_unicode_char_t = WCHAR(NTAPI*)(WCHAR);
+
         auto* const ntdll = GetModuleHandleA("ntdll.dll");
-        const auto upcase =
-            reinterpret_cast<rtl_case_unicode_char_t>(reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlUpcaseUnicodeChar")));
-        const auto downcase =
-            reinterpret_cast<rtl_case_unicode_char_t>(reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlDowncaseUnicodeChar")));
+
+        const auto upcase = reinterpret_cast<rtl_case_unicode_char_t>(
+            reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlUpcaseUnicodeChar"))
+        );
+
+        const auto downcase = reinterpret_cast<rtl_case_unicode_char_t>(
+            reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlDowncaseUnicodeChar"))
+        );
+
         if (!upcase || !downcase)
         {
             puts("ntdll case mapping functions not found");
             return false;
         }
 
-        return upcase(L'a') == L'A' && upcase(0x00E4) == 0x00C4 && upcase(0x0430) == 0x0410 && downcase(0x00C4) == 0x00E4 &&
-               downcase(0x0410) == 0x0430;
+        return upcase(L'a') == L'A' && upcase(0x00E4) == 0x00C4 && upcase(0x0430) == 0x0410
+            && downcase(0x00C4) == 0x00E4 && downcase(0x0410) == 0x0430;
     }
 
     bool test_gdi()
@@ -2936,6 +3505,7 @@ namespace
         const wchar_t* cursor_path = L"C:\\Windows\\Cursors\\aero_arrow.cur";
 
         const auto attrs = GetFileAttributesW(cursor_path);
+
         if (attrs == INVALID_FILE_ATTRIBUTES)
         {
             puts("aero_arrow.cur does not exist");
@@ -2949,6 +3519,7 @@ namespace
         }
 
         const HCURSOR cursor = LoadCursorFromFileW(cursor_path);
+
         if (!cursor)
         {
             puts("LoadCursorFromFileW failed to load aero_arrow.cur");
@@ -2956,6 +3527,7 @@ namespace
         }
 
         DestroyCursor(cursor);
+
         return true;
     }
 
@@ -2967,6 +3539,7 @@ namespace
             (void)msg;
             (void)wp;
             (void)lp;
+
             return FALSE;
         }
     }
@@ -2978,8 +3551,14 @@ namespace
             0x64, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         };
 
-        const HWND hwnd = CreateDialogIndirectParamW(GetModuleHandleW(nullptr), reinterpret_cast<const DLGTEMPLATE*>(template_bytes.data()),
-                                                     nullptr, dialog_table_proc, 0);
+        const HWND hwnd = CreateDialogIndirectParamW(
+            GetModuleHandleW(nullptr),
+            reinterpret_cast<const DLGTEMPLATE*>(template_bytes.data()),
+            nullptr,
+            dialog_table_proc,
+            0
+        );
+
         if (!hwnd)
         {
             puts("CreateDialogIndirectParamW failed");
@@ -2987,6 +3566,7 @@ namespace
         }
 
         DestroyWindow(hwnd);
+
         return true;
     }
 
@@ -2994,7 +3574,11 @@ namespace
     {
         std::array<UCHAR, 8192> first{};
         std::array<UCHAR, 8192> second{};
-        const auto status = BCryptGenRandom(nullptr, first.data(), static_cast<ULONG>(first.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+
+        const auto status = BCryptGenRandom(
+            nullptr, first.data(), static_cast<ULONG>(first.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG
+        );
+
         if (!BCRYPT_SUCCESS(status))
         {
             printf("BCryptGenRandom failed: 0x%08lX\n", status);
@@ -3003,14 +3587,18 @@ namespace
 
         BCRYPT_ALG_HANDLE algorithm{};
         const auto open_status = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_RNG_ALGORITHM, nullptr, 0);
+
         if (!BCRYPT_SUCCESS(open_status))
         {
             printf("BCryptOpenAlgorithmProvider(RNG) failed: 0x%08lX\n", open_status);
             return false;
         }
+
         const auto close_algorithm = sogen::utils::finally([&] { BCryptCloseAlgorithmProvider(algorithm, 0); });
         const auto second_status = BCryptGenRandom(algorithm, second.data(), static_cast<ULONG>(second.size()), 0);
-        return BCRYPT_SUCCESS(second_status) && first != second && std::ranges::any_of(first, [](UCHAR value) { return value != 0; });
+
+        return BCRYPT_SUCCESS(second_status) && first != second
+            && std::ranges::any_of(first, [](UCHAR value) { return value != 0; });
     }
 
     bool test_bcrypt_hash()
@@ -3021,13 +3609,36 @@ namespace
             std::vector<UCHAR> digest;
         };
 
-        const std::array<hash_vector, 2> vectors{{
-            {.algorithm = BCRYPT_MD5_ALGORITHM,
-             .digest = {0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0, 0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1, 0x7f, 0x72}},
-            {.algorithm = BCRYPT_SHA256_ALGORITHM,
-             .digest = {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
-                        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad}},
-        }};
+        const std::array<hash_vector, 2> vectors{
+            {
+                {
+                    .algorithm = BCRYPT_MD5_ALGORITHM,
+                    .digest =
+                        {0x90,
+                         0x01,
+                         0x50,
+                         0x98,
+                         0x3c,
+                         0xd2,
+                         0x4f,
+                         0xb0,
+                         0xd6,
+                         0x96,
+                         0x3f,
+                         0x7d,
+                         0x28,
+                         0xe1,
+                         0x7f,
+                         0x72},
+                },
+                {
+                    .algorithm = BCRYPT_SHA256_ALGORITHM,
+                    .digest = {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40,
+                               0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
+                               0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad},
+                },
+            },
+        };
 
         std::array<UCHAR, 3> input{'a', 'b', 'c'};
 
@@ -3035,6 +3646,7 @@ namespace
         {
             BCRYPT_ALG_HANDLE algorithm{};
             const auto open_status = BCryptOpenAlgorithmProvider(&algorithm, vector.algorithm, nullptr, 0);
+
             if (!BCRYPT_SUCCESS(open_status))
             {
                 printf("BCryptOpenAlgorithmProvider(%ls) failed: 0x%08lX\n", vector.algorithm, open_status);
@@ -3044,8 +3656,17 @@ namespace
             const auto close_algorithm = sogen::utils::finally([&] { BCryptCloseAlgorithmProvider(algorithm, 0); });
 
             std::vector<UCHAR> digest(vector.digest.size());
-            const auto hash_status = BCryptHash(algorithm, nullptr, 0, input.data(), static_cast<ULONG>(input.size()), digest.data(),
-                                                static_cast<ULONG>(digest.size()));
+
+            const auto hash_status = BCryptHash(
+                algorithm,
+                nullptr,
+                0,
+                input.data(),
+                static_cast<ULONG>(input.size()),
+                digest.data(),
+                static_cast<ULONG>(digest.size())
+            );
+
             if (!BCRYPT_SUCCESS(hash_status) || digest != vector.digest)
             {
                 printf("BCryptHash(%ls) failed: 0x%08lX\n", vector.algorithm, hash_status);
@@ -3061,12 +3682,15 @@ namespace
         auto roundtrip = [](const std::vector<BYTE>& plain, const std::vector<BYTE>& entropy, const LPCWSTR descr) {
             DATA_BLOB input{};
             BYTE empty{};
+
             input.cbData = static_cast<DWORD>(plain.size());
+
             // crypt32 returns ERROR_INVALID_PARAMETER when pbData is NULL, including cbData == 0.
             input.pbData = plain.empty() ? &empty : const_cast<BYTE*>(plain.data());
 
             DATA_BLOB entropy_blob{};
             DATA_BLOB* entropy_ptr = nullptr;
+
             if (!entropy.empty())
             {
                 entropy_blob.cbData = static_cast<DWORD>(entropy.size());
@@ -3075,7 +3699,10 @@ namespace
             }
 
             DATA_BLOB protected_blob{};
-            if (!CryptProtectData(&input, descr, entropy_ptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &protected_blob))
+
+            if (!CryptProtectData(
+                    &input, descr, entropy_ptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &protected_blob
+                ))
             {
                 printf("CryptProtectData failed: %lu\n", GetLastError());
                 return false;
@@ -3085,8 +3712,16 @@ namespace
 
             LPWSTR out_descr = nullptr;
             DATA_BLOB unprotected{};
-            if (!CryptUnprotectData(&protected_blob, descr ? &out_descr : nullptr, entropy_ptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
-                                    &unprotected))
+
+            if (!CryptUnprotectData(
+                    &protected_blob,
+                    descr ? &out_descr : nullptr,
+                    entropy_ptr,
+                    nullptr,
+                    nullptr,
+                    CRYPTPROTECT_UI_FORBIDDEN,
+                    &unprotected
+                ))
             {
                 printf("CryptUnprotectData failed: %lu\n", GetLastError());
                 return false;
@@ -3183,6 +3818,7 @@ namespace
         const HDC dc = CreateCompatibleDC(nullptr);
         const HBITMAP bitmap = CreateBitmap(width, height, 1, 32, nullptr);
         const HGDIOBJ previous = SelectObject(dc, bitmap);
+
         const auto cleanup = sogen::utils::finally([&] {
             SelectObject(dc, previous);
             DeleteObject(bitmap);
@@ -3190,6 +3826,7 @@ namespace
         });
 
         const auto* bitmap_info = reinterpret_cast<const BITMAPINFO*>(&info);
+
         const auto check = [&](const char* function, const dib& d, const auto& blit) {
             for (int x = 0; x < width; ++x)
             {
@@ -3197,6 +3834,7 @@ namespace
             }
 
             const int copied = blit();
+
             if (copied != height)
             {
                 printf("%s(%ubpp) copied %d scanlines\n", function, d.bpp, copied);
@@ -3207,10 +3845,18 @@ namespace
             {
                 const COLORREF actual = GetPixel(dc, x, 0);
                 const COLORREF expected = palette[d.expected_index[x]];
+
                 if (actual != expected)
                 {
-                    printf("%s(%ubpp) pixel %d is %06lX, expected %06lX\n", function, d.bpp, x, static_cast<unsigned long>(actual),
-                           static_cast<unsigned long>(expected));
+                    printf(
+                        "%s(%ubpp) pixel %d is %06lX, expected %06lX\n",
+                        function,
+                        d.bpp,
+                        x,
+                        static_cast<unsigned long>(actual),
+                        static_cast<unsigned long>(expected)
+                    );
+
                     return false;
                 }
             }
@@ -3223,11 +3869,17 @@ namespace
             info.header.biBitCount = d.bpp;
 
             const bool set_bits_ok = check("SetDIBitsToDevice", d, [&] {
-                return SetDIBitsToDevice(dc, 0, 0, width, height, 0, 0, 0, height, d.bits.data(), bitmap_info, DIB_RGB_COLORS);
+                return SetDIBitsToDevice(
+                    dc, 0, 0, width, height, 0, 0, 0, height, d.bits.data(), bitmap_info, DIB_RGB_COLORS
+                );
             });
+
             const bool stretch_ok = check("StretchDIBits", d, [&] {
-                return StretchDIBits(dc, 0, 0, width, height, 0, 0, width, height, d.bits.data(), bitmap_info, DIB_RGB_COLORS, SRCCOPY);
+                return StretchDIBits(
+                    dc, 0, 0, width, height, 0, 0, width, height, d.bits.data(), bitmap_info, DIB_RGB_COLORS, SRCCOPY
+                );
             });
+
             if (!set_bits_ok || !stretch_ok)
             {
                 return false;

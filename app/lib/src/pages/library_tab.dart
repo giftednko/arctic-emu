@@ -85,8 +85,10 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
 
   Future<void> _download(_Entry entry) async {
     setState(() => _preparing.add(entry.key));
+
     try {
       final owner = entry.owners.length == 1 ? entry.owners.single : await _chooseOwner(entry);
+
       if (owner == null) {
         return;
       }
@@ -95,12 +97,14 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
         owner.game,
         (languages) => _chooseLanguage(owner, languages),
       );
+
       if (chosen == null) {
         return;
       }
 
       final (planned, language) = chosen;
       final metered = await widget.installer.isMetered();
+
       if (metered && !await _confirmMeteredDownload(entry.title, planned.plan.downloadBytes)) {
         return;
       }
@@ -137,11 +141,13 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
     if (languages.isEmpty) {
       throw StoreException('${owner.account.provider.name} lists no language for this game.');
     }
+
     if (languages.length == 1) {
       return languages.single;
     }
 
     final device = Platform.localeName.split('.').first.replaceAll('_', '-');
+
     final preselected = languages.contains(device)
         ? device
         : languages.firstWhere(
@@ -159,9 +165,11 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
     try {
       final metered = await widget.installer.isMetered();
       final remaining = download.total > download.written ? download.total - download.written : 0;
+
       if (metered && !await _confirmMeteredDownload(title, remaining)) {
         return;
       }
+
       await widget.installer.resume(download, allowMetered: metered);
     } catch (error) {
       _showError(error);
@@ -180,6 +188,7 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
         ],
       ),
     );
+
     return confirmed == true;
   }
 
@@ -195,6 +204,7 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
         ],
       ),
     );
+
     if (cancel == true) {
       await widget.installer.cancel(download).catchError(_showError);
     }
@@ -221,6 +231,7 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
 
     if (installed != null) {
       final owner = widget.accounts.ownerOf(installed.source!);
+
       return GameRow(
         art: _art(entry, index),
         title: entry.title,
@@ -231,6 +242,7 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
         trailing: widget.commands.actions(installed),
       );
     }
+
     if (download != null) {
       return GameRow(
         art: _art(entry, index),
@@ -263,6 +275,7 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
     }
 
     final preparing = _preparing.contains(entry.key);
+
     return GameRow(
       art: _art(entry, index),
       title: entry.title,
@@ -290,6 +303,7 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
       listenable: Listenable.merge([widget.accounts, widget.owned]),
       builder: (context, _) {
         final accounts = widget.accounts.signedIn;
+
         if (accounts.isEmpty) {
           return _SignedOut(onSignIn: widget.onSignIn);
         }
@@ -297,15 +311,19 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
         final entries = <String, _Entry>{};
         final failed = <(KnownAccount, Object)>[];
         var refreshing = false;
+
         for (final account in accounts) {
           final AccountGames(:games, :error, refreshing: asking) = widget.owned.of(account);
           refreshing |= asking;
+
           if (games == null) {
             if (error != null) {
               failed.add((account, error));
             }
+
             continue;
           }
+
           for (final game in games) {
             entries
                 .putIfAbsent(
@@ -316,6 +334,7 @@ class _LibraryTabState extends State<LibraryTab> with AutomaticKeepAliveClientMi
                 .add(_Owned(account, game));
           }
         }
+
         if (entries.isEmpty && failed.isEmpty && refreshing) {
           return const Center(child: SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2)));
         }
@@ -459,6 +478,7 @@ class _LoadFailure extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final error = this.error;
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
@@ -488,6 +508,7 @@ class _DownloadStatusLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+
     final text = switch (download.status) {
       DownloadStatus.running when download.total > 0 =>
         '${formatBytes(download.written)} of ${formatBytes(download.total)}',
@@ -574,6 +595,7 @@ String formatBytes(int bytes) {
     value /= 1024;
     unit++;
   }
+
   return '${value.toStringAsFixed(unit == 0 ? 0 : 1)} ${units[unit]}';
 }
 

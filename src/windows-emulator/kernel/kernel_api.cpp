@@ -22,6 +22,7 @@ namespace sogen::kernel
         std::u16string to_lower(const std::u16string_view text)
         {
             std::u16string result(text);
+
             for (auto& character : result)
             {
                 if (character >= u'A' && character <= u'Z')
@@ -29,6 +30,7 @@ namespace sogen::kernel
                     character = static_cast<char16_t>(character - u'A' + u'a');
                 }
             }
+
             return result;
         }
 
@@ -56,44 +58,77 @@ namespace sogen::kernel
         uint64_t call_and_return(api_call& c, const uint64_t function, const std::vector<uint64_t>& arguments)
         {
             c.kernel.call(
-                c.vcpu, function, arguments, c.return_address(),
-                [](vcpu_context& vcpu, const uint64_t result) { vcpu.x64_cpu().reg(x86_register::rax, result); }, true);
+                c.vcpu,
+                function,
+                arguments,
+                c.return_address(),
+                [](vcpu_context& vcpu, const uint64_t result) { vcpu.x64_cpu().reg(x86_register::rax, result); },
+                true
+            );
+
             c.deferred = true;
+
             return 0;
         }
 
         // Calls a routine of a driver at a level the kernel raises to for it, and comes back at the caller's level:
         // the kernel gives the level back, whatever the routine left.
-        uint64_t call_at_level(api_call& c, const uint64_t function, const std::vector<uint64_t>& arguments, const uint64_t level)
+        uint64_t call_at_level(
+            api_call& c,
+            const uint64_t function,
+            const std::vector<uint64_t>& arguments,
+            const uint64_t level
+        )
         {
             const auto before = c.cpu.reg(x86_register::cr8);
+
             c.kernel.call(
-                c.vcpu, function, arguments, c.return_address(),
+                c.vcpu,
+                function,
+                arguments,
+                c.return_address(),
                 [before](vcpu_context& vcpu, const uint64_t result) {
                     auto& cpu = vcpu.x64_cpu();
                     cpu.reg(x86_register::cr8, before);
                     cpu.reg(x86_register::rax, result);
                 },
-                true);
+                true
+            );
+
             c.cpu.reg(x86_register::cr8, level);
             c.deferred = true;
+
             return 0;
         }
 
         // Runs a guest function later on a system thread, as a work item, DPC or timer would. A thread that was
         // created for the function begins there, and can be a thread of the program.
-        handle queue_call(driver_manager::impl& k, const uint64_t function, std::vector<uint64_t> arguments, const bool own_thread = false,
-                          const bool of_program = false)
+        handle queue_call(
+            driver_manager::impl& k,
+            const uint64_t function,
+            std::vector<uint64_t> arguments,
+            const bool own_thread = false,
+            const bool of_program = false
+        )
         {
             std::vector<impl::call_request> calls{};
-            calls.push_back(impl::call_request{
-                .prepare = [function, arguments = std::move(arguments)] { return std::pair{function, arguments}; },
-            });
+
+            calls.push_back(
+                impl::call_request{
+                    .prepare = [function, arguments = std::move(arguments)] { return std::pair{function, arguments}; },
+                }
+            );
+
             return k.queue_system_job(std::move(calls), own_thread ? function : 0, of_program);
         }
 
-        handle queue_call(api_call& c, const uint64_t function, std::vector<uint64_t> arguments, const bool own_thread = false,
-                          const bool of_program = false)
+        handle queue_call(
+            api_call& c,
+            const uint64_t function,
+            std::vector<uint64_t> arguments,
+            const bool own_thread = false,
+            const bool of_program = false
+        )
         {
             return queue_call(c.kernel, function, std::move(arguments), own_thread, of_program);
         }
@@ -103,6 +138,7 @@ namespace sogen::kernel
         {
             constexpr uint64_t paged = 0x1;
             constexpr uint64_t no_execute = 0x200;
+
             return (type & (paged | no_execute)) == 0;
         }
 
@@ -115,7 +151,10 @@ namespace sogen::kernel
         {
             constexpr uint64_t pool_flag_uninitialized = 0x2;
             constexpr uint64_t pool_flag_non_paged_execute = 0x80;
-            return c.kernel.allocate(c.arg(1), (c.arg(0) & pool_flag_uninitialized) == 0, (c.arg(0) & pool_flag_non_paged_execute) != 0);
+
+            return c.kernel.allocate(
+                c.arg(1), (c.arg(0) & pool_flag_uninitialized) == 0, (c.arg(0) & pool_flag_non_paged_execute) != 0
+            );
         }
 
         uint64_t ex_free_pool(api_call& c)
@@ -124,22 +163,41 @@ namespace sogen::kernel
             return 0;
         }
 
-        uint64_t create_device(api_call& c, const uint64_t driver_object, const uint64_t extension_size, const uint64_t name_string,
-                               const uint64_t device_type, const uint64_t characteristics, const uint64_t device_out)
+        uint64_t create_device(
+            api_call& c,
+            const uint64_t driver_object,
+            const uint64_t extension_size,
+            const uint64_t name_string,
+            const uint64_t device_type,
+            const uint64_t characteristics,
+            const uint64_t device_out
+        )
         {
             auto& k = c.kernel;
             const auto name = k.read_unicode_string(name_string);
             const auto key = to_lower(name);
+
             if (!name.empty() && k.devices_by_name.contains(key))
             {
                 return status(status_object_name_collision);
             }
 
-            const auto device = k.create_device_object(driver_object, extension_size, name, static_cast<uint32_t>(device_type),
-                                                       static_cast<uint32_t>(characteristics));
+            const auto device = k.create_device_object(
+                driver_object,
+                extension_size,
+                name,
+                static_cast<uint32_t>(device_type),
+                static_cast<uint32_t>(characteristics)
+            );
+
             write_out<uint64_t>(c, device_out, device);
-            k.log().info("Driver created device %s (DEVICE_OBJECT 0x%" PRIx64 ")\n", name.empty() ? "<unnamed>" : u16_to_u8(name).c_str(),
-                         device);
+
+            k.log().info(
+                "Driver created device %s (DEVICE_OBJECT 0x%" PRIx64 ")\n",
+                name.empty() ? "<unnamed>" : u16_to_u8(name).c_str(),
+                device
+            );
+
             return status(status_success);
         }
 
@@ -153,21 +211,29 @@ namespace sogen::kernel
             return create_device(c, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4), c.arg(8));
         }
 
-        void unlink_from_driver_device_list(driver_manager::impl& k, const uint64_t driver_object, const uint64_t device)
+        void unlink_from_driver_device_list(
+            driver_manager::impl& k,
+            const uint64_t driver_object,
+            const uint64_t device
+        )
         {
             auto link = driver_object + driver_object_layout::device_object;
+
             for (size_t i = 0; i < 1024; ++i)
             {
                 const auto current = k.read<uint64_t>(link);
+
                 if (!current)
                 {
                     return;
                 }
+
                 if (current == device)
                 {
                     k.write<uint64_t>(link, k.read<uint64_t>(device + device_object_layout::next_device));
                     return;
                 }
+
                 link = current + device_object_layout::next_device;
             }
         }
@@ -177,6 +243,7 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto device = c.arg(0);
             const auto entry = k.devices.find(device);
+
             if (entry == k.devices.end())
             {
                 return 0;
@@ -188,7 +255,9 @@ namespace sogen::kernel
             {
                 k.devices_by_name.erase(to_lower(entry->second.name));
             }
+
             k.devices.erase(entry);
+
             return 0;
         }
 
@@ -197,16 +266,19 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto link = impl::normalize_link(k.read_unicode_string(c.arg(0)));
             const auto target = k.read_unicode_string(c.arg(1));
+
             if (link.empty() || target.empty())
             {
                 return status(status_object_name_invalid);
             }
+
             if (!k.symbolic_links.try_emplace(link, target).second)
             {
                 return status(status_object_name_collision);
             }
 
             k.log().info("Driver created symbolic link %s -> %s\n", u16_to_u8(link).c_str(), u16_to_u8(target).c_str());
+
             return status(status_success);
         }
 
@@ -214,6 +286,7 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto link = impl::normalize_link(k.read_unicode_string(c.arg(0)));
+
             return k.symbolic_links.erase(link) ? status(status_success) : status(status_object_name_not_found);
         }
 
@@ -222,6 +295,7 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto path = k.read_unicode_string(c.arg(0));
             uint64_t file{};
+
             if (const auto resolved = k.resolve_device_path(path))
             {
                 file = k.create_file_object(resolved->first, resolved->second);
@@ -231,6 +305,7 @@ namespace sogen::kernel
             {
                 file = k.open_system_device(path);
             }
+
             if (!file)
             {
                 return status(status_object_name_not_found);
@@ -238,6 +313,7 @@ namespace sogen::kernel
 
             write_out<uint64_t>(c, c.arg(2), file);
             write_out<uint64_t>(c, c.arg(3), k.related_device(file, true));
+
             return status(status_success);
         }
 
@@ -245,9 +321,14 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto top = k.attached_top(target);
+
             k.write<uint64_t>(top + device_object_layout::attached_device, source);
-            k.write<int8_t>(source + device_object_layout::stack_size,
-                            static_cast<int8_t>(k.read<int8_t>(top + device_object_layout::stack_size) + 1));
+
+            k.write<int8_t>(
+                source + device_object_layout::stack_size,
+                static_cast<int8_t>(k.read<int8_t>(top + device_object_layout::stack_size) + 1)
+            );
+
             return top;
         }
 
@@ -278,17 +359,22 @@ namespace sogen::kernel
             const auto device = c.arg(0);
             const auto irp = c.arg(1);
             const auto routine = c.kernel.enter_next_stack_location(device, irp);
+
             return call_and_return(c, routine, {device, irp});
         }
 
         // Completes the request and returns the result to the caller, after the completion routines if there are any.
         uint64_t complete_request(api_call& c, const uint64_t irp, const uint64_t result)
         {
-            const auto finished = [result](vcpu_context& vcpu) { vcpu.x64_cpu().reg(x86_register::rax, result); };
+            const auto finished = [result](vcpu_context& vcpu) {
+                vcpu.x64_cpu().reg(x86_register::rax, result);
+            };
+
             if (!c.kernel.complete_irp(c.vcpu, irp, c.return_address(), finished))
             {
                 c.deferred = true;
             }
+
             return result;
         }
 
@@ -297,9 +383,9 @@ namespace sogen::kernel
             return complete_request(c, c.arg(0), 0);
         }
 
-        // The dispatch routine of the devices the plug and play manager enumerates itself (kernel_pnp.cpp), which are at
-        // the bottom of a driver's device stack. It answers the plug and play and power requests that reach it the way
-        // the root bus does; what nobody answered keeps the status it came with, which is "not supported".
+        // The dispatch routine of the devices the plug and play manager enumerates itself (kernel_pnp.cpp), which are
+        // at the bottom of a driver's device stack. It answers the plug and play and power requests that reach it the
+        // way the root bus does; what nobody answered keeps the status it came with, which is "not supported".
         uint64_t iop_pnp_dispatch(api_call& c)
         {
             auto& k = c.kernel;
@@ -313,12 +399,19 @@ namespace sogen::kernel
 
             auto result = k.read<int32_t>(irp + irp_layout::io_status);
             auto information = k.read<uint64_t>(irp + irp_layout::io_status_information);
-            k.log().log("Request to the bus of the device: major 0x%02X, minor 0x%02X, parameter 0x%" PRIx64 "\n", major, minor, parameter);
+
+            k.log().log(
+                "Request to the bus of the device: major 0x%02X, minor 0x%02X, parameter 0x%" PRIx64 "\n",
+                major,
+                minor,
+                parameter
+            );
 
             // A string for the caller to keep and free.
             const auto pool_string = [&](const std::u16string& text) {
                 const auto buffer = k.allocate((text.size() + 2) * 2);
                 k.win_emu.memory.write_memory(buffer, text.data(), text.size() * 2);
+
                 return buffer;
             };
 
@@ -341,7 +434,9 @@ namespace sogen::kernel
                         information = relations;
                         result = status_success;
                     }
+
                     break;
+
                 case irp_mn_query_capabilities:
                     if (parameter)
                     {
@@ -350,28 +445,38 @@ namespace sogen::kernel
                         constexpr uint32_t unique_id = 0x40;
                         constexpr uint32_t silent_install = 0x80;
                         constexpr uint32_t surprise_removal_ok = 0x200;
-                        k.write<uint32_t>(parameter + 0x4,
-                                          k.read<uint32_t>(parameter + 0x4) | unique_id | silent_install | surprise_removal_ok);
+
+                        k.write<uint32_t>(
+                            parameter + 0x4,
+                            k.read<uint32_t>(parameter + 0x4) | unique_id | silent_install | surprise_removal_ok
+                        );
+
                         k.write<uint32_t>(parameter + 0x8, 0xFFFFFFFF);
                         k.write<uint32_t>(parameter + 0xC, 0xFFFFFFFF);
+
                         for (uint64_t state = 0; state < 7; ++state)
                         {
                             k.write<uint32_t>(parameter + 0x10 + state * 4, state == 1 ? 1U : 4U);
                         }
+
                         result = status_success;
                     }
+
                     break;
+
                 case irp_mn_query_resources:
                 case irp_mn_query_resource_requirements:
                     information = 0;
                     result = status_success;
                     break;
+
                 case irp_mn_query_id:
                     if (node != k.device_nodes.end())
                     {
                         const auto& instance = node->second.instance;
                         const auto separator = instance.find_last_of(u'\\');
                         const auto id_type = static_cast<uint32_t>(parameter);
+
                         if (id_type == 0)
                         {
                             information = pool_string(instance.substr(0, separator));
@@ -388,13 +493,16 @@ namespace sogen::kernel
                             result = status_success;
                         }
                     }
+
                     break;
+
                 default:
                     // Starting, stopping and removing the device are the driver's business; the bus agrees.
                     if (minor <= 0x06 || minor == irp_mn_device_usage_notification || minor == irp_mn_surprise_removal)
                     {
                         result = status_success;
                     }
+
                     break;
                 }
             }
@@ -406,6 +514,7 @@ namespace sogen::kernel
 
             k.write<int32_t>(irp + irp_layout::io_status, result);
             k.write<uint64_t>(irp + irp_layout::io_status_information, information);
+
             return complete_request(c, irp, status(result));
         }
 
@@ -415,6 +524,7 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto node = k.device_nodes.find(c.arg(0));
+
             if (node == k.device_nodes.end() || !c.arg(1) || !c.arg(3))
             {
                 return status(status_invalid_device_request);
@@ -422,26 +532,50 @@ namespace sogen::kernel
 
             std::array<uint8_t, 16> guid{};
             k.win_emu.memory.read_memory(c.arg(1), guid.data(), guid.size());
+
             std::array<char, 64> text{};
-            snprintf(text.data(), text.size(), "{%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x}", guid[3], guid[2],
-                     guid[1], guid[0], guid[5], guid[4], guid[7], guid[6], guid[8], guid[9], guid[10], guid[11], guid[12], guid[13],
-                     guid[14], guid[15]);
+
+            snprintf(
+                text.data(),
+                text.size(),
+                "{%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x}",
+                guid[3],
+                guid[2],
+                guid[1],
+                guid[0],
+                guid[5],
+                guid[4],
+                guid[7],
+                guid[6],
+                guid[8],
+                guid[9],
+                guid[10],
+                guid[11],
+                guid[12],
+                guid[13],
+                guid[14],
+                guid[15]
+            );
 
             auto name = u"\\??\\" + node->second.instance + u"#" + u8_to_u16(text.data());
             std::ranges::replace(name.begin() + 4, name.end(), u'\\', u'#');
-            if (const auto reference = c.arg(2) ? k.read_unicode_string(c.arg(2)) : std::u16string{}; !reference.empty())
+
+            if (const auto reference = c.arg(2) ? k.read_unicode_string(c.arg(2)) : std::u16string{};
+                !reference.empty())
             {
                 name += u"\\" + reference;
             }
 
             const auto bytes = static_cast<uint16_t>(name.size() * 2);
             const auto buffer = k.allocate(bytes + 2);
+
             k.win_emu.memory.write_memory(buffer, name.data(), bytes);
             k.write<uint16_t>(c.arg(3) + unicode_string_layout::length, bytes);
             k.write<uint16_t>(c.arg(3) + unicode_string_layout::maximum_length, static_cast<uint16_t>(bytes + 2));
             k.write<uint64_t>(c.arg(3) + unicode_string_layout::buffer, buffer);
             k.device_interfaces[to_lower(name)] = node->first;
             k.log().info("Driver registered the device interface %s\n", u16_to_u8(name).c_str());
+
             return status(status_success);
         }
 
@@ -450,12 +584,14 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto name = k.read_unicode_string(c.arg(0));
             const auto interface = k.device_interfaces.find(to_lower(name));
+
             if (interface == k.device_interfaces.end())
             {
                 return status(status_object_name_not_found);
             }
 
             const auto link = impl::normalize_link(name);
+
             if (c.arg(1) & 0xFF)
             {
                 k.symbolic_links[link] = k.devices.at(interface->second).name;
@@ -464,6 +600,7 @@ namespace sogen::kernel
             {
                 k.symbolic_links.erase(link);
             }
+
             return status(status_success);
         }
 
@@ -473,6 +610,7 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto node = k.device_nodes.find(c.arg(0));
+
             if (node == k.device_nodes.end())
             {
                 return status(status_invalid_device_request);
@@ -483,10 +621,12 @@ namespace sogen::kernel
             const std::u16string system_class = u"{4d36e97d-e325-11ce-bfc1-08002be10318}";
 
             std::vector<std::byte> data{};
+
             const auto text = [&](const std::u16string_view value, const size_t terminators = 1) {
                 data.assign((value.size() + terminators) * 2, std::byte{});
                 memcpy(data.data(), value.data(), value.size() * 2);
             };
+
             const auto number = [&](const uint32_t value) {
                 data.resize(sizeof(value));
                 memcpy(data.data(), &value, sizeof(value));
@@ -497,36 +637,47 @@ namespace sogen::kernel
             case 0: // DevicePropertyDeviceDescription
                 text(node->second.service);
                 break;
+
             case 1: // DevicePropertyHardwareID, a list of strings
                 text(instance.substr(0, separator), 2);
                 break;
+
             case 5: // DevicePropertyClassName
                 text(u"System");
                 break;
+
             case 6: // DevicePropertyClassGuid
                 text(system_class);
                 break;
+
             case 7: // DevicePropertyDriverKeyName
                 text(system_class + u"\\" + instance.substr(separator + 1));
                 break;
+
             case 8: // DevicePropertyManufacturer
                 text(u"(Standard system devices)");
                 break;
+
             case 11: // DevicePropertyPhysicalDeviceObjectName
                 text(k.devices.at(node->first).name);
                 break;
+
             case 15: // DevicePropertyEnumeratorName
                 text(u"ROOT");
                 break;
+
             case 18: // DevicePropertyInstallState: installed
                 number(0);
                 break;
+
             case 19: // DevicePropertyRemovalPolicy: the device is not expected to be removed
                 number(1);
                 break;
+
             case 22: // DevicePropertyContainerID: the computer itself
                 text(u"{00000000-0000-0000-ffff-ffffffffffff}");
                 break;
+
             default:
                 // The root bus has no bus type, number or address, and nobody set the rest.
                 write_out<uint32_t>(c, c.arg(4), 0);
@@ -534,12 +685,14 @@ namespace sogen::kernel
             }
 
             write_out<uint32_t>(c, c.arg(4), static_cast<uint32_t>(data.size()));
+
             if (static_cast<uint32_t>(c.arg(2)) < data.size() || !c.arg(3))
             {
                 return status(status_buffer_too_small);
             }
 
             c.win_emu.memory.write_memory(c.arg(3), data.data(), data.size());
+
             return status(status_success);
         }
 
@@ -554,12 +707,14 @@ namespace sogen::kernel
 
             auto& k = c.kernel;
             const auto node = k.device_nodes.find(c.arg(0));
+
             if (node == k.device_nodes.end())
             {
                 return status(status_invalid_device_request);
             }
 
             const auto type = static_cast<uint32_t>(c.arg(1));
+
             if (!c.arg(3) || (type & (plugplay_regkey_device | plugplay_regkey_driver)) == 0)
             {
                 return status(status_invalid_parameter);
@@ -567,20 +722,24 @@ namespace sogen::kernel
 
             const auto& instance = node->second.instance;
             std::u16string path = u"\\Registry\\Machine\\System\\CurrentControlSet";
+
             if ((type & plugplay_regkey_current_hwprofile) != 0)
             {
                 path += u"\\Hardware Profiles\\Current\\System\\CurrentControlSet";
             }
-            path += (type & plugplay_regkey_device) != 0
-                        ? u"\\Enum\\" + instance + u"\\Device Parameters"
-                        : u"\\Control\\Class\\{4d36e97d-e325-11ce-bfc1-08002be10318}\\" + instance.substr(instance.find_last_of(u'\\') + 1);
+
+            path += (type & plugplay_regkey_device) != 0 ? u"\\Enum\\" + instance + u"\\Device Parameters"
+                                                         : u"\\Control\\Class\\{4d36e97d-e325-11ce-bfc1-08002be10318}\\"
+                    + instance.substr(instance.find_last_of(u'\\') + 1);
 
             auto& registry = c.win_emu.registry;
             auto key = registry.get_key(utils::path_key{std::filesystem::path{path}});
+
             if (!key && !registry.profile_mode())
             {
                 key = registry.create_key(std::filesystem::path{path});
             }
+
             if (!key)
             {
                 return status(status_object_name_not_found);
@@ -588,6 +747,7 @@ namespace sogen::kernel
 
             const auto key_handle = c.win_emu.process.registry_keys.store(std::move(*key));
             k.write<uint64_t>(c.arg(3), key_handle.bits);
+
             return status(status_success);
         }
 
@@ -602,12 +762,14 @@ namespace sogen::kernel
 
             std::array<uint8_t, 20> key{};
             c.win_emu.memory.read_memory(c.arg(1), key.data(), key.size());
+
             return std::pair{c.arg(0), key};
         }
 
         uint64_t io_set_device_property_data(api_call& c)
         {
             const auto key = device_property_key(c);
+
             if (!key)
             {
                 return status(status_invalid_device_request);
@@ -616,25 +778,32 @@ namespace sogen::kernel
             // A property is deleted by setting it to nothing (DEVPROP_TYPE_EMPTY).
             const auto type = static_cast<uint32_t>(c.arg(4));
             const auto size = static_cast<uint32_t>(c.arg(5));
+
             if (!type || !c.arg(6))
             {
                 c.kernel.device_properties.erase(*key);
                 return status(status_success);
             }
 
-            c.kernel.device_properties[*key] = impl::device_property{.type = type, .data = c.win_emu.memory.read_memory(c.arg(6), size)};
+            c.kernel.device_properties[*key] = impl::device_property{
+                .type = type,
+                .data = c.win_emu.memory.read_memory(c.arg(6), size),
+            };
+
             return status(status_success);
         }
 
         uint64_t io_get_device_property_data(api_call& c)
         {
             const auto key = device_property_key(c);
+
             if (!key)
             {
                 return status(status_invalid_device_request);
             }
 
             const auto property = c.kernel.device_properties.find(*key);
+
             if (property == c.kernel.device_properties.end())
             {
                 return status(status_not_found);
@@ -643,12 +812,14 @@ namespace sogen::kernel
             const auto& value = property->second;
             write_out<uint32_t>(c, c.arg(6), static_cast<uint32_t>(value.data.size()));
             write_out<uint32_t>(c, c.arg(7), value.type);
+
             if (static_cast<uint32_t>(c.arg(4)) < value.data.size() || !c.arg(5))
             {
                 return status(status_buffer_too_small);
             }
 
             c.win_emu.memory.write_memory(c.arg(5), value.data.data(), value.data.size());
+
             return status(status_success);
         }
 
@@ -657,15 +828,18 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto buffer = c.arg(0) ? k.read<uint64_t>(c.arg(0) + unicode_string_layout::buffer) : 0;
+
             if (buffer && k.pool_blocks.contains(buffer))
             {
                 k.free(buffer);
                 k.write<uint64_t>(c.arg(0), 0);
                 k.write<uint64_t>(c.arg(0) + unicode_string_layout::buffer, 0);
+
                 return 0;
             }
 
             const auto ntdll_routine = k.find_ntdll_export("RtlFreeUnicodeString");
+
             return ntdll_routine ? call_and_return(c, ntdll_routine, {c.arg(0)}) : 0;
         }
 
@@ -674,39 +848,61 @@ namespace sogen::kernel
             const auto irp = c.arg(1);
             c.kernel.write<uint64_t>(irp + irp_layout::io_status, status(status_invalid_device_request));
             c.kernel.write<uint64_t>(irp + irp_layout::io_status_information, 0);
+
             return complete_request(c, irp, status(status_invalid_device_request));
         }
 
         // Requests the I/O manager builds for a driver. The manager owns such a request: once it is completed, and no
         // completion routine has kept it, the manager delivers the answer and frees the request (finish_built_irp).
-        uint64_t begin_built_request(api_call& c, const uint64_t device, const uint8_t major, const uint64_t event,
-                                     const uint64_t status_block)
+        uint64_t begin_built_request(
+            api_call& c,
+            const uint64_t device,
+            const uint8_t major,
+            const uint64_t event,
+            const uint64_t status_block
+        )
         {
             auto& k = c.kernel;
-            const auto irp = k.create_irp(static_cast<uint8_t>(k.read<int8_t>(device + device_object_layout::stack_size)));
+
+            const auto irp = k.create_irp(
+                static_cast<uint8_t>(k.read<int8_t>(device + device_object_layout::stack_size))
+            );
+
             k.write<uint64_t>(irp + irp_layout::thread, k.thread_object(c.thread_id()));
             k.write<uint64_t>(irp + irp_layout::user_iosb, status_block);
             k.write<uint64_t>(irp + irp_layout::user_event, event);
             k.write<uint8_t>(k.next_stack_location(irp) + io_stack_location_layout::major_function, major);
             k.built_irps.insert(irp);
+
             return irp;
         }
 
         // The request's buffer as a device that does buffered I/O has it: a copy in system space of what goes in,
         // which is copied to where the answer goes when the request is completed.
-        void buffer_built_request(api_call& c, const uint64_t irp, const uint64_t input, const uint32_t input_length, const uint32_t size,
-                                  const uint64_t output)
+        void buffer_built_request(
+            api_call& c,
+            const uint64_t irp,
+            const uint64_t input,
+            const uint32_t input_length,
+            const uint32_t size,
+            const uint64_t output
+        )
         {
             auto& k = c.kernel;
             const auto buffer = k.allocate(size);
+
             if (input && input_length)
             {
                 const auto data = c.win_emu.memory.read_memory(input, std::min(input_length, size));
                 c.win_emu.memory.write_memory(buffer, data.data(), data.size());
             }
+
             k.write<uint64_t>(irp + irp_layout::system_buffer, buffer);
             k.write<uint64_t>(irp + irp_layout::user_buffer, output);
-            k.write<uint32_t>(irp + irp_layout::flags, irp_buffered_io | irp_deallocate_buffer | (output ? irp_input_operation : 0));
+
+            k.write<uint32_t>(
+                irp + irp_layout::flags, irp_buffered_io | irp_deallocate_buffer | (output ? irp_input_operation : 0)
+            );
         }
 
         // The request's buffer as a device that does direct I/O has it: described by a memory descriptor list.
@@ -715,6 +911,7 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto size = mdl_layout::header_size + 8 * (((buffer & 0xFFF) + length + 0xFFF) >> 12);
             const auto mdl = k.allocate(size);
+
             k.write<uint16_t>(mdl + mdl_layout::size_field, static_cast<uint16_t>(size));
             k.write<uint16_t>(mdl + mdl_layout::mdl_flags, mdl_mapped_to_system_va);
             k.write<uint64_t>(mdl + mdl_layout::process, k.current_process);
@@ -735,6 +932,7 @@ namespace sogen::kernel
             const auto buffer = c.arg(2);
             const auto length = static_cast<uint32_t>(c.arg(3));
             const auto irp = begin_built_request(c, device, major, event, status_block);
+
             if (major != irp_mj_read && major != irp_mj_write)
             {
                 return irp;
@@ -743,9 +941,13 @@ namespace sogen::kernel
             // Parameters.Read and Parameters.Write: Length, Key, ByteOffset
             const auto stack = k.next_stack_location(irp);
             k.write<uint32_t>(stack + io_stack_location_layout::parameters, length);
-            k.write<uint64_t>(stack + io_stack_location_layout::parameters + 0x10, c.arg(4) ? k.read<uint64_t>(c.arg(4)) : 0);
+
+            k.write<uint64_t>(
+                stack + io_stack_location_layout::parameters + 0x10, c.arg(4) ? k.read<uint64_t>(c.arg(4)) : 0
+            );
 
             const auto device_flags = k.read<uint32_t>(device + device_object_layout::flags);
+
             if ((device_flags & do_buffered_io) != 0)
             {
                 if (length)
@@ -765,6 +967,7 @@ namespace sogen::kernel
             {
                 k.write<uint64_t>(irp + irp_layout::user_buffer, buffer);
             }
+
             return irp;
         }
 
@@ -802,23 +1005,29 @@ namespace sogen::kernel
                 {
                     buffer_built_request(c, irp, input, input_length, size, output);
                 }
+
                 break;
+
             case method_in_direct:
             case method_out_direct:
                 if (input && input_length)
                 {
                     buffer_built_request(c, irp, input, input_length, input_length, 0);
                 }
+
                 if (output && output_length)
                 {
                     map_built_request(c, irp, output, output_length);
                 }
+
                 break;
+
             default:
                 k.write<uint64_t>(stack + io_stack_location_layout::type3_input_buffer, input);
                 k.write<uint64_t>(irp + irp_layout::user_buffer, output);
                 break;
             }
+
             return irp;
         }
 
@@ -837,6 +1046,7 @@ namespace sogen::kernel
         {
             const auto size = irp_layout::size + std::max<uint8_t>(stack_count, 1) * io_stack_location_layout::size;
             const std::vector<std::byte> zeros(static_cast<size_t>(size));
+
             c.win_emu.memory.write_memory(irp, zeros.data(), zeros.size());
             c.kernel.write<uint16_t>(irp + irp_layout::type, io_type_irp);
             c.kernel.write<uint16_t>(irp + irp_layout::size_field, static_cast<uint16_t>(size));
@@ -858,6 +1068,7 @@ namespace sogen::kernel
             const auto irp = c.arg(0);
             reset_irp(c, irp, c.kernel.read<uint8_t>(irp + irp_layout::stack_count));
             c.kernel.write<uint64_t>(irp + irp_layout::io_status, c.arg(1));
+
             return 0;
         }
 
@@ -865,12 +1076,15 @@ namespace sogen::kernel
         {
             const auto stack = c.kernel.next_stack_location(c.arg(1));
             uint8_t control = 0;
+
             control |= c.arg(4) ? 0x40 : 0; // SL_INVOKE_ON_SUCCESS
             control |= c.arg(5) ? 0x80 : 0; // SL_INVOKE_ON_ERROR
             control |= c.arg(6) ? 0x20 : 0; // SL_INVOKE_ON_CANCEL
+
             c.kernel.write<uint64_t>(stack + io_stack_location_layout::completion_routine, c.arg(2));
             c.kernel.write<uint64_t>(stack + io_stack_location_layout::context, c.arg(3));
             c.kernel.write<uint8_t>(stack + io_stack_location_layout::control, control);
+
             return status(status_success);
         }
 
@@ -882,6 +1096,7 @@ namespace sogen::kernel
             const auto pages = ((address & 0xFFF) + length + 0xFFF) >> 12;
             const auto size = mdl_layout::header_size + pages * 8;
             const auto mdl = k.allocate(size);
+
             k.write<uint16_t>(mdl + mdl_layout::size_field, static_cast<uint16_t>(size));
             k.write<uint64_t>(mdl + mdl_layout::start_va, address & ~uint64_t{0xFFF});
             k.write<uint32_t>(mdl + mdl_layout::byte_offset, static_cast<uint32_t>(address & 0xFFF));
@@ -897,22 +1112,32 @@ namespace sogen::kernel
                 else
                 {
                     auto link = irp + irp_layout::mdl_address;
+
                     while (const auto next = k.read<uint64_t>(link))
                     {
                         link = next + mdl_layout::next;
                     }
+
                     k.write<uint64_t>(link, mdl);
                 }
             }
+
             return mdl;
         }
 
         uint64_t map_mdl(api_call& c, const uint64_t mdl, const uint16_t flag)
         {
             auto& k = c.kernel;
-            const auto address = k.read<uint64_t>(mdl + mdl_layout::start_va) + k.read<uint32_t>(mdl + mdl_layout::byte_offset);
+
+            const auto address = k.read<uint64_t>(mdl + mdl_layout::start_va)
+                + k.read<uint32_t>(mdl + mdl_layout::byte_offset);
+
             k.write<uint64_t>(mdl + mdl_layout::mapped_system_va, address);
-            k.write<uint16_t>(mdl + mdl_layout::mdl_flags, static_cast<uint16_t>(k.read<uint16_t>(mdl + mdl_layout::mdl_flags) | flag));
+
+            k.write<uint16_t>(
+                mdl + mdl_layout::mdl_flags, static_cast<uint16_t>(k.read<uint16_t>(mdl + mdl_layout::mdl_flags) | flag)
+            );
+
             return address;
         }
 
@@ -921,8 +1146,8 @@ namespace sogen::kernel
             return map_mdl(c, c.arg(0), mdl_mapped_to_system_va);
         }
 
-        // What ExRaiseStatus does for a routine of the kernel: the exception reaches the caller's handlers. It is raised
-        // in the caller's frame, as if the routine had returned there.
+        // What ExRaiseStatus does for a routine of the kernel: the exception reaches the caller's handlers. It is
+        // raised in the caller's frame, as if the routine had returned there.
         uint64_t raise_in_caller(api_call& c, const ntstatus code)
         {
             const auto stack = c.cpu.reg(x86_register::rsp);
@@ -942,12 +1167,15 @@ namespace sogen::kernel
             if (c.win_emu.debugger().is_attached())
             {
                 cpu_context::restore(c.cpu, context, false);
+
                 if (report_exception_to_debugger(c.win_emu, c.vcpu, record, true))
                 {
                     return 0;
                 }
             }
+
             dispatch_exception_record(c.win_emu, c.vcpu, record, context);
+
             return 0;
         }
 
@@ -957,17 +1185,24 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             constexpr uint64_t page = 0x1000;
+
             const auto start = k.read<uint64_t>(mdl + mdl_layout::start_va);
-            const auto length = uint64_t{k.read<uint32_t>(mdl + mdl_layout::byte_offset)} + k.read<uint32_t>(mdl + mdl_layout::byte_count);
+
+            const auto length = uint64_t{k.read<uint32_t>(mdl + mdl_layout::byte_offset)}
+                + k.read<uint32_t>(mdl + mdl_layout::byte_count);
+
             for (uint64_t i = 0; i < (length + page - 1) / page; ++i)
             {
                 const auto frame = k.frame_for_access(start + i * page, write);
+
                 if (!frame)
                 {
                     return false;
                 }
+
                 k.write<uint64_t>(mdl + mdl_layout::header_size + i * 8, *frame);
             }
+
             return true;
         }
 
@@ -976,9 +1211,12 @@ namespace sogen::kernel
         uint64_t mm_allocate_pages_for_mdl(api_call& c)
         {
             auto& k = c.kernel;
+
             constexpr uint64_t page = 0x1000;
             constexpr uint16_t mdl_pages_locked = 0x2;
+
             const auto length = (c.arg(3) + page - 1) & ~(page - 1);
+
             if (!length || length > 0x10000000)
             {
                 return 0;
@@ -988,38 +1226,51 @@ namespace sogen::kernel
             const auto size = mdl_layout::header_size + pages * 8;
             const auto memory = k.allocate(static_cast<size_t>(length + page));
             const auto start = (memory + page - 1) & ~(page - 1);
+
             k.assign_contiguous_frames(start, pages, c.arg(0), c.arg(1), 0);
+
             const auto mdl = k.allocate(static_cast<size_t>(size));
             k.write<uint16_t>(mdl + mdl_layout::size_field, static_cast<uint16_t>(size));
             k.write<uint16_t>(mdl + mdl_layout::mdl_flags, mdl_pages_locked);
             k.write<uint64_t>(mdl + mdl_layout::start_va, start);
             k.write<uint32_t>(mdl + mdl_layout::byte_count, static_cast<uint32_t>(length));
+
             fill_mdl_frames(c, mdl, false);
             k.page_lists.emplace(mdl, memory);
+
             return mdl;
         }
 
-        // (MemoryDescriptorList, AccessMode, Operation): the frames of the pages, which stay where they are. A page that
-        // is not there, or that the access would write and cannot be written, raises an access violation.
+        // (MemoryDescriptorList, AccessMode, Operation): the frames of the pages, which stay where they are. A page
+        // that is not there, or that the access would write and cannot be written, raises an access violation.
         uint64_t mm_probe_and_lock_pages(api_call& c)
         {
             auto& k = c.kernel;
+
             constexpr uint16_t mdl_pages_locked = 0x2;
             constexpr uint16_t mdl_write_operation = 0x80;
             constexpr uint32_t io_read_access = 0;
             constexpr uint8_t user_mode = 1;
+
             const auto mdl = c.arg(0);
             const auto write = static_cast<uint32_t>(c.arg(2)) != io_read_access;
             const auto start = k.read<uint64_t>(mdl + mdl_layout::start_va);
-            const auto end = start + k.read<uint32_t>(mdl + mdl_layout::byte_offset) + k.read<uint32_t>(mdl + mdl_layout::byte_count);
-            if ((static_cast<uint8_t>(c.arg(1)) == user_mode && end > user_probe_address) || !fill_mdl_frames(c, mdl, write))
+
+            const auto end = start + k.read<uint32_t>(mdl + mdl_layout::byte_offset)
+                + k.read<uint32_t>(mdl + mdl_layout::byte_count);
+
+            if ((static_cast<uint8_t>(c.arg(1)) == user_mode && end > user_probe_address)
+                || !fill_mdl_frames(c, mdl, write))
             {
                 return raise_in_caller(c, status_access_violation);
             }
 
-            const auto flags = k.read<uint16_t>(mdl + mdl_layout::mdl_flags) | mdl_pages_locked | (write ? mdl_write_operation : 0);
+            const auto flags = k.read<uint16_t>(mdl + mdl_layout::mdl_flags) | mdl_pages_locked
+                | (write ? mdl_write_operation : 0);
+
             k.write<uint16_t>(mdl + mdl_layout::mdl_flags, static_cast<uint16_t>(flags));
             k.write<uint64_t>(mdl + mdl_layout::process, start < system_range_start ? k.current_process : 0);
+
             return 0;
         }
 
@@ -1027,10 +1278,15 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             constexpr uint16_t mdl_pages_locked = 0x2;
+
             const auto mdl = c.arg(0);
             const auto flags = k.read<uint16_t>(mdl + mdl_layout::mdl_flags);
             const auto mapping = (flags & mdl_source_is_nonpaged_pool) == 0 ? mdl_mapped_to_system_va : 0;
-            k.write<uint16_t>(mdl + mdl_layout::mdl_flags, static_cast<uint16_t>(flags & ~(mdl_pages_locked | mapping)));
+
+            k.write<uint16_t>(
+                mdl + mdl_layout::mdl_flags, static_cast<uint16_t>(flags & ~(mdl_pages_locked | mapping))
+            );
+
             return 0;
         }
 
@@ -1038,11 +1294,13 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto mdl = c.arg(1);
+
             if (c.arg(0) >= system_range_start)
             {
                 const auto flags = k.read<uint16_t>(mdl + mdl_layout::mdl_flags);
                 k.write<uint16_t>(mdl + mdl_layout::mdl_flags, static_cast<uint16_t>(flags & ~mdl_mapped_to_system_va));
             }
+
             return 0;
         }
 
@@ -1053,29 +1311,36 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             constexpr uint64_t page = 0x1000;
+
             const auto length = (c.arg(0) + page - 1) & ~(page - 1);
+
             if (!length || length > 0x10000000)
             {
                 return 0;
             }
 
             const auto base = k.reserve_image_range(static_cast<size_t>(length));
+
             if (!k.kernel_memory().allocate_memory(base, static_cast<size_t>(length), memory_permission::read_write))
             {
                 return 0;
             }
+
             k.independent_pages.emplace(base, length);
+
             return base;
         }
 
         uint64_t mm_free_independent_pages(api_call& c)
         {
             auto& k = c.kernel;
+
             if (const auto entry = k.independent_pages.find(c.arg(0)); entry != k.independent_pages.end())
             {
                 k.kernel_memory().release_memory(entry->first, static_cast<size_t>(entry->second));
                 k.independent_pages.erase(entry);
             }
+
             return 0;
         }
 
@@ -1088,17 +1353,20 @@ namespace sogen::kernel
             const auto length = c.arg(1);
             const auto protection = try_map_nt_to_emulator_protection(static_cast<uint32_t>(c.arg(2)));
             const auto block = k.independent_pages.upper_bound(address);
+
             if (!protection || !length || block == k.independent_pages.begin())
             {
                 return 0;
             }
 
             const auto& [base, size] = *std::prev(block);
-            if (address - base >= size || length > size - (address - base) ||
-                (k.win_emu.has_secure_platform() && is_executable(protection->common)))
+
+            if (address - base >= size || length > size - (address - base)
+                || (k.win_emu.has_secure_platform() && is_executable(protection->common)))
             {
                 return 0;
             }
+
             return k.kernel_memory().protect_memory(address, static_cast<size_t>(length), *protection) ? 1 : 0;
         }
 
@@ -1109,8 +1377,12 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto mdl = c.arg(0);
             const auto address = k.read<uint64_t>(mdl + mdl_layout::mapped_system_va);
-            const auto length = uint64_t{k.read<uint32_t>(mdl + mdl_layout::byte_offset)} + k.read<uint32_t>(mdl + mdl_layout::byte_count);
+
+            const auto length = uint64_t{k.read<uint32_t>(mdl + mdl_layout::byte_offset)}
+                + k.read<uint32_t>(mdl + mdl_layout::byte_count);
+
             const auto protection = try_map_nt_to_emulator_protection(static_cast<uint32_t>(c.arg(1)));
+
             if (!address || !length || !protection)
             {
                 return status(status_invalid_parameter);
@@ -1124,18 +1396,24 @@ namespace sogen::kernel
 
             const auto first = address & ~uint64_t{0xFFF};
             const auto last = (address + length + 0xFFF) & ~uint64_t{0xFFF};
-            const auto protected_pages = k.kernel_memory().protect_memory(first, static_cast<size_t>(last - first), *protection);
+
+            const auto protected_pages = k.kernel_memory().protect_memory(
+                first, static_cast<size_t>(last - first), *protection
+            );
+
             return status(protected_pages ? status_success : status_invalid_parameter);
         }
 
         uint64_t mm_free_pages_from_mdl(api_call& c)
         {
             auto& k = c.kernel;
+
             if (const auto entry = k.page_lists.find(c.arg(0)); entry != k.page_lists.end())
             {
                 k.free(entry->second);
                 k.page_lists.erase(entry);
             }
+
             return 0;
         }
 
@@ -1144,6 +1422,7 @@ namespace sogen::kernel
             fill_mdl_frames(c, c.arg(0), false);
             c.kernel.write<uint64_t>(c.arg(0) + mdl_layout::process, 0);
             map_mdl(c, c.arg(0), mdl_source_is_nonpaged_pool);
+
             return 0;
         }
 
@@ -1158,6 +1437,7 @@ namespace sogen::kernel
         {
             const auto address = c.arg(0) & 0x0000FFFFFFFFFFFFULL;
             const auto canonical = (address & (1ULL << 47)) != 0 ? address | 0xFFFF000000000000ULL : address;
+
             return c.kernel.translate(c.kernel.current_directory(), canonical).value_or(0);
         }
 
@@ -1172,15 +1452,19 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             constexpr uint64_t range_size = 0x10;
+
             const auto& runs = physical_memory::runs;
             const auto ranges = k.allocate(static_cast<size_t>((runs.size() + 1) * range_size));
+
             for (size_t i = 0; i < runs.size(); ++i)
             {
                 k.write<uint64_t>(ranges + i * range_size, runs.at(i).base_page << 12);
                 k.write<uint64_t>(ranges + i * range_size + 8, runs.at(i).page_count << 12);
             }
+
             k.write<uint64_t>(ranges + runs.size() * range_size, 0);
             k.write<uint64_t>(ranges + runs.size() * range_size + 8, 0);
+
             return ranges;
         }
 
@@ -1190,6 +1474,7 @@ namespace sogen::kernel
         {
             constexpr uint64_t highest_page_address = ((1ULL << cpu_profile::physical_address_bits) - 1) & ~0xFFFULL;
             const auto end = start + size;
+
             return end > start && ((end - 1) & ~0xFFFULL) <= highest_page_address;
         }
 
@@ -1205,37 +1490,47 @@ namespace sogen::kernel
             const auto return_size = c.arg(6);
 
             const auto is_emulated_process = [&](const uint64_t process) {
-                return process != 0 && k.read<uint64_t>(process + eprocess_layout::unique_process_id) == c.win_emu.process.process_id;
+                return process != 0
+                    && k.read<uint64_t>(process + eprocess_layout::unique_process_id) == c.win_emu.process.process_id;
             };
 
             if (return_size)
             {
                 k.write<uint64_t>(return_size, 0);
             }
+
             if (size == 0)
             {
                 return status(status_success);
             }
+
             if (!is_emulated_process(c.arg(0)) || !is_emulated_process(c.arg(2)))
             {
                 return status(status_partial_copy);
             }
 
             constexpr uint64_t page = 0x1000;
+
             const scoped_kernel_access kernel_access{c.win_emu.memory, true};
             std::vector<std::byte> buffer(static_cast<size_t>(std::min<uint64_t>(size, page)));
             uint64_t done = 0;
+
             while (done < size)
             {
-                const auto chunk = static_cast<size_t>(std::min<uint64_t>(size - done, page - ((from_address + done) & (page - 1))));
+                const auto chunk = static_cast<size_t>(
+                    std::min<uint64_t>(size - done, page - ((from_address + done) & (page - 1)))
+                );
+
                 if (!c.win_emu.memory.try_read_memory(from_address + done, buffer.data(), chunk))
                 {
                     if (return_size)
                     {
                         k.write<uint64_t>(return_size, done);
                     }
+
                     return status(status_partial_copy);
                 }
+
                 c.win_emu.memory.write_memory(to_address + done, buffer.data(), chunk);
                 done += chunk;
             }
@@ -1244,28 +1539,33 @@ namespace sogen::kernel
             {
                 k.write<uint64_t>(return_size, done);
             }
+
             return status(status_success);
         }
 
-        // (TargetAddress, SourceAddress, NumberOfBytes, Flags, NumberOfBytesTransferred): a page at a time, from physical
-        // memory or from addresses, until a page cannot be read, as MmCopyMemory checks and fails on Windows.
+        // (TargetAddress, SourceAddress, NumberOfBytes, Flags, NumberOfBytesTransferred): a page at a time, from
+        // physical memory or from addresses, until a page cannot be read, as MmCopyMemory checks and fails on Windows.
         uint64_t mm_copy_memory(api_call& c)
         {
             auto& k = c.kernel;
+
             constexpr uint32_t copy_physical = 0x1;
             constexpr uint32_t copy_virtual = 0x2;
             constexpr uint64_t page = 0x1000;
+
             const auto target = c.arg(0);
             const auto source = c.arg(1);
             const auto size = c.arg(2);
             const auto flags = static_cast<uint32_t>(c.arg(3));
             const auto transferred = c.arg(4);
+
             k.write<uint64_t>(transferred, 0);
 
             if ((flags != copy_physical && flags != copy_virtual) || (c.cpu.reg(x86_register::cr8) & 0xF) > 1)
             {
                 return status(status_invalid_parameter_4);
             }
+
             if (flags == copy_physical ? !is_physical_range_valid(source, size) : source + size <= source)
             {
                 return status(status_conflicting_addresses);
@@ -1282,19 +1582,26 @@ namespace sogen::kernel
                 const scoped_kernel_access kernel_access{c.win_emu.memory, true};
                 std::vector<std::byte> buffer(static_cast<size_t>(std::min<uint64_t>(size, page)));
                 uint64_t done = 0;
+
                 while (done < size)
                 {
-                    const auto chunk = static_cast<size_t>(std::min<uint64_t>(size - done, page - ((source + done) & (page - 1))));
-                    if (!k.translate(k.current_directory(), source + done) ||
-                        !c.win_emu.memory.try_read_memory(source + done, buffer.data(), chunk))
+                    const auto chunk = static_cast<size_t>(
+                        std::min<uint64_t>(size - done, page - ((source + done) & (page - 1)))
+                    );
+
+                    if (!k.translate(k.current_directory(), source + done)
+                        || !c.win_emu.memory.try_read_memory(source + done, buffer.data(), chunk))
                     {
                         k.write<uint64_t>(transferred, done);
                         return status(status_partial_copy);
                     }
+
                     c.win_emu.memory.write_memory(target + done, buffer.data(), chunk);
                     done += chunk;
                 }
+
                 k.write<uint64_t>(transferred, done);
+
                 return status(status_success);
             }
 
@@ -1302,6 +1609,7 @@ namespace sogen::kernel
             {
                 return status(status_conflicting_addresses);
             }
+
             if ((((source & (page - 1)) + size + page - 1) >> 12) >= (1ULL << 32))
             {
                 return status(status_invalid_parameter_3);
@@ -1311,10 +1619,12 @@ namespace sogen::kernel
             std::array<std::byte, page> buffer{};
             uint64_t done = 0;
             auto result = status(status_success);
+
             while (done < size)
             {
                 const auto address = source + done;
                 const auto chunk = static_cast<size_t>(std::min<uint64_t>(size - done, page - (address & (page - 1))));
+
                 if (flags == copy_physical)
                 {
                     if (!physical_memory::is_ram(address >> 12))
@@ -1322,44 +1632,62 @@ namespace sogen::kernel
                         result = status(status_invalid_address);
                         break;
                     }
+
                     k.read_physical(address, buffer.data(), chunk);
                 }
-                else if (!k.translate(k.current_directory(), address) || !c.win_emu.memory.try_read_memory(address, buffer.data(), chunk))
+                else if (
+                    !k.translate(k.current_directory(), address)
+                    || !c.win_emu.memory.try_read_memory(address, buffer.data(), chunk)
+                )
                 {
                     result = status(status_access_violation);
                     break;
                 }
+
                 c.win_emu.memory.write_memory(target + done, buffer.data(), chunk);
                 done += chunk;
             }
+
             k.write<uint64_t>(transferred, done);
+
             return result;
         }
 
         // Memory on frames that follow each other between two physical addresses, as DMA without a list of pages needs.
         // The kernel maps it with page table entries of the system, so it starts at a page.
-        uint64_t allocate_contiguous(api_call& c, const uint64_t size, const uint64_t lowest, const uint64_t highest,
-                                     const uint64_t boundary)
+        uint64_t allocate_contiguous(
+            api_call& c,
+            const uint64_t size,
+            const uint64_t lowest,
+            const uint64_t highest,
+            const uint64_t boundary
+        )
         {
             auto& k = c.kernel;
             constexpr uint64_t page = 0x1000;
+
             const auto length = (size + page - 1) & ~(page - 1);
+
             if (!length || length > 0x10000000)
             {
                 return 0;
             }
 
             const auto base = k.reserve_image_range(static_cast<size_t>(length));
+
             if (!k.kernel_memory().allocate_memory(base, static_cast<size_t>(length), memory_permission::read_write))
             {
                 return 0;
             }
+
             if (!k.assign_contiguous_frames(base, length / page, lowest, highest, boundary))
             {
                 k.kernel_memory().release_memory(base, static_cast<size_t>(length));
                 return 0;
             }
+
             k.contiguous_blocks.emplace(base, length);
+
             return base;
         }
 
@@ -1384,6 +1712,7 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto block = k.contiguous_blocks.find(c.arg(0));
+
             if (block == k.contiguous_blocks.end())
             {
                 k.free(c.arg(0));
@@ -1393,6 +1722,7 @@ namespace sogen::kernel
             k.release_frames(block->first, block->second);
             k.kernel_memory().release_memory(block->first, static_cast<size_t>(block->second));
             k.contiguous_blocks.erase(block);
+
             return 0;
         }
 
@@ -1404,6 +1734,7 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto image_base = c.arg(0);
             const auto name_address = c.arg(1);
+
             if (!image_base || !name_address)
             {
                 return 0;
@@ -1411,19 +1742,24 @@ namespace sogen::kernel
 
             const auto read_ansi = [&k](const uint64_t address) {
                 std::string text{};
+
                 for (size_t i = 0; i < 512; ++i)
                 {
                     const auto character = k.read<char>(address + i);
+
                     if (character == 0)
                     {
                         break;
                     }
+
                     text.push_back(character);
                 }
+
                 return text;
             };
 
             const auto wanted = read_ansi(name_address);
+
             if (wanted.empty() || k.read<uint16_t>(image_base) != 0x5A4D)
             {
                 return 0;
@@ -1431,6 +1767,7 @@ namespace sogen::kernel
 
             const auto nt_headers = image_base + k.read<uint32_t>(image_base + 0x3C);
             constexpr uint32_t pe_signature = 0x00004550;
+
             if (k.read<uint32_t>(nt_headers) != pe_signature)
             {
                 return 0;
@@ -1438,9 +1775,11 @@ namespace sogen::kernel
 
             const auto optional_header = nt_headers + 24;
             constexpr uint16_t pe32_plus = 0x20B;
+
             const auto directories = optional_header + (k.read<uint16_t>(optional_header) == pe32_plus ? 112 : 96);
             const auto export_rva = k.read<uint32_t>(directories);
             const auto export_size = k.read<uint32_t>(directories + 4);
+
             if (!export_rva)
             {
                 return 0;
@@ -1461,12 +1800,14 @@ namespace sogen::kernel
 
                 const auto ordinal = k.read<uint16_t>(ordinals + 2ULL * index);
                 const auto function_rva = k.read<uint32_t>(functions + 4ULL * ordinal);
+
                 // A forwarder points back into the export directory and names another image's routine, which this
                 // lookup does not follow, as the kernel's does not either.
                 if (function_rva >= export_rva && function_rva < export_rva + export_size)
                 {
                     return 0;
                 }
+
                 return image_base + function_rva;
             }
 
@@ -1485,7 +1826,9 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto name = u16_to_u8(k.read_unicode_string(c.arg(0)));
             const auto address = export_address(c, name);
+
             k.log().info("MmGetSystemRoutineAddress(%s) = 0x%" PRIx64 "\n", name.c_str(), address);
+
             return address;
         }
 
@@ -1495,10 +1838,12 @@ namespace sogen::kernel
             const auto address = c.arg(0);
             const auto* mod = address >= system_range_start ? c.win_emu.mod_manager.find_by_address(address) : nullptr;
             const auto base = mod ? mod->image_base : 0;
+
             if (c.arg(1))
             {
                 c.kernel.write<uint64_t>(c.arg(1), base);
             }
+
             return base;
         }
 
@@ -1522,14 +1867,17 @@ namespace sogen::kernel
             const auto irp = c.arg(1);
             const auto driver_object = k.read<uint64_t>(device + device_object_layout::driver_object);
             const auto start_io = k.read<uint64_t>(driver_object + driver_object_layout::driver_start_io);
+
             if (!start_io)
             {
                 return 0;
             }
 
             constexpr uint64_t dispatch_level = 2;
+
             k.write<uint64_t>(device + device_object_layout::current_irp, irp);
             call_at_level(c, start_io, {device, irp}, dispatch_level);
+
             return 0;
         }
 
@@ -1547,6 +1895,7 @@ namespace sogen::kernel
         constexpr uint32_t io_type_csq_irp_context = 1;
         constexpr uint32_t io_type_csq = 2;
         constexpr uint32_t io_type_csq_ex = 3;
+
         constexpr uint64_t csq_insert_irp = 0x8;
         constexpr uint64_t csq_remove_irp = 0x10;
         constexpr uint64_t csq_peek_next_irp = 0x18;
@@ -1554,9 +1903,11 @@ namespace sogen::kernel
         constexpr uint64_t csq_release_lock = 0x28;
         constexpr uint64_t csq_complete_canceled_irp = 0x30;
         constexpr uint64_t csq_reserve_pointer = 0x38;
+
         // IO_CSQ_IRP_CONTEXT, by which a driver finds one request again: its type, the request and the queue.
         constexpr uint64_t csq_context_irp = 0x8;
         constexpr uint64_t csq_context_csq = 0x10;
+
         // What a queued request keeps in DriverContext: its context if it has one, else its queue.
         constexpr uint64_t irp_csq_context = irp_layout::driver_context + 0x18;
         constexpr std::string_view csq_cancel_routine = "IopCsqCancelRoutine";
@@ -1565,11 +1916,14 @@ namespace sogen::kernel
         {
             const auto csq = c.arg(0);
             c.kernel.write<uint32_t>(csq, type);
+
             for (size_t i = 0; i < 6; ++i)
             {
                 c.kernel.write<uint64_t>(csq + 8 + i * 8, c.arg(1 + i));
             }
+
             c.kernel.write<uint64_t>(csq + csq_reserve_pointer, 0);
+
             return status(status_success);
         }
 
@@ -1592,9 +1946,21 @@ namespace sogen::kernel
             uint64_t resume{};
             uint64_t level{};
 
-            void call(vcpu_context& vcpu, const uint64_t routine, const std::vector<uint64_t>& arguments, impl::return_handler next) const
+            void call(
+                vcpu_context& vcpu,
+                const uint64_t routine,
+                const std::vector<uint64_t>& arguments,
+                impl::return_handler next
+            ) const
             {
-                this->kernel->call(vcpu, this->kernel->read<uint64_t>(this->csq + routine), arguments, this->resume, std::move(next), true);
+                this->kernel->call(
+                    vcpu,
+                    this->kernel->read<uint64_t>(this->csq + routine),
+                    arguments,
+                    this->resume,
+                    std::move(next),
+                    true
+                );
             }
 
             void acquire(vcpu_context& vcpu, impl::return_handler next) const
@@ -1606,12 +1972,16 @@ namespace sogen::kernel
             // Lets go of the queue's lock and returns to the caller of the kernel's routine.
             void release_and_return(vcpu_context& vcpu, const uint64_t result) const
             {
-                this->release(vcpu, [run = *this, result](vcpu_context& current, uint64_t) { run.finish(current, result); });
+                this->release(vcpu, [run = *this, result](vcpu_context& current, uint64_t) {
+                    run.finish(current, result);
+                });
             }
 
             void release(vcpu_context& vcpu, impl::return_handler next) const
             {
-                this->call(vcpu, csq_release_lock, {this->csq, this->kernel->read<uint8_t>(this->level)}, std::move(next));
+                this->call(
+                    vcpu, csq_release_lock, {this->csq, this->kernel->read<uint8_t>(this->level)}, std::move(next)
+                );
             }
 
             void finish(vcpu_context& vcpu, const uint64_t result) const
@@ -1626,6 +1996,7 @@ namespace sogen::kernel
             const auto level = c.kernel.allocate(8);
             c.kernel.write<uint64_t>(level, 0);
             c.deferred = true;
+
             return csq_run{.kernel = &c.kernel, .csq = csq, .resume = c.return_address(), .level = level};
         }
 
@@ -1633,10 +2004,12 @@ namespace sogen::kernel
         void forget_csq_context(driver_manager::impl& k, const uint64_t irp)
         {
             const auto context = k.read<uint64_t>(irp + irp_csq_context);
+
             if (context && k.read<uint32_t>(context) == io_type_csq_irp_context)
             {
                 k.write<uint64_t>(context + csq_context_irp, 0);
             }
+
             k.write<uint64_t>(irp + irp_csq_context, 0);
         }
 
@@ -1666,6 +2039,7 @@ namespace sogen::kernel
 
             const auto inserted = [&k, run, irp, extended](vcpu_context& vcpu, const uint64_t answer) {
                 const auto result = extended ? answer : 0;
+
                 if (extended && static_cast<int32_t>(answer) < 0)
                 {
                     run.release_and_return(vcpu, result);
@@ -1674,26 +2048,40 @@ namespace sogen::kernel
 
                 const auto stack = k.read<uint64_t>(irp + irp_layout::current_stack_location);
                 const auto control = k.read<uint8_t>(stack + io_stack_location_layout::control);
+
                 k.write<uint8_t>(stack + io_stack_location_layout::control, static_cast<uint8_t>(control | 0x01));
+
                 if (k.read<uint8_t>(irp + irp_layout::cancel) == 0)
                 {
                     k.write<uint64_t>(irp + irp_layout::cancel_routine, k.internal_routine(csq_cancel_routine));
                     run.release_and_return(vcpu, result);
+
                     return;
                 }
 
                 run.call(vcpu, csq_remove_irp, {run.csq, irp}, [&k, run, irp, result](vcpu_context& removed, uint64_t) {
                     forget_csq_context(k, irp);
+
                     run.release(removed, [run, irp, result](vcpu_context& released, uint64_t) {
-                        run.call(released, csq_complete_canceled_irp, {run.csq, irp},
-                                 [run, result](vcpu_context& completed, uint64_t) { run.finish(completed, result); });
+                        run.call(
+                            released,
+                            csq_complete_canceled_irp,
+                            {run.csq, irp},
+                            [run, result](vcpu_context& completed, uint64_t) { run.finish(completed, result); }
+                        );
                     });
                 });
             };
 
             run.acquire(c.vcpu, [run, irp, extended, insert_context, inserted](vcpu_context& vcpu, uint64_t) {
-                run.call(vcpu, csq_insert_irp, extended ? std::vector{run.csq, irp, insert_context} : std::vector{run.csq, irp}, inserted);
+                run.call(
+                    vcpu,
+                    csq_insert_irp,
+                    extended ? std::vector{run.csq, irp, insert_context} : std::vector{run.csq, irp},
+                    inserted
+                );
             });
+
             return 0;
         }
 
@@ -1722,9 +2110,11 @@ namespace sogen::kernel
         {
             const auto context = c.arg(1);
             const auto run = begin_csq(c, c.arg(0));
+
             run.acquire(c.vcpu, [run, context](vcpu_context& vcpu, uint64_t) {
                 auto& k = *run.kernel;
                 const auto irp = k.read<uint64_t>(context + csq_context_irp);
+
                 if (!irp || k.read<uint64_t>(irp + irp_layout::cancel_routine) == 0)
                 {
                     run.release_and_return(vcpu, 0);
@@ -1734,29 +2124,41 @@ namespace sogen::kernel
                 k.write<uint64_t>(irp + irp_layout::cancel_routine, 0);
                 take_from_csq(run, vcpu, irp);
             });
+
             return 0;
         }
 
         // The next request of the queue after `previous` that is not being cancelled, for IoCsqRemoveNextIrp.
-        void take_next_from_csq(const csq_run& run, vcpu_context& vcpu, const uint64_t previous, const uint64_t peek_context)
+        void take_next_from_csq(
+            const csq_run& run,
+            vcpu_context& vcpu,
+            const uint64_t previous,
+            const uint64_t peek_context
+        )
         {
-            run.call(vcpu, csq_peek_next_irp, {run.csq, previous, peek_context},
-                     [run, peek_context](vcpu_context& peeked, const uint64_t irp) {
-                         auto& k = *run.kernel;
-                         if (!irp)
-                         {
-                             run.release_and_return(peeked, 0);
-                             return;
-                         }
-                         if (k.read<uint64_t>(irp + irp_layout::cancel_routine) == 0)
-                         {
-                             take_next_from_csq(run, peeked, irp, peek_context);
-                             return;
-                         }
+            run.call(
+                vcpu,
+                csq_peek_next_irp,
+                {run.csq, previous, peek_context},
+                [run, peek_context](vcpu_context& peeked, const uint64_t irp) {
+                    auto& k = *run.kernel;
 
-                         k.write<uint64_t>(irp + irp_layout::cancel_routine, 0);
-                         take_from_csq(run, peeked, irp);
-                     });
+                    if (!irp)
+                    {
+                        run.release_and_return(peeked, 0);
+                        return;
+                    }
+
+                    if (k.read<uint64_t>(irp + irp_layout::cancel_routine) == 0)
+                    {
+                        take_next_from_csq(run, peeked, irp, peek_context);
+                        return;
+                    }
+
+                    k.write<uint64_t>(irp + irp_layout::cancel_routine, 0);
+                    take_from_csq(run, peeked, irp);
+                }
+            );
         }
 
         // IoCsqRemoveNextIrp(Csq, PeekContext): the first request the driver's routine picks.
@@ -1764,7 +2166,11 @@ namespace sogen::kernel
         {
             const auto peek_context = c.arg(1);
             const auto run = begin_csq(c, c.arg(0));
-            run.acquire(c.vcpu, [run, peek_context](vcpu_context& vcpu, uint64_t) { take_next_from_csq(run, vcpu, 0, peek_context); });
+
+            run.acquire(c.vcpu, [run, peek_context](vcpu_context& vcpu, uint64_t) {
+                take_next_from_csq(run, vcpu, 0, peek_context);
+            });
+
             return 0;
         }
 
@@ -1775,16 +2181,21 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto irp = c.arg(1);
+
             c.cpu.reg(x86_register::cr8, k.read<uint8_t>(irp + irp_layout::cancel_irql) & 0xF);
 
             const auto context = k.read<uint64_t>(irp + irp_csq_context);
             const auto type = context ? k.read<uint32_t>(context) : 0;
+
             if (type != io_type_csq_irp_context && type != io_type_csq && type != io_type_csq_ex)
             {
                 return 0;
             }
 
-            const auto run = begin_csq(c, type == io_type_csq_irp_context ? k.read<uint64_t>(context + csq_context_csq) : context);
+            const auto run = begin_csq(
+                c, type == io_type_csq_irp_context ? k.read<uint64_t>(context + csq_context_csq) : context
+            );
+
             run.acquire(c.vcpu, [run, irp, context](vcpu_context& vcpu, uint64_t) {
                 run.call(vcpu, csq_remove_irp, {run.csq, irp}, [run, irp, context](vcpu_context& removed, uint64_t) {
                     // A request without a context of its own goes on naming its queue.
@@ -1792,12 +2203,18 @@ namespace sogen::kernel
                     {
                         forget_csq_context(*run.kernel, irp);
                     }
+
                     run.release(removed, [run, irp](vcpu_context& released, uint64_t) {
-                        run.call(released, csq_complete_canceled_irp, {run.csq, irp},
-                                 [run](vcpu_context& completed, uint64_t) { run.finish(completed, 0); });
+                        run.call(
+                            released,
+                            csq_complete_canceled_irp,
+                            {run.csq, irp},
+                            [run](vcpu_context& completed, uint64_t) { run.finish(completed, 0); }
+                        );
                     });
                 });
             });
+
             return 0;
         }
 
@@ -1806,8 +2223,10 @@ namespace sogen::kernel
         uint64_t io_acquire_cancel_spin_lock(api_call& c)
         {
             const auto level = static_cast<uint8_t>(c.cpu.reg(x86_register::cr8) & 0xF);
+
             c.cpu.reg(x86_register::cr8, 2);
             write_out<uint8_t>(c, c.arg(0), level);
+
             return 0;
         }
 
@@ -1819,13 +2238,17 @@ namespace sogen::kernel
 
         uint64_t io_cancel_irp(api_call& c)
         {
-            const auto returned = [](vcpu_context& vcpu, uint64_t) { vcpu.x64_cpu().reg(x86_register::rax, 1); };
+            const auto returned = [](vcpu_context& vcpu, uint64_t) {
+                vcpu.x64_cpu().reg(x86_register::rax, 1);
+            };
+
             if (!c.kernel.cancel_irp(c.vcpu, c.arg(0), c.return_address(), returned, true))
             {
                 return 0;
             }
 
             c.deferred = true;
+
             return 1;
         }
 
@@ -1839,6 +2262,7 @@ namespace sogen::kernel
         {
             write_out<uint64_t>(c, c.arg(2), 0);
             write_out<uint64_t>(c, c.arg(3), c.kernel.next_cookie++);
+
             return status(status_success);
         }
 
@@ -1865,6 +2289,7 @@ namespace sogen::kernel
         {
             const auto item = c.kernel.allocate(work_item_size);
             c.kernel.write<uint64_t>(item, c.arg(0));
+
             return item;
         }
 
@@ -1874,6 +2299,7 @@ namespace sogen::kernel
             const std::vector<std::byte> zeros(work_item_size);
             c.win_emu.memory.write_memory(c.arg(1), zeros.data(), zeros.size());
             c.kernel.write<uint64_t>(c.arg(1), c.arg(0));
+
             return 0;
         }
 
@@ -1887,10 +2313,12 @@ namespace sogen::kernel
         uint64_t io_create_file(api_call& c)
         {
             std::vector<uint64_t> arguments(11);
+
             for (size_t i = 0; i < arguments.size(); ++i)
             {
                 arguments[i] = c.arg(i);
             }
+
             return call_and_return(c, c.kernel.find_ntdll_export("NtCreateFile"), arguments);
         }
 
@@ -1914,11 +2342,14 @@ namespace sogen::kernel
         uint64_t acquire_rundown(api_call& c, const uint64_t reference, const uint64_t count)
         {
             const auto value = c.kernel.read<uint64_t>(reference);
+
             if ((value & rundown_active) != 0)
             {
                 return 0;
             }
+
             c.kernel.write<uint64_t>(reference, value + count * rundown_count);
+
             return 1;
         }
 
@@ -1926,7 +2357,11 @@ namespace sogen::kernel
         {
             const auto value = c.kernel.read<uint64_t>(reference);
             const auto held = value & ~rundown_active;
-            c.kernel.write<uint64_t>(reference, (held - std::min(held, count * rundown_count)) | (value & rundown_active));
+
+            c.kernel.write<uint64_t>(
+                reference, (held - std::min(held, count * rundown_count)) | (value & rundown_active)
+            );
+
             return 0;
         }
 
@@ -1935,7 +2370,11 @@ namespace sogen::kernel
             const auto value = c.kernel.read<uint64_t>(reference);
             c.kernel.write<uint64_t>(reference, value | rundown_active);
             c.retry = (value & ~rundown_active) != 0;
-            c.wait_condition = [&k = c.kernel, reference] { return (k.read<uint64_t>(reference) & ~rundown_active) == 0; };
+
+            c.wait_condition = [&k = c.kernel, reference] {
+                return (k.read<uint64_t>(reference) & ~rundown_active) == 0;
+            };
+
             return 0;
         }
 
@@ -1979,7 +2418,11 @@ namespace sogen::kernel
         void initialize_cache_aware_rundown(api_call& c, const uint64_t rundown)
         {
             auto& k = c.kernel;
-            k.write<uint64_t>(rundown + cache_aware_rundown_layout::references, rundown + cache_aware_rundown_layout::count_offset);
+
+            k.write<uint64_t>(
+                rundown + cache_aware_rundown_layout::references, rundown + cache_aware_rundown_layout::count_offset
+            );
+
             k.write<uint64_t>(rundown + cache_aware_rundown_layout::pool_to_free, rundown);
             k.write<uint32_t>(rundown + cache_aware_rundown_layout::reference_size, 0x40);
             k.write<uint32_t>(rundown + cache_aware_rundown_layout::number, 1);
@@ -1995,6 +2438,7 @@ namespace sogen::kernel
         {
             const auto rundown = c.kernel.allocate(cache_aware_rundown_layout::count_offset + 0x40);
             initialize_cache_aware_rundown(c, rundown);
+
             return rundown;
         }
 
@@ -2059,8 +2503,10 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto previous = k.read<int8_t>(c.arg(0) + ethread_layout::base_priority);
             const auto priority = static_cast<int8_t>(std::clamp<int64_t>(static_cast<int32_t>(c.arg(1)), 1, 31));
+
             k.write<int8_t>(c.arg(0) + ethread_layout::base_priority, priority);
             k.write<int8_t>(c.arg(0) + ethread_layout::priority, priority);
+
             return static_cast<uint64_t>(static_cast<int64_t>(previous));
         }
 
@@ -2071,18 +2517,25 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             constexpr int32_t saturation = 16;
+
             const auto thread = c.arg(0);
             const auto increment = static_cast<int32_t>(c.arg(1));
             const auto process = k.read<uint64_t>(thread + ethread_layout::process);
-            const auto priority_at = [&k](const uint64_t address) { return static_cast<int32_t>(k.read<int8_t>(address)); };
-            const auto process_base =
-                process ? priority_at(process + eprocess_layout::base_priority) : static_cast<int32_t>(normal_base_priority);
+
+            const auto priority_at = [&k](const uint64_t address) {
+                return static_cast<int32_t>(k.read<int8_t>(address));
+            };
+
+            const auto process_base = process ? priority_at(process + eprocess_layout::base_priority)
+                                              : static_cast<int32_t>(normal_base_priority);
+
             const auto previous = priority_at(thread + ethread_layout::base_priority) - process_base;
 
             const auto real_time = process_base >= saturation;
             const auto lowest = real_time ? saturation : 1;
             const auto highest = real_time ? 31 : saturation - 1;
             auto base = process_base + increment;
+
             if (increment >= saturation)
             {
                 base = highest;
@@ -2091,9 +2544,11 @@ namespace sogen::kernel
             {
                 base = lowest;
             }
+
             const auto priority = static_cast<int8_t>(std::clamp(base, lowest, highest));
             k.write<int8_t>(thread + ethread_layout::base_priority, priority);
             k.write<int8_t>(thread + ethread_layout::priority, priority);
+
             return static_cast<uint64_t>(static_cast<int64_t>(previous));
         }
 
@@ -2101,14 +2556,20 @@ namespace sogen::kernel
         uint64_t ke_set_priority_thread(api_call& c)
         {
             const auto previous = c.kernel.read<int8_t>(c.arg(0) + ethread_layout::priority);
-            c.kernel.write<int8_t>(c.arg(0) + ethread_layout::priority,
-                                   static_cast<int8_t>(std::clamp<int64_t>(static_cast<int32_t>(c.arg(1)), 0, 31)));
+
+            c.kernel.write<int8_t>(
+                c.arg(0) + ethread_layout::priority,
+                static_cast<int8_t>(std::clamp<int64_t>(static_cast<int32_t>(c.arg(1)), 0, 31))
+            );
+
             return static_cast<uint64_t>(static_cast<int64_t>(previous));
         }
 
         uint64_t ke_query_priority_thread(api_call& c)
         {
-            return static_cast<uint64_t>(static_cast<int64_t>(c.kernel.read<int8_t>(c.arg(0) + ethread_layout::priority)));
+            return static_cast<uint64_t>(
+                static_cast<int64_t>(c.kernel.read<int8_t>(c.arg(0) + ethread_layout::priority))
+            );
         }
 
         // SeRegisterImageVerificationCallback(ImageType, CallbackType, CallbackFunction, CallbackContext, Token,
@@ -2119,21 +2580,27 @@ namespace sogen::kernel
         {
             constexpr uint32_t image_type_driver = 1;
             constexpr uint32_t image_type_refusable = 4;
+
             const auto image_type = static_cast<uint32_t>(c.arg(0));
             const auto callback_type = static_cast<uint32_t>(c.arg(1));
+
             if (image_type != image_type_driver && image_type != image_type_refusable)
             {
                 return status(status_invalid_parameter_1);
             }
+
             if (callback_type != (image_type == image_type_driver ? 0U : 1U))
             {
                 return status(status_invalid_parameter_2);
             }
+
             if (c.arg(4))
             {
                 return status(status_invalid_parameter_5);
             }
+
             c.kernel.write<uint64_t>(c.arg(5), c.kernel.allocate(0x20));
+
             return status(status_success);
         }
 
@@ -2152,8 +2619,13 @@ namespace sogen::kernel
         uint64_t ex_queue_work_item(api_call& c)
         {
             const auto item = c.arg(0);
-            queue_call(c, c.kernel.read<uint64_t>(item + work_queue_item_layout::worker_routine),
-                       {c.kernel.read<uint64_t>(item + work_queue_item_layout::parameter)});
+
+            queue_call(
+                c,
+                c.kernel.read<uint64_t>(item + work_queue_item_layout::worker_routine),
+                {c.kernel.read<uint64_t>(item + work_queue_item_layout::parameter)}
+            );
+
             return 0;
         }
 
@@ -2163,6 +2635,7 @@ namespace sogen::kernel
             c.kernel.write<uint8_t>(dpc, 0x13); // DpcObject
             c.kernel.write<uint64_t>(dpc + kdpc_layout::deferred_routine, c.arg(1));
             c.kernel.write<uint64_t>(dpc + kdpc_layout::deferred_context, c.arg(2));
+
             return 0;
         }
 
@@ -2170,8 +2643,12 @@ namespace sogen::kernel
         {
             k.write<uint64_t>(dpc + kdpc_layout::system_argument1, argument1);
             k.write<uint64_t>(dpc + kdpc_layout::system_argument2, argument2);
-            queue_call(k, k.read<uint64_t>(dpc + kdpc_layout::deferred_routine),
-                       {dpc, k.read<uint64_t>(dpc + kdpc_layout::deferred_context), argument1, argument2});
+
+            queue_call(
+                k,
+                k.read<uint64_t>(dpc + kdpc_layout::deferred_routine),
+                {dpc, k.read<uint64_t>(dpc + kdpc_layout::deferred_context), argument1, argument2}
+            );
         }
 
         uint64_t ke_insert_queue_dpc(api_call& c)
@@ -2185,23 +2662,35 @@ namespace sogen::kernel
             const std::array<std::byte, 0x40> zeros{};
             c.win_emu.memory.write_memory(c.arg(0), zeros.data(), zeros.size());
             c.kernel.write<uint8_t>(c.arg(0) + dispatcher_header_layout::type, 8);
+
             return 0;
         }
 
         uint64_t ke_initialize_timer_ex(api_call& c)
         {
             ke_initialize_timer(c);
-            c.kernel.write<uint8_t>(c.arg(0) + dispatcher_header_layout::type, static_cast<uint8_t>(8 + (c.arg(1) & 1)));
+
+            c.kernel.write<uint8_t>(
+                c.arg(0) + dispatcher_header_layout::type, static_cast<uint8_t>(8 + (c.arg(1) & 1))
+            );
+
             return 0;
         }
 
         // A timer is due after the relative time of a negative due time, or at the system time of a positive one. Until
         // then it is not signaled; fire_due_timers signals it and queues its DPC.
-        uint64_t set_timer(api_call& c, const uint64_t timer, const int64_t due_time, const uint32_t period_ms, const uint64_t dpc)
+        uint64_t set_timer(
+            api_call& c,
+            const uint64_t timer,
+            const int64_t due_time,
+            const uint32_t period_ms,
+            const uint64_t dpc
+        )
         {
             auto& k = c.kernel;
             const auto now = kuser_qword(c, 0x8);
             auto due = now;
+
             if (due_time < 0)
             {
                 due = now + static_cast<uint64_t>(-due_time);
@@ -2212,9 +2701,13 @@ namespace sogen::kernel
             }
 
             const auto was_set = k.timers.contains(timer);
+
             k.write<int32_t>(timer + dispatcher_header_layout::signal_state, 0);
-            k.timers.insert_or_assign(timer,
-                                      driver_manager::impl::kernel_timer{.due = due, .period = uint64_t{period_ms} * 10000, .dpc = dpc});
+
+            k.timers.insert_or_assign(
+                timer, driver_manager::impl::kernel_timer{.due = due, .period = uint64_t{period_ms} * 10000, .dpc = dpc}
+            );
+
             return was_set ? 1 : 0;
         }
 
@@ -2265,12 +2758,18 @@ namespace sogen::kernel
         {
             k.initialize_list(to);
             k.initialize_list(to + 16);
-            k.write<uint64_t>(to + ethread_layout::apc_state_process_offset,
-                              k.read<uint64_t>(from + ethread_layout::apc_state_process_offset));
+
+            k.write<uint64_t>(
+                to + ethread_layout::apc_state_process_offset,
+                k.read<uint64_t>(from + ethread_layout::apc_state_process_offset)
+            );
+
             for (uint64_t i = 0; i < 3; ++i)
             {
-                k.write<uint8_t>(to + ethread_layout::apc_state_pending_offset + i,
-                                 k.read<uint8_t>(from + ethread_layout::apc_state_pending_offset + i));
+                k.write<uint8_t>(
+                    to + ethread_layout::apc_state_pending_offset + i,
+                    k.read<uint8_t>(from + ethread_layout::apc_state_pending_offset + i)
+                );
             }
         }
 
@@ -2280,15 +2779,19 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto thread = k.thread_object(c.thread_id());
             const auto state = thread + ethread_layout::apc_list_head;
+
             move_apc_state(k, state, saved);
+
             k.initialize_list(state);
             k.initialize_list(state + 16);
             k.write<uint16_t>(thread + ethread_layout::apc_state_pending, 0);
             k.write<uint8_t>(thread + ethread_layout::apc_state_pending + 2, 0);
+
             if (saved == thread + ethread_layout::saved_apc_state)
             {
                 k.write<uint8_t>(thread + ethread_layout::apc_state_index, 1);
             }
+
             k.write<uint64_t>(thread + ethread_layout::apc_state_process, process);
             k.apply_directory(c.vcpu);
         }
@@ -2297,12 +2800,15 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto thread = k.thread_object(c.thread_id());
+
             move_apc_state(k, saved, thread + ethread_layout::apc_list_head);
+
             if (saved == thread + ethread_layout::saved_apc_state)
             {
                 k.write<uint64_t>(saved + ethread_layout::apc_state_process_offset, 0);
                 k.write<uint8_t>(thread + ethread_layout::apc_state_index, 0);
             }
+
             k.apply_directory(c.vcpu);
         }
 
@@ -2314,6 +2820,7 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto thread = k.thread_object(c.thread_id());
             const auto state_process = c.arg(1) + ethread_layout::apc_state_process_offset;
+
             if (k.read<uint64_t>(thread + ethread_layout::apc_state_process) == c.arg(0))
             {
                 k.write<uint64_t>(state_process, 1);
@@ -2327,6 +2834,7 @@ namespace sogen::kernel
                 attach_to_process(c, c.arg(0), thread + ethread_layout::saved_apc_state);
                 k.write<uint64_t>(state_process, 0);
             }
+
             return 0;
         }
 
@@ -2334,6 +2842,7 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto left = k.read<uint64_t>(c.arg(0) + ethread_layout::apc_state_process_offset);
+
             if (left == 0)
             {
                 detach_from_process(c, k.thread_object(c.thread_id()) + ethread_layout::saved_apc_state);
@@ -2342,6 +2851,7 @@ namespace sogen::kernel
             {
                 detach_from_process(c, c.arg(0));
             }
+
             return 0;
         }
 
@@ -2349,11 +2859,13 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto thread = k.thread_object(c.thread_id());
-            if (k.read<uint64_t>(thread + ethread_layout::apc_state_process) != c.arg(0) &&
-                k.read<uint8_t>(thread + ethread_layout::apc_state_index) == 0)
+
+            if (k.read<uint64_t>(thread + ethread_layout::apc_state_process) != c.arg(0)
+                && k.read<uint8_t>(thread + ethread_layout::apc_state_index) == 0)
             {
                 attach_to_process(c, c.arg(0), thread + ethread_layout::saved_apc_state);
             }
+
             return 0;
         }
 
@@ -2361,16 +2873,20 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto thread = k.thread_object(c.thread_id());
+
             if (k.read<uint8_t>(thread + ethread_layout::apc_state_index) != 0)
             {
                 detach_from_process(c, thread + ethread_layout::saved_apc_state);
             }
+
             return 0;
         }
 
         uint64_t ke_is_attached_process(api_call& c)
         {
-            return c.kernel.read<uint8_t>(c.kernel.thread_object(c.thread_id()) + ethread_layout::apc_state_index) == 1 ? 1 : 0;
+            return c.kernel.read<uint8_t>(c.kernel.thread_object(c.thread_id()) + ethread_layout::apc_state_index) == 1
+                ? 1
+                : 0;
         }
 
         uint64_t current_thread(api_call& c)
@@ -2420,12 +2936,18 @@ namespace sogen::kernel
 
         uint64_t is_system_thread(api_call& c)
         {
-            return (c.kernel.read<uint32_t>(c.arg(0) + ethread_layout::misc_flags) & ethread_layout::misc_flag_system_thread) ? 1 : 0;
+            return (c.kernel.read<uint32_t>(c.arg(0) + ethread_layout::misc_flags)
+                    & ethread_layout::misc_flag_system_thread)
+                ? 1
+                : 0;
         }
 
         uint64_t is_thread_terminating(api_call& c)
         {
-            return (c.kernel.read<uint32_t>(c.arg(0) + ethread_layout::cross_thread_flags) & ethread_layout::cross_flag_terminated) ? 1 : 0;
+            return (c.kernel.read<uint32_t>(c.arg(0) + ethread_layout::cross_thread_flags)
+                    & ethread_layout::cross_flag_terminated)
+                ? 1
+                : 0;
         }
 
         // The kernel finds a process or a thread by its id in PspCidTable, and answers STATUS_INVALID_CID for an id
@@ -2433,24 +2955,28 @@ namespace sogen::kernel
         uint64_t ps_lookup_process_by_process_id(api_call& c)
         {
             const auto process = c.kernel.object_of_id(c.arg(0), dispatcher_process);
+
             if (!process)
             {
                 return status(status_invalid_cid);
             }
 
             write_out<uint64_t>(c, c.arg(1), process);
+
             return status(status_success);
         }
 
         uint64_t ps_lookup_thread_by_thread_id(api_call& c)
         {
             const auto thread = c.kernel.object_of_id(c.arg(0), dispatcher_thread);
+
             if (!thread)
             {
                 return status(status_invalid_cid);
             }
 
             write_out<uint64_t>(c, c.arg(1), thread);
+
             return status(status_success);
         }
 
@@ -2460,6 +2986,7 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto thread = k.object_of_id(k.read<uint64_t>(c.arg(0) + sizeof(uint64_t)), dispatcher_thread);
+
             if (!thread || k.read<uint64_t>(thread + ethread_layout::unique_process) != k.read<uint64_t>(c.arg(0)))
             {
                 return status(status_invalid_cid);
@@ -2469,7 +2996,9 @@ namespace sogen::kernel
             {
                 write_out<uint64_t>(c, c.arg(1), k.read<uint64_t>(thread + ethread_layout::process));
             }
+
             write_out<uint64_t>(c, c.arg(2), thread);
+
             return status(status_success);
         }
 
@@ -2479,6 +3008,7 @@ namespace sogen::kernel
             write_out<uint32_t>(c, c.arg(0), c.kernel.read<uint32_t>(peb + 0x118));
             write_out<uint32_t>(c, c.arg(1), c.kernel.read<uint32_t>(peb + 0x11C));
             write_out<uint32_t>(c, c.arg(2), c.kernel.read<uint16_t>(peb + 0x120));
+
             return 0;
         }
 
@@ -2494,11 +3024,18 @@ namespace sogen::kernel
             {
                 const auto* thread = c.win_emu.process.threads.get(thread_handle);
                 const auto object = thread ? c.kernel.thread_object(thread->id) : 0;
-                c.kernel.write<uint64_t>(client_id, object ? c.kernel.read<uint64_t>(object + ethread_layout::unique_process) : 0);
+
+                c.kernel.write<uint64_t>(
+                    client_id, object ? c.kernel.read<uint64_t>(object + ethread_layout::unique_process) : 0
+                );
+
                 c.kernel.write<uint64_t>(client_id + 8, thread ? thread->id : 0);
             }
 
-            c.kernel.log().info("PsCreateSystemThread: start routine 0x%" PRIx64 ", context 0x%" PRIx64 "\n", c.arg(5), c.arg(6));
+            c.kernel.log().info(
+                "PsCreateSystemThread: start routine 0x%" PRIx64 ", context 0x%" PRIx64 "\n", c.arg(5), c.arg(6)
+            );
+
             return status(status_success);
         }
 
@@ -2510,20 +3047,35 @@ namespace sogen::kernel
             c.kernel.refresh_cid_table();
             c.win_emu.yield_thread(c.vcpu);
             c.deferred = true;
+
             return 0;
         }
 
         using notify_kind = driver_manager::impl::notify_kind;
 
         // Adds or takes back a routine that is told of processes, threads or images. The statuses are the kernel's.
-        uint64_t change_notify_routine(api_call& c, const char* what, const notify_kind kind, const uint64_t routine, const bool remove,
-                                       const bool needs_integrity_check = false)
+        uint64_t change_notify_routine(
+            api_call& c,
+            const char* what,
+            const notify_kind kind,
+            const uint64_t routine,
+            const bool remove,
+            const bool needs_integrity_check = false
+        )
         {
             const auto is_process = kind == notify_kind::process || kind == notify_kind::process_extended;
+
             const auto result = remove ? c.kernel.remove_notify_routine(is_process, kind, routine)
                                        : c.kernel.add_notify_routine(kind, routine, needs_integrity_check);
-            c.kernel.log().info("Driver %s the routine for %s at 0x%" PRIx64 ": 0x%08X\n", remove ? "took back" : "registered", what,
-                                routine, static_cast<uint32_t>(result));
+
+            c.kernel.log().info(
+                "Driver %s the routine for %s at 0x%" PRIx64 ": 0x%08X\n",
+                remove ? "took back" : "registered",
+                what,
+                routine,
+                static_cast<uint32_t>(result)
+            );
+
             return status(result);
         }
 
@@ -2544,6 +3096,7 @@ namespace sogen::kernel
             {
                 return status(status_invalid_parameter);
             }
+
             return change_notify_routine(c, "processes", notify_kind::process_extended, c.arg(1), c.arg(2) != 0, true);
         }
 
@@ -2559,6 +3112,7 @@ namespace sogen::kernel
             {
                 return status(status_invalid_parameter);
             }
+
             return change_notify_routine(c, "threads", notify_kind::thread, c.arg(1), false);
         }
 
@@ -2599,8 +3153,10 @@ namespace sogen::kernel
         uint64_t cm_register_callback_ex(api_call& c)
         {
             auto& k = c.kernel;
-            return status(
-                k.register_registry_callback(c.arg(0), c.arg(1) ? k.read_unicode_string(c.arg(1)) : std::u16string{}, c.arg(3), c.arg(4)));
+
+            return status(k.register_registry_callback(
+                c.arg(0), c.arg(1) ? k.read_unicode_string(c.arg(1)) : std::u16string{}, c.arg(3), c.arg(4)
+            ));
         }
 
         uint64_t cm_unregister_callback(api_call& c)
@@ -2613,6 +3169,7 @@ namespace sogen::kernel
         {
             write_out<uint32_t>(c, c.arg(0), 1);
             write_out<uint32_t>(c, c.arg(1), 1);
+
             return 0;
         }
 
@@ -2621,6 +3178,7 @@ namespace sogen::kernel
         uint64_t cm_callback_get_key_object_id(api_call& c)
         {
             const auto object = c.arg(1);
+
             if (!c.kernel.key_object_addresses.contains(object))
             {
                 return status(status_invalid_parameter);
@@ -2628,6 +3186,7 @@ namespace sogen::kernel
 
             write_out<uint64_t>(c, c.arg(2), object);
             write_out<uint64_t>(c, c.arg(3), object + 0x30);
+
             return status(status_success);
         }
 
@@ -2647,6 +3206,7 @@ namespace sogen::kernel
             {
                 return k.current_process;
             }
+
             if (handle_value == ~uint64_t{1})
             {
                 return k.thread_object(c.thread_id());
@@ -2654,14 +3214,17 @@ namespace sogen::kernel
 
             handle value{};
             value.bits = handle_value;
+
             if (const auto* thread = c.win_emu.process.threads.get(value))
             {
                 return k.thread_object(thread->id);
             }
+
             if (object_type && object_type == process_type)
             {
                 return k.current_process;
             }
+
             if (object_type && object_type == thread_type)
             {
                 return k.thread_object(c.thread_id());
@@ -2686,6 +3249,7 @@ namespace sogen::kernel
                     return handle_value;
                 }
             }
+
             return std::nullopt;
         }
 
@@ -2696,6 +3260,7 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto handle_value = handle_of_object(c, c.arg(0));
             const auto query = k.find_ntdll_export("NtQueryInformationFile");
+
             if (!handle_value || !query)
             {
                 return status(status_invalid_parameter);
@@ -2704,18 +3269,26 @@ namespace sogen::kernel
             const auto status_block = k.allocate(16);
             const auto returned = c.arg(4);
             const std::vector<uint64_t> arguments{*handle_value, status_block, c.arg(3), c.arg(2), c.arg(1)};
+
             k.call(
-                c.vcpu, query, arguments, c.return_address(),
+                c.vcpu,
+                query,
+                arguments,
+                c.return_address(),
                 [&k, status_block, returned](vcpu_context& vcpu, const uint64_t result) {
                     if (returned)
                     {
                         k.write<uint32_t>(returned, static_cast<uint32_t>(k.read<uint64_t>(status_block + 8)));
                     }
+
                     k.free(status_block);
                     vcpu.x64_cpu().reg(x86_register::rax, result);
                 },
-                true);
+                true
+            );
+
             c.deferred = true;
+
             return 0;
         }
 
@@ -2726,11 +3299,14 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             auto file = c.arg(6);
+
             if (!file && c.arg(7))
             {
                 file = handle_of_object(c, c.arg(7)).value_or(0);
             }
+
             const auto create = k.find_ntdll_export("NtCreateSection");
+
             if (!create)
             {
                 return status(status_not_implemented);
@@ -2739,18 +3315,26 @@ namespace sogen::kernel
             const auto handle_slot = k.allocate(sizeof(uint64_t));
             const auto object_out = c.arg(0);
             const std::vector<uint64_t> arguments{handle_slot, c.arg(1), c.arg(2), c.arg(3), c.arg(4), c.arg(5), file};
+
             k.call(
-                c.vcpu, create, arguments, c.return_address(),
+                c.vcpu,
+                create,
+                arguments,
+                c.return_address(),
                 [&k, handle_slot, object_out](vcpu_context& vcpu, const uint64_t result) {
                     if (static_cast<int32_t>(result) >= 0)
                     {
                         k.write<uint64_t>(object_out, object_of_handle(k, k.read<uint64_t>(handle_slot)));
                     }
+
                     k.free(handle_slot);
                     vcpu.x64_cpu().reg(x86_register::rax, result);
                 },
-                true);
+                true
+            );
+
             c.deferred = true;
+
             return 0;
         }
 
@@ -2758,10 +3342,12 @@ namespace sogen::kernel
         T file_field(const std::vector<std::byte>& file, const uint64_t offset)
         {
             T value{};
+
             if (offset <= file.size() && sizeof(T) <= file.size() - offset)
             {
                 std::memcpy(&value, file.data() + offset, sizeof(T));
             }
+
             return value;
         }
 
@@ -2778,14 +3364,19 @@ namespace sogen::kernel
             constexpr uint64_t page = 0x1000;
             constexpr uint32_t section_executes = 0x20000000;
             constexpr uint32_t section_writes = 0x80000000;
+
             const auto headers = uint64_t{file_field<uint32_t>(file, 0x3C)};
+
             if (file_field<uint16_t>(file, 0) != 0x5A4D || file_field<uint32_t>(file, headers) != 0x4550)
             {
                 return std::nullopt;
             }
 
             const auto optional_header = headers + 24;
-            const auto image_size = (uint64_t{file_field<uint32_t>(file, optional_header + 56)} + page - 1) & ~(page - 1);
+
+            const auto image_size = (uint64_t{file_field<uint32_t>(file, optional_header + 56)} + page - 1)
+                & ~(page - 1);
+
             if (!image_size || image_size > 0x10000000)
             {
                 return std::nullopt;
@@ -2793,10 +3384,15 @@ namespace sogen::kernel
 
             view_contents view{};
             view.bytes.resize(static_cast<size_t>(image_size));
-            const auto header_size = std::min<uint64_t>({file_field<uint32_t>(file, optional_header + 60), file.size(), image_size});
+
+            const auto header_size = std::min<uint64_t>(
+                {file_field<uint32_t>(file, optional_header + 60), file.size(), image_size}
+            );
+
             std::memcpy(view.bytes.data(), file.data(), static_cast<size_t>(header_size));
 
             const auto table = optional_header + file_field<uint16_t>(file, headers + 20);
+
             for (uint64_t i = 0; i < file_field<uint16_t>(file, headers + 6); ++i)
             {
                 const auto section = table + i * 40;
@@ -2805,13 +3401,18 @@ namespace sogen::kernel
                 const auto raw_size = uint64_t{file_field<uint32_t>(file, section + 16)};
                 const auto raw = uint64_t{file_field<uint32_t>(file, section + 20)};
                 const auto characteristics = file_field<uint32_t>(file, section + 36);
+
                 if (address >= image_size)
                 {
                     continue;
                 }
 
                 const auto in_file = raw < file.size() ? file.size() - raw : 0;
-                const auto count = std::min<uint64_t>({raw_size, virtual_size ? virtual_size : raw_size, image_size - address, in_file});
+
+                const auto count = std::min<uint64_t>(
+                    {raw_size, virtual_size ? virtual_size : raw_size, image_size - address, in_file}
+                );
+
                 if (count)
                 {
                     std::memcpy(view.bytes.data() + address, file.data() + raw, static_cast<size_t>(count));
@@ -2819,30 +3420,45 @@ namespace sogen::kernel
 
                 const auto writes = (characteristics & section_writes) != 0;
                 const auto executes = (characteristics & section_executes) != 0;
+
                 if (writes || executes)
                 {
-                    const auto size = std::min((std::max(virtual_size, raw_size) + page - 1) & ~(page - 1), image_size - address);
+                    const auto size = std::min(
+                        (std::max(virtual_size, raw_size) + page - 1) & ~(page - 1), image_size - address
+                    );
+
                     auto protection = memory_permission::read_exec;
+
                     if (writes)
                     {
                         protection = executes ? memory_permission::all : memory_permission::read_write;
                     }
+
                     view.parts.emplace_back(address, size, protection);
                 }
             }
+
             return view;
         }
 
         // A view of a section in the kernel half, from an offset of the section. The memory is the view's own: what is
         // written through one view of a section does not show through another.
-        uint64_t map_system_view(api_call& c, const uint64_t section_object, const uint64_t base_out, const uint64_t size_out,
-                                 const uint64_t offset)
+        uint64_t map_system_view(
+            api_call& c,
+            const uint64_t section_object,
+            const uint64_t base_out,
+            const uint64_t size_out,
+            const uint64_t offset
+        )
         {
             auto& k = c.kernel;
             constexpr uint64_t page = 0x1000;
+
             handle section_handle{};
             section_handle.bits = handle_of_object(c, section_object).value_or(0);
+
             const auto* section = c.win_emu.process.sections.get(section_handle);
+
             if (!section || (offset & (page - 1)) != 0)
             {
                 return status(status_invalid_parameter);
@@ -2850,6 +3466,7 @@ namespace sogen::kernel
 
             view_contents view{};
             auto protection = try_map_nt_to_emulator_protection(section->section_page_protection);
+
             if (section->file_name.empty())
             {
                 view.bytes.resize(static_cast<size_t>((section->maximum_size + page - 1) & ~(page - 1)));
@@ -2857,17 +3474,21 @@ namespace sogen::kernel
             else
             {
                 std::vector<std::byte> file{};
+
                 if (!c.win_emu.file_sys.read_file(section->file_name, &file))
                 {
                     return status(status_invalid_parameter);
                 }
+
                 if (section->is_image())
                 {
                     auto image = lay_out_image(file);
+
                     if (!image)
                     {
                         return status(status_invalid_image_format);
                     }
+
                     view = std::move(*image);
                     protection = memory_permission::read;
                 }
@@ -2879,6 +3500,7 @@ namespace sogen::kernel
             }
 
             const auto requested = (k.read<uint64_t>(size_out) + page - 1) & ~(page - 1);
+
             if (offset >= view.bytes.size() || requested > view.bytes.size() - offset)
             {
                 return status(status_invalid_view_size);
@@ -2886,28 +3508,33 @@ namespace sogen::kernel
 
             const auto size = requested ? requested : view.bytes.size() - offset;
             const auto base = k.reserve_image_range(static_cast<size_t>(size));
+
             if (!k.kernel_memory().allocate_memory(base, static_cast<size_t>(size), memory_permission::read_write))
             {
                 return status(status_insufficient_resources);
             }
+
             c.win_emu.memory.write_memory(base, view.bytes.data() + offset, static_cast<size_t>(size));
 
             if (protection && !is_writable(protection->common))
             {
                 k.kernel_memory().protect_memory(base, static_cast<size_t>(size), *protection);
             }
+
             for (const auto& [start, length, access] : view.parts)
             {
                 if (start >= offset && start - offset < size)
                 {
-                    k.kernel_memory().protect_memory(base + start - offset, static_cast<size_t>(std::min(length, size - (start - offset))),
-                                                     access);
+                    k.kernel_memory().protect_memory(
+                        base + start - offset, static_cast<size_t>(std::min(length, size - (start - offset))), access
+                    );
                 }
             }
 
             k.system_views.emplace(base, size);
             k.write<uint64_t>(base_out, base);
             k.write<uint64_t>(size_out, size);
+
             return status(status_success);
         }
 
@@ -2928,6 +3555,7 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto view = k.system_views.find(c.arg(0));
+
             if (view == k.system_views.end())
             {
                 return status(status_not_mapped_view);
@@ -2936,6 +3564,7 @@ namespace sogen::kernel
             k.release_frames(view->first, view->second);
             k.kernel_memory().release_memory(view->first, static_cast<size_t>(view->second));
             k.system_views.erase(view);
+
             return status(status_success);
         }
 
@@ -2947,13 +3576,25 @@ namespace sogen::kernel
             auto& k = c.kernel;
             const auto section_handle = handle_of_object(c, c.arg(0));
             const auto map = k.find_ntdll_export("NtMapViewOfSection");
+
             if (!section_handle || !map)
             {
                 return status(status_invalid_parameter);
             }
 
-            const std::vector<uint64_t> arguments{*section_handle, ~uint64_t{0}, c.arg(2), c.arg(3), c.arg(4),
-                                                  c.arg(5),        c.arg(6),     c.arg(7), c.arg(8), c.arg(9)};
+            const std::vector<uint64_t> arguments{
+                *section_handle,
+                ~uint64_t{0},
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+                c.arg(6),
+                c.arg(7),
+                c.arg(8),
+                c.arg(9),
+            };
+
             return call_and_return(c, map, arguments);
         }
 
@@ -2965,6 +3606,7 @@ namespace sogen::kernel
             const auto wanted_type = c.arg(2);
             const auto object = object_for_handle(c, c.arg(0), wanted_type);
             const auto type = object ? k.type_of_object(object) : 0;
+
             if (!object || (wanted_type && type && type != wanted_type))
             {
                 write_out<uint64_t>(c, object_out, 0);
@@ -2973,6 +3615,7 @@ namespace sogen::kernel
 
             k.reference_file_object(object);
             write_out<uint64_t>(c, object_out, object);
+
             return status(status_success);
         }
 
@@ -2990,6 +3633,7 @@ namespace sogen::kernel
         {
             const auto object = c.arg(0);
             uint64_t value{};
+
             if (object == c.kernel.current_process)
             {
                 value = ~uint64_t{0};
@@ -3004,6 +3648,7 @@ namespace sogen::kernel
             }
 
             write_out<uint64_t>(c, c.arg(6), value);
+
             return status(status_success);
         }
 
@@ -3011,11 +3656,19 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto event = c.arg(0);
+
             k.write<uint8_t>(event + dispatcher_header_layout::type, static_cast<uint8_t>(c.arg(1) & 1));
             k.write<uint8_t>(event + 2, 6);
             k.write<int32_t>(event + dispatcher_header_layout::signal_state, c.arg(2) ? 1 : 0);
-            k.write<uint64_t>(event + dispatcher_header_layout::wait_list_head, event + dispatcher_header_layout::wait_list_head);
-            k.write<uint64_t>(event + dispatcher_header_layout::wait_list_head + 8, event + dispatcher_header_layout::wait_list_head);
+
+            k.write<uint64_t>(
+                event + dispatcher_header_layout::wait_list_head, event + dispatcher_header_layout::wait_list_head
+            );
+
+            k.write<uint64_t>(
+                event + dispatcher_header_layout::wait_list_head + 8, event + dispatcher_header_layout::wait_list_head
+            );
+
             return 0;
         }
 
@@ -3023,7 +3676,9 @@ namespace sogen::kernel
         {
             const auto address = c.arg(0) + dispatcher_header_layout::signal_state;
             const auto previous = c.kernel.read<int32_t>(address);
+
             c.kernel.write<int32_t>(address, value);
+
             return static_cast<uint32_t>(previous);
         }
 
@@ -3049,6 +3704,7 @@ namespace sogen::kernel
             c.kernel.write<uint8_t>(event + dispatcher_header_layout::type, type);
             c.kernel.write<int32_t>(event + dispatcher_header_layout::signal_state, 1);
             write_out<uint64_t>(c, c.arg(1), 0);
+
             return event;
         }
 
@@ -3069,8 +3725,15 @@ namespace sogen::kernel
             k.write<uint8_t>(mutant + dispatcher_header_layout::type, dispatcher_mutant);
             k.write<uint8_t>(mutant + 2, mutant_layout::size / 4);
             k.write<int32_t>(mutant + dispatcher_header_layout::signal_state, owned ? 0 : 1);
-            k.write<uint64_t>(mutant + dispatcher_header_layout::wait_list_head, mutant + dispatcher_header_layout::wait_list_head);
-            k.write<uint64_t>(mutant + dispatcher_header_layout::wait_list_head + 8, mutant + dispatcher_header_layout::wait_list_head);
+
+            k.write<uint64_t>(
+                mutant + dispatcher_header_layout::wait_list_head, mutant + dispatcher_header_layout::wait_list_head
+            );
+
+            k.write<uint64_t>(
+                mutant + dispatcher_header_layout::wait_list_head + 8, mutant + dispatcher_header_layout::wait_list_head
+            );
+
             k.write<uint64_t>(mutant + mutant_layout::owner_thread, owned ? k.thread_object(c.thread_id()) : 0);
             k.write<uint8_t>(mutant + mutant_layout::abandoned, 0);
             k.write<uint8_t>(mutant + mutant_layout::apc_disable, apc_disable);
@@ -3094,11 +3757,14 @@ namespace sogen::kernel
             const auto address = c.arg(0) + dispatcher_header_layout::signal_state;
             const auto previous = k.read<int32_t>(address);
             const auto state = std::min(previous + 1, 1);
+
             k.write<int32_t>(address, state);
+
             if (state == 1)
             {
                 k.write<uint64_t>(c.arg(0) + mutant_layout::owner_thread, 0);
             }
+
             return static_cast<uint32_t>(previous);
         }
 
@@ -3107,6 +3773,7 @@ namespace sogen::kernel
             c.kernel.write<uint8_t>(c.arg(0) + dispatcher_header_layout::type, 5);
             c.kernel.write<int32_t>(c.arg(0) + dispatcher_header_layout::signal_state, static_cast<int32_t>(c.arg(1)));
             c.kernel.write<int32_t>(c.arg(0) + 0x18, static_cast<int32_t>(c.arg(2)));
+
             return 0;
         }
 
@@ -3114,7 +3781,9 @@ namespace sogen::kernel
         {
             const auto address = c.arg(0) + dispatcher_header_layout::signal_state;
             const auto previous = c.kernel.read<int32_t>(address);
+
             c.kernel.write<int32_t>(address, previous + static_cast<int32_t>(c.arg(2)));
+
             return static_cast<uint32_t>(previous);
         }
 
@@ -3133,20 +3802,28 @@ namespace sogen::kernel
             case 8: // NotificationTimer
             case 9: // SynchronizationTimer
                 return state > 0;
+
             case dispatcher_mutant:
-                return state > 0 || k.read<uint64_t>(object + mutant_layout::owner_thread) == k.thread_object(thread_id);
+                return state > 0
+                    || k.read<uint64_t>(object + mutant_layout::owner_thread) == k.thread_object(thread_id);
+
             case dispatcher_thread: {
                 const auto id = static_cast<uint32_t>(k.read<uint64_t>(object + ethread_layout::unique_thread));
                 const auto entry = k.win_emu.process.thread_handles_by_id.find(id);
+
                 if (entry == k.win_emu.process.thread_handles_by_id.end())
                 {
                     return true;
                 }
+
                 const auto* thread = k.win_emu.process.threads.get(entry->second);
+
                 return !thread || thread->exit_status.has_value();
             }
+
             case dispatcher_process:
                 return false;
+
             default:
                 return true;
             }
@@ -3165,6 +3842,7 @@ namespace sogen::kernel
             case notification_event:
             case 8: // NotificationTimer
                 return state > 0;
+
             case synchronization_event:
             case 9: // SynchronizationTimer
                 if (state > 0)
@@ -3172,36 +3850,49 @@ namespace sogen::kernel
                     k.write<int32_t>(state_address, 0);
                     return true;
                 }
+
                 return false;
+
             case dispatcher_mutant: {
                 const auto thread = k.thread_object(c.thread_id());
+
                 if (state <= 0 && k.read<uint64_t>(object + mutant_layout::owner_thread) != thread)
                 {
                     return false;
                 }
+
                 k.write<int32_t>(state_address, state - 1);
                 k.write<uint64_t>(object + mutant_layout::owner_thread, thread);
+
                 return true;
             }
+
             case 5: // Semaphore
                 if (state > 0)
                 {
                     k.write<int32_t>(state_address, state - 1);
                     return true;
                 }
+
                 return false;
+
             case dispatcher_thread: {
                 const auto id = static_cast<uint32_t>(k.read<uint64_t>(object + ethread_layout::unique_thread));
                 const auto entry = c.win_emu.process.thread_handles_by_id.find(id);
+
                 if (entry == c.win_emu.process.thread_handles_by_id.end())
                 {
                     return true;
                 }
+
                 const auto* thread = c.win_emu.process.threads.get(entry->second);
+
                 return !thread || thread->exit_status.has_value();
             }
+
             case dispatcher_process:
                 return false;
+
             default:
                 return true;
             }
@@ -3213,26 +3904,32 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto thread_id = c.thread_id();
+
             if (timeout_address)
             {
                 const auto timeout = k.read<int64_t>(timeout_address);
                 const auto now = kuser_qword(c, 0x8);
+
                 if (timeout >= 0)
                 {
                     k.wait_deadlines.erase(thread_id);
                     return status(status_timeout);
                 }
 
-                const auto deadline = k.wait_deadlines.try_emplace(thread_id, now + static_cast<uint64_t>(-timeout)).first->second;
+                const auto deadline =
+                    k.wait_deadlines.try_emplace(thread_id, now + static_cast<uint64_t>(-timeout)).first->second;
+
                 if (now >= deadline)
                 {
                     k.wait_deadlines.erase(thread_id);
                     return status(status_timeout);
                 }
+
                 c.wait_until = time_of_interrupt_time(deadline);
             }
 
             c.retry = true;
+
             return 0;
         }
 
@@ -3242,12 +3939,17 @@ namespace sogen::kernel
             c.wait_reason = static_cast<uint8_t>(c.arg(1));
             c.wait_mode = static_cast<int8_t>(c.arg(2));
             c.wait_alertable = (c.arg(3) & 0xFF) != 0;
+
             if (try_acquire(c, c.arg(0)))
             {
                 c.kernel.wait_deadlines.erase(c.thread_id());
                 return status(status_success);
             }
-            c.wait_condition = [&k = c.kernel, object = c.arg(0), thread_id = c.thread_id()] { return is_signaled(k, object, thread_id); };
+
+            c.wait_condition = [&k = c.kernel, object = c.arg(0), thread_id = c.thread_id()] {
+                return is_signaled(k, object, thread_id);
+            };
+
             return wait_or_retry(c, c.arg(4));
         }
 
@@ -3257,6 +3959,7 @@ namespace sogen::kernel
             const auto count = static_cast<uint32_t>(c.arg(0));
             const auto objects = c.arg(1);
             const bool wait_any = c.arg(2) == 1;
+
             c.wait_reason = static_cast<uint8_t>(c.arg(3));
             c.wait_mode = static_cast<int8_t>(c.arg(4));
             c.wait_alertable = (c.arg(5) & 0xFF) != 0;
@@ -3275,52 +3978,69 @@ namespace sogen::kernel
             else
             {
                 bool all = true;
+
                 for (uint32_t i = 0; i < count && all; ++i)
                 {
                     const auto object = k.read<uint64_t>(objects + i * 8);
                     const auto type = k.read<uint8_t>(object + dispatcher_header_layout::type);
+
                     all = (type == synchronization_event || type == 2 || type == 5)
-                              ? k.read<int32_t>(object + dispatcher_header_layout::signal_state) > 0
-                              : try_acquire(c, object);
+                        ? k.read<int32_t>(object + dispatcher_header_layout::signal_state) > 0
+                        : try_acquire(c, object);
                 }
+
                 if (all)
                 {
                     for (uint32_t i = 0; i < count; ++i)
                     {
                         try_acquire(c, k.read<uint64_t>(objects + i * 8));
                     }
+
                     k.wait_deadlines.erase(c.thread_id());
+
                     return status(status_success);
                 }
             }
 
             std::vector<uint64_t> awaited{};
             awaited.reserve(count);
+
             for (uint32_t i = 0; i < count; ++i)
             {
                 awaited.push_back(k.read<uint64_t>(objects + i * 8));
             }
+
             c.wait_condition = [&k, awaited = std::move(awaited), wait_any, thread_id = c.thread_id()] {
-                const auto signaled = [&](const uint64_t object) { return is_signaled(k, object, thread_id); };
+                const auto signaled = [&](const uint64_t object) {
+                    return is_signaled(k, object, thread_id);
+                };
+
                 return wait_any ? std::ranges::any_of(awaited, signaled) : std::ranges::all_of(awaited, signaled);
             };
+
             return wait_or_retry(c, c.arg(6));
         }
 
         uint64_t ke_delay_execution_thread(api_call& c)
         {
             const auto interval = c.arg(2);
+
             c.wait_reason = wait_delay_execution;
             c.wait_mode = static_cast<int8_t>(c.arg(0));
             c.wait_alertable = (c.arg(1) & 0xFF) != 0;
+
             if (!interval || c.kernel.read<int64_t>(interval) >= 0)
             {
                 return status(status_success);
             }
 
             // Nothing ends a delay but its time.
-            c.wait_condition = [] { return false; };
+            c.wait_condition = [] {
+                return false;
+            };
+
             const auto result = wait_or_retry(c, interval);
+
             return result == status(status_timeout) ? status(status_success) : result;
         }
 
@@ -3332,7 +4052,9 @@ namespace sogen::kernel
         uint64_t raise_irql(api_call& c, const uint64_t level)
         {
             const auto previous = c.cpu.reg(x86_register::cr8) & 0xF;
+
             c.cpu.reg(x86_register::cr8, level);
+
             return previous;
         }
 
@@ -3378,6 +4100,7 @@ namespace sogen::kernel
         {
             const auto time = kuser_qword(c, 0x8);
             write_out<uint64_t>(c, c.arg(0), time);
+
             return time;
         }
 
@@ -3399,6 +4122,7 @@ namespace sogen::kernel
         {
             const auto processor = c.vcpu.current_processor();
             write_out<uint32_t>(c, c.arg(0), (processor & 0xFF) << 16);
+
             return processor;
         }
 
@@ -3422,35 +4146,67 @@ namespace sogen::kernel
         // KeIpiGenericCall(BroadcastFunction, Context): the routine runs at IPI_LEVEL on every processor, and what it
         // returns on the processor that asked is the call's result. Here the processors run it one after the other,
         // the asking one last, each as the processor it is: the thread is taken from one to the next.
-        void broadcast_to(vcpu_context& vcpu, driver_manager::impl& kernel, const uint64_t function, const uint64_t context,
-                          const uint64_t resume_address, const uint64_t level_before, const uint32_t home, const uint32_t turn)
+        void broadcast_to(
+            vcpu_context& vcpu,
+            driver_manager::impl& kernel,
+            const uint64_t function,
+            const uint64_t context,
+            const uint64_t resume_address,
+            const uint64_t level_before,
+            const uint32_t home,
+            const uint32_t turn
+        )
         {
             constexpr uint64_t ipi_level = 14;
+
             const auto count = static_cast<uint32_t>(kernel.win_emu.processor_count());
             const auto last = turn + 1 >= count;
+
             kernel.move_to_processor(vcpu, (home + 1 + turn) % count);
+
             kernel.call(
-                vcpu, function, std::array{context}, resume_address,
-                [&kernel, function, context, resume_address, level_before, home, turn, last](vcpu_context& returning,
-                                                                                             const uint64_t result) {
+                vcpu,
+                function,
+                std::array{context},
+                resume_address,
+                [&kernel, function, context, resume_address, level_before, home, turn, last](
+                    vcpu_context& returning, const uint64_t result
+                ) {
                     auto& cpu = returning.x64_cpu();
+
                     if (!last)
                     {
-                        broadcast_to(returning, kernel, function, context, resume_address, level_before, home, turn + 1);
+                        broadcast_to(
+                            returning, kernel, function, context, resume_address, level_before, home, turn + 1
+                        );
+
                         return;
                     }
+
                     cpu.reg(x86_register::cr8, level_before);
                     cpu.reg(x86_register::rax, result);
                 },
-                true);
+                true
+            );
+
             vcpu.x64_cpu().reg(x86_register::cr8, ipi_level);
         }
 
         uint64_t ke_ipi_generic_call(api_call& c)
         {
-            broadcast_to(c.vcpu, c.kernel, c.arg(0), c.arg(1), c.return_address(), c.cpu.reg(x86_register::cr8), c.vcpu.current_processor(),
-                         0);
+            broadcast_to(
+                c.vcpu,
+                c.kernel,
+                c.arg(0),
+                c.arg(1),
+                c.return_address(),
+                c.cpu.reg(x86_register::cr8),
+                c.vcpu.current_processor(),
+                0
+            );
+
             c.deferred = true;
+
             return 0;
         }
 
@@ -3485,31 +4241,44 @@ namespace sogen::kernel
         {
             const auto mask = c.arg(0) ? c.kernel.read<uint64_t>(c.arg(0)) & processor_mask(c) : 0;
             const auto previous = c.kernel.set_system_affinity(c.vcpu, mask);
+
             if (c.arg(1))
             {
                 c.kernel.write<uint64_t>(c.arg(1), previous);
                 c.kernel.write<uint64_t>(c.arg(1) + 8, 0);
             }
+
             return 0;
         }
 
         uint64_t ke_revert_to_user_group_affinity_thread(api_call& c)
         {
-            c.kernel.revert_system_affinity(c.vcpu, c.arg(0) ? c.kernel.read<uint64_t>(c.arg(0)) & processor_mask(c) : 0);
+            c.kernel.revert_system_affinity(
+                c.vcpu, c.arg(0) ? c.kernel.read<uint64_t>(c.arg(0)) & processor_mask(c) : 0
+            );
+
             return 0;
         }
 
-        uint64_t print_debug_string(api_call& c, const std::string_view prefix, const uint64_t format,
-                                    const std::function<uint64_t(size_t)>& argument)
+        uint64_t print_debug_string(
+            api_call& c,
+            const std::string_view prefix,
+            const uint64_t format,
+            const std::function<uint64_t(size_t)>& argument
+        )
         {
             auto text = format_debug_string(c.win_emu, format, argument);
+
             while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
             {
                 text.pop_back();
             }
+
             c.kernel.log().info("DbgPrint: %.*s%s\n", static_cast<int>(prefix.size()), prefix.data(), text.c_str());
+
             // What a driver prints is a debug string like the ones of the program.
             c.win_emu.callbacks.on_debug_string(std::string(prefix) + text);
+
             return 0;
         }
 
@@ -3526,41 +4295,67 @@ namespace sogen::kernel
         uint64_t v_dbg_print_ex(api_call& c)
         {
             const auto arguments = c.arg(3);
-            return print_debug_string(c, {}, c.arg(2), [&](const size_t i) { return c.kernel.read<uint64_t>(arguments + i * 8); });
+
+            return print_debug_string(c, {}, c.arg(2), [&](const size_t i) {
+                return c.kernel.read<uint64_t>(arguments + i * 8);
+            });
         }
 
         uint64_t v_dbg_print_ex_with_prefix(api_call& c)
         {
             const auto arguments = c.arg(4);
             std::string prefix{};
+
             for (auto address = c.arg(0); address; ++address)
             {
                 const auto character = c.kernel.read<char>(address);
+
                 if (!character || prefix.size() > 256)
                 {
                     break;
                 }
+
                 prefix.push_back(character);
             }
-            return print_debug_string(c, prefix, c.arg(3), [&](const size_t i) { return c.kernel.read<uint64_t>(arguments + i * 8); });
+
+            return print_debug_string(c, prefix, c.arg(3), [&](const size_t i) {
+                return c.kernel.read<uint64_t>(arguments + i * 8);
+            });
         }
 
         // KeCapturePersistentThreadState(Context, Thread, BugCheckCode, BugCheckParameter1-4, VirtualAddress)
         uint64_t ke_capture_persistent_thread_state(api_call& c)
         {
             const std::array<uint64_t, 4> parameters{c.arg(3), c.arg(4), c.arg(5), c.arg(6)};
-            return c.kernel.capture_thread_state(c.vcpu, c.arg(0), c.arg(1), static_cast<uint32_t>(c.arg(2)), parameters, c.arg(7),
-                                                 static_cast<uint8_t>(c.cpu.reg(x86_register::cr8) & 0xF));
+
+            return c.kernel.capture_thread_state(
+                c.vcpu,
+                c.arg(0),
+                c.arg(1),
+                static_cast<uint32_t>(c.arg(2)),
+                parameters,
+                c.arg(7),
+                static_cast<uint8_t>(c.cpu.reg(x86_register::cr8) & 0xF)
+            );
         }
 
         uint64_t ke_bug_check_ex(api_call& c)
         {
             const auto code = static_cast<uint32_t>(c.arg(0));
-            c.kernel.log().error("Driver bug check 0x%08X (0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 ")\n", code, c.arg(1),
-                                 c.arg(2), c.arg(3), c.arg(4));
+
+            c.kernel.log().error(
+                "Driver bug check 0x%08X (0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 ")\n",
+                code,
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4)
+            );
+
             c.win_emu.record_stop(stop_reason::syscall_exception, "Bug check 0x" + utils::string::to_hex_number(code));
             c.win_emu.stop();
             c.deferred = true;
+
             return 0;
         }
 
@@ -3575,6 +4370,7 @@ namespace sogen::kernel
             const auto teb = c.vcpu.thread().teb64->value();
             write_out<uint64_t>(c, c.arg(0), c.kernel.read<uint64_t>(teb + teb_layout::stack_limit));
             write_out<uint64_t>(c, c.arg(1), c.kernel.read<uint64_t>(teb + teb_layout::stack_base));
+
             return 0;
         }
 
@@ -3582,6 +4378,7 @@ namespace sogen::kernel
         {
             const auto limit = c.kernel.read<uint64_t>(c.vcpu.thread().teb64->value() + teb_layout::stack_limit);
             const auto rsp = c.cpu.reg(x86_register::rsp);
+
             return rsp > limit ? rsp - limit : 0;
         }
 
@@ -3596,6 +4393,7 @@ namespace sogen::kernel
         {
             write_out<uint32_t>(c, c.arg(8), static_cast<uint32_t>(c.arg(3)));
             write_out<uint32_t>(c, c.arg(9), status_success);
+
             return 1;
         }
 
@@ -3605,15 +4403,18 @@ namespace sogen::kernel
             {
                 std::array<uint8_t, 16> bytes{};
                 auto seed = kuser_qword(c, 0x8) ^ c.kernel.next_cookie++;
+
                 for (auto& value : bytes)
                 {
                     seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
                     value = static_cast<uint8_t>(seed >> 56);
                 }
+
                 bytes[6] = static_cast<uint8_t>((bytes[6] & 0x0F) | 0x40);
                 bytes[8] = static_cast<uint8_t>((bytes[8] & 0x3F) | 0x80);
                 c.win_emu.memory.write_memory(uuid, bytes.data(), bytes.size());
             }
+
             return status(status_success);
         }
 
@@ -3628,17 +4429,31 @@ namespace sogen::kernel
             return write_cookie_status(c, 3);
         }
 
-        uint64_t initialize_lookaside(api_call& c, const uint64_t list, const uint64_t allocate, const uint64_t free,
-                                      const uint32_t pool_type, const uint32_t size, const uint32_t tag)
+        uint64_t initialize_lookaside(
+            api_call& c,
+            const uint64_t list,
+            const uint64_t allocate,
+            const uint64_t free,
+            const uint32_t pool_type,
+            const uint32_t size,
+            const uint32_t tag
+        )
         {
             auto& k = c.kernel;
             const std::array<std::byte, lookaside_layout::size> zeros{};
+
             c.win_emu.memory.write_memory(list, zeros.data(), zeros.size());
+
             k.write<uint32_t>(list + lookaside_layout::type, pool_type);
             k.write<uint32_t>(list + lookaside_layout::tag, tag);
             k.write<uint32_t>(list + lookaside_layout::size_field, size);
-            k.write<uint64_t>(list + lookaside_layout::allocate, allocate ? allocate : export_address(c, "ExAllocatePoolWithTag"));
+
+            k.write<uint64_t>(
+                list + lookaside_layout::allocate, allocate ? allocate : export_address(c, "ExAllocatePoolWithTag")
+            );
+
             k.write<uint64_t>(list + lookaside_layout::free, free ? free : export_address(c, "ExFreePool"));
+
             return status(status_success);
         }
 
@@ -3646,22 +4461,45 @@ namespace sogen::kernel
         // among them.
         uint64_t ex_initialize_npaged_lookaside_list(api_call& c)
         {
-            initialize_lookaside(c, c.arg(0), c.arg(1), c.arg(2), static_cast<uint32_t>(c.arg(3)), static_cast<uint32_t>(c.arg(4)),
-                                 static_cast<uint32_t>(c.arg(5)));
+            initialize_lookaside(
+                c,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                static_cast<uint32_t>(c.arg(3)),
+                static_cast<uint32_t>(c.arg(4)),
+                static_cast<uint32_t>(c.arg(5))
+            );
+
             return 0;
         }
 
         uint64_t ex_initialize_paged_lookaside_list(api_call& c)
         {
-            initialize_lookaside(c, c.arg(0), c.arg(1), c.arg(2), 1 | static_cast<uint32_t>(c.arg(3)), static_cast<uint32_t>(c.arg(4)),
-                                 static_cast<uint32_t>(c.arg(5)));
+            initialize_lookaside(
+                c,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                1 | static_cast<uint32_t>(c.arg(3)),
+                static_cast<uint32_t>(c.arg(4)),
+                static_cast<uint32_t>(c.arg(5))
+            );
+
             return 0;
         }
 
         uint64_t ex_initialize_lookaside_list_ex(api_call& c)
         {
-            return initialize_lookaside(c, c.arg(0), c.arg(1), c.arg(2), static_cast<uint32_t>(c.arg(3)), static_cast<uint32_t>(c.arg(5)),
-                                        static_cast<uint32_t>(c.arg(6)));
+            return initialize_lookaside(
+                c,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                static_cast<uint32_t>(c.arg(3)),
+                static_cast<uint32_t>(c.arg(5)),
+                static_cast<uint32_t>(c.arg(6))
+            );
         }
 
         uint64_t return_zero(api_call&)
@@ -3717,7 +4555,10 @@ namespace sogen::kernel
         uint64_t ex_allocate_from_lookaside_list(api_call& c)
         {
             const auto type = c.kernel.read<uint32_t>(c.arg(0) + lookaside_layout::type);
-            return c.kernel.allocate(c.kernel.read<uint32_t>(c.arg(0) + lookaside_layout::size_field), true, is_executable_pool_type(type));
+
+            return c.kernel.allocate(
+                c.kernel.read<uint32_t>(c.arg(0) + lookaside_layout::size_field), true, is_executable_pool_type(type)
+            );
         }
 
         uint64_t ex_free_to_lookaside_list(api_call& c)
@@ -3730,6 +4571,7 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const std::pair key{c.arg(0), c.arg(1)};
+
             if (k.driver_extensions.contains(key))
             {
                 write_out<uint64_t>(c, c.arg(3), 0);
@@ -3739,6 +4581,7 @@ namespace sogen::kernel
             const auto extension = k.allocate(c.arg(2));
             k.driver_extensions.emplace(key, extension);
             write_out<uint64_t>(c, c.arg(3), extension);
+
             return status(status_success);
         }
 
@@ -3756,8 +4599,10 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto timer = k.allocate(0x80);
+
             k.write<uint64_t>(timer + ex_timer_callback, c.arg(0));
             k.write<uint64_t>(timer + ex_timer_context, c.arg(1));
+
             return timer;
         }
 
@@ -3766,10 +4611,12 @@ namespace sogen::kernel
             // Like the kernel's other timers here it fires once, right away.
             auto& k = c.kernel;
             const auto timer = c.arg(0);
+
             if (const auto callback = k.read<uint64_t>(timer + ex_timer_callback))
             {
                 queue_call(c, callback, {timer, k.read<uint64_t>(timer + ex_timer_context)});
             }
+
             return 0;
         }
 
@@ -3785,42 +4632,69 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             constexpr size_t callback_object_size = 0x40;
+
             if (k.callback_objects.empty())
             {
-                for (const std::u16string_view name :
-                     {u"SetSystemTime", u"SetSystemState", u"PowerState", u"ProcessorAdd", u"Phase1InitComplete", u"EnlightenmentState",
-                      u"IoSessionNotifications", u"IoExternalDmaUnblock", u"SeImageVerificationBlockInfo", u"SeImageVerificationDriverInfo",
-                      u"LicensingData", u"542875F90F9B47F497B64BA219CACF69", u"TcpConnectionCallbackTemp",
-                      u"TcpTimerStarvationCallbackTemp", u"AfdTdxCallback", u"NdisBindUnbind"})
+                for (const std::u16string_view name : {
+                         u"SetSystemTime",
+                         u"SetSystemState",
+                         u"PowerState",
+                         u"ProcessorAdd",
+                         u"Phase1InitComplete",
+                         u"EnlightenmentState",
+                         u"IoSessionNotifications",
+                         u"IoExternalDmaUnblock",
+                         u"SeImageVerificationBlockInfo",
+                         u"SeImageVerificationDriverInfo",
+                         u"LicensingData",
+                         u"542875F90F9B47F497B64BA219CACF69",
+                         u"TcpConnectionCallbackTemp",
+                         u"TcpTimerStarvationCallbackTemp",
+                         u"AfdTdxCallback",
+                         u"NdisBindUnbind",
+                     })
                 {
-                    k.callback_objects.emplace(utils::string::to_lower(u"\\callback\\" + std::u16string(name)),
-                                               k.allocate_object(callback_object_size, u"Callback"));
+                    k.callback_objects.emplace(
+                        utils::string::to_lower(u"\\callback\\" + std::u16string(name)),
+                        k.allocate_object(callback_object_size, u"Callback")
+                    );
                 }
             }
 
             const auto attributes = c.arg(1);
-            const auto name_string = attributes ? k.read<uint64_t>(attributes + object_attributes_layout::object_name) : 0;
-            const auto name = utils::string::to_lower(name_string ? k.read_unicode_string(name_string) : std::u16string{});
+
+            const auto name_string = attributes ? k.read<uint64_t>(attributes + object_attributes_layout::object_name)
+                                                : 0;
+
+            const auto name = utils::string::to_lower(
+                name_string ? k.read_unicode_string(name_string) : std::u16string{}
+            );
+
             const auto create = static_cast<uint8_t>(c.arg(2)) != 0;
             k.log().log("ExCreateCallback(%s, create %d)\n", u16_to_u8(name).c_str(), create ? 1 : 0);
 
             auto object = name.empty() ? k.callback_objects.end() : k.callback_objects.find(name);
+
             if (object == k.callback_objects.end())
             {
                 if (!create)
                 {
                     return status(status_object_name_not_found);
                 }
+
                 const auto created = k.allocate_object(callback_object_size, u"Callback");
+
                 if (name.empty())
                 {
                     write_out<uint64_t>(c, c.arg(0), created);
                     return status(status_success);
                 }
+
                 object = k.callback_objects.emplace(name, created).first;
             }
 
             write_out<uint64_t>(c, c.arg(0), object->second);
+
             return status(status_success);
         }
 
@@ -3850,8 +4724,11 @@ namespace sogen::kernel
         uint64_t io_query_full_driver_path(api_call& c)
         {
             auto& k = c.kernel;
-            const auto driver =
-                std::ranges::find_if(k.drivers, [&](const impl::driver_record& record) { return record.driver_object == c.arg(0); });
+
+            const auto driver = std::ranges::find_if(k.drivers, [&](const impl::driver_record& record) {
+                return record.driver_object == c.arg(0);
+            });
+
             if (driver == k.drivers.end() || !c.arg(1))
             {
                 return status(status_invalid_parameter);
@@ -3861,10 +4738,12 @@ namespace sogen::kernel
             const auto path = u"\\SystemRoot\\System32\\drivers\\" + u8_to_u16(driver->name);
             const auto bytes = static_cast<uint16_t>(path.size() * 2);
             const auto buffer = k.allocate(bytes + 2);
+
             k.win_emu.memory.write_memory(buffer, path.data(), bytes);
             k.write<uint16_t>(c.arg(1) + unicode_string_layout::length, bytes);
             k.write<uint16_t>(c.arg(1) + unicode_string_layout::maximum_length, static_cast<uint16_t>(bytes + 2));
             k.write<uint64_t>(c.arg(1) + unicode_string_layout::buffer, buffer);
+
             return status(status_success);
         }
 
@@ -3875,19 +4754,31 @@ namespace sogen::kernel
             const auto source = c.arg(0);
             const auto target = c.arg(1);
             const auto address = c.arg(2);
-            const auto source_start = k.read<uint64_t>(source + mdl_layout::start_va) + k.read<uint32_t>(source + mdl_layout::byte_offset);
+
+            const auto source_start = k.read<uint64_t>(source + mdl_layout::start_va)
+                + k.read<uint32_t>(source + mdl_layout::byte_offset);
+
             const auto length = c.arg(3)
-                                    ? static_cast<uint32_t>(c.arg(3))
-                                    : static_cast<uint32_t>(source_start + k.read<uint32_t>(source + mdl_layout::byte_count) - address);
+                ? static_cast<uint32_t>(c.arg(3))
+                : static_cast<uint32_t>(source_start + k.read<uint32_t>(source + mdl_layout::byte_count) - address);
+
             constexpr uint16_t mdl_partial = 0x10;
+
             k.write<uint64_t>(target + mdl_layout::start_va, address & ~uint64_t{0xFFF});
             k.write<uint32_t>(target + mdl_layout::byte_offset, static_cast<uint32_t>(address & 0xFFF));
             k.write<uint32_t>(target + mdl_layout::byte_count, length);
             k.write<uint64_t>(target + mdl_layout::process, k.read<uint64_t>(source + mdl_layout::process));
-            k.write<uint64_t>(target + mdl_layout::mapped_system_va,
-                              k.read<uint64_t>(source + mdl_layout::mapped_system_va) + (address - source_start));
-            k.write<uint16_t>(target + mdl_layout::mdl_flags,
-                              static_cast<uint16_t>(k.read<uint16_t>(source + mdl_layout::mdl_flags) | mdl_partial));
+
+            k.write<uint64_t>(
+                target + mdl_layout::mapped_system_va,
+                k.read<uint64_t>(source + mdl_layout::mapped_system_va) + (address - source_start)
+            );
+
+            k.write<uint16_t>(
+                target + mdl_layout::mdl_flags,
+                static_cast<uint16_t>(k.read<uint16_t>(source + mdl_layout::mdl_flags) | mdl_partial)
+            );
+
             return 0;
         }
 
@@ -3910,6 +4801,7 @@ namespace sogen::kernel
         {
             constexpr uint64_t synchronize_irql = 0x5D;
             const auto level = c.arg(0) ? c.kernel.read<uint8_t>(c.arg(0) + synchronize_irql) : 0;
+
             return call_at_level(c, c.arg(1), {c.arg(2)}, level ? level : c.cpu.reg(x86_register::cr8));
         }
 
@@ -3952,6 +4844,7 @@ namespace sogen::kernel
         {
             constexpr auto variable_not_found = static_cast<ntstatus>(0xC0000100);
             auto& k = c.kernel;
+
             if (!c.arg(0) || !c.arg(1) || !c.arg(3))
             {
                 return status(status_invalid_parameter);
@@ -3959,22 +4852,28 @@ namespace sogen::kernel
 
             std::array<uint8_t, 16> vendor{};
             c.win_emu.memory.read_memory(c.arg(1), vendor.data(), vendor.size());
-            const auto variable =
-                platform_security::get_firmware_variable(c.win_emu.has_secure_platform(), k.read_unicode_string(c.arg(0)), vendor);
+
+            const auto variable = platform_security::get_firmware_variable(
+                c.win_emu.has_secure_platform(), k.read_unicode_string(c.arg(0)), vendor
+            );
+
             if (!variable)
             {
                 return status(variable_not_found);
             }
 
             const auto available = k.read<uint32_t>(c.arg(3));
+
             k.write<uint32_t>(c.arg(3), static_cast<uint32_t>(variable->data.size()));
             write_out<uint32_t>(c, c.arg(4), variable->attributes);
+
             if (available < variable->data.size() || !c.arg(2))
             {
                 return status(status_buffer_too_small);
             }
 
             c.win_emu.memory.write_memory(c.arg(2), variable->data.data(), variable->data.size());
+
             return status(status_success);
         }
 
@@ -3990,12 +4889,14 @@ namespace sogen::kernel
             {
                 return tbs_tpm_not_found;
             }
+
             if (!c.arg(0) || !c.arg(1))
             {
                 return tbs_bad_parameter;
             }
 
             write_out<uint64_t>(c, c.arg(1), c.kernel.allocate(0x20));
+
             return 0;
         }
 
@@ -4014,12 +4915,14 @@ namespace sogen::kernel
             }
 
             const platform_security::tpm_device_info info{};
+
             if (c.arg(0) < sizeof(info) || !c.arg(1))
             {
                 return tbs_bad_parameter;
             }
 
             c.kernel.write(c.arg(1), info);
+
             return 0;
         }
 
@@ -4028,10 +4931,12 @@ namespace sogen::kernel
         {
             constexpr uint32_t largest_command = 4096;
             const auto size = static_cast<uint32_t>(c.arg(4));
+
             if (!c.win_emu.has_secure_platform())
             {
                 return tbs_tpm_not_found;
             }
+
             if (!c.arg(3) || !size || size > largest_command || !c.arg(5) || !c.arg(6))
             {
                 return tbs_bad_parameter;
@@ -4039,16 +4944,20 @@ namespace sogen::kernel
 
             std::vector<uint8_t> command(size);
             c.win_emu.memory.read_memory(c.arg(3), command.data(), command.size());
+
             const auto response = platform_security::execute_tpm_command(c.win_emu.machine_seed(), command);
 
             const auto available = c.kernel.read<uint32_t>(c.arg(6));
+
             c.kernel.write<uint32_t>(c.arg(6), static_cast<uint32_t>(response.size()));
+
             if (available < response.size())
             {
                 return tbs_insufficient_buffer;
             }
 
             c.win_emu.memory.write_memory(c.arg(5), response.data(), response.size());
+
             return 0;
         }
 
@@ -4061,11 +4970,16 @@ namespace sogen::kernel
         {
             auto& k = c.kernel;
             const auto library = c.arg(0);
+
             k.framework_library = library;
-            k.log().info("The driver frameworks library registered: version %u.%u.%u\n",
-                         k.read<uint32_t>(library + wdf_library_info_layout::version_major),
-                         k.read<uint32_t>(library + wdf_library_info_layout::version_minor),
-                         k.read<uint32_t>(library + wdf_library_info_layout::version_build));
+
+            k.log().info(
+                "The driver frameworks library registered: version %u.%u.%u\n",
+                k.read<uint32_t>(library + wdf_library_info_layout::version_major),
+                k.read<uint32_t>(library + wdf_library_info_layout::version_minor),
+                k.read<uint32_t>(library + wdf_library_info_layout::version_build)
+            );
+
             return status(status_success);
         }
 
@@ -4076,6 +4990,7 @@ namespace sogen::kernel
             const auto bind_info = c.arg(2);
             const auto globals = c.arg(3);
             const auto library = k.framework_library;
+
             if (!library)
             {
                 k.log().warn("A driver binds to the Windows Driver Frameworks, which are not loaded\n");
@@ -4085,19 +5000,28 @@ namespace sogen::kernel
             // A driver built for a newer framework than the one there is does not bind.
             const auto major = k.read<uint32_t>(bind_info + wdf_bind_info_layout::version_major);
             const auto minor = k.read<uint32_t>(bind_info + wdf_bind_info_layout::version_minor);
-            if (major != k.read<uint32_t>(library + wdf_library_info_layout::version_major) ||
-                minor > k.read<uint32_t>(library + wdf_library_info_layout::version_minor))
+
+            if (major != k.read<uint32_t>(library + wdf_library_info_layout::version_major)
+                || minor > k.read<uint32_t>(library + wdf_library_info_layout::version_minor))
             {
-                k.log().warn("A driver asks for version %u.%u of the driver frameworks, which the library is not\n", major, minor);
+                k.log().warn(
+                    "A driver asks for version %u.%u of the driver frameworks, which the library is not\n", major, minor
+                );
+
                 return status(status_object_type_mismatch);
             }
 
             // The library is told who binds: the context it is handed points to the driver's registry path.
             const auto client_info = k.allocate(wdf_client_info_layout::size);
             const auto context = k.allocate(8);
-            k.write<uint32_t>(client_info + wdf_client_info_layout::size_field, static_cast<uint32_t>(wdf_client_info_layout::size));
+
+            k.write<uint32_t>(
+                client_info + wdf_client_info_layout::size_field, static_cast<uint32_t>(wdf_client_info_layout::size)
+            );
+
             k.write<uint64_t>(client_info + wdf_client_info_layout::registry_path, registry_path);
             k.write<uint64_t>(context, client_info);
+
             if (!k.read<uint64_t>(bind_info + wdf_bind_info_layout::module))
             {
                 k.write<uint64_t>(bind_info + wdf_bind_info_layout::module, k.allocate(0x80));
@@ -4105,22 +5029,39 @@ namespace sogen::kernel
 
             const auto resume_address = c.return_address();
             const auto register_client = k.read<uint64_t>(library + wdf_library_info_layout::register_client);
-            const auto bind = [&k, register_client, bind_info, globals, context, client_info, resume_address, major,
-                               minor](vcpu_context& vcpu) {
-                const std::array arguments{bind_info, globals, context};
-                k.call(
-                    vcpu, register_client, arguments, resume_address,
-                    [&k, context, client_info, major, minor](vcpu_context& current, const uint64_t result) {
-                        k.free(context);
-                        k.free(client_info);
-                        k.log().info("A driver bound to the driver frameworks %u.%u: 0x%08X\n", major, minor,
-                                     static_cast<uint32_t>(result));
-                        current.x64_cpu().reg(x86_register::rax, static_cast<uint64_t>(static_cast<uint32_t>(result)));
-                    },
-                    true);
-            };
+
+            const auto bind =
+                [&k, register_client, bind_info, globals, context, client_info, resume_address, major, minor](
+                    vcpu_context& vcpu
+                ) {
+                    const std::array arguments{bind_info, globals, context};
+
+                    k.call(
+                        vcpu,
+                        register_client,
+                        arguments,
+                        resume_address,
+                        [&k, context, client_info, major, minor](vcpu_context& current, const uint64_t result) {
+                            k.free(context);
+                            k.free(client_info);
+
+                            k.log().info(
+                                "A driver bound to the driver frameworks %u.%u: 0x%08X\n",
+                                major,
+                                minor,
+                                static_cast<uint32_t>(result)
+                            );
+
+                            current.x64_cpu().reg(
+                                x86_register::rax, static_cast<uint64_t>(static_cast<uint32_t>(result))
+                            );
+                        },
+                        true
+                    );
+                };
 
             c.deferred = true;
+
             if (k.framework_commissioned)
             {
                 bind(c.vcpu);
@@ -4129,34 +5070,50 @@ namespace sogen::kernel
 
             // The first driver that binds has the library get ready.
             k.framework_commissioned = true;
+
             k.call(
-                c.vcpu, k.read<uint64_t>(library + wdf_library_info_layout::commission), {}, resume_address,
+                c.vcpu,
+                k.read<uint64_t>(library + wdf_library_info_layout::commission),
+                {},
+                resume_address,
                 [&k, bind, context, client_info](vcpu_context& current, const uint64_t result) {
                     if (!nt_success(static_cast<ntstatus>(result)))
                     {
-                        k.log().warn("The driver frameworks library did not get ready: 0x%08X\n", static_cast<uint32_t>(result));
+                        k.log().warn(
+                            "The driver frameworks library did not get ready: 0x%08X\n", static_cast<uint32_t>(result)
+                        );
+
                         k.framework_commissioned = false;
                         k.free(context);
                         k.free(client_info);
+
                         current.x64_cpu().reg(x86_register::rax, static_cast<uint64_t>(static_cast<uint32_t>(result)));
+
                         return;
                     }
+
                     bind(current);
                 },
-                true);
+                true
+            );
+
             return 0;
         }
 
         uint64_t wdf_version_unbind(api_call& c)
         {
             auto& k = c.kernel;
+
             if (!k.framework_library)
             {
                 return status(status_success);
             }
 
-            return call_and_return(c, k.read<uint64_t>(k.framework_library + wdf_library_info_layout::unregister_client),
-                                   {c.arg(1), c.arg(2)});
+            return call_and_return(
+                c,
+                k.read<uint64_t>(k.framework_library + wdf_library_info_layout::unregister_client),
+                {c.arg(1), c.arg(2)}
+            );
         }
 
         uint64_t wdf_diagnostics_value(api_call& c)
@@ -4176,9 +5133,11 @@ namespace sogen::kernel
 
         const auto now = k.read<uint64_t>(kuser_shared_data + 0x8);
         std::vector<std::pair<uint64_t, uint64_t>> due_dpcs{};
+
         for (auto entry = k.timers.begin(); entry != k.timers.end();)
         {
             auto& [timer, state] = *entry;
+
             if (state.due > now)
             {
                 ++entry;
@@ -4186,6 +5145,7 @@ namespace sogen::kernel
             }
 
             k.write<int32_t>(timer + dispatcher_header_layout::signal_state, 1);
+
             if (state.dpc)
             {
                 due_dpcs.emplace_back(state.dpc, state.due);
@@ -4214,18 +5174,23 @@ namespace sogen::kernel
         const auto nt = [](const std::string_view name, const api_function function) {
             return api_definition{.module = "ntoskrnl.exe", .name = name, .function = function};
         };
+
         const auto nt_internal = [](const std::string_view name, const api_function function) {
             return api_definition{.module = "ntoskrnl.exe", .name = name, .function = function, .internal = true};
         };
+
         const auto hal = [](const std::string_view name, const api_function function) {
             return api_definition{.module = "hal.dll", .name = name, .function = function};
         };
+
         const auto win32k_base = [](const std::string_view name, const api_function function) {
             return api_definition{.module = "win32kbase.sys", .name = name, .function = function};
         };
+
         const auto wdf = [](const std::string_view name, const api_function function) {
             return api_definition{.module = "WDFLDR.SYS", .name = name, .function = function};
         };
+
         // The trace recorder keeps a driver's trace messages in memory. Nothing reads them here.
         const auto recorder = [](const std::string_view name) {
             return api_definition{.module = "WppRecorder.sys", .name = name, .function = return_zero};
@@ -4516,7 +5481,8 @@ namespace sogen::kernel
             nt("PsGetCurrentThread", current_thread),
             nt("KeGetCurrentThread", current_thread),
             nt("PsGetProcessId", object_field<eprocess_layout::unique_process_id>),
-            nt("PsGetProcessInheritedFromUniqueProcessId", object_field<eprocess_layout::inherited_from_unique_process_id>),
+            nt("PsGetProcessInheritedFromUniqueProcessId",
+               object_field<eprocess_layout::inherited_from_unique_process_id>),
             nt("PsGetProcessSectionBaseAddress", object_field<eprocess_layout::section_base_address>),
             nt("PsGetProcessDebugPort", object_field<eprocess_layout::debug_port>),
             nt("PsGetThreadId", object_field<ethread_layout::unique_thread>),
@@ -4585,7 +5551,8 @@ namespace sogen::kernel
             // Feature staging (WIL): no feature has a configuration, and usage reports go nowhere.
             nt("RtlQueryFeatureConfiguration", return_not_found),
             nt("RtlQueryFeatureConfigurationChangeStamp", return_zero),
-            nt("RtlRegisterFeatureConfigurationChangeNotification", rtl_register_feature_configuration_change_notification),
+            nt("RtlRegisterFeatureConfigurationChangeNotification",
+               rtl_register_feature_configuration_change_notification),
             nt("RtlUnregisterFeatureConfigurationChangeNotification", return_success),
             nt("RtlRegisterFeatureUsageProvider", return_success),
             nt("RtlUnregisterFeatureUsageProvider", return_success),
@@ -4772,13 +5739,20 @@ namespace sogen::kernel
 
         static const std::vector<api_definition> definitions = [] {
             auto all = own_definitions;
-            for (const auto& more :
-                 {crypto_api_definitions(), handle_api_definitions(), code_integrity_api_definitions(), file_api_definitions()})
+
+            for (const auto& more : {
+                     crypto_api_definitions(),
+                     handle_api_definitions(),
+                     code_integrity_api_definitions(),
+                     file_api_definitions(),
+                 })
             {
                 all.insert(all.end(), more.begin(), more.end());
             }
+
             return all;
         }();
+
         return definitions;
     }
 
@@ -4838,10 +5812,12 @@ namespace sogen::kernel
         };
 
         const auto entry = aliases.find(name);
+
         if (entry == aliases.end())
         {
             return std::nullopt;
         }
+
         return entry->second;
     }
 
@@ -4852,6 +5828,7 @@ namespace sogen::kernel
         {
             std::array<char, 128> buffer{};
             std::snprintf(buffer.data(), buffer.size(), format.c_str(), value);
+
             return buffer.data();
         }
 
@@ -4873,45 +5850,60 @@ namespace sogen::kernel
 
     // printf for DbgPrint: reads the format and its arguments from guest memory. Supports the kernel's %wZ, %Z, %ws
     // and %S (wide strings) and the I64/I32/I size prefixes besides the usual conversions.
-    std::string format_debug_string(windows_emulator& win_emu, const uint64_t format, const std::function<uint64_t(size_t)>& argument)
+    std::string format_debug_string(
+        windows_emulator& win_emu,
+        const uint64_t format,
+        const std::function<uint64_t(size_t)>& argument
+    )
     {
         constexpr size_t max_string = 4096;
 
         const auto read_ansi = [&](const uint64_t address, const size_t limit) {
             std::string text{};
+
             for (size_t i = 0; address && i < limit; ++i)
             {
                 char character{};
+
                 if (!win_emu.memory.try_read_memory(address + i, &character, 1) || !character)
                 {
                     break;
                 }
+
                 text.push_back(character);
             }
+
             return text;
         };
 
         const auto read_wide = [&](const uint64_t address, const size_t limit) {
             std::u16string text{};
+
             for (size_t i = 0; address && i < limit; ++i)
             {
                 char16_t character{};
+
                 if (!win_emu.memory.try_read_memory(address + i * 2, &character, 2) || !character)
                 {
                     break;
                 }
+
                 text.push_back(character);
             }
+
             return u16_to_u8(text);
         };
 
         const auto read_counted = [&](const uint64_t string, const bool wide) -> std::string {
             uint16_t length{};
             uint64_t buffer{};
-            if (!string || !win_emu.memory.try_read_memory(string, &length, 2) || !win_emu.memory.try_read_memory(string + 8, &buffer, 8))
+
+            if (!string || !win_emu.memory.try_read_memory(string, &length, 2)
+                || !win_emu.memory.try_read_memory(string + 8, &buffer, 8))
             {
                 return "(null)";
             }
+
             return wide ? read_wide(buffer, length / 2) : read_ansi(buffer, length);
         };
 
@@ -4931,32 +5923,40 @@ namespace sogen::kernel
             {
                 output.push_back('%');
                 ++i;
+
                 continue;
             }
 
             std::string spec = "%";
+
             ++i;
+
             while (i < pattern.size() && std::string_view{"-+ #0"}.find(pattern[i]) != std::string_view::npos)
             {
                 spec.push_back(pattern[i++]);
             }
+
             if (i < pattern.size() && pattern[i] == '*')
             {
                 spec += std::to_string(static_cast<int32_t>(argument(next_argument++)));
                 ++i;
             }
+
             while (i < pattern.size() && std::isdigit(static_cast<unsigned char>(pattern[i])))
             {
                 spec.push_back(pattern[i++]);
             }
+
             if (i < pattern.size() && pattern[i] == '.')
             {
                 spec.push_back(pattern[i++]);
+
                 if (i < pattern.size() && pattern[i] == '*')
                 {
                     spec += std::to_string(static_cast<int32_t>(argument(next_argument++)));
                     ++i;
                 }
+
                 while (i < pattern.size() && std::isdigit(static_cast<unsigned char>(pattern[i])))
                 {
                     spec.push_back(pattern[i++]);
@@ -4966,6 +5966,7 @@ namespace sogen::kernel
             bool wide = false;
             bool is_64 = false;
             bool is_short = false;
+
             if (pattern.compare(i, 3, "I64") == 0)
             {
                 is_64 = true;
@@ -4980,8 +5981,10 @@ namespace sogen::kernel
                 while (i < pattern.size() && std::string_view{"hlLwzjtIq"}.find(pattern[i]) != std::string_view::npos)
                 {
                     const auto modifier = pattern[i++];
-                    is_64 |= modifier == 'z' || modifier == 'j' || modifier == 't' || modifier == 'I' || modifier == 'q' ||
-                             (modifier == 'l' && i < pattern.size() && pattern[i] == 'l');
+
+                    is_64 |= modifier == 'z' || modifier == 'j' || modifier == 't' || modifier == 'I' || modifier == 'q'
+                        || (modifier == 'l' && i < pattern.size() && pattern[i] == 'l');
+
                     wide |= modifier == 'w' || modifier == 'l';
                     is_short |= modifier == 'h';
                 }
@@ -4993,47 +5996,61 @@ namespace sogen::kernel
             }
 
             const auto conversion = pattern[i];
+
             switch (conversion)
             {
             case 'd':
             case 'i': {
                 const auto raw = argument(next_argument++);
                 auto value = static_cast<int64_t>(raw);
+
                 if (!is_64)
                 {
                     value = is_short ? static_cast<int16_t>(raw) : static_cast<int32_t>(raw);
                 }
+
                 output += format_integer(spec + PRId64, value);
                 break;
             }
+
             case 'u':
             case 'x':
             case 'X':
             case 'o': {
                 auto value = argument(next_argument++);
+
                 if (!is_64)
                 {
                     value &= is_short ? 0xFFFFU : 0xFFFFFFFFU;
                 }
+
                 output += format_integer(spec + unsigned_format(conversion), value);
                 break;
             }
+
             case 'p':
                 output += format_integer("%016" PRIX64, argument(next_argument++));
                 break;
+
             case 'c':
             case 'C':
                 output.push_back(static_cast<char>(argument(next_argument++)));
                 break;
+
             case 's':
-                output += wide ? read_wide(argument(next_argument++), max_string) : read_ansi(argument(next_argument++), max_string);
+                output += wide ? read_wide(argument(next_argument++), max_string)
+                               : read_ansi(argument(next_argument++), max_string);
+
                 break;
+
             case 'S':
                 output += read_wide(argument(next_argument++), max_string);
                 break;
+
             case 'Z':
                 output += read_counted(argument(next_argument++), wide);
                 break;
+
             default:
                 output += spec;
                 output.push_back(conversion);

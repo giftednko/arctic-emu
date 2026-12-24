@@ -14,7 +14,11 @@ namespace sogen
     // Windows ignores the source alpha entirely and shows the window at SourceConstantAlpha, so the alpha becomes
     // that value and the colours are premultiplied by it. GDI leaves most bitmaps at alpha 0, which is why passing
     // them through unchanged makes such a window disappear.
-    inline void apply_layered_blend(const std::span<uint32_t> pixels, const bool source_has_alpha, const uint8_t constant_alpha)
+    inline void apply_layered_blend(
+        const std::span<uint32_t> pixels,
+        const bool source_has_alpha,
+        const uint8_t constant_alpha
+    )
     {
         const auto scale = [constant_alpha](const uint32_t channel) {
             return static_cast<uint32_t>((channel * constant_alpha + 127) / 255);

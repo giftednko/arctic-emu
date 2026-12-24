@@ -14,6 +14,7 @@ namespace sogen
             {
                 sockaddr_storage addr{};
                 socklen_t addrlen = sizeof(sockaddr_storage);
+
                 if (query(s, reinterpret_cast<sockaddr*>(&addr), &addrlen) != 0)
                 {
                     return {};
@@ -21,6 +22,7 @@ namespace sogen
 
                 address result{};
                 result.set_address(reinterpret_cast<sockaddr*>(&addr), addrlen);
+
                 return result;
             }
         }
@@ -39,8 +41,11 @@ namespace sogen
 
         void socket_wrapper::check_address(const address& addr) const
         {
-            if (this->loopback_only_ && !((addr.is_ipv4() && (ntohl(addr.get_in_addr().sin_addr.s_addr) >> 24) == 127) ||
-                                          (addr.is_ipv6() && IN6_IS_ADDR_LOOPBACK(&addr.get_in6_addr().sin6_addr))))
+            if (this->loopback_only_
+                && !(
+                    (addr.is_ipv4() && (ntohl(addr.get_in_addr().sin_addr.s_addr) >> 24) == 127)
+                    || (addr.is_ipv6() && IN6_IS_ADDR_LOOPBACK(&addr.get_in6_addr().sin6_addr))
+                ))
             {
                 throw std::runtime_error("Loopback networking rejected a non-loopback address");
             }
@@ -60,7 +65,9 @@ namespace sogen
         {
             int error{};
             socklen_t length = sizeof(error);
-            if (::getsockopt(this->socket_.get_socket(), SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) == SOCKET_ERROR)
+
+            if (::getsockopt(this->socket_.get_socket(), SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length)
+                == SOCKET_ERROR)
             {
                 return std::nullopt;
             }
@@ -91,6 +98,7 @@ namespace sogen
         bool socket_wrapper::bind(const address& addr)
         {
             auto local = addr;
+
             if (this->loopback_only_)
             {
                 if (local.is_ipv4() && local.get_in_addr().sin_addr.s_addr == INADDR_ANY)
@@ -101,8 +109,10 @@ namespace sogen
                 {
                     local.get_in6_addr().sin6_addr = in6addr_loopback;
                 }
+
                 this->check_address(local);
             }
+
             return this->socket_.bind(local);
         }
 
@@ -117,18 +127,22 @@ namespace sogen
             if (this->loopback_only_)
             {
                 const auto local = this->get_local_address();
+
                 if (!local)
                 {
                     throw std::runtime_error("Loopback listener has no local address");
                 }
+
                 this->check_address(*local);
             }
+
             if (::listen(this->socket_.get_socket(), backlog) != 0)
             {
                 return false;
             }
 
             this->listening_ = true;
+
             return true;
         }
 
@@ -150,43 +164,72 @@ namespace sogen
 
         sent_size socket_wrapper::send(const std::span<const std::byte> data)
         {
-            return ::send(this->socket_.get_socket(), reinterpret_cast<const char*>(data.data()), static_cast<send_size>(data.size()), 0);
+            return ::send(
+                this->socket_.get_socket(),
+                reinterpret_cast<const char*>(data.data()),
+                static_cast<send_size>(data.size()),
+                0
+            );
         }
 
         sent_size socket_wrapper::sendto(const address& destination, const std::span<const std::byte> data)
         {
             this->check_address(destination);
+
             if (this->loopback_only_)
             {
                 const auto local = this->get_local_address();
+
                 if (!local)
                 {
                     throw std::runtime_error("Loopback datagram has no local address");
                 }
+
                 if (local->get_port() == 0 && !this->bind(*local))
                 {
                     return -1;
                 }
             }
-            return ::sendto(this->socket_.get_socket(), reinterpret_cast<const char*>(data.data()), static_cast<send_size>(data.size()), 0,
-                            &destination.get_addr(), destination.get_size());
+
+            return ::sendto(
+                this->socket_.get_socket(),
+                reinterpret_cast<const char*>(data.data()),
+                static_cast<send_size>(data.size()),
+                0,
+                &destination.get_addr(),
+                destination.get_size()
+            );
         }
 
         sent_size socket_wrapper::recv(std::span<std::byte> data)
         {
-            return ::recv(this->socket_.get_socket(), reinterpret_cast<char*>(data.data()), static_cast<send_size>(data.size()), 0);
+            return ::recv(
+                this->socket_.get_socket(), reinterpret_cast<char*>(data.data()), static_cast<send_size>(data.size()), 0
+            );
         }
 
         sent_size socket_wrapper::peek(std::span<std::byte> data)
         {
-            return ::recv(this->socket_.get_socket(), reinterpret_cast<char*>(data.data()), static_cast<send_size>(data.size()), MSG_PEEK);
+            return ::recv(
+                this->socket_.get_socket(),
+                reinterpret_cast<char*>(data.data()),
+                static_cast<send_size>(data.size()),
+                MSG_PEEK
+            );
         }
 
         sent_size socket_wrapper::recvfrom(address& source, std::span<std::byte> data)
         {
             auto source_length = source.get_max_size();
-            const auto res = ::recvfrom(this->socket_.get_socket(), reinterpret_cast<char*>(data.data()),
-                                        static_cast<send_size>(data.size()), 0, &source.get_addr(), &source_length);
+
+            const auto res = ::recvfrom(
+                this->socket_.get_socket(),
+                reinterpret_cast<char*>(data.data()),
+                static_cast<send_size>(data.size()),
+                0,
+                &source.get_addr(),
+                &source_length
+            );
 
             assert(res < 0 || source.get_size() == source_length);
 

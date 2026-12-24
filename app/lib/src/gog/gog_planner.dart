@@ -43,47 +43,59 @@ class GogPlanner {
   /// The newest public build of [productId], or an explanation why it cannot be installed.
   Future<GogRelease> release(String productId) async {
     final build = GogBuild.newestPublic(await _content.builds(productId));
+
     if (build == null) {
       throw const GogException('GOG offers this game in an older download format that Sogen does not support yet.');
     }
 
     final manifest = BuildManifest.fromJson(await _content.buildManifest(build));
+
     if (manifest.baseProductId != productId) {
       throw const GogException('GOG sent a game manifest Sogen does not understand.');
     }
+
     return GogRelease(productId: productId, buildId: build.buildId, manifest: manifest);
   }
 
   Future<PlannedInstall> plan(GogRelease release, String language) async {
     final manifest = release.manifest;
+
     if (!manifest.languages.contains(language)) {
       throw const GogException('This game is not available in that language.');
     }
 
     final files = _PlanBuilder(runsInDosBox: manifest.dependencies.any(_isDosBox));
+
     final depots = manifest.depots.where(
       (depot) =>
           depot.productId == manifest.baseProductId && (depot.isLanguageNeutral || depot.languages.contains(language)),
     );
+
     for (final hash in {for (final depot in depots) depot.manifest}) {
       files.addDepot(DepotManifest.fromJson(await _content.depotManifest(hash)), ChunkSource.game);
     }
 
     final bundled = <String>[];
+
     if (manifest.dependencies.isNotEmpty) {
       final available = await _content.dependencies();
+
       for (final id in manifest.dependencies) {
         final dependency = available[id];
+
         if (dependency != null && !dependency.bundled && _rootRuntimes.hasMatch(id)) {
           continue;
         }
+
         if (dependency == null || !_bundledDependencies.hasMatch(id)) {
           throw GogException('This game needs $id, which Sogen cannot install yet.');
         }
+
         files.addDepot(
           DepotManifest.fromJson(await _content.dependencyManifest(dependency.manifest)),
           ChunkSource.dependency,
         );
+
         bundled.add(id);
       }
     }
@@ -94,14 +106,18 @@ class GogPlanner {
       language: language,
       dependencies: bundled,
     );
+
     final endpoints = await _content.gameEndpoints(release.productId);
     final info = await _read(files, DepotPath.parse('goggame-${release.productId}.info'), endpoints);
+
     if (info == null) {
       throw const GogException('Sogen cannot tell how to start this game yet.');
     }
+
     final script = await _read(files, DepotPath.parse('goggame-${release.productId}.script'), endpoints);
 
     final steps = script == null ? const InstallScript([]) : files.resolveScript(InstallScript.parse(script, language));
+
     return PlannedInstall(
       plan: plan,
       playTask: files.resolve(PlayTask.fromInfo(info)),
@@ -134,6 +150,7 @@ class GogPlanner {
   /// it could not start before downloading them.
   Future<List<int>?> _read(_PlanBuilder files, DepotPath path, List<CdnEndpoint> endpoints) async {
     final found = files.find(path);
+
     if (found == null) {
       return null;
     }
@@ -141,15 +158,19 @@ class GogPlanner {
     final slice = found.slice;
     final chunks = slice == null ? found.file.chunks : found.container!;
     final size = chunks.fold(0, (total, chunk) => total + chunk.size);
+
     if ((slice?.size ?? size) > _maxDescriptorBytes || size > _maxContainerReadBytes) {
       throw const GogException('GOG sent a game description that is too large.');
     }
 
     final bytes = BytesBuilder(copy: false);
+
     for (final chunk in chunks) {
       bytes.add(await _content.chunk(endpoints, chunk));
     }
+
     final data = bytes.takeBytes();
+
     return slice == null ? data : Uint8List.sublistView(data, slice.offset, slice.offset + slice.size);
   }
 }
@@ -176,6 +197,7 @@ class _PlanBuilder {
   /// Paths that two depots both provide fail: GOG defines no precedence between depots of one build.
   void addDepot(DepotManifest depot, ChunkSource source) {
     int? container;
+
     if (depot.container != null && depot.files.any((file) => file.slice != null)) {
       container = _containers.length;
       _containers.add(PlannedContainer(source: source, chunks: depot.container!));
@@ -184,11 +206,14 @@ class _PlanBuilder {
     for (final directory in depot.directories) {
       _directories.putIfAbsent(directory.collisionKey, () => directory.relative);
     }
+
     for (final depotFile in depot.files) {
       final file = _relocated(depotFile);
+
       if (_files.containsKey(file.path.collisionKey) || _directories.containsKey(file.path.collisionKey)) {
         throw GogException('Two parts of this game contain the same file (${file.path}), which Sogen cannot install.');
       }
+
       _files[file.path.collisionKey] = (file, source, file.slice == null ? null : container);
     }
   }
@@ -201,25 +226,30 @@ class _PlanBuilder {
     }
 
     final below = file.path.withoutFirstFolder;
+
     final inGame = switch (file.path.segments.first.toLowerCase()) {
       'app' => below,
       'save' when below != null && runsInDosBox => DepotPath.parse('cloud_saves') / below,
       _ => null,
     };
+
     if (inGame == null) {
       throw GogException('This game contains support files (${file.path}) that Sogen cannot install yet.');
     }
+
     return DepotFile(path: inGame, chunks: file.chunks, md5: file.md5, sha256: file.sha256, slice: file.slice);
   }
 
   /// The play task with the paths spelled as the files are, since the task may differ from them in case.
   PlayTask resolve(PlayTask task) {
     final executable = find(task.executable);
+
     if (executable == null) {
       throw const GogException('Sogen cannot tell how to start this game yet.');
     }
 
     final workingDirectory = task.workingDirectory;
+
     return PlayTask(
       executable: executable.file.path,
       arguments: task.arguments,
@@ -245,26 +275,32 @@ class _PlanBuilder {
 
   DepotPath _spelled(DepotPath path) {
     final file = find(path);
+
     if (file != null) {
       return file.file.path;
     }
 
     final folders = _folderSpellings();
     final segments = [...path.segments];
+
     for (var end = segments.length; end > 0; end--) {
       final spelling = folders[segments.sublist(0, end).join('/').toLowerCase()];
+
       if (spelling != null) {
         return DepotPath.parse([spelling, ...segments.sublist(end)].join('/'));
       }
     }
+
     return path;
   }
 
   DepotPath _directoryNamed(DepotPath path) {
     final spelling = _folderSpellings()[path.collisionKey];
+
     if (spelling == null) {
       throw const GogException('Sogen cannot tell how to start this game yet.');
     }
+
     return DepotPath.parse(spelling);
   }
 
@@ -273,10 +309,12 @@ class _PlanBuilder {
   /// path with a folder.
   Map<String, String> _folderSpellings() {
     final folders = <String, String>{};
+
     void addFolders(List<String> segments, int depth) {
       for (var end = 1; end <= depth; end++) {
         final folder = segments.sublist(0, end).join('/');
         final spelling = folders.putIfAbsent(folder.toLowerCase(), () => folder);
+
         if (spelling != folder) {
           throw GogException('This game spells the folder $folder in two ways, which Sogen cannot install.');
         }
@@ -287,24 +325,29 @@ class _PlanBuilder {
       final segments = directory.split('/');
       addFolders(segments, segments.length);
     }
+
     for (final (file, _, _) in _files.values) {
       addFolders(file.path.segments, file.path.segments.length - 1);
     }
+
     for (final key in _files.keys) {
       if (folders.containsKey(key)) {
         throw GogException('This game uses ${folders[key]} as both a file and a folder, which Sogen cannot install.');
       }
     }
+
     return folders;
   }
 
   _FoundFile? find(DepotPath path) {
     final entry = _files[path.collisionKey];
+
     if (entry == null) {
       return null;
     }
 
     final (file, _, container) = entry;
+
     return _FoundFile(file, container == null ? null : _containers[container].chunks);
   }
 
@@ -316,6 +359,7 @@ class _PlanBuilder {
   }) {
     final directories = _folderSpellings().values.toList()..sort();
     final files = <PlannedFile>[];
+
     for (final (file, source, container) in _files.values) {
       files.add(
         PlannedFile(
@@ -340,9 +384,11 @@ class _PlanBuilder {
       containers: _containers,
       directories: directories,
     );
+
     if (plan.requiredBytes > maxInstallSize) {
       throw const GogException('This game is larger than Sogen can install.');
     }
+
     return plan;
   }
 }

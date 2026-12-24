@@ -13,13 +13,20 @@ namespace sogen::test
             {
                 this->emu.setup_process_if_necessary();
                 this->dialog = this->create_window(0, WS_POPUP, {.left = 0, .top = 0, .right = 100, .bottom = 80});
-                this->control =
-                    this->create_window(this->dialog, WS_CHILD | WS_VISIBLE, {.left = 10, .top = 10, .right = 50, .bottom = 30});
+
+                this->control = this->create_window(
+                    this->dialog, WS_CHILD | WS_VISIBLE, {.left = 10, .top = 10, .right = 50, .bottom = 30}
+                );
             }
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             hwnd create_window(const hwnd parent, const uint32_t style, const RECT& rect)
@@ -34,6 +41,7 @@ namespace sogen::test
                 win.height = rect.bottom - rect.top;
                 win.host_surface_window = true;
                 win.update_pending = true;
+
                 return win.handle;
             }
 
@@ -42,17 +50,20 @@ namespace sogen::test
                 return *this->emu.process.windows.get(handle);
             }
 
-            // Runs the show sequence of the dialog and returns the windows that received WM_ERASEBKGND. on_activation runs
-            // where ShowWindow activates the dialog, when its activation messages reach the guest's window procedure.
+            // Runs the show sequence of the dialog and returns the windows that received WM_ERASEBKGND. on_activation
+            // runs where ShowWindow activates the dialog, when its activation messages reach the guest's window
+            // procedure.
             std::vector<hwnd> erased_windows_when_shown(const std::function<void()>& on_activation)
             {
                 const auto c = this->context();
                 window_show_data data{};
                 const window_show_orchestrator orchestrator{data, c};
+
                 orchestrator.start_show(this->get(this->dialog), SWP_SHOWWINDOW, true, true, false);
                 this->get(this->dialog).style |= WS_VISIBLE;
 
                 std::vector<hwnd> erased{};
+
                 while (true)
                 {
                     if (data.activation_queue_size == data.message_queue.size())
@@ -62,10 +73,12 @@ namespace sogen::test
                     }
 
                     const auto step = orchestrator.advance();
+
                     if (!step)
                     {
                         return erased;
                     }
+
                     if (step->message.message == WM_ERASEBKGND)
                     {
                         erased.push_back(step->handle);

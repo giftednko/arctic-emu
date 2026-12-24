@@ -27,9 +27,11 @@ Uint8List _encrypt(List<int> data) {
   final padded = Uint8List.fromList([...data, ...List.filled(padding, padding)]);
   final cbc = CBCBlockCipher(AESEngine())..init(true, ParametersWithIV(KeyParameter(_key), iv));
   final payload = Uint8List(padded.length);
+
   for (var offset = 0; offset < padded.length; offset += 16) {
     cbc.processBlock(padded, offset, payload, offset);
   }
+
   return Uint8List.fromList([...encryptedIv, ...payload]);
 }
 
@@ -43,15 +45,18 @@ ProtoWriter _chunk(String sha, int offset, int size) => ProtoWriter()
 /// A depot manifest as the CDN serves it: a zip holding the payload, metadata, signature and end sections.
 Uint8List _manifestZip(List<ProtoWriter> mappings, {bool encrypted = true, int depot = 481}) {
   final payload = ProtoWriter();
+
   for (final mapping in mappings) {
     payload.message(1, mapping);
   }
+
   final metadata = ProtoWriter()
     ..varint(1, depot)
     ..varint(2, 123456789)
     ..boolean(4, encrypted);
 
   final sections = BytesBuilder();
+
   void section(int magic, Uint8List body) {
     sections.add(
       (ByteData(8)
@@ -60,6 +65,7 @@ Uint8List _manifestZip(List<ProtoWriter> mappings, {bool encrypted = true, int d
           .buffer
           .asUint8List(),
     );
+
     sections.add(body);
   }
 
@@ -69,6 +75,7 @@ Uint8List _manifestZip(List<ProtoWriter> mappings, {bool encrypted = true, int d
   sections.add((ByteData(4)..setUint32(0, 0x32C415AB, Endian.little)).buffer.asUint8List());
 
   final archive = Archive()..addFile(ArchiveFile.bytes('z', sections.toBytes()));
+
   return Uint8List.fromList(ZipEncoder().encode(archive));
 }
 
@@ -82,9 +89,11 @@ ProtoWriter _file(String name, int size, {int flags = 0, List<ProtoWriter> chunk
   if (sha1.isNotEmpty) {
     mapping.bytes(5, [for (var i = 0; i < 40; i += 2) int.parse(sha1.substring(i, i + 2), radix: 16)]);
   }
+
   for (final chunk in chunks) {
     mapping.message(6, chunk);
   }
+
   return mapping;
 }
 
@@ -196,6 +205,7 @@ void main() {
       while (view.getUint32(end, Endian.little) != 0x06054B50) {
         end--;
       }
+
       final entry = view.getUint32(end + 16, Endian.little);
       view.setUint32(entry + 24, view.getUint32(entry + 24, Endian.little) - 1, Endian.little);
 
@@ -234,6 +244,7 @@ void main() {
         '"13" { "depotfromapp" "1" "sharedinstall" "2" "config" { "oslist" "macos" } } '
         '"228988" { "depotfromapp" "228980" "sharedinstall" "1" } } }',
       );
+
       final lender = KeyValues.parseText(
         '"1" { "depots" { "11" { "manifests" { "public" { "gid" "110" } } } '
         '"12" { "manifests" { "public" { "gid" "120" } } } "13" { "manifests" { "public" { "gid" "130" } } } } }',
@@ -268,6 +279,7 @@ void main() {
         ]),
         _key,
       );
+
       final german = SteamManifest.parse(
         _manifestZip([
           _file('English.txt', 10, chunks: [_chunk('cc' * 20, 0, 10)]),
@@ -284,6 +296,7 @@ void main() {
       ).plan;
 
       expect(plan.files.map((file) => file.path), ['bin/Game.exe', 'English.txt']);
+
       expect(plan.sharedChunks.map((chunk) => (chunk.depot, chunk.app, chunk.path.split('/').last)), [
         (481, 480, 'aa' * 20),
         (484, 1007, 'cc' * 20),
@@ -319,6 +332,7 @@ void main() {
       final file = planned.plan.files.single;
 
       expect(file.path, 'bin/Game.exe');
+
       expect(
         [for (final part in file.parts!) part.toJson()],
         [
@@ -327,10 +341,12 @@ void main() {
           {'chunk': 1, 'offset': 0, 'size': 10},
         ],
       );
+
       expect(planned.plan.sharedChunks.map((chunk) => chunk.path), [
         '/depot/481/chunk/${'aa' * 20}',
         '/depot/481/chunk/${'cc' * 20}',
       ]);
+
       expect(planned.plan.directories, ['bin', 'saves']);
       expect(planned.playTask.executable.relative, 'bin/Game.exe');
       expect(planned.playTask.arguments, ['-windowed', 'a b']);
@@ -346,6 +362,7 @@ void main() {
     final auth = SteamAuth(
       client: MockClient((_) async => http.Response.bytes(answer.toBytes(), 200, headers: {'x-eresult': '1'})),
     );
+
     final challenge = SteamQrChallenge(
       clientId: 7,
       requestId: Uint8List.fromList([1, 2, 3]),
@@ -373,6 +390,7 @@ void main() {
             ))
             .generateKeyPair();
     final public = pair.publicKey;
+
     ProtoWriter key() => ProtoWriter()
       ..string(1, public.modulus!.toRadixString(16))
       ..string(2, public.exponent!.toRadixString(16))
@@ -390,12 +408,15 @@ void main() {
 
     test('a password sign-in lists how Steam Guard wants it confirmed', () async {
       final requests = <http.Request>[];
+
       final auth = SteamAuth(
         client: MockClient((request) async {
           requests.add(request);
+
           if (request.url.path.contains('GetPasswordRSAPublicKey')) {
             return answer(key());
           }
+
           return answer(
             ProtoWriter()
               ..varint(1, 77)
@@ -463,6 +484,7 @@ void main() {
         ),
         isNull,
       );
+
       expect(
         SteamAccount.credentialsOf(
           token({
@@ -473,6 +495,7 @@ void main() {
         ),
         isNull,
       );
+
       expect(
         SteamAccount.credentialsOf(
           token({

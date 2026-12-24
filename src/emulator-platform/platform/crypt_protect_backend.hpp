@@ -80,9 +80,13 @@ namespace sogen
 
     bool parse_dpapi_blob(std::span<const uint8_t> blob, dpapi_blob_view& view);
 
-    std::unique_ptr<crypt_protect_backend> create_windows_dpapi_backend(const std::filesystem::path& emulation_root,
-                                                                        crypt_protect_rng rng = {},
-                                                                        std::span<const uint8_t> master_key = {});
+    std::unique_ptr<crypt_protect_backend> create_windows_dpapi_backend(
+        const std::filesystem::path& emulation_root,
+        crypt_protect_rng rng = {},
+        std::span<const uint8_t> master_key = {}
+    );
 
-    std::unique_ptr<crypt_protect_backend> create_default_crypt_protect_backend(const std::filesystem::path& emulation_root);
+    std::unique_ptr<crypt_protect_backend> create_default_crypt_protect_backend(
+        const std::filesystem::path& emulation_root
+    );
 }

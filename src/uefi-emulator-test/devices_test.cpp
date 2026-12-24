@@ -10,6 +10,7 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
+
         expect_all_passed(run_image("efi-test-devices.efi"), 7);
     }
 
@@ -19,6 +20,7 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
+
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
             auto settings = settings_for("efi-test-moves.efi");

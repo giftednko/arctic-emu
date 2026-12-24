@@ -30,10 +30,17 @@ namespace sogen::test
                 interfaces.ui = std::make_unique<null_ui_backend>();
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
+
                 this->emu = std::make_unique<windows_emulator>(
                     create_x86_64_emulator_from_environment(),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    emulator_callbacks{}, std::move(interfaces));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
 
                 const auto base = this->emu->memory.allocate_memory(0x10000, memory_permission::read_write);
                 this->emu->process.base_allocator = emulator_allocator{this->emu->memory, base, 0x10000};
@@ -47,14 +54,16 @@ namespace sogen::test
             handle add_thread(const uint32_t id)
             {
                 return this->emu->process.threads.store(
-                    emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, id, true});
+                    emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, id, true}
+                );
             }
 
             emulator_thread& thread_of(const caller who)
             {
-                const auto thread = who == caller::first    ? this->first_thread
-                                    : who == caller::second ? this->second_thread
-                                                            : this->third_thread;
+                const auto thread = who == caller::first ? this->first_thread
+                    : who == caller::second              ? this->second_thread
+                                                         : this->third_thread;
+
                 return *this->emu->process.threads.get(thread);
             }
 
@@ -63,6 +72,7 @@ namespace sogen::test
                 auto [window_handle, win] = this->emu->process.windows.create(this->emu->memory);
                 win.thread_id = this->thread_of(owner).id;
                 win.handle = window_handle.bits;
+
                 return win.handle;
             }
 
@@ -79,8 +89,14 @@ namespace sogen::test
                 thread.teb64->access([](TEB64& teb) { teb.LastErrorValue = untouched_error; });
 
                 const syscall_context context{
-                    .win_emu = *this->emu, .emu = this->emu->vcpu(0).cpu, .vcpu = this->emu->vcpu(0), .proc = this->emu->process};
+                    .win_emu = *this->emu,
+                    .emu = this->emu->vcpu(0).cpu,
+                    .vcpu = this->emu->vcpu(0),
+                    .proc = this->emu->process,
+                };
+
                 const auto returned = syscalls::handle_NtUserLockWindowUpdate(context, window);
+
                 return {.returned = returned, .error = thread.teb64->read().LastErrorValue};
             }
 
@@ -97,6 +113,7 @@ namespace sogen::test
         const auto b = this->create_window(caller::first);
         const auto c = this->create_window(caller::second);
         const auto desktop = this->create_window(caller::first);
+
         this->emu->process.windows.get(desktop)->thread_id = 0;
         this->emu->process.windows.get(desktop)->class_name = u"#32769";
         this->emu->process.default_desktop_window_handle.bits = desktop;
@@ -133,6 +150,7 @@ namespace sogen::test
         {
             const auto& expected = steps[i];
             const auto actual = this->lock_window_update(expected.who, expected.window);
+
             EXPECT_EQ(expected.returned, actual.returned) << "step " << i;
             EXPECT_EQ(expected.error, actual.error) << "step " << i;
         }
@@ -143,10 +161,22 @@ namespace sogen::test
         const auto a = this->create_window(caller::first);
         const auto c = this->create_window(caller::second);
         const auto destroyed = this->create_window(caller::first);
+
         EXPECT_TRUE(this->emu->process.windows.erase(destroyed));
 
-        const std::vector<hwnd> invalid{0x1,   0x2,   0xFFFF,   0xDEAD, 0xDEADBEEF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFE,
-                                        a + 1, a - 1, destroyed};
+        const std::vector<hwnd> invalid{
+            0x1,
+            0x2,
+            0xFFFF,
+            0xDEAD,
+            0xDEADBEEF,
+            0xFFFFFFFFFFFFFFFF,
+            0xFFFFFFFFFFFFFFFE,
+            a + 1,
+            a - 1,
+            destroyed,
+        };
+
         for (const auto window : invalid)
         {
             const auto locked = this->lock_window_update(caller::first, window);
@@ -165,12 +195,14 @@ namespace sogen::test
         }
 
         ASSERT_EQ(TRUE, this->lock_window_update(caller::third, a).returned);
+
         this->emu->process.terminate_thread(*this->emu, this->thread_of(caller::third), STATUS_SUCCESS);
 
         EXPECT_EQ(TRUE, this->lock_window_update(caller::first, a).returned);
         EXPECT_EQ(TRUE, this->lock_window_update(caller::first, 0).returned);
 
         ASSERT_EQ(TRUE, this->lock_window_update(caller::second, c).returned);
+
         this->emu->process.terminate_thread(*this->emu, this->thread_of(caller::second), STATUS_SUCCESS);
 
         EXPECT_EQ(TRUE, this->lock_window_update(caller::first, a).returned);

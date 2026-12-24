@@ -19,6 +19,7 @@ namespace sogen::test
             emu.reg<uint64_t>(x86_register::rip, address);
             emu.reg<uint64_t>(x86_register::rax, 0);
             emu.start(1);
+
             return emu.reg<uint64_t>(x86_register::rax);
         }
     }
@@ -27,13 +28,19 @@ namespace sogen::test
     {
         auto emu = create_x86_64_emulator(backend_type::unicorn);
         memory_manager memory{*emu};
+
         ASSERT_TRUE(memory.allocate_memory(code_base, 0x1000, memory_permission::read_exec));
+
         const auto one = load_rax(1);
         emu->write_memory(code_base, one.data(), one.size());
+
         ASSERT_EQ(execute(*emu, code_base), 1u);
+
         const auto two = load_rax(2);
         emu->write_memory(code_base, two.data(), two.size());
+
         EXPECT_EQ(execute(*emu, code_base), 2u);
+
         const auto three = load_rax(3);
         ASSERT_TRUE(emu->try_write_memory(code_base, three.data(), three.size()));
         EXPECT_EQ(execute(*emu, code_base), 3u);
@@ -43,14 +50,19 @@ namespace sogen::test
     {
         auto emu = create_x86_64_emulator(backend_type::unicorn);
         memory_manager memory{*emu};
+
         ASSERT_TRUE(memory.allocate_memory(code_base, 0x1000, memory_permission::read_exec));
         ASSERT_TRUE(memory.allocate_memory(0x30000, 0x1000, memory_permission::read_write));
         ASSERT_TRUE(memory.allocate_memory(code_base + 0x1000, 0x1000, memory_permission::read_exec));
+
         const auto one = load_rax(1);
         emu->write_memory(code_base + 0x1000, one.data(), one.size());
+
         ASSERT_EQ(execute(*emu, code_base + 0x1000), 1u);
+
         const std::array<uint8_t, 12> replacement{0x90, 0x90, 0x48, 0xb8, 2, 0, 0, 0, 0, 0, 0, 0};
         emu->write_memory(code_base + 0xffe, replacement.data(), replacement.size());
+
         EXPECT_EQ(execute(*emu, code_base + 0x1000), 2u);
     }
 
@@ -58,9 +70,12 @@ namespace sogen::test
     {
         auto emu = create_x86_64_emulator(backend_type::unicorn);
         memory_manager memory{*emu};
+
         ASSERT_TRUE(memory.allocate_memory(code_base, 0x1000, memory_permission::read_exec));
+
         const auto one = load_rax(1);
         emu->write_memory(code_base, one.data(), one.size());
+
         ASSERT_EQ(execute(*emu, code_base), 1u);
         EXPECT_NO_THROW(emu->write_memory(code_base, one.data(), 0));
         EXPECT_TRUE(emu->try_write_memory(code_base, one.data(), 0));

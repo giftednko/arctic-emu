@@ -54,9 +54,11 @@ async function call(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ): Promise<any | null> {
   const result = await emulator.debugCommand(kind, args);
+
   if (!result || !result.ok) {
     return null;
   }
+
   return result.data;
 }
 
@@ -76,7 +78,9 @@ export async function disassemble(
     ["u64", address],
     ["u32", count],
   ]);
+
   const data = await call(emulator, DebugCommandKind.Disassemble, args);
+
   return data?.instructions ?? [];
 }
 
@@ -110,7 +114,9 @@ export async function setBreakpoint(
     ["u64", address],
     ["u8", 0],
   ]);
+
   const data = await call(emulator, DebugCommandKind.SetBreakpoint, args);
+
   return data?.breakpoints ?? [];
 }
 
@@ -120,6 +126,7 @@ export async function clearBreakpoint(
 ): Promise<BreakpointInfo[]> {
   const args = Emulator.encodeDebugArgs([["u64", address]]);
   const data = await call(emulator, DebugCommandKind.ClearBreakpoint, args);
+
   return data?.breakpoints ?? [];
 }
 

@@ -19,10 +19,12 @@ namespace sogen
         {
             buffer.write_vector(request);
             buffer.write_vector(reply);
+
             for (const auto& string : strings)
             {
                 buffer.write_vector(string);
             }
+
             buffer.write_vector(manifest);
             buffer.write_vector(context);
         }
@@ -31,10 +33,12 @@ namespace sogen
         {
             buffer.read_vector(request);
             buffer.read_vector(reply);
+
             for (auto& string : strings)
             {
                 buffer.read_vector(string);
             }
+
             buffer.read_vector(manifest);
             buffer.read_vector(context);
         }

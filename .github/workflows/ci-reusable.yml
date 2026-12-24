@@ -135,9 +135,9 @@ jobs:
             sudo ./llvm.sh ${{ env.LLVM_VERSION }}
             sudo apt install -y clang-format-${{ env.LLVM_VERSION }}
 
-      - name: Run clang-format check
+      - name: Check the format of the code
         run: |
-          cd src && find . -regex '.*\.\(cpp\|hpp\|cc\|cxx\|h\|c\)' -exec clang-format-${{ env.LLVM_VERSION }} -style=file --dry-run --Werror {} +
+          CLANG_FORMAT=clang-format-${{ env.LLVM_VERSION }} python3 src/tools/code-format/format_code.py --check
 
       - name: Verify Page Formatting
         run: cd page && npx --yes prettier . --check

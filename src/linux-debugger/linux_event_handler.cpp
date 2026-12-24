@@ -24,6 +24,7 @@ namespace sogen::linux_debugger
         std::optional<Debugger::DebugEventT> receive_event()
         {
             const auto message = debugger::receive_message();
+
             if (message.empty())
             {
                 return std::nullopt;
@@ -32,6 +33,7 @@ namespace sogen::linux_debugger
             const auto data = base64::from_base64(message);
 
             flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+
             if (!Debugger::VerifyDebugEventBuffer(verifier))
             {
                 return std::nullopt;
@@ -91,6 +93,7 @@ namespace sogen::linux_debugger
         {
             std::vector<uint8_t> buffer{};
             buffer.resize(request.size);
+
             const auto res = c.linux_emu.memory.try_read_memory(request.address, buffer.data(), buffer.size());
 
             Debugger::ReadMemoryResponseT response{};
@@ -129,7 +132,10 @@ namespace sogen::linux_debugger
         void handle_read_register(const event_context& c, const Debugger::ReadRegisterRequestT& request)
         {
             std::array<uint8_t, 512> buffer{};
-            const auto res = c.linux_emu.emu().read_register(static_cast<x86_register>(request.register_), buffer.data(), buffer.size());
+
+            const auto res = c.linux_emu.emu().read_register(
+                static_cast<x86_register>(request.register_), buffer.data(), buffer.size()
+            );
 
             const auto size = std::min(buffer.size(), res);
 
@@ -147,8 +153,10 @@ namespace sogen::linux_debugger
 
             try
             {
-                size = c.linux_emu.emu().write_register(static_cast<x86_register>(request.register_), request.data.data(),
-                                                        request.data.size());
+                size = c.linux_emu.emu().write_register(
+                    static_cast<x86_register>(request.register_), request.data.data(), request.data.size()
+                );
+
                 success = true;
             }
             catch (...)
@@ -211,6 +219,7 @@ namespace sogen::linux_debugger
             debugger::suspend_execution(0ms);
 
             const auto e = receive_event();
+
             if (!e.has_value())
             {
                 break;
@@ -243,6 +252,7 @@ namespace sogen::linux_debugger
     {
         // Compute memory stats from mapped regions
         uint64_t total_memory = 0;
+
         for (const auto& [addr, region] : linux_emu.memory.get_mapped_regions())
         {
             total_memory += region.length;
@@ -253,6 +263,7 @@ namespace sogen::linux_debugger
         status.committed_memory = total_memory; // Linux doesn't distinguish reserve/commit
         status.executed_instructions = linux_emu.get_executed_instructions();
         status.active_threads = static_cast<uint32_t>(linux_emu.process.threads.size());
+
         send_event(status);
     }
 
@@ -268,10 +279,12 @@ namespace sogen::linux_debugger
         while (true)
         {
             handle_events_once(c);
+
             if (c.state != emulation_state::paused)
             {
                 break;
             }
+
             debugger::suspend_execution(std::chrono::milliseconds(2));
         }
 
@@ -285,10 +298,12 @@ namespace sogen::linux_debugger
         update_emulation_status(linux_emu);
 
         Debugger::ApplicationExitT response{};
+
         if (exit_status.has_value())
         {
             response.exit_status = static_cast<uint32_t>(*exit_status);
         }
+
         send_event(response);
     }
 } // namespace sogen::linux_debugger

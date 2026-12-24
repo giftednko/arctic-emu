@@ -53,6 +53,7 @@ namespace sogen
     struct device_endpoint_registration
     {
         std::function<device_endpoint_reply(const device_endpoint_request&)> dispatch;
+
         size_t active_files{};
         size_t abandoned_files{};
     };
@@ -64,7 +65,10 @@ namespace sogen
         std::unique_ptr<io_device> device;
     };
 
-    device_endpoint_open_result open_device_endpoint(const std::shared_ptr<device_endpoint_registration>& registration,
-                                                     const device_endpoint_request& request);
+    device_endpoint_open_result open_device_endpoint(
+        const std::shared_ptr<device_endpoint_registration>& registration,
+        const device_endpoint_request& request
+    );
+
     void prepare_endpoint_process_exit(windows_emulator& emu, const vcpu_context& vcpu, NTSTATUS status);
 }

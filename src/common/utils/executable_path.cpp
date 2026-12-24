@@ -15,27 +15,35 @@ namespace sogen::utils
     {
 #if defined(_WIN32)
         std::vector<wchar_t> buffer(MAX_PATH);
+
         for (;;)
         {
             const auto length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+
             if (length == 0)
             {
                 throw std::runtime_error("Resolving module file name failed");
             }
+
             if (length < buffer.size())
             {
                 return std::filesystem::path{buffer.data(), buffer.data() + length};
             }
+
             buffer.resize(buffer.size() * 2);
         }
 #elif defined(__APPLE__)
         uint32_t size{};
+
         (void)_NSGetExecutablePath(nullptr, &size);
+
         std::vector<char> buffer(size);
+
         if (_NSGetExecutablePath(buffer.data(), &size) != 0)
         {
             throw std::runtime_error("Resolving executable path failed");
         }
+
         return std::filesystem::weakly_canonical(buffer.data());
 #elif defined(__linux__) || defined(__ANDROID__)
         return std::filesystem::canonical("/proc/self/exe");

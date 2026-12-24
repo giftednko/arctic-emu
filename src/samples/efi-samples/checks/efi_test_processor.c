@@ -60,6 +60,7 @@ static VOID note_event(const UINT64* frame)
         g_event_places[g_events] = frame[0];
         g_event_flags[g_events] = frame[2];
     }
+
     ++g_events;
 }
 
@@ -79,6 +80,7 @@ static VOID EFIAPI on_debug_exception(UINT64* frame)
 {
     note_event(frame);
     frame[2] |= FLAG_RESUME;
+
     if (g_events >= MOST_EVENTS)
     {
         frame[2] &= ~(UINT64)FLAG_TRAP;
@@ -90,6 +92,7 @@ static UINT16 code_segment(UINT8* scratch)
 {
     static const UINT8 code[] = {0x66, 0x8C, 0xC8, 0xC3};
     g_system->BootServices->CopyMem(scratch, (VOID*)code, sizeof(code));
+
     return ((UINT16(EFIAPI*)(void))scratch)();
 }
 
@@ -104,6 +107,7 @@ static VOID check_code_from_the_disk(EFI_BLOCK_IO_PROTOCOL* disk, UINT8* pages)
     UINT8* code = pages + 0x4000;
     UINT8* kept = pages + 0x5000;
     UINT8* sector = pages + 0x6000;
+
     // mov eax, 1; ret - and with 2
     static const UINT8 first[] = {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3};
     static const UINT8 second[] = {0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3};
@@ -116,18 +120,22 @@ static VOID check_code_from_the_disk(EFI_BLOCK_IO_PROTOCOL* disk, UINT8* pages)
     level3[0] = (UINT64)level2 | 3;
     level2[0] = (UINT64)level1 | 3;
     level1[0] = (UINT64)code | 3;
+
     // Where the memory's own address is, these tables have another page, as those of a system have.
     const UINT64 place = (UINT64)code;
     UINT64* low3 = (UINT64*)(pages + 0x7000);
     UINT64* low2 = (UINT64*)(pages + 0x8000);
     UINT64* low1 = (UINT64*)(pages + 0x9000);
     const UINT64 mask = 0x000FFFFFFFFFF000ULL;
+
     boot->CopyMem(low3, (VOID*)(level4[0] & mask), 0x1000);
     boot->CopyMem(low2, (VOID*)(low3[(place >> 30) & 511] & mask), 0x1000);
+
     for (UINTN i = 0; i < 512; ++i)
     {
         low1[i] = ((place & ~0x1FFFFFULL) + i * 0x1000) | 3;
     }
+
     low1[(place >> 12) & 511] = (UINT64)(pages + 0xA000) | 3;
     low2[(place >> 21) & 511] = (UINT64)low1 | 3;
     low3[(place >> 30) & 511] = (UINT64)low2 | 3;
@@ -135,15 +143,25 @@ static VOID check_code_from_the_disk(EFI_BLOCK_IO_PROTOCOL* disk, UINT8* pages)
     boot->CopyMem(code, (VOID*)first, sizeof(first));
     boot->CopyMem(sector, (VOID*)second, sizeof(second));
 
-    BOOLEAN read = disk->ReadBlocks(disk, disk->Media->MediaId, last, disk->Media->BlockSize, kept) == EFI_SUCCESS &&
-                   disk->WriteBlocks(disk, disk->Media->MediaId, last, disk->Media->BlockSize, sector) == EFI_SUCCESS;
+    BOOLEAN read = disk->ReadBlocks(disk, disk->Media->MediaId, last, disk->Media->BlockSize, kept) == EFI_SUCCESS
+        && disk->WriteBlocks(disk, disk->Media->MediaId, last, disk->Media->BlockSize, sector) == EFI_SUCCESS;
+
     __writecr3((UINT64)level4);
+
     const UINT32 before = ((UINT32(EFIAPI*)(void))elsewhere)();
-    read = read && disk->ReadBlocks(disk, disk->Media->MediaId, last, disk->Media->BlockSize, (VOID*)elsewhere) == EFI_SUCCESS;
+
+    read = read
+        && disk->ReadBlocks(disk, disk->Media->MediaId, last, disk->Media->BlockSize, (VOID*)elsewhere) == EFI_SUCCESS;
+
     const UINT32 after = ((UINT32(EFIAPI*)(void))elsewhere)();
+
     __writecr3(tables);
     disk->WriteBlocks(disk, disk->Media->MediaId, last, disk->Media->BlockSize, kept);
-    check(read && before == 1 && after == 2, L"code read from the disk replaces code that ran, wherever the page tables have it");
+
+    check(
+        read && before == 1 && after == 2,
+        L"code read from the disk replaces code that ran, wherever the page tables have it"
+    );
 }
 
 static VOID check_double_fault(UINT8* pages)
@@ -151,17 +169,20 @@ static VOID check_double_fault(UINT8* pages)
     DESCRIPTOR_TABLE table;
     UINT8 old[2][16];
     UINT8* handler = pages + 0x100;
+
     // mov rax, [rcx]; ret
     static const UINT8 reads[] = {0x48, 0x8B, 0x01, 0xC3};
     UINT8* code = pages + 0x80;
     EFI_BOOT_SERVICES* boot = g_system->BootServices;
     const UINT16 segment = code_segment(pages);
+
     boot->CopyMem(code, (VOID*)reads, sizeof(reads));
     make_handler(handler, on_double_fault, TRUE);
     __sidt(&table);
     boot->CopyMem(old[0], table.Base + 8 * 16, 16);
     boot->CopyMem(old[1], table.Base + 13 * 16, 16);
     set_gate(table.Base, 8, handler, segment);
+
     // A gate whose segment is none: the delivery of the first fault is the second.
     set_gate(table.Base, 13, handler, 0);
 
@@ -182,9 +203,11 @@ static VOID check_stack_of_a_gate(UINT8* pages)
     const UINT64 kept = *first_stack;
     const UINT64 stack = (UINT64)pages + 0xB000;
     UINT8* handler = pages + 0x200;
+
     // int 0x51; ret
     static const UINT8 interrupts[] = {0xCD, 0x51, 0xC3};
     UINT8* code = pages + 0x90;
+
     g_system->BootServices->CopyMem(code, (VOID*)interrupts, sizeof(interrupts));
     make_handler(handler, on_interrupt, FALSE);
     __sidt(&table);
@@ -195,8 +218,11 @@ static VOID check_stack_of_a_gate(UINT8* pages)
     ((VOID(EFIAPI*)(void))code)();
     *first_stack = kept;
     set_gate(table.Base, 0x51, NULL, 0);
-    check(g_stack_of_handler < stack && g_stack_of_handler >= stack - 0x100,
-          L"a gate that names a stack gets it from the task state segment");
+
+    check(
+        g_stack_of_handler < stack && g_stack_of_handler >= stack - 0x100,
+        L"a gate that names a stack gets it from the task state segment"
+    );
 }
 
 static VOID check_gate_to_no_address(UINT8* pages)
@@ -204,11 +230,13 @@ static VOID check_gate_to_no_address(UINT8* pages)
     DESCRIPTOR_TABLE table;
     UINT8 old[16];
     UINT8* handler = pages + 0x200;
+
     // int 0x51; ret
     static const UINT8 interrupts[] = {0xCD, 0x51, 0xC3};
     UINT8* code = pages + 0x90;
     EFI_BOOT_SERVICES* boot = g_system->BootServices;
     const UINT16 segment = code_segment(pages);
+
     boot->CopyMem(code, (VOID*)interrupts, sizeof(interrupts));
     make_handler(handler, on_general_protection, TRUE);
     __sidt(&table);
@@ -221,13 +249,17 @@ static VOID check_gate_to_no_address(UINT8* pages)
     ((VOID(EFIAPI*)(void))code)();
     boot->CopyMem(table.Base + 13 * 16, old, 16);
     set_gate(table.Base, 0x51, NULL, 0);
-    check(g_refused_with == 0 && g_refused_at == (UINT64)code,
-          L"an INT n through a gate that leads to no canonical address is a general protection fault at the INT n");
+
+    check(
+        g_refused_with == 0 && g_refused_at == (UINT64)code,
+        L"an INT n through a gate that leads to no canonical address is a general protection fault at the INT n"
+    );
 }
 
 static BOOLEAN event_was(UINTN index, UINT64 place, BOOLEAN resumes)
 {
-    return index < g_events && g_event_places[index] == place && ((g_event_flags[index] & FLAG_RESUME) != 0) == (resumes != 0);
+    return index < g_events && g_event_places[index] == place
+        && ((g_event_flags[index] & FLAG_RESUME) != 0) == (resumes != 0);
 }
 
 // Intel 64 and IA-32 Architectures Software Developer's Manual, volume 3B, 17.3.1.1; AMD64 Architecture Programmer's
@@ -245,14 +277,19 @@ static VOID check_resume_flag(UINT8* pages)
     };
 
     static VOID(EFIAPI* const handlers[])(UINT64*) = {on_debug_exception, on_breakpoint_instruction, on_invalid_opcode};
+
     static const UINT8 vectors[] = {DEBUG_EXCEPTION, BREAKPOINT_EXCEPTION, INVALID_OPCODE};
+
     // ud2; rep int3; ret
     static const UINT8 raises[] = {0x0F, 0x0B, 0xF3, 0xCC, 0xC3};
+
     // nop; nop; nop; ret
     static const UINT8 nothing[] = {0x90, 0x90, 0x90, 0xC3};
+
     // pushfq; or qword ptr [rsp], 0x100; popfq; rep lodsb; pushfq; pop rax; and eax, 0xFFFFFEFF; push rax; popfq; ret
     static const UINT8 steps[] = {0x9C, 0x48, 0x81, 0x0C, 0x24, 0x00, 0x01, 0x00, 0x00, 0x9D, 0xF3,
                                   0xAC, 0x9C, 0x58, 0x25, 0xFF, 0xFE, 0xFF, 0xFF, 0x50, 0x9D, 0xC3};
+
     // push rsi; mov rsi, rcx; mov ecx, 3; call rdx; pop rsi; ret
     static const UINT8 calls[] = {0x56, 0x48, 0x8B, 0xF1, 0xB9, 0x03, 0x00, 0x00, 0x00, 0xFF, 0xD2, 0x5E, 0xC3};
     DESCRIPTOR_TABLE table;
@@ -260,8 +297,10 @@ static VOID check_resume_flag(UINT8* pages)
     UINT8* code = pages + 0x800;
     EFI_BOOT_SERVICES* boot = g_system->BootServices;
     const UINT16 segment = code_segment(pages);
+
     __sidt(&table);
     _disable();
+
     for (UINTN i = 0; i < 3; ++i)
     {
         boot->CopyMem(old[i], table.Base + vectors[i] * 16, 16);
@@ -273,43 +312,60 @@ static VOID check_resume_flag(UINT8* pages)
     g_go_on_at = (UINT64)(code + 2);
     g_events = 0;
     ((VOID(EFIAPI*)(void))code)();
+
     const BOOLEAN raised = g_events == 2 && event_was(0, (UINT64)code, TRUE) && event_was(1, (UINT64)(code + 4), FALSE);
 
     // Two breakpoints one behind the other: the flag is for the first instruction alone.
     boot->CopyMem(code, (VOID*)nothing, sizeof(nothing));
+
     __writedr(0, (UINT64)code);
     __writedr(1, (UINT64)(code + 1));
     __writedr(7, BOTH_BREAKPOINTS);
+
     g_events = 0;
     ((VOID(EFIAPI*)(void))code)();
+
     __writedr(7, NO_BREAKPOINT);
     __writedr(0, 0);
     __writedr(1, 0);
+
     const BOOLEAN met = g_events == 2 && event_was(0, (UINT64)code, FALSE) && event_was(1, (UINT64)(code + 1), FALSE);
-    check(raised && met,
-          L"a fault pushes the resume flag set, INT3 and a breakpoint clear, and what comes back with it set passes one breakpoint");
+
+    check(
+        raised && met,
+        L"a fault pushes the resume flag set, INT3 and a breakpoint clear, and what comes back with it set passes one "
+        L"breakpoint"
+    );
 
     boot->CopyMem(code, (VOID*)steps, sizeof(steps));
     boot->CopyMem(code + 0x40, (VOID*)calls, sizeof(calls));
     g_events = 0;
     ((VOID(EFIAPI*)(UINT8*, UINT8*))(code + 0x40))(pages, code);
     __writedr(6, 0xFFFF0FF0ULL);
+
     const UINT64 string = (UINT64)(code + STEPPED);
-    check(event_was(0, string, TRUE) && event_was(1, string, TRUE) && event_was(2, string + 2, FALSE) && event_was(3, string + 3, FALSE),
-          L"a step behind any round of a repeated string instruction but the last pushes it set, and any other step clear");
+
+    check(
+        event_was(0, string, TRUE) && event_was(1, string, TRUE) && event_was(2, string + 2, FALSE)
+            && event_was(3, string + 3, FALSE),
+        L"a step behind any round of a repeated string instruction but the last pushes it set, and any other step clear"
+    );
 
     for (UINTN i = 0; i < 3; ++i)
     {
         boot->CopyMem(table.Base + vectors[i] * 16, old[i], 16);
     }
+
     _enable();
 }
 
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 {
     (VOID) image;
+
     EFI_BLOCK_IO_PROTOCOL* disk = NULL;
     EFI_PHYSICAL_ADDRESS pages = 0;
+
     g_system->BootServices->HandleProtocol(loaded->DeviceHandle, &g_block_io, (VOID**)&disk);
     g_system->BootServices->AllocatePages(AllocateAnyPages, EfiLoaderCode, 11, &pages);
     check_code_from_the_disk(disk, (UINT8*)pages);

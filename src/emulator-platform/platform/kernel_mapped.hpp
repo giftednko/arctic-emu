@@ -136,22 +136,26 @@ namespace sogen
     typedef struct _EMU_NT_TIB64
     {
         EMULATOR_CAST(std::uint64_t, struct _EXCEPTION_REGISTRATION_RECORD*) ExceptionList;
+
         std::uint64_t StackBase;
         std::uint64_t StackLimit;
         std::uint64_t SubSystemTib;
         std::uint64_t FiberData;
         std::uint64_t ArbitraryUserPointer;
+
         EMULATOR_CAST(std::uint64_t, struct _EMU_NT_TIB64*) Self;
     } EMU_NT_TIB64, *PEMU_NT_TIB64;
 
     typedef struct _EMU_NT_TIB32
     {
         EMULATOR_CAST(std::uint32_t, struct _EXCEPTION_REGISTRATION_RECORD*) ExceptionList;
+
         std::uint32_t StackBase;
         std::uint32_t StackLimit;
         std::uint32_t SubSystemTib;
         std::uint32_t FiberData;
         std::uint32_t ArbitraryUserPointer;
+
         EMULATOR_CAST(std::uint32_t, struct _EMU_NT_TIB32*) Self;
     } EMU_NT_TIB32, *PEMU_NT_TIB32;
 
@@ -165,6 +169,7 @@ namespace sogen
             BOOLEAN IsProtectedProcess : 1;
             BOOLEAN IsImageDynamicallyRelocated : 1;
             BOOLEAN SkipPatchingUser32Forwarders : 1;
+
             BOOLEAN IsPackagedProcess : 1;
             BOOLEAN IsAppContainer : 1;
             BOOLEAN IsProtectedProcessLight : 1;
@@ -238,10 +243,12 @@ namespace sogen
         DWORD Dr6;
         DWORD Dr7;
         WOW64_FLOATING_SAVE_AREA FloatSave;
+
         DWORD SegGs;
         DWORD SegFs;
         DWORD SegEs;
         DWORD SegDs;
+
         DWORD Edi;
         DWORD Esi;
         DWORD Ebx;
@@ -295,9 +302,11 @@ namespace sogen
         ULONG Length;
         BOOLEAN Initialized;
         EmulatorTraits<Emu64>::HANDLE SsHandle;
+
         LIST_ENTRY64 InLoadOrderModuleList;
         LIST_ENTRY64 InMemoryOrderModuleList;
         LIST_ENTRY64 InInitializationOrderModuleList;
+
         std::uint64_t EntryInProgress;
         BOOLEAN ShutdownInProgress;
         EmulatorTraits<Emu64>::HANDLE ShutdownThreadId;
@@ -308,9 +317,11 @@ namespace sogen
         ULONG Length;
         BOOLEAN Initialized;
         EmulatorTraits<Emu32>::HANDLE SsHandle;
+
         LIST_ENTRY32 InLoadOrderModuleList;
         LIST_ENTRY32 InMemoryOrderModuleList;
         LIST_ENTRY32 InInitializationOrderModuleList;
+
         std::uint32_t EntryInProgress;
         BOOLEAN ShutdownInProgress;
         EmulatorTraits<Emu32>::HANDLE ShutdownThreadId;
@@ -426,6 +437,7 @@ namespace sogen
             ULONG ProcessPreviouslyThrottled : 1;
             ULONG ProcessCurrentlyThrottled : 1;
             ULONG ProcessImagesHotPatched : 1; // REDSTONE5
+
             ULONG ReservedBits0 : 24;
         };
     };
@@ -490,6 +502,7 @@ namespace sogen
         USHORT TransUniDefaultChar;
         USHORT DBCSCodePage;
         UCHAR LeadByte[MAXIMUM_LEADBYTES];
+
         EMULATOR_CAST(uint64_t, USHORT*) MultiByteTable;
         EMULATOR_CAST(uint64_t, void*) WideCharTable;
         EMULATOR_CAST(uint64_t, USHORT*) DBCSRanges;
@@ -500,6 +513,7 @@ namespace sogen
     {
         CPTABLEINFO OemTableInfo;
         CPTABLEINFO AnsiTableInfo;
+
         EMULATOR_CAST(uint64_t, USHORT*) UpperCaseTable;
         EMULATOR_CAST(uint64_t, USHORT*) LowerCaseTable;
     } NLSTABLEINFO, *PNLSTABLEINFO;
@@ -586,25 +600,34 @@ namespace sogen
         EmulatorTraits<Emu64>::HANDLE Mutant;
 
         std::uint64_t ImageBaseAddress;
+
         EMULATOR_CAST(std::uint64_t, PPEB_LDR_DATA64) Ldr;
         EMULATOR_CAST(std::uint64_t, PRTL_USER_PROCESS_PARAMETERS64) ProcessParameters;
+
         std::uint64_t SubSystemData;
         std::uint64_t ProcessHeap;
+
         EMULATOR_CAST(std::uint64_t, PRTL_CRITICAL_SECTION) FastPebLock;
         EMULATOR_CAST(std::uint64_t, PSLIST_HEADER) AtlThunkSListPtr;
+
         std::uint64_t IFEOKey;
         PEB_CROSS_PROCESS_FLAGS_UNION CrossProcessFlags;
         PEB_KERNEL_CALLBACK_TABLE_UNION64 KernelCallbackTable;
 
         ULONG SystemReserved;
         ULONG AtlThunkSListPtr32;
+
         EMULATOR_CAST(std::uint64_t, PAPI_SET_NAMESPACE) ApiSetMap;
+
         ULONG TlsExpansionCounter;
+
         EMULATOR_CAST(std::uint64_t, PRTL_BITMAP) TlsBitmap;
 
         ARRAY_CONTAINER<ULONG, 2> TlsBitmapBits; // TLS_MINIMUM_AVAILABLE
         std::uint64_t ReadOnlySharedMemoryBase;
+
         EMULATOR_CAST(std::uint64_t, PSILO_USER_SHARED_DATA) SharedData; // HotpatchInformation
+
         std::uint64_t ReadOnlyStaticServerData;
 
         EMULATOR_CAST(EmulatorTraits<Emu64>::PVOID, PVOID) AnsiCodePageData;
@@ -615,6 +638,7 @@ namespace sogen
         ULONG NtGlobalFlag;
 
         ULARGE_INTEGER CriticalSectionTimeout;
+
         EMULATOR_CAST(std::uint64_t, SIZE_T) HeapSegmentReserve;
         EMULATOR_CAST(std::uint64_t, SIZE_T) HeapSegmentCommit;
         EMULATOR_CAST(std::uint64_t, SIZE_T) HeapDeCommitTotalFreeThreshold;
@@ -633,16 +657,21 @@ namespace sogen
         ULONG OSMajorVersion;
         ULONG OSMinorVersion;
         USHORT OSBuildNumber;
+
         USHORT OSCSDVersion;
         ULONG OSPlatformId;
+
         ULONG ImageSubsystem;
         ULONG ImageSubsystemMajorVersion;
         ULONG ImageSubsystemMinorVersion;
+
         EMULATOR_CAST(std::uint64_t, KAFFINITY) ActiveProcessAffinityMask;
+
         ARRAY_CONTAINER<ULONG, GDI_HANDLE_BUFFER_SIZE64> GdiHandleBuffer;
         std::uint64_t PostProcessInitRoutine;
 
         EMULATOR_CAST(std::uint64_t, PRTL_BITMAP) TlsExpansionBitmap;
+
         ARRAY_CONTAINER<ULONG, 32> TlsExpansionBitmapBits; // TLS_EXPANSION_SLOTS
 
         ULONG SessionId;
@@ -682,15 +711,21 @@ namespace sogen
         PEB_TRACING_FLAGS_UNION TracingFlags;
 
         ULONGLONG CsrServerReadOnlySharedMemoryBase;
+
         EMULATOR_CAST(std::uint64_t, PRTL_CRITICAL_SECTION) TppWorkerpListLock;
+
         LIST_ENTRY64 TppWorkerpList;
         ARRAY_CONTAINER<std::uint64_t, 128> WaitOnAddressHashTable;
+
         EMULATOR_CAST(std::uint64_t, PTELEMETRY_COVERAGE_HEADER) TelemetryCoverageHeader; // REDSTONE3
+
         ULONG CloudFileFlags;
         ULONG CloudFileDiagFlags; // REDSTONE4
         CHAR PlaceholderCompatibilityMode;
         ARRAY_CONTAINER<CHAR, 7> PlaceholderCompatibilityModeReserved;
+
         EMULATOR_CAST(std::uint64_t, PLEAP_SECOND_DATA) LeapSecondData; // REDSTONE5
+
         PEB_LEAP_SECONDS_FLAG_UNION LeapSecondFlags;
 
         ULONG NtGlobalFlag2;
@@ -715,6 +750,7 @@ namespace sogen
                 BOOLEAN IsProtectedProcess : 1;
                 BOOLEAN IsImageDynamicallyRelocated : 1;
                 BOOLEAN SkipPatchingUser32Forwarders : 1;
+
                 BOOLEAN IsPackagedProcess : 1;
                 BOOLEAN IsAppContainer : 1;
                 BOOLEAN IsProtectedProcessLight : 1;
@@ -725,6 +761,7 @@ namespace sogen
         EmulatorTraits<Emu32>::HANDLE Mutant;
 
         std::uint32_t ImageBaseAddress;
+
         EMULATOR_CAST(std::uint32_t, PPEB_LDR_DATA32) Ldr;
         EMULATOR_CAST(std::uint32_t, struct _RTL_USER_PROCESS_PARAMETERS32*) ProcessParameters;
         EMULATOR_CAST(std::uint32_t, PVOID32) SubSystemData;
@@ -747,6 +784,7 @@ namespace sogen
                 ULONG ProcessPreviouslyThrottled : 1;
                 ULONG ProcessCurrentlyThrottled : 1;
                 ULONG ProcessImagesHotPatched : 1; // REDSTONE5
+
                 ULONG ReservedBits0 : 24;
             };
         };
@@ -759,9 +797,13 @@ namespace sogen
 
         ULONG SystemReserved;
         ULONG AtlThunkSListPtr32;
+
         EMULATOR_CAST(std::uint32_t, struct _API_SET_NAMESPACE*) ApiSetMap;
+
         ULONG TlsExpansionCounter;
+
         EMULATOR_CAST(std::uint32_t, struct _RTL_BITMAP*) TlsBitmap;
+
         ARRAY_CONTAINER<ULONG, 2> TlsBitmapBits;
 
         EMULATOR_CAST(std::uint32_t, PVOID32) ReadOnlySharedMemoryBase;
@@ -776,6 +818,7 @@ namespace sogen
         ULONG NtGlobalFlag;
 
         ULARGE_INTEGER CriticalSectionTimeout;
+
         EMULATOR_CAST(std::uint32_t, SIZE_T32) HeapSegmentReserve;
         EMULATOR_CAST(std::uint32_t, SIZE_T32) HeapSegmentCommit;
         EMULATOR_CAST(std::uint32_t, SIZE_T32) HeapDeCommitTotalFreeThreshold;
@@ -783,10 +826,12 @@ namespace sogen
 
         ULONG NumberOfHeaps;
         ULONG MaximumNumberOfHeaps;
+
         EMULATOR_CAST(std::uint32_t, PVOID32*) ProcessHeaps; // PHEAP
 
         EMULATOR_CAST(std::uint32_t, PVOID32) GdiSharedHandleTable; // PGDI_SHARED_MEMORY
         EMULATOR_CAST(std::uint32_t, PVOID32) ProcessStarterHelper;
+
         ULONG GdiDCAttributeList;
 
         EMULATOR_CAST(std::uint32_t, struct _RTL_CRITICAL_SECTION32*) LoaderLock;
@@ -794,22 +839,29 @@ namespace sogen
         ULONG OSMajorVersion;
         ULONG OSMinorVersion;
         USHORT OSBuildNumber;
+
         USHORT OSCSDVersion;
         ULONG OSPlatformId;
+
         ULONG ImageSubsystem;
         ULONG ImageSubsystemMajorVersion;
         ULONG ImageSubsystemMinorVersion;
+
         EMULATOR_CAST(std::uint32_t, KAFFINITY32) ActiveProcessAffinityMask;
+
         ARRAY_CONTAINER<ULONG, GDI_HANDLE_BUFFER_SIZE32> GdiHandleBuffer;
+
         EMULATOR_CAST(std::uint32_t, PVOID32) PostProcessInitRoutine;
 
         EMULATOR_CAST(std::uint32_t, PVOID32) TlsExpansionBitmap;
+
         ARRAY_CONTAINER<ULONG, 32> TlsExpansionBitmapBits;
 
         ULONG SessionId;
 
         ULARGE_INTEGER AppCompatFlags;
         ULARGE_INTEGER AppCompatFlagsUser;
+
         EMULATOR_CAST(std::uint32_t, PVOID32) pShimData;
         EMULATOR_CAST(std::uint32_t, PVOID32) AppCompatInfo; // APPCOMPAT_EXE_DATA
 
@@ -823,6 +875,7 @@ namespace sogen
         EMULATOR_CAST(std::uint32_t, SIZE_T32) MinimumStackCommit;
 
         ARRAY_CONTAINER<ULONG, 2> SparePointers; // 19H1 (previously FlsCallback to FlsHighIndex)
+
         EMULATOR_CAST(std::uint32_t, PVOID32) PatchLoaderData;
         EMULATOR_CAST(std::uint32_t, PVOID32) ChpeV2ProcessInfo; // _CHPEV2_PROCESS_INFO
 
@@ -860,14 +913,19 @@ namespace sogen
         };
 
         ULONGLONG CsrServerReadOnlySharedMemoryBase;
+
         EMULATOR_CAST(std::uint32_t, struct _RTL_CRITICAL_SECTION32*) TppWorkerpListLock;
+
         LIST_ENTRY32 TppWorkerpList;
         ARRAY_CONTAINER<ULONG, 128> WaitOnAddressHashTable;
+
         EMULATOR_CAST(std::uint32_t, struct _PTELEMETRY_COVERAGE_HEADER*) TelemetryCoverageHeader; // REDSTONE3
+
         ULONG CloudFileFlags;
         ULONG CloudFileDiagFlags; // REDSTONE4
         CHAR PlaceholderCompatibilityMode;
         ARRAY_CONTAINER<CHAR, 7> PlaceholderCompatibilityModeReserved;
+
         EMULATOR_CAST(std::uint32_t, struct _LEAP_SECOND_DATA*) LeapSecondData; // REDSTONE5
 
         union
@@ -891,7 +949,9 @@ namespace sogen
     typedef struct _RTL_ACTIVATION_CONTEXT_STACK_FRAME64
     {
         struct _RTL_ACTIVATION_CONTEXT_STACK_FRAME* Previous;
+
         EMULATOR_CAST(std::uint64_t, ACTIVATION_CONTEXT) ActivationContext;
+
         ULONG Flags; // RTL_ACTIVATION_CONTEXT_STACK_FRAME_FLAG_*
     } RTL_ACTIVATION_CONTEXT_STACK_FRAME64, *PRTL_ACTIVATION_CONTEXT_STACK_FRAME64;
 
@@ -899,6 +959,7 @@ namespace sogen
     {
         ULONG Flags;
         UNICODE_STRING<EmulatorTraits<Emu32>> DosPath;
+
         EMULATOR_CAST(std::uint32_t, HANDLE32) Handle;
     } ASSEMBLY_STORAGE_MAP_ENTRY32, *PASSEMBLY_STORAGE_MAP_ENTRY32;
 
@@ -908,6 +969,7 @@ namespace sogen
     {
         ULONG Flags;
         ULONG AssemblyCount;
+
         EMULATOR_CAST(std::uint32_t, PASSEMBLY_STORAGE_MAP_ENTRY32*) AssemblyArray;
     } ASSEMBLY_STORAGE_MAP32, *PASSEMBLY_STORAGE_MAP32;
 
@@ -917,12 +979,15 @@ namespace sogen
     {
         LONG RefCount;
         ULONG Flags;
+
         EMULATOR_CAST(std::uint32_t, struct _ACTIVATION_CONTEXT_DATA*) ActivationContextData;
+
         std::uint32_t /*PACTIVATION_CONTEXT_NOTIFY_ROUTINE*/ NotificationRoutine;
         std::uint32_t NotificationContext;
         ULONG SentNotifications[8];
         ULONG DisabledNotifications[8];
         ASSEMBLY_STORAGE_MAP32 StorageMap;
+
         EMULATOR_CAST(std::uint32_t, PASSEMBLY_STORAGE_MAP_ENTRY32) InlineStorageMapEntries[32];
     } ACTIVATION_CONTEXT32, *PACTIVATION_CONTEXT32;
 
@@ -932,6 +997,7 @@ namespace sogen
     {
         EMULATOR_CAST(std::uint32_t, struct _RTL_ACTIVATION_CONTEXT_STACK_FRAME32*) Previous;
         EMULATOR_CAST(std::uint32_t, PACTIVATION_CONTEXT32) ActivationContext;
+
         ULONG Flags; // RTL_ACTIVATION_CONTEXT_STACK_FRAME_FLAG_*
     } RTL_ACTIVATION_CONTEXT_STACK_FRAME32, *PRTL_ACTIVATION_CONTEXT_STACK_FRAME32;
 
@@ -940,6 +1006,7 @@ namespace sogen
     typedef struct _ACTIVATION_CONTEXT_STACK32
     {
         EMULATOR_CAST(std::uint32_t, PRTL_ACTIVATION_CONTEXT_STACK_FRAME32) ActiveFrame;
+
         LIST_ENTRY32 FrameListCache;
         ULONG Flags; // ACTIVATION_CONTEXT_STACK_FLAG_*
         ULONG NextCookieSequenceNumber;
@@ -951,6 +1018,7 @@ namespace sogen
     typedef struct _ACTIVATION_CONTEXT_STACK64
     {
         EMULATOR_CAST(std::uint64_t, PRTL_ACTIVATION_CONTEXT_STACK_FRAME64) ActiveFrame;
+
         LIST_ENTRY64 FrameListCache;
         ULONG Flags; // ACTIVATION_CONTEXT_STACK_FLAG_*
         ULONG NextCookieSequenceNumber;
@@ -967,7 +1035,9 @@ namespace sogen
     typedef struct _GDI_TEB_BATCH32
     {
         ULONG Offset;
+
         EMULATOR_CAST(std::uint32_t, ULONG_PTR32) HDC;
+
         ULONG Buffer[GDI_BATCH_BUFFER_SIZE];
     } GDI_TEB_BATCH32, *PGDI_TEB_BATCH32;
 
@@ -1048,6 +1118,7 @@ namespace sogen
         CLIENT_ID64 ClientId;
         std::uint64_t ActiveRpcHandle;
         std::uint64_t ThreadLocalStoragePointer;
+
         EMULATOR_CAST(std::uint64_t, PPEB64) ProcessEnvironmentBlock;
 
         ULONG LastErrorValue;
@@ -1063,6 +1134,7 @@ namespace sogen
         ARRAY_CONTAINER<std::uint64_t, 25> SystemReserved1;
         std::uint64_t HeapFlsData;
         ARRAY_CONTAINER<std::uint64_t, 4> RngState;
+
         CHAR PlaceholderCompatibilityMode;
         BOOLEAN PlaceholderHydrationAlwaysExplicit;
         ARRAY_CONTAINER<CHAR, 10> PlaceholderReserved;
@@ -1075,18 +1147,22 @@ namespace sogen
         NTSTATUS ExceptionCode;
 
         EMULATOR_CAST(std::uint64_t, PACTIVATION_CONTEXT_STACK64) ActivationContextStackPointer;
+
         std::uint64_t InstrumentationCallbackSp;
         std::uint64_t InstrumentationCallbackPreviousPc;
         std::uint64_t InstrumentationCallbackPreviousSp;
+
         ULONG TxFsContext;
         BOOLEAN InstrumentationCallbackDisabled;
         BOOLEAN UnalignedLoadStoreExceptions;
         GDI_TEB_BATCH64 GdiTebBatch;
         CLIENT_ID64 RealClientId;
+
         EmulatorTraits<Emu64>::HANDLE GdiCachedProcessHandle;
         ULONG GdiClientPID;
         ULONG GdiClientTID;
         std::uint64_t GdiThreadLocalInfo;
+
         ARRAY_CONTAINER<std::uint64_t, WIN32_CLIENT_INFO_LENGTH> Win32ClientInfo;
 
         ARRAY_CONTAINER<std::uint64_t, 233> glDispatchTable;
@@ -1140,7 +1216,9 @@ namespace sogen
         std::uint64_t pShimData;
         ULONG HeapData;
         EmulatorTraits<Emu64>::HANDLE CurrentTransactionHandle;
+
         EMULATOR_CAST(std::uint64_t, PTEB_ACTIVE_FRAME) ActiveFrame;
+
         std::uint64_t FlsData;
 
         std::uint64_t PreferredLanguages;
@@ -1154,6 +1232,7 @@ namespace sogen
         std::uint64_t TxnScopeEnterCallback;
         std::uint64_t TxnScopeExitCallback;
         std::uint64_t TxnScopeContext;
+
         ULONG LockCount;
         LONG WowTebOffset;
         std::uint64_t ResourceRetValue;
@@ -1191,6 +1270,7 @@ namespace sogen
         CLIENT_ID32 ClientId;
         std::uint32_t ActiveRpcHandle;
         std::uint32_t ThreadLocalStoragePointer;
+
         EMULATOR_CAST(std::uint32_t, PPEB32) ProcessEnvironmentBlock;
 
         ULONG LastErrorValue;
@@ -1225,13 +1305,18 @@ namespace sogen
         ULONG TxFsContext;
         GDI_TEB_BATCH32 GdiTebBatch;
         CLIENT_ID32 RealClientId;
+
         EmulatorTraits<Emu32>::HANDLE GdiCachedProcessHandle;
         ULONG GdiClientPID;
         ULONG GdiClientTID;
         std::uint32_t GdiThreadLocalInfo;
+
         EMULATOR_CAST(std::uint32_t, ULONG_PTR32) Win32ClientInfo[WIN32_CLIENT_INFO_LENGTH];
+
         std::uint32_t glDispatchTable[233];
+
         EMULATOR_CAST(std::uint32_t, ULONG_PTR32) glReserved1[29];
+
         std::uint32_t glReserved2;
         std::uint32_t glSectionInfo;
         std::uint32_t glSection;
@@ -1264,6 +1349,7 @@ namespace sogen
         union
         {
             EMULATOR_CAST(std::uint32_t, PROCESSOR_NUMBER) CurrentIdealProcessor;
+
             ULONG IdealProcessorValue;
 
             struct
@@ -1276,20 +1362,28 @@ namespace sogen
         };
 
         ULONG GuaranteedStackBytes;
+
         EMULATOR_CAST(std::uint32_t, PVOID32) ReservedForPerf;
         EMULATOR_CAST(std::uint32_t, PVOID32) ReservedForOle; // tagSOleTlsData32
+
         ULONG WaitingOnLoaderLock;
+
         EMULATOR_CAST(std::uint32_t, PVOID32) SavedPriorityState;
         EMULATOR_CAST(std::uint32_t, ULONG_PTR32) ReservedForCodeCoverage;
+
         std::uint32_t ThreadPoolData;
+
         EMULATOR_CAST(std::uint32_t, PVOID32*) TlsExpansionSlots;
+
         ULONG MuiGeneration;
         ULONG IsImpersonating;
         std::uint32_t NlsCache;
         std::uint32_t pShimData;
         ULONG HeapData;
+
         EMULATOR_CAST(std::uint32_t, HANDLE32) CurrentTransactionHandle;
         EMULATOR_CAST(std::uint32_t, PTEB_ACTIVE_FRAME32) ActiveFrame;
+
         std::uint32_t FlsData;
 
         std::uint32_t PreferredLanguages;
@@ -1331,6 +1425,7 @@ namespace sogen
         std::uint32_t TxnScopeEnterCallback;
         std::uint32_t TxnScopeExitCallback;
         std::uint32_t TxnScopeContext;
+
         ULONG LockCount;
         LONG WowTebOffset;
         std::uint32_t ResourceRetValue;
@@ -1401,6 +1496,7 @@ namespace sogen
             ULONG DbgStateSeparationEnabled : 1;
             ULONG DbgSplitTokenEnabled : 1;
             ULONG DbgShadowAdminEnabled : 1;
+
             ULONG SpareBits : 19;
         };
     };
@@ -1544,10 +1640,12 @@ namespace sogen
         ULONGLONG TimeUpdateLock;
         ULONGLONG BaselineSystemTimeQpc;
         ULONGLONG BaselineInterruptTimeQpc;
+
         ULONGLONG QpcSystemTimeIncrement;
         ULONGLONG QpcInterruptTimeIncrement;
         UCHAR QpcSystemTimeIncrementShift;
         UCHAR QpcInterruptTimeIncrementShift;
+
         USHORT UnparkedProcessorCount;
         ARRAY_CONTAINER<ULONG, 4> EnclaveFeatureMask;
         ULONG TelemetryCoverageRound;
@@ -1654,12 +1752,15 @@ namespace sogen
     typedef struct _SYSTEM_DYNAMIC_TIMEZONE_INFORMATION
     {
         LONG Bias;
+
         ARRAY_CONTAINER<char16_t, 32> StandardName;
         SYSTEMTIME64 StandardDate;
         LONG StandardBias;
+
         ARRAY_CONTAINER<char16_t, 32> DaylightName;
         SYSTEMTIME64 DaylightDate;
         LONG DaylightBias;
+
         ARRAY_CONTAINER<char16_t, 128> TimeZoneKeyName;
         BOOLEAN DynamicDaylightTimeDisabled;
     } SYSTEM_DYNAMIC_TIMEZONE_INFORMATION, *PSYSTEM_DYNAMIC_TIMEZONE_INFORMATION;
@@ -1684,9 +1785,11 @@ namespace sogen
         union
         {
             ULONG64 ULong64;
+
             EMULATOR_CAST(std::uint64_t, PVOID) Pointer;
             EMULATOR_CAST(std::uint64_t, SIZE_T) Size;
             EMULATOR_CAST(std::uint64_t, HANDLE) Handle;
+
             ULONG ULong;
         };
     } MEM_EXTENDED_PARAMETER64, *PMEM_EXTENDED_PARAMETER64;
@@ -1694,6 +1797,7 @@ namespace sogen
     typedef struct _PROCESS_BASIC_INFORMATION64
     {
         NTSTATUS ExitStatus;
+
         EMULATOR_CAST(uint64_t, PPEB64) PebBaseAddress;
         EMULATOR_CAST(std::uint64_t, KAFFINITY) AffinityMask;
         EMULATOR_CAST(std::uint32_t, KPRIORITY) BasePriority;
@@ -1704,6 +1808,7 @@ namespace sogen
     typedef struct _PROCESS_EXTENDED_BASIC_INFORMATION
     {
         EMULATOR_CAST(std::uint64_t, SIZE_T) Size; // Ignored as input, written with structure size on output
+
         PROCESS_BASIC_INFORMATION64 BasicInfo;
 
         union
@@ -1721,6 +1826,7 @@ namespace sogen
                 ULONG IsStronglyNamed : 1;
                 ULONG IsSecureProcess : 1;
                 ULONG IsSubsystemProcess : 1;
+
                 ULONG SpareBits : 23;
             };
         };
@@ -1756,6 +1862,7 @@ namespace sogen
     typedef struct _GROUP_AFFINITY
     {
         EMULATOR_CAST(EmulatorTraits<Emu64>::ULONG_PTR, KAFFINITY) Mask;
+
         WORD Group;
         WORD Reserved[3];
     } GROUP_AFFINITY, *PGROUP_AFFINITY;
@@ -1821,18 +1928,21 @@ namespace sogen
     struct OBJECT_TYPE_INFORMATION
     {
         STRING64 TypeName;
+
         ULONG TotalNumberOfObjects;
         ULONG TotalNumberOfHandles;
         ULONG TotalPagedPoolUsage;
         ULONG TotalNonPagedPoolUsage;
         ULONG TotalNamePoolUsage;
         ULONG TotalHandleTableUsage;
+
         ULONG HighWaterNumberOfObjects;
         ULONG HighWaterNumberOfHandles;
         ULONG HighWaterPagedPoolUsage;
         ULONG HighWaterNonPagedPoolUsage;
         ULONG HighWaterNamePoolUsage;
         ULONG HighWaterHandleTableUsage;
+
         ULONG InvalidAttributes;
         EMU_GENERIC_MAPPING GenericMapping;
         ULONG ValidAccessMask;
@@ -2043,7 +2153,8 @@ namespace sogen
         ULONG64 Wow64CfgBitMap; // effectively since THRESHOLD
         ULONG64 Wow64CfgBitMapSize;
         PS_MITIGATION_AUDIT_OPTIONS_MAP_V3 MitigationAuditOptionsMap; // effectively since REDSTONE3
-        ULONG64 ScpCfgCheckFunction;                                  // since 24H2
+
+        ULONG64 ScpCfgCheckFunction; // since 24H2
         ULONG64 ScpCfgCheckESFunction;
         ULONG64 ScpCfgDispatchFunction;
         ULONG64 ScpCfgDispatchESFunction;
@@ -2093,10 +2204,12 @@ namespace sogen
 
     typedef struct _WOW64_CPURESERVED
     {
-        USHORT Flags;       // Initialised to 0x02 by ntdll.dll and periodically bitwise OR'd with WOW64_CPURESERVED_FLAG_RESET_STATE
+        USHORT Flags;       // Initialised to 0x02 by ntdll.dll and periodically bitwise OR'd with
+                            // WOW64_CPURESERVED_FLAG_RESET_STATE
         USHORT MachineType; // IMAGE_FILE_MACHINE_I386 (0x014C) for x86 architecture
 
-        // Under IMAGE_FILE_MACHINE_I386 machine type, this is the WOW64_CONTEXT structure containing x86 architecture context
+        // Under IMAGE_FILE_MACHINE_I386 machine type, this is the WOW64_CONTEXT structure containing x86 architecture
+        // context
         WOW64_CONTEXT Context;
 
         // Padding to align WOW64 stack
@@ -2139,9 +2252,15 @@ namespace sogen
     } WINDOWS_VERSION, *PWINDOWS_VERSION;
 
     constexpr uint64_t PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V1 = sizeof(PS_SYSTEM_DLL_INIT_BLOCK_V1);
-    constexpr uint64_t PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V2_1703 = offsetof(PS_SYSTEM_DLL_INIT_BLOCK_V2, MitigationAuditOptionsMap);
+
+    constexpr uint64_t PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V2_1703 =
+        offsetof(PS_SYSTEM_DLL_INIT_BLOCK_V2, MitigationAuditOptionsMap);
+
     constexpr uint64_t PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V2 = sizeof(PS_SYSTEM_DLL_INIT_BLOCK_V2);
-    constexpr uint64_t PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V3_2004 = offsetof(PS_SYSTEM_DLL_INIT_BLOCK_V3, ScpCfgCheckFunction);
+
+    constexpr uint64_t PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V3_2004 =
+        offsetof(PS_SYSTEM_DLL_INIT_BLOCK_V3, ScpCfgCheckFunction);
+
     constexpr uint64_t PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V3 = sizeof(PS_SYSTEM_DLL_INIT_BLOCK_V3);
 
     // NOLINTEND(modernize-use-using,cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays,cppcoreguidelines-use-enum-class)

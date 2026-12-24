@@ -12,6 +12,7 @@ export class ReadRegisterResponse implements flatbuffers.IUnpackableObject<ReadR
   __init(i:number, bb:flatbuffers.ByteBuffer):ReadRegisterResponse {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -37,6 +38,7 @@ mutate_register(value:number):boolean {
   }
 
   this.bb!.writeUint32(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -69,9 +71,11 @@ static addData(builder:flatbuffers.Builder, dataOffset:flatbuffers.Offset) {
 
 static createDataVector(builder:flatbuffers.Builder, data:number[]|Uint8Array):flatbuffers.Offset {
   builder.startVector(1, data.length, 1);
+
   for (let i = data.length - 1; i >= 0; i--) {
     builder.addInt8(data[i]!);
   }
+
   return builder.endVector();
 }
 
@@ -88,6 +92,7 @@ static createReadRegisterResponse(builder:flatbuffers.Builder, register:number, 
   ReadRegisterResponse.startReadRegisterResponse(builder);
   ReadRegisterResponse.addRegister(builder, register);
   ReadRegisterResponse.addData(builder, dataOffset);
+
   return ReadRegisterResponse.endReadRegisterResponse(builder);
 }
 

@@ -24,6 +24,7 @@ namespace sogen
 
 #if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
                 std::array<int, 4> out{};
+
                 __cpuidex(out.data(), static_cast<int>(leaf), static_cast<int>(subleaf));
 
                 regs[0] = static_cast<std::uint32_t>(out[0]); // EAX

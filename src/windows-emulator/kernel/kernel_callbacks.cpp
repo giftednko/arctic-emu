@@ -63,8 +63,10 @@ namespace sogen
 
         std::u16string to_lower(std::u16string text)
         {
-            std::ranges::transform(text, text.begin(),
-                                   [](const char16_t ch) { return ch >= u'A' && ch <= u'Z' ? static_cast<char16_t>(ch + 32) : ch; });
+            std::ranges::transform(text, text.begin(), [](const char16_t ch) {
+                return ch >= u'A' && ch <= u'Z' ? static_cast<char16_t>(ch + 32) : ch;
+            });
+
             return text;
         }
 
@@ -79,10 +81,12 @@ namespace sogen
         std::optional<T> read_user(const syscall_context& c, const uint64_t address)
         {
             T value{};
+
             if (!address || !c.emu.try_read_memory(address, &value, sizeof(value)))
             {
                 return std::nullopt;
             }
+
             return value;
         }
 
@@ -91,16 +95,19 @@ namespace sogen
         {
             const auto length = read_user<uint16_t>(c, address);
             const auto buffer = read_user<uint64_t>(c, address + 8);
+
             if (!length || !buffer)
             {
                 return std::nullopt;
             }
 
             std::u16string text(*length / 2, u'\0');
+
             if (!text.empty() && !c.emu.try_read_memory(*buffer, text.data(), text.size() * 2))
             {
                 return std::nullopt;
             }
+
             return text;
         }
 
@@ -109,6 +116,7 @@ namespace sogen
         {
             auto name = (key.hive.get() / key.path.get()).u16string();
             std::ranges::replace(name, u'/', u'\\');
+
             while (name.size() > 1 && name.back() == u'\\')
             {
                 name.pop_back();
@@ -116,12 +124,14 @@ namespace sogen
 
             for (const std::u16string_view root : {u"\\REGISTRY\\MACHINE", u"\\REGISTRY\\USER", u"\\REGISTRY"})
             {
-                if (name.size() >= root.size() && to_lower(name.substr(0, root.size())) == to_lower(std::u16string{root}))
+                if (name.size() >= root.size()
+                    && to_lower(name.substr(0, root.size())) == to_lower(std::u16string{root}))
                 {
                     name.replace(0, root.size(), root);
                     break;
                 }
             }
+
             return name;
         }
     }
@@ -131,28 +141,44 @@ namespace sogen
     {
         const auto bytes = static_cast<uint16_t>(text.size() * 2);
         const auto block = this->allocate(kernel::unicode_string_layout::size + bytes + 2);
+
         this->win_emu.memory.write_memory(block + kernel::unicode_string_layout::size, text.data(), bytes);
+
         this->write<uint16_t>(block + kernel::unicode_string_layout::length, bytes);
         this->write<uint16_t>(block + kernel::unicode_string_layout::maximum_length, static_cast<uint16_t>(bytes + 2));
-        this->write<uint64_t>(block + kernel::unicode_string_layout::buffer, block + kernel::unicode_string_layout::size);
+
+        this->write<uint64_t>(
+            block + kernel::unicode_string_layout::buffer, block + kernel::unicode_string_layout::size
+        );
+
         return block;
     }
 
     uint64_t impl::key_object(const std::u16string& name)
     {
         auto& object = this->key_objects[to_lower(name)];
+
         if (!object)
         {
             const auto bytes = static_cast<uint16_t>(name.size() * 2);
             object = this->allocate_object(key_object_size + bytes + 2, u"Key");
+
             this->write<uint32_t>(object, key_body_signature);
             this->write<uint16_t>(object + key_object_name + kernel::unicode_string_layout::length, bytes);
-            this->write<uint16_t>(object + key_object_name + kernel::unicode_string_layout::maximum_length,
-                                  static_cast<uint16_t>(bytes + 2));
-            this->write<uint64_t>(object + key_object_name + kernel::unicode_string_layout::buffer, object + key_object_size);
+
+            this->write<uint16_t>(
+                object + key_object_name + kernel::unicode_string_layout::maximum_length,
+                static_cast<uint16_t>(bytes + 2)
+            );
+
+            this->write<uint64_t>(
+                object + key_object_name + kernel::unicode_string_layout::buffer, object + key_object_size
+            );
+
             this->win_emu.memory.write_memory(object + key_object_size, name.data(), bytes);
             this->key_object_addresses.insert(object);
         }
+
         return object;
     }
 
@@ -172,6 +198,7 @@ namespace sogen
         const auto operations = this->read<uint64_t>(registration + 0x20);
         const auto process_type = this->read<uint64_t>(this->exports_by_name.at("PsProcessType"));
         const auto thread_type = this->read<uint64_t>(this->exports_by_name.at("PsThreadType"));
+
         if (!count || !operations)
         {
             return kernel::status_invalid_parameter;
@@ -181,19 +208,24 @@ namespace sogen
         // routine (MmVerifyCallbackFunctionCheckFlags).
         const auto integrity_checked = [&](const uint64_t routine) {
             const auto* driver = this->find_driver_of(routine);
+
             if (!driver)
             {
                 return false;
             }
+
             const auto headers = driver->module->image_base + this->read<uint32_t>(driver->module->image_base + 0x3C);
+
             return (this->read<uint16_t>(headers + 0x18 + 70) & force_integrity) != 0;
         };
 
         std::vector<object_callback> added{};
+
         for (uint16_t i = 0; i < count; ++i)
         {
             const auto entry = operations + uint64_t{i} * 0x20;
             const auto type_address = this->read<uint64_t>(entry);
+
             object_callback callback{
                 .altitude = altitude,
                 .context = context,
@@ -204,48 +236,66 @@ namespace sogen
             };
 
             // Only processes and threads (and desktops, which there are none of here) can be watched.
-            if ((callback.object_type != process_type && callback.object_type != thread_type) || !callback.operations ||
-                (!callback.pre && !callback.post))
+            if ((callback.object_type != process_type && callback.object_type != thread_type) || !callback.operations
+                || (!callback.pre && !callback.post))
             {
                 return kernel::status_invalid_parameter;
             }
-            if ((callback.pre && !integrity_checked(callback.pre)) || (callback.post && !integrity_checked(callback.post)))
+
+            if ((callback.pre && !integrity_checked(callback.pre))
+                || (callback.post && !integrity_checked(callback.post)))
             {
                 return status_access_denied;
             }
+
             added.push_back(std::move(callback));
         }
 
-        if (std::ranges::any_of(this->object_callbacks, [&](const object_callback& other) { return other.altitude == altitude; }))
+        if (std::ranges::any_of(this->object_callbacks, [&](const object_callback& other) {
+                return other.altitude == altitude;
+            }))
         {
             return status_altitude_collision;
         }
 
         const auto handle = this->allocate(0x20);
+
         for (auto& callback : added)
         {
             callback.registration = handle;
             this->object_callbacks.push_back(std::move(callback));
         }
+
         std::ranges::stable_sort(this->object_callbacks, [](const object_callback& a, const object_callback& b) {
             return altitude_value(a.altitude) > altitude_value(b.altitude);
         });
 
         this->write<uint64_t>(handle_address, handle);
-        this->log().info("Driver registered %u object callback(s) at altitude %s\n", count, u16_to_u8(altitude).c_str());
+
+        this->log().info(
+            "Driver registered %u object callback(s) at altitude %s\n", count, u16_to_u8(altitude).c_str()
+        );
+
         return kernel::status_success;
     }
 
     void impl::unregister_object_callbacks(const uint64_t handle)
     {
-        if (std::erase_if(this->object_callbacks, [&](const object_callback& callback) { return callback.registration == handle; }) > 0)
+        if (std::erase_if(
+                this->object_callbacks, [&](const object_callback& callback) { return callback.registration == handle; }
+            )
+            > 0)
         {
             this->free(handle);
         }
     }
 
-    int32_t impl::register_registry_callback(const uint64_t routine, const std::optional<std::u16string>& altitude, const uint64_t context,
-                                             const uint64_t cookie_address)
+    int32_t impl::register_registry_callback(
+        const uint64_t routine,
+        const std::optional<std::u16string>& altitude,
+        const uint64_t context,
+        const uint64_t cookie_address
+    )
     {
         if (!routine || !cookie_address)
         {
@@ -253,31 +303,43 @@ namespace sogen
         }
 
         // CmRegisterCallback has no altitude: its callbacks come after the ones that have.
-        if (altitude && std::ranges::any_of(this->registry_callbacks,
-                                            [&](const registry_callback& other) { return other.altitude && *other.altitude == *altitude; }))
+        if (altitude && std::ranges::any_of(this->registry_callbacks, [&](const registry_callback& other) {
+                return other.altitude && *other.altitude == *altitude;
+            }))
         {
             return status_altitude_collision;
         }
 
         const auto cookie = this->next_cookie++;
+
         this->registry_callbacks.push_back(
-            registry_callback{.cookie = cookie, .altitude = altitude, .routine = routine, .context = context});
+            registry_callback{.cookie = cookie, .altitude = altitude, .routine = routine, .context = context}
+        );
+
         std::ranges::stable_sort(this->registry_callbacks, [](const registry_callback& a, const registry_callback& b) {
-            return (a.altitude ? altitude_value(*a.altitude) : -1.0) > (b.altitude ? altitude_value(*b.altitude) : -1.0);
+            return (a.altitude ? altitude_value(*a.altitude) : -1.0)
+                > (b.altitude ? altitude_value(*b.altitude) : -1.0);
         });
 
         this->write<uint64_t>(cookie_address, cookie);
+
         // The context comes first to the callback, so a driver that registers a gadget of the kernel as its
         // routine - a jmp rcx, say - keeps its own routine in the context. Both belong in the line.
-        this->log().info("Driver registered a registry callback at 0x%" PRIx64 " (context 0x%" PRIx64 ")\n", routine, context);
+        this->log().info(
+            "Driver registered a registry callback at 0x%" PRIx64 " (context 0x%" PRIx64 ")\n", routine, context
+        );
+
         return kernel::status_success;
     }
 
     int32_t impl::unregister_registry_callback(const uint64_t cookie)
     {
-        return std::erase_if(this->registry_callbacks, [&](const registry_callback& callback) { return callback.cookie == cookie; }) > 0
-                   ? kernel::status_success
-                   : kernel::status_invalid_parameter;
+        return std::erase_if(
+                   this->registry_callbacks,
+                   [&](const registry_callback& callback) { return callback.cookie == cookie; }
+               ) > 0
+            ? kernel::status_success
+            : kernel::status_invalid_parameter;
     }
 
     // --- the access a driver took out of a handle ---------------------------------------------------------------
@@ -291,6 +353,7 @@ namespace sogen
             std::string_view name{};
             size_t argument{};
             uint32_t access{};
+
             // Whether the call needs all of the rights or any one of them.
             bool any_suffices{};
         };
@@ -298,6 +361,7 @@ namespace sogen
         constexpr uint32_t process_query = 0x400 | 0x1000;
         constexpr uint32_t thread_query = 0x40 | 0x800;
         constexpr uint32_t thread_set = 0x20 | 0x400;
+
         static constexpr std::array rules{
             rule{.name = "NtReadVirtualMemory", .argument = 0, .access = 0x10},
             rule{.name = "NtWriteVirtualMemory", .argument = 0, .access = 0x20},
@@ -333,23 +397,29 @@ namespace sogen
             }
 
             const auto denied = this->denied_access.find(get_syscall_argument(c, entry.argument));
+
             if (denied == this->denied_access.end())
             {
                 continue;
             }
 
             const auto missing = denied->second & entry.access;
+
             if (entry.any_suffices ? missing == entry.access : missing != 0)
             {
                 return true;
             }
         }
+
         return false;
     }
 
     // --- what a system call is to the callbacks -----------------------------------------------------------------
 
-    std::optional<impl::intercepted_syscall> impl::describe_handle_call(const syscall_context& c, const std::string_view name)
+    std::optional<impl::intercepted_syscall> impl::describe_handle_call(
+        const syscall_context& c,
+        const std::string_view name
+    )
     {
         const auto process_type = this->read<uint64_t>(this->exports_by_name.at("PsProcessType"));
         const auto thread_type = this->read<uint64_t>(this->exports_by_name.at("PsThreadType"));
@@ -360,7 +430,10 @@ namespace sogen
 
         const auto thread_object_of = [&](const uint64_t thread_id) -> uint64_t {
             const auto id = static_cast<uint32_t>(thread_id);
-            return process.thread_handles_by_id.contains(id) && !this->kernel_threads.contains(id) ? this->thread_object(id) : 0;
+
+            return process.thread_handles_by_id.contains(id) && !this->kernel_threads.contains(id)
+                ? this->thread_object(id)
+                : 0;
         };
 
         if (name == "NtOpenProcess" || name == "NtOpenThread")
@@ -368,6 +441,7 @@ namespace sogen
             // (Handle, DesiredAccess, ObjectAttributes, ClientId)
             const auto process_id = read_user<uint64_t>(c, get_syscall_argument(c, 3));
             const auto thread_id = read_user<uint64_t>(c, get_syscall_argument(c, 3) + 8);
+
             if (!process_id || !thread_id || !get_syscall_argument(c, 0))
             {
                 return std::nullopt;
@@ -393,7 +467,9 @@ namespace sogen
             // (SourceProcess, SourceHandle, TargetProcess, TargetHandle, DesiredAccess, HandleAttributes, Options)
             const auto source = get_syscall_argument(c, 1);
             handle value{};
+
             value.bits = source;
+
             if (source == current_process_handle || value == GUEST_PROCESS_HANDLE)
             {
                 call.object = this->current_process;
@@ -412,10 +488,13 @@ namespace sogen
 
             // A copy with the same access has what the source handle has.
             const auto denied = this->denied_access.find(source);
+
             call.operation = operation_duplicate;
+
             call.original_access = (get_syscall_argument(c, 6) & duplicate_same_access) != 0
-                                       ? all_access & ~(denied == this->denied_access.end() ? 0 : denied->second)
-                                       : static_cast<uint32_t>(get_syscall_argument(c, 4));
+                ? all_access & ~(denied == this->denied_access.end() ? 0 : denied->second)
+                : static_cast<uint32_t>(get_syscall_argument(c, 4));
+
             call.handle_address = get_syscall_argument(c, 3);
         }
 
@@ -428,9 +507,12 @@ namespace sogen
         {
             if (callback.object_type == call.object_type && (callback.operations & call.operation) != 0)
             {
-                call.targets.push_back(callback_target{.pre = callback.pre, .post = callback.post, .context = callback.context});
+                call.targets.push_back(
+                    callback_target{.pre = callback.pre, .post = callback.post, .context = callback.context}
+                );
             }
         }
+
         if (call.targets.empty())
         {
             return std::nullopt;
@@ -440,21 +522,27 @@ namespace sogen
         // for a copy, the processes the handle goes from and to.
         call.information = this->allocate(ob_pre_block + 0x20);
         call.allocations.push_back(call.information);
+
         this->write<uint32_t>(call.information, call.operation);
         this->write<uint64_t>(call.information + ob_object, call.object);
         this->write<uint64_t>(call.information + ob_object_type, call.object_type);
         this->write<uint64_t>(call.information + ob_pre_parameters, call.information + ob_pre_block);
         this->write<uint32_t>(call.information + ob_pre_block, call.original_access);
         this->write<uint32_t>(call.information + ob_pre_block + 4, call.original_access);
+
         if (call.operation == operation_duplicate)
         {
             this->write<uint64_t>(call.information + ob_pre_block + 0x8, this->current_process);
             this->write<uint64_t>(call.information + ob_pre_block + 0x10, this->current_process);
         }
+
         return call;
     }
 
-    std::optional<impl::intercepted_syscall> impl::describe_registry_call(const syscall_context& c, const std::string_view name)
+    std::optional<impl::intercepted_syscall> impl::describe_registry_call(
+        const syscall_context& c,
+        const std::string_view name
+    )
     {
         auto& process = this->win_emu.process;
 
@@ -464,13 +552,16 @@ namespace sogen
         const auto key_of = [&](const uint64_t key_handle) -> std::optional<std::u16string> {
             handle value{};
             value.bits = key_handle;
+
             const auto* key = process.registry_keys.get(value);
+
             return key ? std::optional{key_name(*key)} : std::nullopt;
         };
 
         const auto string_block = [&](const std::u16string_view text) {
             const auto block = this->allocate_string_block(text);
             call.allocations.push_back(block);
+
             return block;
         };
 
@@ -478,6 +569,7 @@ namespace sogen
             call.information = this->allocate(size);
             call.allocations.push_back(call.information);
             call.call_context_offset = call_context_offset;
+
             return call.information;
         };
 
@@ -488,31 +580,38 @@ namespace sogen
             const auto root = read_user<uint64_t>(c, attributes + 0x8);
             const auto name_address = read_user<uint64_t>(c, attributes + 0x10);
             const auto flags = read_user<uint32_t>(c, attributes + 0x18);
+
             if (!root || !name_address || !flags || !get_syscall_argument(c, 0))
             {
                 return std::nullopt;
             }
 
             auto complete = *name_address ? read_user_string(c, *name_address) : std::optional{std::u16string{}};
+
             if (!complete)
             {
                 return std::nullopt;
             }
+
             if (*root)
             {
                 const auto root_name = key_of(*root);
+
                 if (!root_name)
                 {
                     return std::nullopt;
                 }
+
                 complete = complete->empty() ? *root_name : *root_name + u"\\" + *complete;
             }
 
             // REG_CREATE_KEY_INFORMATION_V1, which is REG_OPEN_KEY_INFORMATION_V1 as well. The name is complete, so
             // there is no root object.
             const auto create = name == "NtCreateKey";
+
             // The options: NtCreateKey has them sixth, NtOpenKeyEx fourth, and NtOpenKey has none.
             uint64_t options = 0;
+
             if (create)
             {
                 options = get_syscall_argument(c, 5);
@@ -524,6 +623,7 @@ namespace sogen
 
             const auto complete_name = string_block(*complete);
             const auto info = information(0x90, 0x50);
+
             this->write<uint64_t>(info + 0x00, complete_name);
             this->write<uint64_t>(info + 0x10, this->read<uint64_t>(this->exports_by_name.at("CmKeyObjectType")));
             this->write<uint32_t>(info + 0x18, static_cast<uint32_t>(options));
@@ -539,23 +639,30 @@ namespace sogen
             call.post_class = create ? reg_post_create_key : reg_post_open_key;
             call.handle_address = get_syscall_argument(c, 0);
         }
-        else if (name == "NtSetValueKey" || name == "NtDeleteValueKey" || name == "NtQueryValueKey" || name == "NtDeleteKey")
+        else if (
+            name == "NtSetValueKey" || name == "NtDeleteValueKey" || name == "NtQueryValueKey" || name == "NtDeleteKey"
+        )
         {
             const auto key = key_of(get_syscall_argument(c, 0));
+
             if (!key)
             {
                 return std::nullopt;
             }
+
             call.key_object = this->key_object(*key);
 
             uint64_t value_name{};
+
             if (name != "NtDeleteKey")
             {
                 const auto text = read_user_string(c, get_syscall_argument(c, 1));
+
                 if (!text)
                 {
                     return std::nullopt;
                 }
+
                 value_name = string_block(*text);
             }
 
@@ -568,6 +675,7 @@ namespace sogen
                 this->write<uint32_t>(info + 0x14, static_cast<uint32_t>(get_syscall_argument(c, 3)));
                 this->write<uint64_t>(info + 0x18, get_syscall_argument(c, 4));
                 this->write<uint32_t>(info + 0x20, static_cast<uint32_t>(get_syscall_argument(c, 5)));
+
                 call.pre_class = reg_pre_set_value_key;
                 call.post_class = reg_post_set_value_key;
             }
@@ -588,6 +696,7 @@ namespace sogen
                 this->write<uint64_t>(info + 0x18, get_syscall_argument(c, 3));
                 this->write<uint32_t>(info + 0x20, static_cast<uint32_t>(get_syscall_argument(c, 4)));
                 this->write<uint64_t>(info + 0x28, get_syscall_argument(c, 5));
+
                 call.pre_class = reg_pre_query_value_key;
                 call.post_class = reg_post_query_value_key;
             }
@@ -598,6 +707,7 @@ namespace sogen
                 call.pre_class = reg_pre_delete_key;
                 call.post_class = reg_post_delete_key;
             }
+
             this->write<uint64_t>(call.information, call.key_object);
         }
         else
@@ -607,8 +717,11 @@ namespace sogen
 
         for (const auto& callback : this->registry_callbacks)
         {
-            call.targets.push_back(callback_target{.pre = callback.routine, .post = callback.routine, .context = callback.context});
+            call.targets.push_back(
+                callback_target{.pre = callback.routine, .post = callback.routine, .context = callback.context}
+            );
         }
+
         return call;
     }
 
@@ -618,6 +731,7 @@ namespace sogen
         {
             this->free(allocation);
         }
+
         call.allocations.clear();
     }
 
@@ -627,16 +741,19 @@ namespace sogen
     bool impl::queue_pre_callback(const uint32_t thread_id, size_t index)
     {
         const auto entry = this->intercepted.find(thread_id);
+
         if (entry == this->intercepted.end())
         {
             return false;
         }
 
         auto& call = entry->second;
+
         while (index < call.targets.size() && !call.targets[index].pre)
         {
             ++index;
         }
+
         if (index >= call.targets.size())
         {
             return false;
@@ -644,11 +761,15 @@ namespace sogen
 
         const auto& target = call.targets[index];
         notification pending{};
+
         pending.routine = target.pre;
+
         pending.arguments = call.registry ? std::vector<uint64_t>{target.context, call.pre_class, call.information}
                                           : std::vector<uint64_t>{target.context, call.information};
+
         pending.on_return = [this, thread_id, index](const uint64_t result) {
             const auto found = this->intercepted.find(thread_id);
+
             if (found == this->intercepted.end() || index >= found->second.targets.size())
             {
                 return;
@@ -656,6 +777,7 @@ namespace sogen
 
             auto& current = found->second;
             const auto slot = current.information + current.call_context_offset;
+
             current.targets[index].call_context = this->read<uint64_t>(slot);
             this->write<uint64_t>(slot, 0);
 
@@ -664,11 +786,13 @@ namespace sogen
                 current.status = static_cast<int32_t>(result);
                 return;
             }
+
             this->queue_pre_callback(thread_id, index + 1);
         };
 
         // It runs next, before whatever else is due.
         this->pending_notifications.push_front(std::move(pending));
+
         return true;
     }
 
@@ -682,11 +806,16 @@ namespace sogen
     bool driver_manager::intercepts_syscalls() const
     {
         const auto& k = *this->impl_;
-        return !k.object_callbacks.empty() || !k.registry_callbacks.empty() || !k.denied_access.empty() || !k.intercepted.empty();
+
+        return !k.object_callbacks.empty() || !k.registry_callbacks.empty() || !k.denied_access.empty()
+            || !k.intercepted.empty();
     }
 
-    driver_manager::syscall_verdict driver_manager::before_syscall(const syscall_context& c, const std::string_view name,
-                                                                   const uint64_t address)
+    driver_manager::syscall_verdict driver_manager::before_syscall(
+        const syscall_context& c,
+        const std::string_view name,
+        const uint64_t address
+    )
     {
         auto& k = *this->impl_;
         const auto thread_id = c.vcpu.thread().id;
@@ -698,9 +827,11 @@ namespace sogen
         }
 
         const scoped_kernel_access kernel_access{k.win_emu.memory, true};
+
         if (const auto entry = k.intercepted.find(thread_id); entry != k.intercepted.end())
         {
             auto& call = entry->second;
+
             if (call.address == address)
             {
                 if (!std::exchange(call.pre_running, false))
@@ -713,10 +844,13 @@ namespace sogen
                 {
                     // A callback ended the operation: with its status, or as done when it said to bypass it.
                     const auto status = call.status == status_callback_bypass ? kernel::status_success : call.status;
+
                     k.release_intercepted(call);
                     k.intercepted.erase(entry);
+
                     return {.status = status};
                 }
+
                 return {};
             }
 
@@ -731,18 +865,22 @@ namespace sogen
         }
 
         auto call = !k.object_callbacks.empty() ? k.describe_handle_call(c, name) : std::nullopt;
+
         if (!call && !k.registry_callbacks.empty())
         {
             call = k.describe_registry_call(c, name);
         }
+
         if (!call)
         {
             return {};
         }
 
         call->address = address;
+
         auto& stored = k.intercepted[thread_id];
         stored = std::move(*call);
+
         if (!k.queue_pre_callback(thread_id, 0))
         {
             return {};
@@ -752,6 +890,7 @@ namespace sogen
         stored.pre_running = true;
         c.vcpu.thread().retriggered_syscall_ip = address;
         k.run_notifications(c.vcpu, address, true);
+
         return {.deferred = true};
     }
 
@@ -766,8 +905,8 @@ namespace sogen
 
         // A handle that is made when no callback has a say - a new thread's, or one that is opened while no driver
         // watches - has the access that was asked for.
-        if (!k.denied_access.empty() && kernel::nt_success(status) && entry == k.intercepted.end() &&
-            (name == "NtCreateThreadEx" || name == "NtOpenProcess" || name == "NtOpenThread"))
+        if (!k.denied_access.empty() && kernel::nt_success(status) && entry == k.intercepted.end()
+            && (name == "NtCreateThreadEx" || name == "NtOpenProcess" || name == "NtOpenThread"))
         {
             if (const auto made = read_user<uint64_t>(c, get_syscall_argument(c, 0)))
             {
@@ -781,10 +920,15 @@ namespace sogen
         }
 
         auto call = std::move(entry->second);
+
         k.intercepted.erase(entry);
 
         const auto succeeded = kernel::nt_success(status);
-        const auto new_handle = succeeded && call.handle_address ? read_user<uint64_t>(c, call.handle_address).value_or(0) : 0;
+
+        const auto new_handle = succeeded && call.handle_address
+            ? read_user<uint64_t>(c, call.handle_address).value_or(0)
+            : 0;
+
         size_t queued = 0;
 
         if (!call.registry)
@@ -792,6 +936,7 @@ namespace sogen
             // The callbacks can take rights away and cannot add any.
             const auto allowed = k.read<uint32_t>(call.information + ob_pre_block) & call.original_access;
             const auto denied = call.original_access & ~allowed;
+
             if (new_handle && new_handle != current_process_handle && new_handle != current_thread_handle)
             {
                 if (denied)
@@ -820,8 +965,15 @@ namespace sogen
                 k.write<int32_t>(info + ob_post_status, status);
                 k.write<uint64_t>(info + ob_post_parameters, info + ob_post_block);
                 k.write<uint32_t>(info + ob_post_block, succeeded ? allowed : 0);
+
                 k.pending_notifications.push_back(
-                    impl::notification{.routine = target.post, .arguments = {target.context, info}, .allocations = {info}});
+                    impl::notification{
+                        .routine = target.post,
+                        .arguments = {target.context, info},
+                        .allocations = {info},
+                    }
+                );
+
                 ++queued;
             }
         }
@@ -829,10 +981,12 @@ namespace sogen
         {
             // A key that was opened or created is known from here on.
             auto object = call.key_object;
+
             if (new_handle)
             {
                 handle value{};
                 value.bits = new_handle;
+
                 if (const auto* key = k.win_emu.process.registry_keys.get(value))
                 {
                     object = k.key_object(key_name(*key));
@@ -848,8 +1002,15 @@ namespace sogen
                 k.write<uint64_t>(info + 0x10, call.information);
                 k.write<int32_t>(info + 0x18, status);
                 k.write<uint64_t>(info + 0x20, target.call_context);
-                k.pending_notifications.push_back(impl::notification{
-                    .routine = target.post, .arguments = {target.context, call.post_class, info}, .allocations = {info}});
+
+                k.pending_notifications.push_back(
+                    impl::notification{
+                        .routine = target.post,
+                        .arguments = {target.context, call.post_class, info},
+                        .allocations = {info},
+                    }
+                );
+
                 ++queued;
             }
         }
@@ -860,6 +1021,7 @@ namespace sogen
             k.release_intercepted(call);
             return;
         }
+
         auto& last = k.pending_notifications.back().allocations;
         last.insert(last.end(), call.allocations.begin(), call.allocations.end());
     }

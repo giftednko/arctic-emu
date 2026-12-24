@@ -20,10 +20,14 @@ namespace sogen
                 return true;
             }
 
-            NTSTATUS open_or_create_ns(const syscall_context& c, const emulator_object<handle> namespace_handle,
-                                       const ACCESS_MASK desired_access,
-                                       const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
-                                       const emulator_object<OBJECT_BOUNDARY_DESCRIPTOR> boundary_descriptor, const bool open)
+            NTSTATUS open_or_create_ns(
+                const syscall_context& c,
+                const emulator_object<handle> namespace_handle,
+                const ACCESS_MASK desired_access,
+                const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+                const emulator_object<OBJECT_BOUNDARY_DESCRIPTOR> boundary_descriptor,
+                const bool open
+            )
             {
                 if (!namespace_handle.value() || !boundary_descriptor.value())
                 {
@@ -33,6 +37,7 @@ namespace sogen
                 if (object_attributes.value())
                 {
                     const auto attributes = object_attributes.read();
+
                     if (attributes.RootDirectory || attributes.ObjectName)
                     {
                         return STATUS_OBJECT_NAME_INVALID;
@@ -40,6 +45,7 @@ namespace sogen
                 }
 
                 const auto descriptor = boundary_descriptor.try_read();
+
                 if (!descriptor.has_value() || descriptor->TotalSize < sizeof(OBJECT_BOUNDARY_DESCRIPTOR))
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -76,7 +82,10 @@ namespace sogen
 
                         const auto name_length = entry.EntrySize - sizeof(OBJECT_BOUNDARY_ENTRY);
                         boundary_name.resize(name_length / 2);
-                        c.emu.read_memory(entry_addr + sizeof(OBJECT_BOUNDARY_ENTRY), boundary_name.data(), name_length);
+
+                        c.emu.read_memory(
+                            entry_addr + sizeof(OBJECT_BOUNDARY_ENTRY), boundary_name.data(), name_length
+                        );
                     }
                     else if (entry.EntryType == OBNS_IL)
                     {
@@ -133,8 +142,11 @@ namespace sogen
                         }
 
                         c.win_emu.callbacks.on_generic_access("Opening private namespace", boundary_name);
-                        namespace_handle.write(
-                            c.proc.private_namespaces.open_by_index(entry.first, get_handle_attributes(object_attributes)));
+
+                        namespace_handle.write(c.proc.private_namespaces.open_by_index(
+                            entry.first, get_handle_attributes(object_attributes)
+                        ));
+
                         return STATUS_SUCCESS;
                     }
                 }
@@ -158,23 +170,31 @@ namespace sogen
             }
         }
 
-        NTSTATUS handle_NtCreatePrivateNamespace(const syscall_context& c, const emulator_object<handle> namespace_handle,
-                                                 const ACCESS_MASK desired_access,
-                                                 const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
-                                                 const emulator_object<OBJECT_BOUNDARY_DESCRIPTOR> boundary_descriptor)
+        NTSTATUS handle_NtCreatePrivateNamespace(
+            const syscall_context& c,
+            const emulator_object<handle> namespace_handle,
+            const ACCESS_MASK desired_access,
+            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+            const emulator_object<OBJECT_BOUNDARY_DESCRIPTOR> boundary_descriptor
+        )
         {
             if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
             {
                 return status;
             }
 
-            return open_or_create_ns(c, namespace_handle, desired_access, object_attributes, boundary_descriptor, false);
+            return open_or_create_ns(
+                c, namespace_handle, desired_access, object_attributes, boundary_descriptor, false
+            );
         }
 
-        NTSTATUS handle_NtOpenPrivateNamespace(const syscall_context& c, const emulator_object<handle> namespace_handle,
-                                               const ACCESS_MASK desired_access,
-                                               const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
-                                               const emulator_object<OBJECT_BOUNDARY_DESCRIPTOR> boundary_descriptor)
+        NTSTATUS handle_NtOpenPrivateNamespace(
+            const syscall_context& c,
+            const emulator_object<handle> namespace_handle,
+            const ACCESS_MASK desired_access,
+            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+            const emulator_object<OBJECT_BOUNDARY_DESCRIPTOR> boundary_descriptor
+        )
         {
             if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
             {
@@ -187,6 +207,7 @@ namespace sogen
         NTSTATUS handle_NtDeletePrivateNamespace(const syscall_context& c, const handle namespace_handle)
         {
             auto* ns = c.proc.private_namespaces.get(namespace_handle);
+
             if (ns == nullptr)
             {
                 return STATUS_INVALID_HANDLE;

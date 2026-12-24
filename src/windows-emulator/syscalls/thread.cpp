@@ -20,22 +20,29 @@ namespace sogen
         namespace
         {
             // The child answers with its whole context; the caller's buffer keeps the ContextFlags it asked with.
-            NTSTATUS get_child_thread_context(const syscall_context& c, const managed_process_thread& thread, const uint64_t context,
-                                              const bool wow64)
+            NTSTATUS get_child_thread_context(
+                const syscall_context& c,
+                const managed_process_thread& thread,
+                const uint64_t context,
+                const bool wow64
+            )
             {
                 auto* manager = c.win_emu.processes();
+
                 if (!manager)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
 
                 const auto result = manager->get_thread_context(thread.process, thread.thread_id, wow64);
+
                 if (!result || result.context.size() < sizeof(DWORD) * 13)
                 {
                     return STATUS_UNSUCCESSFUL;
                 }
 
                 size_t flags_offset = offsetof(CONTEXT64, ContextFlags);
+
                 if (wow64)
                 {
                     flags_offset = offsetof(WOW64_CONTEXT, ContextFlags);
@@ -46,21 +53,29 @@ namespace sogen
                 }
 
                 const auto flags = c.emu.read_memory<DWORD>(context + flags_offset);
+
                 c.emu.write_memory(context, result.context.data(), result.context.size());
                 c.emu.write_memory(context + flags_offset, flags);
+
                 return STATUS_SUCCESS;
             }
 
-            NTSTATUS set_child_thread_context(const syscall_context& c, const managed_process_thread& thread, const uint64_t context,
-                                              const bool wow64)
+            NTSTATUS set_child_thread_context(
+                const syscall_context& c,
+                const managed_process_thread& thread,
+                const uint64_t context,
+                const bool wow64
+            )
             {
                 auto* manager = c.win_emu.processes();
+
                 if (!manager)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
 
                 size_t size = sizeof(CONTEXT64);
+
                 if (wow64)
                 {
                     size = sizeof(WOW64_CONTEXT);
@@ -72,9 +87,11 @@ namespace sogen
 
                 std::vector<uint8_t> bytes(size);
                 c.emu.read_memory(context, bytes.data(), bytes.size());
-                return manager->set_thread_context(thread.process, thread.thread_id, bytes, wow64) == process_error::none
-                           ? STATUS_SUCCESS
-                           : STATUS_UNSUCCESSFUL;
+
+                return manager->set_thread_context(thread.process, thread.thread_id, bytes, wow64)
+                        == process_error::none
+                    ? STATUS_SUCCESS
+                    : STATUS_UNSUCCESSFUL;
             }
 
             // KxContextToKframes writes a context into the thread's trap frame, whose values its context shows until
@@ -83,11 +100,14 @@ namespace sogen
             void keep_trap_frame(const syscall_context& c, emulator_thread& thread, const CONTEXT64& context)
             {
                 auto& cpu = c.x64_cpu();
-                auto frame = thread.trap_frame.value_or(trap_frame_registers{
-                    .eflags = cpu.reg<uint32_t>(x86_register::eflags),
-                    .dr6 = cpu.reg(x86_register::dr6),
-                    .dr7 = cpu.reg(x86_register::dr7),
-                });
+
+                auto frame = thread.trap_frame.value_or(
+                    trap_frame_registers{
+                        .eflags = cpu.reg<uint32_t>(x86_register::eflags),
+                        .dr6 = cpu.reg(x86_register::dr6),
+                        .dr7 = cpu.reg(x86_register::dr7),
+                    }
+                );
 
                 if ((context.ContextFlags & CONTEXT_CONTROL_64) == CONTEXT_CONTROL_64)
                 {
@@ -107,29 +127,40 @@ namespace sogen
             {
             }
 
-            void remember_branch_step_after_context_write(const syscall_context& c, emulator_thread& thread, const CONTEXT64&)
+            void remember_branch_step_after_context_write(
+                const syscall_context& c,
+                emulator_thread& thread,
+                const CONTEXT64&
+            )
             {
                 auto& cpu = c.x64_cpu();
                 remember_branch_step(c.win_emu, thread, cpu, cpu.read_instruction_pointer());
             }
 
-            void remember_branch_step_after_context_write(const syscall_context&, emulator_thread&, const arm64_context&)
+            void remember_branch_step_after_context_write(
+                const syscall_context&,
+                emulator_thread&,
+                const arm64_context&
+            )
             {
             }
 
-            // RtlpWow64CtxToAmd64 widens a 32-bit context's debug registers and sets DR7.LE when DR7 enables none of L0-L3
-            // while DR0-DR3 hold an address, so a breakpoint staged before it is enabled reads back: RtlpWow64CtxFromAmd64
-            // reports them only while DR7 sets an L, LE or GE bit.
+            // RtlpWow64CtxToAmd64 widens a 32-bit context's debug registers and sets DR7.LE when DR7 enables none of
+            // L0-L3 while DR0-DR3 hold an address, so a breakpoint staged before it is enabled reads back:
+            // RtlpWow64CtxFromAmd64 reports them only while DR7 sets an L, LE or GE bit.
             uint32_t widened_wow64_dr7(const WOW64_CONTEXT& context)
             {
                 constexpr uint32_t dr7_local_enables = 0x55; // L0-L3
                 constexpr uint32_t dr7_local_exact = 0x100;  // LE
+
                 const bool holds_address = context.Dr0 != 0 || context.Dr1 != 0 || context.Dr2 != 0 || context.Dr3 != 0;
-                return (context.Dr7 & dr7_local_enables) == 0 && holds_address ? context.Dr7 | dr7_local_exact : context.Dr7;
+
+                return (context.Dr7 & dr7_local_enables) == 0 && holds_address ? context.Dr7 | dr7_local_exact
+                                                                               : context.Dr7;
             }
 
-            // A 32-bit context's debug registers as RtlpWow64CtxToAmd64 widens them, for cpu_context::restore to keep what
-            // PspSetContextThreadInternal keeps.
+            // A 32-bit context's debug registers as RtlpWow64CtxToAmd64 widens them, for cpu_context::restore to keep
+            // what PspSetContextThreadInternal keeps.
             CONTEXT64 widened_wow64_debug_registers(const WOW64_CONTEXT& context)
             {
                 CONTEXT64 debug_registers{};
@@ -139,6 +170,7 @@ namespace sogen
                 debug_registers.Dr2 = context.Dr2;
                 debug_registers.Dr3 = context.Dr3;
                 debug_registers.Dr7 = widened_wow64_dr7(context);
+
                 return debug_registers;
             }
 
@@ -158,8 +190,8 @@ namespace sogen
                     merged_context.Dr7 = widened_wow64_dr7(new_wow64_context) & cpu_context::dr7_legal;
                 }
 
-                if ((new_wow64_context.ContextFlags & CONTEXT_FLOATING_POINT_32) == CONTEXT_FLOATING_POINT_32 &&
-                    (new_wow64_context.FloatSave.ControlWord & 0x3F) == 0x3F)
+                if ((new_wow64_context.ContextFlags & CONTEXT_FLOATING_POINT_32) == CONTEXT_FLOATING_POINT_32
+                    && (new_wow64_context.FloatSave.ControlWord & 0x3F) == 0x3F)
                 {
                     merged_context.FloatSave = new_wow64_context.FloatSave;
                 }
@@ -194,12 +226,16 @@ namespace sogen
 
                 if ((new_wow64_context.ContextFlags & CONTEXT_EXTENDED_REGISTERS_32) == CONTEXT_EXTENDED_REGISTERS_32)
                 {
-                    const uint16_t incoming_ext_cw = static_cast<uint16_t>(new_wow64_context.ExtendedRegisters[0]) |
-                                                     (static_cast<uint16_t>(new_wow64_context.ExtendedRegisters[1]) << 8);
+                    const uint16_t incoming_ext_cw = static_cast<uint16_t>(new_wow64_context.ExtendedRegisters[0])
+                        | (static_cast<uint16_t>(new_wow64_context.ExtendedRegisters[1]) << 8);
+
                     if ((incoming_ext_cw & 0x3F) == 0x3F)
                     {
-                        memcpy(merged_context.ExtendedRegisters, new_wow64_context.ExtendedRegisters,
-                               sizeof(merged_context.ExtendedRegisters));
+                        memcpy(
+                            merged_context.ExtendedRegisters,
+                            new_wow64_context.ExtendedRegisters,
+                            sizeof(merged_context.ExtendedRegisters)
+                        );
                     }
                 }
             }
@@ -209,8 +245,12 @@ namespace sogen
                 return token == 0 || token == DUMMY_IMPERSONATION_TOKEN || token == ANONYMOUS_IMPERSONATION_TOKEN;
             }
 
-            NTSTATUS set_child_thread_token(const syscall_context& c, const managed_process_thread& thread,
-                                            const uint64_t token_information, const uint32_t token_information_length)
+            NTSTATUS set_child_thread_token(
+                const syscall_context& c,
+                const managed_process_thread& thread,
+                const uint64_t token_information,
+                const uint32_t token_information_length
+            )
             {
                 if (token_information_length != sizeof(handle))
                 {
@@ -218,6 +258,7 @@ namespace sogen
                 }
 
                 auto* manager = c.win_emu.processes();
+
                 if (!manager)
                 {
                     return STATUS_NOT_SUPPORTED;
@@ -225,26 +266,30 @@ namespace sogen
 
                 const auto requested_token = c.emu.read_memory<handle>(token_information);
                 const auto token = requested_token == 0 ? requested_token : resolve_token(c, requested_token);
+
                 if (!is_impersonation_token(token))
                 {
                     return token == CURRENT_PROCESS_TOKEN ? STATUS_BAD_TOKEN_TYPE : STATUS_INVALID_HANDLE;
                 }
 
-                const auto exported = token == 0 ? process_token{} : c.proc.export_token(resolve_token_object(c, requested_token));
+                const auto exported = token == 0 ? process_token{}
+                                                 : c.proc.export_token(resolve_token_object(c, requested_token));
+
                 return map_process_error(manager->set_thread_token(thread.process, thread.thread_id, exported));
             }
 
             NTSTATUS get_unresolved_handle_status(const handle h, const handle_types::type expected_type)
             {
-                return h.value.type == expected_type || h.value.type == handle_types::reserved ? STATUS_INVALID_HANDLE
-                                                                                               : STATUS_OBJECT_TYPE_MISMATCH;
+                return h.value.type == expected_type || h.value.type == handle_types::reserved
+                    ? STATUS_INVALID_HANDLE
+                    : STATUS_OBJECT_TYPE_MISMATCH;
             }
         }
 
         namespace
         {
-            // A thread is on a processor its affinity allows: the ideal one if it is among them, the first otherwise. With
-            // several virtual processors the thread is on the one that runs it, and the affinity does not move it.
+            // A thread is on a processor its affinity allows: the ideal one if it is among them, the first otherwise.
+            // With several virtual processors the thread is on the one that runs it, and the affinity does not move it.
             void place_thread_on_allowed_processor(const syscall_context& c, emulator_thread& thread)
             {
                 const auto allowed = [&](const uint32_t processor) {
@@ -254,14 +299,15 @@ namespace sogen
                 if (c.win_emu.vcpu_count() == 1 && !allowed(thread.current_processor))
                 {
                     thread.current_processor = allowed(thread.ideal_processor)
-                                                   ? thread.ideal_processor
-                                                   : static_cast<uint32_t>(std::countr_zero(thread.affinity_mask));
+                        ? thread.ideal_processor
+                        : static_cast<uint32_t>(std::countr_zero(thread.affinity_mask));
                 }
 
                 // The limit of the 32-bit TEB segment names the processor.
                 if (&thread == c.vcpu.active_thread && !c.vcpu.active_thread_saved)
                 {
                     thread.refresh_execution_context(c.emu, c.proc.gdt_base);
+
                     // What a hypervisor has made of a processor is that processor's (x86_cpu::select_processor).
                     if (auto* x64 = dynamic_cast<x86_64_cpu*>(&c.vcpu.cpu))
                     {
@@ -273,8 +319,13 @@ namespace sogen
 
         std::optional<CONTEXT64> read_native_debug_registers(const syscall_context& c, emulator_thread& thread);
 
-        NTSTATUS handle_NtSetInformationThread(const syscall_context& c, const handle thread_handle, const THREADINFOCLASS info_class,
-                                               const uint64_t thread_information, const uint32_t thread_information_length)
+        NTSTATUS handle_NtSetInformationThread(
+            const syscall_context& c,
+            const handle thread_handle,
+            const THREADINFOCLASS info_class,
+            const uint64_t thread_information,
+            const uint32_t thread_information_length
+        )
         {
             if (const auto* managed = c.proc.managed_threads.get(thread_handle))
             {
@@ -282,14 +333,17 @@ namespace sogen
                 {
                     return set_child_thread_token(c, *managed, thread_information, thread_information_length);
                 }
+
                 if (info_class != ThreadWow64Context)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
+
                 if (thread_information_length != sizeof(WOW64_CONTEXT))
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
+
                 return set_child_thread_context(c, *managed, thread_information, true);
             }
 
@@ -316,23 +370,30 @@ namespace sogen
                 // Check if thread has persistent WOW64 context
                 if (!thread->wow64_cpu_reserved.has_value())
                 {
-                    c.win_emu.log.print(color::red, "Error: WOW64 saved context not initialized for thread %d\n", thread->id);
+                    c.win_emu.log.print(
+                        color::red, "Error: WOW64 saved context not initialized for thread %d\n", thread->id
+                    );
+
                     return STATUS_INTERNAL_ERROR;
                 }
 
                 const emulator_object<WOW64_CONTEXT> context_obj{c.emu, thread_information};
                 const auto new_wow64_context = context_obj.read();
 
-                const bool sets_debug_registers =
-                    (new_wow64_context.ContextFlags & CONTEXT_DEBUG_REGISTERS_32) == CONTEXT_DEBUG_REGISTERS_32;
+                const bool sets_debug_registers = (new_wow64_context.ContextFlags & CONTEXT_DEBUG_REGISTERS_32)
+                    == CONTEXT_DEBUG_REGISTERS_32;
+
                 const bool needs_switch = sets_debug_registers && thread != c.vcpu.active_thread;
+
                 if (needs_switch)
                 {
                     c.vcpu.active_thread->save(c.emu);
+
                     if (!c.win_emu.wait_for_thread_registers(c.vcpu, *thread))
                     {
                         c.vcpu.active_thread->restore(c.emu, c.proc.gdt_base);
                         c.retrigger_syscall = true;
+
                         return STATUS_UNSUCCESSFUL;
                     }
                 }
@@ -340,9 +401,11 @@ namespace sogen
                 // Update the persistent context for future queries
                 thread->wow64_cpu_reserved->access([&](WOW64_CPURESERVED& ctx) {
                     ctx.Flags |= WOW64_CPURESERVED_FLAG_RESET_STATE;
+
                     auto merged_context = ctx.Context;
                     merge_wow64_context(merged_context, new_wow64_context);
                     ctx.Context = merged_context;
+
                     // c.win_emu.callbacks.on_suspicious_activity("WOW64 CONTEXT");
                 });
 
@@ -359,10 +422,12 @@ namespace sogen
 
                     const auto debug_registers = widened_wow64_debug_registers(new_wow64_context);
                     cpu_context::restore(c.x64_cpu(), debug_registers, c.proc.is_wow64_process);
+
                     if (thread != c.vcpu.active_thread)
                     {
                         keep_trap_frame(c, *thread, debug_registers);
                     }
+
                     remember_branch_step_after_context_write(c, *thread, debug_registers);
 
                     if (needs_switch)
@@ -375,8 +440,9 @@ namespace sogen
                 return STATUS_SUCCESS;
             }
 
-            if (info_class == ThreadSchedulerSharedDataSlot || info_class == ThreadBasePriority || info_class == ThreadActualBasePriority ||
-                info_class == ThreadPriorityBoost || info_class == ThreadEnableAlignmentFaultFixup)
+            if (info_class == ThreadSchedulerSharedDataSlot || info_class == ThreadBasePriority
+                || info_class == ThreadActualBasePriority || info_class == ThreadPriorityBoost
+                || info_class == ThreadEnableAlignmentFaultFixup)
             {
                 return STATUS_SUCCESS;
             }
@@ -385,12 +451,14 @@ namespace sogen
             {
                 // The processors the thread may run on: some of the process's, and at least one.
                 uint64_t mask{};
+
                 if (info_class == ThreadAffinityMask)
                 {
                     if (thread_information_length != sizeof(uint64_t))
                     {
                         return STATUS_INFO_LENGTH_MISMATCH;
                     }
+
                     mask = c.emu.read_memory<uint64_t>(thread_information);
                 }
                 else
@@ -399,11 +467,14 @@ namespace sogen
                     {
                         return STATUS_INFO_LENGTH_MISMATCH;
                     }
+
                     const auto affinity = c.emu.read_memory<GROUP_AFFINITY>(thread_information);
+
                     if (affinity.Group != 0)
                     {
                         return STATUS_INVALID_PARAMETER;
                     }
+
                     mask = affinity.Mask;
                 }
 
@@ -414,6 +485,7 @@ namespace sogen
 
                 thread->affinity_mask = mask;
                 place_thread_on_allowed_processor(c, *thread);
+
                 return STATUS_SUCCESS;
             }
 
@@ -427,6 +499,7 @@ namespace sogen
                 // The previous ideal processor comes back in the same structure.
                 const emulator_object<PROCESSOR_NUMBER> info{c.emu, thread_information};
                 const auto requested = info.read();
+
                 if (requested.Group != 0 || requested.Number >= c.win_emu.processor_count())
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -436,6 +509,7 @@ namespace sogen
                 previous.Number = static_cast<uint8_t>(thread->ideal_processor);
                 thread->ideal_processor = requested.Number;
                 info.write(previous);
+
                 return STATUS_SUCCESS;
             }
 
@@ -443,12 +517,14 @@ namespace sogen
             {
                 // THREAD_POWER_THROTTLING_STATE: Version, ControlMask, StateMask. Throttling is only a scheduling hint.
                 constexpr ULONG state_size = 3 * sizeof(ULONG);
+
                 if (thread_information_length != state_size)
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
 
                 constexpr ULONG current_version = 1;
+
                 if (emulator_object<ULONG>{c.emu, thread_information}.read() != current_version)
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -470,7 +546,8 @@ namespace sogen
                 {
                     if (thread_information_length == sizeof(hide))
                     {
-                        if (thread_information == 0 || !c.win_emu.memory.try_read_memory(thread_information, &hide, sizeof(hide)))
+                        if (thread_information == 0
+                            || !c.win_emu.memory.try_read_memory(thread_information, &hide, sizeof(hide)))
                         {
                             return STATUS_INTERNAL_ERROR;
                         }
@@ -478,6 +555,7 @@ namespace sogen
 
                     c.thread().debugger_hide = hide;
                     c.win_emu.callbacks.on_suspicious_activity("Hiding thread from debugger");
+
                     return STATUS_SUCCESS;
                 }
 
@@ -493,6 +571,7 @@ namespace sogen
 
                 const emulator_object<THREAD_NAME_INFORMATION<EmulatorTraits<Emu64>>> info{c.emu, thread_information};
                 const auto i = info.read();
+
                 thread->name = read_unicode_string(c.emu, i.ThreadName);
 
                 c.win_emu.callbacks.on_thread_set_name(*thread);
@@ -509,46 +588,59 @@ namespace sogen
 
                 const emulator_object<handle> info{c.emu, thread_information};
                 const auto requested_token = info.read();
+
                 if (c.proc.primary_token)
                 {
                     const auto token = requested_token;
+
                     if (token.bits == 0)
                     {
                         thread->captured_impersonation_level.reset();
+
                         if (thread->teb64)
                         {
                             thread->teb64->access([](TEB64& teb) { teb.IsImpersonating = 0; });
                         }
+
                         return STATUS_SUCCESS;
                     }
+
                     const auto* owned = c.proc.token_handles.get(token);
+
                     if (!owned)
                     {
                         return STATUS_INVALID_HANDLE;
                     }
+
                     if (!(owned->access & 4u))
                     {
                         return STATUS_ACCESS_DENIED;
                     }
+
                     if (owned->type != TokenImpersonation)
                     {
                         return static_cast<NTSTATUS>(0xC00000A8);
                     }
+
                     thread->captured_impersonation_level = owned->impersonation_level;
+
                     if (thread->teb64)
                     {
                         thread->teb64->access([](TEB64& teb) { teb.IsImpersonating = 1; });
                     }
+
                     return STATUS_SUCCESS;
                 }
 
                 const auto token = requested_token == 0 ? requested_token : resolve_token(c, requested_token);
+
                 if (!is_impersonation_token(token))
                 {
                     return token == CURRENT_PROCESS_TOKEN ? STATUS_BAD_TOKEN_TYPE : STATUS_INVALID_HANDLE;
                 }
 
                 c.proc.impersonate_token(*thread, c.proc.tokens.get(requested_token) ? requested_token : token);
+
                 return STATUS_SUCCESS;
             }
 
@@ -569,12 +661,15 @@ namespace sogen
                         {
                             if (t.teb32.has_value())
                             {
-                                t.teb32->field<std::uint32_t>(offsetof(TEB32, TlsSlots) + tls_cell * sizeof(std::uint32_t)).write(0);
+                                t.teb32
+                                    ->field<std::uint32_t>(offsetof(TEB32, TlsSlots) + tls_cell * sizeof(std::uint32_t))
+                                    .write(0);
                             }
                         }
                         else
                         {
-                            t.teb64->field<std::uint64_t>(offsetof(TEB64, TlsSlots) + tls_cell * sizeof(std::uint64_t)).write(0);
+                            t.teb64->field<std::uint64_t>(offsetof(TEB64, TlsSlots) + tls_cell * sizeof(std::uint64_t))
+                                .write(0);
                         }
                     }
                     else if (tls_cell < TLS_MINIMUM_AVAILABLE + TLS_EXPANSION_SLOTS)
@@ -583,20 +678,27 @@ namespace sogen
                         {
                             if (t.teb32.has_value())
                             {
-                                const auto expansion_slots = t.teb32->field<std::uint32_t>(offsetof(TEB32, TlsExpansionSlots)).read();
+                                const auto expansion_slots =
+                                    t.teb32->field<std::uint32_t>(offsetof(TEB32, TlsExpansionSlots)).read();
+
                                 if (expansion_slots)
                                 {
-                                    c.emu.write_memory<uint32_t>(expansion_slots + (tls_cell - TLS_MINIMUM_AVAILABLE) * sizeof(uint32_t),
-                                                                 0);
+                                    c.emu.write_memory<uint32_t>(
+                                        expansion_slots + (tls_cell - TLS_MINIMUM_AVAILABLE) * sizeof(uint32_t), 0
+                                    );
                                 }
                             }
                         }
                         else
                         {
-                            const auto expansion_slots = t.teb64->field<std::uint64_t>(offsetof(TEB64, TlsExpansionSlots)).read();
+                            const auto expansion_slots =
+                                t.teb64->field<std::uint64_t>(offsetof(TEB64, TlsExpansionSlots)).read();
+
                             if (expansion_slots)
                             {
-                                c.emu.write_memory<uint64_t>(expansion_slots + (tls_cell - TLS_MINIMUM_AVAILABLE) * sizeof(uint64_t), 0);
+                                c.emu.write_memory<uint64_t>(
+                                    expansion_slots + (tls_cell - TLS_MINIMUM_AVAILABLE) * sizeof(uint64_t), 0
+                                );
                             }
                         }
                     }
@@ -614,12 +716,14 @@ namespace sogen
 
                 // IO_PRIORITY_HINT stops at IoPriorityCritical.
                 const auto priority = emulator_object<ULONG>{c.emu, thread_information}.read();
+
                 if (priority > 4)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
 
                 thread->io_priority = priority;
+
                 return STATUS_SUCCESS;
             }
 
@@ -642,14 +746,20 @@ namespace sogen
 
                 // MAXIMUM_PROCESSORS leaves the ideal processor as it is. The previous one is returned as the status.
                 constexpr ULONG maximum_processors = 64;
+
                 const auto processor = c.emu.read_memory<ULONG>(thread_information);
-                const auto processor_count = c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return kusd.ActiveProcessorCount; });
+
+                const auto processor_count = c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) {
+                    return kusd.ActiveProcessorCount;
+                });
+
                 if (processor != maximum_processors && processor >= processor_count)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
 
                 const auto previous = thread->ideal_processor;
+
                 if (processor != maximum_processors)
                 {
                     thread->ideal_processor = processor;
@@ -659,22 +769,30 @@ namespace sogen
             }
 
             c.win_emu.log.error("Unsupported thread set info class: %X\n", info_class);
+
             return STATUS_INVALID_INFO_CLASS;
         }
 
-        NTSTATUS handle_NtQueryInformationThread(const syscall_context& c, const handle thread_handle, const uint32_t info_class,
-                                                 const uint64_t thread_information, const uint32_t thread_information_length,
-                                                 const emulator_object<uint32_t> return_length)
+        NTSTATUS handle_NtQueryInformationThread(
+            const syscall_context& c,
+            const handle thread_handle,
+            const uint32_t info_class,
+            const uint64_t thread_information,
+            const uint32_t thread_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
             if (const auto* managed = c.proc.managed_threads.get(thread_handle))
             {
                 if (info_class == ThreadWow64Context)
                 {
                     return_length.write_if_valid(static_cast<uint32_t>(sizeof(WOW64_CONTEXT)));
+
                     if (thread_information_length < sizeof(WOW64_CONTEXT))
                     {
                         return STATUS_BUFFER_OVERFLOW;
                     }
+
                     return get_child_thread_context(c, *managed, thread_information, true);
                 }
 
@@ -687,34 +805,41 @@ namespace sogen
                 {
                     return_length.write(sizeof(THREAD_BASIC_INFORMATION64));
                 }
+
                 if (thread_information_length < sizeof(THREAD_BASIC_INFORMATION64))
                 {
                     return STATUS_BUFFER_OVERFLOW;
                 }
 
                 const auto status = c.win_emu.processes()->exit_status(managed->process);
+
                 if (!status)
                 {
                     return STATUS_INVALID_HANDLE;
                 }
 
                 NTSTATUS exit_status = STATUS_PENDING;
+
                 if (status.status)
                 {
-                    exit_status = status.status->kind == process_exit_kind::runtime_failure ? STATUS_UNSUCCESSFUL
-                                                                                            : static_cast<NTSTATUS>(status.status->code);
+                    exit_status = status.status->kind == process_exit_kind::runtime_failure
+                        ? STATUS_UNSUCCESSFUL
+                        : static_cast<NTSTATUS>(status.status->code);
                 }
 
-                const auto teb =
-                    exit_status == STATUS_PENDING ? c.win_emu.processes()->thread_information(managed->process, managed->thread_id).teb : 0;
+                const auto teb = exit_status == STATUS_PENDING
+                    ? c.win_emu.processes()->thread_information(managed->process, managed->thread_id).teb
+                    : 0;
 
                 const emulator_object<THREAD_BASIC_INFORMATION64> info{c.emu, thread_information};
+
                 info.access([&](THREAD_BASIC_INFORMATION64& value) {
                     value = {};
                     value.ExitStatus = exit_status;
                     value.TebBaseAddress = teb;
                     value.ClientId = {.UniqueProcess = managed->process_id, .UniqueThread = managed->thread_id};
                 });
+
                 return STATUS_SUCCESS;
             }
 
@@ -733,17 +858,24 @@ namespace sogen
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
+
                 if (thread_information % alignof(ULONG) != 0)
                 {
                     return STATUS_DATATYPE_MISALIGNMENT;
                 }
-                const auto pending = std::ranges::any_of(c.proc.devices | std::views::values,
-                                                         [thread](const auto& device) { return device.has_pending_io(thread->id); });
+
+                const auto pending = std::ranges::any_of(
+                    c.proc.devices | std::views::values,
+                    [thread](const auto& device) { return device.has_pending_io(thread->id); }
+                );
+
                 const emulator_object<ULONG> info{c.emu, thread_information};
+
                 if (!info.try_write(pending) || (return_length && !return_length.try_write(sizeof(ULONG))))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 return STATUS_SUCCESS;
             }
 
@@ -770,7 +902,10 @@ namespace sogen
                 // Check if thread has persistent WOW64 context
                 if (!thread->wow64_cpu_reserved.has_value())
                 {
-                    c.win_emu.log.print(color::red, "Error: WOW64 saved context not initialized for thread %d\n", thread->id);
+                    c.win_emu.log.print(
+                        color::red, "Error: WOW64 saved context not initialized for thread %d\n", thread->id
+                    );
+
                     return STATUS_INTERNAL_ERROR;
                 }
 
@@ -784,6 +919,7 @@ namespace sogen
                 {
                     constexpr DWORD wow64_dr7_kept = 0xFFFF0155;
                     const auto native = read_native_debug_registers(c, *thread);
+
                     if (!native)
                     {
                         return STATUS_UNSUCCESSFUL;
@@ -798,6 +934,7 @@ namespace sogen
                 }
 
                 context_obj.write(wow64_context);
+
                 return STATUS_SUCCESS;
             }
 
@@ -815,6 +952,7 @@ namespace sogen
 
                 const auto teb_info = c.emu.read_memory<THREAD_TEB_INFORMATION>(thread_information);
                 const auto data = c.emu.read_memory(thread->teb64->value() + teb_info.TebOffset, teb_info.BytesToRead);
+
                 c.emu.write_memory(teb_info.TebInformation, data.data(), data.size());
 
                 return STATUS_SUCCESS;
@@ -833,8 +971,10 @@ namespace sogen
                 }
 
                 const emulator_object<THREAD_BASIC_INFORMATION64> info{c.emu, thread_information};
+
                 info.access([&](THREAD_BASIC_INFORMATION64& i) {
                     constexpr uint32_t normal_priority = 8;
+
                     i.ExitStatus = thread->exit_status.value_or(STATUS_PENDING);
                     i.TebBaseAddress = thread->teb64->value();
                     i.ClientId = thread->teb64->read().ClientId;
@@ -914,7 +1054,14 @@ namespace sogen
 
                 // CPU cycles are not modeled; executed instructions are the closest measure.
                 const emulator_object<THREAD_CYCLE_TIME_INFORMATION> info{c.emu, thread_information};
-                info.write(THREAD_CYCLE_TIME_INFORMATION{.AccumulatedCycles = thread->executed_instructions, .CurrentCycleCount = 0});
+
+                info.write(
+                    THREAD_CYCLE_TIME_INFORMATION{
+                        .AccumulatedCycles = thread->executed_instructions,
+                        .CurrentCycleCount = 0,
+                    }
+                );
+
                 return STATUS_SUCCESS;
             }
 
@@ -931,10 +1078,12 @@ namespace sogen
                 }
 
                 const emulator_object<ULONG> info{c.emu, thread_information};
+
                 if (!info.try_write(thread->suspended) || (return_length && !return_length.try_write(sizeof(ULONG))))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 return STATUS_SUCCESS;
             }
 
@@ -951,6 +1100,7 @@ namespace sogen
                 }
 
                 emulator_object<ULONG>{c.emu, thread_information}.write(thread->io_priority);
+
                 return STATUS_SUCCESS;
             }
 
@@ -996,7 +1146,11 @@ namespace sogen
                 // When the thread was created, and the processor time its instructions took.
                 KERNEL_USER_TIMES times{};
                 times.CreateTime.QuadPart = static_cast<int64_t>(c.win_emu.thread_create_time(thread->id));
-                times.UserTime.QuadPart = static_cast<int64_t>(windows_emulator::processor_time(thread->executed_instructions));
+
+                times.UserTime.QuadPart = static_cast<int64_t>(
+                    windows_emulator::processor_time(thread->executed_instructions)
+                );
+
                 const emulator_object<KERNEL_USER_TIMES> info{c.emu, thread_information};
                 info.write(times);
 
@@ -1036,6 +1190,7 @@ namespace sogen
                 }
 
                 const emulator_object<GROUP_AFFINITY> info{c.emu, thread_information};
+
                 info.access([&](GROUP_AFFINITY& ga) {
                     ga = {};
                     ga.Mask = thread->affinity_mask;
@@ -1059,6 +1214,7 @@ namespace sogen
                 PROCESSOR_NUMBER ideal{};
                 ideal.Number = static_cast<uint8_t>(thread->ideal_processor);
                 c.emu.write_memory(thread_information, ideal);
+
                 return STATUS_SUCCESS;
             }
 
@@ -1085,7 +1241,9 @@ namespace sogen
             if (info_class == ThreadNameInformation)
             {
                 const auto name_bytes = static_cast<uint32_t>(thread->name.size() * sizeof(char16_t));
-                const auto total_size = static_cast<uint32_t>(sizeof(THREAD_NAME_INFORMATION<EmulatorTraits<Emu64>>)) + name_bytes;
+
+                const auto total_size = static_cast<uint32_t>(sizeof(THREAD_NAME_INFORMATION<EmulatorTraits<Emu64>>))
+                    + name_bytes;
 
                 if (return_length)
                 {
@@ -1098,12 +1256,14 @@ namespace sogen
                 }
 
                 const auto name_buffer = thread_information + sizeof(THREAD_NAME_INFORMATION<EmulatorTraits<Emu64>>);
+
                 if (name_bytes != 0)
                 {
                     c.emu.write_memory(name_buffer, thread->name.data(), name_bytes);
                 }
 
                 const emulator_object<THREAD_NAME_INFORMATION<EmulatorTraits<Emu64>>> info{c.emu, thread_information};
+
                 info.access([&](THREAD_NAME_INFORMATION<EmulatorTraits<Emu64>>& value) {
                     value.ThreadName.Length = static_cast<uint16_t>(name_bytes);
                     value.ThreadName.MaximumLength = static_cast<uint16_t>(name_bytes);
@@ -1114,12 +1274,17 @@ namespace sogen
             }
 
             c.win_emu.log.error("Unsupported thread query info class: 0x%X\n", info_class);
+
             return STATUS_INVALID_INFO_CLASS;
         }
 
-        NTSTATUS handle_NtOpenThread(const syscall_context& c, const emulator_object<handle> thread_handle, ACCESS_MASK /*desired_access*/,
-                                     emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
-                                     emulator_object<CLIENT_ID64> client_id)
+        NTSTATUS handle_NtOpenThread(
+            const syscall_context& c,
+            const emulator_object<handle> thread_handle,
+            ACCESS_MASK /*desired_access*/,
+            emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+            emulator_object<CLIENT_ID64> client_id
+        )
         {
             if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
             {
@@ -1145,7 +1310,10 @@ namespace sogen
                             return STATUS_ACCESS_DENIED;
                         }
 
-                        thread_handle.write(c.proc.threads.open_by_index(index, get_handle_attributes(object_attributes)));
+                        thread_handle.write(
+                            c.proc.threads.open_by_index(index, get_handle_attributes(object_attributes))
+                        );
+
                         return STATUS_SUCCESS;
                     }
                 }
@@ -1153,9 +1321,13 @@ namespace sogen
 
             for (auto& [index, thread] : c.proc.managed_threads)
             {
-                if (thread.thread_id == id.UniqueThread && (id.UniqueProcess == 0 || thread.process_id == id.UniqueProcess))
+                if (thread.thread_id == id.UniqueThread
+                    && (id.UniqueProcess == 0 || thread.process_id == id.UniqueProcess))
                 {
-                    thread_handle.write(c.proc.managed_threads.open_by_index(index, get_handle_attributes(object_attributes)));
+                    thread_handle.write(
+                        c.proc.managed_threads.open_by_index(index, get_handle_attributes(object_attributes))
+                    );
+
                     return STATUS_SUCCESS;
                 }
             }
@@ -1163,71 +1335,98 @@ namespace sogen
             return STATUS_INVALID_CID;
         }
 
-        NTSTATUS handle_NtOpenThreadToken(const syscall_context& c, const handle thread_handle, const ACCESS_MASK desired_access,
-                                          const BOOLEAN open_as_self, const emulator_object<handle> token_handle)
+        NTSTATUS handle_NtOpenThreadToken(
+            const syscall_context& c,
+            const handle thread_handle,
+            const ACCESS_MASK desired_access,
+            const BOOLEAN open_as_self,
+            const emulator_object<handle> token_handle
+        )
         {
             handle impersonation_token{};
             std::optional<process_token> remote_token{};
+
             if (const auto* managed = c.proc.managed_threads.get(thread_handle))
             {
                 auto* manager = c.win_emu.processes();
+
                 if (!manager)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
 
                 const auto result = manager->get_thread_token(managed->process, managed->thread_id);
+
                 if (result.error != process_error::none)
                 {
                     return map_process_error(result.error);
                 }
+
                 impersonation_token.bits = result.token.identity;
                 remote_token = result.token;
             }
             else
             {
-                const auto* thread = thread_handle == CURRENT_THREAD ? c.vcpu.active_thread : c.proc.threads.get(thread_handle);
+                const auto* thread = thread_handle == CURRENT_THREAD ? c.vcpu.active_thread
+                                                                     : c.proc.threads.get(thread_handle);
+
                 if (!thread)
                 {
                     return STATUS_INVALID_HANDLE;
                 }
+
                 impersonation_token = thread->impersonation_token;
             }
 
             if (c.proc.primary_token)
             {
-                const auto level = c.vcpu.active_thread ? c.vcpu.active_thread->captured_impersonation_level : std::nullopt;
+                const auto level = c.vcpu.active_thread ? c.vcpu.active_thread->captured_impersonation_level
+                                                        : std::nullopt;
+
                 if (!level)
                 {
                     return STATUS_NO_TOKEN;
                 }
+
                 if (!open_as_self && *level == SecurityIdentification)
                 {
                     return static_cast<NTSTATUS>(0xC00000A5);
                 }
+
                 if (!c.proc.primary_token->has_object_security() || !desired_access || (desired_access & ~0x2001eu))
                 {
-                    c.win_emu.record_stop(stop_reason::unimplemented_syscall, "Captured thread-token open access is unqualified");
+                    c.win_emu.record_stop(
+                        stop_reason::unimplemented_syscall, "Captured thread-token open access is unqualified"
+                    );
+
                     c.emu.stop();
+
                     return STATUS_NOT_SUPPORTED;
                 }
+
                 if (!c.proc.primary_token->object_access_allowed(desired_access))
                 {
                     return STATUS_ACCESS_DENIED;
                 }
+
                 const auto region = c.win_emu.memory.get_region_info(token_handle.value());
-                if (!token_handle.value() || !region.is_committed || region.kind == memory_region_kind::mmio ||
-                    region.permissions.is_guarded() || (region.permissions.common & memory_permission::write) != memory_permission::write ||
-                    token_handle.value() < region.start || region.length < sizeof(handle) ||
-                    token_handle.value() - region.start > region.length - sizeof(handle))
+
+                if (!token_handle.value() || !region.is_committed || region.kind == memory_region_kind::mmio
+                    || region.permissions.is_guarded()
+                    || (region.permissions.common & memory_permission::write) != memory_permission::write
+                    || token_handle.value() < region.start || region.length < sizeof(handle)
+                    || token_handle.value() - region.start > region.length - sizeof(handle))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 captured_token_handle value{};
                 value.access = desired_access;
                 value.type = TokenImpersonation;
                 value.impersonation_level = *level;
+
                 token_handle.write(c.proc.token_handles.store(std::move(value)));
+
                 return STATUS_SUCCESS;
             }
 
@@ -1235,6 +1434,7 @@ namespace sogen
             {
                 return STATUS_NO_TOKEN;
             }
+
             // NtOpenThreadTokenEx opens the token object the thread impersonates, so the privileges it reports and
             // adjusts are that token's own. Another process's token object can only be copied here.
             if (remote_token)
@@ -1250,34 +1450,52 @@ namespace sogen
             }
 
             token_handle.write(open_token(c, impersonation_token));
+
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtOpenThreadTokenEx(const syscall_context& c, const handle thread_handle, const ACCESS_MASK desired_access,
-                                            const BOOLEAN open_as_self, const ULONG handle_attributes,
-                                            const emulator_object<handle> token_handle)
+        NTSTATUS handle_NtOpenThreadTokenEx(
+            const syscall_context& c,
+            const handle thread_handle,
+            const ACCESS_MASK desired_access,
+            const BOOLEAN open_as_self,
+            const ULONG handle_attributes,
+            const emulator_object<handle> token_handle
+        )
         {
             if (c.proc.primary_token && (handle_attributes & ~0x200u))
             {
-                c.win_emu.record_stop(stop_reason::unimplemented_syscall, "Captured thread-token handle attributes are unqualified");
+                c.win_emu.record_stop(
+                    stop_reason::unimplemented_syscall, "Captured thread-token handle attributes are unqualified"
+                );
+
                 c.emu.stop();
+
                 return STATUS_NOT_SUPPORTED;
             }
+
             return handle_NtOpenThreadToken(c, thread_handle, desired_access, open_as_self, token_handle);
         }
 
         NTSTATUS handle_NtImpersonateAnonymousToken(const syscall_context& c, const handle thread_handle)
         {
             auto* thread = thread_handle == CURRENT_THREAD ? c.vcpu.active_thread : c.proc.threads.get(thread_handle);
+
             if (!thread)
             {
                 return STATUS_INVALID_HANDLE;
             }
+
             c.proc.impersonate_token(*thread, ANONYMOUS_IMPERSONATION_TOKEN);
+
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtTerminateThread(const syscall_context& c, const handle thread_handle, const NTSTATUS exit_status)
+        NTSTATUS handle_NtTerminateThread(
+            const syscall_context& c,
+            const handle thread_handle,
+            const NTSTATUS exit_status
+        )
         {
             if (const auto* managed = c.proc.managed_threads.get(thread_handle))
             {
@@ -1286,9 +1504,10 @@ namespace sogen
                     return STATUS_NOT_SUPPORTED;
                 }
 
-                return c.win_emu.processes()->terminate_process(managed->process, static_cast<uint32_t>(exit_status)) == process_error::none
-                           ? STATUS_SUCCESS
-                           : STATUS_INVALID_HANDLE;
+                return c.win_emu.processes()->terminate_process(managed->process, static_cast<uint32_t>(exit_status))
+                        == process_error::none
+                    ? STATUS_SUCCESS
+                    : STATUS_INVALID_HANDLE;
             }
 
             auto* thread = !thread_handle.bits ? c.vcpu.active_thread : c.proc.threads.get(thread_handle);
@@ -1312,10 +1531,14 @@ namespace sogen
 
             c.proc.terminate_thread(c.win_emu, *thread, exit_status, thread_handle);
             registry_notification::end_thread_requests(c, thread->id);
+
             // The I/O manager cancels what a thread that ends still waits for.
             byte_range_locks::end(
-                c.win_emu, [id = thread->id](const waiting_file_lock& waiting) { return !waiting.irp && waiting.thread_id == id; },
-                STATUS_CANCELLED);
+                c.win_emu,
+                [id = thread->id](const waiting_file_lock& waiting) { return !waiting.irp && waiting.thread_id == id; },
+                STATUS_CANCELLED
+            );
+
             c.win_emu.wake_idle_vcpu();
 
             if (thread == c.vcpu.active_thread)
@@ -1326,17 +1549,25 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtDelayExecution(const syscall_context& c, const BOOLEAN alertable,
-                                         const emulator_object<LARGE_INTEGER> delay_interval)
+        NTSTATUS handle_NtDelayExecution(
+            const syscall_context& c,
+            const BOOLEAN alertable,
+            const emulator_object<LARGE_INTEGER> delay_interval
+        )
         {
             auto& t = c.thread();
+
             if (delay_interval.value())
             {
                 const auto interval = delay_interval.read();
-                t.await_time = interval.QuadPart == 0 ? std::chrono::steady_clock::time_point{}
-                                                      : utils::convert_delay_interval_to_time_point(c.win_emu.clock(), interval);
+
+                t.await_time = interval.QuadPart == 0
+                    ? std::chrono::steady_clock::time_point{}
+                    : utils::convert_delay_interval_to_time_point(c.win_emu.clock(), interval);
+
                 t.await_time_absolute = utils::is_absolute_due_time(interval);
             }
+
             c.win_emu.yield_thread(c.vcpu, alertable);
 
             return STATUS_SUCCESS;
@@ -1365,12 +1596,14 @@ namespace sogen
         NTSTATUS handle_NtAlertThread(const syscall_context& c, const handle thread_handle)
         {
             auto* thread = thread_handle == CURRENT_THREAD ? c.vcpu.active_thread : c.proc.threads.get(thread_handle);
+
             if (!thread)
             {
                 return STATUS_INVALID_HANDLE;
             }
 
             alert_thread(c, *thread, thread->user_alerted);
+
             return STATUS_SUCCESS;
         }
 
@@ -1385,6 +1618,7 @@ namespace sogen
                     // delivery is what ntdll's critical sections and SRW locks rely on.
                     t.alerted = true;
                     c.win_emu.wake_idle_vcpu();
+
                     return STATUS_SUCCESS;
                 }
             }
@@ -1392,8 +1626,11 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtAlertThreadByThreadIdEx(const syscall_context& c, const uint64_t thread_id,
-                                                  const emulator_object<EMU_RTL_SRWLOCK<EmulatorTraits<Emu64>>> /*lock*/)
+        NTSTATUS handle_NtAlertThreadByThreadIdEx(
+            const syscall_context& c,
+            const uint64_t thread_id,
+            const emulator_object<EMU_RTL_SRWLOCK<EmulatorTraits<Emu64>>> /*lock*/
+        )
         {
             // TODO: Support lock
             /*if (lock.value())
@@ -1406,7 +1643,11 @@ namespace sogen
             return handle_NtAlertThreadByThreadId(c, thread_id);
         }
 
-        NTSTATUS handle_NtWaitForAlertByThreadId(const syscall_context& c, const uint64_t, const emulator_object<LARGE_INTEGER> timeout)
+        NTSTATUS handle_NtWaitForAlertByThreadId(
+            const syscall_context& c,
+            const uint64_t,
+            const emulator_object<LARGE_INTEGER> timeout
+        )
         {
             auto& t = c.thread();
 
@@ -1437,28 +1678,40 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtSetThreadExecutionState(const syscall_context& /*c*/, const ULONG /*new_flags*/,
-                                                  const emulator_object<ULONG> previous_flags)
+        NTSTATUS handle_NtSetThreadExecutionState(
+            const syscall_context& /*c*/,
+            const ULONG /*new_flags*/,
+            const emulator_object<ULONG> previous_flags
+        )
         {
             // The emulator never sleeps the system; report the prior continuous state and accept the request.
             constexpr ULONG es_continuous = 0x80000000;
+
             previous_flags.write_if_valid(es_continuous);
+
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtSuspendThread(const syscall_context& c, const handle thread_handle,
-                                        const emulator_object<ULONG> previous_suspend_count)
+        NTSTATUS handle_NtSuspendThread(
+            const syscall_context& c,
+            const handle thread_handle,
+            const emulator_object<ULONG> previous_suspend_count
+        )
         {
             if (const auto* managed = c.proc.managed_threads.get(thread_handle))
             {
                 auto* manager = c.win_emu.processes();
+
                 const auto result = manager ? manager->suspend_thread(managed->process, managed->thread_id, false)
                                             : process_suspend_result{.error = process_error::unavailable};
+
                 if (!result)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
+
                 previous_suspend_count.write_if_valid(result.previous_count);
+
                 return STATUS_SUCCESS;
             }
 
@@ -1470,6 +1723,7 @@ namespace sogen
             }
 
             const auto old_count = thread->suspended;
+
             if (previous_suspend_count)
             {
                 previous_suspend_count.write(old_count);
@@ -1491,8 +1745,12 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        static NTSTATUS resume_thread(const syscall_context& c, const handle thread_handle,
-                                      const emulator_object<ULONG> previous_suspend_count, const bool alert)
+        static NTSTATUS resume_thread(
+            const syscall_context& c,
+            const handle thread_handle,
+            const emulator_object<ULONG> previous_suspend_count,
+            const bool alert
+        )
         {
             if (auto* managed = c.proc.managed_threads.get(thread_handle))
             {
@@ -1502,6 +1760,7 @@ namespace sogen
                 }
 
                 auto* manager = c.win_emu.processes();
+
                 if (!manager)
                 {
                     return STATUS_UNSUCCESSFUL;
@@ -1511,25 +1770,31 @@ namespace sogen
                 {
                     const auto result = manager->suspend_thread(managed->process, managed->thread_id, true);
                     previous_suspend_count.write_if_valid(result ? result.previous_count : 0);
+
                     return STATUS_SUCCESS;
                 }
 
                 previous_suspend_count.write_if_valid(1);
+
                 if (manager->resume_process(managed->process) != process_error::none)
                 {
                     return STATUS_UNSUCCESSFUL;
                 }
+
                 managed->resume_observed = true;
+
                 return STATUS_SUCCESS;
             }
 
             auto* thread = thread_handle == CURRENT_THREAD ? c.vcpu.active_thread : c.proc.threads.get(thread_handle);
+
             if (!thread)
             {
                 return STATUS_INVALID_HANDLE;
             }
 
             const auto old_count = thread->suspended;
+
             if (previous_suspend_count)
             {
                 previous_suspend_count.write(old_count);
@@ -1543,6 +1808,7 @@ namespace sogen
             if (old_count > 0)
             {
                 thread->suspended -= 1;
+
                 if (old_count == 1)
                 {
                     thread->resume_object_wait(c.win_emu);
@@ -1553,23 +1819,36 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtResumeThread(const syscall_context& c, const handle thread_handle,
-                                       const emulator_object<ULONG> previous_suspend_count)
+        NTSTATUS handle_NtResumeThread(
+            const syscall_context& c,
+            const handle thread_handle,
+            const emulator_object<ULONG> previous_suspend_count
+        )
         {
             return resume_thread(c, thread_handle, previous_suspend_count, false);
         }
 
-        NTSTATUS handle_NtAlertResumeThread(const syscall_context& c, const handle thread_handle,
-                                            const emulator_object<ULONG> previous_suspend_count)
+        NTSTATUS handle_NtAlertResumeThread(
+            const syscall_context& c,
+            const handle thread_handle,
+            const emulator_object<ULONG> previous_suspend_count
+        )
         {
             return resume_thread(c, thread_handle, previous_suspend_count, true);
         }
 
-        NTSTATUS handle_NtCreateThreadStateChange(const syscall_context& c, const emulator_object<handle> state_change_handle,
-                                                  const ACCESS_MASK /*desired_access*/, const uint64_t /*object_attributes*/,
-                                                  const handle thread_handle, const uint64_t /*reserved*/)
+        NTSTATUS handle_NtCreateThreadStateChange(
+            const syscall_context& c,
+            const emulator_object<handle> state_change_handle,
+            const ACCESS_MASK /*desired_access*/,
+            const uint64_t /*object_attributes*/,
+            const handle thread_handle,
+            const uint64_t /*reserved*/
+        )
         {
-            const auto* thread = thread_handle == CURRENT_THREAD ? c.vcpu.active_thread : c.proc.threads.get(thread_handle);
+            const auto* thread = thread_handle == CURRENT_THREAD ? c.vcpu.active_thread
+                                                                 : c.proc.threads.get(thread_handle);
+
             if (!thread)
             {
                 return STATUS_INVALID_HANDLE;
@@ -1578,18 +1857,28 @@ namespace sogen
             thread_state_change state{};
             state.thread_id = thread->id;
             state_change_handle.write(c.proc.thread_state_changes.store(std::move(state)));
+
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtChangeThreadState(const syscall_context& c, const handle state_change_handle, const handle thread_handle,
-                                            const uint32_t state_change_type, const uint64_t /*extended_information*/,
-                                            const uint64_t /*extended_information_length*/, const uint64_t /*reserved*/)
+        NTSTATUS handle_NtChangeThreadState(
+            const syscall_context& c,
+            const handle state_change_handle,
+            const handle thread_handle,
+            const uint32_t state_change_type,
+            const uint64_t /*extended_information*/,
+            const uint64_t /*extended_information_length*/,
+            const uint64_t /*reserved*/
+        )
         {
             constexpr uint32_t thread_state_change_suspend = 0;
             constexpr uint32_t thread_state_change_resume = 1;
 
             auto* state = c.proc.thread_state_changes.get(state_change_handle);
-            const auto* thread = thread_handle == CURRENT_THREAD ? c.vcpu.active_thread : c.proc.threads.get(thread_handle);
+
+            const auto* thread = thread_handle == CURRENT_THREAD ? c.vcpu.active_thread
+                                                                 : c.proc.threads.get(thread_handle);
+
             if (!state || !thread)
             {
                 return STATUS_INVALID_HANDLE;
@@ -1601,13 +1890,16 @@ namespace sogen
             }
 
             const emulator_object<ULONG> no_previous_count{c.emu, 0};
+
             if (state_change_type == thread_state_change_suspend)
             {
                 const auto status = handle_NtSuspendThread(c, thread_handle, no_previous_count);
+
                 if (NT_SUCCESS(status))
                 {
                     ++state->suspend_count;
                 }
+
                 return status;
             }
 
@@ -1620,25 +1912,32 @@ namespace sogen
                 }
 
                 const auto status = handle_NtResumeThread(c, thread_handle, no_previous_count);
+
                 if (NT_SUCCESS(status))
                 {
                     --state->suspend_count;
                 }
+
                 return status;
             }
 
             return STATUS_INVALID_INFO_CLASS;
         }
 
-        NTSTATUS handle_NtContinueEx(const syscall_context& c, const uint64_t thread_context, const uint64_t continue_argument)
+        NTSTATUS handle_NtContinueEx(
+            const syscall_context& c,
+            const uint64_t thread_context,
+            const uint64_t continue_argument
+        )
         {
             c.write_status = false;
 
             KCONTINUE_ARGUMENT argument{};
+
             if (continue_argument <= 0xFF)
             {
-                // An inline TestAlert: KiContinueEx tests for an alert only when it is nonzero, so NtContinue(context, FALSE),
-                // which exception dispatch uses, neither takes a pending alert nor delivers queued user APCs.
+                // An inline TestAlert: KiContinueEx tests for an alert only when it is nonzero, so NtContinue(context,
+                // FALSE), which exception dispatch uses, neither takes a pending alert nor delivers queued user APCs.
                 argument.ContinueFlags = continue_argument != 0 ? KCONTINUE_FLAG_TEST_ALERT : 0;
             }
             else
@@ -1649,6 +1948,7 @@ namespace sogen
             if (auto* arm64 = dynamic_cast<arm64_cpu*>(&c.emu))
             {
                 cpu_context::restore(*arm64, c.emu.read_memory<arm64_context>(thread_context));
+
                 // X18 always addresses the thread's TEB; the kernel does not take it from a user context.
                 c.win_emu.abi().install_thread_environment(c.emu, c.thread().teb64->value());
             }
@@ -1659,7 +1959,8 @@ namespace sogen
                 remember_branch_step_after_context_write(c, c.thread(), context);
             }
 
-            // KeTestAlertThread takes a pending user-mode alert; only without one does it have queued user APCs delivered.
+            // KeTestAlertThread takes a pending user-mode alert; only without one does it have queued user APCs
+            // delivered.
             if ((argument.ContinueFlags & KCONTINUE_FLAG_TEST_ALERT) && !std::exchange(c.thread().user_alerted, false))
             {
                 c.win_emu.yield_thread(c.vcpu, true);
@@ -1673,9 +1974,15 @@ namespace sogen
             return handle_NtContinueEx(c, thread_context, raise_alert ? 1 : 0);
         }
 
-        NTSTATUS handle_NtGetNextThread(const syscall_context& c, const handle process_handle, const handle thread_handle,
-                                        const ACCESS_MASK /*desired_access*/, const ULONG handle_attributes, const ULONG flags,
-                                        const emulator_object<handle> new_thread_handle)
+        NTSTATUS handle_NtGetNextThread(
+            const syscall_context& c,
+            const handle process_handle,
+            const handle thread_handle,
+            const ACCESS_MASK /*desired_access*/,
+            const ULONG handle_attributes,
+            const ULONG flags,
+            const emulator_object<handle> new_thread_handle
+        )
         {
             if (!new_thread_handle.try_write(NULL_HANDLE))
             {
@@ -1692,7 +1999,9 @@ namespace sogen
                 return get_unresolved_handle_status(process_handle, handle_types::process);
             }
 
-            const auto resolved_thread_handle = c.proc.resolve_object_pseudo_handle(thread_handle, c.vcpu.active_thread);
+            const auto resolved_thread_handle = c.proc.resolve_object_pseudo_handle(
+                thread_handle, c.vcpu.active_thread
+            );
 
             if (resolved_thread_handle != NULL_HANDLE && resolved_thread_handle.value.type != handle_types::thread)
             {
@@ -1701,13 +2010,19 @@ namespace sogen
 
             bool return_next_thread = resolved_thread_handle == NULL_HANDLE;
             const auto* reference_thread = return_next_thread ? nullptr : c.proc.threads.get(resolved_thread_handle);
+
             for (auto& t : c.proc.threads)
             {
                 if (return_next_thread && !t.second.is_terminated() && !c.win_emu.drivers.is_system_thread(t.second.id))
                 {
-                    new_thread_handle.write(
-                        c.proc.threads.open_by_index(t.first, {.inherit = (handle_attributes & OBJ_INHERIT) != 0,
-                                                               .protect_from_close = (handle_attributes & OBJ_PROTECT_CLOSE) != 0}));
+                    new_thread_handle.write(c.proc.threads.open_by_index(
+                        t.first,
+                        {
+                            .inherit = (handle_attributes & OBJ_INHERIT) != 0,
+                            .protect_from_close = (handle_attributes & OBJ_PROTECT_CLOSE) != 0,
+                        }
+                    ));
+
                     return STATUS_SUCCESS;
                 }
 
@@ -1730,10 +2045,12 @@ namespace sogen
             cpu_context::restore(dynamic_cast<arm64_cpu&>(c.emu), context);
         }
 
-        // KeContextFromKframes reads the thread's trap frame, which keeps a context write's values until the thread runs.
+        // KeContextFromKframes reads the thread's trap frame, which keeps a context write's values until the thread
+        // runs.
         void store_context(const syscall_context& c, const emulator_thread& thread, CONTEXT64& context)
         {
             cpu_context::save(c.x64_cpu(), context);
+
             if (!thread.trap_frame)
             {
                 return;
@@ -1762,6 +2079,7 @@ namespace sogen
             for (uint32_t i = 0; i < win_emu.vcpu_count(); ++i)
             {
                 const auto& vcpu = win_emu.vcpu(i);
+
                 if (vcpu.active_thread == &thread)
                 {
                     return vcpu.active_thread_saved;
@@ -1779,6 +2097,7 @@ namespace sogen
         {
             // An idle vCPU (the debugger asks between time slices) has no thread loaded.
             auto* active = c.vcpu.active_thread;
+
             if (&thread == active && !c.vcpu.active_thread_saved)
             {
                 access();
@@ -1794,6 +2113,7 @@ namespace sogen
             {
                 active->save(c.emu);
             }
+
             const auto _ = utils::finally([&] {
                 if (active && !parked_here)
                 {
@@ -1808,6 +2128,7 @@ namespace sogen
             }
 
             thread.restore(c.emu, c.proc.gdt_base);
+
             if (!thread.setup_done && !c.proc.is_wow64_process)
             {
                 thread.setup_if_necessary(c.emu, c.proc);
@@ -1816,6 +2137,7 @@ namespace sogen
 
             // Until it runs, the thread sits at LdrInitializeThunk with its initial context as first argument.
             std::optional<uint64_t> initial_context{};
+
             if (!c.proc.is_wow64_process && c.win_emu.abi().instruction_pointer(c.emu) == c.proc.ldr_initialize_thunk)
             {
                 initial_context = c.win_emu.abi().function_argument(c.emu, 0);
@@ -1828,6 +2150,7 @@ namespace sogen
             const auto in_syscall = is_saved_in_syscall(c.win_emu, thread);
             const auto syscall_ip = abi.instruction_pointer(c.emu);
             const auto return_ip = syscall_ip + abi.syscall_abi().syscall_instruction_size();
+
             if (in_syscall)
             {
                 abi.instruction_pointer(c.emu, return_ip);
@@ -1861,10 +2184,12 @@ namespace sogen
         {
             CONTEXT64 native{};
             native.ContextFlags = CONTEXT_DEBUG_REGISTERS_64;
+
             const auto accessed = access_thread_context<CONTEXT64>(c, thread, [&] {
                 store_context(c, thread, native);
                 return false;
             });
+
             if (!accessed)
             {
                 return std::nullopt;
@@ -1873,8 +2198,11 @@ namespace sogen
             return native;
         }
 
-        NTSTATUS handle_NtGetContextThread(const syscall_context& c, const handle thread_handle,
-                                           const emulator_object<CONTEXT64> thread_context)
+        NTSTATUS handle_NtGetContextThread(
+            const syscall_context& c,
+            const handle thread_handle,
+            const emulator_object<CONTEXT64> thread_context
+        )
         {
             if (const auto* managed = c.proc.managed_threads.get(thread_handle))
             {
@@ -1891,6 +2219,7 @@ namespace sogen
             if (dynamic_cast<arm64_cpu*>(&c.emu))
             {
                 auto context = c.emu.read_memory<arm64_context>(thread_context.value());
+
                 if ((context.ContextFlags & 0x00FF0000) != arm64_context_architecture)
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -1905,16 +2234,19 @@ namespace sogen
                     store_context(c, *thread, context);
                     return false;
                 });
+
                 if (!accessed)
                 {
                     return STATUS_UNSUCCESSFUL;
                 }
 
                 c.emu.write_memory(thread_context.value(), context);
+
                 return STATUS_SUCCESS;
             }
 
             auto context = thread_context.read();
+
             if ((context.ContextFlags & CONTEXT_DEBUG_REGISTERS_64) == CONTEXT_DEBUG_REGISTERS_64)
             {
                 c.win_emu.callbacks.on_suspicious_activity("Reading debug registers");
@@ -1924,17 +2256,22 @@ namespace sogen
                 store_context(c, *thread, context);
                 return false;
             });
+
             if (!accessed)
             {
                 return STATUS_UNSUCCESSFUL;
             }
 
             thread_context.write(context);
+
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtSetContextThread(const syscall_context& c, const handle thread_handle,
-                                           const emulator_object<CONTEXT64> thread_context)
+        NTSTATUS handle_NtSetContextThread(
+            const syscall_context& c,
+            const handle thread_handle,
+            const emulator_object<CONTEXT64> thread_context
+        )
         {
             if (const auto* managed = c.proc.managed_threads.get(thread_handle))
             {
@@ -1951,6 +2288,7 @@ namespace sogen
             if (dynamic_cast<arm64_cpu*>(&c.emu))
             {
                 const auto context = c.emu.read_memory<arm64_context>(thread_context.value());
+
                 if ((context.ContextFlags & 0x00FF0000) != arm64_context_architecture)
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -1958,10 +2296,13 @@ namespace sogen
 
                 const auto accessed = access_thread_context<arm64_context>(c, *thread, [&] {
                     load_context(c, context);
+
                     // X18 always addresses the thread's TEB; the kernel does not take it from a user context.
                     c.win_emu.abi().install_thread_environment(c.emu, thread->teb64->value());
+
                     return true;
                 });
+
                 if (!accessed)
                 {
                     return STATUS_UNSUCCESSFUL;
@@ -1976,15 +2317,20 @@ namespace sogen
             }
 
             const auto context = thread_context.read();
+
             const auto accessed = access_thread_context<CONTEXT64>(c, *thread, [&] {
                 load_context(c, context);
+
                 if (thread != c.vcpu.active_thread)
                 {
                     keep_trap_frame(c, *thread, context);
                 }
+
                 remember_branch_step_after_context_write(c, *thread, context);
+
                 return true;
             });
+
             if (!accessed)
             {
                 return STATUS_UNSUCCESSFUL;
@@ -1998,14 +2344,20 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtCreateThreadEx(const syscall_context& c, const emulator_object<handle> thread_handle,
-                                         const ACCESS_MASK /*desired_access*/,
-                                         const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
-                                         const handle process_handle, const uint64_t start_routine, const uint64_t argument,
-                                         const ULONG create_flags, const EmulatorTraits<Emu64>::SIZE_T /*zero_bits*/,
-                                         const EmulatorTraits<Emu64>::SIZE_T stack_size,
-                                         const EmulatorTraits<Emu64>::SIZE_T maximum_stack_size,
-                                         const emulator_object<PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>> attribute_list)
+        NTSTATUS handle_NtCreateThreadEx(
+            const syscall_context& c,
+            const emulator_object<handle> thread_handle,
+            const ACCESS_MASK /*desired_access*/,
+            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+            const handle process_handle,
+            const uint64_t start_routine,
+            const uint64_t argument,
+            const ULONG create_flags,
+            const EmulatorTraits<Emu64>::SIZE_T /*zero_bits*/,
+            const EmulatorTraits<Emu64>::SIZE_T stack_size,
+            const EmulatorTraits<Emu64>::SIZE_T maximum_stack_size,
+            const emulator_object<PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>> attribute_list
+        )
         {
             if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
             {
@@ -2013,6 +2365,7 @@ namespace sogen
             }
 
             constexpr ULONG valid_create_flags = 0x7F;
+
             if (create_flags & ~valid_create_flags)
             {
                 return STATUS_INVALID_PARAMETER_7;
@@ -2051,6 +2404,7 @@ namespace sogen
             }
 
             uint64_t actual_stack_size = maximum_stack_size;
+
             if (actual_stack_size == 0)
             {
                 actual_stack_size = c.win_emu.mod_manager.executable->size_of_stack_reserve;
@@ -2064,13 +2418,18 @@ namespace sogen
             actual_stack_size = std::max(stack_size, actual_stack_size);
             actual_stack_size = align_up(actual_stack_size, ALLOCATION_GRANULARITY);
 
-            const auto stack_commit_size = stack_size != 0 ? stack_size : c.win_emu.mod_manager.executable->size_of_stack_commit;
-            const auto h =
-                c.proc.create_thread(c.win_emu.memory, start_routine, argument, actual_stack_size, create_flags, false, stack_commit_size);
+            const auto stack_commit_size = stack_size != 0 ? stack_size
+                                                           : c.win_emu.mod_manager.executable->size_of_stack_commit;
+
+            const auto h = c.proc.create_thread(
+                c.win_emu.memory, start_routine, argument, actual_stack_size, create_flags, false, stack_commit_size
+            );
+
             if (h == 0)
             {
                 return STATUS_INSUFFICIENT_RESOURCES;
             }
+
             const auto thread_attributes = get_handle_attributes(object_attributes);
             (void)c.proc.threads.set_attributes(h, thread_attributes);
             c.proc.threads.get(h)->inherit = thread_attributes.inherit;
@@ -2098,7 +2457,9 @@ namespace sogen
             const auto* thread = c.proc.threads.get(h);
 
             const emulator_object<PS_ATTRIBUTE<EmulatorTraits<Emu64>>> attributes{
-                c.emu, attribute_list.value() + offsetof(PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>, Attributes)};
+                c.emu,
+                attribute_list.value() + offsetof(PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>, Attributes),
+            };
 
             for (size_t i = 0; i < attribute_count; ++i)
             {
@@ -2124,17 +2485,22 @@ namespace sogen
                             c.win_emu.log.error("Unsupported thread attribute type: %" PRIx64 "\n", type);
                         }
                     },
-                    i);
+                    i
+                );
             }
 
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtGetCurrentProcessorNumberEx(const syscall_context& c, const emulator_object<PROCESSOR_NUMBER> processor_number)
+        NTSTATUS handle_NtGetCurrentProcessorNumberEx(
+            const syscall_context& c,
+            const emulator_object<PROCESSOR_NUMBER> processor_number
+        )
         {
             PROCESSOR_NUMBER number{};
             number.Number = static_cast<uint8_t>(c.vcpu.current_processor());
             processor_number.write(number);
+
             return STATUS_SUCCESS;
         }
 
@@ -2143,13 +2509,21 @@ namespace sogen
             return static_cast<ULONG>(c.vcpu.current_processor());
         }
 
-        NTSTATUS handle_NtQueueApcThreadEx2(const syscall_context& c, const handle thread_handle, const handle reserve_handle,
-                                            const uint32_t apc_flags, const uint64_t apc_routine, const uint64_t apc_argument1,
-                                            const uint64_t apc_argument2, const uint64_t apc_argument3)
+        NTSTATUS handle_NtQueueApcThreadEx2(
+            const syscall_context& c,
+            const handle thread_handle,
+            const handle reserve_handle,
+            const uint32_t apc_flags,
+            const uint64_t apc_routine,
+            const uint64_t apc_argument1,
+            const uint64_t apc_argument2,
+            const uint64_t apc_argument3
+        )
         {
             // QUEUE_USER_APC_CALLBACK_DATA_CONTEXT, which older MinGW headers do not define.
             constexpr uint32_t apc_callback_data_context = 0x00010000;
             constexpr uint32_t valid_apc_flags = QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC | apc_callback_data_context;
+
             if (apc_flags & ~valid_apc_flags)
             {
                 return STATUS_INVALID_PARAMETER;
@@ -2174,6 +2548,7 @@ namespace sogen
                 .apc_argument2 = apc_argument2,
                 .apc_argument3 = apc_argument3,
             });
+
             if (NT_SUCCESS(status))
             {
                 c.win_emu.wake_idle_vcpu();
@@ -2182,31 +2557,52 @@ namespace sogen
             return status;
         }
 
-        NTSTATUS handle_NtQueueApcThreadEx(const syscall_context& c, const handle thread_handle, const handle reserve_handle,
-                                           const uint64_t apc_routine, const uint64_t apc_argument1, const uint64_t apc_argument2,
-                                           const uint64_t apc_argument3)
+        NTSTATUS handle_NtQueueApcThreadEx(
+            const syscall_context& c,
+            const handle thread_handle,
+            const handle reserve_handle,
+            const uint64_t apc_routine,
+            const uint64_t apc_argument1,
+            const uint64_t apc_argument2,
+            const uint64_t apc_argument3
+        )
         {
             uint32_t flags{0};
             auto real_reserve_handle = reserve_handle;
+
             if (reserve_handle.bits == QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC)
             {
                 real_reserve_handle.bits = 0;
                 flags = QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC;
+
                 static_assert(QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC == 1);
             }
 
-            return handle_NtQueueApcThreadEx2(c, thread_handle, real_reserve_handle, flags, apc_routine, apc_argument1, apc_argument2,
-                                              apc_argument3);
+            return handle_NtQueueApcThreadEx2(
+                c, thread_handle, real_reserve_handle, flags, apc_routine, apc_argument1, apc_argument2, apc_argument3
+            );
         }
 
-        NTSTATUS handle_NtQueueApcThread(const syscall_context& c, const handle thread_handle, const uint64_t apc_routine,
-                                         const uint64_t apc_argument1, const uint64_t apc_argument2, const uint64_t apc_argument3)
+        NTSTATUS handle_NtQueueApcThread(
+            const syscall_context& c,
+            const handle thread_handle,
+            const uint64_t apc_routine,
+            const uint64_t apc_argument1,
+            const uint64_t apc_argument2,
+            const uint64_t apc_argument3
+        )
         {
-            return handle_NtQueueApcThreadEx(c, thread_handle, make_handle(0), apc_routine, apc_argument1, apc_argument2, apc_argument3);
+            return handle_NtQueueApcThreadEx(
+                c, thread_handle, make_handle(0), apc_routine, apc_argument1, apc_argument2, apc_argument3
+            );
         }
 
-        NTSTATUS handle_NtCallbackReturn(const syscall_context& c, const emulator_pointer callback_result_ptr,
-                                         const ULONG callback_result_length, const NTSTATUS /*callback_status*/)
+        NTSTATUS handle_NtCallbackReturn(
+            const syscall_context& c,
+            const emulator_pointer callback_result_ptr,
+            const ULONG callback_result_length,
+            const NTSTATUS /*callback_status*/
+        )
         {
             auto& t = c.thread();
 
@@ -2217,10 +2613,12 @@ namespace sogen
 
             // ARM64 KiUserCallbackDispatcher passes the callback's X0 as the status argument; x64 leaves it in RAX.
             const auto is_arm64 = c.win_emu.abi().architecture() == windows_guest_architecture::arm64;
+
             user_callback_result callback_result{
                 .value = is_arm64 ? c.win_emu.abi().syscall_argument(c.emu, 2)
                                   : t.callback_return_rax.value_or(c.win_emu.abi().return_value(c.emu)),
             };
+
             t.callback_return_rax.reset();
 
             if (callback_result_ptr != 0 && callback_result_length != 0)
@@ -2228,9 +2626,11 @@ namespace sogen
                 // When present, the callback result pointer always contains the actual callback result value!
                 user_callback_result result_data{};
                 const auto read_length = std::min<ULONG>(callback_result_length, sizeof(result_data));
+
                 if (c.win_emu.memory.try_read_memory(callback_result_ptr, &result_data, read_length))
                 {
                     callback_result.value = result_data.value;
+
                     if (callback_result_length >= sizeof(result_data))
                     {
                         callback_result.output_size = result_data.output_size;
@@ -2240,16 +2640,19 @@ namespace sogen
             }
 
             auto frame = std::move(t.callback_stack.back());
+
             t.callback_stack.pop_back();
 
             frame.restore_registers(c.emu);
 
-            auto dispatch_result = c.win_emu.dispatcher.dispatch_completion(c.win_emu, c.vcpu, frame.handler_id, frame.state.get(),
-                                                                            callback_result, frame.trap_stack_pointer);
+            auto dispatch_result = c.win_emu.dispatcher.dispatch_completion(
+                c.win_emu, c.vcpu, frame.handler_id, frame.state.get(), callback_result, frame.trap_stack_pointer
+            );
 
             if (dispatch_result == dispatch_result::completed)
             {
                 emulator_stack_leak_collector leak_collector{};
+
                 frame.state.reset();
                 leak_collector.throw_if_leaked();
             }
@@ -2258,10 +2661,14 @@ namespace sogen
             {
                 // Move past syscall instruction
                 const auto new_ip = c.emu.read_instruction_pointer();
-                c.win_emu.abi().instruction_pointer(c.emu, new_ip + c.win_emu.abi().syscall_abi().syscall_instruction_size());
+
+                c.win_emu.abi().instruction_pointer(
+                    c.emu, new_ip + c.win_emu.abi().syscall_abi().syscall_instruction_size()
+                );
             }
 
             c.write_status = false;
+
             return {};
         }
     }
@@ -2269,13 +2676,16 @@ namespace sogen
     std::vector<uint8_t> capture_thread_context(windows_emulator& win_emu, vcpu_context& vcpu, emulator_thread& thread)
     {
         const syscall_context c{.win_emu = win_emu, .emu = vcpu.cpu, .vcpu = vcpu, .proc = win_emu.process};
+
         const auto capture = [&]<typename Context>(Context context) {
             syscalls::access_thread_context<Context>(c, thread, [&] {
                 syscalls::store_context(c, thread, context);
                 return false;
             });
+
             std::vector<uint8_t> bytes(sizeof(context));
             memcpy(bytes.data(), &context, sizeof(context));
+
             return bytes;
         };
 
@@ -2283,34 +2693,47 @@ namespace sogen
         {
             arm64_context context{};
             context.ContextFlags = arm64_context_all;
+
             return capture(context);
         }
 
         CONTEXT64 context{};
         context.ContextFlags = CONTEXT64_ALL;
+
         return capture(context);
     }
 
-    bool apply_thread_context(windows_emulator& win_emu, vcpu_context& vcpu, emulator_thread& thread, const std::span<const uint8_t> bytes)
+    bool apply_thread_context(
+        windows_emulator& win_emu,
+        vcpu_context& vcpu,
+        emulator_thread& thread,
+        const std::span<const uint8_t> bytes
+    )
     {
         const syscall_context c{.win_emu = win_emu, .emu = vcpu.cpu, .vcpu = vcpu, .proc = win_emu.process};
+
         const auto apply = [&]<typename Context>(Context context) {
             if (bytes.size() < sizeof(context))
             {
                 return false;
             }
+
             memcpy(&context, bytes.data(), sizeof(context));
+
             syscalls::access_thread_context<Context>(c, thread, [&] {
                 syscalls::load_context(c, context);
                 syscalls::keep_trap_frame(c, thread, context);
                 syscalls::remember_branch_step_after_context_write(c, thread, context);
+
                 if constexpr (std::is_same_v<Context, arm64_context>)
                 {
                     // X18 always addresses the thread's TEB; the kernel does not take it from a user context.
                     c.win_emu.abi().install_thread_environment(c.emu, thread.teb64->value());
                 }
+
                 return true;
             });
+
             return true;
         };
 
@@ -2327,17 +2750,23 @@ namespace sogen
         bool runs_x86_code(guest_cpu& cpu)
         {
             auto* x64 = dynamic_cast<x86_64_cpu*>(&cpu);
+
             if (!x64)
             {
                 return false;
             }
 
             const auto bitness = segment_utils::get_segment_bitness(*x64, x64->reg<uint16_t>(x86_register::cs));
+
             return bitness && *bitness == segment_utils::segment_bitness::bit32;
         }
     }
 
-    std::vector<uint8_t> capture_wow64_thread_context(windows_emulator& win_emu, vcpu_context& vcpu, emulator_thread& thread)
+    std::vector<uint8_t> capture_wow64_thread_context(
+        windows_emulator& win_emu,
+        vcpu_context& vcpu,
+        emulator_thread& thread
+    )
     {
         if (!win_emu.process.is_wow64_process || !thread.wow64_cpu_reserved)
         {
@@ -2346,6 +2775,7 @@ namespace sogen
 
         const syscall_context c{.win_emu = win_emu, .emu = vcpu.cpu, .vcpu = vcpu, .proc = win_emu.process};
         std::optional<WOW64_CONTEXT> context{};
+
         syscalls::access_thread_context<CONTEXT64>(c, thread, [&] {
             if (runs_x86_code(c.emu))
             {
@@ -2354,6 +2784,7 @@ namespace sogen
                 syscalls::store_context(c, thread, native);
                 context = make_wow64_context(native);
             }
+
             return false;
         });
 
@@ -2364,11 +2795,16 @@ namespace sogen
 
         std::vector<uint8_t> bytes(sizeof(WOW64_CONTEXT));
         memcpy(bytes.data(), &*context, sizeof(WOW64_CONTEXT));
+
         return bytes;
     }
 
-    bool apply_wow64_thread_context(windows_emulator& win_emu, vcpu_context& vcpu, emulator_thread& thread,
-                                    const std::span<const uint8_t> bytes)
+    bool apply_wow64_thread_context(
+        windows_emulator& win_emu,
+        vcpu_context& vcpu,
+        emulator_thread& thread,
+        const std::span<const uint8_t> bytes
+    )
     {
         if (!win_emu.process.is_wow64_process || !thread.wow64_cpu_reserved || bytes.size() < sizeof(WOW64_CONTEXT))
         {
@@ -2380,6 +2816,7 @@ namespace sogen
 
         const syscall_context c{.win_emu = win_emu, .emu = vcpu.cpu, .vcpu = vcpu, .proc = win_emu.process};
         bool in_registers = false;
+
         syscalls::access_thread_context<CONTEXT64>(c, thread, [&] {
             if (!runs_x86_code(c.emu))
             {
@@ -2394,12 +2831,14 @@ namespace sogen
                 cpu_context::restore(c.x64_cpu(), debug_registers, c.proc.is_wow64_process);
                 syscalls::keep_trap_frame(c, thread, debug_registers);
                 syscalls::remember_branch_step_after_context_write(c, thread, debug_registers);
+
                 return true;
             }
 
             CONTEXT64 native{};
             native.ContextFlags = CONTEXT64_ALL;
             syscalls::store_context(c, thread, native);
+
             auto merged = make_wow64_context(native);
             syscalls::merge_wow64_context(merged, update);
 
@@ -2419,10 +2858,13 @@ namespace sogen
             native.Dr3 = merged.Dr3;
             native.Dr6 = merged.Dr6;
             native.Dr7 = merged.Dr7;
+
             syscalls::load_context(c, native);
             syscalls::keep_trap_frame(c, thread, native);
             syscalls::remember_branch_step_after_context_write(c, thread, native);
+
             in_registers = true;
+
             return true;
         });
 

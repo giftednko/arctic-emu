@@ -24,12 +24,15 @@ namespace sogen
     {
 #ifdef _WIN32
 #define COLOR(win, posix, web) win
+
         using color_type = WORD;
 #elif defined(__EMSCRIPTEN__) && !defined(SOGEN_EMSCRIPTEN_SUPPORT_NODEJS)
 #define COLOR(win, posix, web) web
+
         using color_type = const char*;
 #else
 #define COLOR(win, posix, web) posix
+
         using color_type = const char*;
 #endif
 
@@ -46,22 +49,31 @@ namespace sogen
             {
             case black:
                 return COLOR(0x8, "\033[0;90m", "<span class=\"terminal-black\">");
+
             case red:
                 return COLOR(0xC, "\033[0;91m", "<span class=\"terminal-red\">");
+
             case green:
                 return COLOR(0xA, "\033[0;92m", "<span class=\"terminal-green\">");
+
             case yellow:
                 return COLOR(0xE, "\033[0;93m", "<span class=\"terminal-yellow\">");
+
             case blue:
                 return COLOR(0x9, "\033[0;94m", "<span class=\"terminal-blue\">");
+
             case cyan:
                 return COLOR(0xB, "\033[0;96m", "<span class=\"terminal-cyan\">");
+
             case pink:
                 return COLOR(0xD, "\033[0;95m", "<span class=\"terminal-pink\">");
+
             case white:
                 return COLOR(0xF, "\033[0;97m", "<span class=\"terminal-white\">");
+
             case dark_gray:
                 return COLOR(0x8, "\033[0;90m", "<span class=\"terminal-dark-gray\">");
+
             case gray:
             default:
                 return get_reset_color();
@@ -149,6 +161,7 @@ namespace sogen
         void print_colored(const std::string_view& line, const color_type base_color)
         {
             const auto _ = utils::finally(&reset_color);
+
             set_color(base_color);
             (void)fwrite(line.data(), 1, line.size(), stdout);
         }
@@ -203,8 +216,10 @@ namespace sogen
     void logger::flush() const
     {
         queued_file_writer* writer{};
+
         {
             const std::scoped_lock lock(this->print_mutex_);
+
             writer = this->redirected_output_.get();
         }
 
@@ -219,8 +234,12 @@ namespace sogen
         this->print_message(c, message);
     }
 
-    void logger::print_deferred_record(const color c, void (*format)(const void* record, std::string& out), const void* record,
-                                       const size_t size)
+    void logger::print_deferred_record(
+        const color c,
+        void (*format)(const void* record, std::string& out),
+        const void* record,
+        const size_t size
+    )
     {
         {
             const std::scoped_lock lock(this->print_mutex_);
@@ -238,6 +257,7 @@ namespace sogen
                 }
 
                 this->redirected_output_->write_deferred(format, record, size);
+
                 return;
             }
         }

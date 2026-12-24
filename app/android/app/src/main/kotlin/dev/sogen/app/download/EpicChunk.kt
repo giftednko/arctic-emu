@@ -17,6 +17,7 @@ object EpicChunk {
 
     fun decode(file: ByteArray, size: Long): ByteArray {
         val header = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN)
+
         if (file.size < MIN_HEADER_SIZE || header.getInt(0) != MAGIC) {
             throw DamagedDownloadException("A download from Epic was damaged")
         }
@@ -24,37 +25,46 @@ object EpicChunk {
         val headerSize = header.getInt(8)
         val storedSize = header.getInt(12)
         val storedAs = file[40].toInt()
+
         if (headerSize < MIN_HEADER_SIZE || storedSize < 0 || headerSize.toLong() + storedSize != file.size.toLong()) {
             throw DamagedDownloadException("A download from Epic was damaged")
         }
+
         if (storedAs and STORED_ENCRYPTED != 0) {
             throw DamagedDownloadException("Epic sent an encrypted download")
         }
 
         val stored = file.copyOfRange(headerSize, file.size)
         val data = if (storedAs and STORED_COMPRESSED != 0) inflate(stored, size) else stored
+
         if (data.size.toLong() != size) {
             throw DamagedDownloadException("A download from Epic was damaged")
         }
+
         return data
     }
 
     private fun inflate(compressed: ByteArray, size: Long): ByteArray {
         val inflater = Inflater()
+
         try {
             inflater.setInput(compressed)
             val output = ByteArray(size.toInt())
             var length = 0
             while (length < output.size) {
                 val inflated = inflater.inflate(output, length, output.size - length)
+
                 if (inflated == 0 && (inflater.finished() || inflater.needsInput() || inflater.needsDictionary())) {
                     break
                 }
+
                 length += inflated
             }
+
             if (length != output.size || !inflater.finished() || inflater.remaining != 0) {
                 throw DamagedDownloadException("A download from Epic was damaged")
             }
+
             return output
         } catch (e: DataFormatException) {
             throw DamagedDownloadException("A download from Epic was damaged")

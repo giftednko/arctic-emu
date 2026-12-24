@@ -12,12 +12,28 @@ namespace sogen
 {
     namespace
     {
-        constexpr std::array text_sources{clipboard_format::text, clipboard_format::oem_text, clipboard_format::unicode_text};
-        constexpr std::array text_group{clipboard_format::locale, clipboard_format::text, clipboard_format::oem_text,
-                                        clipboard_format::unicode_text};
+        constexpr std::array text_sources{
+            clipboard_format::text,
+            clipboard_format::oem_text,
+            clipboard_format::unicode_text,
+        };
+
+        constexpr std::array text_group{
+            clipboard_format::locale,
+            clipboard_format::text,
+            clipboard_format::oem_text,
+            clipboard_format::unicode_text,
+        };
+
         constexpr std::array bitmap_group{clipboard_format::bitmap, clipboard_format::dib, clipboard_format::dib_v5};
-        constexpr std::array converted_by_user32{clipboard_format::text, clipboard_format::oem_text, clipboard_format::dib,
-                                                 clipboard_format::unicode_text, clipboard_format::dib_v5};
+
+        constexpr std::array converted_by_user32{
+            clipboard_format::text,
+            clipboard_format::oem_text,
+            clipboard_format::dib,
+            clipboard_format::unicode_text,
+            clipboard_format::dib_v5,
+        };
 
         constexpr std::array text_from_unicode{clipboard_format::unicode_text, clipboard_format::oem_text};
         constexpr std::array oem_text_from_unicode{clipboard_format::unicode_text, clipboard_format::text};
@@ -29,6 +45,7 @@ namespace sogen
         constexpr uint32_t bi_bitfields = 3;
         constexpr uint32_t bi_rle8 = 1;
         constexpr uint32_t bi_rle4 = 2;
+
         constexpr uint32_t lcs_srgb = 0x73524742;
         constexpr uint32_t lcs_gm_images = 4;
         constexpr uint64_t max_size = std::numeric_limits<uint32_t>::max();
@@ -82,7 +99,11 @@ namespace sogen
 
             const auto row_bits = static_cast<uint64_t>(info.biWidth) * info.biBitCount;
             const auto stride = (row_bits + 31) / 32 * 4;
-            const auto height = static_cast<uint64_t>(info.biHeight < 0 ? -static_cast<int64_t>(info.biHeight) : info.biHeight);
+
+            const auto height = static_cast<uint64_t>(
+                info.biHeight < 0 ? -static_cast<int64_t>(info.biHeight) : info.biHeight
+            );
+
             if (row_bits > max_size || stride > max_size || stride * height > max_size)
             {
                 return std::nullopt;
@@ -128,12 +149,14 @@ namespace sogen
         std::optional<std::vector<std::byte>> convert_dib_to_dib_v5(const std::span<const std::byte> dib)
         {
             EMU_BITMAPINFOHEADER info{};
+
             if (dib.size() < sizeof(info))
             {
                 return std::nullopt;
             }
 
             std::memcpy(&info, dib.data(), sizeof(info));
+
             if (info.biSize != sizeof(info))
             {
                 return std::nullopt;
@@ -141,8 +164,9 @@ namespace sogen
 
             const auto pixel_size = dib_pixel_size(info);
             const auto table_size = dib_color_table_size(info);
-            if (!pixel_size || table_size + *pixel_size + sizeof(bitmap_v5_header) > max_size ||
-                dib.size() < table_size + *pixel_size + sizeof(info))
+
+            if (!pixel_size || table_size + *pixel_size + sizeof(bitmap_v5_header) > max_size
+                || dib.size() < table_size + *pixel_size + sizeof(info))
             {
                 return std::nullopt;
             }
@@ -160,8 +184,10 @@ namespace sogen
 
             const auto body_size = static_cast<size_t>(table_size + *pixel_size);
             std::vector<std::byte> converted(sizeof(header) + body_size);
+
             std::memcpy(converted.data(), &header, sizeof(header));
             std::memcpy(converted.data() + sizeof(header), dib.data() + sizeof(info), body_size);
+
             return converted;
         }
     }
@@ -174,6 +200,7 @@ namespace sogen
         }
 
         this->opening = clipboard_opening{.window = window, .thread_id = thread_id};
+
         return true;
     }
 
@@ -187,6 +214,7 @@ namespace sogen
         this->synthesize(text_sources, text_group);
         this->synthesize(bitmap_group, bitmap_group);
         this->opening.reset();
+
         return std::exchange(this->modified, false);
     }
 
@@ -203,11 +231,22 @@ namespace sogen
         ++this->sequence_number;
     }
 
-    void clipboard_state::set(const uint32_t format, const uint64_t handle, const bool memory_handle, const bool increment_sequence_number)
+    void clipboard_state::set(
+        const uint32_t format,
+        const uint64_t handle,
+        const bool memory_handle,
+        const bool increment_sequence_number
+    )
     {
-        const clipboard_entry entry{.format = format, .handle = handle, .memory_handle = memory_handle, .synthesized = false};
+        const clipboard_entry entry{
+            .format = format,
+            .handle = handle,
+            .memory_handle = memory_handle,
+            .synthesized = false,
+        };
 
         const auto existing = std::ranges::find(this->entries, format, &clipboard_entry::format);
+
         if (existing != this->entries.end())
         {
             this->release(*existing);
@@ -224,6 +263,7 @@ namespace sogen
         }
 
         this->modified = true;
+
         if (increment_sequence_number)
         {
             ++this->sequence_number;
@@ -244,6 +284,7 @@ namespace sogen
         }
 
         const auto current = std::ranges::find(this->entries, format, &clipboard_entry::format);
+
         if (current == this->entries.end() || std::next(current) == this->entries.end())
         {
             return 0;
@@ -255,21 +296,25 @@ namespace sogen
     std::optional<clipboard_data> clipboard_state::data(const uint32_t format)
     {
         const auto found = std::ranges::find(this->entries, format, &clipboard_entry::format);
+
         if (found == this->entries.end())
         {
             return std::nullopt;
         }
 
         auto& requested = *found;
+
         if (requested.synthesized && format == clipboard_format::dib_v5)
         {
             return this->read_dib_v5(requested);
         }
 
         const auto* entry = &requested;
+
         if (requested.synthesized && requested.handle == 0)
         {
             entry = this->synthesis_source(requested);
+
             if (!entry || !contains(converted_by_user32, entry->format))
             {
                 return std::nullopt;
@@ -288,6 +333,7 @@ namespace sogen
     {
         const auto handle = this->next_memory_handle_++;
         this->memory_handles_.emplace(handle, std::move(contents));
+
         return handle;
     }
 
@@ -305,6 +351,7 @@ namespace sogen
         }
 
         this->listeners.push_back(window);
+
         return true;
     }
 
@@ -383,6 +430,7 @@ namespace sogen
         const auto* dib = this->find(clipboard_format::dib);
         const auto* contents = dib && !dib->synthesized && dib->memory_handle ? this->memory(dib->handle) : nullptr;
         auto converted = contents ? convert_dib_to_dib_v5(*contents) : std::nullopt;
+
         if (!converted)
         {
             return std::nullopt;
@@ -390,6 +438,7 @@ namespace sogen
 
         dib_v5.handle = this->store_memory(std::move(*converted));
         dib_v5.memory_handle = true;
+
         return clipboard_data{.format = dib_v5.format, .handle = dib_v5.handle, .memory_handle = true};
     }
 
@@ -398,6 +447,7 @@ namespace sogen
         for (const auto format : source_preference(synthesized.format))
         {
             const auto* entry = this->find(format);
+
             if (entry && (!entry->synthesized || entry->handle != 0))
             {
                 return entry;

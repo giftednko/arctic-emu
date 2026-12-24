@@ -25,6 +25,7 @@ namespace sogen
       public:
         bool is_attached() const;
         void attach();
+
         // Drops a pending event and lets a thread stopped at one go on as if it had been continued.
         void detach();
 
@@ -51,6 +52,7 @@ namespace sogen
         struct pending_task
         {
             std::function<void()> run{};
+
             std::promise<void>* done{};
         };
 

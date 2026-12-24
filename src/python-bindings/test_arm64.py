@@ -21,6 +21,7 @@ class Arm64BindingsTest(unittest.TestCase):
         cpu.map_memory(0x10000, 0x1000, arctic.MemoryPermission.all)
         cpu.write_memory(0x10000, struct.pack(f"<{len(instructions)}I", *instructions))
         cpu.write_register(arctic.arm64.Register.pc, 0x10000)
+
         return cpu
 
     def test_single_step_and_saved_registers(self):
@@ -48,6 +49,7 @@ class Arm64BindingsTest(unittest.TestCase):
             self.assertEqual(machine.read_register(reg.pc), 0x10000)
             calls.append(identifier)
             machine.write_register(reg.x0, 99)
+
             return arctic.HookContinuation.skip
 
         cpu.on_svc = handle
@@ -65,8 +67,10 @@ class Arm64BindingsTest(unittest.TestCase):
             raise ValueError("intentional Python callback error")
 
         cpu.on_svc = fail
+
         with self.assertRaisesRegex(ValueError, "intentional Python callback error"):
             cpu.step()
+
         cpu.on_svc = lambda machine, identifier: arctic.HookContinuation.skip
         cpu.step()
         self.assertEqual(cpu.read_register(arctic.arm64.Register.pc), 0x10004)
@@ -74,32 +78,43 @@ class Arm64BindingsTest(unittest.TestCase):
 
     def test_invalid_arguments_and_unmapped_memory_fail(self):
         cpu = self.create_cpu([0xD4000021])
+
         with self.assertRaises(ValueError):
             cpu.on_svc = 123
+
         with self.assertRaisesRegex(RuntimeError, "on_svc"):
             cpu.step()
+
         with self.assertRaises(RuntimeError):
             cpu.read_memory(0x90000, 8)
+
         with self.assertRaises(ValueError):
             cpu.restore_registers(b"invalid")
+
         with self.assertRaises(ValueError):
             cpu.restore_registers(b"")
+
         self.assertTrue(cpu.unmap_memory(0x10000, 0x1000))
 
     def test_existing_namespaces_remain_but_unavailable_personalities_fail(self):
         self.assertIs(arctic.create_application, arctic.windows.create_application)
         self.assertTrue(hasattr(arctic, "linux"))
+
         if not WINDOWS_ARM64_HOST:
             self.skipTest("x86-64 guest personalities are available on this host")
+
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
             arctic.windows.create_empty()
+
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
             arctic.linux.create_empty()
 
     def test_windows_application_registers_use_the_arm64_guest(self):
         root = os.getenv("EMULATOR_ARM64_ROOT")
+
         if not root or not os.path.isfile(os.path.join(root, "filesys", "c", "hello_crt.exe")):
             self.skipTest("Set EMULATOR_ARM64_ROOT to an ARM64 root containing C:\\hello_crt.exe")
+
         app = arctic.windows.create_application(r"C:\hello_crt.exe", emulation_root=root)
         output = []
         app.callbacks.on_stdout = output.append
@@ -108,16 +123,20 @@ class Arm64BindingsTest(unittest.TestCase):
         self.assertNotEqual(app.read_register(reg.x18), 0)
         app.write_register(reg.x9, 0x1234)
         self.assertEqual(app.read_register(reg.x9), 0x1234)
+
         with self.assertRaises(RuntimeError):
             app.read_register(arctic.Register.rax)
+
         app.start()
         self.assertEqual(app.process.exit_status, 0)
         self.assertIn("Hello, world!", "".join(output))
 
     def test_windows_application_vector_registers_hold_128_bits(self):
         root = os.getenv("EMULATOR_ARM64_ROOT")
+
         if not root or not os.path.isfile(os.path.join(root, "filesys", "c", "hello_crt.exe")):
             self.skipTest("Set EMULATOR_ARM64_ROOT to an ARM64 root containing C:\\hello_crt.exe")
+
         app = arctic.windows.create_application(r"C:\hello_crt.exe", emulation_root=root)
         app.setup_process_if_necessary()
         reg = arctic.arm64.Register
@@ -131,18 +150,23 @@ class Arm64BindingsTest(unittest.TestCase):
 
     def test_mounted_arm64_application_only_writes_to_explicit_scratch_mount(self):
         root = os.getenv("EMULATOR_ARM64_ROOT")
+
         if not root or not os.path.isfile(os.path.join(root, "filesys", "c", "crt_static.exe")):
             self.skipTest("Set EMULATOR_ARM64_ROOT to an ARM64 root containing C:\\crt_static.exe")
 
         with tempfile.TemporaryDirectory(prefix="sogen-arm64-mount-") as directory:
             scratch = os.path.join(directory, "crt_static.tmp")
+
             for writable in (False, True):
                 with self.subTest(writable=writable):
                     mounts = [(os.path.join(root, "filesys", "c", "crt_static.exe"), r"C:\mounted-crt.exe")]
+
                     if writable:
                         mounts.append((scratch, r"C:\crt_static.tmp", "rw"))
+
                     app = arctic.windows.create_application(r"C:\mounted-crt.exe", emulation_root=root, mounts=mounts)
                     output = []
+
                     try:
                         app.callbacks.on_stdout = output.append
                         app.start()
@@ -161,16 +185,21 @@ class Arm64BindingsTest(unittest.TestCase):
 
         @arctic.windows.api_call(cc=arctic.CallingConvention.stdcall,
                                 params=[ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint64])
+
         def on_write_file(call, params):
             _, buffer, length, bytes_written = params
             written.append(bytes(app.read_memory(buffer, length)).decode())
+
             if not intercept:
                 return arctic.ApiContinuation.run_original
+
             app.write_memory(bytes_written, struct.pack("<I", length))
             call.return_value = 1
+
             return arctic.ApiContinuation.intercept
 
         app.hooks.apis["WriteFile"] = on_write_file
+
         try:
             app.start()
             return app.process.exit_status, "".join(output), written
@@ -181,6 +210,7 @@ class Arm64BindingsTest(unittest.TestCase):
 
     def test_windows_api_hooks_observe_and_intercept_arm64_calls(self):
         root = os.getenv("EMULATOR_ARM64_ROOT")
+
         if not root or not os.path.isfile(os.path.join(root, "filesys", "c", "hello_crt.exe")):
             self.skipTest("Set EMULATOR_ARM64_ROOT to an ARM64 root containing C:\\hello_crt.exe")
 
@@ -189,5 +219,6 @@ class Arm64BindingsTest(unittest.TestCase):
             self.assertEqual(exit_status, 0)
             self.assertTrue(any("Hello, world!" in text for text in written))
             self.assertEqual("Hello, world!" in output, not intercept)
+
 if __name__ == "__main__":
     unittest.main()

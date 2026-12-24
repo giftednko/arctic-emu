@@ -39,6 +39,7 @@ namespace sogen
             {
                 // Do nothing
             }
+
 #ifdef OS_WINDOWS
             else if (app_settings.application.is_relative())
             {
@@ -87,8 +88,9 @@ namespace sogen
             int y{};
         };
 
-        // Static controls without SS_NOTIFY and group boxes answer WM_NCHITTEST with HTTRANSPARENT, so the mouse reaches
-        // the window beneath them: dialogs handle clicks on image statics, and controls inside a group box get theirs.
+        // Static controls without SS_NOTIFY and group boxes answer WM_NCHITTEST with HTTRANSPARENT, so the mouse
+        // reaches the window beneath them: dialogs handle clicks on image statics, and controls inside a group box get
+        // theirs.
         bool is_transparent_to_mouse(const window& win)
         {
             constexpr uint32_t ss_notify = 0x100;
@@ -96,18 +98,26 @@ namespace sogen
             constexpr uint32_t bs_groupbox = 0x7;
 
             const auto class_name = normalize_builtin_window_class_name(win.class_name);
-            return (class_name == u"Static" && (win.style & ss_notify) == 0) ||
-                   (class_name == u"Button" && (win.style & bs_type_mask) == bs_groupbox);
+
+            return (class_name == u"Static" && (win.style & ss_notify) == 0)
+                || (class_name == u"Button" && (win.style & bs_type_mask) == bs_groupbox);
         }
 
-        std::optional<child_hit_test_result> find_child_window_at(const process_context& process, const hwnd parent, const int x,
-                                                                  const int y)
+        std::optional<child_hit_test_result> find_child_window_at(
+            const process_context& process,
+            const hwnd parent,
+            const int x,
+            const int y
+        )
         {
             std::optional<child_hit_test_result> result{};
+
             for (const auto& [index, child] : process.windows)
             {
                 (void)index;
-                if (child.parent_handle != parent || (child.style & WS_VISIBLE) == 0 || (child.style & WS_DISABLED) != 0)
+
+                if (child.parent_handle != parent || (child.style & WS_VISIBLE) == 0
+                    || (child.style & WS_DISABLED) != 0)
                 {
                     continue;
                 }
@@ -116,6 +126,7 @@ namespace sogen
                 {
                     const auto child_x = x - child.x;
                     const auto child_y = y - child.y;
+
                     if (auto descendant = find_child_window_at(process, child.handle, child_x, child_y))
                     {
                         result = descendant;
@@ -130,13 +141,19 @@ namespace sogen
             return result;
         }
 
-        std::optional<POINT> get_client_origin_relative_to_ancestor(const process_context& process, const hwnd window, const hwnd ancestor)
+        std::optional<POINT> get_client_origin_relative_to_ancestor(
+            const process_context& process,
+            const hwnd window,
+            const hwnd ancestor
+        )
         {
             POINT origin{};
             auto current_handle = window;
+
             while (current_handle != 0 && current_handle != ancestor)
             {
                 const auto* current = process.windows.get(current_handle);
+
                 if (!current)
                 {
                     return std::nullopt;
@@ -173,6 +190,7 @@ namespace sogen
             case WM_XBUTTONDOWN:
             case WM_XBUTTONUP:
                 return true;
+
             default:
                 return false;
             }
@@ -180,12 +198,14 @@ namespace sogen
 
         bool is_mouse_button_down_message(const uint32_t message)
         {
-            return message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN || message == WM_XBUTTONDOWN;
+            return message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN
+                || message == WM_XBUTTONDOWN;
         }
 
         bool is_mouse_button_up_message(const uint32_t message)
         {
-            return message == WM_LBUTTONUP || message == WM_RBUTTONUP || message == WM_MBUTTONUP || message == WM_XBUTTONUP;
+            return message == WM_LBUTTONUP || message == WM_RBUTTONUP || message == WM_MBUTTONUP
+                || message == WM_XBUTTONUP;
         }
 
         bool is_pointer_message(const uint32_t message)
@@ -223,6 +243,7 @@ namespace sogen
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
                 return k_wh_keyboard_ll;
+
             case WM_MOUSEMOVE:
             case WM_LBUTTONDOWN:
             case WM_LBUTTONUP:
@@ -235,6 +256,7 @@ namespace sogen
             case WM_MOUSEWHEEL:
             case WM_MOUSEHWHEEL:
                 return k_wh_mouse_ll;
+
             default:
                 return 0;
             }
@@ -250,8 +272,8 @@ namespace sogen
             return is_key_down_message(message) || is_key_up_message(message);
         }
 
-        // win32kbase's ProcessKeyboardInputWorker filters each keyboard input before its low-level hooks run, one input at a
-        // time; SendInput's keys skip the filters (win32kfull's xxxInternalKeyEventDirect).
+        // win32kbase's ProcessKeyboardInputWorker filters each keyboard input before its low-level hooks run, one input
+        // at a time; SendInput's keys skip the filters (win32kfull's xxxInternalKeyEventDirect).
         void run_accessibility_filters(process_context& process, const ui_event& event)
         {
             if (!event.injected && is_keyboard_message(event.message))
@@ -297,6 +319,7 @@ namespace sogen
             {
                 return high_word(wparam);
             }
+
             return 0;
         }
 
@@ -307,15 +330,19 @@ namespace sogen
             case WM_LBUTTONDOWN:
             case WM_LBUTTONUP:
                 return VK_LBUTTON;
+
             case WM_RBUTTONDOWN:
             case WM_RBUTTONUP:
                 return VK_RBUTTON;
+
             case WM_MBUTTONDOWN:
             case WM_MBUTTONUP:
                 return VK_MBUTTON;
+
             case WM_XBUTTONDOWN:
             case WM_XBUTTONUP:
                 return high_word(wparam) == XBUTTON2 ? VK_XBUTTON2 : VK_XBUTTON1;
+
             default:
                 return 0;
             }
@@ -329,44 +356,61 @@ namespace sogen
             {
             case VK_ESCAPE:
                 return 0x01;
+
             case VK_RETURN:
                 return 0x1C;
+
             case VK_SPACE:
                 return 0x39;
+
             case VK_TAB:
                 return 0x0F;
+
             case VK_BACK:
                 return 0x0E;
+
             case VK_SHIFT:
                 return 0x2A;
+
             case VK_CONTROL:
                 return 0x1D;
+
             case VK_MENU:
                 return 0x38;
+
             case VK_UP:
                 return 0x48;
+
             case VK_DOWN:
                 return 0x50;
+
             case VK_LEFT:
                 return 0x4B;
+
             case VK_RIGHT:
                 return 0x4D;
+
             default:
                 if (vk >= 'A' && vk <= 'Z')
                 {
-                    static constexpr std::array<uint8_t, 26> letter_scan = {0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17,
-                                                                            0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13,
-                                                                            0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C};
+                    static constexpr std::array<uint8_t, 26> letter_scan = {0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22,
+                                                                            0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31,
+                                                                            0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16,
+                                                                            0x2F, 0x11, 0x2D, 0x15, 0x2C};
+
                     return letter_scan[static_cast<size_t>(vk - 'A')];
                 }
+
                 if (vk >= '1' && vk <= '9')
                 {
                     return static_cast<uint16_t>(0x02 + (vk - '1'));
                 }
+
                 if (vk == '0')
                 {
                     return 0x0B;
                 }
+
                 return 0;
             }
         }
@@ -398,11 +442,17 @@ namespace sogen
                     // so it works across top-levels; for a child of top_level this is the same offset.
                     const auto captured_origin = get_client_origin_relative_to_ancestor(process, captured->handle, 0);
                     const auto top_level_origin = get_client_origin_relative_to_ancestor(process, top_level, 0);
+
                     if (captured_origin && top_level_origin)
                     {
                         const auto screen_x = top_level_origin->x + x;
                         const auto screen_y = top_level_origin->y + y;
-                        return {.window = captured->handle, .x = screen_x - captured_origin->x, .y = screen_y - captured_origin->y};
+
+                        return {
+                            .window = captured->handle,
+                            .x = screen_x - captured_origin->x,
+                            .y = screen_y - captured_origin->y,
+                        };
                     }
                 }
                 else
@@ -423,57 +473,73 @@ namespace sogen
         }
 
         // The next time at which a thread that waits has something to do: the end of a wait or a timer that is due.
-        std::optional<utils::clock::steady_time_point> next_idle_deadline(windows_emulator& win_emu, utils::clock& clock)
+        std::optional<utils::clock::steady_time_point> next_idle_deadline(
+            windows_emulator& win_emu,
+            utils::clock& clock
+        )
         {
             const auto now = clock.steady_now();
             std::optional<utils::clock::steady_time_point> next{};
+
             const auto consider = [&](const std::optional<utils::clock::steady_time_point>& due) {
                 if (due && *due != utils::clock::steady_time_point::max() && *due >= now && (!next || *due < *next))
                 {
                     next = due;
                 }
             };
+
             for (const auto& thread : win_emu.process.threads | std::views::values)
             {
                 if (thread.is_terminated() || thread.suspended)
                 {
                     continue;
                 }
+
                 consider(thread.await_time);
+
                 if (thread.await_io_completion)
                 {
                     consider(thread.await_io_completion->timeout);
                 }
+
                 for (const auto& timer : thread.user_timers | std::views::values)
                 {
                     consider(timer.due_time);
                 }
             }
+
             // A thread that waits on a timer object without a timeout of its own wakes when the timer is due.
             for (const auto& timer : win_emu.process.timers | std::views::values)
             {
                 consider(timer.due_time);
             }
+
             // So does one that waits in the kernel on a timer of a driver, or on what the timer's routine does.
             consider(win_emu.drivers.next_timer_due());
+
             return next;
         }
 
         bool advance_idle_clock(windows_emulator& win_emu)
         {
             auto* clock = win_emu.configured_clock();
+
             if (!clock)
             {
                 return false;
             }
+
             const auto next = next_idle_deadline(win_emu, *clock);
+
             if (!next)
             {
                 return false;
             }
+
             // Thread waits use a strict deadline comparison. Advance one 100ns tick past it.
             const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(next->time_since_epoch()).count();
             clock->advance_to(static_cast<uint64_t>(ns / 100) + 1);
+
             return true;
         }
 
@@ -485,13 +551,19 @@ namespace sogen
             auto& clock = win_emu.clock();
             const auto* ticks = dynamic_cast<const utils::tick_clock*>(win_emu.scheduling_clock().inner());
             const auto next = ticks ? next_idle_deadline(win_emu, clock) : std::nullopt;
+
             if (!next)
             {
                 return MAX_INSTRUCTIONS_PER_TIME_SLICE;
             }
 
-            const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(*next - clock.steady_now()).count();
-            const auto needed = static_cast<uint64_t>(std::max<int64_t>(remaining, 0)) * ticks->get_frequency() / 1000000000 + 1;
+            const auto remaining =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(*next - clock.steady_now()).count();
+
+            const auto needed = static_cast<uint64_t>(std::max<int64_t>(remaining, 0)) * ticks->get_frequency()
+                    / 1000000000
+                + 1;
+
             return std::min<uint64_t>(needed, MAX_INSTRUCTIONS_PER_TIME_SLICE);
         }
 
@@ -527,13 +599,16 @@ namespace sogen
             if (terminated != 0)
             {
                 size_t kept = 0;
+
                 for (auto it = threads.begin(); it != threads.end();)
                 {
                     auto& thread = it->second;
+
                     if (!thread.can_be_deleted(&vcpu))
                     {
                         kept += thread.is_terminated() ? 1 : 0;
                         ++it;
+
                         continue;
                     }
 
@@ -582,7 +657,9 @@ namespace sogen
 
         void check_external_apc_resume(const emulator_thread& thread)
         {
-            if (std::ranges::any_of(thread.pending_apcs, [](const pending_apc& apc) { return apc.external_preparation_started; }))
+            if (std::ranges::any_of(thread.pending_apcs, [](const pending_apc& apc) {
+                    return apc.external_preparation_started;
+                }))
             {
                 throw std::runtime_error("External APC preparation already started; owner recovery is required");
             }
@@ -593,12 +670,14 @@ namespace sogen
             assert(vcpu.active_thread == &thread);
 
             auto& apcs = thread.pending_apcs;
+
             if (apcs.empty())
             {
                 return false;
             }
 
             thread.setup_if_necessary(vcpu.cpu, win_emu.process);
+
             auto& cpu = vcpu.cpu;
 
             win_emu.callbacks.on_generic_activity("APC Dispatch");
@@ -606,28 +685,36 @@ namespace sogen
             while (!apcs.empty() && apcs.front().external_cookie)
             {
                 const auto cookie = apcs.front().external_cookie;
+
                 if (apcs.front().external_preparation_started)
                 {
                     throw std::runtime_error("External APC preparation already started; owner recovery is required");
                 }
+
                 apcs.front().external_preparation_started = true;
+
                 if (!win_emu.callbacks.on_external_apc_prepare)
                 {
                     throw std::runtime_error("External APC preparation handler is unavailable");
                 }
+
                 const auto slots = win_emu.callbacks.on_external_apc_prepare(thread.id, cookie);
+
                 // The handler may queue another APC and reallocate the vector.
                 // It may not retire or replace the current ownership token.
-                if (apcs.empty() || apcs.front().external_cookie != cookie || !apcs.front().external_preparation_started)
+                if (apcs.empty() || apcs.front().external_cookie != cookie
+                    || !apcs.front().external_preparation_started)
                 {
                     throw std::runtime_error("External APC ownership changed during preparation");
                 }
+
                 apcs.front() = pending_apc{
                     .apc_routine = slots[0],
                     .apc_argument1 = slots[1],
                     .apc_argument2 = slots[2],
                     .apc_argument3 = slots[3],
                 };
+
                 if (!slots[0])
                 {
                     apcs.erase(apcs.begin());
@@ -640,6 +727,7 @@ namespace sogen
             }
 
             const auto next_apx = apcs.front();
+
             apcs.erase(apcs.begin());
 
             if (next_apx.restamp_io_status_block && next_apx.apc_argument2)
@@ -651,12 +739,16 @@ namespace sogen
                 // (e.g. reusing it for an intervening synchronous call) is correctly superseded.
                 const auto status32 = static_cast<uint32_t>(next_apx.io_status);
                 cpu.write_memory(next_apx.apc_argument2, &status32, sizeof(status32));
-                cpu.write_memory(next_apx.apc_argument2 + sizeof(status32), &next_apx.io_information, sizeof(next_apx.io_information));
+
+                cpu.write_memory(
+                    next_apx.apc_argument2 + sizeof(status32), &next_apx.io_information, sizeof(next_apx.io_information)
+                );
             }
 
             if (auto* arm64 = dynamic_cast<arm64_cpu*>(&cpu))
             {
-                // KiUserApcDispatcher frame: routine, three arguments, flags (bit 0: test alert), then CONTEXT at +0x30.
+                // KiUserApcDispatcher frame: routine, three arguments, flags (bit 0: test alert), then CONTEXT at
+                // +0x30.
                 struct
                 {
                     uint64_t routine{};
@@ -673,14 +765,18 @@ namespace sogen
                 arm64_layout.arguments = {next_apx.apc_argument1, next_apx.apc_argument2, next_apx.apc_argument3};
                 arm64_layout.flags = 1;
                 arm64_layout.context.ContextFlags = arm64_context_all;
+
                 cpu_context::save(*arm64, arm64_layout.context);
 
                 const auto initial_sp = arm64->read_stack_pointer();
                 const auto new_sp = align_down(initial_sp - sizeof(arm64_layout), 0x10);
+
                 thread.grow_stack_for_frame(new_sp, initial_sp);
+
                 arm64->write_memory(new_sp, arm64_layout);
                 arm64->reg(arm64_register::sp, new_sp);
                 arm64->reg(arm64_register::pc, win_emu.process.ki_user_apc_dispatcher);
+
                 return true;
             }
 
@@ -699,6 +795,7 @@ namespace sogen
             } stack_layout;
 
             constexpr auto machine_frame_offset = offsetof(decltype(stack_layout), machine_frame);
+
             static_assert(offsetof(decltype(stack_layout), continue_argument) == 0x4F0);
             static_assert(machine_frame_offset == 0x530);
 
@@ -713,15 +810,16 @@ namespace sogen
             ctx.ContextFlags = CONTEXT64_ALL;
             cpu_context::save(emu, ctx);
 
-            if (const auto& pending = thread.unentered_instrumentation_return;
-                pending && pending->callback == win_emu.process.instrumentation_callback && ctx.Rip == pending->callback &&
-                ctx.Rcx == pending->callback && ctx.R10 == pending->continuation)
+            if (const auto& pending = thread.unentered_instrumentation_return; pending
+                && pending->callback == win_emu.process.instrumentation_callback && ctx.Rip == pending->callback
+                && ctx.Rcx == pending->callback && ctx.R10 == pending->continuation)
             {
                 // Deferred kernel marks belong to the same return until its first user instruction entry.
                 ctx.Rip = pending->continuation;
                 ctx.Rcx = pending->rcx;
                 ctx.R10 = pending->r10;
             }
+
             thread.unentered_instrumentation_return.reset();
 
             stack_layout.machine_frame.Rip = ctx.Rip;
@@ -737,13 +835,14 @@ namespace sogen
 
             emu.reg(x86_register::rsp, new_sp);
             emu.reg(x86_register::rip, win_emu.process.ki_user_apc_dispatcher);
+
             return true;
         }
 
         vcpu_context* find_vcpu_running_thread(windows_emulator& win_emu, const emulator_thread& thread)
         {
-            // Only the vCPU that loaded the thread last can hold it (vcpu_context::set_active_thread). A thread made active
-            // without that, as some tests make theirs, is looked for on every vCPU.
+            // Only the vCPU that loaded the thread last can hold it (vcpu_context::set_active_thread). A thread made
+            // active without that, as some tests make theirs, is looked for on every vCPU.
             if (thread.last_vcpu)
             {
                 return thread.last_vcpu->active_thread == &thread ? thread.last_vcpu : nullptr;
@@ -752,6 +851,7 @@ namespace sogen
             for (uint32_t i = 0; i < win_emu.vcpu_count(); ++i)
             {
                 auto& vcpu = win_emu.vcpu(i);
+
                 if (vcpu.active_thread == &thread)
                 {
                     return &vcpu;
@@ -761,12 +861,18 @@ namespace sogen
             return nullptr;
         }
 
-        bool switch_to_thread(windows_emulator& win_emu, vcpu_context& vcpu, emulator_thread& thread, const bool force = false)
+        bool switch_to_thread(
+            windows_emulator& win_emu,
+            vcpu_context& vcpu,
+            emulator_thread& thread,
+            const bool force = false
+        )
         {
             if (thread.external_wait_token && win_emu.is_external_callback_pending(*thread.external_wait_token))
             {
                 return false;
             }
+
             if (thread.is_terminated() || thread.suspended > 0)
             {
                 return false;
@@ -790,14 +896,15 @@ namespace sogen
 
             const auto is_ready = thread.is_thread_ready(win_emu);
             const auto has_pending_status = thread.pending_status.has_value();
+
             // KiStartUserThread checks an explicit kernel pending mark before
             // the first user return, including a return into LdrInitializeThunk.
             // Queue membership alone still requires an alerting boundary.
             const auto kernel_delivery = thread.kernel_apc_pending_cookie && is_ready;
             const auto can_dispatch_apcs = (thread.apc_alertable || kernel_delivery) && !thread.pending_apcs.empty();
-            const auto can_restart_message_wait =
-                !is_ready && thread.message_wait_return_register.has_value() &&
-                (win_emu.has_low_level_hook_work(thread.id) || thread.needs_message_wait_restart(win_emu));
+
+            const auto can_restart_message_wait = !is_ready && thread.message_wait_return_register.has_value()
+                && (win_emu.has_low_level_hook_work(thread.id) || thread.needs_message_wait_restart(win_emu));
 
             if (!is_ready && !force && !can_dispatch_apcs && !can_restart_message_wait)
             {
@@ -823,6 +930,7 @@ namespace sogen
             win_emu.callbacks.on_thread_resume(thread.id);
 
             bool delivered_apc = false;
+
             if (const auto* wait = thread.current_sent_message_wait(); is_ready && wait)
             {
                 win_emu.abi().instruction_pointer(emu, wait->syscall_ip);
@@ -832,17 +940,20 @@ namespace sogen
             {
                 // Alert tests/continuations and completed calls retain their result.
                 // Only an actual alertable wait is interrupted with STATUS_USER_APC.
-                if (thread.apc_alertable && (thread.await_time || !thread.await_objects.empty() || thread.waiting_for_alert ||
-                                             thread.await_msg_mask || thread.await_io_completion))
+                if (thread.apc_alertable
+                    && (thread.await_time || !thread.await_objects.empty() || thread.waiting_for_alert
+                        || thread.await_msg_mask || thread.await_io_completion))
                 {
-                    // An APC ends NtRemoveIoCompletionEx's alertable wait with KeRemoveQueueEx's one entry, STATUS_USER_APC, whose
-                    // count the call stores under try.
+                    // An APC ends NtRemoveIoCompletionEx's alertable wait with KeRemoveQueueEx's one entry,
+                    // STATUS_USER_APC, whose count the call stores under try.
                     auto status = STATUS_USER_APC;
-                    if (const auto& io_wait = thread.await_io_completion;
-                        io_wait && io_wait->type == io_completion_wait_type::remove_multiple && !io_wait->worker_factory)
+
+                    if (const auto& io_wait = thread.await_io_completion; io_wait
+                        && io_wait->type == io_completion_wait_type::remove_multiple && !io_wait->worker_factory)
                     {
-                        if (const auto stored =
-                                io_completion_wait::write_status_entry_count(win_emu.memory, &thread, io_wait->entries_removed_ptr);
+                        if (const auto stored = io_completion_wait::write_status_entry_count(
+                                win_emu.memory, &thread, io_wait->entries_removed_ptr
+                            );
                             stored != STATUS_SUCCESS)
                         {
                             status = stored;
@@ -851,10 +962,13 @@ namespace sogen
 
                     thread.mark_as_ready(status);
                 }
-                if (thread.kernel_apc_pending_cookie && thread.pending_apcs.front().external_cookie != thread.kernel_apc_pending_cookie)
+
+                if (thread.kernel_apc_pending_cookie
+                    && thread.pending_apcs.front().external_cookie != thread.kernel_apc_pending_cookie)
                 {
                     throw std::runtime_error("Kernel APC delivery generation changed before user return");
                 }
+
                 thread.kernel_apc_pending_cookie = 0;
                 delivered_apc = dispatch_next_apc(win_emu, vcpu, thread);
             }
@@ -868,6 +982,7 @@ namespace sogen
             if (delivered_apc || (is_ready && thread.instrumentation_return_pending))
             {
                 thread.instrumentation_return_pending = false;
+
                 if (auto* x64 = dynamic_cast<x86_64_cpu*>(&emu); x64 && context.instrumentation_callback)
                 {
                     x64->reg(x86_register::r10, x64->reg<uint64_t>(x86_register::rip));
@@ -877,12 +992,14 @@ namespace sogen
             }
 
             thread.apc_alertable = false;
+
             return true;
         }
 
         bool switch_to_thread(windows_emulator& win_emu, vcpu_context& vcpu, const handle thread_handle)
         {
             auto* thread = win_emu.process.threads.get(thread_handle);
+
             if (!thread)
             {
                 throw std::runtime_error("Bad thread handle");
@@ -892,8 +1009,12 @@ namespace sogen
         }
 
         // A thread parked in its wait stays waiting until something can end it, so the walk passes it by unchecked.
-        bool switch_to_thread_unless_parked(windows_emulator& win_emu, vcpu_context& vcpu, emulator_thread& thread,
-                                            const std::chrono::steady_clock::time_point now)
+        bool switch_to_thread_unless_parked(
+            windows_emulator& win_emu,
+            vcpu_context& vcpu,
+            emulator_thread& thread,
+            const std::chrono::steady_clock::time_point now
+        )
         {
             if (thread.is_parked(now, win_emu.process))
             {
@@ -906,13 +1027,16 @@ namespace sogen
         bool switch_to_next_thread(windows_emulator& win_emu, vcpu_context& vcpu)
         {
             const scheduler_clock::scope time_scope{win_emu.scheduling_clock()};
+
             perform_context_switch_work(win_emu, vcpu);
+
             // The timers of drivers fire when they are due, whether or not a thread is in the kernel then.
             win_emu.drivers.fire_due_timers();
 
             auto& threads = win_emu.process.threads;
 
             auto resume_at = vcpu.active_thread ? threads.find(*vcpu.active_thread) : threads.end();
+
             if (resume_at != threads.end())
             {
                 ++resume_at;
@@ -944,8 +1068,11 @@ namespace sogen
         {
             const uint64_t* instructions_{};
 
-            instruction_tick_clock(const uint64_t& instructions, const system_time_point system_start = {},
-                                   const steady_time_point steady_start = {})
+            instruction_tick_clock(
+                const uint64_t& instructions,
+                const system_time_point system_start = {},
+                const steady_time_point steady_start = {}
+            )
                 : tick_clock(1000, system_start, steady_start),
                   instructions_(&instructions)
             {
@@ -957,15 +1084,21 @@ namespace sogen
             }
         };
 
-        std::unique_ptr<utils::clock> get_clock(emulator_interfaces& interfaces, const uint64_t& instructions,
-                                                const emulator_settings& settings)
+        std::unique_ptr<utils::clock> get_clock(
+            emulator_interfaces& interfaces,
+            const uint64_t& instructions,
+            const emulator_settings& settings
+        )
         {
             if (settings.clock_profile)
             {
                 if (interfaces.clock || !settings.use_relative_time || !settings.use_instruction_precision)
                 {
-                    throw std::invalid_argument("Execution clock requires relative instruction-precise time and no external clock");
+                    throw std::invalid_argument(
+                        "Execution clock requires relative instruction-precise time and no external clock"
+                    );
                 }
+
                 return std::make_unique<utils::execution_clock>(instructions, *settings.clock_profile);
             }
 
@@ -988,14 +1121,19 @@ namespace sogen
             {
                 return registry_manager{*settings.registry_input};
             }
+
             if (settings.load_registry)
             {
                 return registry_manager{root.empty() ? settings.registry_directory : root / "registry"};
             }
+
             return registry_manager{};
         }
 
-        std::unique_ptr<network::dns_lookup> get_dns_lookup(emulator_interfaces& interfaces, const network::network_mode mode)
+        std::unique_ptr<network::dns_lookup> get_dns_lookup(
+            emulator_interfaces& interfaces,
+            const network::network_mode mode
+        )
         {
             if (interfaces.dns_lookup)
             {
@@ -1005,7 +1143,10 @@ namespace sogen
             return network::create_dns_lookup(mode);
         }
 
-        std::unique_ptr<network::socket_factory> get_socket_factory(emulator_interfaces& interfaces, const network::network_mode mode)
+        std::unique_ptr<network::socket_factory> get_socket_factory(
+            emulator_interfaces& interfaces,
+            const network::network_mode mode
+        )
         {
             if (interfaces.socket_factory)
             {
@@ -1035,8 +1176,10 @@ namespace sogen
             return create_default_audio_backend();
         }
 
-        std::unique_ptr<crypt_protect_backend> get_crypt_protect_backend(emulator_interfaces& interfaces,
-                                                                         const std::filesystem::path& emulation_root)
+        std::unique_ptr<crypt_protect_backend> get_crypt_protect_backend(
+            emulator_interfaces& interfaces,
+            const std::filesystem::path& emulation_root
+        )
         {
             if (interfaces.crypt_protect)
             {
@@ -1064,6 +1207,7 @@ namespace sogen
         {
             auto fake_env = settings.fake_env;
             fake_env.number_of_processors = std::max(fake_env.number_of_processors, vcpu_count);
+
             return fake_env;
         }
 
@@ -1071,10 +1215,12 @@ namespace sogen
         {
             std::ifstream stream(file);
             uint64_t seed{};
+
             if (stream && (stream >> std::hex >> seed))
             {
                 return seed;
             }
+
             return std::nullopt;
         }
 
@@ -1088,12 +1234,14 @@ namespace sogen
             }
 
             constexpr uint64_t default_seed = 0x4172637469637331ULL;
+
             if (emulation_root.empty())
             {
                 return default_seed;
             }
 
             const auto file = emulation_root / "machine.seed";
+
             if (const auto seed = read_machine_seed(file))
             {
                 return *seed;
@@ -1105,26 +1253,33 @@ namespace sogen
             const auto fresh = (uint64_t{device()} << 32) | device();
             std::error_code error{};
             auto temporary = file;
+
             temporary += "." + std::to_string(fresh & 0xFFFFFF);
+
             {
                 std::ofstream stream(temporary);
                 stream << std::hex << fresh << '\n';
             }
+
             std::filesystem::rename(temporary, file, error);
+
             if (error)
             {
                 std::filesystem::remove(temporary, error);
             }
+
             if (const auto seed = read_machine_seed(file))
             {
                 return *seed;
             }
 
             uint64_t hash = 0xCBF29CE484222325ULL;
+
             for (const auto c : emulation_root.u8string())
             {
                 hash = (hash ^ static_cast<uint8_t>(c)) * 0x100000001B3ULL;
             }
+
             return hash;
         }
 
@@ -1138,21 +1293,27 @@ namespace sogen
         // (single-stepping) cannot provide it.
         bool runs_with_instruction_precision(const emulator_settings& settings, guest_machine& emu)
         {
-            return settings.use_instruction_precision && emu.get_guest_cpu(0).supports_instruction_counting() &&
-                   emu.supports_global_memory_execution_hooks();
+            return settings.use_instruction_precision && emu.get_guest_cpu(0).supports_instruction_counting()
+                && emu.supports_global_memory_execution_hooks();
         }
 
-        std::unique_ptr<guest_machine> validate_machine(std::unique_ptr<guest_machine> emu, const emulator_settings& settings,
-                                                        const bool custom_clock)
+        std::unique_ptr<guest_machine> validate_machine(
+            std::unique_ptr<guest_machine> emu,
+            const emulator_settings& settings,
+            const bool custom_clock
+        )
         {
             const auto precision = runs_with_instruction_precision(settings, *emu);
-            if (emu->guest_sees_host_shared_data() &&
-                (settings.use_relative_time || custom_clock || settings.keep_guest_time_across_snapshots ||
-                 intercepts_kusd(settings, precision, *emu)))
+
+            if (emu->guest_sees_host_shared_data()
+                && (settings.use_relative_time || custom_clock || settings.keep_guest_time_across_snapshots
+                    || intercepts_kusd(settings, precision, *emu)))
             {
-                throw std::invalid_argument("The " + emu->get_name() +
-                                            " backend shows the guest the host's KUSER_SHARED_DATA and time: relative time, a custom "
-                                            "clock, guest time kept across snapshots and an intercepted KUSD are unavailable");
+                throw std::invalid_argument(
+                    "The " + emu->get_name()
+                    + " backend shows the guest the host's KUSER_SHARED_DATA and time: relative time, a custom clock, "
+                      "guest time kept across snapshots and an intercepted KUSD are unavailable"
+                );
             }
 
             return emu;
@@ -1162,19 +1323,24 @@ namespace sogen
     PEMachineType get_application_machine(const emulator_settings& settings, application_settings app_settings)
     {
         fixup_application_settings(app_settings);
+
         const auto& application = app_settings.application;
 
         const auto root = settings.emulation_root.empty() ? settings.emulation_root : absolute(settings.emulation_root);
         file_system file_sys{root.empty() ? root : root / "filesys", settings.root_mode, settings.root_layer};
+
         for (const auto& mount : settings.mounts)
         {
             file_sys.map(mount.guest_path, mount.host_path, mount.mode);
         }
 
         const auto detection = pe_architecture_detector::detect_from_file(file_sys, application);
+
         if (!detection.is_valid())
         {
-            throw std::runtime_error("Cannot determine the machine type of " + application.string() + ": " + detection.error_message);
+            throw std::runtime_error(
+                "Cannot determine the machine type of " + application.string() + ": " + detection.error_message
+            );
         }
 
         return detection.machine;
@@ -1188,27 +1354,41 @@ namespace sogen
         case PEMachineType::ARM64EC:
         case PEMachineType::I386:
             return machine_type::x86_64;
+
         case PEMachineType::ARM64:
             return machine_type::arm64;
+
         default:
-            throw std::runtime_error("Unsupported executable machine type: 0x" +
-                                     utils::string::to_hex_number(static_cast<uint16_t>(machine)));
+            throw std::runtime_error(
+                "Unsupported executable machine type: 0x" + utils::string::to_hex_number(static_cast<uint16_t>(machine))
+            );
         }
     }
 
-    windows_emulator::windows_emulator(std::unique_ptr<guest_machine> emu, application_settings app_settings,
-                                       const emulator_settings& settings, emulator_callbacks callbacks, emulator_interfaces interfaces)
+    windows_emulator::windows_emulator(
+        std::unique_ptr<guest_machine> emu,
+        application_settings app_settings,
+        const emulator_settings& settings,
+        emulator_callbacks callbacks,
+        emulator_interfaces interfaces
+    )
         : windows_emulator(std::move(emu), settings, std::move(callbacks), std::move(interfaces))
     {
         fixup_application_settings(app_settings);
         this->application_settings_ = std::move(app_settings);
     }
 
-    windows_emulator::windows_emulator(std::unique_ptr<guest_machine> emu, const emulator_settings& settings, emulator_callbacks callbacks,
-                                       emulator_interfaces interfaces)
+    windows_emulator::windows_emulator(
+        std::unique_ptr<guest_machine> emu,
+        const emulator_settings& settings,
+        emulator_callbacks callbacks,
+        emulator_interfaces interfaces
+    )
         : emu_(validate_machine(std::move(emu), settings, interfaces.clock != nullptr)),
-          use_native_timestamp_counter_(!interfaces.clock && !settings.use_relative_time && !settings.clock_profile &&
-                                        this->emu_->supports_native_timestamp_counter()),
+          use_native_timestamp_counter_(
+              !interfaces.clock && !settings.use_relative_time && !settings.clock_profile
+              && this->emu_->supports_native_timestamp_counter()
+          ),
           clock_(std::make_unique<scheduler_clock>(get_clock(interfaces, this->executed_instructions_, settings))),
           network_mode_(settings.network),
           dns_lookup_(get_dns_lookup(interfaces, settings.network)),
@@ -1217,26 +1397,38 @@ namespace sogen
           audio_backend_(get_audio_backend(interfaces)),
           steam_backend_(std::move(interfaces.steam)),
           crypt_protect_backend_(get_crypt_protect_backend(
-              interfaces, settings.emulation_root.empty() ? settings.emulation_root : absolute(settings.emulation_root))),
+              interfaces,
+              settings.emulation_root.empty() ? settings.emulation_root : absolute(settings.emulation_root)
+          )),
           process_manager_(interfaces.processes),
           console_backend_(get_console_backend(interfaces)),
           device_registry_(std::move(interfaces.devices)),
           emulation_root{settings.emulation_root.empty() ? settings.emulation_root : absolute(settings.emulation_root)},
           fake_env(effective_fake_env(settings, static_cast<uint32_t>(this->emu_->vcpu_count()))),
           callbacks(std::move(callbacks)),
-          file_sys(emulation_root.empty() ? emulation_root : emulation_root / "filesys", settings.root_mode, settings.root_layer),
+          file_sys(
+              emulation_root.empty() ? emulation_root : emulation_root / "filesys",
+              settings.root_mode,
+              settings.root_layer
+          ),
           memory(*this->emu_),
           kernel_memory(*this->emu_, memory_manager::kernel_space_tag{}),
           registry(get_registry(settings, emulation_root)),
           mod_manager(memory, file_sys, this->callbacks, guest_architecture_of(*this->emu_)),
           process(
-              *this->emu_, memory, *this->clock_, this->callbacks,
+              *this->emu_,
+              memory,
+              *this->clock_,
+              this->callbacks,
               intercepts_kusd(settings, runs_with_instruction_precision(settings, *this->emu_), *this->emu_),
               guest_architecture_of(*this->emu_),
               [this]() -> std::optional<native_tsc> {
                   // vCPUs share one TSC, which the guest reads natively, its intercepted RDTSC exits included.
                   const auto frequency = this->native_timestamp_counter_frequency();
-                  const auto value = frequency ? this->emu_->get_guest_cpu(0).read_native_timestamp_counter() : std::nullopt;
+
+                  const auto value = frequency ? this->emu_->get_guest_cpu(0).read_native_timestamp_counter()
+                                               : std::nullopt;
+
                   if (!value)
                   {
                       return std::nullopt;
@@ -1244,7 +1436,8 @@ namespace sogen
 
                   return native_tsc{.value = *value, .frequency = *frequency};
               },
-              this->process_manager_),
+              this->process_manager_
+          ),
           use_relative_time_(settings.use_relative_time),
           instruction_precision_(runs_with_instruction_precision(settings, *this->emu_)),
           intercept_rdtsc_(settings.intercept_rdtsc.value_or(this->emu_->supports_timestamp_counter_interception())),
@@ -1255,7 +1448,9 @@ namespace sogen
           populated_system_(settings.populated_system),
           hypervisor_present_(settings.hypervisor_present || settings.secure_platform),
           secure_platform_(settings.secure_platform),
-          processor_count_(std::max(settings.fake_env.number_of_processors, static_cast<uint32_t>(this->emu_->vcpu_count()))),
+          processor_count_(
+              std::max(settings.fake_env.number_of_processors, static_cast<uint32_t>(this->emu_->vcpu_count()))
+          ),
           allow_child_processes_(settings.allow_child_processes),
           max_display_mode_(settings.max_display_mode),
           vcpu_count_(static_cast<uint32_t>(this->emu_->vcpu_count())),
@@ -1269,8 +1464,9 @@ namespace sogen
         // pages that watch for writes, as it does when the kernel writes it.
         if (this->emu_->supports_host_write_observer())
         {
-            this->emu_->set_host_write_observer(
-                [this](const uint64_t address, const size_t size) { this->memory.note_host_write(address, size); });
+            this->emu_->set_host_write_observer([this](const uint64_t address, const size_t size) {
+                this->memory.note_host_write(address, size);
+            });
         }
 
         if (this->hardware_profile_)
@@ -1289,35 +1485,46 @@ namespace sogen
         }
 
         this->process.cng_entropy = settings.cng_entropy;
+
         const auto first_thread_id = settings.first_thread_id.value_or(this->process.first_thread_id);
-        if (settings.process_id && (*settings.process_id < 4 || (*settings.process_id & 3) != 0 ||
-                                    *settings.process_id == STEAM_FAKE_PROCESS_ID || *settings.process_id == first_thread_id))
+
+        if (settings.process_id
+            && (*settings.process_id < 4 || (*settings.process_id & 3) != 0
+                || *settings.process_id == STEAM_FAKE_PROCESS_ID || *settings.process_id == first_thread_id))
         {
-            throw std::invalid_argument("Process ID must be four-aligned, at least four, and distinct from reserved identities");
+            throw std::invalid_argument(
+                "Process ID must be four-aligned, at least four, and distinct from reserved identities"
+            );
         }
+
         if (settings.first_thread_id && (*settings.first_thread_id < 8 || (*settings.first_thread_id & 3) != 0))
         {
             throw std::invalid_argument("First thread ID must be a multiple of four in 8..0xfffffffc");
         }
+
         this->process_id_override_ = settings.process_id;
         this->first_thread_id_override_ = settings.first_thread_id;
         this->process.process_id = settings.process_id.value_or(this->process.process_id);
         this->process.first_thread_id = first_thread_id;
+
         if (settings.populated_system)
         {
             for (const auto& listed : system_population::processes)
             {
                 this->process.ids_of_others.push_back(listed.id);
             }
+
             for (const auto& listed : system_population::threads)
             {
                 this->process.ids_of_others.push_back(listed.id);
             }
+
             std::ranges::copy(system_population::processor_thread_ids, std::back_inserter(this->process.ids_of_others));
             std::ranges::sort(this->process.ids_of_others);
         }
 
-        if (!this->emu_->supports_timestamp_counter_interception() && (this->intercept_rdtsc_ || !this->use_native_timestamp_counter_))
+        if (!this->emu_->supports_timestamp_counter_interception()
+            && (this->intercept_rdtsc_ || !this->use_native_timestamp_counter_))
         {
             throw std::invalid_argument("The selected backend requires native timestamp counter reads");
         }
@@ -1325,7 +1532,8 @@ namespace sogen
         this->memory.set_execute_implies_read(guest_architecture_of(*this->emu_) == windows_guest_architecture::x86_64);
         this->thread_stacks_committed_in_full_ = !this->memory.supports_guarded_stack_growth();
 
-        if (this->max_display_mode_ && std::ranges::find(display_modes, *this->max_display_mode_) == display_modes.end())
+        if (this->max_display_mode_
+            && std::ranges::find(display_modes, *this->max_display_mode_) == display_modes.end())
         {
             throw std::invalid_argument("The maximum display mode must be one of the display's modes");
         }
@@ -1350,6 +1558,7 @@ namespace sogen
         }
 
         this->vcpus_.reserve(this->vcpu_count_);
+
         for (uint32_t i = 0; i < this->vcpu_count_; ++i)
         {
             this->vcpus_.push_back(std::make_unique<vcpu_context>(this->emu_->get_guest_cpu(i)));
@@ -1357,6 +1566,7 @@ namespace sogen
 
         this->process.token_privileges = default_token_privileges(this->elevated_);
         this->ui_backend_->set_event_sink([this](const ui_event& event) { this->handle_ui_event(event); });
+
 #ifndef OS_WINDOWS
         if (this->emulation_root.empty())
         {
@@ -1380,6 +1590,7 @@ namespace sogen
         {
             this->file_sys.install_owned_snapshot(*settings.owned_filesystem);
         }
+
         for (const auto& mapping : settings.port_mappings)
         {
             this->map_port(mapping.first, mapping.second);
@@ -1398,16 +1609,21 @@ namespace sogen
         if (this->process_manager_ && this->setup_completed_)
         {
             this->process_manager_->initialize_current_process(
-                {.process_id = this->process.process_id,
-                 .parent_process_id = this->process.parent_process_id,
-                 .native_environment = this->process.peb64.value(),
-                 .compatibility_environment = this->process.peb32 ? this->process.peb32->value() : 0},
-                this->process.first_thread_id);
+                {
+                    .process_id = this->process.process_id,
+                    .parent_process_id = this->process.parent_process_id,
+                    .native_environment = this->process.peb64.value(),
+                    .compatibility_environment = this->process.peb32 ? this->process.peb32->value() : 0,
+                },
+                this->process.first_thread_id
+            );
+
             for (const auto& thread : this->process.threads | std::views::values)
             {
                 if (thread.id != this->process.first_thread_id)
                 {
-                    if (const auto allocated = this->process_manager_->allocate_thread_id(thread.id); allocated && !*allocated)
+                    if (const auto allocated = this->process_manager_->allocate_thread_id(thread.id);
+                        allocated && !*allocated)
                     {
                         throw std::runtime_error("Registering a restored guest thread failed");
                     }
@@ -1429,7 +1645,8 @@ namespace sogen
     // hypervisor's enforcement of code integrity.
     void windows_emulator::apply_platform_security()
     {
-        if (!this->secure_platform_ || std::exchange(this->platform_security_applied_, true) || this->registry.profile_mode())
+        if (!this->secure_platform_ || std::exchange(this->platform_security_applied_, true)
+            || this->registry.profile_mode())
         {
             return;
         }
@@ -1442,6 +1659,7 @@ namespace sogen
         };
 
         constexpr std::string_view control = R"(\Registry\Machine\System\CurrentControlSet\Control)";
+
         set(std::string{control} + R"(\SecureBoot\State)", "UEFISecureBootEnabled", 1);
         set(std::string{control} + R"(\DeviceGuard)", "EnableVirtualizationBasedSecurity", 1);
         set(std::string{control} + R"(\DeviceGuard)", "RequirePlatformSecurityFeatures", 1);
@@ -1454,12 +1672,14 @@ namespace sogen
         {
             this->process_create_time_ = system_time_now(*this->clock_);
         }
+
         return this->process_create_time_;
     }
 
     uint64_t windows_emulator::process_create_time(const uint64_t process_id)
     {
         constexpr uint64_t milliseconds = 10'000;
+
         if (process_id == this->process.process_id)
         {
             return this->process_create_time();
@@ -1471,6 +1691,7 @@ namespace sogen
         {
             return process_id == 4 ? this->boot_time() : 0;
         }
+
         return std::min(this->boot_time() + process_id * 37 * milliseconds, this->process_create_time());
     }
 
@@ -1490,6 +1711,7 @@ namespace sogen
         // The emulated processor executes 3.7 billion instructions a second, which is 370 in 100 ns.
         constexpr uint64_t instructions_per_unit = 370;
         constexpr uint64_t clock_tick = 156'250;
+
         return instructions / instructions_per_unit / clock_tick * clock_tick;
     }
 
@@ -1499,9 +1721,12 @@ namespace sogen
         {
             const auto now = utils::convert_to_ksystem_time(this->clock_->system_now());
             const auto system_time = (static_cast<uint64_t>(static_cast<uint32_t>(now.High1Time)) << 32) | now.LowPart;
+
             const auto up_time = std::chrono::duration_cast<std::chrono::duration<uint64_t, std::ratio<1, 10000000>>>(
-                                     this->clock_->steady_now().time_since_epoch())
+                                     this->clock_->steady_now().time_since_epoch()
+            )
                                      .count();
+
             this->boot_time_ = system_time > up_time ? system_time - up_time : system_time;
         }
 
@@ -1533,48 +1758,74 @@ namespace sogen
             kernel::provide_system_files(this->file_sys, this->version.get_system_root(), this->mod_manager);
         }
 
-        this->mod_manager.map_main_modules(this->vcpu(0).cpu, this->application_settings_.application, this->version, context, this->log);
+        this->mod_manager.map_main_modules(
+            this->vcpu(0).cpu, this->application_settings_.application, this->version, context, this->log
+        );
+
         this->install_section_first_execution_hooks();
 
         const auto* executable = this->mod_manager.executable;
         const auto* ntdll = this->mod_manager.ntdll;
 
-        const auto apiset_data =
-            apiset::obtain(this->file_sys.read_file(this->version.get_system_root() / "System32" / "apisetschema.dll"));
+        const auto apiset_data = apiset::obtain(
+            this->file_sys.read_file(this->version.get_system_root() / "System32" / "apisetschema.dll")
+        );
 
         // On a populated system a program that was given no ids of its own has the ones such a system would give it.
-        if (this->populated_system_ && this->application_settings_.process_id == default_guest_process_id &&
-            this->application_settings_.thread_id == application_settings{}.thread_id)
+        if (this->populated_system_ && this->application_settings_.process_id == default_guest_process_id
+            && this->application_settings_.thread_id == application_settings{}.thread_id)
         {
             this->application_settings_.process_id = system_population::program_process_id;
             this->application_settings_.thread_id = system_population::program_first_thread_id;
         }
+
         if (this->process_id_override_)
         {
             this->application_settings_.process_id = *this->process_id_override_;
         }
+
         if (this->first_thread_id_override_)
         {
             this->application_settings_.thread_id = *this->first_thread_id_override_;
         }
 
-        this->process.setup(*this, this->application_settings_, *executable, *ntdll, apiset_data, this->mod_manager.wow64_modules_.ntdll32);
+        this->process.setup(
+            *this,
+            this->application_settings_,
+            *executable,
+            *ntdll,
+            apiset_data,
+            this->mod_manager.wow64_modules_.ntdll32
+        );
 
         const auto ntdll_data = emu.read_memory(ntdll->image_base, static_cast<size_t>(ntdll->size_of_image));
+
         // Syscall metadata is an OS input. Loading it must not map a DLL into the guest
         // or notify a kernel observer before the guest loader actually loads that DLL.
         const auto win32u_path = this->version.get_system_root() / "System32" / "win32u.dll";
         const auto win32u_data = read_pe64_image(this->file_sys.read_file(win32u_path));
-        this->dispatcher.setup(ntdll->exports, ntdll_data, win32u_data.exports, win32u_data.bytes, this->abi().syscall_abi());
 
-        const auto initial_argument = this->process.is_wow64_process ? this->process.peb32->value() : this->process.peb64.value();
-        const auto main_thread_id = context.create_thread(this->memory, this->mod_manager.executable->entry_point, initial_argument,
-                                                          this->mod_manager.executable->size_of_stack_reserve, 0, true,
-                                                          this->mod_manager.executable->size_of_stack_commit);
+        this->dispatcher.setup(
+            ntdll->exports, ntdll_data, win32u_data.exports, win32u_data.bytes, this->abi().syscall_abi()
+        );
+
+        const auto initial_argument = this->process.is_wow64_process ? this->process.peb32->value()
+                                                                     : this->process.peb64.value();
+
+        const auto main_thread_id = context.create_thread(
+            this->memory,
+            this->mod_manager.executable->entry_point,
+            initial_argument,
+            this->mod_manager.executable->size_of_stack_reserve,
+            0,
+            true,
+            this->mod_manager.executable->size_of_stack_commit
+        );
 
         this->drivers.setup();
 
         const std::scoped_lock lock(this->kernel_lock_);
+
         switch_to_thread(*this, this->vcpu(0), main_thread_id);
     }
 
@@ -1636,10 +1887,15 @@ namespace sogen
             if (this->should_stop || this->yield_when_idle_)
             {
                 vcpu.switch_thread = needed_switch;
+
                 if (!this->should_stop)
                 {
-                    this->record_stop(stop_reason::no_runnable_thread, "No guest thread is runnable at the current clock and input state");
+                    this->record_stop(
+                        stop_reason::no_runnable_thread,
+                        "No guest thread is runnable at the current clock and input state"
+                    );
                 }
+
                 return false;
             }
 
@@ -1706,9 +1962,13 @@ namespace sogen
 
             if (host_wait_pending && this->configured_clock())
             {
-                const auto idle_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - idle_started);
+                const auto idle_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - idle_started
+                );
+
                 const auto elapsed = idle_clock + static_cast<uint64_t>(idle_ns.count() / 100);
                 auto* clock = this->configured_clock();
+
                 clock->advance_to(std::max(clock->elapsed_100ns(), elapsed));
             }
 
@@ -1721,16 +1981,18 @@ namespace sogen
             }
         }
 
-        // KiUpdateTime rewrites the KUSD's time at every clock interrupt. The vCPUs do it here, before a thread runs, and at
-        // their system calls, once a clock interval has passed, and the interrupt thread at the intervals between, for a
-        // thread that makes no system calls (start).
+        // KiUpdateTime rewrites the KUSD's time at every clock interrupt. The vCPUs do it here, before a thread runs,
+        // and at their system calls, once a clock interval has passed, and the interrupt thread at the intervals
+        // between, for a thread that makes no system calls (start).
         this->process.kusd.refresh(this->process.current_timer_resolution());
+
         return true;
     }
 
     void windows_emulator::vcpu_worker(vcpu_context& vcpu)
     {
         vcpu.runner = std::this_thread::get_id();
+
         const auto clear_runner = utils::finally([&vcpu] { vcpu.runner = std::thread::id{}; });
 
         std::unique_lock lock(this->kernel_lock_);
@@ -1747,9 +2009,12 @@ namespace sogen
             // A loop rather than a single check: the register transfer of a switch releases the kernel lock, so the
             // chosen thread can be terminated or suspended before it runs.
             bool switched = true;
-            while ((vcpu.switch_thread && !serves_guest(vcpu)) || !vcpu.active_thread || !vcpu.thread().is_thread_ready(*this))
+
+            while ((vcpu.switch_thread && !serves_guest(vcpu)) || !vcpu.active_thread
+                   || !vcpu.thread().is_thread_ready(*this))
             {
                 switched = this->perform_thread_switch(vcpu, lock);
+
                 if (!switched)
                 {
                     break;
@@ -1785,7 +2050,11 @@ namespace sogen
         this->stop();
     }
 
-    void windows_emulator::transfer_thread_registers(vcpu_context& vcpu, emulator_thread* outgoing, emulator_thread& incoming)
+    void windows_emulator::transfer_thread_registers(
+        vcpu_context& vcpu,
+        emulator_thread* outgoing,
+        emulator_thread& incoming
+    )
     {
         this->kernel_lock_.assert_held();
 
@@ -1803,12 +2072,14 @@ namespace sogen
             }
 
             incoming.restore(vcpu.cpu, this->process.gdt_base);
+
             // The backend's one processor stands for all the machine shows. What a hypervisor has done to one of
             // them is that one's, and the thread finds the processor it is on.
             if (auto* x64 = dynamic_cast<x86_64_cpu*>(&vcpu.cpu))
             {
                 x64->select_processor(incoming.current_processor);
             }
+
             return;
         }
 
@@ -1816,21 +2087,26 @@ namespace sogen
         {
             outgoing->registers_in_transit = true;
         }
+
         incoming.registers_in_transit = true;
 
         // Nothing changes the incoming thread's wait status while it is in transit, so it is written with its
         // registers. A thread that is not set up yet gets it from setup_if_necessary, after its initial registers.
-        const std::optional<NTSTATUS> wait_status =
-            incoming.setup_done ? std::exchange(incoming.pending_status, std::nullopt) : std::nullopt;
+        const std::optional<NTSTATUS> wait_status = incoming.setup_done
+            ? std::exchange(incoming.pending_status, std::nullopt)
+            : std::nullopt;
 
         {
             this->kernel_lock_.unlock();
+
             const auto _ = utils::finally([&] {
                 this->kernel_lock_.lock();
+
                 if (outgoing)
                 {
                     outgoing->registers_in_transit = false;
                 }
+
                 incoming.registers_in_transit = false;
                 this->thread_registers_saved_.notify_all();
             });
@@ -1875,8 +2151,10 @@ namespace sogen
         }
 
         const auto was_saved = std::exchange(vcpu.active_thread_saved, true);
+
         ++thread.pending_register_accesses;
         this->thread_registers_saved_.notify_all();
+
         const auto _ = utils::finally([&] {
             vcpu.active_thread_saved = was_saved;
             --thread.pending_register_accesses;
@@ -1899,6 +2177,7 @@ namespace sogen
             // Bounded, so that the kick is repeated: a stop that reaches a vCPU just before it enters guest code is
             // lost on WHP.
             auto* dispatch_vcpu = std::exchange(this->dispatch_vcpu_, nullptr);
+
             this->thread_registers_saved_.wait_for(this->kernel_lock_, std::chrono::milliseconds(1));
             this->dispatch_vcpu_ = dispatch_vcpu;
         }
@@ -1916,6 +2195,7 @@ namespace sogen
         vcpu->active_thread->save(vcpu->cpu);
         vcpu->active_thread_saved = true;
         this->thread_registers_saved_.notify_all();
+
         return true;
     }
 
@@ -1929,6 +2209,7 @@ namespace sogen
         const std::scoped_lock lock(this->kernel_lock_);
 
         auto* thread = get_thread_by_id(this->process, id);
+
         if (!thread)
         {
             return false;
@@ -1942,22 +2223,31 @@ namespace sogen
         this->with_external_apc_queue([&]() {
             handle h{};
             h.bits = handle_bits;
+
             auto* target = this->process.threads.get(h);
             auto& vcpu = this->vcpu(0);
-            if (!this->process.peb64.value() || this->process.exit_status.has_value() || this->process.is_wow64_process ||
-                !vcpu.active_thread || !target || target->id != id || target == vcpu.active_thread || !target->teb64.has_value() ||
-                target->exit_status.has_value() || target->setup_done || target->suspended || target->executed_instructions ||
-                target->executed_blocks || target->pending_status.has_value() || !target->pending_apcs.empty() ||
-                !target->callback_stack.empty())
+
+            if (!this->process.peb64.value() || this->process.exit_status.has_value() || this->process.is_wow64_process
+                || !vcpu.active_thread || !target || target->id != id || target == vcpu.active_thread
+                || !target->teb64.has_value() || target->exit_status.has_value() || target->setup_done
+                || target->suspended || target->executed_instructions || target->executed_blocks
+                || target->pending_status.has_value() || !target->pending_apcs.empty()
+                || !target->callback_stack.empty())
             {
-                throw std::invalid_argument("External preparation requires an inactive unexecuted unsuspended new x64 thread");
+                throw std::invalid_argument(
+                    "External preparation requires an inactive unexecuted unsuspended new x64 thread"
+                );
             }
+
             auto& cpu = vcpu.cpu;
             const auto caller_registers = cpu.save_registers();
             const auto restore_caller = utils::finally([&]() { cpu.restore_registers(caller_registers); });
+
             target->restore(cpu, this->process.gdt_base);
+
             // The preparation is one-shot: a failed setup leaves the thread prepared, so a retry is refused.
             const auto consume_preparation = utils::finally([&]() { target->setup_done = true; });
+
             target->setup_if_necessary(cpu, this->process);
             target->save(cpu);
         });
@@ -1967,21 +2257,29 @@ namespace sogen
     {
         this->with_external_apc_queue([&]() {
             auto* target = get_thread_by_id(this->process, id);
+
             if (!this->process.peb64.value() || this->process.exit_status || this->process.is_wow64_process || !target)
             {
                 throw std::invalid_argument("Kernel APC delivery requires an owned live x64 process/thread");
             }
+
             if (cookie)
             {
-                const auto first =
-                    std::ranges::find_if(target->pending_apcs, [](const pending_apc& apc) { return !apc.external_preparation_started; });
-                if (!target->teb64.has_value() || target->is_terminated() || first == target->pending_apcs.end() ||
-                    first->external_cookie != cookie)
+                const auto first = std::ranges::find_if(target->pending_apcs, [](const pending_apc& apc) {
+                    return !apc.external_preparation_started;
+                });
+
+                if (!target->teb64.has_value() || target->is_terminated() || first == target->pending_apcs.end()
+                    || first->external_cookie != cookie)
                 {
-                    throw std::invalid_argument("Kernel APC pending mark requires a live x64 target and its first owned generation");
+                    throw std::invalid_argument(
+                        "Kernel APC pending mark requires a live x64 target and its first owned generation"
+                    );
                 }
             }
+
             target->kernel_apc_pending_cookie = cookie;
+
             if (cookie)
             {
                 this->vcpu(0).switch_thread = true;
@@ -1990,13 +2288,19 @@ namespace sogen
         });
     }
 
-    void windows_emulator::on_instruction_execution(vcpu_context& vcpu, const uint64_t address, const bool track_sections)
+    void windows_emulator::on_instruction_execution(
+        vcpu_context& vcpu,
+        const uint64_t address,
+        const bool track_sections
+    )
     {
-        if (const auto found = this->instruction_breakpoints_.find(address); found != this->instruction_breakpoints_.end())
+        if (const auto found = this->instruction_breakpoints_.find(address);
+            found != this->instruction_breakpoints_.end())
         {
             this->instruction_breakpoint_hit_ = found->second;
             this->record_stop(stop_reason::breakpoint, "Instruction boundary");
             this->stop();
+
             return;
         }
 
@@ -2011,7 +2315,9 @@ namespace sogen
 
         ++this->executed_instructions_;
         ++this->process.accumulated_thread_cycles;
+
         const auto thread_insts = ++thread.executed_instructions;
+
         if (thread_insts % MAX_INSTRUCTIONS_PER_TIME_SLICE == 0)
         {
             this->yield_thread(vcpu);
@@ -2035,12 +2341,15 @@ namespace sogen
 
     void windows_emulator::track_section_first_execution(const uint64_t address)
     {
-        if (is_within_start_and_length(address, this->last_executed_section_.start, this->last_executed_section_.length))
+        if (is_within_start_and_length(
+                address, this->last_executed_section_.start, this->last_executed_section_.length
+            ))
         {
             return;
         }
 
         auto* mod = this->mod_manager.find_by_address(address);
+
         if (!mod)
         {
             return;
@@ -2054,6 +2363,7 @@ namespace sogen
         for (size_t i = 0; i < mod->sections.size(); ++i)
         {
             auto& section = mod->sections[i];
+
             if (!is_within_start_and_length(address, section.region.start, section.region.length))
             {
                 continue;
@@ -2071,6 +2381,7 @@ namespace sogen
             if (hook_states && i < hook_states->size() && (*hook_states)[i])
             {
                 auto* hook = (*hook_states)[i];
+
                 (*hook_states)[i] = nullptr;
                 this->emu().delete_hook(hook);
             }
@@ -2084,6 +2395,7 @@ namespace sogen
     void windows_emulator::clear_section_first_execution_hooks()
     {
         this->last_executed_section_ = {};
+
         for (const auto& hooks : this->section_first_execution_hooks_ | std::views::values)
         {
             for (auto* hook : hooks)
@@ -2106,12 +2418,14 @@ namespace sogen
         }
 
         const auto& section = mod.sections[section_index];
+
         if (section.first_execute.has_value() || section.region.length == 0)
         {
             return;
         }
 
         auto& hooks = this->section_first_execution_hooks_[mod.image_base];
+
         if (hooks.size() < mod.sections.size())
         {
             hooks.resize(mod.sections.size());
@@ -2122,11 +2436,13 @@ namespace sogen
             return;
         }
 
-        hooks[section_index] = this->emu().hook_memory_range_execution(section.region.start, section.region.length,
-                                                                       [this](cpu_interface&, const uint64_t address) {
-                                                                           const std::scoped_lock lock(this->kernel_lock_);
-                                                                           this->track_section_first_execution(address); //
-                                                                       });
+        hooks[section_index] = this->emu().hook_memory_range_execution(
+            section.region.start, section.region.length, [this](cpu_interface&, const uint64_t address) {
+                const std::scoped_lock lock(this->kernel_lock_);
+
+                this->track_section_first_execution(address); //
+            }
+        );
     }
 
     void windows_emulator::install_section_first_execution_hooks()
@@ -2149,6 +2465,7 @@ namespace sogen
     {
         this->callbacks.on_module_load.add([this](mapped_module& mod) {
             this->last_executed_section_ = {};
+
             for (size_t i = 0; i < mod.sections.size(); ++i)
             {
                 this->install_section_first_execution_hook(mod, i);
@@ -2167,6 +2484,7 @@ namespace sogen
 
         this->callbacks.on_module_unload.add([this](mapped_module& mod) {
             this->last_executed_section_ = {};
+
             if (this->debugger_saw_process_ && this->reports_module_to_debugger(mod))
             {
                 this->report_debug_event({
@@ -2177,6 +2495,7 @@ namespace sogen
             }
 
             const auto hooks = this->section_first_execution_hooks_.extract(mod.image_base);
+
             if (hooks)
             {
                 for (auto* hook : hooks.mapped())
@@ -2202,17 +2521,22 @@ namespace sogen
             throw std::runtime_error("Unsupported Windows guest machine: " + this->emu().get_name());
         }
 
-        this->emu().hook_memory_violation([&](cpu_interface& cpu, const uint64_t address, const size_t size,
-                                              const memory_operation operation, const memory_violation_type type) {
+        this->emu().hook_memory_violation([&](cpu_interface& cpu,
+                                              const uint64_t address,
+                                              const size_t size,
+                                              const memory_operation operation,
+                                              const memory_violation_type type) {
             const std::scoped_lock lock(this->kernel_lock_);
             auto& vcpu = this->vcpu(cpu.index());
             const scoped_dispatch dispatch(*this, vcpu);
             auto* x64 = dynamic_cast<x86_64_cpu*>(&vcpu.cpu);
+
             if (x64 && x64->reg<uint16_t>(x86_register::cs) == 0x33)
             {
                 // loading gs selector only works in 64-bit mode
                 const auto required_gs_base = vcpu.thread().gs_segment->get_base();
                 const auto actual_gs_base = x64->get_segment_base(x86_register::gs);
+
                 if (actual_gs_base != required_gs_base)
                 {
                     x64->set_segment_base(x86_register::gs, required_gs_base);
@@ -2222,6 +2546,7 @@ namespace sogen
 
             const auto region = this->memory.get_region_info(address);
             auto access = memory_permission::exec;
+
             if (operation == memory_operation::read)
             {
                 access = memory_permission::read;
@@ -2230,41 +2555,51 @@ namespace sogen
             {
                 access = memory_permission::write;
             }
-            if (this->memory.resolve_working_set_fault(address, size, vcpu.cpu.read_instruction_pointer(), access, vcpu.thread().id))
+
+            if (this->memory.resolve_working_set_fault(
+                    address, size, vcpu.cpu.read_instruction_pointer(), access, vcpu.thread().id
+                ))
             {
                 return memory_violation_continuation::restart;
             }
+
             // A page that is watched for writes (MEM_WRITE_WATCH) and was accessed for the first time, or written for
             // the first time since it was last asked about.
             if (this->memory.resolve_write_watch_fault(address, size, access))
             {
                 return memory_violation_continuation::restart;
             }
-            if (operation == memory_operation::write && region.permissions.is_copy_on_write() &&
-                this->memory.resolve_image_write(address, size))
+
+            if (operation == memory_operation::write && region.permissions.is_copy_on_write()
+                && this->memory.resolve_image_write(address, size))
             {
                 return memory_violation_continuation::restart;
             }
+
             // A driver that writes to its own variables: its image is in the kernel half, which has a memory manager
             // of its own, and its writable sections are copied on the first write like those of any image. Only ring 0
             // gets this far into the kernel half.
-            if (operation == memory_operation::write && address >= kernel_half_start && x64 &&
-                (x64->reg<uint16_t>(x86_register::cs) & 3) == 0 &&
-                this->kernel_memory.get_region_info(address).permissions.is_copy_on_write() &&
-                this->kernel_memory.resolve_image_write(address, size))
+            if (operation == memory_operation::write && address >= kernel_half_start && x64
+                && (x64->reg<uint16_t>(x86_register::cs) & 3) == 0
+                && this->kernel_memory.get_region_info(address).permissions.is_copy_on_write()
+                && this->kernel_memory.resolve_image_write(address, size))
             {
                 return memory_violation_continuation::restart;
             }
+
             if (const auto guarded_address = this->memory.find_guard_page_violation_address(address, size, operation))
             {
                 this->memory.release_guard_page(*guarded_address);
+
                 switch (vcpu.thread().handle_stack_guard_fault(*guarded_address))
                 {
                 case stack_guard_fault::grown:
                     return memory_violation_continuation::restart;
+
                 case stack_guard_fault::overflow:
                     dispatch_stack_overflow(*this, vcpu, *guarded_address, operation);
                     break;
+
                 case stack_guard_fault::outside_stack:
                     dispatch_guard_page_violation(*this, vcpu, *guarded_address, operation);
                     break;
@@ -2280,22 +2615,29 @@ namespace sogen
                     const auto is_32bit = is_32bit_code_segment(*x64);
                     const uint64_t sp = is_32bit ? x64->reg<uint32_t>(x86_register::esp) : x64->read_stack_pointer();
                     uint64_t return_address = 0;
+
                     if (x64->try_read_memory(sp, &return_address, is_32bit ? sizeof(uint32_t) : sizeof(uint64_t)))
                     {
                         const auto* mod = this->mod_manager.find_by_address(return_address);
-                        this->log.error("Null-pointer call to 0x%llx; caller return address 0x%llx (%s+0x%llx)\n",
-                                        static_cast<unsigned long long>(address), static_cast<unsigned long long>(return_address),
-                                        mod ? mod->name.c_str() : "?",
-                                        static_cast<unsigned long long>(mod ? return_address - mod->image_base : return_address));
+
+                        this->log.error(
+                            "Null-pointer call to 0x%llx; caller return address 0x%llx (%s+0x%llx)\n",
+                            static_cast<unsigned long long>(address),
+                            static_cast<unsigned long long>(return_address),
+                            mod ? mod->name.c_str() : "?",
+                            static_cast<unsigned long long>(mod ? return_address - mod->image_base : return_address)
+                        );
                     }
                 }
 
                 this->callbacks.on_memory_violate(address, size, operation, type);
+
                 if (operation == memory_operation::exec)
                 {
                     // The instruction that faults is the one that could not be fetched, not the jump that led to it.
                     vcpu.thread().current_ip = vcpu.cpu.read_instruction_pointer();
                 }
+
                 dispatch_access_violation(*this, vcpu, address, operation);
             }
 
@@ -2306,11 +2648,14 @@ namespace sogen
         {
             const auto track_sections = !this->uses_section_first_execution_hooks();
             auto* x64 = dynamic_cast<x86_64_emulator*>(this->emu_.get());
+
             this->emu().hook_memory_execution([this, track_sections, x64](cpu_interface& cpu, const uint64_t address) {
                 const std::scoped_lock lock(this->kernel_lock_);
                 auto& vcpu = this->vcpu(cpu.index());
                 const scoped_dispatch dispatch(*this, vcpu);
+
                 this->on_instruction_execution(vcpu, address, track_sections);
+
                 if (x64 && vcpu.thread().steps_on_branches)
                 {
                     remember_branch_step(*this, vcpu.thread(), x64->get_cpu(cpu.index()), address);
@@ -2324,6 +2669,7 @@ namespace sogen
             // hook instead.
             this->emu().hook_basic_block([&](cpu_interface& cpu, const basic_block& block) {
                 const std::scoped_lock lock(this->kernel_lock_);
+
                 this->on_basic_block_execution(this->vcpu(cpu.index()), block); //
             });
         }
@@ -2336,28 +2682,35 @@ namespace sogen
             const std::scoped_lock lock(this->kernel_lock_);
             auto& vcpu = this->vcpu(cpu.index());
             const scoped_dispatch dispatch(*this, vcpu);
+
             this->dispatcher.dispatch(*this, vcpu);
+
             return instruction_hook_continuation::skip_instruction;
         });
 
         if (this->intercept_rdtsc_ || !this->use_native_timestamp_counter_)
         {
-            emu.hook_instruction(arm64_hookable_instructions::read_counter, [&](cpu_interface& cpu, const uint64_t destination) {
-                const std::scoped_lock lock(this->kernel_lock_);
-                auto& vcpu = this->vcpu(cpu.index());
-                const scoped_dispatch dispatch(*this, vcpu);
-                this->callbacks.on_rdtsc();
+            emu.hook_instruction(
+                arm64_hookable_instructions::read_counter, [&](cpu_interface& cpu, const uint64_t destination) {
+                    const std::scoped_lock lock(this->kernel_lock_);
+                    auto& vcpu = this->vcpu(cpu.index());
+                    const scoped_dispatch dispatch(*this, vcpu);
 
-                const auto ticks = this->clock_->timestamp_counter();
-                dynamic_cast<arm64_cpu&>(vcpu.cpu).reg(static_cast<arm64_register>(destination), ticks);
-                return instruction_hook_continuation::skip_instruction;
-            });
+                    this->callbacks.on_rdtsc();
+
+                    const auto ticks = this->clock_->timestamp_counter();
+                    dynamic_cast<arm64_cpu&>(vcpu.cpu).reg(static_cast<arm64_register>(destination), ticks);
+
+                    return instruction_hook_continuation::skip_instruction;
+                }
+            );
         }
 
         emu.hook_interrupt([&](cpu_interface& cpu, const int exception_class) {
             const std::scoped_lock lock(this->kernel_lock_);
             auto& vcpu = this->vcpu(cpu.index());
             const scoped_dispatch dispatch(*this, vcpu);
+
             this->callbacks.on_exception();
 
             switch (static_cast<arm64_exception_class>(exception_class))
@@ -2365,15 +2718,20 @@ namespace sogen
             case arm64_exception_class::undefined_instruction:
                 this->callbacks.on_suspicious_activity("Illegal instruction");
                 dispatch_illegal_instruction_violation(*this, vcpu);
+
                 return;
+
             case arm64_exception_class::breakpoint_instruction:
                 this->handle_arm64_breakpoint(vcpu);
                 return;
+
             case arm64_exception_class::software_step:
                 // The step completed, so it is reported at the next instruction.
                 vcpu.thread().current_ip = vcpu.cpu.read_instruction_pointer();
                 dispatch_single_step(*this, vcpu);
+
                 return;
+
             default:
                 throw std::runtime_error("Unsupported ARM64 guest exception class " + std::to_string(exception_class));
             }
@@ -2391,15 +2749,20 @@ namespace sogen
         case 0xF000:
             this->callbacks.on_suspicious_activity("Breakpoint");
             dispatch_breakpoint(*this, vcpu);
+
             return;
+
         case 0xF001:
             dispatch_exception(*this, vcpu, STATUS_ASSERTION_FAILURE, {});
             return;
+
         case 0xF002: {
             this->callbacks.on_suspicious_activity("DbgPrint");
+
             const auto service = cpu.reg(arm64_register::x16);
-            if (service == BREAKPOINT_PRINT || service == BREAKPOINT_LOAD_SYMBOLS || service == BREAKPOINT_UNLOAD_SYMBOLS ||
-                service == BREAKPOINT_COMMAND_STRING)
+
+            if (service == BREAKPOINT_PRINT || service == BREAKPOINT_LOAD_SYMBOLS
+                || service == BREAKPOINT_UNLOAD_SYMBOLS || service == BREAKPOINT_COMMAND_STRING)
             {
                 // ntdll follows the debug service BRK with BRK #0xF000 for an attached debugger to stop on.
                 cpu.reg(arm64_register::pc, pc + 8);
@@ -2408,19 +2771,25 @@ namespace sogen
             {
                 dispatch_breakpoint(*this, vcpu);
             }
+
             return;
         }
+
         case 0xF003:
             this->callbacks.on_fast_fail(cpu.reg<uint32_t>(arm64_register::w0));
             this->process.mark_exited(*this, STATUS_FAIL_FAST_EXCEPTION);
             this->stop();
+
             return;
+
         case 0xF004:
             dispatch_integer_division_by_zero(*this, vcpu);
             return;
+
         default:
             this->callbacks.on_suspicious_activity("Illegal instruction");
             dispatch_illegal_instruction_violation(*this, vcpu);
+
             return;
         }
     }
@@ -2440,6 +2809,7 @@ namespace sogen
             case 0x2D:
             case 0x2E:
                 return true;
+
             default:
                 return false;
             }
@@ -2469,27 +2839,33 @@ namespace sogen
             {
                 return x87 && stack_fault ? stack_check : invalid_operation;
             }
+
             if ((unmasked & 0x04) != 0)
             {
                 return divide_by_zero;
             }
+
             if ((unmasked & 0x02) != 0)
             {
                 // For SSE, Windows reports a denormal operand as an invalid operation.
                 return x87 ? denormal_operand : invalid_operation;
             }
+
             if ((unmasked & 0x08) != 0)
             {
                 return overflow;
             }
+
             if ((unmasked & 0x10) != 0)
             {
                 return underflow;
             }
+
             if ((unmasked & 0x20) != 0)
             {
                 return inexact_result;
             }
+
             return STATUS_FLOAT_MULTIPLE_TRAPS;
         }
 
@@ -2499,6 +2875,7 @@ namespace sogen
         {
             std::array<uint8_t, 8> bytes{};
             size_t size = bytes.size();
+
             while (size > 0 && !memory.try_read_memory(address, bytes.data(), size))
             {
                 --size;
@@ -2506,15 +2883,20 @@ namespace sogen
 
             // 66 0F 38 82 /r, with a REX prefix between the operand size prefix and the opcode at most.
             size_t index = 0;
+
             if (index < size && bytes[index] == 0x66)
             {
                 ++index;
+
                 if (index < size && (bytes[index] & 0xF0) == 0x40)
                 {
                     ++index;
                 }
-                return index + 3 <= size && bytes[index] == 0x0F && bytes[index + 1] == 0x38 && bytes[index + 2] == 0x82;
+
+                return index + 3 <= size && bytes[index] == 0x0F && bytes[index + 1] == 0x38
+                    && bytes[index + 2] == 0x82;
             }
+
             return false;
         }
 
@@ -2523,11 +2905,13 @@ namespace sogen
     bool windows_emulator::answer_cpuid(vcpu_context& vcpu, const uint32_t leaf, const uint32_t subleaf)
     {
         auto& cpu = vcpu.x64_cpu();
+
         const auto answer = [&](const uint32_t eax, const uint32_t ebx, const uint32_t ecx, const uint32_t edx) {
             cpu.reg<uint32_t>(x86_register::eax, eax);
             cpu.reg<uint32_t>(x86_register::ebx, ebx);
             cpu.reg<uint32_t>(x86_register::ecx, ecx);
             cpu.reg<uint32_t>(x86_register::edx, edx);
+
             return true;
         };
 
@@ -2542,6 +2926,7 @@ namespace sogen
                 .processor_count = this->processor_count_,
                 .hypervisor = this->hypervisor_present_,
             });
+
             return answer(result.eax, result.ebx, result.ecx, result.edx);
         }
 
@@ -2568,6 +2953,7 @@ namespace sogen
                 cpu.reg<uint32_t>(x86_register::eax, 0xD);
                 cpu.reg<uint32_t>(x86_register::ecx, 0);
             }
+
             return false;
         }
 
@@ -2585,14 +2971,18 @@ namespace sogen
         return false;
     }
 
-    emulator_hook* windows_emulator::hook_timestamp_counter(x86_64_emulator& emu, const x86_hookable_instructions instruction,
-                                                            const emulator_callbacks::opt_func<void()>& observer)
+    emulator_hook* windows_emulator::hook_timestamp_counter(
+        x86_64_emulator& emu,
+        const x86_hookable_instructions instruction,
+        const emulator_callbacks::opt_func<void()>& observer
+    )
     {
         return emu.hook_instruction(instruction, [this, instruction, &observer](cpu_interface& cpu, uint64_t) {
             const std::scoped_lock lock(this->kernel_lock_);
             auto& vcpu = this->vcpu(cpu.index());
             const scoped_dispatch dispatch(*this, vcpu);
             auto& acting = vcpu.x64_cpu();
+
             observer();
 
             if (this->use_native_timestamp_counter_)
@@ -2617,13 +3007,17 @@ namespace sogen
     void windows_emulator::update_timestamp_counter_hooks()
     {
         auto* emu = dynamic_cast<x86_64_emulator*>(this->emu_.get());
+
         if (!emu)
         {
             return;
         }
 
-        const bool observed = static_cast<bool>(this->callbacks.on_rdtsc) || static_cast<bool>(this->callbacks.on_rdtscp);
+        const bool observed = static_cast<bool>(this->callbacks.on_rdtsc)
+            || static_cast<bool>(this->callbacks.on_rdtscp);
+
         const bool wanted = !this->use_native_timestamp_counter_ || (this->intercept_rdtsc_ && observed);
+
         if (wanted == (this->rdtsc_hook_ != nullptr))
         {
             return;
@@ -2633,11 +3027,17 @@ namespace sogen
         {
             emu->delete_hook(std::exchange(this->rdtscp_hook_, nullptr));
             emu->delete_hook(std::exchange(this->rdtsc_hook_, nullptr));
+
             return;
         }
 
-        this->rdtscp_hook_ = this->hook_timestamp_counter(*emu, x86_hookable_instructions::rdtscp, this->callbacks.on_rdtscp);
-        this->rdtsc_hook_ = this->hook_timestamp_counter(*emu, x86_hookable_instructions::rdtsc, this->callbacks.on_rdtsc);
+        this->rdtscp_hook_ = this->hook_timestamp_counter(
+            *emu, x86_hookable_instructions::rdtscp, this->callbacks.on_rdtscp
+        );
+
+        this->rdtsc_hook_ = this->hook_timestamp_counter(
+            *emu, x86_hookable_instructions::rdtsc, this->callbacks.on_rdtsc
+        );
     }
 
     void windows_emulator::setup_x64_hooks(x86_64_emulator& emu)
@@ -2652,13 +3052,17 @@ namespace sogen
             // can remember an instruction itself, so this is decided before it runs.
             auto* thread = vcpu.active_thread;
             const auto syscall_address = vcpu.cpu.read_instruction_pointer();
-            const auto step_ended_before_call = thread && thread->next_branch_step && thread->next_branch_step->address != syscall_address;
+
+            const auto step_ended_before_call = thread && thread->next_branch_step
+                && thread->next_branch_step->address != syscall_address;
 
             this->dispatcher.dispatch(*this, vcpu);
 
             if (step_ended_before_call && vcpu.active_thread == thread)
             {
-                const auto resume_address = vcpu.cpu.read_instruction_pointer() + this->abi().syscall_abi().syscall_instruction_size();
+                const auto resume_address = vcpu.cpu.read_instruction_pointer()
+                    + this->abi().syscall_abi().syscall_instruction_size();
+
                 remember_branch_step(*this, *thread, vcpu.x64_cpu(), resume_address);
             }
 
@@ -2673,7 +3077,9 @@ namespace sogen
 
             const auto leaf = acting.reg<uint32_t>(x86_register::eax);
             const auto subleaf = acting.reg<uint32_t>(x86_register::ecx);
+
             this->callbacks.on_cpuid(leaf, subleaf);
+
             return this->answer_cpuid(vcpu, leaf, subleaf) ? instruction_hook_continuation::skip_instruction
                                                            : instruction_hook_continuation::run_instruction;
         });
@@ -2709,26 +3115,32 @@ namespace sogen
                 const auto index = acting.reg<uint32_t>(x86_register::ecx);
                 const auto msr = describe(vcpu, index);
                 auto value = msr.value;
+
                 switch (msr.kind)
                 {
                 case cpu_profile::msr_kind::translator:
                     return instruction_hook_continuation::run_instruction;
+
                 case cpu_profile::msr_kind::read_write:
                     if (const auto written = this->written_msrs_.find({vcpu.current_processor(), index});
                         written != this->written_msrs_.end())
                     {
                         value = written->second;
                     }
+
                     break;
+
                 case cpu_profile::msr_kind::read_only:
                 case cpu_profile::msr_kind::counter:
                     break;
+
                 default:
                     return instruction_hook_continuation::general_protection_fault;
                 }
 
                 acting.reg(x86_register::rax, value & 0xFFFFFFFF);
                 acting.reg(x86_register::rdx, value >> 32);
+
                 return instruction_hook_continuation::skip_instruction;
             });
 
@@ -2739,17 +3151,22 @@ namespace sogen
                 auto& acting = vcpu.x64_cpu();
 
                 const auto index = acting.reg<uint32_t>(x86_register::ecx);
+
                 switch (describe(vcpu, index).kind)
                 {
                 case cpu_profile::msr_kind::translator:
                     return instruction_hook_continuation::run_instruction;
+
                 case cpu_profile::msr_kind::read_write:
-                    this->written_msrs_[{vcpu.current_processor(), index}] =
-                        (acting.reg(x86_register::rdx) << 32) | (acting.reg(x86_register::rax) & 0xFFFFFFFF);
+                    this->written_msrs_[{vcpu.current_processor(), index}] = (acting.reg(x86_register::rdx) << 32)
+                        | (acting.reg(x86_register::rax) & 0xFFFFFFFF);
+
                     return instruction_hook_continuation::skip_instruction;
+
                 case cpu_profile::msr_kind::write_only:
                 case cpu_profile::msr_kind::counter:
                     return instruction_hook_continuation::skip_instruction;
+
                 default:
                     return instruction_hook_continuation::general_protection_fault;
                 }
@@ -2761,9 +3178,12 @@ namespace sogen
             const std::scoped_lock lock(this->kernel_lock_);
             auto& vcpu = this->vcpu(cpu.index());
             auto& acting = vcpu.x64_cpu();
-            if ((acting.reg<uint16_t>(x86_register::cs) & 3) == 3 && acting.has_emulated_processor() &&
-                is_unimplemented_supervisor_instruction(
-                    this->memory, this->uses_instruction_precision() ? vcpu.thread().current_ip : acting.read_instruction_pointer()))
+
+            if ((acting.reg<uint16_t>(x86_register::cs) & 3) == 3 && acting.has_emulated_processor()
+                && is_unimplemented_supervisor_instruction(
+                    this->memory,
+                    this->uses_instruction_precision() ? vcpu.thread().current_ip : acting.read_instruction_pointer()
+                ))
             {
                 // The processor has the instruction and keeps it to ring 0: a general protection fault, which Windows
                 // reports as an access violation when the instruction is not one it knows as privileged.
@@ -2773,6 +3193,7 @@ namespace sogen
 
             // TODO: Unify icicle & unicorn handling
             dispatch_illegal_instruction_violation(*this, vcpu);
+
             return instruction_hook_continuation::skip_instruction; //
         });
 
@@ -2781,7 +3202,9 @@ namespace sogen
             auto& vcpu = this->vcpu(cpu.index());
             const scoped_dispatch dispatch(*this, vcpu);
             auto& acting = vcpu.x64_cpu();
+
             this->callbacks.on_exception();
+
             const auto eflags = acting.reg<uint32_t>(x86_register::eflags);
             const auto software = (raw_interrupt & software_interrupt_flag) != 0;
             const auto interrupt = raw_interrupt & interrupt_vector_mask;
@@ -2795,8 +3218,10 @@ namespace sogen
                 {
                     const auto next = acting.read_instruction_pointer();
                     std::array<uint8_t, 2> bytes{};
-                    const auto two_bytes = this->memory.try_read_memory(next - 2, bytes.data(), bytes.size()) && bytes[0] == 0xCD &&
-                                           bytes[1] == static_cast<uint8_t>(interrupt);
+
+                    const auto two_bytes = this->memory.try_read_memory(next - 2, bytes.data(), bytes.size())
+                        && bytes[0] == 0xCD && bytes[1] == static_cast<uint8_t>(interrupt);
+
                     acting.reg(x86_register::rip, next - (two_bytes ? 2 : 1));
                 }
 
@@ -2806,11 +3231,13 @@ namespace sogen
                 {
                     std::array<uint8_t, 2> bytes{};
                     const auto at = acting.read_instruction_pointer();
-                    if (this->memory.try_read_memory(at, bytes.data(), bytes.size()) && bytes[0] == 0xCD &&
-                        bytes[1] == static_cast<uint8_t>(interrupt))
+
+                    if (this->memory.try_read_memory(at, bytes.data(), bytes.size()) && bytes[0] == 0xCD
+                        && bytes[1] == static_cast<uint8_t>(interrupt))
                     {
                         acting.reg(x86_register::rip, at + 2);
                     }
+
                     return;
                 }
 
@@ -2818,7 +3245,11 @@ namespace sogen
                 if (!has_user_interrupt_gate(interrupt))
                 {
                     this->callbacks.on_suspicious_activity("Interrupt without a user-mode gate");
-                    dispatch_access_violation(*this, vcpu, std::numeric_limits<uint64_t>::max(), memory_operation::read);
+
+                    dispatch_access_violation(
+                        *this, vcpu, std::numeric_limits<uint64_t>::max(), memory_operation::read
+                    );
+
                     return;
                 }
             }
@@ -2835,11 +3266,14 @@ namespace sogen
                 {
                     dispatch_integer_division_by_zero(*this, vcpu);
                 }
+
                 return;
+
             case 14: {
                 // A page fault on an address in the kernel half. The error code tells a write and a fetch from a read.
                 const auto address = acting.reg(x86_register::cr2);
                 auto operation = memory_operation::read;
+
                 if ((error_code & 0x10) != 0)
                 {
                     operation = memory_operation::exec;
@@ -2849,40 +3283,55 @@ namespace sogen
                 {
                     operation = memory_operation::write;
                 }
+
                 dispatch_access_violation(*this, vcpu, address, operation);
+
                 return;
             }
+
             case 4:
                 dispatch_exception(*this, vcpu, STATUS_INTEGER_OVERFLOW, {});
                 return;
+
             case 5:
                 dispatch_exception(*this, vcpu, STATUS_ARRAY_BOUNDS_EXCEEDED, {});
                 return;
+
             case 12:
                 dispatch_access_violation(*this, vcpu, std::numeric_limits<uint64_t>::max(), memory_operation::read);
                 return;
+
             case 17:
                 dispatch_exception(*this, vcpu, STATUS_DATATYPE_MISALIGNMENT, {});
                 return;
+
             case 16: {
                 // An x87 exception the program unmasked, raised by the x87 instruction that came after it.
                 const auto status_word = acting.reg<uint16_t>(x86_register::fpsw);
                 const auto control_word = acting.reg<uint16_t>(x86_register::fpcw);
                 const auto unmasked = static_cast<uint32_t>(status_word & ~control_word & 0x3F);
+
                 dispatch_exception(*this, vcpu, floating_point_status(unmasked, true, (status_word & 0x40) != 0), {0});
+
                 return;
             }
+
             case 19: {
                 // An SSE exception the program unmasked. The second parameter is MXCSR.
                 const auto mxcsr = acting.reg<uint32_t>(x86_register::mxcsr);
                 const auto unmasked = mxcsr & ~(mxcsr >> 7) & 0x3F;
+
                 dispatch_exception(*this, vcpu, floating_point_status(unmasked, false, false), {0, mxcsr});
+
                 return;
             }
+
             case 0x2C:
                 this->callbacks.on_suspicious_activity("Assertion");
                 dispatch_exception(*this, vcpu, STATUS_ASSERTION_FAILURE, {});
+
                 return;
+
             case 0x2E: {
                 // The legacy system call gate. The dispatcher sees the thread as at a SYSCALL instruction, which is
                 // as long as INT 2E, and the backend steps over a SYSCALL once it is handled.
@@ -2890,10 +3339,13 @@ namespace sogen
                 {
                     acting.reg(x86_register::rip, vcpu.thread().current_ip);
                 }
+
                 this->dispatcher.dispatch(*this, vcpu);
                 acting.reg(x86_register::rip, vcpu.x64_cpu().read_instruction_pointer() + 2);
+
                 return;
             }
+
             case 1:
                 if (continue_branch_step(*this, vcpu))
                 {
@@ -2907,38 +3359,50 @@ namespace sogen
 
                 this->callbacks.on_suspicious_activity("Singlestep");
                 dispatch_single_step(*this, vcpu, (eflags & cpu_context::eflags_trap) != 0);
+
                 return;
+
             case 3:
                 this->callbacks.on_suspicious_activity("Breakpoint");
                 dispatch_breakpoint(*this, vcpu);
+
                 return;
+
             case 6:
                 this->callbacks.on_suspicious_activity("Illegal instruction");
                 dispatch_illegal_instruction_violation(*this, vcpu);
+
                 return;
+
             case 13:
                 this->callbacks.on_suspicious_activity("General protection fault");
                 dispatch_general_protection_fault(*this, vcpu);
+
                 return;
+
             case 41:
                 this->callbacks.on_fast_fail(acting.reg<uint32_t>(x86_register::ecx));
                 this->terminate_current_process(vcpu, STATUS_FAIL_FAST_EXCEPTION);
+
                 return;
+
             case 45:
                 this->callbacks.on_suspicious_activity("DbgPrint");
+
                 {
                     const auto cs_selector = acting.reg<uint16_t>(x86_register::cs);
                     const auto bitness = segment_utils::get_segment_bitness(acting, cs_selector);
                     const auto service = acting.reg<uint32_t>(x86_register::eax);
 
-                    if (bitness && *bitness == segment_utils::segment_bitness::bit64 &&
-                        (service == BREAKPOINT_PRINT || service == BREAKPOINT_LOAD_SYMBOLS || service == BREAKPOINT_UNLOAD_SYMBOLS ||
-                         service == BREAKPOINT_COMMAND_STRING))
+                    if (bitness && *bitness == segment_utils::segment_bitness::bit64
+                        && (service == BREAKPOINT_PRINT || service == BREAKPOINT_LOAD_SYMBOLS
+                            || service == BREAKPOINT_UNLOAD_SYMBOLS || service == BREAKPOINT_COMMAND_STRING))
                     {
                         // The debug service returns past the instruction and the byte that follows it.
                         const auto ip = this->uses_instruction_precision() //
-                                            ? vcpu.thread().current_ip
-                                            : acting.read_instruction_pointer();
+                            ? vcpu.thread().current_ip
+                            : acting.read_instruction_pointer();
+
                         acting.reg(x86_register::rip, ip + 3);
                     }
                     else
@@ -2946,7 +3410,9 @@ namespace sogen
                         dispatch_breakpoint(*this, vcpu);
                     }
                 }
+
                 return;
+
             default:
                 if (this->callbacks.on_generic_activity)
                 {
@@ -2978,6 +3444,7 @@ namespace sogen
     {
         this->debugger_.attach();
         this->process.peb64.field<BOOLEAN>(offsetof(PEB64, BeingDebugged)).write(TRUE);
+
         if (this->process.peb32)
         {
             this->process.peb32->field<BOOLEAN>(offsetof(PEB32, BeingDebugged)).write(TRUE);
@@ -2988,6 +3455,7 @@ namespace sogen
     {
         auto& vcpu = this->vcpu(0);
         const syscall_context context{.win_emu = *this, .emu = vcpu.cpu, .vcpu = vcpu, .proc = this->process};
+
         return NT_SUCCESS(syscalls::handle_NtClose(context, h));
     }
 
@@ -2995,11 +3463,13 @@ namespace sogen
     {
         this->debugger_.run_on_emulation_thread(*this, [this] {
             this->process.peb64.field<BOOLEAN>(offsetof(PEB64, BeingDebugged)).write(FALSE);
+
             if (this->process.peb32)
             {
                 this->process.peb32->field<BOOLEAN>(offsetof(PEB32, BeingDebugged)).write(FALSE);
             }
         });
+
         this->debugger_.detach();
     }
 
@@ -3013,6 +3483,7 @@ namespace sogen
         {
             const std::scoped_lock lock(this->kernel_lock_);
             auto& vcpu = this->vcpu(0);
+
             if (vcpu.cpu.is_stop_thread_safe())
             {
                 vcpu.switch_thread = true;
@@ -3044,6 +3515,7 @@ namespace sogen
         }
 
         const std::scoped_lock lock(this->kernel_lock_);
+
         this->debugger_saw_process_ = true;
 
         const auto thread_id = this->process.first_thread_id;
@@ -3051,6 +3523,7 @@ namespace sogen
         // The debugger reads and writes the initial thread's registers at these events, so it has to be on the vCPU
         // already, as for its first time slice.
         auto& vcpu = this->vcpu(0);
+
         if (!vcpu.active_thread)
         {
             for (auto& thread : this->process.threads | std::views::values)
@@ -3062,7 +3535,9 @@ namespace sogen
                 }
             }
         }
+
         const auto* executable = this->mod_manager.executable;
+
         this->report_debug_event({
             .kind = process_debug_event_kind::create_process,
             .thread_id = thread_id,
@@ -3095,28 +3570,38 @@ namespace sogen
         this->start_with_policy(count, true);
     }
 
-    void windows_emulator::inherit_primary_token(const primary_token_snapshot& parent, const uint32_t parent_process,
-                                                 const uint64_t token_id)
+    void windows_emulator::inherit_primary_token(
+        const primary_token_snapshot& parent,
+        const uint32_t parent_process,
+        const uint64_t token_id
+    )
     {
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("Token inheritance requires a stopped executor");
         }
+
         const auto owner = utils::finally([&] { this->executing_ = false; });
         std::unique_lock lock(this->kernel_lock_);
-        if (this->vcpu_count_ != 1 || this->get_executed_instructions() || !this->process.peb64.value() || this->process.primary_token ||
-            this->process.is_wow64_process)
+
+        if (this->vcpu_count_ != 1 || this->get_executed_instructions() || !this->process.peb64.value()
+            || this->process.primary_token || this->process.is_wow64_process)
         {
             throw std::invalid_argument("Token inheritance requires an unexecuted initialized single-vCPU x64 child");
         }
+
         auto profile = parent.inherit(parent_process, this->process.process_id, token_id);
         auto sid = profile.user_sid();
+
         this->process.primary_token.emplace(std::move(profile));
         this->process.sid = std::move(sid);
+
         for (auto& [index, thread] : this->process.threads)
         {
             (void)index;
+
             if (thread.teb64)
             {
                 thread.teb64->access([](auto& teb) { teb.IsImpersonating = 0; });
@@ -3127,62 +3612,82 @@ namespace sogen
     windows_emulator::idle_wakeup windows_emulator::next_idle_wakeup()
     {
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("Idle wakeup query requires a stopped executor");
         }
+
         const auto owner = utils::finally([&] { this->executing_ = false; });
-        if (this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->process.is_wow64_process || !this->configured_clock())
+
+        if (this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->process.is_wow64_process
+            || !this->configured_clock())
         {
             throw std::invalid_argument("Idle wakeup query requires a paused precise single-vCPU x64 clock owner");
         }
+
         std::unique_lock lock(this->kernel_lock_);
         idle_wakeup result{};
+
         result.unknown_host_input = has_pending_host_wait(*this);
+
         const auto now = this->configured_clock()->elapsed_100ns();
         constexpr auto maximum = static_cast<uint64_t>(INT64_MAX / 100);
+
         const auto consider = [&](const std::optional<utils::clock::steady_time_point>& due) {
-            if (!due || *due == utils::clock::steady_time_point::max() || *due == utils::clock::steady_time_point::min())
+            if (!due || *due == utils::clock::steady_time_point::max()
+                || *due == utils::clock::steady_time_point::min())
             {
                 return;
             }
+
             const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(due->time_since_epoch()).count();
+
             if (ns < 0 || now >= maximum || static_cast<uint64_t>(ns / 100) >= maximum)
             {
                 throw std::overflow_error("Idle wakeup exceeds the execution clock range");
             }
+
             const auto wake = std::max(now + 1, static_cast<uint64_t>(ns / 100) + 1);
+
             if (!result.deadline_100ns || wake < *result.deadline_100ns)
             {
                 result.deadline_100ns = wake;
             }
         };
+
         for (const auto& thread : this->process.threads | std::views::values)
         {
             if (thread.is_terminated() || thread.suspended)
             {
                 continue;
             }
+
             consider(thread.await_time);
+
             if (thread.await_io_completion)
             {
                 consider(thread.await_io_completion->timeout);
             }
+
             for (const auto& timer : thread.user_timers | std::views::values)
             {
                 consider(timer.due_time);
             }
         }
+
         return result;
     }
 
     void windows_emulator::start_with_policy(size_t count, const bool yield_when_idle)
     {
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("Emulator execution is already active");
         }
+
         const auto execution_owner = utils::finally([&] {
             this->yield_when_idle_ = false;
             this->executing_ = false;
@@ -3194,31 +3699,39 @@ namespace sogen
 
         if (yield_when_idle)
         {
-            if (count == 0 || this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->process.is_wow64_process)
+            if (count == 0 || this->vcpu_count_ != 1 || !this->uses_instruction_precision()
+                || this->process.is_wow64_process)
             {
-                throw std::invalid_argument("start_until_idle requires a positive instruction budget and a single precise x64 vCPU");
+                throw std::invalid_argument(
+                    "start_until_idle requires a positive instruction budget and a single precise x64 vCPU"
+                );
             }
+
             if (count > std::numeric_limits<uint64_t>::max() - this->executed_instructions_)
             {
                 throw std::overflow_error("Instruction budget exceeds the execution counter");
             }
         }
+
         this->yield_when_idle_ = yield_when_idle;
 
         {
             // A failed preparation already changed the wait state. Never resume
             // guest instructions or recursively enter an in-progress preparation.
             std::unique_lock lock(this->kernel_lock_, std::defer_lock);
+
             if (!this->kernel_lock_.is_held_by_current_thread())
             {
                 lock.lock();
             }
+
             for (const auto& [index, thread] : this->process.threads)
             {
                 (void)index;
                 check_external_apc_resume(thread);
             }
         }
+
         this->should_stop = false;
         this->last_stop_reason_ = stop_reason::none;
         this->last_stop_detail_.clear();
@@ -3238,7 +3751,9 @@ namespace sogen
         });
 
         this->debugger_.begin_emulation();
+
         const auto end_debugger_emulation = utils::finally([this] { this->debugger_.end_emulation(); });
+
         this->report_debugger_process_start();
 
         if (count > 0 && this->vcpu_count_ > 1)
@@ -3250,7 +3765,13 @@ namespace sogen
         const auto start_instructions = this->executed_instructions_;
         const auto target_instructions = start_instructions + count;
 
-        kusd_clock interrupt_clock{this->process.kusd, this->uses_instruction_precision(), this->use_relative_time_, this->emu()};
+        kusd_clock interrupt_clock{
+            this->process.kusd,
+            this->uses_instruction_precision(),
+            this->use_relative_time_,
+            this->emu(),
+        };
+
         std::thread interrupt_thread{};
         std::vector<std::thread> workers{};
         std::atomic<uint32_t> active_workers{0};
@@ -3278,14 +3799,19 @@ namespace sogen
             }
         });
 
-        const bool preempt_vcpus = !this->uses_instruction_precision() && this->emu().get_guest_cpu(0).is_stop_thread_safe();
+        const bool preempt_vcpus = !this->uses_instruction_precision()
+            && this->emu().get_guest_cpu(0).is_stop_thread_safe();
+
         if (preempt_vcpus)
         {
-            // Between its preemptions the interrupt thread also rewrites a plain KUSD at every clock interval (kusd_clock). The
-            // interval is the timer resolution, read under the lock before the first wait and at each preemption.
+            // Between its preemptions the interrupt thread also rewrites a plain KUSD at every clock interval
+            // (kusd_clock). The interval is the timer resolution, read under the lock before the first wait and at each
+            // preemption.
             interrupt_thread = std::thread([&] {
                 constexpr auto preemption_period = std::chrono::milliseconds(20);
+
                 auto next_preemption = std::chrono::steady_clock::now() + preemption_period;
+
                 ULONG clock_interval = [this] {
                     const std::scoped_lock kernel_lock(this->kernel_lock_);
                     return this->process.current_timer_resolution();
@@ -3312,7 +3838,9 @@ namespace sogen
                     // lands either fully before the consume (plain early switch) or fully inside the
                     // running quantum (ordinary preemption), never split across it.
                     const std::scoped_lock kernel_lock(this->kernel_lock_);
+
                     clock_interval = this->process.current_timer_resolution();
+
                     for (uint32_t i = 0; i < this->vcpu_count_; ++i)
                     {
                         auto& v = this->vcpu(i);
@@ -3326,6 +3854,7 @@ namespace sogen
         if (this->vcpu_count_ > 1)
         {
             this->ui_backend_->pump_events();
+
             // One worker thread per vCPU; this thread pumps UI events until the run ends.
             active_workers = this->vcpu_count_;
             workers.reserve(this->vcpu_count_);
@@ -3355,11 +3884,13 @@ namespace sogen
 
             this->dump_exception_trace();
             this->dump_lock_profile();
+
             return;
         }
 
         auto& vcpu = this->vcpu(0);
         vcpu.runner = std::this_thread::get_id();
+
         const auto clear_runner = utils::finally([&vcpu] { vcpu.runner = std::thread::id{}; });
 
         std::unique_lock lock(this->kernel_lock_);
@@ -3418,12 +3949,14 @@ namespace sogen
         // window right now there is nowhere to deliver to, so skip without dropping the registration.
         const auto target = explicit_target != 0 ? explicit_target : this->process.foreground_window;
         auto* raw_win = this->process.windows.get(target);
+
         if (!raw_win)
         {
             return;
         }
 
         auto* thread = get_thread_by_id(this->process, raw_win->thread_id);
+
         if (!thread)
         {
             return;
@@ -3432,33 +3965,48 @@ namespace sogen
         thread->post_raw_input(*this, target, this->process.next_raw_input_token++, payload);
     }
 
-    void windows_emulator::deliver_raw_mouse_input(const int32_t dx, const int32_t dy, const uint16_t button_flags,
-                                                   const uint16_t button_data)
+    void windows_emulator::deliver_raw_mouse_input(
+        const int32_t dx,
+        const int32_t dy,
+        const uint16_t button_flags,
+        const uint16_t button_data
+    )
     {
         const auto* mouse = this->process.raw_mouse_registration();
-        this->deliver_raw_input({.keyboard = false, .dx = dx, .dy = dy, .mouse_buttons = button_flags, .mouse_button_data = button_data},
-                                mouse ? mouse->target : hwnd{});
+
+        this->deliver_raw_input(
+            {.keyboard = false, .dx = dx, .dy = dy, .mouse_buttons = button_flags, .mouse_button_data = button_data},
+            mouse ? mouse->target : hwnd{}
+        );
     }
 
-    void windows_emulator::deliver_raw_keyboard_input(const uint16_t vkey, const uint16_t scan_code, const uint32_t message,
-                                                      const bool extended)
+    void windows_emulator::deliver_raw_keyboard_input(
+        const uint16_t vkey,
+        const uint16_t scan_code,
+        const uint32_t message,
+        const bool extended
+    )
     {
         const auto* keyboard = this->process.raw_keyboard_registration();
-        this->deliver_raw_input({.keyboard = true, .vkey = vkey, .scan_code = scan_code, .key_message = message, .key_extended = extended},
-                                keyboard ? keyboard->target : hwnd{});
+
+        this->deliver_raw_input(
+            {.keyboard = true, .vkey = vkey, .scan_code = scan_code, .key_message = message, .key_extended = extended},
+            keyboard ? keyboard->target : hwnd{}
+        );
     }
 
     void windows_emulator::set_foreground_window(const hwnd window, const bool update_focus)
     {
-        // A later foreground change removes or undoes the host's pending activation (win32kfull's xxxLocalActivateWindow
-        // and xxxSetForegroundWindow2). That activation already took the foreground from the current foreground window
-        // there, so naming that window again is such a change too.
+        // A later foreground change removes or undoes the host's pending activation (win32kfull's
+        // xxxLocalActivateWindow and xxxSetForegroundWindow2). That activation already took the foreground from the
+        // current foreground window there, so naming that window again is such a change too.
         if (window != 0)
         {
             this->cancel_input_activations();
         }
 
         const auto previous = this->process.foreground_window;
+
         if (previous == window)
         {
             return;
@@ -3478,7 +4026,8 @@ namespace sogen
 
         if (previous_window)
         {
-            if (auto* owner = get_thread_by_id(this->process, previous_window->thread_id); owner && owner->active_window == previous)
+            if (auto* owner = get_thread_by_id(this->process, previous_window->thread_id);
+                owner && owner->active_window == previous)
             {
                 owner->set_active_window(0, update_focus);
             }
@@ -3498,6 +4047,7 @@ namespace sogen
         // foreground window, and code that needs a valid HWND (e.g. DirectSound's SetCooperativeLevel,
         // which Miles feeds from GetForegroundWindow) breaks on a null one.
         const auto foreground = window != 0 ? window : this->process.default_desktop_window_handle.bits;
+
         this->process.user_handles.get_server_info().access([&](USER_SERVERINFO& server_info) {
             server_info.foregroundWindow = foreground; //
         });
@@ -3509,6 +4059,7 @@ namespace sogen
     {
         const auto window = std::exchange(thread.pending_input_activation, hwnd{});
         const auto* win = this->process.windows.get(window);
+
         if (!win || win->thread_id != thread.id)
         {
             return;
@@ -3535,6 +4086,7 @@ namespace sogen
     void windows_emulator::handle_ui_event(const ui_event& event)
     {
         const std::scoped_lock lock(this->kernel_lock_);
+
         this->handle_ui_event_locked(event);
     }
 
@@ -3556,6 +4108,7 @@ namespace sogen
         }
 
         std::vector<uint64_t> hooks{};
+
         if (hook_id != 0)
         {
             for (auto& thread : this->process.threads | std::views::values)
@@ -3591,21 +4144,27 @@ namespace sogen
         }
 
         auto [screen_x, screen_y] = std::pair{this->process.cursor_x, this->process.cursor_y};
+
         if (is_pointer_message(event.message) && !is_mouse_wheel_message(event.message))
         {
             std::tie(screen_x, screen_y) = this->cursor_after_pointer_event(event);
         }
 
         const auto now = this->clock().steady_now();
-        pending.push_back(process_context::low_level_input{
-            .id = this->process.next_low_level_input_id++,
-            .event = event,
-            .screen_x = screen_x,
-            .screen_y = screen_y,
-            .time = static_cast<DWORD>(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()),
-            .hooks = std::move(hooks),
-            .waiting_since = now,
-        });
+
+        pending.push_back(
+            process_context::low_level_input{
+                .id = this->process.next_low_level_input_id++,
+                .event = event,
+                .screen_x = screen_x,
+                .screen_y = screen_y,
+                .time = static_cast<DWORD>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()
+                ),
+                .hooks = std::move(hooks),
+                .waiting_since = now,
+            }
+        );
 
         if (auto* owner = this->drain_low_level_input())
         {
@@ -3643,10 +4202,12 @@ namespace sogen
 
         auto& pending = this->process.pending_low_level_input;
         const auto now = this->clock().steady_now();
+
         while (!pending.empty())
         {
             auto& front = pending.front();
             const auto timed_out = now - front.waiting_since > low_level_hooks_timeout;
+
             if (front.in_progress && !timed_out)
             {
                 return nullptr;
@@ -3660,10 +4221,14 @@ namespace sogen
             if (timed_out && !front.hooks.empty())
             {
                 const auto stalled = front.hooks.front();
+
                 for (auto& thread : this->process.threads | std::views::values)
                 {
-                    if (std::erase_if(thread.low_level_hooks,
-                                      [stalled](const user_low_level_hook& hook) { return hook.handle == stalled; }) != 0)
+                    if (std::erase_if(
+                            thread.low_level_hooks,
+                            [stalled](const user_low_level_hook& hook) { return hook.handle == stalled; }
+                        )
+                        != 0)
                     {
                         std::erase(thread.running_low_level_inputs, front.id);
                     }
@@ -3672,14 +4237,17 @@ namespace sogen
                 front.hooks.erase(front.hooks.begin());
                 front.in_progress = false;
                 front.waiting_since = now;
+
                 continue;
             }
 
             if (front.hooks.empty())
             {
                 const auto event = front.event;
+
                 pending.erase(pending.begin());
                 this->deliver_ui_event(event);
+
                 if (!pending.empty())
                 {
                     pending.front().waiting_since = now;
@@ -3695,8 +4263,8 @@ namespace sogen
         return nullptr;
     }
 
-    std::optional<std::pair<process_context::low_level_input, user_low_level_hook>> windows_emulator::begin_low_level_hook(
-        emulator_thread& thread)
+    std::optional<std::pair<process_context::low_level_input, user_low_level_hook>> windows_emulator::
+        begin_low_level_hook(emulator_thread& thread)
     {
         if (!this->has_low_level_hook_work(thread.id))
         {
@@ -3707,6 +4275,7 @@ namespace sogen
         front.in_progress = true;
         front.waiting_since = this->clock().steady_now();
         thread.running_low_level_inputs.push_back(front.id);
+
         return std::pair{front, *this->find_low_level_hook(front.hooks.front()).second};
     }
 
@@ -3718,9 +4287,11 @@ namespace sogen
         }
 
         const auto id = thread.running_low_level_inputs.back();
+
         thread.running_low_level_inputs.pop_back();
 
         auto& pending = this->process.pending_low_level_input;
+
         if (pending.empty() || !pending.front().in_progress || pending.front().id != id)
         {
             return;
@@ -3728,14 +4299,17 @@ namespace sogen
 
         const auto now = this->clock().steady_now();
         auto& front = pending.front();
+
         front.in_progress = false;
         front.waiting_since = now;
+
         if (swallow)
         {
             this->process.drop_low_level_characters = is_key_down_message(front.event.message);
             pending.erase(pending.begin());
 
-            while (this->process.drop_low_level_characters && !pending.empty() && is_character_message(pending.front().event.message))
+            while (this->process.drop_low_level_characters && !pending.empty()
+                   && is_character_message(pending.front().event.message))
             {
                 pending.erase(pending.begin());
             }
@@ -3762,12 +4336,14 @@ namespace sogen
         this->drain_low_level_input();
 
         const auto& pending = this->process.pending_low_level_input;
+
         if (pending.empty() || pending.front().in_progress || pending.front().hooks.empty())
         {
             return false;
         }
 
         const auto* owner = this->find_low_level_hook(pending.front().hooks.front()).first;
+
         return owner && owner->id == thread_id;
     }
 
@@ -3777,6 +4353,7 @@ namespace sogen
     {
         auto* running_on = find_vcpu_running_thread(*this, thread);
         auto& vcpu = running_on ? *running_on : this->vcpu(0);
+
         vcpu.switch_thread = true;
         vcpu.cpu.stop();
     }
@@ -3785,6 +4362,7 @@ namespace sogen
     {
         int32_t cursor_x = this->process.cursor_x;
         int32_t cursor_y = this->process.cursor_y;
+
         if (event.relative_motion || event.cursor_target)
         {
             if (event.cursor_target)
@@ -3796,10 +4374,12 @@ namespace sogen
                 cursor_x += event.relative_motion->first;
                 cursor_y += event.relative_motion->second;
             }
+
             if (const auto& clip = this->process.cursor_clip)
             {
                 const auto left = static_cast<int32_t>(clip->left);
                 const auto top = static_cast<int32_t>(clip->top);
+
                 cursor_x = std::clamp(cursor_x, left, std::max(left, static_cast<int32_t>(clip->right) - 1));
                 cursor_y = std::clamp(cursor_y, top, std::max(top, static_cast<int32_t>(clip->bottom) - 1));
             }
@@ -3821,36 +4401,44 @@ namespace sogen
     void windows_emulator::update_key_state(const ui_event& event)
     {
         const auto virtual_key = static_cast<uint8_t>(event.wParam & 0xFF);
+
         if (virtual_key == VK_PACKET)
         {
             return;
         }
 
         const bool down = event.message == WM_KEYDOWN || event.message == WM_SYSKEYDOWN;
+
         const auto set = [&](const uint8_t key) {
             auto& state = this->process.key_state[key];
+
             if (down && (state & 0x80) == 0)
             {
                 this->process.async_key_state[key] = 1;
+
                 if (key == VK_CAPITAL || key == VK_NUMLOCK || key == VK_SCROLL)
                 {
                     state ^= 0x01;
                 }
             }
+
             state = static_cast<uint8_t>((down ? 0x80 : 0) | (state & 0x01));
         };
 
         const auto side = side_virtual_key(static_cast<uint32_t>(event.wParam & 0xFF), event.lParam);
         set(side);
+
         for (const auto& [generic, left, right] : modifier_sides)
         {
             if (side == left || side == right)
             {
                 const bool any_down = ((this->process.key_state[left] | this->process.key_state[right]) & 0x80) != 0;
+
                 if (any_down && (this->process.key_state[generic] & 0x80) == 0)
                 {
                     this->process.async_key_state[generic] = 1;
                 }
+
                 this->process.key_state[generic] = any_down ? 0x80 : 0;
             }
         }
@@ -3867,7 +4455,10 @@ namespace sogen
         }
 
         auto resolved = event;
-        const auto down = [&](const uint32_t key) { return (this->process.key_state[key] & 0x80) != 0; };
+
+        const auto down = [&](const uint32_t key) {
+            return (this->process.key_state[key] & 0x80) != 0;
+        };
 
         if (is_keyboard_message(event.message))
         {
@@ -3875,6 +4466,7 @@ namespace sogen
             const bool up = event.message == WM_KEYUP || event.message == WM_SYSKEYUP;
             const bool alt = virtual_key == VK_MENU || down(VK_MENU);
             const bool system_key = (alt || virtual_key == VK_F10) && !down(VK_CONTROL);
+
             if (system_key)
             {
                 resolved.message = up ? WM_SYSKEYUP : WM_SYSKEYDOWN;
@@ -3886,25 +4478,38 @@ namespace sogen
 
             constexpr uint64_t context_bit = 1ull << 29;
             constexpr uint64_t previous_state_bit = 1ull << 30;
+
             resolved.lParam &= ~(context_bit | previous_state_bit);
             resolved.lParam |= (alt && system_key) ? context_bit : 0;
-            resolved.lParam |=
-                (up || (virtual_key != VK_PACKET && down(side_virtual_key(virtual_key, event.lParam)))) ? previous_state_bit : 0;
+
+            resolved.lParam |= (up || (virtual_key != VK_PACKET && down(side_virtual_key(virtual_key, event.lParam))))
+                ? previous_state_bit
+                : 0;
+
             return resolved;
         }
 
         if (is_pointer_message(event.message))
         {
             uint64_t flags = 0;
-            for (const auto& [key, flag] :
-                 {std::pair{VK_LBUTTON, MK_LBUTTON}, std::pair{VK_RBUTTON, MK_RBUTTON}, std::pair{VK_SHIFT, MK_SHIFT},
-                  std::pair{VK_CONTROL, MK_CONTROL}, std::pair{VK_MBUTTON, MK_MBUTTON}, std::pair{VK_XBUTTON1, MK_XBUTTON1},
-                  std::pair{VK_XBUTTON2, MK_XBUTTON2}})
+
+            for (const auto& [key, flag] : {
+                     std::pair{VK_LBUTTON, MK_LBUTTON},
+                     std::pair{VK_RBUTTON, MK_RBUTTON},
+                     std::pair{VK_SHIFT, MK_SHIFT},
+                     std::pair{VK_CONTROL, MK_CONTROL},
+                     std::pair{VK_MBUTTON, MK_MBUTTON},
+                     std::pair{VK_XBUTTON1, MK_XBUTTON1},
+                     std::pair{VK_XBUTTON2, MK_XBUTTON2},
+                 })
             {
-                const bool pressed =
-                    mouse_button_virtual_key(event.message, event.wParam) == key ? is_mouse_button_down_message(event.message) : down(key);
+                const bool pressed = mouse_button_virtual_key(event.message, event.wParam) == key
+                    ? is_mouse_button_down_message(event.message)
+                    : down(key);
+
                 flags |= pressed ? static_cast<uint64_t>(flag) : 0;
             }
+
             resolved.wParam = (event.wParam & 0xFFFF0000) | flags;
         }
 
@@ -3914,9 +4519,13 @@ namespace sogen
     void windows_emulator::deliver_ui_event(const ui_event& queued_event)
     {
         const auto event = this->resolve_injected_event(queued_event);
+
         if (event.message == WM_SIZE)
         {
-            this->resize_window_from_host(event.window, event.wParam == SIZE_MAXIMIZED, point_x(event.lParam), point_y(event.lParam));
+            this->resize_window_from_host(
+                event.window, event.wParam == SIZE_MAXIMIZED, point_x(event.lParam), point_y(event.lParam)
+            );
+
             return;
         }
 
@@ -3924,16 +4533,19 @@ namespace sogen
         {
             const auto [x, y] = event.host_position.value_or(std::pair{point_x(event.lParam), point_y(event.lParam)});
             this->move_window_from_host(event.window, x, y);
+
             return;
         }
 
         const auto* win = this->process.windows.get(event.window);
+
         if (!win)
         {
             return;
         }
 
         auto* thread = get_thread_by_id(this->process, win->thread_id);
+
         if (!thread)
         {
             return;
@@ -3947,7 +4559,8 @@ namespace sogen
 
         if ((is_keyboard_message(event.message) || is_character_message(event.message)) && thread->focus_window != 0)
         {
-            if (const auto* focus = this->process.windows.get(thread->focus_window); focus && focus->thread_id == win->thread_id)
+            if (const auto* focus = this->process.windows.get(thread->focus_window);
+                focus && focus->thread_id == win->thread_id)
             {
                 m.window = thread->focus_window;
             }
@@ -3967,6 +4580,7 @@ namespace sogen
             const auto [new_cursor_x, new_cursor_y] = this->cursor_after_pointer_event(event);
             int32_t raw_dx = new_cursor_x - this->process.cursor_x;
             int32_t raw_dy = new_cursor_y - this->process.cursor_y;
+
             if (event.relative_motion || event.cursor_target)
             {
                 // Like a ClipCursor-confined cursor on Windows: the position stops at the clip rectangle while the
@@ -3976,6 +4590,7 @@ namespace sogen
                     raw_dx = event.relative_motion->first;
                     raw_dy = event.relative_motion->second;
                 }
+
                 if (origin)
                 {
                     l_param = pack_point(new_cursor_x - origin->x, new_cursor_y - origin->y);
@@ -4017,19 +4632,22 @@ namespace sogen
             m.window = target.window;
 
             // Windows queues pointer input to the thread that owns the window it is routed to. The shell's windows (the
-            // desktop's Progman and the taskbar) belong to explorer, not to a thread of this process, so the input is not
-            // this process's to handle.
+            // desktop's Progman and the taskbar) belong to explorer, not to a thread of this process, so the input is
+            // not this process's to handle.
             const auto* target_window = this->process.windows.get(target.window);
             thread = target_window ? get_thread_by_id(this->process, target_window->thread_id) : nullptr;
+
             // WM_MOUSEWHEEL/WM_MOUSEHWHEEL carry screen coordinates in lParam, unlike button/move
             // messages which carry client coordinates. Keep the routed target but preserve screen coords.
-            m.lParam = is_mouse_wheel_message(event.message) ? pack_point(new_cursor_x, new_cursor_y) : pack_point(target.x, target.y);
+            m.lParam = is_mouse_wheel_message(event.message) ? pack_point(new_cursor_x, new_cursor_y)
+                                                             : pack_point(target.x, target.y);
         }
         else if (event.message == WM_ACTIVATE)
         {
             // Backends report activation as one event so a guest activation and its host echo can be compared once.
             const bool activating = (event.wParam & 0xFFFF) != WA_INACTIVE;
             auto foreground = this->process.foreground_window;
+
             for (const auto& candidate : this->process.threads | std::views::values)
             {
                 if (candidate.pending_input_activation != 0)
@@ -4039,6 +4657,7 @@ namespace sogen
             }
 
             const bool is_foreground = foreground == event.window;
+
             if (activating == is_foreground)
             {
                 return;
@@ -4053,11 +4672,20 @@ namespace sogen
                 this->cancel_input_activations();
                 this->set_foreground_window(0);
             }
+
             thread->post_message(*this, m, true);
+
             thread->post_message(
                 *this,
-                {.window = event.window, .message = static_cast<UINT>(activating ? WM_SETFOCUS : WM_KILLFOCUS), .wParam = 0, .lParam = 0},
-                true);
+                {
+                    .window = event.window,
+                    .message = static_cast<UINT>(activating ? WM_SETFOCUS : WM_KILLFOCUS),
+                    .wParam = 0,
+                    .lParam = 0,
+                },
+                true
+            );
+
             return;
         }
         else if (event.message == WM_SETFOCUS)
@@ -4076,6 +4704,7 @@ namespace sogen
         case WM_SYSKEYUP:
             this->update_key_state(event);
             break;
+
         default:
             if (const auto virtual_key = mouse_button_virtual_key(event.message, event.wParam); virtual_key != 0)
             {
@@ -4085,14 +4714,17 @@ namespace sogen
                     {
                         this->process.async_key_state[virtual_key] = 1;
                     }
+
                     this->process.key_state[virtual_key] = 0x80;
                 }
                 else if (is_mouse_button_up_message(event.message))
                 {
                     this->process.key_state[virtual_key] = 0;
                 }
+
                 this->process.key_state_changed();
             }
+
             break;
         }
 
@@ -4101,6 +4733,7 @@ namespace sogen
         {
             const auto vk = static_cast<uint16_t>(event.wParam & 0xFFFF);
             auto scan_code = static_cast<uint16_t>((event.lParam >> 16) & 0xFF);
+
             if (scan_code == 0)
             {
                 scan_code = vk_to_scan_code(vk);
@@ -4120,8 +4753,10 @@ namespace sogen
         if (event.injected && is_key_down_message(event.message))
         {
             const auto virtual_key = static_cast<uint32_t>(event.wParam & 0xFF);
-            const auto character =
-                virtual_key == VK_PACKET ? event.injected_character : key_character(virtual_key, this->process.key_state);
+
+            const auto character = virtual_key == VK_PACKET ? event.injected_character
+                                                            : key_character(virtual_key, this->process.key_state);
+
             if (character != 0)
             {
                 msg character_message = m;
@@ -4131,8 +4766,8 @@ namespace sogen
             }
         }
 
-        if (event.message == WM_CLOSE || event.message == WM_COMMAND || is_key_down_message(event.message) ||
-            is_mouse_button_message(event.message) || is_mouse_wheel_message(event.message))
+        if (event.message == WM_CLOSE || event.message == WM_COMMAND || is_key_down_message(event.message)
+            || is_mouse_button_message(event.message) || is_mouse_wheel_message(event.message))
         {
             this->wake_thread(*thread);
         }
@@ -4141,12 +4776,14 @@ namespace sogen
     void windows_emulator::move_window_from_host(const hwnd window_handle, const int32_t x, const int32_t y)
     {
         auto* win = this->process.windows.get(window_handle);
+
         if (!win || (win->x == x && win->y == y))
         {
             return;
         }
 
         auto* thread = get_thread_by_id(this->process, win->thread_id);
+
         if (!thread)
         {
             return;
@@ -4160,26 +4797,34 @@ namespace sogen
         m.window = window_handle;
         m.message = WM_MOVE;
         m.lParam = pack_point(win->client_x(), win->client_y());
+
         thread->post_message(*this, m, true);
         this->wake_thread(*thread);
     }
 
-    void windows_emulator::resize_window_from_host(const hwnd window_handle, const bool maximized, const int32_t client_width,
-                                                   const int32_t client_height)
+    void windows_emulator::resize_window_from_host(
+        const hwnd window_handle,
+        const bool maximized,
+        const int32_t client_width,
+        const int32_t client_height
+    )
     {
         auto* win = this->process.windows.get(window_handle);
+
         if (!win)
         {
             return;
         }
 
         const bool was_maximized = (win->style & WS_MAXIMIZE) != 0;
+
         if (win->client_width() == client_width && win->client_height() == client_height && was_maximized == maximized)
         {
             return;
         }
 
         auto* thread = get_thread_by_id(this->process, win->thread_id);
+
         if (!thread)
         {
             return;
@@ -4190,11 +4835,13 @@ namespace sogen
         win->height = client_height + insets.top + insets.bottom;
         win->style = maximized ? (win->style | WS_MAXIMIZE) : (win->style & ~WS_MAXIMIZE);
         win->guest.access([&](USER_WINDOW& guest_win) { guest_win.dwStyle = win->style; });
+
         this->process.sync_guest_window_rects(*win);
 
         win->update_rect = RECT{.left = 0, .top = 0, .right = win->client_width(), .bottom = win->client_height()};
         win->update_pending = true;
         win->erase_pending = true;
+
         thread->mark_queue_status_changed(QS_PAINT);
 
         msg m{};
@@ -4202,6 +4849,7 @@ namespace sogen
         m.message = WM_SIZE;
         m.wParam = maximized ? SIZE_MAXIMIZED : SIZE_RESTORED;
         m.lParam = pack_point(win->client_width(), win->client_height());
+
         thread->post_message(*this, m, true);
         this->wake_thread(*thread);
     }
@@ -4210,12 +4858,14 @@ namespace sogen
     {
         // Opt-in post-mortem aid for multi-vCPU debugging (see docs/multi-vcpu-design.md).
         const auto* enabled = std::getenv("SOGEN_TRACE_EXCEPTIONS");
+
         if (!enabled || enabled[0] != '1')
         {
             return;
         }
 
         const auto count = std::min(this->exception_trace_index_, this->exception_trace_.size());
+
         if (count == 0)
         {
             return;
@@ -4223,24 +4873,41 @@ namespace sogen
 
         const auto total = this->exception_trace_index_;
         const auto start = total - count;
+
         this->log.error("--- exception trace (last %zu of %zu) ---\n", count, total);
 
         const auto describe = [this](const uint64_t address) -> std::string {
             const auto* mod = this->mod_manager.find_by_address(address);
             const auto region = this->memory.get_region_info(address);
             std::array<char, 256> buffer{};
-            std::snprintf(buffer.data(), buffer.size(), "%s+0x%llx [%s]", mod ? mod->name.c_str() : "?",
-                          mod ? static_cast<unsigned long long>(address - mod->image_base) : address,
-                          region.is_committed ? "committed" : "FREE/reserved");
+
+            std::snprintf(
+                buffer.data(),
+                buffer.size(),
+                "%s+0x%llx [%s]",
+                mod ? mod->name.c_str() : "?",
+                mod ? static_cast<unsigned long long>(address - mod->image_base) : address,
+                region.is_committed ? "committed" : "FREE/reserved"
+            );
+
             return buffer.data();
         };
 
         for (size_t i = 0; i < count; ++i)
         {
             const auto& e = this->exception_trace_[(start + i) % this->exception_trace_.size()];
-            this->log.error("  [%zu] status 0x%08x vcpu %u tid %u\n      rip  0x%llx %s\n      addr 0x%llx %s\n", start + i, e.status,
-                            e.vcpu, e.tid, static_cast<unsigned long long>(e.rip), describe(e.rip).c_str(),
-                            static_cast<unsigned long long>(e.info), describe(e.info).c_str());
+
+            this->log.error(
+                "  [%zu] status 0x%08x vcpu %u tid %u\n      rip  0x%llx %s\n      addr 0x%llx %s\n",
+                start + i,
+                e.status,
+                e.vcpu,
+                e.tid,
+                static_cast<unsigned long long>(e.rip),
+                describe(e.rip).c_str(),
+                static_cast<unsigned long long>(e.info),
+                describe(e.info).c_str()
+            );
         }
     }
 
@@ -4249,6 +4916,7 @@ namespace sogen
         {
             const std::lock_guard lock{this->guest_completion_mutex_};
             auto& pending = this->pending_event_signals_[event_handle.bits];
+
             pending = std::min(pending + 1, maximum_pending);
         }
 
@@ -4264,6 +4932,7 @@ namespace sogen
         for (auto it = this->pending_event_signals_.begin(); it != this->pending_event_signals_.end();)
         {
             auto* entry = this->process.events.get(make_handle(it->first));
+
             if (!entry)
             {
                 it = this->pending_event_signals_.erase(it);
@@ -4287,9 +4956,15 @@ namespace sogen
     {
         const std::lock_guard lock{this->guest_completion_mutex_};
         const auto id = ++this->next_guest_completion_;
-        auto completion = [this, id] { this->finish_guest_completion(id); };
+
+        auto completion = [this, id] {
+            this->finish_guest_completion(id);
+        };
+
         std::function<void()> notify = completion;
+
         this->guest_completions_.emplace(id, guest_completion{.apply = std::move(apply)});
+
         return notify;
     }
 
@@ -4298,12 +4973,15 @@ namespace sogen
         {
             const std::lock_guard lock{this->guest_completion_mutex_};
             const auto it = this->guest_completions_.find(id);
+
             if (it == this->guest_completions_.end() || it->second.ready)
             {
                 return;
             }
+
             it->second.ready = true;
         }
+
         this->credit_idle_wakeup();
     }
 
@@ -4317,8 +4995,10 @@ namespace sogen
     void windows_emulator::apply_guest_completions(const bool finish_all)
     {
         std::vector<std::function<void(process_context&)>> ready;
+
         {
             const std::lock_guard lock{this->guest_completion_mutex_};
+
             for (auto it = this->guest_completions_.begin(); it != this->guest_completions_.end();)
             {
                 if (finish_all || it->second.ready)
@@ -4332,6 +5012,7 @@ namespace sogen
                 }
             }
         }
+
         for (auto& apply : ready)
         {
             apply(this->process);
@@ -4348,98 +5029,133 @@ namespace sogen
         const auto stats = this->kernel_lock_.profile();
         const auto held_ms = static_cast<double>(stats.held_nanos) / 1e6;
         const auto wait_ms = static_cast<double>(stats.wait_nanos) / 1e6;
-        const auto contended_pct =
-            stats.acquisitions ? (100.0 * static_cast<double>(stats.contended) / static_cast<double>(stats.acquisitions)) : 0.0;
 
-        this->log.print(color::cyan,
-                        "--- kernel lock (BEL) profile ---\n"
-                        "  acquisitions:   %llu\n"
-                        "  contended:      %llu (%.1f%%)\n"
-                        "  wait time:      %.1f ms (blocked on a busy BEL)\n"
-                        "  held time:      %.1f ms (BEL busy across all threads)\n",
-                        static_cast<unsigned long long>(stats.acquisitions), static_cast<unsigned long long>(stats.contended),
-                        contended_pct, wait_ms, held_ms);
+        const auto contended_pct = stats.acquisitions
+            ? (100.0 * static_cast<double>(stats.contended) / static_cast<double>(stats.acquisitions))
+            : 0.0;
+
+        this->log.print(
+            color::cyan,
+            "--- kernel lock (BEL) profile ---\n"
+            "  acquisitions:   %llu\n"
+            "  contended:      %llu (%.1f%%)\n"
+            "  wait time:      %.1f ms (blocked on a busy BEL)\n"
+            "  held time:      %.1f ms (BEL busy across all threads)\n",
+            static_cast<unsigned long long>(stats.acquisitions),
+            static_cast<unsigned long long>(stats.contended),
+            contended_pct,
+            wait_ms,
+            held_ms
+        );
     }
 
     uint64_t windows_emulator::park_current_thread()
     {
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("External wait mutation requires a stopped executor");
         }
+
         const auto owner = utils::finally([&] { this->executing_ = false; });
-        if (this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->emu().get_name() != "Unicorn Engine" ||
-            !this->configured_clock() || this->process.is_wow64_process || this->process.exit_status)
+
+        if (this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->emu().get_name() != "Unicorn Engine"
+            || !this->configured_clock() || this->process.is_wow64_process || this->process.exit_status)
         {
-            throw std::invalid_argument("External waits require a live single precise x64 Unicorn executor with an explicit clock");
+            throw std::invalid_argument(
+                "External waits require a live single precise x64 Unicorn executor with an explicit clock"
+            );
         }
+
         auto* thread = this->vcpus_[0]->active_thread;
-        if (!thread || thread->is_terminated() || thread->suspended || thread->external_wait_token || !thread->await_objects.empty() ||
-            thread->await_time || thread->await_msg || thread->await_msg_mask || thread->await_io_completion ||
-            thread->await_host_condition || thread->waiting_for_alert || thread->apc_alertable || thread->pending_status ||
-            this->next_external_wait_ == std::numeric_limits<uint64_t>::max())
+
+        if (!thread || thread->is_terminated() || thread->suspended || thread->external_wait_token
+            || !thread->await_objects.empty() || thread->await_time || thread->await_msg || thread->await_msg_mask
+            || thread->await_io_completion || thread->await_host_condition || thread->waiting_for_alert
+            || thread->apc_alertable || thread->pending_status
+            || this->next_external_wait_ == std::numeric_limits<uint64_t>::max())
         {
             throw std::invalid_argument("External wait requires a runnable thread without an existing wait");
         }
+
         const auto token = this->next_external_wait_++;
         thread->external_wait_token = token;
         this->vcpus_[0]->switch_thread = true;
+
         return token;
     }
 
     void windows_emulator::complete_external_wait(const uint64_t token, const NTSTATUS status)
     {
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("External wait mutation requires a stopped executor");
         }
+
         const auto owner = utils::finally([&] { this->executing_ = false; });
+
         if (!token || this->process.exit_status || this->external_callbacks_.contains(token))
         {
             throw std::invalid_argument("External wait owner has exited or token is invalid");
         }
+
         for (auto& [index, thread] : this->process.threads)
         {
             (void)index;
+
             if (thread.external_wait_token == token)
             {
                 if (thread.is_terminated())
                 {
                     throw std::invalid_argument("External wait thread has exited");
                 }
+
                 thread.external_wait_token.reset();
                 thread.mark_as_ready(status);
                 this->vcpus_[0]->switch_thread = true;
+
                 return;
             }
         }
+
         throw std::invalid_argument("External wait token is stale or unknown");
     }
 
-    void windows_emulator::terminate_external_threads(const std::vector<uint32_t>& expected_live, const std::vector<uint32_t>& subjects,
-                                                      const NTSTATUS status)
+    void windows_emulator::terminate_external_threads(
+        const std::vector<uint32_t>& expected_live,
+        const std::vector<uint32_t>& subjects,
+        const NTSTATUS status
+    )
     {
         if (this->process.external_termination_status && *this->process.external_termination_status != status)
         {
             throw std::invalid_argument("External termination changed the requested process status");
         }
+
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("External termination requires a stopped executor");
         }
+
         const auto owner = utils::finally([&] { this->executing_ = false; });
         std::unique_lock lock(this->kernel_lock_);
         const scoped_dispatch dispatch(*this, this->vcpu(0));
         auto* actor = this->vcpu(0).active_thread;
-        if (this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->emu().get_name() != "Unicorn Engine" ||
-            !this->configured_clock() || this->process.is_wow64_process || this->process.exit_status || !actor || actor->is_terminated())
+
+        if (this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->emu().get_name() != "Unicorn Engine"
+            || !this->configured_clock() || this->process.is_wow64_process || this->process.exit_status || !actor
+            || actor->is_terminated())
         {
             throw std::invalid_argument("External termination requires a live precise x64 actor");
         }
+
         std::vector<uint32_t> live;
+
         for (const auto& thread : this->process.threads | std::views::values)
         {
             if (!thread.is_terminated())
@@ -4447,22 +5163,27 @@ namespace sogen
                 live.push_back(thread.id);
             }
         }
+
         std::ranges::sort(live);
-        if (live != expected_live || live.empty() || live.size() > 254 || subjects.size() >= live.size() ||
-            !std::ranges::is_sorted(subjects) || std::ranges::adjacent_find(subjects) != subjects.end())
+
+        if (live != expected_live || live.empty() || live.size() > 254 || subjects.size() >= live.size()
+            || !std::ranges::is_sorted(subjects) || std::ranges::adjacent_find(subjects) != subjects.end())
         {
             throw std::invalid_argument("External termination changed its exact live inventory");
         }
+
         // Validate the whole batch before the first callback or mutation.
         for (const auto id : subjects)
         {
             const auto* thread = get_thread_by_id(this->process, id);
-            if (!thread || thread->is_terminated() || thread == actor || thread->external_wait_token || thread->await_io_completion ||
-                thread->await_host_condition)
+
+            if (!thread || thread->is_terminated() || thread == actor || thread->external_wait_token
+                || thread->await_io_completion || thread->await_host_condition)
             {
                 throw std::invalid_argument("External termination subject has retained ownership or is the actor");
             }
         }
+
         for (const auto id : subjects)
         {
             this->process.terminate_thread(*this, *get_thread_by_id(this->process, id), status);
@@ -4476,6 +5197,7 @@ namespace sogen
             // No thread runs on the processor, so there is no thread to end: the process is over as it stands.
             this->process.mark_exited(*this, status);
             this->stop();
+
             return;
         }
 
@@ -4486,9 +5208,12 @@ namespace sogen
             // The stopped controller completes eligible lifetimes separately.
             this->process.external_termination_status = status;
             this->stop();
+
             return;
         }
+
         prepare_endpoint_process_exit(*this, vcpu, status);
+
         for (auto& thread : this->process.threads | std::views::values)
         {
             if (&thread != vcpu.active_thread && !thread.is_terminated())
@@ -4496,6 +5221,7 @@ namespace sogen
                 this->process.terminate_thread(*this, thread, status);
             }
         }
+
         this->process.complete_process_exit(*this, *vcpu.active_thread, status);
         this->stop();
     }
@@ -4506,25 +5232,31 @@ namespace sogen
         {
             throw std::invalid_argument("External termination changed the requested process status");
         }
+
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("External process exit requires a stopped executor");
         }
+
         const auto owner = utils::finally([&] { this->executing_ = false; });
         std::unique_lock lock(this->kernel_lock_);
         auto& vcpu = this->vcpu(0);
         const scoped_dispatch dispatch(*this, vcpu);
         auto* actor = vcpu.active_thread;
-        if (this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->emu().get_name() != "Unicorn Engine" ||
-            !this->configured_clock() || this->process.is_wow64_process || this->process.exit_status || !actor ||
-            actor->id != expected_thread || actor->is_terminated() || actor->external_wait_token || actor->await_io_completion ||
-            actor->await_host_condition || std::ranges::any_of(this->process.threads | std::views::values, [&](const auto& thread) {
-                return &thread != actor && !thread.is_terminated();
-            }))
+
+        if (this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->emu().get_name() != "Unicorn Engine"
+            || !this->configured_clock() || this->process.is_wow64_process || this->process.exit_status || !actor
+            || actor->id != expected_thread || actor->is_terminated() || actor->external_wait_token
+            || actor->await_io_completion || actor->await_host_condition
+            || std::ranges::any_of(this->process.threads | std::views::values, [&](const auto& thread) {
+                   return &thread != actor && !thread.is_terminated();
+               }))
         {
             throw std::invalid_argument("External process exit requires its final unheld live actor");
         }
+
         prepare_endpoint_process_exit(*this, vcpu, status);
         this->process.complete_process_exit(*this, *actor, status);
         this->process.external_termination_status.reset();
@@ -4534,64 +5266,84 @@ namespace sogen
     uint64_t windows_emulator::park_external_callback()
     {
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("External callback requires a stopped executor");
         }
+
         const auto owner = utils::finally([&] { this->executing_ = false; });
         std::unique_lock lock(this->kernel_lock_);
-        if (this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->emu().get_name() != "Unicorn Engine" ||
-            !this->configured_clock() || this->process.is_wow64_process || this->process.exit_status)
+
+        if (this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->emu().get_name() != "Unicorn Engine"
+            || !this->configured_clock() || this->process.is_wow64_process || this->process.exit_status)
         {
             throw std::invalid_argument("External callback requires a live single precise x64 Unicorn clock owner");
         }
+
         auto& vcpu = this->vcpu(0);
         auto* thread = vcpu.active_thread;
-        if (!thread || thread->is_terminated() || thread->suspended || thread->external_wait_token || !thread->await_objects.empty() ||
-            thread->await_time || thread->await_msg || thread->await_msg_mask || thread->await_io_completion ||
-            thread->await_host_condition || thread->waiting_for_alert || thread->apc_alertable || thread->pending_status ||
-            this->external_callbacks_.size() >= 64 || this->next_external_wait_ == std::numeric_limits<uint64_t>::max())
+
+        if (!thread || thread->is_terminated() || thread->suspended || thread->external_wait_token
+            || !thread->await_objects.empty() || thread->await_time || thread->await_msg || thread->await_msg_mask
+            || thread->await_io_completion || thread->await_host_condition || thread->waiting_for_alert
+            || thread->apc_alertable || thread->pending_status || this->external_callbacks_.size() >= 64
+            || this->next_external_wait_ == std::numeric_limits<uint64_t>::max())
         {
-            throw std::invalid_argument("External callback requires an unwaiting live notifier and available ownership");
+            throw std::invalid_argument(
+                "External callback requires an unwaiting live notifier and available ownership"
+            );
         }
+
         // The module observer has already returned and the CPU is stopped. Save
         // this frame, including the completed syscall's original return value.
         auto registers = vcpu.cpu.save_registers();
         const auto token = this->next_external_wait_;
+
         this->external_callbacks_.emplace(token, thread->id);
         thread->last_registers = std::move(registers);
         thread->external_wait_token = token;
         ++this->next_external_wait_;
         vcpu.switch_thread = true;
+
         return token;
     }
 
     void windows_emulator::restore_external_callback(const uint64_t token)
     {
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("External callback restoration requires a stopped executor");
         }
+
         const auto owner = utils::finally([&] { this->executing_ = false; });
         std::unique_lock lock(this->kernel_lock_);
         const auto entry = this->external_callbacks_.find(token);
-        auto* thread = entry == this->external_callbacks_.end() ? nullptr : get_thread_by_id(this->process, entry->second);
-        if (!thread || this->process.exit_status || thread->is_terminated() || thread->external_wait_token != token || thread->suspended ||
-            thread->pending_status || thread->apc_alertable)
+
+        auto* thread = entry == this->external_callbacks_.end() ? nullptr
+                                                                : get_thread_by_id(this->process, entry->second);
+
+        if (!thread || this->process.exit_status || thread->is_terminated() || thread->external_wait_token != token
+            || thread->suspended || thread->pending_status || thread->apc_alertable)
         {
             throw std::invalid_argument("External callback owner is stale or ineligible");
         }
+
         auto& vcpu = this->vcpu(0);
+
         if (vcpu.active_thread != thread)
         {
             if (vcpu.active_thread)
             {
                 vcpu.active_thread->save(vcpu.cpu);
             }
+
             thread->restore(vcpu.cpu, this->process.gdt_base);
             vcpu.active_thread = thread;
         }
+
         // Restore identity for a fresh memory scope; do not schedule the owner,
         // initialize it, dispatch APCs, call resume observers or release its hold.
         vcpu.switch_thread = true;
@@ -4600,19 +5352,26 @@ namespace sogen
     void windows_emulator::complete_external_callback(const uint64_t token)
     {
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("External callback completion requires a stopped executor");
         }
+
         const auto owner = utils::finally([&] { this->executing_ = false; });
         std::unique_lock lock(this->kernel_lock_);
         const auto entry = this->external_callbacks_.find(token);
-        auto* thread = entry == this->external_callbacks_.end() ? nullptr : get_thread_by_id(this->process, entry->second);
-        if (!thread || this->process.exit_status || thread != this->vcpu(0).active_thread || thread->is_terminated() ||
-            thread->external_wait_token != token || thread->suspended || thread->pending_status || thread->apc_alertable)
+
+        auto* thread = entry == this->external_callbacks_.end() ? nullptr
+                                                                : get_thread_by_id(this->process, entry->second);
+
+        if (!thread || this->process.exit_status || thread != this->vcpu(0).active_thread || thread->is_terminated()
+            || thread->external_wait_token != token || thread->suspended || thread->pending_status
+            || thread->apc_alertable)
         {
             throw std::invalid_argument("External callback completion changed its restored owner");
         }
+
         thread->external_wait_token.reset();
         this->external_callbacks_.erase(entry);
         this->vcpu(0).switch_thread = true;
@@ -4621,40 +5380,54 @@ namespace sogen
     uint64_t windows_emulator::add_instruction_breakpoint(const uint64_t address)
     {
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("Instruction breakpoint mutation requires a stopped executor");
         }
+
         const auto owner = utils::finally([&] { this->executing_ = false; });
+
         if (this->vcpu_count_ != 1 || !this->uses_instruction_precision() || this->emu().get_name() != "Unicorn Engine")
         {
             throw std::invalid_argument("Instruction breakpoints require a stopped, single precise Unicorn vCPU");
         }
+
         this->setup_process_if_necessary();
-        if (this->process.is_wow64_process || this->process.exit_status || !address || address >= 0x800000000000ULL ||
-            this->instruction_breakpoints_.size() >= 64 || this->instruction_breakpoints_.contains(address) ||
-            this->next_instruction_breakpoint_ == std::numeric_limits<uint64_t>::max())
+
+        if (this->process.is_wow64_process || this->process.exit_status || !address || address >= 0x800000000000ULL
+            || this->instruction_breakpoints_.size() >= 64 || this->instruction_breakpoints_.contains(address)
+            || this->next_instruction_breakpoint_ == std::numeric_limits<uint64_t>::max())
         {
             throw std::invalid_argument("Instruction breakpoint address, owner or capacity is invalid");
         }
+
         const auto token = this->next_instruction_breakpoint_++;
         this->instruction_breakpoints_.emplace(address, token);
+
         return token;
     }
 
     void windows_emulator::remove_instruction_breakpoint(const uint64_t token)
     {
         bool expected = false;
+
         if (!this->executing_.compare_exchange_strong(expected, true))
         {
             throw std::runtime_error("Instruction breakpoint mutation requires a stopped executor");
         }
+
         const auto owner = utils::finally([&] { this->executing_ = false; });
-        const auto found = std::ranges::find_if(this->instruction_breakpoints_, [token](const auto& row) { return row.second == token; });
+
+        const auto found = std::ranges::find_if(this->instruction_breakpoints_, [token](const auto& row) {
+            return row.second == token;
+        });
+
         if (found == this->instruction_breakpoints_.end())
         {
             throw std::invalid_argument("Instruction breakpoint token is stale or unknown");
         }
+
         this->instruction_breakpoints_.erase(found);
     }
 
@@ -4662,6 +5435,7 @@ namespace sogen
     {
         {
             const std::lock_guard lock{this->idle_wakeup_mutex_};
+
             this->should_stop = true;
         }
 
@@ -4673,6 +5447,7 @@ namespace sogen
             // A backend whose stop is not thread-safe races with its own execution when stopped from another thread,
             // such as a Python thread timing out a run. Its vCPU picks up should_stop at the next time-slice yield.
             auto& vcpu = this->vcpu(i);
+
             if (vcpu.cpu.is_stop_thread_safe() || vcpu.runner.load() == std::this_thread::get_id())
             {
                 vcpu.cpu.stop();
@@ -4686,6 +5461,7 @@ namespace sogen
 
         const auto signal = sogen::signal_event(e);
         auto readied = signal.readied;
+
         if (shared)
         {
             readied += this->ready_unlisted_waiters(e);
@@ -4693,6 +5469,7 @@ namespace sogen
 
         this->process.dxgk.notify_event_signal(this->process, e);
         this->wake_idle_vcpus(readied);
+
         return signal.was_signaled;
     }
 
@@ -4701,6 +5478,7 @@ namespace sogen
         const auto shared = m.shared.has_value();
 
         auto readied = sogen::hand_over_mutant(m, this->process.process_id);
+
         if (shared)
         {
             readied += this->ready_unlisted_waiters(m);
@@ -4712,6 +5490,7 @@ namespace sogen
     size_t windows_emulator::ready_unlisted_waiters(const ref_counted_object& object)
     {
         size_t readied = 0;
+
         for (auto& thread : this->process.threads | std::views::values)
         {
             if (thread.try_unwait(*this, object))
@@ -4743,6 +5522,7 @@ namespace sogen
     {
         {
             const std::lock_guard lock{this->idle_wakeup_mutex_};
+
             this->pending_idle_wakeups_ = std::min(this->pending_idle_wakeups_ + 1, this->vcpu_count_);
         }
 
@@ -4752,7 +5532,10 @@ namespace sogen
     bool windows_emulator::wait_for_idle_wakeup(const std::chrono::milliseconds timeout)
     {
         std::unique_lock lock{this->idle_wakeup_mutex_};
-        this->idle_wakeup_cv_.wait_for(lock, timeout, [this] { return this->pending_idle_wakeups_ > 0 || this->should_stop; });
+
+        this->idle_wakeup_cv_.wait_for(lock, timeout, [this] {
+            return this->pending_idle_wakeups_ > 0 || this->should_stop;
+        });
 
         if (this->pending_idle_wakeups_ == 0)
         {
@@ -4760,6 +5543,7 @@ namespace sogen
         }
 
         --this->pending_idle_wakeups_;
+
         return true;
     }
 
@@ -4805,8 +5589,10 @@ namespace sogen
     void windows_emulator::request_suspend()
     {
         const std::scoped_lock lock(this->kernel_lock_);
-        if (std::ranges::any_of(this->process.devices | std::views::values,
-                                [](const io_device_container& device) { return device.suspends_at_frame_end(); }))
+
+        if (std::ranges::any_of(this->process.devices | std::views::values, [](const io_device_container& device) {
+                return device.suspends_at_frame_end();
+            }))
         {
             this->suspend_requested_ = true;
             return;
@@ -4831,7 +5617,9 @@ namespace sogen
         {
             if (!device.supports_serialization())
             {
-                throw std::runtime_error("The device " + u16_to_u8(device.get_device_path()) + " does not support snapshots");
+                throw std::runtime_error(
+                    "The device " + u16_to_u8(device.get_device_path()) + " does not support snapshots"
+                );
             }
         }
     }
@@ -4840,6 +5628,7 @@ namespace sogen
     {
         this->ensure_serialization_support();
         this->apply_guest_completions(true);
+
         for (auto& device : this->process.devices | std::views::values)
         {
             device.prepare_serialization(*this);
@@ -4849,40 +5638,47 @@ namespace sogen
         // run go back into their thread objects with their live registers, as when a vCPU drops a thread; restored, the
         // scheduler hands them out again.
         emulator_thread* running_elsewhere{};
+
         for (uint32_t i = 1; i < this->vcpu_count_; ++i)
         {
             auto& vcpu = *this->vcpus_[i];
+
             if (vcpu.active_thread && !vcpu.active_thread_saved)
             {
                 vcpu.active_thread->save(vcpu.cpu);
             }
+
             if (!running_elsewhere && vcpu.active_thread && !vcpu.active_thread->is_terminated())
             {
                 running_elsewhere = vcpu.active_thread;
             }
         }
+
         this->idle_secondary_vcpus();
         this->occupy_idle_first_vcpu(running_elsewhere);
     }
 
-    // A snapshot keeps a running thread on vCPU 0, as one taken with a single vCPU always does, but with several vCPUs, vCPU
-    // 0 may be idle when the process stops. It then gets a thread the way a switch hands it one: the preferred one (a
-    // thread another vCPU was running), else the first that has not ended.
+    // A snapshot keeps a running thread on vCPU 0, as one taken with a single vCPU always does, but with several vCPUs,
+    // vCPU 0 may be idle when the process stops. It then gets a thread the way a switch hands it one: the preferred one
+    // (a thread another vCPU was running), else the first that has not ended.
     void windows_emulator::occupy_idle_first_vcpu(emulator_thread* preferred)
     {
         auto& first = *this->vcpus_[0];
+
         if (first.active_thread)
         {
             return;
         }
 
         auto* thread = preferred;
+
         for (auto& candidate : this->process.threads | std::views::values)
         {
             if (thread)
             {
                 break;
             }
+
             if (!candidate.is_terminated())
             {
                 thread = &candidate;
@@ -4892,11 +5688,13 @@ namespace sogen
         if (thread)
         {
             first.set_active_thread(thread);
+
             // A thread that has not run yet has no registers of its own; its setup gives it them.
             if (!thread->last_registers.empty())
             {
                 thread->restore(first.cpu, this->process.gdt_base);
             }
+
             thread->setup_if_necessary(first.cpu, this->process);
         }
     }
@@ -4918,26 +5716,35 @@ namespace sogen
         {
             throw std::runtime_error("External process termination ownership is not serializable");
         }
+
         if (!this->external_callbacks_.empty())
         {
             throw std::runtime_error("External callback continuations are not serializable");
         }
-        if (this->file_sys.has_owned_snapshot() || this->file_sys.has_volume_device_mappings() || this->registry.profile_mode())
+
+        if (this->file_sys.has_owned_snapshot() || this->file_sys.has_volume_device_mappings()
+            || this->registry.profile_mode())
         {
             throw std::runtime_error("Owned filesystem/registry profile serialization is not supported");
         }
+
         if (this->application_settings_.launch_parameters)
         {
             throw std::runtime_error("Child launch owner snapshots are not supported");
         }
+
         for (const auto& [index, thread] : this->process.threads)
         {
             (void)index;
+
             if (thread.external_wait_token)
             {
                 throw std::runtime_error("External wait owner snapshots are not supported");
             }
-            if (std::ranges::any_of(thread.pending_apcs, [](const pending_apc& apc) { return apc.external_cookie != 0; }))
+
+            if (std::ranges::any_of(thread.pending_apcs, [](const pending_apc& apc) {
+                    return apc.external_cookie != 0;
+                }))
             {
                 throw std::runtime_error("External APC owner snapshots are not supported");
             }
@@ -4948,6 +5755,7 @@ namespace sogen
     {
         this->ensure_serialization_support();
         this->check_external_apc_snapshot();
+
         if (dynamic_cast<const utils::execution_clock*>(this->clock_->inner()))
         {
             throw std::runtime_error("Execution clock durable state is not supported; use a local snapshot");
@@ -4977,7 +5785,9 @@ namespace sogen
         {
             if (this->vcpus_[i]->active_thread)
             {
-                throw std::runtime_error("A snapshot keeps only vCPU 0's thread running; call prepare_serialization first");
+                throw std::runtime_error(
+                    "A snapshot keeps only vCPU 0's thread running; call prepare_serialization first"
+                );
             }
         }
 
@@ -4988,6 +5798,7 @@ namespace sogen
         buffer.write(this->use_relative_time_);
         buffer.write(this->machine_seed_);
         buffer.write(this->process_create_time_);
+
         this->current_guest_time().serialize(buffer);
 
         this->version.serialize(buffer);
@@ -5006,6 +5817,7 @@ namespace sogen
     void windows_emulator::deserialize(utils::buffer_deserializer& buffer)
     {
         this->check_external_apc_snapshot();
+
         if (dynamic_cast<const utils::execution_clock*>(this->clock_->inner()))
         {
             throw std::runtime_error("Execution clock durable state is not supported; use a local snapshot");
@@ -5034,6 +5846,7 @@ namespace sogen
         buffer.read_atomic(this->vcpus_[0]->switch_thread);
 
         const auto old_relative_time = this->use_relative_time_;
+
         buffer.read(this->use_relative_time_);
 
         if (old_relative_time != this->use_relative_time_)
@@ -5050,6 +5863,7 @@ namespace sogen
         // timestamp counter continue from the save, not from the time that passed on the host until the load.
         guest_time saved_time{};
         saved_time.deserialize(buffer);
+
         if (this->keep_guest_time_across_snapshots_)
         {
             this->clock_->continue_time_at(saved_time.steady, saved_time.timestamp_counter);
@@ -5073,6 +5887,7 @@ namespace sogen
         this->mod_manager.deserialize(buffer);
         this->install_section_first_execution_hooks();
         this->dispatcher.deserialize(buffer);
+
         emulator_thread* restored_thread{};
         this->process.deserialize(buffer, restored_thread);
         this->vcpus_[0]->set_active_thread(restored_thread);
@@ -5082,6 +5897,7 @@ namespace sogen
         this->initialize_process_manager();
         this->thread_stacks_committed_in_full_ = false;
         this->commit_thread_stacks_without_guarded_growth();
+
         // A state saved while vCPU 0 was idle, without prepare_serialization, has no running thread.
         this->occupy_idle_first_vcpu(nullptr);
         this->apply_cursor_shape();
@@ -5090,15 +5906,18 @@ namespace sogen
         this->release_held_input();
         this->instruction_breakpoint_hit_ = 0;
 
-        // Steady time stood still while the state was loaded too, so the guest goes on from the save when it runs again.
+        // Steady time stood still while the state was loaded too, so the guest goes on from the save when it runs
+        // again.
         this->continue_time_at(saved_time);
     }
 
     windows_emulator::guest_time windows_emulator::current_guest_time() const
     {
-        return {.steady = this->clock_->steady_now(),
-                .system = this->clock_->system_now(),
-                .timestamp_counter = this->clock_->timestamp_counter()};
+        return {
+            .steady = this->clock_->steady_now(),
+            .system = this->clock_->system_now(),
+            .timestamp_counter = this->clock_->timestamp_counter(),
+        };
     }
 
     void windows_emulator::continue_time_at(const guest_time& time)
@@ -5111,7 +5930,10 @@ namespace sogen
         this->clock_->continue_time_at(time.steady, time.timestamp_counter);
 
         // The host's system time went on meanwhile, or is behind the save on another machine.
-        const auto system_time_ahead = std::chrono::duration_cast<utils::clock::steady_duration>(this->clock_->system_now() - time.system);
+        const auto system_time_ahead = std::chrono::duration_cast<utils::clock::steady_duration>(
+            this->clock_->system_now() - time.system
+        );
+
         if (system_time_ahead != utils::clock::steady_duration::zero())
         {
             this->process.move_absolute_deadlines(system_time_ahead);
@@ -5127,6 +5949,7 @@ namespace sogen
     void windows_emulator::release_held_input()
     {
         bool released = false;
+
         for (uint32_t key = 0; key < this->process.key_state.size(); ++key)
         {
             if ((this->process.key_state[key] & 0x80) == 0)
@@ -5135,6 +5958,7 @@ namespace sogen
             }
 
             released = true;
+
             if (key == VK_LBUTTON || key == VK_RBUTTON || key == VK_MBUTTON || key == VK_XBUTTON1 || key == VK_XBUTTON2)
             {
                 this->process.key_state[key] = 0;
@@ -5143,19 +5967,24 @@ namespace sogen
 
             const bool alt_held = (this->process.key_state[VK_MENU] & 0x80) != 0;
             constexpr uint64_t release_flags = 0xC0000001;
-            this->handle_ui_event(ui_event{
-                .window = this->process.foreground_window,
-                .message = static_cast<uint32_t>(alt_held ? WM_SYSKEYUP : WM_KEYUP),
-                .wParam = key,
-                .lParam = release_flags | (static_cast<uint64_t>(vk_to_scan_code(static_cast<uint16_t>(key))) << 16),
-            });
+
+            this->handle_ui_event(
+                ui_event{
+                    .window = this->process.foreground_window,
+                    .message = static_cast<uint32_t>(alt_held ? WM_SYSKEYUP : WM_KEYUP),
+                    .wParam = key,
+                    .lParam = release_flags
+                        | (static_cast<uint64_t>(vk_to_scan_code(static_cast<uint16_t>(key))) << 16),
+                }
+            );
 
             // Delivering the release does not clear the key when there is no window to deliver it to.
             this->process.key_state[key] &= 0x01;
         }
 
-        // The buttons and the keys that could not be delivered were cleared here directly. The CLIENTINFO caches and the
-        // generation are restored with guest memory, so a cache stamped before the save would still pass for current.
+        // The buttons and the keys that could not be delivered were cleared here directly. The CLIENTINFO caches and
+        // the generation are restored with guest memory, so a cache stamped before the save would still pass for
+        // current.
         if (released)
         {
             this->process.key_state_changed();
@@ -5168,7 +5997,9 @@ namespace sogen
         {
             return MAX_ALLOCATION_END_EXCL - 1;
         }
+
         const auto* executable = this->mod_manager.executable;
+
         return (executable && (executable->characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE)) ? 0xFFFEFFFF : 0x7FFEFFFF;
     }
 
@@ -5178,43 +6009,52 @@ namespace sogen
         {
             return;
         }
+
         uint32_t idc = 32512;
         const auto* cursor = this->process.cursor_icons.get(this->process.current_cursor);
-        if (cursor && cursor->type == 1 && cursor->resource_name.empty() &&
-            utils::string::equals_ignore_case(cursor->module_name, std::u16string{u"USER32"}) &&
-            ((cursor->resource_id >= 32512 && cursor->resource_id <= 32516) ||
-             (cursor->resource_id >= 32642 && cursor->resource_id <= 32646) ||
-             (cursor->resource_id >= 32648 && cursor->resource_id <= 32652) || cursor->resource_id == 32671 ||
-             cursor->resource_id == 32672))
+
+        if (cursor && cursor->type == 1 && cursor->resource_name.empty()
+            && utils::string::equals_ignore_case(cursor->module_name, std::u16string{u"USER32"})
+            && ((cursor->resource_id >= 32512 && cursor->resource_id <= 32516)
+                || (cursor->resource_id >= 32642 && cursor->resource_id <= 32646)
+                || (cursor->resource_id >= 32648 && cursor->resource_id <= 32652) || cursor->resource_id == 32671
+                || cursor->resource_id == 32672))
         {
             idc = cursor->resource_id;
         }
+
         this->ui().set_system_cursor(idc);
     }
 
-    // The guest's ClipCursor is process-wide; the host confines whichever window is in the foreground, in relative mode while
-    // the guest cursor is hidden. Raw mouse input reports device motion wherever the cursor is, but the host only reports
-    // motion while its cursor is over the window, so a hidden cursor read through raw input is captured as well.
+    // The guest's ClipCursor is process-wide; the host confines whichever window is in the foreground, in relative mode
+    // while the guest cursor is hidden. Raw mouse input reports device motion wherever the cursor is, but the host only
+    // reports motion while its cursor is over the window, so a hidden cursor read through raw input is captured as
+    // well.
     void windows_emulator::apply_cursor_capture()
     {
         std::optional<ui_rect> clip{};
+
         if (const auto& rect = this->process.cursor_clip)
         {
             clip = ui_rect{.left = rect->left, .top = rect->top, .right = rect->right, .bottom = rect->bottom};
         }
 
-        // SDL's relative mode pins the cursor to a pixel in the window's center but may leave it visible. Only raw motion
-        // reaches the guest then, just as with a hidden cursor.
+        // SDL's relative mode pins the cursor to a pixel in the window's center but may leave it visible. Only raw
+        // motion reaches the guest then, just as with a hidden cursor.
         const bool hidden = this->process.cursor_show_count < 0 || !this->process.cursor_shape_visible;
         const bool pinned = clip && clip->right - clip->left <= 2 && clip->bottom - clip->top <= 2;
         const auto* raw_mouse = this->process.raw_mouse_registration();
         const bool raw_mouse_look = hidden && raw_mouse && (raw_mouse->flags & RIDEV_EXMODEMASK) != RIDEV_EXCLUDE;
-        this->ui().set_cursor_clip(this->process.foreground_window, clip, (clip.has_value() && (hidden || pinned)) || raw_mouse_look);
+
+        this->ui().set_cursor_clip(
+            this->process.foreground_window, clip, (clip.has_value() && (hidden || pinned)) || raw_mouse_look
+        );
     }
 
     void windows_emulator::save_snapshot()
     {
         this->check_external_apc_snapshot();
+
         if (this->process.primary_token)
         {
             throw std::runtime_error("Captured primary-token snapshots are not supported");
@@ -5225,7 +6065,8 @@ namespace sogen
             throw std::runtime_error("Device endpoint backend snapshots are not supported");
         }
 
-        // As with a snapshot file: the guest's time stands still while the snapshot is taken, and a restore goes on from it.
+        // As with a snapshot file: the guest's time stands still while the snapshot is taken, and a restore goes on
+        // from it.
         const auto time = this->current_guest_time();
         const auto continue_time = utils::finally([&] { this->continue_time_at(time); });
 
@@ -5234,6 +6075,7 @@ namespace sogen
         utils::buffer_serializer buffer{};
 
         time.serialize(buffer);
+
         buffer.write(this->setup_completed_);
         buffer.write(this->executed_instructions_);
         buffer.write_atomic(this->vcpus_[0]->switch_thread);
@@ -5252,12 +6094,16 @@ namespace sogen
         this->process.section_views.serialize(buffer, this->memory);
 
         this->process_snapshot_ = buffer.move_buffer();
-        this->snapshot_clock_offset_ = this->configured_clock() ? std::optional{this->configured_clock()->saved_offset()} : std::nullopt;
+
+        this->snapshot_clock_offset_ = this->configured_clock()
+            ? std::optional{this->configured_clock()->saved_offset()}
+            : std::nullopt;
     }
 
     void windows_emulator::restore_snapshot()
     {
         this->check_external_apc_snapshot();
+
         if (this->process.primary_token)
         {
             throw std::runtime_error("Captured primary-token snapshots are not supported");
@@ -5284,6 +6130,7 @@ namespace sogen
 
         guest_time saved_time{};
         saved_time.deserialize(buffer);
+
         if (this->keep_guest_time_across_snapshots_)
         {
             this->clock_->continue_time_at(saved_time.steady, saved_time.timestamp_counter);
@@ -5292,6 +6139,7 @@ namespace sogen
         buffer.read(this->setup_completed_);
         buffer.read(this->executed_instructions_);
         buffer.read_atomic(this->vcpus_[0]->switch_thread);
+
         if (auto* clock = this->configured_clock())
         {
             clock->restore_offset(*this->snapshot_clock_offset_);
@@ -5314,6 +6162,7 @@ namespace sogen
         this->mod_manager.deserialize(buffer);
         this->install_section_first_execution_hooks();
         this->dispatcher.deserialize(buffer);
+
         emulator_thread* restored_thread{};
         this->process.deserialize(buffer, restored_thread);
         this->vcpus_[0]->set_active_thread(restored_thread);

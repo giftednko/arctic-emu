@@ -17,6 +17,7 @@ namespace sogen::test
             {
 #ifdef OS_WINDOWS
                 this->original_input_ = GetStdHandle(STD_INPUT_HANDLE);
+
                 ASSERT_TRUE(CreatePipe(&this->input_, &this->output_, nullptr, 0));
                 ASSERT_TRUE(SetStdHandle(STD_INPUT_HANDLE, this->input_));
 #else
@@ -24,21 +25,28 @@ namespace sogen::test
                 std::cin.clear();
                 std::clearerr(stdin);
                 this->original_input_ = dup(STDIN_FILENO);
+
                 ASSERT_GE(this->original_input_, 0);
+
                 std::array<int, 2> descriptors{};
                 ASSERT_EQ(0, pipe(descriptors.data()));
+
                 this->input_ = descriptors[0];
                 this->output_ = descriptors[1];
+
                 ASSERT_EQ(STDIN_FILENO, dup2(this->input_, STDIN_FILENO));
 #endif
+
                 this->console = this->create_backend();
             }
 
             void TearDown() override
             {
                 this->console = nullptr;
+
 #ifdef OS_WINDOWS
                 SetStdHandle(STD_INPUT_HANDLE, this->original_input_);
+
                 if (this->input_)
                 {
                     CloseHandle(this->input_);
@@ -49,13 +57,16 @@ namespace sogen::test
                     dup2(this->original_input_, STDIN_FILENO);
                     close(this->original_input_);
                 }
+
                 if (this->input_ >= 0)
                 {
                     close(this->input_);
                 }
+
                 std::clearerr(stdin);
                 std::cin.clear(this->original_stream_state_);
 #endif
+
                 this->close_output();
             }
 
@@ -63,6 +74,7 @@ namespace sogen::test
             {
 #ifdef OS_WINDOWS
                 DWORD written{};
+
                 ASSERT_TRUE(WriteFile(this->output_, text.data(), static_cast<DWORD>(text.size()), &written, nullptr));
                 ASSERT_EQ(text.size(), written);
 #else
@@ -96,6 +108,7 @@ namespace sogen::test
             {
                 ASSERT_EQ(STDIN_FILENO, dup2(this->output_, STDIN_FILENO));
                 ASSERT_EQ(0, close(this->input_));
+
                 this->input_ = -1;
             }
 #endif
@@ -138,8 +151,10 @@ namespace sogen::test
     {
         EXPECT_FALSE(this->console->try_read_input(16));
         EXPECT_FALSE(this->console->input_closed());
+
         this->write("abc");
         this->close_output();
+
         EXPECT_EQ(std::optional<std::string>{"ab"}, this->console->try_read_input(2));
         EXPECT_EQ(std::optional<std::string>{"c"}, this->console->try_read_input(16));
         EXPECT_EQ(std::optional<std::string>{""}, this->console->try_read_input(16));
@@ -152,8 +167,10 @@ namespace sogen::test
         EXPECT_EQ(std::optional<std::string>{"a"}, this->console->try_read_input(16));
         EXPECT_FALSE(this->console->try_read_input(16));
         EXPECT_FALSE(this->console->input_closed());
+
         this->write("b");
         EXPECT_EQ(std::optional<std::string>{"b"}, this->console->try_read_input(16));
+
         this->close_output();
         EXPECT_EQ(std::optional<std::string>{""}, this->console->try_read_input(16));
     }
@@ -164,6 +181,7 @@ namespace sogen::test
         EXPECT_EQ("a", this->console->read_input(1));
         EXPECT_EQ(std::optional<std::string>{"bc"}, this->console->try_read_input(16));
         EXPECT_FALSE(this->console->try_read_input(16));
+
         this->close_output();
         EXPECT_EQ(std::optional<std::string>{""}, this->console->try_read_input(16));
     }
@@ -188,7 +206,9 @@ namespace sogen::test
     {
         const auto directory = open("/", O_RDONLY | O_DIRECTORY);
         ASSERT_GE(directory, 0);
+
         const auto cleanup = utils::finally([directory] { close(directory); });
+
         ASSERT_EQ(STDIN_FILENO, dup2(directory, STDIN_FILENO));
         EXPECT_EQ(std::optional<std::string>{""}, this->console->try_read_input(16));
         EXPECT_TRUE(this->console->input_closed());
@@ -208,6 +228,7 @@ namespace sogen::test
     TEST_F(PosixConsoleBackendTest, PipeDrainsBufferedInputBeforeEof)
     {
         ASSERT_NO_FATAL_FAILURE(this->write("abc"));
+
         this->close_output();
         EXPECT_EQ(std::optional<std::string>{"ab"}, this->console->try_read_input(2));
         EXPECT_FALSE(this->console->input_closed());
@@ -219,21 +240,28 @@ namespace sogen::test
     TEST_F(ConsoleStreamTest, RuntimeBufferedInputIsDrainedBeforeEof)
     {
         std::string text(512, '\0');
+
         for (size_t i = 0; i < text.size(); ++i)
         {
             text[i] = static_cast<char>('a' + i % 26);
         }
+
         ASSERT_NO_FATAL_FAILURE(this->write(text));
+
         this->close_output();
         ASSERT_EQ(text.front(), std::cin.get());
+
         std::string data;
+
         while (data.size() < text.size() - 1)
         {
             const auto chunk = this->console->try_read_input(73);
             ASSERT_TRUE(chunk);
             ASSERT_FALSE(chunk->empty());
+
             data += *chunk;
         }
+
         EXPECT_EQ(text.substr(1), data);
         EXPECT_EQ(std::optional<std::string>{""}, this->console->try_read_input(16));
         EXPECT_TRUE(this->console->input_closed());
@@ -248,6 +276,7 @@ namespace sogen::test
         EXPECT_FALSE(this->console->input_closed());
         ASSERT_NO_FATAL_FAILURE(this->write("next"));
         EXPECT_EQ(std::optional<std::string>{"next"}, this->console->try_read_input(16));
+
         this->close_output();
         EXPECT_EQ(std::optional<std::string>{""}, this->console->try_read_input(16));
     }

@@ -10,7 +10,10 @@ namespace sogen
     inline constexpr uint32_t arm64_context_integer = arm64_context_architecture | 2;
     inline constexpr uint32_t arm64_context_floating_point = arm64_context_architecture | 4;
     inline constexpr uint32_t arm64_context_debug_registers = arm64_context_architecture | 8;
-    inline constexpr uint32_t arm64_context_full = arm64_context_control | arm64_context_integer | arm64_context_floating_point;
+
+    inline constexpr uint32_t arm64_context_full = arm64_context_control | arm64_context_integer
+        | arm64_context_floating_point;
+
     inline constexpr uint32_t arm64_context_all = arm64_context_full | arm64_context_debug_registers;
 
     // Layout of the public SDK ARM64_NT_CONTEXT, independent of the host's CONTEXT definition.

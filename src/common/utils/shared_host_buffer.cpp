@@ -53,13 +53,16 @@ namespace sogen::utils
             return static_cast<uint8_t*>(::VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
 #elif defined(__EMSCRIPTEN__)
             auto* data = static_cast<uint8_t*>(std::aligned_alloc(page_size, size));
+
             if (data)
             {
                 std::memset(data, 0, size);
             }
+
             return data;
 #else
             void* data = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+
             return data == MAP_FAILED ? nullptr : static_cast<uint8_t*>(data);
 #endif
         }
@@ -68,9 +71,11 @@ namespace sogen::utils
         bool renew(uint8_t* data, const size_t size)
         {
 #ifdef _WIN32
-            return ::VirtualFree(data, size, MEM_DECOMMIT) != 0 && ::VirtualAlloc(data, size, MEM_COMMIT, PAGE_READWRITE) == data;
+            return ::VirtualFree(data, size, MEM_DECOMMIT) != 0
+                && ::VirtualAlloc(data, size, MEM_COMMIT, PAGE_READWRITE) == data;
 #elif defined(__EMSCRIPTEN__)
             std::memset(data, 0, size);
+
             return true;
 #else
             return ::mmap(data, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == data;
@@ -112,10 +117,13 @@ namespace sogen::utils
             {
                 const auto self = current_host_process_id();
                 auto owner_word = this->word(lock_index);
+
                 for (;;)
                 {
                     auto owner = owner_word.load();
-                    if ((owner == 0 || (owner != self && !host_process_alive(owner))) && owner_word.compare_exchange_weak(owner, self))
+
+                    if ((owner == 0 || (owner != self && !host_process_alive(owner)))
+                        && owner_word.compare_exchange_weak(owner, self))
                     {
                         return;
                     }
@@ -144,6 +152,7 @@ namespace sogen::utils
                 for (size_t slot = 0; slot < max_holders; ++slot)
                 {
                     const auto holder = this->holder(slot).load();
+
                     if (holder != 0 && host_process_alive(holder))
                     {
                         return true;
@@ -156,9 +165,11 @@ namespace sogen::utils
             bool join(const uint32_t self)
             {
                 std::optional<size_t> free_slot{};
+
                 for (size_t slot = 0; slot < max_holders; ++slot)
                 {
                     const auto holder = this->holder(slot).load();
+
                     if (holder == self)
                     {
                         this->mappings(slot).fetch_add(1);
@@ -178,6 +189,7 @@ namespace sogen::utils
 
                 this->holder(*free_slot).store(self);
                 this->mappings(*free_slot).store(1);
+
                 return true;
             }
 
@@ -191,6 +203,7 @@ namespace sogen::utils
                         {
                             this->holder(slot).store(0);
                         }
+
                         return;
                     }
                 }
@@ -200,6 +213,7 @@ namespace sogen::utils
             static constexpr size_t lock_index = 0;
             static constexpr size_t closing_index = 1;
             static constexpr size_t first_slot_index = 2;
+
             static_assert((first_slot_index + 2 * max_holders) * sizeof(uint32_t) <= holder_header_size);
 
             uint32_t* words_{};
@@ -231,6 +245,7 @@ namespace sogen::utils
         std::string to_hex(uint64_t value, const size_t digits)
         {
             std::string result(digits, '0');
+
             for (size_t i = digits; i > 0 && value != 0; --i, value >>= 4)
             {
                 result[i - 1] = "0123456789abcdef"[value & 0xF];
@@ -250,10 +265,12 @@ namespace sogen::utils
 
 #ifdef _WIN32
             const auto process_id = static_cast<uint64_t>(::GetCurrentProcessId());
+
             return "Local\\sogen-" + to_hex(process_id, 8) + "-" + to_hex(counter++, 4) + "-" + to_hex(salt, 16);
 #else
             // macOS limits shared memory names to 31 characters.
             const auto process_id = static_cast<uint64_t>(::getpid());
+
             return "/sogen." + to_hex(salt ^ process_id, 12) + "." + to_hex(counter++, 4);
 #endif
         }
@@ -278,6 +295,7 @@ namespace sogen::utils
         return shared_host_buffer{size};
 #else
         shared_host_buffer buffer{};
+
         buffer.size_ = round_up_to_page(size);
 
 #ifdef _WIN32
@@ -286,9 +304,18 @@ namespace sogen::utils
         for (size_t attempt = 0; attempt < name_attempts && !buffer.data_; ++attempt)
         {
             buffer.name_ = make_unique_name();
+
             const auto wide_name = std::wstring(buffer.name_.begin(), buffer.name_.end());
-            auto* mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, static_cast<DWORD>(size64 >> 32),
-                                                 static_cast<DWORD>(size64), wide_name.c_str());
+
+            auto* mapping = ::CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                nullptr,
+                PAGE_READWRITE,
+                static_cast<DWORD>(size64 >> 32),
+                static_cast<DWORD>(size64),
+                wide_name.c_str()
+            );
+
             if (!mapping)
             {
                 throw std::bad_alloc();
@@ -309,7 +336,9 @@ namespace sogen::utils
         for (size_t attempt = 0; attempt < name_attempts && !buffer.data_; ++attempt)
         {
             buffer.name_ = make_unique_name();
+
             const auto fd = ::shm_open(buffer.name_.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+
             if (fd < 0)
             {
                 if (errno == EEXIST)
@@ -324,6 +353,7 @@ namespace sogen::utils
             {
                 buffer.data_ = map_shared_memory(fd, buffer.size_);
             }
+
             ::close(fd);
 
             if (!buffer.data_)
@@ -334,6 +364,7 @@ namespace sogen::utils
 
             holder_table holders{buffer.data_, buffer.size_};
             const std::scoped_lock lock{holders};
+
             if (!holders.join(current_host_process_id()))
             {
                 throw std::bad_alloc();
@@ -355,15 +386,18 @@ namespace sogen::utils
 #if !SOGEN_NAMED_SHARED_MEMORY
         (void)name;
         (void)size;
+
         return std::nullopt;
 #else
         shared_host_buffer buffer{};
+
         buffer.size_ = round_up_to_page(size);
         buffer.name_ = name;
 
 #ifdef _WIN32
         const auto wide_name = std::wstring(name.begin(), name.end());
         auto* mapping = ::OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, wide_name.c_str());
+
         if (!mapping)
         {
             return std::nullopt;
@@ -373,6 +407,7 @@ namespace sogen::utils
         buffer.data_ = static_cast<uint8_t*>(::MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, buffer.size_));
 #else
         const auto fd = ::shm_open(name.c_str(), O_RDWR, 0600);
+
         if (fd < 0)
         {
             return std::nullopt;
@@ -380,6 +415,7 @@ namespace sogen::utils
 
         buffer.data_ = map_shared_memory(fd, buffer.size_);
         ::close(fd);
+
         if (!buffer.data_)
         {
             return std::nullopt;
@@ -387,8 +423,10 @@ namespace sogen::utils
 
         holder_table holders{buffer.data_, buffer.size_};
         bool joined = false;
+
         {
             const std::scoped_lock lock{holders};
+
             if (!holders.is_closing() && !holders.has_live_holder())
             {
                 // Every holder died without releasing it, so nobody is left to unlink the name.
@@ -403,6 +441,7 @@ namespace sogen::utils
         {
             ::munmap(buffer.data_, buffer.size_ + holder_header_size);
             buffer.data_ = nullptr;
+
             return std::nullopt;
         }
 #endif
@@ -467,6 +506,7 @@ namespace sogen::utils
             {
                 ::UnmapViewOfFile(this->data_);
             }
+
             if (this->mapping_)
             {
                 ::CloseHandle(this->mapping_);
@@ -475,15 +515,19 @@ namespace sogen::utils
             if (this->data_)
             {
                 holder_table holders{this->data_, this->size_};
+
                 {
                     const std::scoped_lock lock{holders};
+
                     holders.leave(current_host_process_id());
+
                     if (!holders.has_live_holder())
                     {
                         holders.mark_closing();
                         ::shm_unlink(this->name_.c_str());
                     }
                 }
+
                 ::munmap(this->data_, this->size_ + holder_header_size);
             }
 #endif

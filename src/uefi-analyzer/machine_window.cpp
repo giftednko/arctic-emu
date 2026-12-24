@@ -19,17 +19,52 @@ namespace sogen
         // The key of the machine's keyboard that lies where a key of the host's does; empty for one it does not get.
         std::string_view key_at(const SDL_Scancode place)
         {
-            constexpr std::array<std::string_view, 26> letters{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
-                                                               "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"};
+            constexpr std::array<std::string_view, 26> letters{
+                "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+                "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+            };
+
             constexpr std::array<std::string_view, 10> digits{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
-            constexpr std::array<std::string_view, 12> functions{"f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"};
-            constexpr std::array<std::string_view, 10> pad{"kp1", "kp2", "kp3", "kp4", "kp5", "kp6", "kp7", "kp8", "kp9", "kp0"};
+
+            constexpr std::array<std::string_view, 12> functions{
+                "f1",
+                "f2",
+                "f3",
+                "f4",
+                "f5",
+                "f6",
+                "f7",
+                "f8",
+                "f9",
+                "f10",
+                "f11",
+                "f12",
+            };
+
+            constexpr std::array<std::string_view, 10> pad{
+                "kp1",
+                "kp2",
+                "kp3",
+                "kp4",
+                "kp5",
+                "kp6",
+                "kp7",
+                "kp8",
+                "kp9",
+                "kp0",
+            };
+
             const auto within = [place](const SDL_Scancode first, const auto& names) -> std::string_view {
                 const auto index = static_cast<size_t>(place) - static_cast<size_t>(first);
                 return place >= first && index < names.size() ? names[index] : std::string_view{};
             };
-            for (const auto name : {within(SDL_SCANCODE_A, letters), within(SDL_SCANCODE_1, digits), within(SDL_SCANCODE_F1, functions),
-                                    within(SDL_SCANCODE_KP_1, pad)})
+
+            for (const auto name : {
+                     within(SDL_SCANCODE_A, letters),
+                     within(SDL_SCANCODE_1, digits),
+                     within(SDL_SCANCODE_F1, functions),
+                     within(SDL_SCANCODE_KP_1, pad),
+                 })
             {
                 if (!name.empty())
                 {
@@ -160,6 +195,7 @@ namespace sogen
         bool host_key_down{};
         std::set<std::string_view> keys_down{};
         std::set<std::string_view> buttons_down{};
+
         // The parts of a count the host's mouse has moved by and the machine's has not.
         float right{};
         float down{};
@@ -168,8 +204,10 @@ namespace sogen
 
         void name_window() const
         {
-            const auto text = this->title + (this->has_mouse ? " - the right Ctrl key frees the mouse" : " - click to use the mouse") +
-                              ", right Ctrl+Delete is Ctrl+Alt+Delete";
+            const auto text = this->title
+                + (this->has_mouse ? " - the right Ctrl key frees the mouse" : " - click to use the mouse")
+                + ", right Ctrl+Delete is Ctrl+Alt+Delete";
+
             SDL_SetWindowTitle(this->window, text.c_str());
         }
 
@@ -190,10 +228,12 @@ namespace sogen
             {
                 machine.set_key(key, false);
             }
+
             for (const auto button : this->buttons_down)
             {
                 machine.set_mouse_button(button, false);
             }
+
             this->keys_down.clear();
             this->buttons_down.clear();
             this->take_mouse(false);
@@ -205,24 +245,37 @@ namespace sogen
             {
                 return;
             }
+
             if (this->texture == nullptr || screen.width != this->width || screen.height != this->height)
             {
                 if (this->texture != nullptr)
                 {
                     SDL_DestroyTexture(this->texture);
                 }
+
                 this->width = screen.width;
                 this->height = screen.height;
-                this->texture = SDL_CreateTexture(this->renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING,
-                                                  static_cast<int>(screen.width), static_cast<int>(screen.height));
+
+                this->texture = SDL_CreateTexture(
+                    this->renderer,
+                    SDL_PIXELFORMAT_XRGB8888,
+                    SDL_TEXTUREACCESS_STREAMING,
+                    static_cast<int>(screen.width),
+                    static_cast<int>(screen.height)
+                );
+
                 SDL_SetWindowSize(this->window, static_cast<int>(screen.width), static_cast<int>(screen.height));
             }
+
             if (this->texture == nullptr)
             {
                 return;
             }
 
-            SDL_UpdateTexture(this->texture, nullptr, screen.pixels.data(), static_cast<int>(screen.width * sizeof(uint32_t)));
+            SDL_UpdateTexture(
+                this->texture, nullptr, screen.pixels.data(), static_cast<int>(screen.width * sizeof(uint32_t))
+            );
+
             SDL_RenderClear(this->renderer);
             SDL_RenderTexture(this->renderer, this->texture, nullptr, nullptr);
             SDL_RenderPresent(this->renderer);
@@ -234,7 +287,9 @@ namespace sogen
     {
         constexpr int width = 1024;
         constexpr int height = 768;
+
         SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+
         if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
         {
             throw std::runtime_error(std::string{"The host has no windows: "} + SDL_GetError());
@@ -244,26 +299,33 @@ namespace sogen
         own.title = std::move(title);
         own.window = SDL_CreateWindow(own.title.c_str(), width, height, SDL_WINDOW_RESIZABLE);
         own.renderer = own.window != nullptr ? SDL_CreateRenderer(own.window, nullptr) : nullptr;
+
         if (own.renderer == nullptr)
         {
             const std::string reason{SDL_GetError()};
+
             if (own.window != nullptr)
             {
                 SDL_DestroyWindow(own.window);
             }
+
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
+
             throw std::runtime_error("The window for the machine's display cannot be made: " + reason);
         }
+
         own.name_window();
     }
 
     machine_window::~machine_window()
     {
         auto& own = *this->state_;
+
         if (own.texture != nullptr)
         {
             SDL_DestroyTexture(own.texture);
         }
+
         SDL_DestroyRenderer(own.renderer);
         SDL_DestroyWindow(own.window);
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -272,14 +334,17 @@ namespace sogen
     void machine_window::update(uefi_emulator& machine)
     {
         auto& own = *this->state_;
+
         // A count of the host's mouse or a notch of its wheel comes in parts; the machine's takes whole ones.
         const auto whole_of = [](float& parts) {
             const auto whole = std::trunc(parts);
             parts -= whole;
+
             return static_cast<int32_t>(whole);
         };
 
         SDL_Event event{};
+
         while (SDL_PollEvent(&event))
         {
             switch (event.type)
@@ -288,9 +353,11 @@ namespace sogen
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
                 machine.stop("The window of the machine's display was closed");
                 return;
+
             case SDL_EVENT_WINDOW_FOCUS_LOST:
                 own.let_go(machine);
                 break;
+
             case SDL_EVENT_KEY_DOWN:
             case SDL_EVENT_KEY_UP: {
                 if (event.key.scancode == SDL_SCANCODE_RCTRL)
@@ -299,6 +366,7 @@ namespace sogen
                     own.take_mouse(false);
                     break;
                 }
+
                 // The host keeps Ctrl+Alt+Delete to itself, so the machine gets it by another way.
                 if (own.host_key_down && event.key.scancode == SDL_SCANCODE_DELETE)
                 {
@@ -309,58 +377,78 @@ namespace sogen
                             machine.set_key(key, event.key.down);
                         }
                     }
+
                     break;
                 }
+
                 const auto key = key_at(event.key.scancode);
+
                 // A key that is held comes again from the machine's keyboard, not from the host's.
                 if (key.empty() || event.key.repeat || own.keys_down.contains(key) == event.key.down)
                 {
                     break;
                 }
-                event.key.down ? static_cast<void>(own.keys_down.insert(key)) : static_cast<void>(own.keys_down.erase(key));
+
+                event.key.down ? static_cast<void>(own.keys_down.insert(key))
+                               : static_cast<void>(own.keys_down.erase(key));
+
                 machine.set_key(key, event.key.down);
                 break;
             }
+
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
             case SDL_EVENT_MOUSE_BUTTON_UP: {
                 const auto button = button_at(event.button.button);
+
                 if (!own.has_mouse)
                 {
                     // The click that takes the mouse is not one for the machine.
                     own.take_mouse(event.button.down);
                     break;
                 }
+
                 if (button.empty() || own.buttons_down.contains(button) == event.button.down)
                 {
                     break;
                 }
-                event.button.down ? static_cast<void>(own.buttons_down.insert(button)) : static_cast<void>(own.buttons_down.erase(button));
+
+                event.button.down ? static_cast<void>(own.buttons_down.insert(button))
+                                  : static_cast<void>(own.buttons_down.erase(button));
+
                 machine.set_mouse_button(button, event.button.down);
                 break;
             }
+
             case SDL_EVENT_MOUSE_MOTION:
                 if (own.has_mouse)
                 {
                     own.right += event.motion.xrel;
                     own.down += event.motion.yrel;
+
                     const auto right = whole_of(own.right);
                     const auto down = whole_of(own.down);
+
                     if (right != 0 || down != 0)
                     {
                         machine.move_mouse(right, down);
                     }
                 }
+
                 break;
+
             case SDL_EVENT_MOUSE_WHEEL:
                 if (own.has_mouse)
                 {
                     own.turned += event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y;
+
                     if (const auto notches = whole_of(own.turned); notches != 0)
                     {
                         machine.turn_wheel(notches);
                     }
                 }
+
                 break;
+
             default:
                 break;
             }
@@ -368,6 +456,7 @@ namespace sogen
 
         constexpr std::chrono::milliseconds between_pictures{33};
         const auto now = std::chrono::steady_clock::now();
+
         if (now - own.shown >= between_pictures)
         {
             own.shown = now;

@@ -21,8 +21,9 @@ namespace sogen
         // Unique pointees are embedded immediately after the referent. Out blobs are unique + conformant
         // array, then DWORD length, then DWORD Win32 status. Description is a required NDR string on
         // protect (crypt32 marshals L"" when the caller passes NULL).
-        constexpr std::array<uint8_t, 16> k_iface_icrypt_protect{0x35, 0x08, 0x22, 0x11, 0x26, 0x5b, 0x94, 0x4d,
-                                                                 0xae, 0x86, 0xc3, 0xe4, 0x75, 0xa8, 0x09, 0xde};
+        constexpr std::array<uint8_t, 16> k_iface_icrypt_protect{
+            0x35, 0x08, 0x22, 0x11, 0x26, 0x5b, 0x94, 0x4d, 0xae, 0x86, 0xc3, 0xe4, 0x75, 0xa8, 0x09, 0xde,
+        };
 
         constexpr uint32_t k_op_protect = 0;
         constexpr uint32_t k_op_unprotect = 1;
@@ -31,6 +32,7 @@ namespace sogen
         bool skip_unique_prompt(ndr_cursor& cursor)
         {
             uint64_t referent{};
+
             if (!cursor.read_pointer(referent))
             {
                 return false;
@@ -42,12 +44,14 @@ namespace sogen
             }
 
             uint32_t ignored{};
+
             return cursor.read_u32(ignored) && cursor.read_u32(ignored);
         }
 
         void write_conformant_bytes(utils::aligned_binary_writer& writer, const std::span<const uint8_t> data)
         {
             writer.write_pointer_sized(data.size());
+
             if (!data.empty())
             {
                 writer.write(data.data(), data.size(), 1);
@@ -72,6 +76,7 @@ namespace sogen
         void write_protect_reply(utils::aligned_binary_writer& writer, const crypt_protect_result& result)
         {
             writer.write_ndr_pointer(result.ok);
+
             if (result.ok)
             {
                 write_conformant_bytes(writer, result.data);
@@ -86,6 +91,7 @@ namespace sogen
         {
             const auto ok = result.ok;
             writer.write_ndr_pointer(ok);
+
             if (ok)
             {
                 write_conformant_bytes(writer, result.data);
@@ -94,6 +100,7 @@ namespace sogen
             writer.align_to(sizeof(uint32_t));
             writer.write<uint32_t>(ok ? static_cast<uint32_t>(result.data.size()) : 0);
             writer.write_ndr_pointer(ok);
+
             if (ok)
             {
                 writer.write_ndr_u16string(result.description);
@@ -103,18 +110,28 @@ namespace sogen
             writer.write<uint32_t>(win32_status(result));
         }
 
-        void bind_request(crypt_protect_request& request, std::vector<uint8_t>& data, std::vector<uint8_t>& entropy,
-                          std::u16string& description)
+        void bind_request(
+            crypt_protect_request& request,
+            std::vector<uint8_t>& data,
+            std::vector<uint8_t>& entropy,
+            std::u16string& description
+        )
         {
             request.data = data;
             request.entropy = entropy;
             request.description = description;
         }
 
-        bool parse_protect_request(ndr_cursor& cursor, std::vector<uint8_t>& data, std::vector<uint8_t>& entropy,
-                                   std::u16string& description, uint32_t& flags)
+        bool parse_protect_request(
+            ndr_cursor& cursor,
+            std::vector<uint8_t>& data,
+            std::vector<uint8_t>& entropy,
+            std::u16string& description,
+            uint32_t& flags
+        )
         {
             uint32_t data_len{};
+
             if (!cursor.read_conformant_bytes(data) || !cursor.read_u32(data_len))
             {
                 return false;
@@ -131,6 +148,7 @@ namespace sogen
             }
 
             uint32_t entropy_len{};
+
             if (!cursor.read_unique_bytes(entropy) || !cursor.read_u32(entropy_len))
             {
                 return false;
@@ -148,6 +166,7 @@ namespace sogen
 
             std::vector<uint8_t> extra{};
             uint32_t extra_len{};
+
             if (!cursor.read_u32(flags) || !cursor.read_unique_bytes(extra) || !cursor.read_u32(extra_len))
             {
                 return false;
@@ -156,9 +175,15 @@ namespace sogen
             return true;
         }
 
-        bool parse_unprotect_request(ndr_cursor& cursor, std::vector<uint8_t>& data, std::vector<uint8_t>& entropy, uint32_t& flags)
+        bool parse_unprotect_request(
+            ndr_cursor& cursor,
+            std::vector<uint8_t>& data,
+            std::vector<uint8_t>& entropy,
+            uint32_t& flags
+        )
         {
             uint32_t data_len{};
+
             if (!cursor.read_conformant_bytes(data) || !cursor.read_u32(data_len))
             {
                 return false;
@@ -170,6 +195,7 @@ namespace sogen
             }
 
             uint32_t entropy_len{};
+
             if (!cursor.read_unique_bytes(entropy) || !cursor.read_u32(entropy_len))
             {
                 return false;
@@ -187,6 +213,7 @@ namespace sogen
 
             std::vector<uint8_t> extra{};
             uint32_t extra_len{};
+
             if (!cursor.read_u32(flags) || !cursor.read_unique_bytes(extra) || !cursor.read_u32(extra_len))
             {
                 return false;
@@ -197,10 +224,16 @@ namespace sogen
 
         struct protected_storage_port : rpc_port
         {
-            NTSTATUS handle_rpc(windows_emulator& win_emu, const uint32_t procedure_id, const lpc_request_context& c,
-                                utils::aligned_binary_writer& writer, std::vector<alpc_reply_handle>& /*reply_handles*/) override
+            NTSTATUS handle_rpc(
+                windows_emulator& win_emu,
+                const uint32_t procedure_id,
+                const lpc_request_context& c,
+                utils::aligned_binary_writer& writer,
+                std::vector<alpc_reply_handle>& /*reply_handles*/
+            ) override
             {
-                if (this->bound_interface() != std::array<uint8_t, 16>{} && this->bound_interface() != k_iface_icrypt_protect)
+                if (this->bound_interface() != std::array<uint8_t, 16>{}
+                    && this->bound_interface() != k_iface_icrypt_protect)
                 {
                     win_emu.log.print(color::gray, "Unexpected protected_storage interface bind\n");
                     return STATUS_NOT_SUPPORTED;
@@ -210,23 +243,32 @@ namespace sogen
                 {
                 case k_op_protect:
                     return handle_protect(win_emu, c, writer, false);
+
                 case k_op_unprotect:
                     return handle_protect(win_emu, c, writer, true);
+
                 case k_op_update:
                     writer.write<uint32_t>(0);
                     writer.write<uint32_t>(0);
                     writer.write<uint32_t>(0);
+
                     return STATUS_SUCCESS;
+
                 default:
                     win_emu.log.print(color::gray, "Unexpected protected_storage procedure: %u\n", procedure_id);
                     return STATUS_NOT_SUPPORTED;
                 }
             }
 
-            static NTSTATUS handle_protect(windows_emulator& win_emu, const lpc_request_context& c, utils::aligned_binary_writer& writer,
-                                           const bool unprotect)
+            static NTSTATUS handle_protect(
+                windows_emulator& win_emu,
+                const lpc_request_context& c,
+                utils::aligned_binary_writer& writer,
+                const bool unprotect
+            )
             {
                 std::vector<uint8_t> payload(c.send_buffer_length, 0);
+
                 if (c.send_buffer && c.send_buffer_length)
                 {
                     win_emu.emu().read_memory(c.send_buffer, payload.data(), payload.size());
@@ -241,13 +283,19 @@ namespace sogen
                 std::vector<uint8_t> entropy{};
                 std::u16string description{};
                 uint32_t flags{};
+
                 const auto parsed = unprotect ? parse_unprotect_request(cursor, data, entropy, flags)
                                               : parse_protect_request(cursor, data, entropy, description, flags);
+
                 if (!parsed)
                 {
-                    win_emu.log.print(color::gray, "Failed to parse protected_storage %s NDR\n", unprotect ? "Unprotect" : "Protect");
+                    win_emu.log.print(
+                        color::gray, "Failed to parse protected_storage %s NDR\n", unprotect ? "Unprotect" : "Protect"
+                    );
+
                     crypt_protect_result failed{};
                     failed.last_error = k_error_invalid_parameter;
+
                     if (unprotect)
                     {
                         write_unprotect_reply(writer, failed);
@@ -256,6 +304,7 @@ namespace sogen
                     {
                         write_protect_reply(writer, failed);
                     }
+
                     return STATUS_SUCCESS;
                 }
 
@@ -272,7 +321,10 @@ namespace sogen
                 request.flags = flags;
 
                 win_emu.callbacks.on_generic_activity(unprotect ? "CryptUnprotectData" : "CryptProtectData");
-                auto result = unprotect ? win_emu.crypt_protect().unprotect(request, true) : win_emu.crypt_protect().protect(request);
+
+                auto result = unprotect ? win_emu.crypt_protect().unprotect(request, true)
+                                        : win_emu.crypt_protect().protect(request);
+
                 if (unprotect && result.ok)
                 {
                     xor_ksec_memory(result.data);

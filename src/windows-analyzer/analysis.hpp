@@ -139,6 +139,7 @@ namespace sogen
 
             analysis_event wrapped{std::in_place_type<Event>};
             auto& event = std::get<Event>(wrapped);
+
             initialize(event);
             event.header = this->make_event_header();
             event.execution = std::move(context);
@@ -164,6 +165,7 @@ namespace sogen
 
             analysis_event wrapped{std::in_place_type<Event>};
             auto& event = std::get<Event>(wrapped);
+
             initialize(event);
             event.header = this->make_event_header();
             this->emit_event(wrapped);
@@ -177,6 +179,11 @@ namespace sogen
     };
 
     void register_analysis_callbacks(analysis_context& c);
-    std::optional<mapped_module*> get_module_if_interesting(module_manager& manager, const string_set& modules, uint64_t address);
+
+    std::optional<mapped_module*> get_module_if_interesting(
+        module_manager& manager,
+        const string_set& modules,
+        uint64_t address
+    );
 
 } // namespace sogen

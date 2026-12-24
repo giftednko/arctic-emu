@@ -12,6 +12,7 @@ export class RunRequest implements flatbuffers.IUnpackableObject<RunRequestT> {
   __init(i:number, bb:flatbuffers.ByteBuffer):RunRequest {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -37,6 +38,7 @@ mutate_single_step(value:boolean):boolean {
   }
 
   this.bb!.writeInt8(this.bb_pos + offset, +value);
+
   return true;
 }
 
@@ -56,6 +58,7 @@ static endRunRequest(builder:flatbuffers.Builder):flatbuffers.Offset {
 static createRunRequest(builder:flatbuffers.Builder, singleStep:boolean):flatbuffers.Offset {
   RunRequest.startRunRequest(builder);
   RunRequest.addSingleStep(builder, singleStep);
+
   return RunRequest.endRunRequest(builder);
 }
 

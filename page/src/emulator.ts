@@ -99,6 +99,7 @@ export function isFinalState(state: EmulationState) {
 
 function base64Encode(uint8Array: Uint8Array): string {
   let binaryString = "";
+
   for (let i = 0; i < uint8Array.byteLength; i++) {
     binaryString += String.fromCharCode(uint8Array[i]);
   }
@@ -123,6 +124,7 @@ function decodeEvent(data: string) {
   const array = base64Decode(data);
   const buffer = new flatbuffers.ByteBuffer(array);
   const event = fbDebugger.DebugEvent.getRootAsDebugEvent(buffer);
+
   return event.unpack();
 }
 
@@ -141,6 +143,7 @@ export class Emulator {
   worker: Worker;
   mode: EmulatorMode;
   state: EmulationState = EmulationState.Stopped;
+
   // Monotonic counter bumped every time the backend (re-)enters the paused
   // state. A single step is Running -> Paused; React may coalesce the
   // intermediate Running away, so a false->true `paused` prop transition is
@@ -161,6 +164,7 @@ export class Emulator {
   // backend echoes it on the response so correlation is exact (no FIFO
   // ambiguity even across timeouts).
   private nextDebugCommandId = 1;
+
   private pendingDebugCommands: Map<
     number,
     { settle: (r: DebugCommandResult | null) => void; settled: boolean }
@@ -201,6 +205,7 @@ export class Emulator {
     this.stautsUpdateHandler(createDefaultEmulationStatus());
 
     const options = translateSettings(settings);
+
     if (breakOnStart) {
       options.emulatorOptions.push("--break-start");
     }
@@ -305,15 +310,18 @@ export class Emulator {
         if (entry.settled) {
           return;
         }
+
         entry.settled = true;
         clearTimeout(timer);
         resolve(value);
       };
+
       entry.settle = finish;
 
       const timer = setTimeout(() => finish(null), MEMORY_READ_TIMEOUT_MS);
 
       const queue = this.pendingMemoryReads.get(key);
+
       if (queue) {
         queue.push(entry);
       } else {
@@ -344,6 +352,7 @@ export class Emulator {
     }
 
     const native = await this._requestMemoryRegions();
+
     if (native) {
       return native;
     }
@@ -362,10 +371,12 @@ export class Emulator {
         if (settled) {
           return;
         }
+
         settled = true;
         clearTimeout(timer);
 
         const idx = this.pendingRegionRequests.indexOf(resolver);
+
         if (idx >= 0) {
           this.pendingRegionRequests.splice(idx, 1);
         }
@@ -441,19 +452,24 @@ export class Emulator {
         step = step < END_STEP_CAP ? step * BigInt(2) : step;
         hi = start + step;
       }
+
       let bad = hi < MAX ? hi : MAX;
       while (bad - lastOk > GRAN && budgetLeft()) {
         const mid = lastOk + ((bad - lastOk) / GRAN / BigInt(2)) * GRAN;
+
         if (mid <= lastOk) {
           break;
         }
+
         if (await readable(mid)) {
           lastOk = mid;
         } else {
           bad = mid;
         }
       }
+
       const end = lastOk + GRAN;
+
       regions.push({
         base: "0x" + start.toString(16),
         size: Number(end - start),
@@ -462,7 +478,9 @@ export class Emulator {
         kind: "probed",
         module: null,
       });
+
       recorded.push({ start, end });
+
       return end;
     };
 
@@ -470,10 +488,13 @@ export class Emulator {
       if (!budgetLeft()) {
         break;
       }
+
       const addr = BigInt(seed) & ALIGN_MASK;
+
       if (addr < MIN || addr >= MAX || coveringRegion(addr)) {
         continue;
       }
+
       if (await readable(addr)) {
         await mapFrom(addr);
       }
@@ -483,10 +504,12 @@ export class Emulator {
     let pos = MIN;
     while (pos < MAX && budgetLeft()) {
       const covered = coveringRegion(pos);
+
       if (covered) {
         pos = covered.end;
         continue;
       }
+
       if (await readable(pos)) {
         pos = await mapFrom(pos);
       } else {
@@ -501,6 +524,7 @@ export class Emulator {
           ? 1
           : 0,
     );
+
     return regions;
   }
 
@@ -512,12 +536,15 @@ export class Emulator {
     parts: (["u64", bigint] | ["u32", number] | ["u8", number])[],
   ): Uint8Array {
     let size = 0;
+
     for (const [t] of parts) {
       size += t === "u64" ? 8 : t === "u32" ? 4 : 1;
     }
+
     const buf = new Uint8Array(size);
     const view = new DataView(buf.buffer);
     let off = 0;
+
     for (const [t, v] of parts) {
       if (t === "u64") {
         view.setBigUint64(off, BigInt(v), true);
@@ -530,6 +557,7 @@ export class Emulator {
         off += 1;
       }
     }
+
     return buf;
   }
 
@@ -547,6 +575,7 @@ export class Emulator {
     }
 
     const id = this.nextDebugCommandId++;
+
     if (this.nextDebugCommandId > 0xffffffff) {
       this.nextDebugCommandId = 1;
     }
@@ -560,11 +589,13 @@ export class Emulator {
         if (entry.settled) {
           return;
         }
+
         entry.settled = true;
         clearTimeout(timer);
         this.pendingDebugCommands.delete(id);
         resolve(value);
       };
+
       entry.settle = finish;
       const timer = setTimeout(() => finish(null), DEBUG_COMMAND_TIMEOUT_MS);
 
@@ -581,12 +612,14 @@ export class Emulator {
 
   _handle_debug_command_response(response: fbDebugger.DebugCommandResponseT) {
     const entry = this.pendingDebugCommands.get(response.id);
+
     if (!entry || entry.settled) {
       return;
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let data: any = null;
+
     try {
       if (response.payload.length > 0) {
         data = JSON.parse(
@@ -603,6 +636,7 @@ export class Emulator {
   private _flushPendingMemoryRequests() {
     const reads = this.pendingMemoryReads;
     this.pendingMemoryReads = new Map();
+
     for (const queue of reads.values()) {
       for (const entry of queue) {
         if (!entry.settled) {
@@ -613,12 +647,14 @@ export class Emulator {
 
     const regions = this.pendingRegionRequests;
     this.pendingRegionRequests = [];
+
     for (const resolver of regions) {
       resolver(null);
     }
 
     const debug = this.pendingDebugCommands;
     this.pendingDebugCommands = new Map();
+
     for (const entry of debug.values()) {
       if (!entry.settled) {
         entry.settle(null);
@@ -629,6 +665,7 @@ export class Emulator {
   getExecutionTime() {
     const endTime = this.pause_time ? this.pause_time : new Date();
     const totalTime = endTime.getTime() - this.start_time.getTime();
+
     return totalTime - this.paused_time;
   }
 
@@ -650,6 +687,7 @@ export class Emulator {
       for (const handler of this.uiMessageHandlers) {
         handler(event.data);
       }
+
       return;
     }
 
@@ -659,9 +697,11 @@ export class Emulator {
       this._onEvent(decodeEvent(event.data.data));
     } else if (event.data.message == "end") {
       this._flushPendingMemoryRequests();
+
       this._setState(
         this.exit_status === 0 ? EmulationState.Success : EmulationState.Failed,
       );
+
       this.terminateResolve(this.exit_status);
     }
   }
@@ -672,31 +712,42 @@ export class Emulator {
         this._handle_state_response(
           event.event as fbDebugger.GetStateResponseT,
         );
+
         break;
+
       case fbDebugger.Event.ApplicationExit:
         this._handle_application_exit(
           event.event as fbDebugger.ApplicationExitT,
         );
+
         break;
+
       case fbDebugger.Event.EmulationStatus:
         this._handle_emulation_status(
           event.event as fbDebugger.EmulationStatusT,
         );
+
         break;
+
       case fbDebugger.Event.ReadMemoryResponse:
         this._handle_read_memory_response(
           event.event as fbDebugger.ReadMemoryResponseT,
         );
+
         break;
+
       case fbDebugger.Event.GetMemoryRegionsResponse:
         this._handle_memory_regions_response(
           event.event as fbDebugger.GetMemoryRegionsResponseT,
         );
+
         break;
+
       case fbDebugger.Event.DebugCommandResponse:
         this._handle_debug_command_response(
           event.event as fbDebugger.DebugCommandResponseT,
         );
+
         break;
     }
   }
@@ -704,6 +755,7 @@ export class Emulator {
   _handle_read_memory_response(response: fbDebugger.ReadMemoryResponseT) {
     const key = response.address.toString(16);
     const queue = this.pendingMemoryReads.get(key);
+
     if (!queue || queue.length === 0) {
       return;
     }
@@ -711,6 +763,7 @@ export class Emulator {
     // Exactly one response per request, delivered in request order, so the
     // head entry is this response's originator.
     const entry = queue.shift()!;
+
     if (queue.length === 0) {
       this.pendingMemoryReads.delete(key);
     }
@@ -730,11 +783,13 @@ export class Emulator {
     response: fbDebugger.GetMemoryRegionsResponseT,
   ) {
     const resolver = this.pendingRegionRequests.shift();
+
     if (!resolver) {
       return;
     }
 
     let regions: MemoryRegion[] | null;
+
     try {
       const text = new TextDecoder().decode(Uint8Array.from(response.regions));
       regions = JSON.parse(text) as MemoryRegion[];

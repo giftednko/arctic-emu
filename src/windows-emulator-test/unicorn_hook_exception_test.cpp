@@ -15,6 +15,7 @@ namespace sogen::test
         {
             auto emu = create_x86_64_emulator(backend_type::unicorn);
             emu->reg<uint64_t>(x86_register::rip, code_base);
+
             return emu;
         }
 
@@ -29,10 +30,15 @@ namespace sogen::test
     {
         auto emu = machine();
         memory_manager memory{*emu};
+
         ASSERT_TRUE(memory.allocate_memory(code_base, 0x1000, memory_permission::all));
+
         code(*emu, std::array<uint8_t, 7>{0x90, 0x90, 0xb8, 0x2a, 0, 0, 0});
-        auto* hook =
-            emu->hook_memory_execution(code_base + 1, [](cpu_interface&, uint64_t) { throw std::logic_error("interior hook marker"); });
+
+        auto* hook = emu->hook_memory_execution(code_base + 1, [](cpu_interface&, uint64_t) {
+            throw std::logic_error("interior hook marker");
+        });
+
         try
         {
             emu->start(3);
@@ -42,7 +48,9 @@ namespace sogen::test
         {
             EXPECT_STREQ(error.what(), "interior hook marker");
         }
+
         EXPECT_EQ(emu->reg<uint64_t>(x86_register::rip), code_base + 1);
+
         emu->delete_hook(hook);
         EXPECT_NO_THROW(emu->start(2));
         EXPECT_EQ(emu->reg<uint64_t>(x86_register::rax), 42u);
@@ -52,13 +60,18 @@ namespace sogen::test
     {
         auto emu = machine();
         memory_manager memory{*emu};
+
         ASSERT_TRUE(memory.allocate_memory(code_base, 0x1000, memory_permission::all));
+
         code(*emu, std::array<uint8_t, 4>{0x90, 0x48, 0x8b, 0x00});
         emu->reg<uint64_t>(x86_register::rax, 0);
+
         emu->hook_memory_violation(
-            [](cpu_interface&, uint64_t, size_t, memory_operation, memory_violation_type) -> memory_violation_continuation {
-                throw std::domain_error("violation marker");
-            });
+            [](
+                cpu_interface&, uint64_t, size_t, memory_operation, memory_violation_type
+            ) -> memory_violation_continuation { throw std::domain_error("violation marker"); }
+        );
+
         EXPECT_THROW(emu->start(2), std::domain_error);
     }
 
@@ -66,9 +79,14 @@ namespace sogen::test
     {
         auto emu = machine();
         memory_manager memory{*emu};
+
         memory.allocate_mmio(
-            data_base, 0x1000, [](uint64_t, void*, size_t) { throw std::domain_error("mmio read"); },
-            [](uint64_t, const void*, size_t) { throw std::logic_error("mmio write"); });
+            data_base,
+            0x1000,
+            [](uint64_t, void*, size_t) { throw std::domain_error("mmio read"); },
+            [](uint64_t, const void*, size_t) { throw std::logic_error("mmio write"); }
+        );
+
         uint64_t value{};
         EXPECT_THROW(emu->read_memory(data_base, &value, sizeof(value)), std::domain_error);
         EXPECT_THROW(emu->write_memory(data_base, &value, sizeof(value)), std::logic_error);
@@ -84,10 +102,15 @@ namespace sogen::test
     {
         auto emu = machine();
         memory_manager memory{*emu};
+
         ASSERT_TRUE(memory.allocate_memory(code_base, 0x1000, memory_permission::all));
+
         const auto kind = GetParam();
+
         ASSERT_TRUE(memory.allocate_memory(data_base, 0x1000, memory_permission::read_write));
+
         emu->reg<uint64_t>(x86_register::rax, data_base);
+
         if (kind == 0)
         {
             code(*emu, std::array<uint8_t, 2>{0x90, 0x90});
@@ -96,12 +119,18 @@ namespace sogen::test
         else if (kind == 1)
         {
             code(*emu, std::array<uint8_t, 4>{0x90, 0x48, 0x8b, 0x08});
-            emu->hook_memory_read(data_base, 8, [](cpu_interface&, uint64_t, const void*, size_t) { throw std::domain_error("read"); });
+
+            emu->hook_memory_read(data_base, 8, [](cpu_interface&, uint64_t, const void*, size_t) {
+                throw std::domain_error("read");
+            });
         }
         else if (kind == 2)
         {
             code(*emu, std::array<uint8_t, 4>{0x90, 0x48, 0x89, 0x18});
-            emu->hook_memory_write(data_base, 8, [](cpu_interface&, uint64_t, const void*, size_t) { throw std::domain_error("write"); });
+
+            emu->hook_memory_write(data_base, 8, [](cpu_interface&, uint64_t, const void*, size_t) {
+                throw std::domain_error("write");
+            });
         }
         else if (kind == 3)
         {
@@ -111,10 +140,14 @@ namespace sogen::test
         else
         {
             const auto instruction = kind == 4 ? x86_hookable_instructions::syscall : x86_hookable_instructions::cpuid;
+
             code(*emu, std::array<uint8_t, 3>{0x90, 0x0f, static_cast<uint8_t>(kind == 4 ? 0x05 : 0xa2)});
-            emu->hook_instruction(
-                instruction, [](cpu_interface&, uint64_t) -> instruction_hook_continuation { throw std::domain_error("instruction"); });
+
+            emu->hook_instruction(instruction, [](cpu_interface&, uint64_t) -> instruction_hook_continuation {
+                throw std::domain_error("instruction");
+            });
         }
+
         EXPECT_THROW(emu->start(2), std::domain_error);
     }
 

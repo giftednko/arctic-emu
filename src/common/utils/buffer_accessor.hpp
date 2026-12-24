@@ -1,4 +1,5 @@
 #pragma once
+
 #include <span>
 #include <cstdint>
 #include <stdexcept>
@@ -9,8 +10,11 @@ namespace sogen
     namespace utils
     {
         template <typename Type, typename SpanElement = const std::byte>
-            requires(std::is_trivially_copyable_v<Type> &&
-                     (std::is_same_v<uint8_t, std::remove_cv_t<SpanElement>> || std::is_same_v<std::byte, std::remove_cv_t<SpanElement>>))
+            requires(
+                std::is_trivially_copyable_v<Type>
+                && (std::is_same_v<uint8_t, std::remove_cv_t<SpanElement>>
+                    || std::is_same_v<std::byte, std::remove_cv_t<SpanElement>>)
+            )
         class safe_object_accessor
         {
           public:
@@ -29,6 +33,7 @@ namespace sogen
             {
                 Type value;
                 memcpy(&value, get_valid_pointer(element_index), size);
+
                 return value;
             }
 
@@ -51,12 +56,14 @@ namespace sogen
                 }
 
                 const auto remaining = buffer_.size() - offset_;
+
                 if (element_index > remaining / size)
                 {
                     throw std::runtime_error("Buffer accessor overflow");
                 }
 
                 const auto element_offset = size * element_index;
+
                 if (size > remaining - element_offset)
                 {
                     throw std::runtime_error("Buffer accessor overflow");
@@ -69,7 +76,10 @@ namespace sogen
         };
 
         template <typename SpanElement>
-            requires(std::is_same_v<uint8_t, std::remove_cv_t<SpanElement>> || std::is_same_v<std::byte, std::remove_cv_t<SpanElement>>)
+            requires(
+                std::is_same_v<uint8_t, std::remove_cv_t<SpanElement>>
+                || std::is_same_v<std::byte, std::remove_cv_t<SpanElement>>
+            )
         class safe_buffer_accessor
         {
           public:
@@ -114,6 +124,7 @@ namespace sogen
                 while (true)
                 {
                     auto value = string_accessor.get(result.size());
+
                     if (!value)
                     {
                         return result;

@@ -37,8 +37,13 @@ namespace sogen
 
         static_assert(sizeof(gdt_entry) == GDT_ENTRY_SIZE);
 
-        void write_gdt_entry(x86_64_emulator& emu, const uint64_t gdt_base, const uint16_t selector, const uint8_t access,
-                             const uint8_t granularity)
+        void write_gdt_entry(
+            x86_64_emulator& emu,
+            const uint64_t gdt_base,
+            const uint16_t selector,
+            const uint8_t access,
+            const uint8_t granularity
+        )
         {
             const auto index = selector >> 3;
             const auto offset = gdt_base + index * GDT_ENTRY_SIZE;
@@ -85,6 +90,7 @@ namespace sogen
         {
             std::array<char, 96> buffer{};
             std::snprintf(buffer.data(), buffer.size(), "address=0x%" PRIx64 " size=%zu", address, size);
+
             return buffer.data();
         }
 
@@ -94,10 +100,13 @@ namespace sogen
             memory_violation_type type{};
         };
 
-        std::optional<instruction_fetch_violation> classify_instruction_fetch_violation(const posix_memory_manager& memory,
-                                                                                        const uint64_t address)
+        std::optional<instruction_fetch_violation> classify_instruction_fetch_violation(
+            const posix_memory_manager& memory,
+            const uint64_t address
+        )
         {
             const auto region = memory.get_region_info(address);
+
             if (!region.has_value())
             {
                 return instruction_fetch_violation{.address = address, .type = memory_violation_type::unmapped};
@@ -125,15 +134,20 @@ namespace sogen
             uint64_t resume_rip{};
         };
 
-        int3_signal_location resolve_int3_signal_location(const posix_memory_manager& memory, const uint64_t reported_rip)
+        int3_signal_location resolve_int3_signal_location(
+            const posix_memory_manager& memory,
+            const uint64_t reported_rip
+        )
         {
             uint8_t opcode{};
+
             if (memory.try_read_memory(reported_rip, &opcode, sizeof(opcode)) && opcode == X86_INT3_OPCODE)
             {
                 return {.fault_addr = reported_rip, .resume_rip = reported_rip + 1};
             }
 
-            if (reported_rip > 0 && memory.try_read_memory(reported_rip - 1, &opcode, sizeof(opcode)) && opcode == X86_INT3_OPCODE)
+            if (reported_rip > 0 && memory.try_read_memory(reported_rip - 1, &opcode, sizeof(opcode))
+                && opcode == X86_INT3_OPCODE)
             {
                 return {.fault_addr = reported_rip - 1, .resume_rip = reported_rip};
             }
@@ -147,9 +161,13 @@ namespace sogen
             std::string guest_path{};
         };
 
-        std::optional<std::string> guest_path_from_root(const posix_file_system& file_sys, const std::filesystem::path& host_path)
+        std::optional<std::string> guest_path_from_root(
+            const posix_file_system& file_sys,
+            const std::filesystem::path& host_path
+        )
         {
             const auto& root = file_sys.root();
+
             if (root.empty())
             {
                 return std::nullopt;
@@ -158,6 +176,7 @@ namespace sogen
             const auto normalized_root = root.lexically_normal();
             const auto normalized_host = host_path.lexically_normal();
             const auto relative = normalized_host.lexically_relative(normalized_root);
+
             if (relative.empty() || relative == "." || *relative.begin() == "..")
             {
                 return std::nullopt;
@@ -166,13 +185,18 @@ namespace sogen
             return posix_file_system::normalize_guest_path_string("/" + relative.generic_string());
         }
 
-        resolved_application_path resolve_application_path(const posix_file_system& file_sys, const std::filesystem::path& executable)
+        resolved_application_path resolve_application_path(
+            const posix_file_system& file_sys,
+            const std::filesystem::path& executable
+        )
         {
             std::error_code ec{};
             auto host_path = file_sys.translate(executable.string());
+
             if (std::filesystem::exists(host_path, ec))
             {
                 auto guest_path = guest_path_from_root(file_sys, host_path);
+
                 if (!guest_path)
                 {
                     guest_path = posix_file_system::normalize_guest_path_string(executable.generic_string());
@@ -184,16 +208,21 @@ namespace sogen
             if (executable.is_absolute() && std::filesystem::exists(executable, ec))
             {
                 host_path = executable.lexically_normal();
+
                 auto guest_path = guest_path_from_root(file_sys, host_path);
+
                 if (!guest_path)
                 {
-                    guest_path = posix_file_system::normalize_guest_path_string("/" + host_path.filename().generic_string());
+                    guest_path = posix_file_system::normalize_guest_path_string(
+                        "/" + host_path.filename().generic_string()
+                    );
                 }
 
                 return {.host_path = std::move(host_path), .guest_path = std::move(*guest_path)};
             }
 
             auto guest_path = guest_path_from_root(file_sys, host_path);
+
             if (!guest_path)
             {
                 guest_path = posix_file_system::normalize_guest_path_string(executable.generic_string());
@@ -214,9 +243,13 @@ namespace sogen
         this->initialize_cpu_and_filesystem();
     }
 
-    linux_emulator::linux_emulator(std::unique_ptr<x86_64_emulator> emu, const std::filesystem::path& emulation_root,
-                                   const std::filesystem::path& executable, std::vector<std::string> argv,
-                                   const std::vector<std::string>& envp)
+    linux_emulator::linux_emulator(
+        std::unique_ptr<x86_64_emulator> emu,
+        const std::filesystem::path& emulation_root,
+        const std::filesystem::path& executable,
+        std::vector<std::string> argv,
+        const std::vector<std::string>& envp
+    )
         : emu_(std::move(emu)),
           emulation_root(emulation_root),
           file_sys(emulation_root),
@@ -250,8 +283,11 @@ namespace sogen
         this->setup_hooks();
     }
 
-    void linux_emulator::load_application(const std::filesystem::path& executable, std::vector<std::string> argv,
-                                          const std::vector<std::string>& envp)
+    void linux_emulator::load_application(
+        const std::filesystem::path& executable,
+        std::vector<std::string> argv,
+        const std::vector<std::string>& envp
+    )
     {
         const auto executable_path = resolve_application_path(this->file_sys, executable);
 
@@ -290,6 +326,7 @@ namespace sogen
             guest_candidates.push_back(this->mod_manager.interpreter_path);
 
             const auto interp_filename = std::filesystem::path(this->mod_manager.interpreter_path).filename().string();
+
             if (!interp_filename.empty())
             {
                 guest_candidates.push_back("/lib/x86_64-linux-gnu/" + interp_filename);
@@ -304,6 +341,7 @@ namespace sogen
             for (const auto& guest_path : guest_candidates)
             {
                 const auto candidate = this->file_sys.translate(guest_path);
+
                 if (std::filesystem::exists(candidate))
                 {
                     interp_host_path = candidate;
@@ -314,14 +352,17 @@ namespace sogen
 
             if (interp_host_path.empty())
             {
-                throw std::runtime_error("ELF requires dynamic linker '" + this->mod_manager.interpreter_path +
-                                         "' but it was not found under --root. Tried host paths such as '" +
-                                         this->file_sys.translate(this->mod_manager.interpreter_path).string() +
-                                         "' and common alternatives under /lib and /usr/lib. Provide a Linux sysroot via --root containing "
-                                         "this loader and required glibc/musl libraries.");
+                throw std::runtime_error(
+                    "ELF requires dynamic linker '" + this->mod_manager.interpreter_path
+                    + "' but it was not found under --root. Tried host paths such as '"
+                    + this->file_sys.translate(this->mod_manager.interpreter_path).string()
+                    + "' and common alternatives under /lib and /usr/lib. Provide a Linux sysroot via --root "
+                      "containing this loader and required glibc/musl libraries."
+                );
             }
 
             this->mod_manager.interpreter = this->mod_manager.map_module(interp_host_path, 0, false);
+
             if (!this->mod_manager.interpreter)
             {
                 throw std::runtime_error("Failed to map dynamic linker: " + interp_host_path.string());
@@ -338,8 +379,17 @@ namespace sogen
         const auto vdso_base = this->vdso.setup(this->memory);
 
         // Bootstrap the process
-        this->process.setup(*this->emu_, this->memory, *this->mod_manager.executable, argv, envp, executable_path.guest_path,
-                            interpreter_base, initial_rip, vdso_base);
+        this->process.setup(
+            *this->emu_,
+            this->memory,
+            *this->mod_manager.executable,
+            argv,
+            envp,
+            executable_path.guest_path,
+            interpreter_base,
+            initial_rip,
+            vdso_base
+        );
 
         // Resolve IRELATIVE (IFUNC) relocations eagerly only for static binaries.
         // For dynamically linked binaries, the runtime linker (ld-linux/ld-musl)
@@ -356,14 +406,19 @@ namespace sogen
 
         if (this->mod_manager.interpreter)
         {
-            this->log.info("  Interpreter: %s (loaded at 0x%" PRIx64 ", entry 0x%" PRIx64 ")\n", this->mod_manager.interpreter_path.c_str(),
-                           this->mod_manager.interpreter->image_base, this->mod_manager.interpreter->entry_point);
+            this->log.info(
+                "  Interpreter: %s (loaded at 0x%" PRIx64 ", entry 0x%" PRIx64 ")\n",
+                this->mod_manager.interpreter_path.c_str(),
+                this->mod_manager.interpreter->image_base,
+                this->mod_manager.interpreter->entry_point
+            );
         }
     }
 
     linux_thread* linux_emulator::current_thread() const
     {
         auto* thread = this->process.active_thread;
+
         if (!thread || thread->terminated)
         {
             return nullptr;
@@ -375,6 +430,7 @@ namespace sogen
     std::optional<uint32_t> linux_emulator::current_thread_id() const
     {
         const auto* thread = this->current_thread();
+
         if (!thread)
         {
             return std::nullopt;
@@ -386,12 +442,14 @@ namespace sogen
     bool linux_emulator::activate_thread(const uint32_t tid)
     {
         auto it = this->process.threads.find(tid);
+
         if (it == this->process.threads.end() || it->second.terminated)
         {
             return false;
         }
 
         auto* old_thread = this->process.active_thread;
+
         if (old_thread && !old_thread->terminated)
         {
             old_thread->save(this->emu());
@@ -399,6 +457,7 @@ namespace sogen
 
         auto& new_thread = it->second;
         const auto old_tid = old_thread ? old_thread->tid : 0;
+
         this->process.active_thread = &new_thread;
         new_thread.restore(this->emu());
 
@@ -420,6 +479,7 @@ namespace sogen
         const auto old_tid = this->process.active_thread ? this->process.active_thread->tid : 0;
         const auto now = current_time_ns();
         auto start = this->process.threads.upper_bound(old_tid);
+
         for (size_t checked = 0; checked < this->process.threads.size(); ++checked)
         {
             if (start == this->process.threads.end())
@@ -428,7 +488,9 @@ namespace sogen
             }
 
             auto& candidate = start->second;
+
             ++start;
+
             if (candidate.tid == old_tid || !candidate.is_thread_ready(now))
             {
                 continue;
@@ -458,9 +520,11 @@ namespace sogen
     {
         buffer.write(std::string{LINUX_EMULATOR_STATE_VERSION});
         this->emu().serialize_state(buffer, is_snapshot);
+
         buffer.write(this->executed_instructions_);
         buffer.write(this->last_stop_reason_);
         buffer.write(this->last_stop_detail_);
+
         this->memory.serialize_memory_state(buffer);
         this->process.serialize(buffer);
         this->mod_manager.serialize(buffer);
@@ -472,15 +536,18 @@ namespace sogen
     {
         const auto apply_state = [this, is_snapshot](utils::buffer_deserializer& state_buffer) {
             const auto version = state_buffer.read<std::string>();
+
             if (version != LINUX_EMULATOR_STATE_VERSION)
             {
                 throw std::runtime_error("Unsupported Linux emulator state version: " + version);
             }
 
             this->emu().deserialize_state(state_buffer, is_snapshot);
+
             state_buffer.read(this->executed_instructions_);
             state_buffer.read(this->last_stop_reason_);
             state_buffer.read(this->last_stop_detail_);
+
             this->memory.deserialize_memory_state(state_buffer);
             this->process.deserialize(state_buffer);
             this->mod_manager.deserialize(state_buffer);
@@ -491,6 +558,7 @@ namespace sogen
 
         utils::buffer_serializer rollback{};
         bool have_rollback = false;
+
         try
         {
             this->serialize(rollback, is_snapshot);
@@ -518,15 +586,18 @@ namespace sogen
                 {
                 }
             }
+
             throw;
         }
     }
 
     uint64_t linux_emulator::add_memory_violation_observer(
-        std::function<memory_violation_continuation(uint64_t, size_t, memory_operation, memory_violation_type)> observer)
+        std::function<memory_violation_continuation(uint64_t, size_t, memory_operation, memory_violation_type)> observer
+    )
     {
         const auto id = this->next_memory_violation_observer_id_++;
         this->memory_violation_observers_.emplace_back(id, std::move(observer));
+
         return id;
     }
 
@@ -546,6 +617,7 @@ namespace sogen
     {
         const auto id = this->next_interrupt_observer_id_++;
         this->interrupt_observers_.emplace_back(id, std::make_shared<std::function<void(int)>>(std::move(observer)));
+
         return id;
     }
 
@@ -565,6 +637,7 @@ namespace sogen
     {
         std::vector<uint64_t> observer_ids{};
         observer_ids.reserve(this->interrupt_observers_.size());
+
         for (const auto& observer : this->interrupt_observers_)
         {
             observer_ids.push_back(observer.first);
@@ -572,8 +645,10 @@ namespace sogen
 
         for (const auto observer_id : observer_ids)
         {
-            const auto it = std::ranges::find_if(this->interrupt_observers_,
-                                                 [observer_id](const auto& observer) { return observer.first == observer_id; });
+            const auto it = std::ranges::find_if(this->interrupt_observers_, [observer_id](const auto& observer) {
+                return observer.first == observer_id;
+            });
+
             if (it == this->interrupt_observers_.end())
             {
                 continue;
@@ -581,6 +656,7 @@ namespace sogen
 
             auto observer = it->second;
             (*observer)(interrupt);
+
             if (this->should_stop)
             {
                 return;
@@ -588,13 +664,18 @@ namespace sogen
         }
     }
 
-    memory_violation_continuation linux_emulator::notify_memory_violation_observers(const uint64_t address, const size_t size,
-                                                                                    const memory_operation operation,
-                                                                                    const memory_violation_type type)
+    memory_violation_continuation linux_emulator::notify_memory_violation_observers(
+        const uint64_t address,
+        const size_t size,
+        const memory_operation operation,
+        const memory_violation_type type
+    )
     {
         auto continuation = memory_violation_continuation::resume;
         std::vector<uint64_t> observer_ids{};
+
         observer_ids.reserve(this->memory_violation_observers_.size());
+
         for (const auto& observer : this->memory_violation_observers_)
         {
             observer_ids.push_back(observer.first);
@@ -602,8 +683,11 @@ namespace sogen
 
         for (const auto observer_id : observer_ids)
         {
-            const auto it = std::ranges::find_if(this->memory_violation_observers_,
-                                                 [observer_id](const auto& observer) { return observer.first == observer_id; });
+            const auto it = std::ranges::find_if(
+                this->memory_violation_observers_,
+                [observer_id](const auto& observer) { return observer.first == observer_id; }
+            );
+
             if (it == this->memory_violation_observers_.end())
             {
                 continue;
@@ -611,11 +695,16 @@ namespace sogen
 
             auto observer = it->second;
             const auto result = observer(address, size, operation, type);
+
             if (result == memory_violation_continuation::stop)
             {
-                this->record_stop(stop_reason::unhandled_memory_violation, format_memory_violation_stop_detail(address, size));
+                this->record_stop(
+                    stop_reason::unhandled_memory_violation, format_memory_violation_stop_detail(address, size)
+                );
+
                 this->process.exit_status.reset();
                 this->stop();
+
                 return memory_violation_continuation::stop;
             }
 
@@ -631,23 +720,32 @@ namespace sogen
     void linux_emulator::setup_hooks()
     {
         // Hook the syscall instruction
-        this->emu().hook_instruction(x86_hookable_instructions::syscall,
-                                     [this](cpu_interface&, uint64_t) { return this->dispatcher.dispatch(*this); });
+        this->emu().hook_instruction(x86_hookable_instructions::syscall, [this](cpu_interface&, uint64_t) {
+            return this->dispatcher.dispatch(*this);
+        });
 
         // Linux reports #UD as ILL_ILLOPN at the faulting instruction (handle_invalid_op, arch/x86/kernel/traps.c).
         const auto raise_invalid_opcode = [this] {
-            this->signals.force_fault_signal(*this, linux_signals::LINUX_SIGILL, this->emu().read_instruction_pointer(),
-                                             linux_signals::LINUX_ILL_ILLOPN, linux_signals::LINUX_X86_TRAP_UD);
+            this->signals.force_fault_signal(
+                *this,
+                linux_signals::LINUX_SIGILL,
+                this->emu().read_instruction_pointer(),
+                linux_signals::LINUX_ILL_ILLOPN,
+                linux_signals::LINUX_X86_TRAP_UD
+            );
         };
 
-        this->emu().hook_instruction(x86_hookable_instructions::invalid, [raise_invalid_opcode](cpu_interface&, uint64_t) {
-            raise_invalid_opcode();
-            return instruction_hook_continuation::skip_instruction;
-        });
+        this->emu().hook_instruction(
+            x86_hookable_instructions::invalid, [raise_invalid_opcode](cpu_interface&, uint64_t) {
+                raise_invalid_opcode();
+                return instruction_hook_continuation::skip_instruction;
+            }
+        );
 
         this->emu().hook_interrupt([this, raise_invalid_opcode](cpu_interface&, const int raw_interrupt) {
             const auto interrupt = raw_interrupt & interrupt_vector_mask;
             this->notify_interrupt_observers(interrupt);
+
             if (this->should_stop)
             {
                 return;
@@ -657,7 +755,10 @@ namespace sogen
             {
                 const auto trap = resolve_int3_signal_location(this->memory, this->emu().read_instruction_pointer());
                 this->emu().reg(x86_register::rip, trap.resume_rip);
-                this->signals.deliver_signal(*this, linux_signals::LINUX_SIGTRAP, trap.fault_addr, linux_signals::LINUX_TRAP_BRKPT);
+
+                this->signals.deliver_signal(
+                    *this, linux_signals::LINUX_SIGTRAP, trap.fault_addr, linux_signals::LINUX_TRAP_BRKPT
+                );
             }
             else if (interrupt == 6)
             {
@@ -667,8 +768,13 @@ namespace sogen
 
         // Hook memory violations — first give Linux-managed observers a chance
         // to handle the fault, then fall back to SIGSEGV/default termination.
-        this->emu().hook_memory_violation([this](cpu_interface&, const uint64_t address, const size_t size,
-                                                 const memory_operation operation, const memory_violation_type type) {
+        this->emu().hook_memory_violation([this](
+                                              cpu_interface&,
+                                              const uint64_t address,
+                                              const size_t size,
+                                              const memory_operation operation,
+                                              const memory_violation_type type
+                                          ) {
             if (!this->memory_violation_observers_.empty())
             {
                 return this->notify_memory_violation_observers(address, size, operation, type);
@@ -693,8 +799,8 @@ namespace sogen
             const auto rip = this->emu().read_instruction_pointer();
 
             // Determine si_code: SEGV_MAPERR for unmapped, SEGV_ACCERR for protection violation
-            const int si_code =
-                (type == memory_violation_type::unmapped) ? linux_signals::LINUX_SEGV_MAPERR : linux_signals::LINUX_SEGV_ACCERR;
+            const int si_code = (type == memory_violation_type::unmapped) ? linux_signals::LINUX_SEGV_MAPERR
+                                                                          : linux_signals::LINUX_SEGV_ACCERR;
 
             // Try to deliver SIGSEGV to the emulated program's signal handler
             if (this->signals.deliver_signal(*this, linux_signals::LINUX_SIGSEGV, address, si_code))
@@ -706,18 +812,30 @@ namespace sogen
             // No handler — default action: terminate
             if (!this->log.is_output_disabled())
             {
-                this->log.error("Memory violation at 0x%" PRIx64 ": %s %s (size=%zu, rip=0x%" PRIx64 ")\n", address, type_str, op_str, size,
-                                rip);
+                this->log.error(
+                    "Memory violation at 0x%" PRIx64 ": %s %s (size=%zu, rip=0x%" PRIx64 ")\n",
+                    address,
+                    type_str,
+                    op_str,
+                    size,
+                    rip
+                );
             }
 
-            this->record_stop(stop_reason::unhandled_memory_violation, format_memory_violation_stop_detail(address, size));
+            this->record_stop(
+                stop_reason::unhandled_memory_violation, format_memory_violation_stop_detail(address, size)
+            );
+
             this->process.exit_status.reset();
             this->stop();
+
             return memory_violation_continuation::stop;
         });
 
         // Hook instruction execution (for counting)
-        this->emu().hook_memory_execution([this](cpu_interface&, const uint64_t address) { this->on_instruction_execution(address); });
+        this->emu().hook_memory_execution([this](cpu_interface&, const uint64_t address) {
+            this->on_instruction_execution(address);
+        });
     }
 
     void linux_emulator::on_instruction_execution(const uint64_t address)
@@ -756,6 +874,7 @@ namespace sogen
                 if (use_count)
                 {
                     const auto current_instructions = this->executed_instructions_;
+
                     if (current_instructions >= target_instructions)
                     {
                         break;
@@ -775,14 +894,20 @@ namespace sogen
                     break;
                 }
 
-                const auto fetch_violation = classify_instruction_fetch_violation(this->memory, this->emu().read_instruction_pointer());
+                const auto fetch_violation = classify_instruction_fetch_violation(
+                    this->memory, this->emu().read_instruction_pointer()
+                );
+
                 if (fetch_violation.has_value())
                 {
                     const auto address = fetch_violation->address;
+
                     if (!this->memory_violation_observers_.empty())
                     {
-                        const auto continuation =
-                            this->notify_memory_violation_observers(address, 1, memory_permission::exec, fetch_violation->type);
+                        const auto continuation = this->notify_memory_violation_observers(
+                            address, 1, memory_permission::exec, fetch_violation->type
+                        );
+
                         if (continuation == memory_violation_continuation::restart && !this->should_stop)
                         {
                             continue;
@@ -791,7 +916,11 @@ namespace sogen
                         if (continuation == memory_violation_continuation::resume && !this->should_stop)
                         {
                             const auto current_ip = this->emu().read_instruction_pointer();
-                            const auto current_violation = classify_instruction_fetch_violation(this->memory, current_ip);
+
+                            const auto current_violation = classify_instruction_fetch_violation(
+                                this->memory, current_ip
+                            );
+
                             if (!current_violation.has_value() && resumed_fetch_faults.insert(current_ip).second)
                             {
                                 continue;
@@ -801,7 +930,10 @@ namespace sogen
 
                     if (this->last_stop_reason_ == stop_reason::none)
                     {
-                        this->record_stop(stop_reason::unhandled_memory_violation, format_memory_violation_stop_detail(address, 1));
+                        this->record_stop(
+                            stop_reason::unhandled_memory_violation, format_memory_violation_stop_detail(address, 1)
+                        );
+
                         this->process.exit_status.reset();
                         this->stop();
                     }
@@ -810,6 +942,7 @@ namespace sogen
                 }
 
                 this->record_stop(stop_reason::backend_error, e.what());
+
                 throw;
             }
             catch (...)
@@ -831,6 +964,7 @@ namespace sogen
             if (use_count)
             {
                 const auto current_instructions = this->executed_instructions_;
+
                 if (current_instructions >= target_instructions)
                 {
                     break;
@@ -838,7 +972,8 @@ namespace sogen
             }
         }
 
-        if (use_count && this->executed_instructions_ >= target_instructions && this->last_stop_reason_ == stop_reason::none)
+        if (use_count && this->executed_instructions_ >= target_instructions
+            && this->last_stop_reason_ == stop_reason::none)
         {
             this->record_stop(stop_reason::instruction_limit, "count=" + std::to_string(count));
         }
@@ -858,6 +993,7 @@ namespace sogen
     void linux_emulator::resolve_irelative_relocations()
     {
         const auto& entries = this->mod_manager.irelative_entries;
+
         if (entries.empty())
         {
             return;
@@ -895,19 +1031,25 @@ namespace sogen
         constexpr size_t IRELATIVE_PAGE_SIZE = 0x1000;
 
         const bool ok1 = this->memory.allocate_memory(SENTINEL_PAGE, IRELATIVE_PAGE_SIZE, memory_permission::all);
-        const bool ok2 = this->memory.allocate_memory(RESOLVER_STACK_PAGE, IRELATIVE_PAGE_SIZE, memory_permission::read_write);
+
+        const bool ok2 = this->memory.allocate_memory(
+            RESOLVER_STACK_PAGE, IRELATIVE_PAGE_SIZE, memory_permission::read_write
+        );
 
         if (!ok1 || !ok2)
         {
             this->log.warn("Failed to allocate scratch pages for IRELATIVE resolvers\n");
+
             if (ok1)
             {
                 this->memory.release_memory(SENTINEL_PAGE, IRELATIVE_PAGE_SIZE);
             }
+
             if (ok2)
             {
                 this->memory.release_memory(RESOLVER_STACK_PAGE, IRELATIVE_PAGE_SIZE);
             }
+
             return;
         }
 
@@ -959,8 +1101,11 @@ namespace sogen
             }
             else
             {
-                this->log.warn("IRELATIVE resolver at 0x%" PRIx64 " returned 0 for GOT 0x%" PRIx64 "\n", entry.resolver_addr,
-                               entry.got_addr);
+                this->log.warn(
+                    "IRELATIVE resolver at 0x%" PRIx64 " returned 0 for GOT 0x%" PRIx64 "\n",
+                    entry.resolver_addr,
+                    entry.got_addr
+                );
             }
         }
 
@@ -992,6 +1137,7 @@ namespace sogen
 
         // Reset execution counters (the resolver runs shouldn't count)
         this->executed_instructions_ = 0;
+
         if (this->process.active_thread)
         {
             this->process.active_thread->executed_instructions = 0;

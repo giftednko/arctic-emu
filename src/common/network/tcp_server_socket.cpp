@@ -14,6 +14,7 @@ namespace sogen::network
         address a{};
         auto len = a.get_max_size();
         const auto s = ::accept(this->get_socket(), &a.get_addr(), &len);
+
         if (s == INVALID_SOCKET)
         {
             return {};

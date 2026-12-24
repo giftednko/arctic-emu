@@ -13,9 +13,11 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+
 #include <windows.h>
 #endif
 
@@ -57,13 +59,17 @@ namespace sogen
             {
             case ENOENT:
                 return STATUS_OBJECT_NAME_NOT_FOUND;
+
             case EACCES:
                 return STATUS_ACCESS_DENIED;
+
             case EISDIR:
                 return STATUS_FILE_IS_A_DIRECTORY;
+
             case EMFILE:
             case ENFILE:
                 return STATUS_TOO_MANY_OPENED_FILES;
+
             default:
                 return STATUS_NOT_SUPPORTED;
             }
@@ -76,21 +82,33 @@ namespace sogen
         {
             constexpr DWORD kept_attributes = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
             const auto attributes = GetFileAttributesW(path.c_str());
+
             if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & kept_attributes) == 0)
             {
                 return nullptr;
             }
 
             const bool readable = mode.find(u'+') != std::u16string::npos;
-            auto* const handle = CreateFileW(path.c_str(), GENERIC_WRITE | (readable ? GENERIC_READ : 0),
-                                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
-                                             attributes & kept_attributes, nullptr);
+
+            auto* const handle = CreateFileW(
+                path.c_str(),
+                GENERIC_WRITE | (readable ? GENERIC_READ : 0),
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                CREATE_ALWAYS,
+                attributes & kept_attributes,
+                nullptr
+            );
+
             if (handle == INVALID_HANDLE_VALUE)
             {
                 return nullptr;
             }
 
-            const auto descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_BINARY | (readable ? _O_RDWR : _O_WRONLY));
+            const auto descriptor = _open_osfhandle(
+                reinterpret_cast<intptr_t>(handle), _O_BINARY | (readable ? _O_RDWR : _O_WRONLY)
+            );
+
             if (descriptor == -1)
             {
                 CloseHandle(handle);
@@ -98,6 +116,7 @@ namespace sogen
             }
 
             auto* file = _wfdopen(descriptor, u16_to_w(mode).c_str());
+
             if (!file)
             {
                 _close(descriptor);
@@ -117,41 +136,50 @@ namespace sogen
                 return _setmaxstdio(8192) != -1 || _setmaxstdio(2048) != -1;
 #else
                 rlimit limit{};
+
                 if (getrlimit(RLIMIT_NOFILE, &limit) != 0)
                 {
                     return false;
                 }
 
-                // The hard limit can be RLIM_INFINITY, as it normally is on macOS, where setrlimit(2) also rejects a soft
-                // limit above OPEN_MAX (its man page says to use min(OPEN_MAX, rlim_max)). Elsewhere an infinite target is
-                // clamped to Linux's default fs.nr_open.
+                // The hard limit can be RLIM_INFINITY, as it normally is on macOS, where setrlimit(2) also rejects a
+                // soft limit above OPEN_MAX (its man page says to use min(OPEN_MAX, rlim_max)). Elsewhere an infinite
+                // target is clamped to Linux's default fs.nr_open.
                 constexpr rlim_t finite_target = rlim_t{1} << 20;
                 auto target = limit.rlim_max == RLIM_INFINITY ? finite_target : limit.rlim_max;
+
 #ifdef __APPLE__
                 target = std::min<rlim_t>(target, OPEN_MAX);
 #endif
+
                 if (limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur >= target)
                 {
                     return true;
                 }
 
                 limit.rlim_cur = target;
+
                 return setrlimit(RLIMIT_NOFILE, &limit) == 0;
 #endif
             }();
+
             (void)raised;
         }
 
-        std::optional<std::filesystem::path> find_entry_ignoring_case(const std::filesystem::path& directory,
-                                                                      const std::filesystem::path& name)
+        std::optional<std::filesystem::path> find_entry_ignoring_case(
+            const std::filesystem::path& directory,
+            const std::filesystem::path& name
+        )
         {
             const auto wanted = name.u16string();
             std::optional<std::u16string> match{};
 
             std::error_code ec{};
+
             for (const auto& entry : std::filesystem::directory_iterator(directory, ec))
             {
                 auto candidate = entry.path().filename().u16string();
+
                 if (!utils::string::equals_ignore_case(candidate, wanted) || (match && *match < candidate))
                 {
                     continue;
@@ -174,7 +202,9 @@ namespace sogen
         std::filesystem::file_status probe_host_entry(const std::filesystem::path& path, const host_links links)
         {
             std::error_code ec{};
-            return links == host_links::follow ? std::filesystem::status(path, ec) : std::filesystem::symlink_status(path, ec);
+
+            return links == host_links::follow ? std::filesystem::status(path, ec)
+                                               : std::filesystem::symlink_status(path, ec);
         }
 
         bool lookup_failed(const std::filesystem::file_status status)
@@ -184,10 +214,14 @@ namespace sogen
 
         // With refused links, each component is checked before anything is looked up beneath it, and a path through a
         // link comes back empty.
-        std::optional<std::filesystem::path> recover_host_case(const std::filesystem::path& root, const std::filesystem::path& candidate,
-                                                               const host_links links)
+        std::optional<std::filesystem::path> recover_host_case(
+            const std::filesystem::path& root,
+            const std::filesystem::path& candidate,
+            const host_links links
+        )
         {
             const auto relative = candidate.lexically_relative(root);
+
             if (relative.empty())
             {
                 return candidate;
@@ -210,6 +244,7 @@ namespace sogen
                 std::optional<std::filesystem::path> match{};
                 auto status = probe_host_entry(resolved / *component, links);
                 auto failed = lookup_failed(status);
+
                 if (std::filesystem::exists(status))
                 {
                     match = *component;
@@ -222,13 +257,15 @@ namespace sogen
                 {
                     failed = failed || lookup_failed(status);
                     match = find_entry_ignoring_case(resolved, *component);
+
                     if (match && links == host_links::refuse)
                     {
                         status = probe_host_entry(resolved / *match, links);
                     }
                 }
 
-                if (links == host_links::refuse && (failed || (match && (!std::filesystem::exists(status) || is_link(status)))))
+                if (links == host_links::refuse
+                    && (failed || (match && (!std::filesystem::exists(status) || is_link(status)))))
                 {
                     return std::nullopt;
                 }
@@ -261,6 +298,7 @@ namespace sogen
 
             std::u16string flipped{};
             flipped.reserve(name.size());
+
             bool flipped_any = false;
 
             for (const auto c : name)
@@ -290,12 +328,14 @@ namespace sogen
             }
 
             std::error_code ec{};
+
             return std::filesystem::equivalent(entry, entry.parent_path() / std::filesystem::path(flipped), ec);
         }
 
         bool host_lookup_ignores_case(const std::filesystem::path& target)
         {
             std::error_code ec{};
+
             if (!std::filesystem::is_directory(target, ec))
             {
                 return entry_lookup_ignores_case(target);
@@ -366,7 +406,9 @@ namespace sogen
         const auto current_position = this->tell();
 
         this->seek(0, SEEK_END);
+
         const auto size = this->tell();
+
         this->seek(current_position, SEEK_SET);
 
         return size;
@@ -375,6 +417,7 @@ namespace sogen
     bool host_file::resize(const uint64_t size)
     {
         const auto fd = fileno(this->file_);
+
         if (fd == -1)
         {
             return false;
@@ -391,6 +434,7 @@ namespace sogen
     std::optional<struct compat_stat> host_file::stat()
     {
         struct compat_stat file_stat{};
+
         if (!compat_fstat(fileno(this->file_), &file_stat))
         {
             return std::nullopt;
@@ -407,18 +451,25 @@ namespace sogen
         raise_open_file_limit();
     }
 
-    bool host_directory_provider::avoids_links(const std::filesystem::path& root, const std::filesystem::path& host_path)
+    bool host_directory_provider::avoids_links(
+        const std::filesystem::path& root,
+        const std::filesystem::path& host_path
+    )
     {
         auto current = root;
+
         for (const auto& component : host_path.lexically_relative(root))
         {
             current /= component;
+
             std::error_code ec{};
             const auto status = std::filesystem::symlink_status(current, ec);
+
             if (status.type() == std::filesystem::file_type::not_found)
             {
                 return true;
             }
+
             if (!std::filesystem::exists(status) || is_link(status))
             {
                 return false;
@@ -437,6 +488,7 @@ namespace sogen
 
         auto candidate = (this->target_ / path.to_portable_path()).lexically_normal();
         const auto root = this->target_.lexically_normal();
+
         // The containment check is lexical and does not follow symlinks. Unless they are refused, host symlinks
         // inside the mount may point elsewhere (e.g. a mounted game directory); the OS resolves those at open time.
         if (!is_subpath(root, candidate))
@@ -456,13 +508,15 @@ namespace sogen
         }
 
         std::error_code ec{};
+
         if (!this->lookup_ignores_case_)
         {
             // The emulation root is created in lower case, so that spelling is the hit for almost every guest path
             // and is tried first, in one stat. The guest's own spelling comes next, for entries the guest created,
             // and only a path that is neither is walked component by component.
-            auto lowered =
-                (this->target_ / std::filesystem::path{utils::string::to_lower(path.to_portable_path().u16string())}).lexically_normal();
+            auto lowered = (this->target_
+                            / std::filesystem::path{utils::string::to_lower(path.to_portable_path().u16string())})
+                               .lexically_normal();
 
             if (is_subpath(root, lowered) && std::filesystem::exists(lowered, ec))
             {
@@ -475,6 +529,7 @@ namespace sogen
         }
 
         auto resolved = weakly_canonical(candidate, ec);
+
         if (ec)
         {
             return candidate;
@@ -486,12 +541,14 @@ namespace sogen
     std::optional<struct compat_stat> host_directory_provider::stat(const windows_path& path) const
     {
         const auto host_path = this->get_host_path(path);
+
         if (!host_path)
         {
             return std::nullopt;
         }
 
         struct compat_stat file_stat{};
+
         if (!compat_stat(*host_path, &file_stat))
         {
             return std::nullopt;
@@ -503,6 +560,7 @@ namespace sogen
     std::optional<windows_path> host_directory_provider::find_path_by_file_id(const uint64_t file_id) const
     {
         const auto host_path = compat_find_path_by_inode(this->target_, file_id);
+
         if (!host_path)
         {
             return std::nullopt;
@@ -510,12 +568,14 @@ namespace sogen
 
         std::error_code ec{};
         const auto root = weakly_canonical(this->target_, ec);
+
         if (ec)
         {
             return std::nullopt;
         }
 
         const auto found = weakly_canonical(*host_path, ec);
+
         if (ec || !is_subpath(root, found))
         {
             return std::nullopt;
@@ -523,6 +583,7 @@ namespace sogen
 
         windows_path path = windows_path{found.lexically_relative(root)}.lexically_normal();
         const auto resolved = this->stat(path);
+
         if (!resolved || resolved->st_ino != file_id)
         {
             return std::nullopt;
@@ -536,6 +597,7 @@ namespace sogen
         std::vector<directory_entry> entries{};
 
         const auto host_path = this->get_host_path(path);
+
         if (!host_path)
         {
             return entries;
@@ -545,14 +607,17 @@ namespace sogen
         std::unordered_map<std::u16string, std::u16string> short_names{};
 
         std::wstring search_path = host_path->wstring();
+
         if (!search_path.ends_with(L'\\') && !search_path.ends_with(L'/'))
         {
             search_path.push_back(L'\\');
         }
+
         search_path.push_back(L'*');
 
         WIN32_FIND_DATAW find_data{};
         HANDLE find_handle = FindFirstFileW(search_path.c_str(), &find_data);
+
         if (find_handle != INVALID_HANDLE_VALUE)
         {
             const std::unique_ptr<void, find_handle_deleter> find_handle_guard{find_handle};
@@ -561,25 +626,31 @@ namespace sogen
             {
                 const std::wstring_view filename{find_data.cFileName};
                 const std::wstring_view short_name{find_data.cAlternateFileName};
+
                 if (filename == L"." || filename == L".." || short_name.empty())
                 {
                     continue;
                 }
 
-                short_names.emplace(std::filesystem::path{find_data.cFileName}.u16string(),
-                                    std::filesystem::path{find_data.cAlternateFileName}.u16string());
+                short_names.emplace(
+                    std::filesystem::path{find_data.cFileName}.u16string(),
+                    std::filesystem::path{find_data.cAlternateFileName}.u16string()
+                );
             } while (FindNextFileW(find_handle_guard.get(), &find_data));
         }
 #endif
 
         std::error_code ec{};
+
         for (const auto& file : std::filesystem::directory_iterator(*host_path, ec))
         {
             bool is_directory{};
+
             if (this->links_ == host_links::refuse)
             {
                 std::error_code status_error{};
                 const auto status = file.symlink_status(status_error);
+
                 if (status_error || !std::filesystem::exists(status) || is_link(status))
                 {
                     continue;
@@ -599,6 +670,7 @@ namespace sogen
 
 #ifdef OS_WINDOWS
             const auto short_name = short_names.find(entry.name);
+
             if (short_name != short_names.end())
             {
                 entry.short_name = short_name->second;
@@ -606,6 +678,7 @@ namespace sogen
 #endif
 
             struct compat_stat file_stat{};
+
             if (compat_stat(file.path(), &file_stat))
             {
                 entry.stat = file_stat;
@@ -621,18 +694,21 @@ namespace sogen
     {
         std::vector<std::u16string> names{};
         const auto host_path = this->get_host_path(path);
+
         if (!host_path)
         {
             return names;
         }
 
         std::error_code ec{};
+
         for (const auto& file : std::filesystem::directory_iterator(*host_path, ec))
         {
             if (this->links_ == host_links::refuse)
             {
                 std::error_code status_error{};
                 const auto status = file.symlink_status(status_error);
+
                 if (status_error || !std::filesystem::exists(status) || is_link(status))
                 {
                     continue;
@@ -641,12 +717,14 @@ namespace sogen
 
             names.push_back(file.path().filename().u16string());
         }
+
         return names;
     }
 
     open_result host_directory_provider::open(const windows_path& path, const std::u16string& mode)
     {
         const auto host_path = this->get_host_path(path);
+
         if (!host_path)
         {
             return {.status = STATUS_ACCESS_DENIED};
@@ -654,12 +732,14 @@ namespace sogen
 
         FILE* file{};
         const auto error = open_unicode(&file, *host_path, mode);
+
 #ifdef OS_WINDOWS
         if (!file && error == EACCES && mode.starts_with(u'w'))
         {
             file = recreate_keeping_attributes(*host_path, mode);
         }
 #endif
+
         if (!file)
         {
             return {.status = map_open_error(error)};
@@ -671,12 +751,14 @@ namespace sogen
     NTSTATUS host_directory_provider::create_directory(const windows_path& path)
     {
         const auto host_path = this->get_host_path(path);
+
         if (!host_path)
         {
             return STATUS_ACCESS_DENIED;
         }
 
         std::error_code ec{};
+
         if (std::filesystem::exists(*host_path, ec))
         {
             return STATUS_OBJECT_NAME_COLLISION;
@@ -688,6 +770,7 @@ namespace sogen
         }
 
         std::filesystem::create_directory(*host_path, ec);
+
         return ec ? STATUS_ACCESS_DENIED : STATUS_SUCCESS;
     }
 
@@ -695,6 +778,7 @@ namespace sogen
     {
         const auto host_from = this->get_host_path(from);
         const auto host_to = this->get_host_path(to);
+
         if (!host_from || !host_to)
         {
             return STATUS_ACCESS_DENIED;
@@ -702,12 +786,14 @@ namespace sogen
 
         std::error_code ec{};
         std::filesystem::rename(*host_from, *host_to, ec);
+
         return ec ? STATUS_ACCESS_DENIED : STATUS_SUCCESS;
     }
 
     NTSTATUS host_directory_provider::remove(const windows_path& path)
     {
         const auto host_path = this->get_host_path(path);
+
         if (!host_path)
         {
             return STATUS_ACCESS_DENIED;
@@ -715,6 +801,7 @@ namespace sogen
 
         std::error_code ec{};
         const auto removed = std::filesystem::remove(*host_path, ec);
+
         if (ec)
         {
             return STATUS_ACCESS_DENIED;

@@ -55,6 +55,7 @@ namespace sogen::android
         std::string application{};
         std::vector<std::string> arguments{};
         std::vector<std::pair<std::string, std::string>> environment{};
+
         // Where the game's changes to the emulation root are kept. The root itself is never written.
         std::filesystem::path root_layer{};
         std::vector<directory_mount> directory_mounts{};
@@ -63,23 +64,31 @@ namespace sogen::android
         std::string backend{};
         bool live_network{};
         std::optional<display_mode> max_display_mode{};
+
         uint32_t steam_app_id{};
         uint64_t steam_id{};
         std::string steam_language{};
         std::vector<uint8_t> steam_ownership_ticket{};
         std::string steam_ownership_ticket_digest{};
+
         std::filesystem::path sandbox_executable{};
         vulkan_driver vulkan{};
+
         // Where a suspend without a destination saves the process.
         std::filesystem::path snapshot_directory{};
+
         // A saved process to continue instead of starting the application.
         std::filesystem::path resume_file{};
+
         // Registry values imported into a fresh session over the saved registry state.
         std::vector<std::filesystem::path> registry_files{};
+
         // Like registry_files, but their strings refer to the guest's environment variables, such as %USERPROFILE%.
         std::vector<std::filesystem::path> expanded_registry_files{};
+
         // Where the guest's registry changes are kept between sessions; empty keeps none.
         std::filesystem::path registry_state{};
+
         // What the parent's process manager passed to this child process; empty for the game itself.
         std::vector<std::string> managed_arguments{};
         std::filesystem::path guest_shims_directory{};
@@ -118,7 +127,14 @@ namespace sogen::android
         void child_started(uint64_t request, int32_t process_id);
         void child_exited(uint64_t request, int32_t exit_status);
 
-        void on_window_created(hwnd window, int32_t width, int32_t height, std::u16string_view title, bool visible) override;
+        void on_window_created(
+            hwnd window,
+            int32_t width,
+            int32_t height,
+            std::u16string_view title,
+            bool visible
+        ) override;
+
         void on_window_destroyed(hwnd window) override;
         void on_window_resized(hwnd window, int32_t width, int32_t height) override;
         void on_window_visibility_changed(hwnd window, bool visible) override;
@@ -147,6 +163,7 @@ namespace sogen::android
             jmethodID on_relative_mouse_changed{};
             jmethodID on_snapshot{};
             jmethodID on_guest_exited{};
+
             jmethodID open_document{};
             jmethodID start_child{};
             jmethodID kill_child{};
@@ -164,6 +181,7 @@ namespace sogen::android
         subprocess_process_manager* processes_{};
         bool stop_requested_{};
         uint32_t frame_limit_{};
+
         // The Steam provider's interfaces live outside the saved process, so a Steam game cannot be suspended yet.
         bool runs_steam_game_{};
 

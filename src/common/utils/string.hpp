@@ -1,4 +1,5 @@
 #pragma once
+
 #include <span>
 #include <string>
 #include <vector>
@@ -62,8 +63,8 @@ namespace sogen
         std::basic_string_view<Elem, Traits> trim_left(std::basic_string_view<Elem, Traits> value)
         {
             const auto is_whitespace = [](const Elem ch) {
-                return ch == static_cast<Elem>(' ') || ch == static_cast<Elem>('\t') || ch == static_cast<Elem>('\r') ||
-                       ch == static_cast<Elem>('\n');
+                return ch == static_cast<Elem>(' ') || ch == static_cast<Elem>('\t') || ch == static_cast<Elem>('\r')
+                    || ch == static_cast<Elem>('\n');
             };
 
             while (!value.empty() && is_whitespace(value.front()))
@@ -78,8 +79,8 @@ namespace sogen
         std::basic_string_view<Elem, Traits> trim_right(std::basic_string_view<Elem, Traits> value)
         {
             const auto is_whitespace = [](const Elem ch) {
-                return ch == static_cast<Elem>(' ') || ch == static_cast<Elem>('\t') || ch == static_cast<Elem>('\r') ||
-                       ch == static_cast<Elem>('\n');
+                return ch == static_cast<Elem>(' ') || ch == static_cast<Elem>('\t') || ch == static_cast<Elem>('\r')
+                    || ch == static_cast<Elem>('\n');
             };
 
             while (!value.empty() && is_whitespace(value.back()))
@@ -137,6 +138,7 @@ namespace sogen
         {
             static_assert(sizeof(char16_t) <= sizeof(wchar_t));
             static_assert(sizeof(char16_t) == sizeof(uint16_t));
+
             return static_cast<char16_t>(char_to_lower(static_cast<wchar_t>(static_cast<uint16_t>(val))));
         }
 
@@ -185,6 +187,7 @@ namespace sogen
             {
                 const auto value = static_cast<const std::byte*>(data)[i];
                 const auto [high, low] = to_hex(value, uppercase);
+
                 result.push_back(high);
                 result.push_back(low);
             }
@@ -278,43 +281,64 @@ namespace sogen
         }
 
         template <class Elem, class Traits, class Alloc>
-        bool equals_ignore_case(const std::basic_string<Elem, Traits, Alloc>& lhs, const std::basic_string<Elem, Traits, Alloc>& rhs)
+        bool equals_ignore_case(
+            const std::basic_string<Elem, Traits, Alloc>& lhs,
+            const std::basic_string<Elem, Traits, Alloc>& rhs
+        )
         {
-            return std::ranges::equal(lhs, rhs, [](const auto c1, const auto c2) { return char_to_lower(c1) == char_to_lower(c2); });
+            return std::ranges::equal(lhs, rhs, [](const auto c1, const auto c2) {
+                return char_to_lower(c1) == char_to_lower(c2);
+            });
         }
 
         template <class Elem, class Traits>
-        bool equals_ignore_case(const std::basic_string_view<Elem, Traits>& lhs, const std::basic_string_view<Elem, Traits>& rhs)
+        bool equals_ignore_case(
+            const std::basic_string_view<Elem, Traits>& lhs,
+            const std::basic_string_view<Elem, Traits>& rhs
+        )
         {
-            return std::ranges::equal(lhs, rhs, [](const auto c1, const auto c2) { return char_to_lower(c1) == char_to_lower(c2); });
+            return std::ranges::equal(lhs, rhs, [](const auto c1, const auto c2) {
+                return char_to_lower(c1) == char_to_lower(c2);
+            });
         }
 
         template <class Elem, class Traits, class Alloc>
-        bool starts_with_ignore_case(const std::basic_string<Elem, Traits, Alloc>& lhs, const std::basic_string<Elem, Traits, Alloc>& rhs)
+        bool starts_with_ignore_case(
+            const std::basic_string<Elem, Traits, Alloc>& lhs,
+            const std::basic_string<Elem, Traits, Alloc>& rhs
+        )
         {
             if (lhs.length() < rhs.length())
             {
                 return false;
             }
 
-            return std::ranges::equal(lhs.substr(0, rhs.length()), rhs,
-                                      [](const auto c1, const auto c2) { return char_to_lower(c1) == char_to_lower(c2); });
+            return std::ranges::equal(lhs.substr(0, rhs.length()), rhs, [](const auto c1, const auto c2) {
+                return char_to_lower(c1) == char_to_lower(c2);
+            });
         }
 
         template <class Elem, class Traits>
-        bool starts_with_ignore_case(const std::basic_string_view<Elem, Traits>& lhs, const std::basic_string_view<Elem, Traits>& rhs)
+        bool starts_with_ignore_case(
+            const std::basic_string_view<Elem, Traits>& lhs,
+            const std::basic_string_view<Elem, Traits>& rhs
+        )
         {
             if (lhs.length() < rhs.length())
             {
                 return false;
             }
 
-            return std::ranges::equal(lhs.substr(0, rhs.length()), rhs,
-                                      [](const auto c1, const auto c2) { return char_to_lower(c1) == char_to_lower(c2); });
+            return std::ranges::equal(lhs.substr(0, rhs.length()), rhs, [](const auto c1, const auto c2) {
+                return char_to_lower(c1) == char_to_lower(c2);
+            });
         }
 
         template <class Elem, class Traits, class Alloc>
-        bool ends_with_ignore_case(const std::basic_string<Elem, Traits, Alloc>& lhs, const std::basic_string<Elem, Traits, Alloc>& rhs)
+        bool ends_with_ignore_case(
+            const std::basic_string<Elem, Traits, Alloc>& lhs,
+            const std::basic_string<Elem, Traits, Alloc>& rhs
+        )
         {
             if (lhs.length() < rhs.length())
             {
@@ -322,12 +346,17 @@ namespace sogen
             }
 
             auto start = lhs.length() - rhs.length();
-            return std::ranges::equal(lhs.substr(start, rhs.length()), rhs,
-                                      [](const auto c1, const auto c2) { return char_to_lower(c1) == char_to_lower(c2); });
+
+            return std::ranges::equal(lhs.substr(start, rhs.length()), rhs, [](const auto c1, const auto c2) {
+                return char_to_lower(c1) == char_to_lower(c2);
+            });
         }
 
         template <class Elem, class Traits>
-        bool ends_with_ignore_case(const std::basic_string_view<Elem, Traits>& lhs, const std::basic_string_view<Elem, Traits>& rhs)
+        bool ends_with_ignore_case(
+            const std::basic_string_view<Elem, Traits>& lhs,
+            const std::basic_string_view<Elem, Traits>& rhs
+        )
         {
             if (lhs.length() < rhs.length())
             {
@@ -335,14 +364,17 @@ namespace sogen
             }
 
             auto start = lhs.length() - rhs.length();
-            return std::ranges::equal(lhs.substr(start, rhs.length()), rhs,
-                                      [](const auto c1, const auto c2) { return char_to_lower(c1) == char_to_lower(c2); });
+
+            return std::ranges::equal(lhs.substr(start, rhs.length()), rhs, [](const auto c1, const auto c2) {
+                return char_to_lower(c1) == char_to_lower(c2);
+            });
         }
 
         template <class Elem, class Traits>
         int compare_ignore_case(std::basic_string_view<Elem, Traits> lhs, std::basic_string_view<Elem, Traits> rhs)
         {
             const auto count = std::min(lhs.size(), rhs.size());
+
             for (size_t i = 0; i < count; ++i)
             {
                 auto c1 = char_to_lower(lhs.at(i));
@@ -352,6 +384,7 @@ namespace sogen
                 {
                     return -1;
                 }
+
                 if (c1 > c2)
                 {
                     return 1;
@@ -362,17 +395,24 @@ namespace sogen
             {
                 return -1;
             }
+
             if (lhs.size() > rhs.size())
             {
                 return 1;
             }
+
             return 0;
         }
 
         template <class Elem, class Traits, class Alloc>
-        int compare_ignore_case(const std::basic_string<Elem, Traits, Alloc>& lhs, const std::basic_string<Elem, Traits, Alloc>& rhs)
+        int compare_ignore_case(
+            const std::basic_string<Elem, Traits, Alloc>& lhs,
+            const std::basic_string<Elem, Traits, Alloc>& rhs
+        )
         {
-            return compare_ignore_case(std::basic_string_view<Elem, Traits>(lhs), std::basic_string_view<Elem, Traits>(rhs));
+            return compare_ignore_case(
+                std::basic_string_view<Elem, Traits>(lhs), std::basic_string_view<Elem, Traits>(rhs)
+            );
         }
     }
 } // namespace sogen

@@ -14,6 +14,7 @@ namespace sogen
         std::u16string name{};
         std::u16string short_name{};
         bool is_directory{};
+
         std::optional<struct compat_stat> stat{};
     };
 
@@ -54,10 +55,12 @@ namespace sogen
         virtual std::vector<std::u16string> list_names(const windows_path& path) const
         {
             std::vector<std::u16string> names{};
+
             for (auto& entry : this->list(path))
             {
                 names.push_back(std::move(entry.name));
             }
+
             return names;
         }
 
@@ -81,6 +84,7 @@ namespace sogen
         virtual std::optional<file_number> get_file_number(const windows_path& /*path*/, i_file& file) const
         {
             const auto info = file.stat();
+
             if (!info)
             {
                 return std::nullopt;

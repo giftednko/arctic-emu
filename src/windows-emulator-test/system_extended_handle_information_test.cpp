@@ -2,8 +2,13 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtQuerySystemInformation(const syscall_context& c, uint32_t info_class, uint64_t system_information,
-                                             uint32_t system_information_length, emulator_object<uint32_t> return_length);
+    NTSTATUS handle_NtQuerySystemInformation(
+        const syscall_context& c,
+        uint32_t info_class,
+        uint64_t system_information,
+        uint32_t system_information_length,
+        emulator_object<uint32_t> return_length
+    );
 }
 
 namespace sogen::test
@@ -30,8 +35,9 @@ namespace sogen::test
 
             NTSTATUS query(const uint64_t address, const uint32_t length, const uint64_t length_address)
             {
-                return syscalls::handle_NtQuerySystemInformation(this->context, SystemExtendedHandleInformation, address, length,
-                                                                 {this->emu.memory, length_address});
+                return syscalls::handle_NtQuerySystemInformation(
+                    this->context, SystemExtendedHandleInformation, address, length, {this->emu.memory, length_address}
+                );
             }
 
             void reset()
@@ -60,6 +66,7 @@ namespace sogen::test
                 for (size_t index = 0; index < this->number_of_handles(); ++index)
                 {
                     const auto candidate = this->entry(index);
+
                     if (candidate.HandleValue == static_cast<uint32_t>(h.bits))
                     {
                         return candidate;
@@ -70,8 +77,14 @@ namespace sogen::test
             }
 
             windows_emulator emu = create_empty_emulator();
+
             syscall_context context{
-                .win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                .win_emu = this->emu,
+                .emu = this->emu.vcpu(0).cpu,
+                .vcpu = this->emu.vcpu(0),
+                .proc = this->emu.process,
+            };
+
             uint64_t buffer{};
             uint64_t return_length{};
         };
@@ -105,14 +118,16 @@ namespace sogen::test
         EXPECT_EQ(sentinel, this->emu.memory.read_memory<uint8_t>(this->buffer));
     }
 
-    // ExpQuerySystemInformation's probes take a guard page's guard: one under the buffer or the returned length fails the
-    // query with STATUS_GUARD_PAGE_VIOLATION before anything is written (19041 on the host).
+    // ExpQuerySystemInformation's probes take a guard page's guard: one under the buffer or the returned length fails
+    // the query with STATUS_GUARD_PAGE_VIOLATION before anything is written (19041 on the host).
     TEST_F(SystemExtendedHandleInformationTest, AGuardPageFailsTheQueryWithItsGuard)
     {
         const auto guarded = this->emu.memory.allocate_memory(0x1000, memory_permission::read_write);
+
         const auto guard = [&] {
-            return this->emu.memory.protect_memory(guarded, 0x1000,
-                                                   nt_memory_permission(memory_permission::read_write, memory_permission_ext::guard));
+            return this->emu.memory.protect_memory(
+                guarded, 0x1000, nt_memory_permission(memory_permission::read_write, memory_permission_ext::guard)
+            );
         };
 
         this->reset();
@@ -142,9 +157,11 @@ namespace sogen::test
 
         this->reset();
         EXPECT_EQ(STATUS_SUCCESS, this->query(this->buffer, 0x10000, this->return_length));
+
         const auto total = this->number_of_handles();
         ASSERT_GE(total, 2u);
         EXPECT_EQ(header_size + total * sizeof(entry_t), this->reported_length());
+
         const auto first = this->entry(0);
 
         this->reset();
@@ -164,10 +181,12 @@ namespace sogen::test
     {
         event inheritable{};
         inheritable.inherit = true;
+
         const auto event_handle = this->emu.process.events.store(std::move(inheritable));
 
         mutant protected_mutant{};
         protected_mutant.protect_from_close = true;
+
         const auto mutant_handle = this->emu.process.mutants.store(std::move(protected_mutant));
 
         this->reset();
@@ -203,6 +222,7 @@ namespace sogen::test
     {
         const auto original = this->emu.process.events.store(event{});
         const auto duplicate = this->emu.process.events.duplicate(original);
+
         ASSERT_TRUE(duplicate);
         ASSERT_NE(original, *duplicate);
 
@@ -211,6 +231,7 @@ namespace sogen::test
 
         const auto original_entry = this->find_entry(original);
         const auto duplicate_entry = this->find_entry(*duplicate);
+
         ASSERT_TRUE(original_entry.has_value());
         ASSERT_TRUE(duplicate_entry.has_value());
         EXPECT_EQ(original_entry->Object, duplicate_entry->Object);
@@ -224,6 +245,7 @@ namespace sogen::test
     {
         const auto station_handle = this->emu.process.window_stations.store(window_station{});
         const auto debug_handle = this->emu.process.debug_objects.store(debug_object{});
+
         ASSERT_EQ(1u, this->emu.process.process_window_station);
 
         this->reset();
@@ -244,7 +266,8 @@ namespace sogen::test
         EXPECT_EQ(0x1F000Fu, debug_entry->GrantedAccess);
     }
 
-    // ObpCaptureHandleInformationEx reports every handle table entry, tokens included, with Windows 10 19045's Token type.
+    // ObpCaptureHandleInformationEx reports every handle table entry, tokens included, with Windows 10 19045's Token
+    // type.
     TEST_F(SystemExtendedHandleInformationTest, ReportsTokenHandles)
     {
         const auto token_handle = this->emu.process.tokens.store(token_object{});

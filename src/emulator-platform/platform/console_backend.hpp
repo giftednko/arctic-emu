@@ -61,6 +61,7 @@ namespace sogen
         }
 
         virtual std::string read_input(size_t length) = 0;
+
         // nullopt means pending; an empty string means EOF (or a zero-length read).
         virtual std::optional<std::string> try_read_input(size_t length) = 0;
 

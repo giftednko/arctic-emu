@@ -35,6 +35,7 @@ class EpicTransferTest {
     /** Header version 3, as Epic's CDN serves it: magic, version, header size, stored size, guid, hash, flags, sha. */
     private fun chunkFile(data: ByteArray, compress: Boolean): ByteArray {
         val stored = if (compress) deflate(data) else data
+
         val header = ByteBuffer.allocate(66).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(0xB1FE3AA2.toInt())
             .putInt(3)
@@ -52,6 +53,7 @@ class EpicTransferTest {
     private fun chunk(path: String, data: ByteArray, compress: Boolean = true): JSONObject {
         val file = chunkFile(data, compress)
         cdn[path] = file
+
         return JSONObject()
             .put("source", "epic")
             .put("path", path)
@@ -65,6 +67,7 @@ class EpicTransferTest {
     /** The first chunk holds all of the first file and the start of the second, as Epic packs neighbouring files. */
     private fun plan(): TransferPlan {
         val shared = first + second.copyOfRange(0, 1000)
+
         val json = JSONObject()
             .put("format", TransferPlan.FORMAT)
             .put("productId", "Game")
@@ -113,6 +116,7 @@ class EpicTransferTest {
             } else if (!secondRequested.await(5, TimeUnit.SECONDS)) {
                 throw IOException("The second chunk was only requested after the first")
             }
+
             fetcher.fetch(source, path, size)
         }
 
@@ -178,6 +182,7 @@ class EpicTransferTest {
             val buffer = ByteArray(data.size + 64)
             val length = deflater.deflate(buffer)
             deflater.end()
+
             return buffer.copyOf(length)
         }
     }

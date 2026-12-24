@@ -49,10 +49,12 @@ namespace sogen
         std::optional<std::array<uint64_t, Count>> read_record_numbers(std::string_view record)
         {
             std::array<uint64_t, Count> numbers{};
+
             for (auto& number : numbers)
             {
                 const auto field = record.substr(0, record.find('\t'));
                 const auto [rest, error] = std::from_chars(field.data(), field.data() + field.size(), number);
+
                 if (error != std::errc{} || rest != field.data() + field.size())
                 {
                     return std::nullopt;
@@ -68,8 +70,16 @@ namespace sogen
         {
 #ifdef OS_WINDOWS
             const auto serial = [](const std::filesystem::path& path) -> std::optional<DWORD> {
-                auto* const handle = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                                 OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+                auto* const handle = CreateFileW(
+                    path.c_str(),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr,
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS,
+                    nullptr
+                );
+
                 if (handle == INVALID_HANDLE_VALUE)
                 {
                     return std::nullopt;
@@ -77,19 +87,23 @@ namespace sogen
 
                 BY_HANDLE_FILE_INFORMATION information{};
                 const auto ok = GetFileInformationByHandle(handle, &information);
+
                 CloseHandle(handle);
+
                 return ok ? std::optional<DWORD>{information.dwVolumeSerialNumber} : std::nullopt;
             };
 
             const auto left = serial(first);
             const auto right = serial(second);
+
             return left && right && *left == *right;
 #else
             struct stat left{};
 
             struct stat right{};
 
-            return ::stat(first.c_str(), &left) == 0 && ::stat(second.c_str(), &right) == 0 && left.st_dev == right.st_dev;
+            return ::stat(first.c_str(), &left) == 0 && ::stat(second.c_str(), &right) == 0
+                && left.st_dev == right.st_dev;
 #endif
         }
 
@@ -120,12 +134,14 @@ namespace sogen
         std::vector<windows_path> ancestors_of(const windows_path& path)
         {
             std::vector<windows_path> result{};
+
             for (auto current = path; current.depth() > 0; current = current.parent())
             {
                 result.push_back(current);
             }
 
             std::ranges::reverse(result);
+
             return result;
         }
     }
@@ -136,14 +152,23 @@ namespace sogen
         std::filesystem::create_directories(file.parent_path(), ec);
 
 #ifdef OS_WINDOWS
-        this->handle_ = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                    nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        this->handle_ = CreateFileW(
+            file.c_str(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr
+        );
+
         if (this->handle_ == INVALID_HANDLE_VALUE)
         {
             throw std::runtime_error("Failed to open the layer lock: " + file.string());
         }
 #else
         this->fd_ = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+
         if (this->fd_ < 0)
         {
             throw std::runtime_error("Failed to open the layer lock: " + file.string());
@@ -165,6 +190,7 @@ namespace sogen
     {
 #ifdef OS_WINDOWS
         OVERLAPPED overlapped{};
+
         if (!LockFileEx(this->lock_->handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &overlapped))
         {
             throw std::runtime_error("Failed to take the layer lock");
@@ -184,6 +210,7 @@ namespace sogen
     {
 #ifdef OS_WINDOWS
         OVERLAPPED overlapped{};
+
         UnlockFileEx(this->lock_->handle_, 0, MAXDWORD, MAXDWORD, &overlapped);
 #else
         ::flock(this->lock_->fd_, LOCK_UN);
@@ -199,6 +226,7 @@ namespace sogen
     {
         std::error_code status_error{};
         const auto journal_status = std::filesystem::status(this->file_, status_error);
+
         if (journal_status.type() != std::filesystem::file_type::not_found && status_error)
         {
             throw std::runtime_error("Failed to read the layer journal: " + this->file_.string());
@@ -217,6 +245,7 @@ namespace sogen
 
         std::ifstream stream(this->file_, std::ios::binary);
         const std::string content{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+
         if (!stream.is_open() || stream.bad())
         {
             throw std::runtime_error("Failed to read the layer journal: " + this->file_.string());
@@ -230,6 +259,7 @@ namespace sogen
         {
             std::error_code ec{};
             std::filesystem::resize_file(this->file_, this->offset_, ec);
+
             if (ec)
             {
                 throw std::runtime_error("Failed to recover the layer journal: " + this->file_.string());
@@ -241,6 +271,7 @@ namespace sogen
     {
         std::error_code ec{};
         const auto journal_status = std::filesystem::status(this->file_, ec);
+
         if (journal_status.type() == std::filesystem::file_type::not_found)
         {
             return true;
@@ -257,6 +288,7 @@ namespace sogen
         }
 
         const auto size = std::filesystem::file_size(this->file_, ec);
+
         if (ec)
         {
             return false;
@@ -268,24 +300,28 @@ namespace sogen
         }
 
         std::ifstream stream(this->file_, std::ios::binary);
+
         if (!stream.is_open() || !stream.seekg(static_cast<std::streamoff>(this->offset_)))
         {
             return false;
         }
 
         const std::string content{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+
         if (stream.bad())
         {
             return false;
         }
 
         this->offset_ += this->apply(content);
+
         return true;
     }
 
     size_t layer_journal::apply(const std::string_view records)
     {
         const auto last_newline = records.find_last_of('\n');
+
         if (last_newline == std::string_view::npos)
         {
             return 0;
@@ -294,6 +330,7 @@ namespace sogen
         std::istringstream lines(std::string{records.substr(0, last_newline + 1)});
 
         std::string line{};
+
         while (std::getline(lines, line))
         {
             if (line.size() < 3 || line[1] != '\t')
@@ -302,31 +339,46 @@ namespace sogen
             }
 
             const auto record = std::string_view{line}.substr(2);
-            const auto path = [&] { return windows_path{std::filesystem::path{u8_to_u16(record)}}; };
+
+            const auto path = [&] {
+                return windows_path{std::filesystem::path{u8_to_u16(record)}};
+            };
+
             switch (line[0])
             {
             case 'H':
                 this->hidden_.insert(path());
                 break;
+
             case 'O':
                 this->opaque_.insert(path());
                 break;
+
             case 'G':
                 ++this->generations_[path()];
                 break;
+
             case 'N':
                 if (const auto numbers = read_record_numbers<4>(record))
                 {
                     const auto& [upper_device, upper_index, lower_device, lower_index] = *numbers;
-                    this->lower_numbers_[{.device = upper_device, .index = upper_index}] = {.device = lower_device, .index = lower_index};
+
+                    this->lower_numbers_[{.device = upper_device, .index = upper_index}] = {
+                        .device = lower_device,
+                        .index = lower_index,
+                    };
                 }
+
                 break;
+
             case 'F':
                 if (const auto numbers = read_record_numbers<2>(record))
                 {
                     this->lower_numbers_.erase(file_number{.device = (*numbers)[0], .index = (*numbers)[1]});
                 }
+
                 break;
+
             default:
                 break;
             }
@@ -354,6 +406,7 @@ namespace sogen
     std::optional<file_number> layer_journal::get_lower_number(const file_number& upper) const
     {
         const auto entry = this->lower_numbers_.find(upper);
+
         if (entry == this->lower_numbers_.end())
         {
             return std::nullopt;
@@ -375,6 +428,7 @@ namespace sogen
     bool layer_journal::advance_generations(const std::initializer_list<windows_path> paths)
     {
         std::string records{};
+
         for (const auto& path : paths)
         {
             records += "G\t" + path.string() + '\n';
@@ -399,11 +453,14 @@ namespace sogen
         std::error_code ec{};
         std::filesystem::create_directories(this->file_.parent_path(), ec);
 
-        // Only a writer that crashed leaves bytes past the last record this one read, since writers hold the layer lock.
+        // Only a writer that crashed leaves bytes past the last record this one read, since writers hold the layer
+        // lock.
         const auto size = std::filesystem::file_size(this->file_, ec);
+
         if (!ec && size > this->offset_)
         {
             std::filesystem::resize_file(this->file_, this->offset_, ec);
+
             if (ec)
             {
                 return false;
@@ -412,18 +469,21 @@ namespace sogen
 
         FILE* raw{};
         open_unicode(&raw, this->file_, u"ab");
+
         if (!raw)
         {
             return false;
         }
 
         const unique_stream stream{raw};
+
         if (fwrite(records.data(), 1, records.size(), stream.get()) != records.size() || !sync_stream(stream.get()))
         {
             return false;
         }
 
         this->offset_ += this->apply(records);
+
         return true;
     }
 
@@ -493,6 +553,7 @@ namespace sogen
             }
 
             const auto position = this->lower_->tell();
+
             if (position < 0)
             {
                 return false;
@@ -501,14 +562,16 @@ namespace sogen
             // The copy is opened before the lock is released, so no other process can replace it under this name first.
             const layer_lock::guard guard{this->provider_->lock_};
             auto& journal = this->provider_->journal_;
-            if (!journal.refresh() || journal.generation(this->path_) != this->generation_ ||
-                !this->provider_->lower_visible(this->path_) || !this->provider_->copy_up(this->path_))
+
+            if (!journal.refresh() || journal.generation(this->path_) != this->generation_
+                || !this->provider_->lower_visible(this->path_) || !this->provider_->copy_up(this->path_))
             {
                 return false;
             }
 
             const bool appending = this->mode_.find(u'a') != std::u16string::npos;
             auto reopened = this->provider_->upper_->open(this->path_, appending ? this->mode_ : u"r+b");
+
             if (!reopened.file)
             {
                 return false;
@@ -521,6 +584,7 @@ namespace sogen
 
             this->upper_ = std::move(reopened.file);
             this->lower_.reset();
+
             return true;
         }
 
@@ -532,8 +596,11 @@ namespace sogen
         uint64_t generation_{};
     };
 
-    layered_provider::layered_provider(std::unique_ptr<mount_provider> lower, std::filesystem::path upper_directory,
-                                       const std::filesystem::path& state_directory)
+    layered_provider::layered_provider(
+        std::unique_ptr<mount_provider> lower,
+        std::filesystem::path upper_directory,
+        const std::filesystem::path& state_directory
+    )
         : lower_(std::move(lower)),
           temporary_directory_(state_directory / "tmp"),
           lock_(state_directory / "lock"),
@@ -544,6 +611,7 @@ namespace sogen
         std::filesystem::create_directories(this->temporary_directory_, ec);
 
         const layer_lock::guard guard{this->lock_};
+
         this->journal_.load();
 
         // Copies are only staged while the lock is held, so whatever is left was abandoned by a crash.
@@ -591,6 +659,7 @@ namespace sogen
     std::optional<struct compat_stat> layered_provider::stat(const windows_path& path) const
     {
         this->journal_.refresh();
+
         if (auto upper = this->upper_->stat(path))
         {
             return upper;
@@ -602,13 +671,16 @@ namespace sogen
     std::vector<directory_entry> layered_provider::list(const windows_path& path) const
     {
         this->journal_.refresh();
+
         auto entries = this->upper_->list(path);
 
         std::unordered_set<std::u16string> names{};
         std::unordered_set<std::u16string> short_names{};
+
         for (const auto& entry : entries)
         {
             names.insert(utils::string::to_lower(entry.name));
+
             if (!entry.short_name.empty())
             {
                 short_names.insert(utils::string::to_lower(entry.short_name));
@@ -623,6 +695,7 @@ namespace sogen
         for (auto& entry : this->lower_->list(path))
         {
             const auto name = utils::string::to_lower(entry.name);
+
             if (names.contains(name) || this->journal_.is_hidden(path / windows_path{std::filesystem::path{name}}))
             {
                 continue;
@@ -644,12 +717,14 @@ namespace sogen
         for (const auto* layer : {this->upper_.get(), this->lower_.get()})
         {
             const auto path = layer->find_path_by_file_id(file_id);
+
             if (!path)
             {
                 continue;
             }
 
             const auto visible = this->stat(*path);
+
             if (visible && visible->st_ino == file_id)
             {
                 return path;
@@ -662,25 +737,31 @@ namespace sogen
     std::vector<std::u16string> layered_provider::list_names(const windows_path& path) const
     {
         this->journal_.refresh();
+
         auto entries = this->upper_->list_names(path);
+
         if (!this->lower_visible(path) || this->journal_.hides_lower_children(path))
         {
             return entries;
         }
 
         std::unordered_set<std::u16string> names{};
+
         for (const auto& entry : entries)
         {
             names.insert(utils::string::to_lower(entry));
         }
+
         for (auto& entry : this->lower_->list_names(path))
         {
             const auto name = utils::string::to_lower(entry);
+
             if (!names.contains(name) && !this->journal_.is_hidden(path / windows_path{std::filesystem::path{name}}))
             {
                 entries.push_back(std::move(entry));
             }
         }
+
         return entries;
     }
 
@@ -699,12 +780,14 @@ namespace sogen
             }
 
             const auto lower = this->lower_stat(ancestor);
+
             if (!lower || !is_directory(*lower))
             {
                 return STATUS_OBJECT_PATH_NOT_FOUND;
             }
 
             const auto status = this->upper_->create_directory(ancestor);
+
             if (status != STATUS_SUCCESS && status != STATUS_OBJECT_NAME_COLLISION)
             {
                 return status;
@@ -718,6 +801,7 @@ namespace sogen
     {
         const auto input = this->lower_->open(source, u"rb");
         const auto target = this->upper_->get_host_path(destination);
+
         if (!input.file || !target)
         {
             return false;
@@ -730,6 +814,7 @@ namespace sogen
         {
             FILE* raw{};
             open_unicode(&raw, temporary, u"wb");
+
             if (!raw)
             {
                 return false;
@@ -737,6 +822,7 @@ namespace sogen
 
             const unique_stream output{raw};
             std::vector<std::byte> buffer(0x10000);
+
             while (const auto count = input.file->read(buffer))
             {
                 if (fwrite(buffer.data(), 1, count, output.get()) != count)
@@ -752,6 +838,7 @@ namespace sogen
         }
 
         const auto source_stat = input.file->stat();
+
         if (!source_stat)
         {
             return false;
@@ -761,23 +848,33 @@ namespace sogen
             using std::chrono::duration_cast;
             using std::chrono::system_clock;
 
-            const system_clock::time_point modified{duration_cast<system_clock::duration>(
-                std::chrono::seconds{source_stat->st_mtimespec.tv_sec} + std::chrono::nanoseconds{source_stat->st_mtimespec.tv_nsec})};
+            const system_clock::time_point modified{
+                duration_cast<system_clock::duration>(
+                    std::chrono::seconds{source_stat->st_mtimespec.tv_sec}
+                    + std::chrono::nanoseconds{source_stat->st_mtimespec.tv_nsec}
+                ),
+            };
+
             const auto file_now = std::filesystem::file_time_type::clock::now();
             const auto age = system_clock::now() - modified;
-            std::filesystem::last_write_time(temporary, file_now - duration_cast<std::filesystem::file_time_type::duration>(age), ec);
+
+            std::filesystem::last_write_time(
+                temporary, file_now - duration_cast<std::filesystem::file_time_type::duration>(age), ec
+            );
         }
 
-        // The copy is still the lower file to the guest. Its own number, which any rename in the upper keeps, is recorded
-        // with the lower file's before the copy is published.
+        // The copy is still the lower file to the guest. Its own number, which any rename in the upper keeps, is
+        // recorded with the lower file's before the copy is published.
         struct compat_stat copy_stat{};
-        if (!compat_stat(temporary, &copy_stat) ||
-            !this->journal_.keep_lower_number(to_file_number(copy_stat), to_file_number(*source_stat)))
+
+        if (!compat_stat(temporary, &copy_stat)
+            || !this->journal_.keep_lower_number(to_file_number(copy_stat), to_file_number(*source_stat)))
         {
             return false;
         }
 
         std::filesystem::rename(temporary, *target, ec);
+
         if (ec)
         {
             (void)this->journal_.forget_lower_number(to_file_number(copy_stat));
@@ -817,6 +914,7 @@ namespace sogen
         }
 
         const layer_lock::guard guard{this->lock_};
+
         if (!this->journal_.refresh())
         {
             return {.status = STATUS_ACCESS_DENIED};
@@ -833,6 +931,7 @@ namespace sogen
         }
 
         const auto lower = this->lower_stat(path);
+
         if (lower && is_directory(*lower))
         {
             return {.status = STATUS_FILE_IS_A_DIRECTORY};
@@ -847,6 +946,7 @@ namespace sogen
             }
 
             auto opened = this->upper_->open(path, mode);
+
             if (!lower || !opened.file)
             {
                 return opened;
@@ -854,10 +954,12 @@ namespace sogen
 
             // A truncated lower file is still the same file to the guest.
             const auto truncated = opened.file->stat();
+
             if (!truncated || !this->journal_.keep_lower_number(to_file_number(*truncated), to_file_number(*lower)))
             {
                 opened.file.reset();
                 (void)this->upper_->remove(path);
+
                 return {.status = STATUS_ACCESS_DENIED};
             }
 
@@ -865,6 +967,7 @@ namespace sogen
         }
 
         auto input = this->lower_->open(path, u"rb");
+
         if (!input.file)
         {
             return input;
@@ -876,6 +979,7 @@ namespace sogen
     NTSTATUS layered_provider::create_directory(const windows_path& path)
     {
         const layer_lock::guard guard{this->lock_};
+
         if (!this->journal_.refresh())
         {
             return STATUS_ACCESS_DENIED;
@@ -898,12 +1002,14 @@ namespace sogen
 
         // A deleted lower directory must not bring its old content back when it is created again.
         const auto hidden = this->lower_->stat(path);
+
         if (hidden)
         {
             if (!this->journal_.advance_generations({path}))
             {
                 return STATUS_ACCESS_DENIED;
             }
+
             if (is_directory(*hidden) && !this->journal_.hide_lower_children(path))
             {
                 return STATUS_ACCESS_DENIED;
@@ -916,6 +1022,7 @@ namespace sogen
     NTSTATUS layered_provider::rename(const windows_path& from, const windows_path& to)
     {
         const layer_lock::guard guard{this->lock_};
+
         if (!this->journal_.refresh())
         {
             return STATUS_ACCESS_DENIED;
@@ -927,6 +1034,7 @@ namespace sogen
     NTSTATUS layered_provider::rename_unchecked(const windows_path& from, const windows_path& to)
     {
         const auto source = this->stat(from);
+
         if (!source)
         {
             return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -951,7 +1059,8 @@ namespace sogen
             return STATUS_NOT_SAME_DEVICE;
         }
 
-        // Replacing needs the old destination to survive a failed or interrupted rename, which has no durable record yet.
+        // Replacing needs the old destination to survive a failed or interrupted rename, which has no durable record
+        // yet.
         if (!in_upper && this->stat(to))
         {
             return STATUS_OBJECT_NAME_COLLISION;
@@ -976,8 +1085,9 @@ namespace sogen
             }
 
             const auto replaced = this->upper_->stat(to);
-            if (replaced && to_file_number(*replaced) != to_file_number(*upper_source) &&
-                !this->journal_.forget_lower_number(to_file_number(*replaced)))
+
+            if (replaced && to_file_number(*replaced) != to_file_number(*upper_source)
+                && !this->journal_.forget_lower_number(to_file_number(*replaced)))
             {
                 return STATUS_ACCESS_DENIED;
             }
@@ -1002,6 +1112,7 @@ namespace sogen
     NTSTATUS layered_provider::remove(const windows_path& path)
     {
         const layer_lock::guard guard{this->lock_};
+
         if (!this->journal_.refresh())
         {
             return STATUS_ACCESS_DENIED;
@@ -1013,6 +1124,7 @@ namespace sogen
     NTSTATUS layered_provider::remove_unchecked(const windows_path& path)
     {
         const auto existing = this->stat(path);
+
         if (!existing)
         {
             return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -1052,6 +1164,7 @@ namespace sogen
     std::optional<std::filesystem::path> layered_provider::get_host_path(const windows_path& path) const
     {
         this->journal_.refresh();
+
         if (!this->upper_->stat(path) && this->lower_stat(path))
         {
             return this->lower_->get_host_path(path);
@@ -1063,12 +1176,14 @@ namespace sogen
     std::optional<file_number> layered_provider::get_file_number(const windows_path& path, i_file& file) const
     {
         const auto number = mount_provider::get_file_number(path, file);
+
         if (!number)
         {
             return std::nullopt;
         }
 
         this->journal_.refresh();
+
         return this->journal_.get_lower_number(*number).value_or(*number);
     }
 

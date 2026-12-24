@@ -60,6 +60,7 @@ mod host_cpuid {
     const SSE: u32 = 1 << 25;
     const SSE2: u32 = 1 << 26;
     const HTT: u32 = 1 << 28;
+
     const LEAF1_EDX: u32 = FPU
         | VME
         | DE
@@ -122,11 +123,13 @@ mod host_cpuid {
                 ecx = 0;
                 edx = 0;
             }
+
             (7, _) | (0xD, _) => (eax, ebx, ecx, edx) = (0, 0, 0, 0),
             (EXTENDED_FEATURES, _) => {
                 ecx &= EXTENDED_ECX;
                 edx &= EXTENDED_EDX;
             }
+
             // EBX lists AMD extensions (CLZERO, RDPRU and others) that the specification cannot run.
             (EXTENDED_ADDRESS_SIZES, _) => ebx = 0,
             // The host's hypervisor, if it runs under one, is not the guest's.
@@ -241,6 +244,7 @@ const X87_STACK: [registers::X86Register; 8] = [
 // FXSAVE keeps a 1 for a valid, zero or special tag and a 0 for an empty one.
 fn x87_abridged_tag(full: u16) -> u16 {
     let mut abridged = 0;
+
     for i in 0..X87_REGISTER_COUNT {
         if (full >> (i * X87_FULL_TAG_BITS)) & X87_FULL_TAG_EMPTY != X87_FULL_TAG_EMPTY {
             abridged |= 1 << i;
@@ -254,6 +258,7 @@ fn x87_abridged_tag(full: u16) -> u16 {
 fn x87_full_tag_of(value: &[u8; 10]) -> u16 {
     let significand = u64::from_ne_bytes(value[..8].try_into().unwrap());
     let exponent = u16::from_ne_bytes(value[8..].try_into().unwrap()) & X87_EXPONENT_MASK;
+
     if exponent == 0 && significand == 0 {
         return X87_FULL_TAG_ZERO;
     }
@@ -276,10 +281,13 @@ fn x87_full_tag_from_registers(
     let top = (cpu.read_reg(status) as u16 >> X87_STATUS_TOP_SHIFT) % X87_REGISTER_COUNT;
 
     let mut full = 0;
+
     for i in 0..X87_REGISTER_COUNT {
         let mut tag = X87_FULL_TAG_EMPTY;
+
         if abridged & (1 << i) != 0 {
             let stack_index = (i + X87_REGISTER_COUNT - top) % X87_REGISTER_COUNT;
+
             let value: [u8; 32] = cpu
                 .read_dynamic(pcode::Value::Var(stack[usize::from(stack_index)]))
                 .zxt();
@@ -398,6 +406,7 @@ fn split_hook_id(id: u32) -> (u32, HookType) {
 fn qualify_hook_id(hook_id: u32, hook_type: HookType) -> u32 {
     let hook_type: u32 = (hook_type as u8).into();
     let hook_type_mask: u32 = hook_type << 24;
+
     return (hook_id | hook_type_mask).into();
 }
 
@@ -428,6 +437,7 @@ impl<Func: ?Sized> HookContainer<Func> {
         self.hook_id += 1;
         let id = self.hook_id;
         self.insert_hook(id, callback);
+
         return id;
     }
 
@@ -459,6 +469,7 @@ impl<Func: ?Sized> HookContainer<Func> {
         let was_iterating = self.do_pre_access_work();
 
         let hook = self.hooks.get(&id);
+
         if hook.is_some() {
             callback(hook.unwrap().as_ref());
         }
@@ -481,21 +492,25 @@ impl<Func: ?Sized> HookContainer<Func> {
     fn do_pre_access_work(&mut self) -> bool {
         let was_iterating = self.is_iterating;
         self.is_iterating = true;
+
         return was_iterating;
     }
 
     fn do_post_access_work(&mut self, was_iterating: bool) {
         self.is_iterating = was_iterating;
+
         if self.is_iterating {
             return;
         }
 
         let to_remove = std::mem::take(&mut self.hooks_to_remove);
+
         for id in &to_remove {
             self.hooks.remove(&id);
         }
 
         let to_add = std::mem::take(&mut self.hooks_to_add);
+
         for (id, func) in to_add {
             self.hooks.insert(id, func);
         }
@@ -535,6 +550,7 @@ impl icicle_vm::CodeInjector for InstructionHookInjector {
 
             for stmt in block.pcode.instructions.drain(..) {
                 tmp_block.push(stmt);
+
                 if let pcode::Op::InstructionMarker = stmt.op {
                     if is_first_inst {
                         is_first_inst = false;
@@ -584,6 +600,7 @@ impl ExecutionHooks {
 
     fn apply_pending_changes(&mut self) {
         let changes = std::mem::take(&mut *self.pending_changes.borrow_mut());
+
         for change in changes {
             change(self);
         }
@@ -592,6 +609,7 @@ impl ExecutionHooks {
     fn run_hooks(&mut self, address: u64) {
         if !self.one_time_callbacks.is_empty() {
             let callbacks = std::mem::take(&mut self.one_time_callbacks);
+
             for cb in callbacks {
                 cb.as_ref()();
             }
@@ -606,6 +624,7 @@ impl ExecutionHooks {
         });
 
         let mapping = self.address_mapping.get(&address);
+
         if mapping.is_none() {
             return;
         }
@@ -619,6 +638,7 @@ impl ExecutionHooks {
 
     pub fn on_block(&mut self, address: u64, instructions: u64) {
         self.apply_pending_changes();
+
         self.block_hooks.for_each_hook(|func| {
             func(address, instructions);
         });
@@ -659,6 +679,7 @@ impl ExecutionHooks {
 
     pub fn add_specific_hook(&mut self, id: u32, address: u64, callback: Box<dyn Fn(u64)>) {
         self.specific_hooks.insert_hook(id, callback);
+
         self.address_mapping
             .entry(address)
             .or_insert_with(Vec::new)
@@ -755,6 +776,7 @@ impl IcicleEmulator {
         let capacity_400mb = 50_000;
 
         let mut capacity = 8 * 2 * capacity_400mb; // ~8gb
+
         if cfg!(target_pointer_width = "32") {
             capacity = 2 * capacity_400mb; // ~1gb
         }
@@ -763,6 +785,7 @@ impl IcicleEmulator {
 
         let stop_value = Rc::new(RefCell::new(false));
         let execution_hook_changes = Rc::new(RefCell::new(Vec::new()));
+
         let exec_hooks = Rc::new(RefCell::new(ExecutionHooks::new(
             stop_value.clone(),
             execution_hook_changes.clone(),
@@ -783,6 +806,7 @@ impl IcicleEmulator {
 
         let inst_hook_id = virtual_machine.cpu.add_hook(inst_hook);
         let block_hook_id = virtual_machine.cpu.add_hook(block_hook);
+
         virtual_machine.add_injector(InstructionHookInjector {
             inst_hook: inst_hook_id,
             block_hook: block_hook_id,
@@ -835,6 +859,7 @@ impl IcicleEmulator {
                 }
                 icicle_vm::VmExit::UnhandledException((code, value)) => {
                     let continue_execution = self.handle_exception(code, value);
+
                     if !continue_execution {
                         self.last_stop = IcicleStopInfo::unhandled_exception(code, value);
                         break;
@@ -871,6 +896,7 @@ impl IcicleEmulator {
             ExceptionCode::Environment if value == TIMESTAMP_COUNTER_EXIT => {
                 self.handle_timestamp_counter()
             }
+
             ExceptionCode::ReadPerm => self.handle_violation(value, FOREIGN_READ, false),
             ExceptionCode::WritePerm => self.handle_violation(value, FOREIGN_WRITE, false),
             ExceptionCode::ReadUnmapped => self.handle_violation(value, FOREIGN_READ, true),
@@ -892,6 +918,7 @@ impl IcicleEmulator {
     fn handle_self_modifying_code(&mut self) -> bool {
         self.vm.code.flush_code();
         self.vm.cpu.block_id = u64::MAX;
+
         return true;
     }
 
@@ -919,6 +946,7 @@ impl IcicleEmulator {
         });
 
         self.vm.cpu.write_pc(self.vm.cpu.read_pc() + 2);
+
         return true;
     }
 
@@ -928,6 +956,7 @@ impl IcicleEmulator {
         let pc = self.vm.cpu.read_pc();
         let mut code = [0u8; 15];
         self.read_memory(pc, &mut code);
+
         let Some(instruction) = decode_timestamp_counter(&code) else {
             return false;
         };
@@ -939,6 +968,7 @@ impl IcicleEmulator {
         };
 
         let mut handled = false;
+
         hooks.for_each_hook(|func| {
             handled |= func();
         });
@@ -947,12 +977,14 @@ impl IcicleEmulator {
             let zero = 0u64.to_ne_bytes();
             self.write_register(registers::X86Register::Rax, &zero);
             self.write_register(registers::X86Register::Rdx, &zero);
+
             if instruction.rdtscp {
                 self.write_register(registers::X86Register::Rcx, &zero);
             }
         }
 
         self.vm.cpu.write_pc(pc + instruction.length);
+
         return true;
     }
 
@@ -972,6 +1004,7 @@ impl IcicleEmulator {
                 hooks.apply_pending_changes();
                 change(&mut hooks);
             }
+
             Err(_) => self
                 .execution_hook_changes
                 .borrow_mut()
@@ -987,6 +1020,7 @@ impl IcicleEmulator {
     pub fn add_block_hook(&mut self, callback: Box<dyn Fn(u64, u64)>) -> u32 {
         let hook_id = self.allocate_execution_hook_id();
         self.change_execution_hooks(move |hooks| hooks.add_block_hook(hook_id, callback));
+
         return qualify_hook_id(hook_id, HookType::Block);
     }
 
@@ -997,15 +1031,18 @@ impl IcicleEmulator {
 
     pub fn add_execution_hook(&mut self, address: u64, callback: Box<dyn Fn(u64)>) -> u32 {
         let hook_id = self.allocate_execution_hook_id();
+
         self.change_execution_hooks(move |hooks| {
             hooks.add_specific_hook(hook_id, address, callback)
         });
+
         return qualify_hook_id(hook_id, HookType::ExecuteSpecific);
     }
 
     pub fn add_generic_execution_hook(&mut self, callback: Box<dyn Fn(u64)>) -> u32 {
         let hook_id = self.allocate_execution_hook_id();
         self.change_execution_hooks(move |hooks| hooks.add_generic_hook(hook_id, callback));
+
         return qualify_hook_id(hook_id, HookType::ExecuteGeneric);
     }
 
@@ -1016,9 +1053,11 @@ impl IcicleEmulator {
         callback: Box<dyn Fn(u64)>,
     ) -> u32 {
         let hook_id = self.allocate_execution_hook_id();
+
         self.change_execution_hooks(move |hooks| {
             hooks.add_range_hook(hook_id, start, size, callback)
         });
+
         return qualify_hook_id(hook_id, HookType::ExecuteRange);
     }
 
@@ -1038,6 +1077,7 @@ impl IcicleEmulator {
         }
 
         let hook_id = self.rdtsc_hooks.add_hook(callback);
+
         return qualify_hook_id(hook_id, HookType::Rdtsc);
     }
 
@@ -1107,6 +1147,7 @@ impl IcicleEmulator {
                 self.get_mem().remove_write_hook(hook_id);
                 ()
             }
+
             _ => {}
         }
     }
@@ -1134,6 +1175,7 @@ impl IcicleEmulator {
         if mapped && (native_permissions & icicle_vm::cpu::mem::perm::EXEC) != 0 {
             self.vm.code.flush_code();
         }
+
         return mapped;
     }
 
@@ -1158,12 +1200,14 @@ impl IcicleEmulator {
 
     pub fn protect_memory(&mut self, address: u64, length: u64, permissions: u8) -> bool {
         let native_permissions = map_permissions(permissions);
+
         let res = self
             .get_mem()
             .update_perm(address, length, native_permissions);
         if res.is_ok() && (native_permissions & icicle_vm::cpu::mem::perm::EXEC) != 0 {
             self.vm.code.flush_code();
         }
+
         return res.is_ok();
     }
 
@@ -1183,6 +1227,7 @@ impl IcicleEmulator {
 
     pub fn save_registers(&self) -> Vec<u8> {
         const REG_SIZE: usize = std::mem::size_of::<icicle_cpu::Regs>();
+
         unsafe {
             let data: [u8; REG_SIZE] = self.vm.cpu.regs.read_at(0);
             return data.to_vec();
@@ -1255,12 +1300,14 @@ impl IcicleEmulator {
         abridged[..copy_size].copy_from_slice(&data[..copy_size]);
 
         let full = self.x87_full_tag(u16::from_ne_bytes(abridged));
+
         return self.write_generic_register(registers::X86Register::Fptag, &full.to_ne_bytes());
     }
 
     fn x87_full_tag(&mut self, abridged: u16) -> u16 {
         let status = self.reg.get_node(registers::X86Register::Fpsw);
         let stack = X87_STACK.map(|reg| self.reg.get_node(reg));
+
         return x87_full_tag_from_registers(&mut self.vm.cpu, status, &stack, abridged);
     }
 

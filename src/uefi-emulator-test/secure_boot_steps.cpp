@@ -25,6 +25,7 @@ namespace sogen::test
         {
             T value{};
             std::memcpy(&value, data.data() + offset, sizeof(value));
+
             return value;
         }
 
@@ -40,8 +41,8 @@ namespace sogen::test
             return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
         }
 
-        // The place of the data directories in a PE32+ file, whose number is in front of them, and that of the entry for the
-        // certificate table among them.
+        // The place of the data directories in a PE32+ file, whose number is in front of them, and that of the entry
+        // for the certificate table among them.
         size_t directories_of(const octets& image)
         {
             return read_at<uint32_t>(image, 0x3C) + 24 + 112;
@@ -52,11 +53,17 @@ namespace sogen::test
             return directories_of(image) + size_t{4} * 8;
         }
 
-        // The digest of the attributes, the time and the value of a write, with the variable's name in front (UEFI 2.10, 8.2.2).
+        // The digest of the attributes, the time and the value of a write, with the variable's name in front
+        // (UEFI 2.10, 8.2.2).
         octets signed_part_of(const signed_write& write)
         {
-            return join(
-                {octets_of_text(write.name), octets_of(write.vendor), octets_of(write.attributes), octets_of(write.time), write.value});
+            return join({
+                octets_of_text(write.name),
+                octets_of(write.vendor),
+                octets_of(write.attributes),
+                octets_of(write.time),
+                write.value,
+            });
         }
     }
 
@@ -72,8 +79,10 @@ namespace sogen::test
             made.signer = make_identity("Signer", &made.publisher);
             made.stamper = make_identity("Stamper");
             made.stranger = make_identity("Stranger");
+
             return made;
         }();
+
         return ring;
     }
 
@@ -92,8 +101,15 @@ namespace sogen::test
     {
         const auto signature_size = static_cast<uint32_t>(sizeof(uefi::guid) + data.size());
         constexpr uint32_t header_size = 28;
-        return join({octets_of(type), octets_of(header_size + signature_size), octets_of(uint32_t{0}), octets_of(signature_size),
-                     octets_of(owner), data});
+
+        return join({
+            octets_of(type),
+            octets_of(header_size + signature_size),
+            octets_of(uint32_t{0}),
+            octets_of(signature_size),
+            octets_of(owner),
+            data,
+        });
     }
 
     octets list_of(const identity& subject)
@@ -104,8 +120,14 @@ namespace sogen::test
     octets uefi_certificate(const octets& signed_data)
     {
         constexpr uint32_t header_size = 24;
-        return join({octets_of(header_size + static_cast<uint32_t>(signed_data.size())), octets_of(uint16_t{0x0200}),
-                     octets_of(uint16_t{0x0EF1}), octets_of(uefi::guids::certificate_type_pkcs7), signed_data});
+
+        return join({
+            octets_of(header_size + static_cast<uint32_t>(signed_data.size())),
+            octets_of(uint16_t{0x0200}),
+            octets_of(uint16_t{0x0EF1}),
+            octets_of(uefi::guids::certificate_type_pkcs7),
+            signed_data,
+        });
     }
 
     octets authenticate(const signed_write& write, const identity& signer, const signature_form& form)
@@ -116,10 +138,13 @@ namespace sogen::test
     octets make_image(const uint8_t number, const uint32_t directories)
     {
         constexpr size_t optional_header = header_of_pe + 24;
+
         const auto optional_header_size = 112 + directories * 8;
         const auto sections = optional_header + optional_header_size;
+
         constexpr uint32_t alignment = 0x200;
         octets image(3 * alignment);
+
         place(image, 0, uint16_t{0x5A4D});
         place(image, 0x3C, static_cast<uint32_t>(header_of_pe));
         place(image, header_of_pe, uint32_t{0x4550});
@@ -138,23 +163,30 @@ namespace sogen::test
         place(image, optional_header + 108, directories);
 
         // The first section of the file is the second in memory and in the table.
-        const auto section = [&](const size_t index, const char* name, const uint32_t address, const uint32_t offset,
+        const auto section = [&](const size_t index,
+                                 const char* name,
+                                 const uint32_t address,
+                                 const uint32_t offset,
                                  const uint32_t flags) {
             const auto entry = sections + index * 40;
             std::memcpy(image.data() + entry, name, std::strlen(name));
+
             place(image, entry + 8, alignment);
             place(image, entry + 12, address);
             place(image, entry + 16, alignment);
             place(image, entry + 20, offset);
             place(image, entry + 36, flags);
         };
+
         section(0, ".text", 0x1000, 2 * alignment, 0x60000020);
         section(1, ".data", 0x2000, alignment, 0xC0000040);
         image[alignment] = number;
 
         // mov eax, 0x51; ret
         constexpr std::array<uint8_t, 6> code{0xB8, 0x51, 0x00, 0x00, 0x00, 0xC3};
+
         std::memcpy(image.data() + size_t{2} * alignment, code.data(), code.size());
+
         return image;
     }
 
@@ -163,33 +195,45 @@ namespace sogen::test
         const auto checksum_at = static_cast<ptrdiff_t>(read_at<uint32_t>(image, 0x3C) + checksum - header_of_pe);
         const auto entry = static_cast<ptrdiff_t>(table_entry_of(image));
         auto covered = image;
+
         if (read_at<uint32_t>(image, directories_of(image) - 4) > 4)
         {
             covered.erase(covered.begin() + entry, covered.begin() + entry + 8);
         }
+
         covered.erase(covered.begin() + checksum_at, covered.begin() + checksum_at + 4);
+
         return digest_of(algorithm, covered);
     }
 
     octets attach(octets image, const std::vector<octets>& entries)
     {
         image = filled_up(std::move(image));
+
         octets table{};
+
         for (const auto& entry : entries)
         {
             table = join({table, filled_up(entry)});
         }
+
         const auto place_of_entry = table_entry_of(image);
         place(image, place_of_entry, static_cast<uint32_t>(image.size()));
         place(image, place_of_entry + 4, static_cast<uint32_t>(table.size()));
+
         return join({image, table});
     }
 
     octets win_certificate(const octets& signed_data)
     {
         constexpr uint32_t header_size = 8;
-        return join({octets_of(header_size + static_cast<uint32_t>(signed_data.size())), octets_of(uint16_t{0x0200}),
-                     octets_of(uint16_t{0x0002}), signed_data});
+
+        return join({
+            octets_of(header_size + static_cast<uint32_t>(signed_data.size())),
+            octets_of(uint16_t{0x0200}),
+            octets_of(uint16_t{0x0002}),
+            signed_data,
+        });
     }
 
     octets sign_image(const octets& image, const identity& signer, signature_form form)
@@ -198,59 +242,117 @@ namespace sogen::test
         {
             form.certificates = {keys().publisher.certificate};
         }
+
         const auto digest = digest_of_image(filled_up(image), form.digest);
+
         return attach(image, {win_certificate(sign_digest_of_image(signer, digest, form))});
     }
 
-    void step_list::add(const uint32_t what, const std::u16string_view text, const std::u16string_view name, const uefi::guid& vendor,
-                        const uint32_t attributes, const octets& data, const uint64_t expected)
+    void step_list::add(
+        const uint32_t what,
+        const std::u16string_view text,
+        const std::u16string_view name,
+        const uefi::guid& vendor,
+        const uint32_t attributes,
+        const octets& data,
+        const uint64_t expected
+    )
     {
-        const auto with_end = [](const std::u16string_view part) { return octets_of_text(std::u16string{part} + u'\0'); };
+        const auto with_end = [](const std::u16string_view part) {
+            return octets_of_text(std::u16string{part} + u'\0');
+        };
+
         const auto name_bytes = with_end(name);
         const auto text_bytes = with_end(text);
+
         constexpr size_t header_size = 48;
+
         const auto size = (header_size + name_bytes.size() + text_bytes.size() + data.size() + 7) & ~size_t{7};
-        auto step =
-            join({octets_of(static_cast<uint32_t>(size)), octets_of(what), octets_of(attributes),
-                  octets_of(static_cast<uint32_t>(name_bytes.size())), octets_of(static_cast<uint32_t>(text_bytes.size())),
-                  octets_of(static_cast<uint32_t>(data.size())), octets_of(expected), octets_of(vendor), name_bytes, text_bytes, data});
+
+        auto step = join({
+            octets_of(static_cast<uint32_t>(size)),
+            octets_of(what),
+            octets_of(attributes),
+            octets_of(static_cast<uint32_t>(name_bytes.size())),
+            octets_of(static_cast<uint32_t>(text_bytes.size())),
+            octets_of(static_cast<uint32_t>(data.size())),
+            octets_of(expected),
+            octets_of(vendor),
+            name_bytes,
+            text_bytes,
+            data,
+        });
+
         step.resize(size);
         this->contents_.insert(this->contents_.end(), step.begin(), step.end());
         ++this->count_;
     }
 
-    void step_list::set(const std::u16string_view text, const std::u16string_view name, const uefi::guid& vendor, const uint32_t attributes,
-                        const octets& data, const uefi::status expected)
+    void step_list::set(
+        const std::u16string_view text,
+        const std::u16string_view name,
+        const uefi::guid& vendor,
+        const uint32_t attributes,
+        const octets& data,
+        const uefi::status expected
+    )
     {
         this->add(1, text, name, vendor, attributes, data, expected);
     }
 
-    void step_list::write(const std::u16string_view text, const signed_write& write, const identity& signer, const uefi::status expected,
-                          const signature_form& form)
+    void step_list::write(
+        const std::u16string_view text,
+        const signed_write& write,
+        const identity& signer,
+        const uefi::status expected,
+        const signature_form& form
+    )
     {
         this->set(text, write.name, write.vendor, write.attributes, authenticate(write, signer, form), expected);
     }
 
-    void step_list::get(const std::u16string_view text, const std::u16string_view name, const uefi::guid& vendor, const uint32_t attributes,
-                        const octets& data)
+    void step_list::get(
+        const std::u16string_view text,
+        const std::u16string_view name,
+        const uefi::guid& vendor,
+        const uint32_t attributes,
+        const octets& data
+    )
     {
         this->add(2, text, name, vendor, attributes, data, uefi::success);
     }
 
-    void step_list::get_nothing(const std::u16string_view text, const std::u16string_view name, const uefi::guid& vendor)
+    void step_list::get_nothing(
+        const std::u16string_view text,
+        const std::u16string_view name,
+        const uefi::guid& vendor
+    )
     {
         this->add(2, text, name, vendor, 0, {}, uefi::not_found);
     }
 
-    void step_list::mode(const std::u16string_view text, const bool setup, const bool audit, const bool deployed, const bool secure_boot)
+    void step_list::mode(
+        const std::u16string_view text,
+        const bool setup,
+        const bool audit,
+        const bool deployed,
+        const bool secure_boot
+    )
     {
-        for (const auto& [name, value] : {std::pair{uefi::variable_names::setup_mode, setup},
-                                          {uefi::variable_names::audit_mode, audit},
-                                          {uefi::variable_names::deployed_mode, deployed},
-                                          {uefi::variable_names::secure_boot, secure_boot}})
+        for (const auto& [name, value] : {
+                 std::pair{uefi::variable_names::setup_mode, setup},
+                 {uefi::variable_names::audit_mode, audit},
+                 {uefi::variable_names::deployed_mode, deployed},
+                 {uefi::variable_names::secure_boot, secure_boot},
+             })
         {
-            this->get(std::u16string{text} + u": " + std::u16string{name}, name, uefi::guids::global_variable, access_attributes,
-                      {static_cast<uint8_t>(value ? 1 : 0)});
+            this->get(
+                std::u16string{text} + u": " + std::u16string{name},
+                name,
+                uefi::guids::global_variable,
+                access_attributes,
+                {static_cast<uint8_t>(value ? 1 : 0)}
+            );
         }
     }
 
@@ -269,8 +371,13 @@ namespace sogen::test
         this->add(4, text, {}, {}, 0, {}, expected);
     }
 
-    void step_list::record(const std::u16string_view text, const uint32_t count, const uint32_t action, const std::u16string_view name,
-                           const octets& signatures)
+    void step_list::record(
+        const std::u16string_view text,
+        const uint32_t count,
+        const uint32_t action,
+        const std::u16string_view name,
+        const octets& signatures
+    )
     {
         this->add(5, text, name, {}, count, signatures, action);
     }
@@ -279,19 +386,39 @@ namespace sogen::test
     {
         octets parts_of(const step_list::verification& request)
         {
-            const auto size_of = [](const octets& part) { return octets_of(static_cast<uint32_t>(part.size())); };
-            return join({size_of(request.signed_data), size_of(request.in), size_of(request.allowed), size_of(request.revoked),
-                         size_of(request.time_stamps), request.signed_data, request.in, request.allowed, request.revoked,
-                         request.time_stamps});
+            const auto size_of = [](const octets& part) {
+                return octets_of(static_cast<uint32_t>(part.size()));
+            };
+
+            return join({
+                size_of(request.signed_data),
+                size_of(request.in),
+                size_of(request.allowed),
+                size_of(request.revoked),
+                size_of(request.time_stamps),
+                request.signed_data,
+                request.in,
+                request.allowed,
+                request.revoked,
+                request.time_stamps,
+            });
         }
     }
 
-    void step_list::verify_buffer(const std::u16string_view text, const verification& request, const uefi::status expected)
+    void step_list::verify_buffer(
+        const std::u16string_view text,
+        const verification& request,
+        const uefi::status expected
+    )
     {
         this->add(7, text, {}, {}, 0, parts_of(request), expected);
     }
 
-    void step_list::verify_digest(const std::u16string_view text, const verification& request, const uefi::status expected)
+    void step_list::verify_digest(
+        const std::u16string_view text,
+        const verification& request,
+        const uefi::status expected
+    )
     {
         this->add(7, text, {}, {}, 1, parts_of(request), expected);
     }
@@ -339,7 +466,9 @@ namespace sogen::test
     steps_partition::steps_partition()
     {
         std::filesystem::create_directories(this->root());
+
         const auto file = read_file(get_artifacts_directory() / program);
+
         if (!file.empty())
         {
             put(this->root() / program, sign_image(file, keys().signer));
@@ -350,6 +479,7 @@ namespace sogen::test
     {
         std::ofstream stream(file, std::ios::binary | std::ios::trunc);
         stream.write(reinterpret_cast<const char*>(contents.data()), static_cast<std::streamsize>(contents.size()));
+
         ASSERT_TRUE(stream.good()) << file;
     }
 
@@ -363,12 +493,14 @@ namespace sogen::test
         auto settings = settings_for(program);
         settings.image = this->root() / program;
         settings.system_partition = this->root();
+
         return settings;
     }
 
     void steps_partition::expect(const step_list& steps, uefi_settings settings) const
     {
         this->put(steps);
+
         // The program asks one thing more: whether the steps are there.
         expect_all_passed(run_firmware(std::move(settings)), steps.count() + 1);
     }

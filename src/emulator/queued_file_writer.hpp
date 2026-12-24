@@ -25,6 +25,7 @@ namespace sogen
         queued_file_writer& operator=(const queued_file_writer&) = delete;
 
         void write(std::string_view text, bool wait_until_written = false);
+
         // Returns once everything written before the call has reached the stream.
         void flush();
 
@@ -40,16 +41,19 @@ namespace sogen
         };
 
         FILE* stream_{};
+
 #ifdef _WIN32
         void* disk_file_{};
         bool text_mode_{};
 #endif
+
         std::mutex mutex_{};
         std::condition_variable wake_writer_{};
         std::condition_variable written_{};
         std::string queue_{};
         std::vector<deferred_line> deferred_{};
         std::string records_{};
+
         // Positions in the output: a byte of text or a deferred line each count one.
         uint64_t queued_bytes_{};
         uint64_t written_bytes_{};

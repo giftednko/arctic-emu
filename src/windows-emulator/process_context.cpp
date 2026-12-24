@@ -78,9 +78,12 @@ namespace sogen
 
         emulator_allocator create_allocator(memory_manager& memory, const size_t size, const bool is_wow64_process)
         {
-            uint64_t default_allocation_base =
-                (is_wow64_process == true) ? DEFAULT_ALLOCATION_ADDRESS_32BIT : DEFAULT_ALLOCATION_ADDRESS_64BIT;
-            const uint64_t base = memory.allocate_memory(size, memory_permission::read_write, false, default_allocation_base);
+            uint64_t default_allocation_base = (is_wow64_process == true) ? DEFAULT_ALLOCATION_ADDRESS_32BIT
+                                                                          : DEFAULT_ALLOCATION_ADDRESS_64BIT;
+
+            const uint64_t base = memory.allocate_memory(
+                size, memory_permission::read_write, false, default_allocation_base
+            );
 
             if (!base)
             {
@@ -99,7 +102,9 @@ namespace sogen
             }
 
             command_line.push_back(u'"');
+
             size_t backslashes{};
+
             for (const auto character : argument)
             {
                 if (character == u'\\')
@@ -107,6 +112,7 @@ namespace sogen
                     ++backslashes;
                     continue;
                 }
+
                 if (character == u'"')
                 {
                     command_line.append(backslashes * 2 + 1, u'\\');
@@ -115,9 +121,11 @@ namespace sogen
                 {
                     command_line.append(backslashes, u'\\');
                 }
+
                 backslashes = 0;
                 command_line.push_back(character);
             }
+
             command_line.append(backslashes * 2, u'\\');
             command_line.push_back(u'"');
         }
@@ -134,14 +142,18 @@ namespace sogen
             const auto in_kernel = kernel_memory.supports_kernel_space();
 
             uint64_t base{};
+
             if (in_kernel)
             {
-                base =
-                    kernel_memory.allocate_memory(kernel_space::gdt_base, size, memory_permission::read_write) ? kernel_space::gdt_base : 0;
+                base = kernel_memory.allocate_memory(kernel_space::gdt_base, size, memory_permission::read_write)
+                    ? kernel_space::gdt_base
+                    : 0;
             }
             else
             {
-                base = memory.allocate_memory(size, memory_permission::read_write, false, DEFAULT_ALLOCATION_ADDRESS_64BIT);
+                base = memory.allocate_memory(
+                    size, memory_permission::read_write, false, DEFAULT_ALLOCATION_ADDRESS_64BIT
+                );
             }
 
             if (base == 0)
@@ -158,21 +170,31 @@ namespace sogen
                 // The descriptors of Windows on x64, which LAR and LSL show to the program.
                 // 0x10 KGDT64_R0_CODE: 64-bit kernel code
                 emu.write_memory<uint64_t>(gdt_base + 0x10, 0x00209B0000000000);
+
                 // 0x18 KGDT64_R0_DATA: kernel data
                 emu.write_memory<uint64_t>(gdt_base + 0x18, 0x0040930000000000);
+
                 // 0x20 KGDT64_R3_CMCODE: 32-bit user code, for WOW64
                 emu.write_memory<uint64_t>(gdt_base + 0x20, 0x00CFFB000000FFFF);
+
                 // 0x28 KGDT64_R3_DATA: user data
                 emu.write_memory<uint64_t>(gdt_base + 0x28, 0x00CFF3000000FFFF);
+
                 // 0x30 KGDT64_R3_CODE: 64-bit user code
                 emu.write_memory<uint64_t>(gdt_base + 0x30, 0x0020FB0000000000);
+
                 // 0x40 KGDT64_SYS_TSS: the task state segment, a system descriptor of 16 bytes
-                emu.write_memory<uint64_t>(gdt_base + 0x40,
-                                           0x00008B0000000067 | ((tss_base & 0xFFFFFF) << 16) | ((tss_base & 0xFF000000) << 32));
+                emu.write_memory<uint64_t>(
+                    gdt_base + 0x40,
+                    0x00008B0000000067 | ((tss_base & 0xFFFFFF) << 16) | ((tss_base & 0xFF000000) << 32)
+                );
+
                 emu.write_memory<uint64_t>(gdt_base + 0x48, tss_base >> 32);
-                // 0x50 KGDT64_R3_CMTEB: the 32-bit TEB. Its base and the processor number in its limit are filled in per
-                // thread by emulator_thread::refresh_execution_context.
+
+                // 0x50 KGDT64_R3_CMTEB: the 32-bit TEB. Its base and the processor number in its limit are filled in
+                // per thread by emulator_thread::refresh_execution_context.
                 emu.write_memory<uint64_t>(gdt_base + 0x50, 0x0040F30000003C00);
+
                 // The I/O permission map starts past the end of the task state segment: no port is open to ring 3.
                 emu.write_memory<uint16_t>(tss_base + 0x66, 0x68);
 
@@ -181,19 +203,24 @@ namespace sogen
                 // SIDT and STR answer as they do on Windows: the IDT is in the kernel, one per processor, and the task
                 // register holds KGDT64_SYS_TSS.
                 const auto idt_base = kernel_space::idt_base + i * kernel_space::idt_stride;
+
                 if (in_kernel && kernel_memory.allocate_memory(idt_base, 0x1000, memory_permission::read))
                 {
                     // Interrupt gates that point into the kernel image, as a driver that reads the table expects.
                     // Nothing is delivered through them.
                     for (uint64_t vector = 0; vector < 256; ++vector)
                     {
-                        const auto handler = kernel_space::kernel_image_base + kernel_space::interrupt_handler_offset + vector * 0x40;
-                        const auto low =
-                            (handler & 0xFFFF) | (uint64_t{0x10} << 16) | (uint64_t{0x8E} << 40) | (((handler >> 16) & 0xFFFF) << 48);
+                        const auto handler = kernel_space::kernel_image_base + kernel_space::interrupt_handler_offset
+                            + vector * 0x40;
+
+                        const auto low = (handler & 0xFFFF) | (uint64_t{0x10} << 16) | (uint64_t{0x8E} << 40)
+                            | (((handler >> 16) & 0xFFFF) << 48);
+
                         emu.write_memory<uint64_t>(idt_base + vector * 16, low);
                         emu.write_memory<uint64_t>(idt_base + vector * 16 + 8, handler >> 32);
                     }
                 }
+
                 emu.get_cpu(i).load_idt(idt_base, 0xFFF);
                 emu.get_cpu(i).load_task_register(0x40, tss_base);
 
@@ -202,6 +229,7 @@ namespace sogen
                     // The control registers as Windows leaves them on the emulated processor. The backend runs without
                     // paging and reports that bit of CR0 itself.
                     constexpr uint64_t paging = 0x80000000;
+
                     emu.get_cpu(i).reg<uint64_t>(x86_register::xcr0, cpu_profile::enabled_state_components);
                     emu.get_cpu(i).reg<uint64_t>(x86_register::cr0, cpu_profile::control_register_0 & ~paging);
 
@@ -211,10 +239,16 @@ namespace sogen
                     emu.get_cpu(i).reg<uint64_t>(x86_register::cr4, cpu_profile::control_register_4);
                     emu.get_cpu(i).write_system_register(cpu_profile::msr_efer, cpu_profile::extended_features);
                     emu.get_cpu(i).write_system_register(cpu_profile::msr_star, cpu_profile::syscall_selectors);
-                    emu.get_cpu(i).write_system_register(cpu_profile::msr_lstar,
-                                                         kernel_space::kernel_image_base + kernel_space::system_call_entry_offset);
-                    emu.get_cpu(i).write_system_register(cpu_profile::msr_cstar, kernel_space::kernel_image_base +
-                                                                                     kernel_space::compatibility_system_call_entry_offset);
+
+                    emu.get_cpu(i).write_system_register(
+                        cpu_profile::msr_lstar, kernel_space::kernel_image_base + kernel_space::system_call_entry_offset
+                    );
+
+                    emu.get_cpu(i).write_system_register(
+                        cpu_profile::msr_cstar,
+                        kernel_space::kernel_image_base + kernel_space::compatibility_system_call_entry_offset
+                    );
+
                     emu.get_cpu(i).write_system_register(cpu_profile::msr_syscall_mask, cpu_profile::syscall_flag_mask);
                 }
             }
@@ -226,19 +260,24 @@ namespace sogen
             emu.reg<uint16_t>(x86_register::gs, 0x2B);
             emu.reg<uint16_t>(x86_register::cs, 0x33);
             emu.reg<uint16_t>(x86_register::fs, 0x53);
+
             return base;
         }
 
-        std::u16string expand_environment_string(const std::u16string& input,
-                                                 const utils::unordered_insensitive_u16string_map<std::u16string>& env_map)
+        std::u16string expand_environment_string(
+            const std::u16string& input,
+            const utils::unordered_insensitive_u16string_map<std::u16string>& env_map
+        )
         {
             std::u16string result;
             result.reserve(input.length());
+
             size_t pos = 0;
 
             while (pos < input.length())
             {
                 size_t start = input.find(u'%', pos);
+
                 if (start == std::u16string::npos)
                 {
                     result.append(input.substr(pos));
@@ -248,6 +287,7 @@ namespace sogen
                 result.append(input.substr(pos, start - pos));
 
                 size_t end = input.find(u'%', start + 1);
+
                 if (end == std::u16string::npos)
                 {
                     result.append(input.substr(start));
@@ -268,29 +308,37 @@ namespace sogen
 
                 pos = end + 1;
             }
+
             return result;
         }
 
-        utils::unordered_insensitive_u16string_map<std::u16string> get_environment_variables(registry_manager& registry,
-                                                                                             const windows_version_manager& version,
-                                                                                             const application_settings& app_settings)
+        utils::unordered_insensitive_u16string_map<std::u16string> get_environment_variables(
+            registry_manager& registry,
+            const windows_version_manager& version,
+            const application_settings& app_settings
+        )
         {
             utils::unordered_insensitive_u16string_map<std::u16string> env_map;
             std::unordered_set<std::u16string_view> keys_to_expand;
 
-            const auto env_key = registry.get_key({R"(\Registry\Machine\System\CurrentControlSet\Control\Session Manager\Environment)"});
+            const auto env_key = registry.get_key(
+                {R"(\Registry\Machine\System\CurrentControlSet\Control\Session Manager\Environment)"}
+            );
+
             if (env_key)
             {
                 for (size_t i = 0; const auto value_opt = registry.get_value(*env_key, i); i++)
                 {
                     const auto& value = *value_opt;
                     const auto decoded = registry_utils::decode_registry_string(value);
+
                     if (!decoded)
                     {
                         continue;
                     }
 
                     const auto [it, inserted] = env_map.emplace(u8_to_u16(value.name), *decoded);
+
                     if (inserted && value.type == REG_EXPAND_SZ)
                     {
                         keys_to_expand.insert(it->first);
@@ -301,6 +349,7 @@ namespace sogen
             env_map[u"EMULATOR"] = u"1";
 
             const auto* env = getenv("EMULATOR_ICICLE");
+
             if (env && (env == "1"sv || env == "true"sv))
             {
                 env_map[u"EMULATOR_ICICLE"] = u"1";
@@ -309,19 +358,23 @@ namespace sogen
             const auto system_root = version.get_system_root().u16string();
 
             std::u16string system_drive = u"C:";
+
             if (system_root.size() >= 2 && system_root[1] == u':')
             {
                 system_drive = system_root.substr(0, 2);
             }
 
             auto system_temp = system_root;
+
             if (!system_temp.empty() && system_temp.back() != u'\\')
             {
                 system_temp.push_back(u'\\');
             }
+
             system_temp += u"SystemTemp";
 
             const auto user_profile = registry_utils::get_user_profile_path(registry);
+
             env_map[u"COMPUTERNAME"] = registry_utils::get_account_domain(registry);
             env_map[u"USERNAME"] = registry_utils::get_user_name(registry);
             env_map[u"SystemDrive"] = system_drive;
@@ -337,6 +390,7 @@ namespace sogen
             const auto program_files = system_drive + u"\\Program Files";
             const auto program_files_x86 = program_files + u" (x86)";
             const auto program_data = system_drive + u"\\ProgramData";
+
             env_map.try_emplace(u"APPDATA", user_profile + u"\\AppData\\Roaming");
             env_map.try_emplace(u"LOCALAPPDATA", user_profile + u"\\AppData\\Local");
             env_map.try_emplace(u"HOMEDRIVE", home_drive);
@@ -360,9 +414,11 @@ namespace sogen
             for (const auto& key : keys_to_expand)
             {
                 auto it = env_map.find(key);
+
                 if (it != env_map.end())
                 {
                     std::u16string expanded = expand_environment_string(it->second, env_map);
+
                     if (expanded != it->second)
                     {
                         it->second = expanded;
@@ -373,19 +429,28 @@ namespace sogen
             return env_map;
         }
 
-        // RtlpWaitOnCriticalSection waits PEB->CriticalSectionTimeout; zero times out immediately instead of blocking. Windows seeds it
-        // from MmCritsectTimeout (30 days).
+        // RtlpWaitOnCriticalSection waits PEB->CriticalSectionTimeout; zero times out immediately instead of blocking.
+        // Windows seeds it from MmCritsectTimeout (30 days).
         constexpr auto critical_section_timeout = static_cast<uint64_t>(-25920000000000LL);
     }
 
     std::function<std::u16string(std::u16string_view)> windows_emulator::environment_string_expander()
     {
         return [environment = get_environment_variables(this->registry, this->version, this->application_settings_)](
-                   const std::u16string_view text) { return expand_environment_string(std::u16string{text}, environment); };
+                   const std::u16string_view text
+               ) {
+            return expand_environment_string(std::u16string{text}, environment);
+        };
     }
 
-    void process_context::setup(windows_emulator& win_emu, const application_settings& app_settings, const mapped_module& executable,
-                                const mapped_module& ntdll, const apiset::container& apiset_container, const mapped_module* ntdll32)
+    void process_context::setup(
+        windows_emulator& win_emu,
+        const application_settings& app_settings,
+        const mapped_module& executable,
+        const mapped_module& ntdll,
+        const apiset::container& apiset_container,
+        const mapped_module* ntdll32
+    )
     {
         this->process_id = app_settings.process_id;
         this->first_thread_id = app_settings.thread_id;
@@ -415,33 +480,46 @@ namespace sogen
             // RDRAND and RDSEED draw from a sequence of the backend. When time is relative the run is to be the same
             // every time, and so is the sequence; otherwise the host seeds it.
             auto seed = uint64_t{0x8C5F2E9D4B7A1603};
+
             if (!win_emu.uses_relative_time())
             {
                 std::random_device device{};
                 seed = (uint64_t{device()} << 32) | device();
             }
+
             for (size_t i = 0; i < win_emu.x64_emu().vcpu_count(); ++i)
             {
                 win_emu.x64_emu().get_cpu(i).seed_random_instructions(seed + i);
+
                 if (win_emu.x64_emu().has_emulated_processor())
                 {
                     // The page directory of this process, which its EPROCESS names as well.
-                    win_emu.x64_emu().get_cpu(i).reg<uint64_t>(x86_register::cr3, kernel_space::directory_table_base(this->process_id));
+                    win_emu.x64_emu().get_cpu(i).reg<uint64_t>(
+                        x86_register::cr3, kernel_space::directory_table_base(this->process_id)
+                    );
                 }
             }
         }
 
-        this->kusd.setup(version, fake_env, win_emu.native_timestamp_counter_frequency(), win_emu.intercepts_timestamp_counter(),
-                         this->native_architecture == windows_guest_architecture::x86_64 && win_emu.x64_emu().has_emulated_processor());
+        this->kusd.setup(
+            version,
+            fake_env,
+            win_emu.native_timestamp_counter_frequency(),
+            win_emu.intercepts_timestamp_counter(),
+            this->native_architecture == windows_guest_architecture::x86_64
+                && win_emu.x64_emu().has_emulated_processor()
+        );
 
         if (auto* arm64 = dynamic_cast<arm64_cpu*>(&emu.get_guest_cpu(0)))
         {
             const auto isar0 = arm64->reg(arm64_register::id_aa64isar0_el1);
             const auto isar1 = arm64->reg(arm64_register::id_aa64isar1_el1);
+
             this->kusd.access([&](KUSER_SHARED_DATA64& kusd) { apply_arm64_processor(kusd, isar0, isar1); });
         }
 
         this->base_allocator = create_allocator(win_emu.memory, PEB_SEGMENT_SIZE, this->is_wow64_process);
+
         auto& allocator = this->base_allocator;
 
         this->peb64 = allocator.reserve_page_aligned<PEB64>();
@@ -462,9 +540,12 @@ namespace sogen
          */
 
         this->process_params64 = allocator.reserve<RTL_USER_PROCESS_PARAMETERS64>();
+
         // Clone the API set for PEB64 and PEB32
         uint64_t apiset_map_address_32 = 0;
+
         [[maybe_unused]] const auto apiset_map_address = apiset::clone(emu, allocator, apiset_container).value();
+
         if (this->is_wow64_process)
         {
             apiset_map_address_32 = apiset::clone(emu, allocator, apiset_container).value();
@@ -481,12 +562,14 @@ namespace sogen
             proc_params.Environment = allocator.copy_string(u"=::=::\\");
 
             const auto env_map = get_environment_variables(win_emu.registry, version, app_settings);
+
             for (const auto& [name, value] : env_map)
             {
                 std::u16string entry;
                 entry += name;
                 entry += u"=";
                 entry += value;
+
                 allocator.copy_string(entry);
             }
 
@@ -507,9 +590,11 @@ namespace sogen
 
             const auto& argument0 = app_settings.argument0.empty() ? application_str : app_settings.argument0;
             auto command_line = app_settings.command_line.value_or(std::u16string{});
+
             if (!app_settings.command_line)
             {
                 append_command_line_argument(command_line, argument0);
+
                 for (const auto& arg : app_settings.arguments)
                 {
                     command_line.push_back(u' ');
@@ -521,22 +606,30 @@ namespace sogen
             {
                 command_line = app_settings.launch_parameters->command_line;
             }
+
             allocator.make_unicode_string(proc_params.CommandLine, command_line);
+
             const auto directory = app_settings.launch_parameters ? app_settings.launch_parameters->current_directory
                                                                   : app_settings.working_directory.u16string();
+
             allocator.make_unicode_string(proc_params.CurrentDirectory.DosPath, directory + u"\\", 1024);
             allocator.make_unicode_string(proc_params.ImagePathName, application_str);
 
             const auto total_length = allocator.get_next_address() - this->process_params64.value();
 
-            proc_params.Length = static_cast<uint32_t>(std::max(static_cast<uint64_t>(sizeof(proc_params)), total_length));
+            proc_params.Length = static_cast<uint32_t>(
+                std::max(static_cast<uint64_t>(sizeof(proc_params)), total_length)
+            );
+
             proc_params.MaximumLength = proc_params.Length;
         });
 
         const auto ansi_code_page_data = map_nls_data(win_emu, this->ansi_code_page.data());
+
         const auto oem_code_page_data = this->oem_code_page->id() == this->ansi_code_page.id()
-                                            ? ansi_code_page_data
-                                            : map_nls_data(win_emu, this->oem_code_page->data());
+            ? ansi_code_page_data
+            : map_nls_data(win_emu, this->oem_code_page->data());
+
         if (ansi_code_page_data == 0 || oem_code_page_data == 0)
         {
             throw std::runtime_error("Cannot map ANSI/OEM NLS data");
@@ -582,8 +675,8 @@ namespace sogen
             this->process_params32 = allocator.reserve<RTL_USER_PROCESS_PARAMETERS32>();
 
             this->process_params32->access([&](RTL_USER_PROCESS_PARAMETERS32& params32) {
-                params32.Flags = RTL_USER_PROCESS_PARAMETERS_IMAGE_KEY_MISSING | RTL_USER_PROCESS_PARAMETERS_APP_MANIFEST_PRESENT |
-                                 RTL_USER_PROCESS_PARAMETERS_NORMALIZED;
+                params32.Flags = RTL_USER_PROCESS_PARAMETERS_IMAGE_KEY_MISSING
+                    | RTL_USER_PROCESS_PARAMETERS_APP_MANIFEST_PRESENT | RTL_USER_PROCESS_PARAMETERS_NORMALIZED;
 
                 params32.ConsoleHandle = static_cast<uint32_t>(CONSOLE_HANDLE.h);
                 params32.StandardOutput = static_cast<uint32_t>(STDOUT_HANDLE.h);
@@ -592,16 +685,27 @@ namespace sogen
 
                 this->process_params64.access([&](const RTL_USER_PROCESS_PARAMETERS64& params64) {
                     // Copy strings from params64
-                    allocator.make_unicode_string(params32.ImagePathName, read_unicode_string(emu, params64.ImagePathName));
+                    allocator.make_unicode_string(
+                        params32.ImagePathName, read_unicode_string(emu, params64.ImagePathName)
+                    );
+
                     allocator.make_unicode_string(params32.CommandLine, read_unicode_string(emu, params64.CommandLine));
                     allocator.make_unicode_string(params32.DllPath, read_unicode_string(emu, params64.DllPath));
-                    allocator.make_unicode_string(params32.CurrentDirectory.DosPath,
-                                                  read_unicode_string(emu, params64.CurrentDirectory.DosPath), 1024);
+
+                    allocator.make_unicode_string(
+                        params32.CurrentDirectory.DosPath,
+                        read_unicode_string(emu, params64.CurrentDirectory.DosPath),
+                        1024
+                    );
+
                     allocator.make_unicode_string(params32.WindowTitle, read_unicode_string(emu, params64.WindowTitle));
                     allocator.make_unicode_string(params32.DesktopInfo, read_unicode_string(emu, params64.DesktopInfo));
                     allocator.make_unicode_string(params32.ShellInfo, read_unicode_string(emu, params64.ShellInfo));
                     allocator.make_unicode_string(params32.RuntimeData, read_unicode_string(emu, params64.RuntimeData));
-                    allocator.make_unicode_string(params32.RedirectionDllName, read_unicode_string(emu, params64.RedirectionDllName));
+
+                    allocator.make_unicode_string(
+                        params32.RedirectionDllName, read_unicode_string(emu, params64.RedirectionDllName)
+                    );
 
                     // Copy other fields
                     params32.CurrentDirectory.Handle = static_cast<uint32_t>(params64.CurrentDirectory.Handle);
@@ -630,7 +734,10 @@ namespace sogen
 
                     const auto total_length = allocator.get_next_address() - this->process_params32->value();
 
-                    params32.Length = static_cast<uint32_t>(std::max(static_cast<uint64_t>(sizeof(params32)), total_length));
+                    params32.Length = static_cast<uint32_t>(
+                        std::max(static_cast<uint64_t>(sizeof(params32)), total_length)
+                    );
+
                     params32.MaximumLength = params32.Length;
                 });
             });
@@ -680,17 +787,25 @@ namespace sogen
             }
         }
 
-        const auto preferred_language =
-            registry_utils::read_registry_string(win_emu.registry, R"(\Registry\User\Control Panel\International)", "LocaleName")
-                .value_or(u"");
+        const auto preferred_language = registry_utils::read_registry_string(
+                                            win_emu.registry,
+                                            R"(\Registry\User\Control Panel\International)",
+                                            "LocaleName"
+        )
+                                            .value_or(u"");
+
         const auto write_activation_context = [&](const std::vector<std::byte>& activation_context) {
             const auto address = allocator.reserve(activation_context.size(), alignof(uint32_t));
             emu.write_memory(address, activation_context.data(), activation_context.size());
+
             return address;
         };
 
         const auto system_default_activation_context = sxs::obtain_system_default_activation_context(
-            win_emu.emulation_root, this->peb32 ? sxs::system_default_architecture::x86 : sxs::system_default_architecture::amd64);
+            win_emu.emulation_root,
+            this->peb32 ? sxs::system_default_architecture::x86 : sxs::system_default_architecture::amd64
+        );
+
         if (!system_default_activation_context.empty())
         {
             const auto system_default_address = write_activation_context(system_default_activation_context);
@@ -698,18 +813,26 @@ namespace sogen
         }
 
         const auto activation_context = sxs::build_process_activation_context(
-            win_emu.file_sys, executable, windows_path(version.get_system_root()), u16_to_u8(preferred_language));
+            win_emu.file_sys, executable, windows_path(version.get_system_root()), u16_to_u8(preferred_language)
+        );
+
         if (!activation_context.empty())
         {
             const auto activation_context_address = write_activation_context(activation_context);
             this->peb64.access([&](PEB64& peb) { peb.ActivationContextData = activation_context_address; });
+
             if (this->peb32)
             {
-                this->peb32->access([&](PEB32& peb) { peb.ActivationContextData = static_cast<uint32_t>(activation_context_address); });
+                this->peb32->access([&](PEB32& peb) {
+                    peb.ActivationContextData = static_cast<uint32_t>(activation_context_address);
+                });
             }
         }
 
-        this->apiset = apiset::get_namespace_table(reinterpret_cast<const API_SET_NAMESPACE*>(apiset_container.data.data()));
+        this->apiset = apiset::get_namespace_table(
+            reinterpret_cast<const API_SET_NAMESPACE*>(apiset_container.data.data())
+        );
+
         const auto& system_root = version.get_system_root();
         this->build_knowndlls_section_table<uint64_t>(win_emu.registry, win_emu.file_sys, apiset, system_root, false);
         this->build_knowndlls_section_table<uint32_t>(win_emu.registry, win_emu.file_sys, apiset, system_root, true);
@@ -747,6 +870,7 @@ namespace sogen
         if (this->peb32)
         {
             uint32_t gdi_shared_table32 = 0;
+
             if (gdi_shared_table.value() <= std::numeric_limits<uint32_t>::max())
             {
                 gdi_shared_table32 = static_cast<uint32_t>(gdi_shared_table.value());
@@ -764,12 +888,17 @@ namespace sogen
         initialize_user_code_page_tables(win_emu);
 
         this->accessibility.load(user_profile{win_emu.registry}, this->key_state);
-        this->user_handles.get_server_info().access([&](USER_SERVERINFO& server_info) { this->accessibility.publish(server_info); });
+
+        this->user_handles.get_server_info().access([&](USER_SERVERINFO& server_info) {
+            this->accessibility.publish(server_info);
+        });
 
         auto [mh, monitor_obj] = this->user_handles.allocate_object<USER_MONITOR>(handle_types::monitor);
         this->default_monitor_handle = mh;
+
         monitor_obj.access([&](USER_MONITOR& monitor) {
             monitor.hmon = mh.bits;
+
             if (version.is_build_before(26040))
             {
                 monitor.b20.monitorDpi = 96;
@@ -785,12 +914,15 @@ namespace sogen
 
         auto [wh, desktop_win] = this->windows.create(win_emu.memory);
         this->default_desktop_window_handle = wh;
+
         desktop_win.handle = wh.bits;
         desktop_win.class_name = u"#32769";
         desktop_win.style = WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
         desktop_win.width = static_cast<int32_t>(this->display_width);
         desktop_win.height = static_cast<int32_t>(this->display_height);
+
         const auto desktop_class = allocate_user_class(win_emu.memory, desktop_win.class_name);
+
         desktop_win.guest.access([&](USER_WINDOW& window) {
             window.hWnd = wh.bits;
             window.ptrBase = desktop_win.guest.value();
@@ -810,8 +942,12 @@ namespace sogen
             server_info.foregroundWindow = this->default_desktop_window_handle.bits; //
         });
 
-        const auto create_shell_window = [&](const std::u16string_view class_name, const std::u16string_view title, const int32_t x,
-                                             const int32_t y, const int32_t width, const int32_t height) {
+        const auto create_shell_window = [&](const std::u16string_view class_name,
+                                             const std::u16string_view title,
+                                             const int32_t x,
+                                             const int32_t y,
+                                             const int32_t width,
+                                             const int32_t height) {
             auto [handle, shell_win] = this->windows.create(win_emu.memory);
             shell_win.handle = handle.bits;
             shell_win.parent_handle = this->default_desktop_window_handle.bits;
@@ -823,7 +959,9 @@ namespace sogen
             shell_win.width = width;
             shell_win.height = height;
             shell_win.host_surface_window = false;
+
             const auto shell_class = allocate_user_class(win_emu.memory, class_name);
+
             shell_win.guest.access([&](USER_WINDOW& window) {
                 window.hWnd = handle.bits;
                 window.ptrBase = shell_win.guest.value();
@@ -836,6 +974,7 @@ namespace sogen
                 window.dpiContext = USER_DEFAULT_WINDOW_DPI_CONTEXT;
                 window.processId = this->process_id;
             });
+
             return handle;
         };
 
@@ -843,6 +982,7 @@ namespace sogen
         create_shell_window(u"Shell_TrayWnd", u"", 0, desktop_win.height - 40, desktop_win.width, 40);
 
         const auto user_display_info = this->user_handles.get_display_info();
+
         user_display_info.access([&](USER_DISPINFO& display_info) {
             display_info.dwMonitorCount = 1;
             display_info.pPrimaryMonitor = monitor_obj.value();
@@ -865,6 +1005,7 @@ namespace sogen
             constexpr size_t sm_cyscreen = 1;
             constexpr size_t sm_cxvirtualscreen = 78;
             constexpr size_t sm_cyvirtualscreen = 79;
+
             server_info.systemMetrics[sm_cxscreen] = static_cast<int32_t>(width);
             server_info.systemMetrics[sm_cyscreen] = static_cast<int32_t>(height);
             server_info.systemMetrics[sm_cxvirtualscreen] = static_cast<int32_t>(width);
@@ -875,9 +1016,11 @@ namespace sogen
         display_info.access([&](USER_DISPINFO& info) { info.rcScreen = screen; });
 
         const emulator_object<USER_MONITOR> monitor(win_emu.memory, display_info.read().pPrimaryMonitor);
+
         monitor.access([&](USER_MONITOR& info) {
             info.rcMonitor = screen;
             info.rcWork = screen;
+
             if (win_emu.version.is_build_before(26040))
             {
                 info.b20.rcMonitorDpiAware = screen;
@@ -888,6 +1031,7 @@ namespace sogen
         {
             desktop->width = static_cast<int32_t>(width);
             desktop->height = static_cast<int32_t>(height);
+
             desktop->guest.access([&](USER_WINDOW& window) {
                 window.rcWindow = screen;
                 window.rcClient = screen;
@@ -896,6 +1040,7 @@ namespace sogen
 
         this->cursor_x = std::clamp(this->cursor_x, 0, static_cast<int32_t>(width) - 1);
         this->cursor_y = std::clamp(this->cursor_y, 0, static_cast<int32_t>(height) - 1);
+
         if (this->cursor_clip)
         {
             auto& clip = *this->cursor_clip;
@@ -903,6 +1048,7 @@ namespace sogen
             clip.right = std::clamp(clip.right, screen.left, screen.right);
             clip.top = std::clamp(clip.top, screen.top, screen.bottom);
             clip.bottom = std::clamp(clip.bottom, screen.top, screen.bottom);
+
             if (clip.left >= clip.right || clip.top >= clip.bottom)
             {
                 this->cursor_clip.reset();
@@ -910,15 +1056,19 @@ namespace sogen
         }
     }
 
-    emulator_pointer process_context::allocate_user_class(memory_manager& memory, const std::u16string_view class_name,
-                                                          const uint32_t class_extra) const
+    emulator_pointer process_context::allocate_user_class(
+        memory_manager& memory,
+        const std::u16string_view class_name,
+        const uint32_t class_extra
+    ) const
     {
-        // The zeroed extra bytes start at user_class_extra_offset, inside USER_CLASS's padding for small ones; the ANSI name
-        // comes after both.
+        // The zeroed extra bytes start at user_class_extra_offset, inside USER_CLASS's padding for small ones; the ANSI
+        // name comes after both.
         const auto ansi_class_name = this->ansi_code_page.encode(class_name);
         const auto name_offset = std::max<uint64_t>(sizeof(USER_CLASS), user_class_extra_offset + class_extra);
         const auto cls_size = static_cast<size_t>(page_align_up(name_offset + ansi_class_name.size() + 1));
         const auto cls_ptr = memory.allocate_memory(cls_size, memory_permission::read);
+
         if (!cls_ptr)
         {
             return 0;
@@ -937,12 +1087,17 @@ namespace sogen
     void process_context::set_mouse_capture(const hwnd window)
     {
         this->mouse_capture_window = window;
-        this->user_handles.get_server_info().access([&](USER_SERVERINFO& server_info) { server_info.captureCount = window != 0 ? 1 : 0; });
+
+        this->user_handles.get_server_info().access([&](USER_SERVERINFO& server_info) {
+            server_info.captureCount = window != 0 ? 1 : 0;
+        });
     }
 
     void process_context::key_state_changed() const
     {
-        this->user_handles.get_server_info().access([](USER_SERVERINFO& server_info) { ++server_info.keyStateGeneration; });
+        this->user_handles.get_server_info().access([](USER_SERVERINFO& server_info) {
+            ++server_info.keyStateGeneration;
+        });
     }
 
     void process_context::release_mouse_capture(const hwnd window)
@@ -955,9 +1110,11 @@ namespace sogen
 
     std::vector<process_context::working_device>& process_context::working_devices()
     {
-        if (this->working_device_list_generation != this->devices.generation() || this->working_device_list_size != this->devices.size())
+        if (this->working_device_list_generation != this->devices.generation()
+            || this->working_device_list_size != this->devices.size())
         {
             this->working_device_list.clear();
+
             for (auto& [index, device] : this->devices)
             {
                 if (device.does_work())
@@ -997,9 +1154,11 @@ namespace sogen
     void process_context::terminate_job_processes(windows_emulator& win_emu, const job_object& job)
     {
         constexpr uint32_t kill_on_job_close = 0x2000;
+
 #ifdef _WIN32
         static_assert(kill_on_job_close == JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
 #endif
+
         if ((job.limit_flags() & kill_on_job_close) == 0 || !win_emu.processes())
         {
             return;
@@ -1011,9 +1170,14 @@ namespace sogen
         }
     }
 
-    void process_context::post_job_notification(job_object& job, const uint32_t message, const uint32_t member_process_id)
+    void process_context::post_job_notification(
+        job_object& job,
+        const uint32_t message,
+        const uint32_t member_process_id
+    )
     {
         auto* port = this->get_object_as<io_completion>(job.completion_port);
+
         if (!port)
         {
             return;
@@ -1023,11 +1187,12 @@ namespace sogen
         notification.key_context = job.completion_key;
         notification.apc_context = member_process_id;
         notification.io_status_block.Information = message;
+
         port->enqueue(notification);
     }
 
-    // Asking the process manager for a member's exit costs a host call, so only the jobs posting to a port that a thread
-    // waits on are checked.
+    // Asking the process manager for a member's exit costs a host call, so only the jobs posting to a port that a
+    // thread waits on are checked.
     void process_context::post_exited_job_processes(windows_emulator& win_emu, const object_reference& io_completion)
     {
         constexpr uint32_t job_object_msg_active_process_zero = 4;
@@ -1035,6 +1200,7 @@ namespace sogen
         constexpr uint32_t job_object_msg_abnormal_exit_process = 8;
 
         auto* manager = win_emu.processes();
+
         if (!manager)
         {
             return;
@@ -1055,19 +1221,27 @@ namespace sogen
                 }
 
                 const auto exit = manager->exit_status(managed_process{.value = member.process});
+
                 if (!exit || !exit.status)
                 {
                     continue;
                 }
 
                 member.exit_reported = true;
+
                 const auto abnormal = exit.status->kind == process_exit_kind::runtime_failure;
-                this->post_job_notification(job, abnormal ? job_object_msg_abnormal_exit_process : job_object_msg_exit_process,
-                                            member.process_id);
+
+                this->post_job_notification(
+                    job,
+                    abnormal ? job_object_msg_abnormal_exit_process : job_object_msg_exit_process,
+                    member.process_id
+                );
             }
 
-            if (!job.active_process_zero_reported &&
-                std::ranges::all_of(job.processes, [](const job_object::member& member) { return member.exit_reported; }))
+            if (!job.active_process_zero_reported
+                && std::ranges::all_of(job.processes, [](const job_object::member& member) {
+                       return member.exit_reported;
+                   }))
             {
                 job.active_process_zero_reported = true;
                 this->post_job_notification(job, job_object_msg_active_process_zero, 0);
@@ -1097,6 +1271,7 @@ namespace sogen
     void process_context::mark_exited(windows_emulator& win_emu, const NTSTATUS status)
     {
         this->exit_status = status;
+
         // Closing a kill-on-close job's last handle terminates its processes however their owner exits, so every exit
         // route reaches the teardown here.
         this->terminate_kill_on_close_jobs(win_emu);
@@ -1106,6 +1281,7 @@ namespace sogen
     ACCESS_MASK process_context::section_access(const handle section_handle) const
     {
         const auto* section_entry = this->sections.get(section_handle);
+
         if (!section_entry)
         {
             return 0;
@@ -1114,7 +1290,11 @@ namespace sogen
         return this->sections.granted_access_of(section_handle).value_or(section_entry->granted_access);
     }
 
-    uint64_t process_context::section_view_storage(section& section_entry, const bool can_alias_host_memory, const bool shareable)
+    uint64_t process_context::section_view_storage(
+        section& section_entry,
+        const bool can_alias_host_memory,
+        const bool shareable
+    )
     {
         if (section_entry.view_storage_id != 0)
         {
@@ -1122,19 +1302,25 @@ namespace sogen
         }
 
         const auto size = static_cast<size_t>(page_align_up(section_entry.maximum_size));
-        if (!section_entry.file_name.empty() || size == 0 || section_entry.backing_address != 0 ||
-            section_entry.allocation_attributes == SEC_RESERVE || !can_alias_host_memory)
+
+        if (!section_entry.file_name.empty() || size == 0 || section_entry.backing_address != 0
+            || section_entry.allocation_attributes == SEC_RESERVE || !can_alias_host_memory)
         {
             return 0;
         }
 
         section_entry.view_storage_id = this->section_views.create_storage(size, shareable);
+
         return section_entry.view_storage_id;
     }
 
-    std::optional<process_shared_object> process_context::share_section(const handle section_handle, const bool can_alias_host_memory)
+    std::optional<process_shared_object> process_context::share_section(
+        const handle section_handle,
+        const bool can_alias_host_memory
+    )
     {
         auto* section_entry = this->sections.get(section_handle);
+
         if (!section_entry)
         {
             return std::nullopt;
@@ -1142,12 +1328,14 @@ namespace sogen
 
         const auto storage = this->section_view_storage(*section_entry, can_alias_host_memory, true);
         const auto* memory = storage ? this->section_views.storage_memory(storage) : nullptr;
+
         if (!memory || memory->name().empty())
         {
             return std::nullopt;
         }
 
         const auto section_attributes = this->sections.attributes_of(section_handle);
+
         return process_shared_object{
             .kind = process_shared_object_kind::section,
             .guest_handle = section_handle.bits,
@@ -1161,14 +1349,19 @@ namespace sogen
         };
     }
 
-    std::optional<process_shared_object> process_context::share_object(const handle object_handle, const bool can_alias_host_memory)
+    std::optional<process_shared_object> process_context::share_object(
+        const handle object_handle,
+        const bool can_alias_host_memory
+    )
     {
         switch (object_handle.value.type)
         {
         case handle_types::section:
             return this->share_section(object_handle, can_alias_host_memory);
+
         case handle_types::event: {
             auto* entry = this->events.get(object_handle);
+
             if (!entry || entry->share().empty())
             {
                 return std::nullopt;
@@ -1177,6 +1370,7 @@ namespace sogen
             entry->waiters.clear();
 
             const auto attributes = this->events.attributes_of(object_handle);
+
             return process_shared_object{
                 .kind = process_shared_object_kind::event,
                 .guest_handle = object_handle.bits,
@@ -1186,8 +1380,10 @@ namespace sogen
                 .protect_from_close = attributes.protect_from_close,
             };
         }
+
         case handle_types::mutant: {
             auto* entry = this->mutants.get(object_handle);
+
             if (!entry || entry->share().empty())
             {
                 return std::nullopt;
@@ -1196,6 +1392,7 @@ namespace sogen
             entry->waiters.clear();
 
             const auto attributes = this->mutants.attributes_of(object_handle);
+
             return process_shared_object{
                 .kind = process_shared_object_kind::mutant,
                 .guest_handle = object_handle.bits,
@@ -1204,24 +1401,31 @@ namespace sogen
                 .protect_from_close = attributes.protect_from_close,
             };
         }
+
         default:
             return std::nullopt;
         }
     }
 
-    std::optional<handle> process_context::install_shared_object(const process_shared_object& shared, const std::optional<handle> at)
+    std::optional<handle> process_context::install_shared_object(
+        const process_shared_object& shared,
+        const std::optional<handle> at
+    )
     {
         const auto store = [&](auto& objects, auto object) -> std::optional<handle> {
             object.inherit = shared.inherit;
             object.protect_from_close = shared.protect_from_close;
+
             if (!at)
             {
                 return objects.store(std::move(object));
             }
+
             if (!objects.store_at(*at, std::move(object)))
             {
                 return std::nullopt;
             }
+
             return at;
         };
 
@@ -1235,8 +1439,14 @@ namespace sogen
                     continue;
                 }
 
-                const handle_attributes attributes{.inherit = shared.inherit, .protect_from_close = shared.protect_from_close};
-                const auto duplicate = at ? objects.open_by_index_at(index, *at, attributes) : objects.open_by_index(index, attributes);
+                const handle_attributes attributes{
+                    .inherit = shared.inherit,
+                    .protect_from_close = shared.protect_from_close,
+                };
+
+                const auto duplicate = at ? objects.open_by_index_at(index, *at, attributes)
+                                          : objects.open_by_index(index, attributes);
+
                 if (!duplicate.bits)
                 {
                     return std::nullopt;
@@ -1250,13 +1460,15 @@ namespace sogen
 
         if (shared.kind == process_shared_object_kind::event || shared.kind == process_shared_object_kind::mutant)
         {
-            if (const auto installed = shared.kind == process_shared_object_kind::event ? duplicate_installed(this->events)
-                                                                                        : duplicate_installed(this->mutants))
+            if (const auto installed = shared.kind == process_shared_object_kind::event
+                    ? duplicate_installed(this->events)
+                    : duplicate_installed(this->mutants))
             {
                 return installed;
             }
 
             auto state = shared_sync_state::open(shared.memory);
+
             if (!state)
             {
                 return std::nullopt;
@@ -1267,37 +1479,48 @@ namespace sogen
                 event entry{};
                 entry.type = static_cast<EVENT_TYPE>(shared.event_type);
                 entry.shared = std::move(*state);
+
                 return store(this->events, std::move(entry));
             }
 
             mutant entry{};
             entry.shared = std::move(*state);
+
             return store(this->mutants, std::move(entry));
         }
 
-        // A section this process already imported or created over the same memory is the same section object, so another
-        // handle to it shares its views and needs no second host mapping.
+        // A section this process already imported or created over the same memory is the same section object, so
+        // another handle to it shares its views and needs no second host mapping.
         for (const auto& [index, existing] : this->sections)
         {
-            const auto* memory = existing.view_storage_id ? this->section_views.storage_memory(existing.view_storage_id) : nullptr;
+            const auto* memory = existing.view_storage_id ? this->section_views.storage_memory(existing.view_storage_id)
+                                                          : nullptr;
+
             if (!memory || memory->name() != shared.memory)
             {
                 continue;
             }
 
-            const handle_attributes attributes{.inherit = shared.inherit, .protect_from_close = shared.protect_from_close};
-            const auto opened =
-                at ? this->sections.open_by_index_at(index, *at, attributes) : this->sections.open_by_index(index, attributes);
+            const handle_attributes attributes{
+                .inherit = shared.inherit,
+                .protect_from_close = shared.protect_from_close,
+            };
+
+            const auto opened = at ? this->sections.open_by_index_at(index, *at, attributes)
+                                   : this->sections.open_by_index(index, attributes);
+
             if (!opened.bits)
             {
                 return std::nullopt;
             }
 
             (void)this->sections.set_granted_access(opened, shared.access);
+
             return opened;
         }
 
         auto backing = utils::shared_host_buffer::open_named(shared.memory, static_cast<size_t>(shared.size));
+
         if (!backing)
         {
             return std::nullopt;
@@ -1312,10 +1535,12 @@ namespace sogen
 
         const auto storage = section_entry.view_storage_id;
         const auto installed = store(this->sections, std::move(section_entry));
+
         if (!installed)
         {
             this->section_views.release_storage(storage);
         }
+
         return installed;
     }
 
@@ -1325,6 +1550,7 @@ namespace sogen
         {
             throw std::runtime_error("Live host Schannel credentials or contexts are not serializable");
         }
+
         if (this->primary_token)
         {
             throw std::runtime_error("Captured primary-token snapshots are not supported");
@@ -1494,6 +1720,7 @@ namespace sogen
         {
             throw std::runtime_error("Live host Schannel credentials or contexts are not serializable");
         }
+
         if (this->primary_token)
         {
             throw std::runtime_error("Captured primary-token snapshots are not supported");
@@ -1519,11 +1746,14 @@ namespace sogen
         buffer.read(this->gdt_base);
         buffer.read(this->hard_error_mode);
         buffer.read(this->native_architecture);
+
         (void)windows_abi_for(this->native_architecture);
+
         if (this->is_wow64_process && this->native_architecture != windows_guest_architecture::x86_64)
         {
             throw std::invalid_argument("Serialized WoW64 process does not have an x86-64 guest architecture");
         }
+
         buffer.read(this->ntdll_image_base);
         buffer.read(this->ldr_initialize_thunk);
         buffer.read(this->rtl_user_thread_start);
@@ -1581,34 +1811,44 @@ namespace sogen
         buffer.read(this->display_height);
         buffer.read(this->registry_display_width);
         buffer.read(this->registry_display_height);
+
         const auto environment_version = buffer.read<uint64_t>();
+
         if (environment_version != 0x4b434e4700000019)
         {
             throw std::runtime_error("Snapshot uses an incompatible environment model");
         }
+
         buffer.read_optional(this->termination_status);
         buffer.read_vector(this->cng_notification_events);
         buffer.read_vector(this->cng_entropy);
         buffer.read(this->cng_entropy_offset);
         buffer.read(this->nsi_snapshot_enabled);
         buffer.read_vector(this->nsi_snapshot);
+
         validate_nsi_snapshot(this->nsi_snapshot);
+
         buffer.read(this->service_snapshot_enabled);
         buffer.read(this->service_handle_serial);
         buffer.read_vector(this->service_snapshot);
+
         validate_service_snapshot(this->service_snapshot);
+
         buffer.read(this->sspi_packages_enabled);
         buffer.read(this->host_schannel_enabled);
         buffer.read_vector(this->sspi_packages);
+
         validate_sspi_packages(this->sspi_packages);
         buffer.read_vector(this->sspi_connections);
         this->activation_contexts.clear();
         buffer.read_vector(this->activation_contexts);
         validate_activation_context_snapshots(this->activation_contexts);
+
         if (this->cng_entropy_offset > this->cng_entropy.size())
         {
             throw std::runtime_error("Invalid CNG entropy cursor in snapshot");
         }
+
         buffer.read(this->events);
         buffer.read(this->dxgk_shared_objects);
         buffer.read(this->composition_surfaces);
@@ -1670,9 +1910,10 @@ namespace sogen
         buffer.read(this->spawned_thread_count);
         buffer.read(this->accumulated_thread_cycles);
         buffer.read(this->initial_thread_handle);
-        if (this->process_id < 4 || (this->process_id & 3) != 0 || this->process_id == STEAM_FAKE_PROCESS_ID ||
-            this->process_id == this->first_thread_id || this->first_thread_id < 8 || (this->first_thread_id & 3) != 0 ||
-            this->next_thread_id() > 0x100000000ULL)
+
+        if (this->process_id < 4 || (this->process_id & 3) != 0 || this->process_id == STEAM_FAKE_PROCESS_ID
+            || this->process_id == this->first_thread_id || this->first_thread_id < 8
+            || (this->first_thread_id & 3) != 0 || this->next_thread_id() > 0x100000000ULL)
         {
             throw std::runtime_error("Snapshot uses an invalid process or thread identity range");
         }
@@ -1685,6 +1926,7 @@ namespace sogen
         buffer.read(this->threads);
         this->thread_handles_by_id.clear();
         this->terminated_thread_count = 0;
+
         for (const auto& [index, thread] : this->threads)
         {
             this->thread_handles_by_id[thread.id] = this->threads.make_handle(index);
@@ -1776,9 +2018,11 @@ namespace sogen
 
         // The handles of one file share its device (a duplicated handle), whose deadlines move once.
         std::unordered_set<const io_device*> moved{};
+
         for (const auto& container : this->devices | std::views::values)
         {
             auto* device = container.get_internal_device();
+
             if (device && moved.insert(device).second)
             {
                 device->move_absolute_deadlines(system_time_ahead);
@@ -1790,9 +2034,11 @@ namespace sogen
     {
         std::vector<const window*> pending{};
         pending.reserve(this->windows.size());
+
         for (const auto& [index, win] : this->windows)
         {
             (void)index;
+
             if (win.host_surface_window)
             {
                 pending.push_back(&win);
@@ -1800,6 +2046,7 @@ namespace sogen
         }
 
         std::unordered_set<hwnd> created{};
+
         const auto dependency_ready = [&](const hwnd handle) {
             if (handle == 0)
             {
@@ -1807,12 +2054,14 @@ namespace sogen
             }
 
             const auto* dependency = this->windows.get(handle);
+
             return !dependency || !dependency->host_surface_window || created.contains(handle);
         };
 
         const auto create_window = [&](const window& win) {
             const auto child = !this->is_surface_root(win);
             uint32_t control_id = 0;
+
             if (child)
             {
                 if (const auto guest_window = win.guest.try_read())
@@ -1821,30 +2070,35 @@ namespace sogen
                 }
             }
 
-            win_emu.ui().create_window(ui_window_desc{
-                .handle = win.handle,
-                .parent = child ? win.parent_handle : 0,
-                .owner = child ? 0 : win.owner_handle,
-                .rect = {.left = win.x, .top = win.y, .right = win.x + win.width, .bottom = win.y + win.height},
-                .client_insets = {},
-                .class_name = std::u16string{normalize_builtin_window_class_name(win.class_name)},
-                .title = win.name,
-                .style = win.style,
-                .ex_style = win.ex_style,
-                .control_id = control_id,
-                .visible = (win.style & WS_VISIBLE) != 0,
-                .enabled = (win.style & WS_DISABLED) == 0,
-                .top_level = !child,
-            });
+            win_emu.ui().create_window(
+                ui_window_desc{
+                    .handle = win.handle,
+                    .parent = child ? win.parent_handle : 0,
+                    .owner = child ? 0 : win.owner_handle,
+                    .rect = {.left = win.x, .top = win.y, .right = win.x + win.width, .bottom = win.y + win.height},
+                    .client_insets = {},
+                    .class_name = std::u16string{normalize_builtin_window_class_name(win.class_name)},
+                    .title = win.name,
+                    .style = win.style,
+                    .ex_style = win.ex_style,
+                    .control_id = control_id,
+                    .visible = (win.style & WS_VISIBLE) != 0,
+                    .enabled = (win.style & WS_DISABLED) == 0,
+                    .top_level = !child,
+                }
+            );
+
             created.insert(win.handle);
         };
 
         while (!pending.empty())
         {
             bool made_progress = false;
+
             for (auto it = pending.begin(); it != pending.end();)
             {
                 const auto& win = **it;
+
                 if (dependency_ready(win.parent_handle) && dependency_ready(win.owner_handle))
                 {
                     create_window(win);
@@ -1867,14 +2121,16 @@ namespace sogen
         for (const auto& [index, win] : this->windows)
         {
             (void)index;
+
             if (!win.host_surface_window || !this->is_surface_root(win))
             {
                 continue;
             }
 
             const auto surface = this->gdi_window_surfaces.find(static_cast<uint32_t>(win.handle));
-            if (surface == this->gdi_window_surfaces.end() || surface->second.width == 0 || surface->second.height == 0 ||
-                surface->second.pixels.empty())
+
+            if (surface == this->gdi_window_surfaces.end() || surface->second.width == 0 || surface->second.height == 0
+                || surface->second.pixels.empty())
             {
                 continue;
             }
@@ -1894,61 +2150,88 @@ namespace sogen
         {
         case handle_types::process:
             return &this->processes;
+
         case handle_types::managed_thread:
             return &this->managed_threads;
+
         case handle_types::debug_object:
             return &this->debug_objects;
+
         case handle_types::thread:
             return &threads;
+
         case handle_types::token:
             // The handles of a captured primary token are a store of their own; upstream's token objects are the other.
             if (primary_token)
             {
                 return &token_handles;
             }
+
             return &tokens;
+
         case handle_types::event:
             return &events;
+
         case handle_types::dxgk_shared_object:
             return &dxgk_shared_objects;
+
         case handle_types::composition_surface:
             return &composition_surfaces;
+
         case handle_types::file:
             return &files;
+
         case handle_types::device:
             return &devices;
+
         case handle_types::semaphore:
             return &semaphores;
+
         case handle_types::io_completion:
             return &io_completions;
+
         case handle_types::pcw_registration:
             return &pcw_registrations;
+
         case handle_types::wait_completion_packet:
             return &wait_completion_packets;
+
         case handle_types::worker_factory:
             return &worker_factories;
+
         case handle_types::job:
             return &jobs;
+
         case handle_types::thread_state_change:
             return &thread_state_changes;
+
         case handle_types::registry:
             return &registry_keys;
+
         case handle_types::mutant:
             return &mutants;
+
         case handle_types::timer:
             return &timers;
+
         case handle_types::desktop:
             return &desktops;
+
         case handle_types::window_station:
             return &window_stations;
+
         case handle_types::port:
             return &ports;
+
         case handle_types::section:
             return &sections;
+
         case handle_types::private_namespace:
             return &private_namespaces;
+
         case handle_types::deferred_window_positions:
             return &deferred_window_position_batches;
+
         default:
             return nullptr;
         }
@@ -1982,12 +2265,14 @@ namespace sogen
         }
 
         auto* store = this->get_handle_store(static_cast<handle_types::type>(h.value.type));
+
         if (!store)
         {
             return {};
         }
 
         const auto reference = store->reference_of(h);
+
         return reference.value_or(object_reference{});
     }
 
@@ -2004,6 +2289,7 @@ namespace sogen
         }
 
         auto* store = this->get_handle_store(static_cast<handle_types::type>(h.value.type));
+
         return store ? store->retain(h) : std::nullopt;
     }
 
@@ -2020,6 +2306,7 @@ namespace sogen
         }
 
         auto* store = this->get_handle_store(reference.type);
+
         if (!store)
         {
             return std::nullopt;
@@ -2054,27 +2341,31 @@ namespace sogen
         }
 
         auto* store = this->get_handle_store(reference.type);
+
         return store ? store->get_object(reference) : nullptr;
     }
 
     size_t process_context::handle_count() const
     {
         auto thread_handles = this->threads.handle_count();
+
         if (const auto* thread = this->threads.get(this->initial_thread_handle);
             thread && thread->id == this->first_thread_id && thread_handles > 0)
         {
             --thread_handles;
         }
 
-        return thread_handles + this->processes.handle_count() + this->managed_threads.handle_count() + this->debug_objects.handle_count() +
-               this->events.handle_count() + this->dxgk_shared_objects.handle_count() + this->composition_surfaces.handle_count() +
-               this->files.handle_count() + this->devices.handle_count() + this->semaphores.handle_count() +
-               this->io_completions.handle_count() + this->wait_completion_packets.handle_count() + this->worker_factories.handle_count() +
-               this->jobs.handle_count() + this->thread_state_changes.handle_count() + this->registry_keys.handle_count() +
-               this->mutants.handle_count() + this->timers.handle_count() + this->desktops.handle_count() +
-               this->window_stations.handle_count() + this->ports.handle_count() + this->sections.handle_count() +
-               this->private_namespaces.handle_count() + this->deferred_window_position_batches.handle_count() +
-               this->tokens.handle_count();
+        return thread_handles + this->processes.handle_count() + this->managed_threads.handle_count()
+            + this->debug_objects.handle_count() + this->events.handle_count()
+            + this->dxgk_shared_objects.handle_count() + this->composition_surfaces.handle_count()
+            + this->files.handle_count() + this->devices.handle_count() + this->semaphores.handle_count()
+            + this->io_completions.handle_count() + this->wait_completion_packets.handle_count()
+            + this->worker_factories.handle_count() + this->jobs.handle_count()
+            + this->thread_state_changes.handle_count() + this->registry_keys.handle_count()
+            + this->mutants.handle_count() + this->timers.handle_count() + this->desktops.handle_count()
+            + this->window_stations.handle_count() + this->ports.handle_count() + this->sections.handle_count()
+            + this->private_namespaces.handle_count() + this->deferred_window_position_batches.handle_count()
+            + this->tokens.handle_count();
     }
 
     emulator_thread* process_context::find_thread_by_id(const uint32_t thread_id)
@@ -2127,9 +2418,11 @@ namespace sogen
     {
         POINT origin{.x = win.x, .y = win.y};
         const auto* current = &win;
+
         for (size_t depth = 0; depth < this->windows.size() && !this->is_surface_root(*current); ++depth)
         {
             const auto* parent = this->windows.get(current->parent_handle);
+
             if (!parent)
             {
                 break;
@@ -2139,6 +2432,7 @@ namespace sogen
             origin.y += parent->client_y();
             current = parent;
         }
+
         return origin;
     }
 
@@ -2148,20 +2442,24 @@ namespace sogen
 
         const auto descends_from_win = [&](const window& candidate) {
             const auto* current = &candidate;
+
             for (size_t depth = 0; current && depth < this->windows.size(); ++depth)
             {
                 if (current->parent_handle == win.handle)
                 {
                     return true;
                 }
+
                 current = this->windows.get(current->parent_handle);
             }
+
             return false;
         };
 
         for (auto& [index, candidate] : this->windows)
         {
             (void)index;
+
             if (&candidate != &win && descends_from_win(candidate))
             {
                 candidate.sync_guest_rects(this->window_screen_origin(candidate));
@@ -2172,6 +2470,7 @@ namespace sogen
     bool process_context::is_window_effectively_visible(const hwnd window) const
     {
         const auto* current = this->windows.get(window);
+
         if (!current)
         {
             return false;
@@ -2198,13 +2497,15 @@ namespace sogen
         }
 
         const auto* process = this->processes.get(handle);
+
         return process && !process->process;
     }
 
     bool process_context::is_current_thread_handle(const handle handle, const emulator_thread* active_thread) const
     {
-        return handle == CURRENT_THREAD ||
-               (handle.value.type == handle_types::thread && active_thread && this->threads.get(handle) == active_thread);
+        return handle == CURRENT_THREAD
+            || (handle.value.type == handle_types::thread && active_thread
+                && this->threads.get(handle) == active_thread);
     }
 
     // NOLINTNEXTLINE(cert-dcl50-cpp,readability-convert-member-functions-to-static)
@@ -2256,14 +2557,17 @@ namespace sogen
         // the process's own, those of the other processes, and - after the first, which is as it was set - the
         // multiples of 0x400, which the kernel of Windows never hands out: a page of its table of ids begins there.
         uint64_t next = this->first_thread_id;
+
         for (uint32_t spawned = 0; spawned < this->spawned_thread_count; ++spawned)
         {
             do
             {
                 next += 4;
-            } while (next <= UINT32_MAX &&
-                     (next == this->process_id || (next & 0x3FF) == 0 || std::ranges::binary_search(this->ids_of_others, next)));
+            } while (next <= UINT32_MAX
+                     && (next == this->process_id || (next & 0x3FF) == 0
+                         || std::ranges::binary_search(this->ids_of_others, next)));
         }
+
         return next;
     }
 
@@ -2278,44 +2582,70 @@ namespace sogen
         }
     }
 
-    handle process_context::create_thread(memory_manager& memory, const uint64_t start_address, const uint64_t argument,
-                                          const uint64_t stack_size, const uint32_t create_flags, const bool initial_thread,
-                                          const uint64_t stack_commit_size)
+    handle process_context::create_thread(
+        memory_manager& memory,
+        const uint64_t start_address,
+        const uint64_t argument,
+        const uint64_t stack_size,
+        const uint32_t create_flags,
+        const bool initial_thread,
+        const uint64_t stack_commit_size
+    )
     {
         const auto next_id = this->next_thread_id();
-        if (this->process_id < 4 || (this->process_id & 3) != 0 || this->process_id == STEAM_FAKE_PROCESS_ID ||
-            this->process_id == this->first_thread_id || this->first_thread_id < 8 || (this->first_thread_id & 3) != 0 ||
-            next_id > UINT32_MAX)
+
+        if (this->process_id < 4 || (this->process_id & 3) != 0 || this->process_id == STEAM_FAKE_PROCESS_ID
+            || this->process_id == this->first_thread_id || this->first_thread_id < 8
+            || (this->first_thread_id & 3) != 0 || next_id > UINT32_MAX)
         {
             throw std::runtime_error("Thread identity range exhausted or invalid");
         }
+
         auto thread_id = static_cast<uint32_t>(next_id);
+
         // Where the ids of this process are its own to hand out - no other process is listed with ids to keep clear
         // of - a manager of several processes may hand the thread its id instead.
         if (!initial_thread && this->ids_of_others.empty())
         {
-            if (const auto allocated = this->process_manager_ ? this->process_manager_->allocate_thread_id() : std::nullopt)
+            if (const auto allocated = this->process_manager_ ? this->process_manager_->allocate_thread_id()
+                                                              : std::nullopt)
             {
                 if (!*allocated)
                 {
                     return {};
                 }
+
                 thread_id = allocated->id;
             }
         }
-        emulator_thread t{memory, *this, start_address, argument, stack_size, create_flags, thread_id, initial_thread, stack_commit_size};
+
+        emulator_thread t{
+            memory,
+            *this,
+            start_address,
+            argument,
+            stack_size,
+            create_flags,
+            thread_id,
+            initial_thread,
+            stack_commit_size,
+        };
+
         auto [h, thr] = this->threads.store_and_get(std::move(t));
 
         // A thread may run on every processor, and starts on the one the scheduler would pick: the cores first, and
         // their second threads once every core has one.
-        const auto processors =
-            std::clamp<uint32_t>(this->kusd.access([](const KUSER_SHARED_DATA64& data) { return data.ActiveProcessorCount; }), 1, 64);
+        const auto processors = std::clamp<uint32_t>(
+            this->kusd.access([](const KUSER_SHARED_DATA64& data) { return data.ActiveProcessorCount; }), 1, 64
+        );
+
         thr->affinity_mask = processors == 64 ? ~uint64_t{0} : (uint64_t{1} << processors) - 1;
         thr->ideal_processor = cpu_profile::spread_processor(this->spawned_thread_count, processors);
         thr->current_processor = thr->ideal_processor;
 
         ++this->spawned_thread_count;
         this->thread_handles_by_id[thr->id] = h;
+
         if (initial_thread)
         {
             this->initial_thread_handle = h;
@@ -2331,10 +2661,14 @@ namespace sogen
             {
                 desktop->thread_id = thread_id;
             }
-            this->user_handles.set_owner(static_cast<uint32_t>(this->default_desktop_window_handle.value.id), thread_id);
+
+            this->user_handles.set_owner(
+                static_cast<uint32_t>(this->default_desktop_window_handle.value.id), thread_id
+            );
         }
 
         this->callbacks_->on_thread_create(h, *thr);
+
         return h;
     }
 
@@ -2345,10 +2679,12 @@ namespace sogen
         const auto previous = this->tokens.reference_of(thread.impersonation_token);
 
         auto impersonated = token;
+
         if (const auto retained = this->tokens.retain(token))
         {
             impersonated = this->tokens.internal_handle(retained->index);
         }
+
         thread.set_impersonation_token(impersonated);
 
         if (previous)
@@ -2366,6 +2702,7 @@ namespace sogen
         const auto identity = opened ? opened->identity : token;
 
         const std::vector<token_privilege>* privileges = nullptr;
+
         if (opened && opened->privileges)
         {
             privileges = &*opened->privileges;
@@ -2376,15 +2713,18 @@ namespace sogen
         }
 
         process_token exported{.identity = identity.bits};
+
         if (privileges)
         {
             auto& copied = exported.privileges.emplace();
             copied.reserve(privileges->size());
+
             for (const auto& privilege : *privileges)
             {
                 copied.push_back({.luid = privilege.luid, .attributes = privilege.attributes});
             }
         }
+
         return exported;
     }
 
@@ -2394,7 +2734,9 @@ namespace sogen
         {
             return false;
         }
+
         auto* sender = this->find_thread_by_id(message.sender_thread_id);
+
         if (!sender || sender->is_terminated())
         {
             return false;
@@ -2402,16 +2744,24 @@ namespace sogen
 
         auto& waits = sender->sent_message_waits;
         const auto wait = std::ranges::find(waits, message.sender_callback_depth, &sent_message_wait::callback_depth);
+
         if (wait == waits.end())
         {
             return false;
         }
+
         wait->result = result;
+
         return true;
     }
 
-    void process_context::terminate_thread(windows_emulator& win_emu, emulator_thread& thread, const NTSTATUS thread_exit_status,
-                                           const std::optional<handle> requested_handle, const bool report_request)
+    void process_context::terminate_thread(
+        windows_emulator& win_emu,
+        emulator_thread& thread,
+        const NTSTATUS thread_exit_status,
+        const std::optional<handle> requested_handle,
+        const bool report_request
+    )
     {
         if (thread.exit_status.has_value())
         {
@@ -2424,7 +2774,9 @@ namespace sogen
         {
             throw std::invalid_argument("Termination requires an owned thread");
         }
+
         const auto observed_handle = requested_handle ? *requested_handle : this->thread_handles_by_id.at(thread.id);
+
         if (report_request)
         {
             this->callbacks_->on_thread_terminate_request(observed_handle, thread, thread_exit_status);
@@ -2433,13 +2785,16 @@ namespace sogen
         ++this->terminated_thread_count;
         thread.exit_status = thread_exit_status;
         thread.pending_apcs.clear();
+
         for (auto& other : this->threads | std::views::values)
         {
             other.destroy_hooks_installed_by(thread.id);
         }
+
         thread.clear_raw_input();
 
         size_t readied = 0;
+
         for (auto& sent : thread.pending_sent_messages)
         {
             if (this->reply_to_sent_message(sent, 0))
@@ -2447,20 +2802,24 @@ namespace sogen
                 ++readied;
             }
         }
+
         for (auto& sent : thread.active_sent_messages)
         {
             if (this->reply_to_sent_message(sent, 0))
             {
                 ++readied;
             }
+
             if (sent.text.scratch_text != 0)
             {
                 thread.memory_ptr->release_memory(sent.text.scratch_text, 0);
             }
         }
+
         thread.pending_sent_messages.clear();
         thread.active_sent_messages.clear();
         thread.sent_message_waits.clear();
+
         this->impersonate_token(thread, {});
         thread.unlink_object_wait();
 
@@ -2493,14 +2852,20 @@ namespace sogen
         this->callbacks_->on_thread_terminated(observed_handle, thread);
     }
 
-    void process_context::complete_process_exit(windows_emulator& win_emu, emulator_thread& caller, const NTSTATUS status)
+    void process_context::complete_process_exit(
+        windows_emulator& win_emu,
+        emulator_thread& caller,
+        const NTSTATUS status
+    )
     {
-        if (this->find_thread_by_id(caller.id) != &caller || caller.is_terminated() || this->exit_status ||
-            std::ranges::any_of(this->threads | std::views::values,
-                                [&](const auto& thread) { return &thread != &caller && !thread.is_terminated(); }))
+        if (this->find_thread_by_id(caller.id) != &caller || caller.is_terminated() || this->exit_status
+            || std::ranges::any_of(this->threads | std::views::values, [&](const auto& thread) {
+                   return &thread != &caller && !thread.is_terminated();
+               }))
         {
             throw std::invalid_argument("Process exit requires its final live owned caller");
         }
+
         // The process notification includes the final thread's kernel rundown.
         // Do not request that same thread transition twice from the controller.
         this->callbacks_->on_process_exit_request(caller, status);
@@ -2529,6 +2894,7 @@ namespace sogen
         constexpr uint32_t max_atom = std::numeric_limits<uint16_t>::max();
 
         uint32_t index = MAXINTATOM;
+
         if (this->atoms.lower_bound(MAXINTATOM) != this->atoms.end())
         {
             auto i = this->atoms.end();
@@ -2558,6 +2924,7 @@ namespace sogen
                 else
                 {
                     const auto diff = entry.first - *last_entry;
+
                     if (diff > 1)
                     {
                         index = static_cast<uint32_t>(*last_entry) + 1;
@@ -2594,6 +2961,7 @@ namespace sogen
                 {
                     atoms.erase(it);
                 }
+
                 return true;
             }
         }
@@ -2604,6 +2972,7 @@ namespace sogen
     bool process_context::delete_atom(const uint16_t atom_id)
     {
         const auto it = atoms.find(atom_id);
+
         if (it == atoms.end())
         {
             return false;
@@ -2632,6 +3001,7 @@ namespace sogen
         }
 
         const auto it = atoms.find(atom_id);
+
         if (it == atoms.end())
         {
             return std::nullopt;
@@ -2641,8 +3011,13 @@ namespace sogen
     }
 
     template <typename T>
-    void process_context::build_knowndlls_section_table(registry_manager& registry, const file_system& file_system,
-                                                        const apiset_map& apiset, const windows_path& system_root, bool is_32bit)
+    void process_context::build_knowndlls_section_table(
+        registry_manager& registry,
+        const file_system& file_system,
+        const apiset_map& apiset,
+        const windows_path& system_root,
+        bool is_32bit
+    )
     {
         windows_path system_root_path;
         std::set<std::u16string> visisted;
@@ -2650,14 +3025,17 @@ namespace sogen
 
         system_root_path = is_32bit ? (system_root / "SysWOW64") : (system_root / "System32");
 
-        std::optional<registry_key> knowndlls_key =
-            registry.get_key({R"(\Registry\Machine\System\CurrentControlSet\Control\Session Manager\KnownDLLs)"});
+        std::optional<registry_key> knowndlls_key = registry.get_key(
+            {R"(\Registry\Machine\System\CurrentControlSet\Control\Session Manager\KnownDLLs)"}
+        );
+
         if (!knowndlls_key)
         {
             return;
         }
 
         size_t i = 0;
+
         for (;;)
         {
             auto known_dll_name_opt = registry.read_u16string(knowndlls_key.value(), i++);
@@ -2677,9 +3055,11 @@ namespace sogen
         while (!q.empty())
         {
             auto knowndll_filename = q.front();
+
             q.pop();
 
             std::vector<std::byte> file;
+
             if (!file_system.read_file(system_root_path / knowndll_filename, &file))
             {
                 continue;
@@ -2691,6 +3071,7 @@ namespace sogen
             s.allocation_attributes = SEC_IMAGE;
             s.section_page_protection = PAGE_EXECUTE;
             s.cache_image_info_from_filedata(file);
+
             add_knowndll_section(knowndll_filename, s, is_32bit);
 
             utils::safe_buffer_accessor<const std::byte> buffer{file};
@@ -2698,31 +3079,43 @@ namespace sogen
             const auto nt_headers_offset = dos_header.e_lfanew;
             const auto nt_headers = buffer.as<PENTHeaders_t<T>>(static_cast<size_t>(nt_headers_offset)).get();
 
-            const auto& import_directory_entry = winpe::get_data_directory_by_index(nt_headers, IMAGE_DIRECTORY_ENTRY_IMPORT);
+            const auto& import_directory_entry = winpe::get_data_directory_by_index(
+                nt_headers, IMAGE_DIRECTORY_ENTRY_IMPORT
+            );
+
             if (!import_directory_entry.VirtualAddress)
             {
                 continue;
             }
 
-            const auto section_with_import_descs =
-                winpe::get_section_header_by_rva(buffer, nt_headers, nt_headers_offset, import_directory_entry.VirtualAddress);
+            const auto section_with_import_descs = winpe::get_section_header_by_rva(
+                buffer, nt_headers, nt_headers_offset, import_directory_entry.VirtualAddress
+            );
+
             auto import_directory_vbase = section_with_import_descs.VirtualAddress;
             auto import_directory_rbase = section_with_import_descs.PointerToRawData;
 
-            uint64_t import_directory_raw =
-                rva_to_file_offset(import_directory_vbase, import_directory_rbase, import_directory_entry.VirtualAddress);
+            uint64_t import_directory_raw = rva_to_file_offset(
+                import_directory_vbase, import_directory_rbase, import_directory_entry.VirtualAddress
+            );
+
             auto import_descriptors = buffer.as<IMAGE_IMPORT_DESCRIPTOR>(static_cast<size_t>(import_directory_raw));
 
             for (size_t import_desc_index = 0;; import_desc_index++)
             {
                 const auto descriptor = import_descriptors.get(import_desc_index);
+
                 if (!descriptor.Name)
                 {
                     break;
                 }
 
                 auto known_dll_dep_name = u8_to_u16(buffer.as_string(
-                    static_cast<size_t>(rva_to_file_offset(import_directory_vbase, import_directory_rbase, descriptor.Name))));
+                    static_cast<size_t>(
+                        rva_to_file_offset(import_directory_vbase, import_directory_rbase, descriptor.Name)
+                    )
+                ));
+
                 utils::string::to_lower_inplace(known_dll_dep_name);
 
                 if (known_dll_dep_name.starts_with(u"api-") || known_dll_dep_name.starts_with(u"ext-"))
@@ -2758,7 +3151,10 @@ namespace sogen
         return knowndlls64_sections.contains(lname);
     }
 
-    std::optional<section> process_context::get_knowndll_section_by_name(const std::u16string& name, bool is_32bit) const
+    std::optional<section> process_context::get_knowndll_section_by_name(
+        const std::u16string& name,
+        bool is_32bit
+    ) const
     {
         auto lname = utils::string::to_lower(name);
 
@@ -2798,14 +3194,17 @@ namespace sogen
     {
         const auto reference = this->events.reference_of(event_handle);
         const auto* event = reference ? this->events.get_by_index(reference->index) : nullptr;
+
         if (!event)
         {
             return STATUS_INVALID_HANDLE;
         }
+
         if (std::ranges::find(this->cng_notification_events, *reference) != this->cng_notification_events.end())
         {
             return STATUS_NOT_SUPPORTED;
         }
+
         if (event->ref_count == std::numeric_limits<uint32_t>::max())
         {
             return STATUS_INSUFFICIENT_RESOURCES;
@@ -2813,30 +3212,38 @@ namespace sogen
 
         // The registration keeps the event, whatever becomes of the handle it was made through.
         const auto retained = this->events.retain(event_handle);
+
         if (!retained)
         {
             return STATUS_INVALID_HANDLE;
         }
+
         this->cng_notification_events.push_back(*retained);
+
         return STATUS_SUCCESS;
     }
 
     NTSTATUS process_context::unregister_cng_notification(const handle event_handle)
     {
         const auto reference = this->events.reference_of(event_handle);
+
         if (!reference)
         {
             return STATUS_INVALID_HANDLE;
         }
+
         const auto entry = std::ranges::find(this->cng_notification_events, *reference);
+
         if (entry == this->cng_notification_events.end())
         {
             return STATUS_INVALID_PARAMETER;
         }
 
         auto retained = *entry;
+
         this->cng_notification_events.erase(entry);
         this->events.release(retained);
+
         return STATUS_SUCCESS;
     }
 
@@ -2845,20 +3252,26 @@ namespace sogen
         for (const auto& reference : this->cng_notification_events)
         {
             auto* event = this->events.get_by_index(reference.index);
+
             if (!event)
             {
                 throw std::runtime_error("CNG registration refers to a missing event");
             }
+
             (void)sogen::signal_event(*event);
         }
     }
 
-    const process_context::raw_input_registration* process_context::find_raw_input_registration(const uint16_t usage_page,
-                                                                                                const uint16_t usage) const
+    const process_context::raw_input_registration* process_context::find_raw_input_registration(
+        const uint16_t usage_page,
+        const uint16_t usage
+    ) const
     {
-        const auto registration = std::ranges::find_if(this->raw_input_registrations, [&](const raw_input_registration& entry) {
-            return entry.usage_page == usage_page && entry.usage == usage;
-        });
+        const auto registration = std::ranges::find_if(
+            this->raw_input_registrations,
+            [&](const raw_input_registration& entry) { return entry.usage_page == usage_page && entry.usage == usage; }
+        );
+
         return registration == this->raw_input_registrations.end() ? nullptr : &*registration;
     }
 
@@ -2866,6 +3279,7 @@ namespace sogen
     {
         constexpr uint16_t hid_usage_page_generic = 0x01;
         constexpr uint16_t hid_usage_generic_mouse = 0x02;
+
         return this->find_raw_input_registration(hid_usage_page_generic, hid_usage_generic_mouse);
     }
 
@@ -2873,6 +3287,7 @@ namespace sogen
     {
         constexpr uint16_t hid_usage_page_generic = 0x01;
         constexpr uint16_t hid_usage_generic_keyboard = 0x06;
+
         return this->find_raw_input_registration(hid_usage_page_generic, hid_usage_generic_keyboard);
     }
 

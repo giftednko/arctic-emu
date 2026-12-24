@@ -16,6 +16,7 @@ namespace sogen
         {
             std::vector<std::byte> compress(std::span<const std::byte> data, int compression_level = 8);
             std::vector<std::byte> decompress(std::span<const std::byte> data);
+
             // For frames written by a stream_compressor, which do not record their decompressed size.
             std::vector<std::byte> decompress(std::span<const std::byte> data, size_t decompressed_size);
 

@@ -53,6 +53,7 @@ class DocumentTree(
             while (pending.isNotEmpty()) {
                 val (parent, prefix, depth) = pending.removeFirst()
                 val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
+
                 val cursor = resolver.query(children, columns, null, null, null)
                     ?: throw FileNotFoundException("Cannot list $children")
                 cursor.use {
@@ -60,25 +61,32 @@ class DocumentTree(
                         val id = it.getString(0)
                         val path = prefix + it.getString(1)
                         val directory = it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
+
                         if (paths.size >= MAX_ENTRIES) {
                             throw IOException("The folder holds more than $MAX_ENTRIES entries")
                         }
+
                         paths.add(path)
                         ids.add(id)
                         val size = if (it.isNull(3)) -1 else it.getLong(3)
+
                         if (!directory && size < 0) {
                             throw IOException("The folder does not report the size of $path")
                         }
+
                         sizes.add(maxOf(size, 0))
                         modified.add(if (it.isNull(4)) 0 else it.getLong(4))
                         directories.add(directory)
+
                         if (directory) {
                             if (depth >= MAX_DEPTH) {
                                 throw IOException("The folder is nested deeper than $MAX_DEPTH levels at $path")
                             }
+
                             if (!listed.add(id)) {
                                 throw IOException("The folder lists $path twice")
                             }
+
                             pending.add(Triple(id, "$path/", depth + 1))
                         }
                     }

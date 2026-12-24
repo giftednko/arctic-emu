@@ -78,6 +78,7 @@ namespace sogen
                 else
                 {
                     static_assert(std::is_trivially_copyable_v<T>, "Type must be trivially copyable or be writable!");
+
                     std::abort();
                 }
             }
@@ -102,13 +103,16 @@ namespace sogen
                 write_pointer_sized(max_char_count);
                 write_pointer_sized(0);
                 write_pointer_sized(actual_char_count);
+
                 if (!str.empty())
                 {
                     write(str.data(), str.size() * sizeof(char16_t));
                 }
+
                 if (include_nul)
                 {
                     constexpr char16_t nul{};
+
                     write(&nul, sizeof(nul));
                 }
             }
@@ -133,6 +137,7 @@ namespace sogen
             void align_to(size_t alignment)
             {
                 size_t offset_val = static_cast<size_t>(current_position) % alignment;
+
                 if (offset_val != 0)
                 {
                     pad(alignment - offset_val);

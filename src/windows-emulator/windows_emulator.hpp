@@ -1,4 +1,5 @@
 #pragma once
+
 #include "std_include.hpp"
 
 #include <arch_emulator.hpp>
@@ -51,15 +52,20 @@ namespace sogen
 
         opt_func<void(uint64_t address, uint64_t length, memory_permission)> on_memory_protect{};
         opt_func<void(uint64_t address, uint64_t length, memory_permission, bool commit)> on_memory_allocate{};
-        opt_func<void(uint64_t address, uint64_t length, memory_operation, memory_violation_type type)> on_memory_violate{};
+
+        opt_func<void(uint64_t address, uint64_t length, memory_operation, memory_violation_type type)>
+            on_memory_violate{};
 
         opt_func<void()> on_rdtsc{};
         opt_func<void()> on_rdtscp{};
         opt_func<void(uint32_t leaf, uint32_t subleaf)> on_cpuid{};
         opt_func<continuation(uint32_t syscall_id, std::string_view syscall_name)> on_syscall{};
+
         // A separately owned kernel can own a user handle absent from local stores.
         // An empty result preserves the ordinary invalid-handle path.
-        opt_func<std::optional<uint32_t>(std::string_view operation, uint64_t handle, uint64_t previous_state)> on_external_handle{};
+        opt_func<std::optional<uint32_t>(std::string_view operation, uint64_t handle, uint64_t previous_state)>
+            on_external_handle{};
+
         opt_func<std::optional<uint32_t>(const std::array<uint64_t, 10>&)> on_external_device_control{};
         opt_func<std::optional<uint32_t>(const std::array<uint64_t, 5>&)> on_external_file_query{};
         opt_func<std::optional<uint32_t>(std::string_view, const std::array<uint64_t, 10>&)> on_external_section{};
@@ -69,11 +75,15 @@ namespace sogen
         opt_func<void(std::string_view description)> on_suspicious_activity{};
         opt_func<void(network::socket_activity activity, const network::address& address)> on_socket_activity{};
         utils::callback_list<void(std::string_view message)> on_debug_string{};
-        utils::callback_list<void(const mapped_module& mod, const mapped_section& section, uint64_t address)> on_section_first_execution{};
+
+        utils::callback_list<void(const mapped_module& mod, const mapped_section& section, uint64_t address)>
+            on_section_first_execution{};
+
         opt_func<void(uint64_t address)> on_instruction{};
         opt_func<void(io_device& device, std::u16string_view device_name, ULONG code)> on_ioctrl{};
         opt_func<void(uint32_t fail_code)> on_fast_fail{};
         opt_func<std::array<uint64_t, 4>(uint32_t thread_id, uint64_t cookie)> on_external_apc_prepare{};
+
         // The selected thread has an initialized context; no user instruction
         // has resumed yet. Exceptions prevent that scheduling boundary from completing.
         opt_func<void(uint32_t thread_id)> on_thread_resume{};
@@ -106,6 +116,7 @@ namespace sogen
             {
                 throw std::runtime_error("Child launch settings are not serializable");
             }
+
             buffer.write(this->application);
             buffer.write(this->argument0);
             buffer.write(this->working_directory);
@@ -249,6 +260,7 @@ namespace sogen
         std::unique_ptr<crypt_protect_backend> crypt_protect{};
         process_manager* processes{};
         std::unique_ptr<console_backend> console{};
+
         // Mounted after emulator_settings::mounts, for sources that are not a host directory.
         std::vector<provider_mount> mounts{};
         std::vector<device_registration> devices{};
@@ -263,6 +275,7 @@ namespace sogen
         emulator_thread* active_thread{};
         std::atomic_bool switch_thread{false};
         std::atomic<std::thread::id> runner{};
+
         // Set while this vCPU waits in wait_for_thread_registers or runs a host call through run_without_kernel_lock.
         // Its active thread's registers are saved meanwhile, and it reloads them before it continues.
         bool active_thread_saved{false};
@@ -270,6 +283,7 @@ namespace sogen
         void set_active_thread(emulator_thread* thread)
         {
             this->active_thread = thread;
+
             if (thread)
             {
                 thread->last_vcpu = this;
@@ -295,6 +309,7 @@ namespace sogen
         x86_64_cpu& x64_cpu() const
         {
             auto* x64 = dynamic_cast<x86_64_cpu*>(&this->cpu);
+
             if (!x64)
             {
                 throw std::runtime_error("This operation is only implemented for x86-64 guest CPUs");
@@ -306,6 +321,7 @@ namespace sogen
         arm64_cpu& arm64_cpu_ref() const
         {
             auto* arm64 = dynamic_cast<arm64_cpu*>(&this->cpu);
+
             if (!arm64)
             {
                 throw std::runtime_error("This operation is only implemented for ARM64 guest CPUs");
@@ -366,11 +382,13 @@ namespace sogen
         struct guest_completion
         {
             std::function<void(process_context&)> apply;
+
             bool ready{};
         };
 
         std::map<uint64_t, guest_completion> guest_completions_{};
         uint64_t next_guest_completion_{};
+
         void finish_guest_completion(uint64_t id);
         void apply_guest_completions(bool finish_all);
         void apply_pending_guest_event_signals();
@@ -383,6 +401,7 @@ namespace sogen
         logger log{};
         file_system file_sys;
         memory_manager memory;
+
         // The kernel half of the address space: descriptor tables, the kernel's view of the shared page, and the
         // images, pool and stacks of emulated drivers. Empty on a backend without a kernel half.
         memory_manager kernel_memory;
@@ -393,13 +412,23 @@ namespace sogen
         syscall_dispatcher dispatcher;
         driver_manager drivers{*this};
 
-        windows_emulator(std::unique_ptr<guest_machine> emu, const emulator_settings& settings = {}, emulator_callbacks callbacks = {},
-                         emulator_interfaces interfaces = {});
+        windows_emulator(
+            std::unique_ptr<guest_machine> emu,
+            const emulator_settings& settings = {},
+            emulator_callbacks callbacks = {},
+            emulator_interfaces interfaces = {}
+        );
+
         // Expands %VAR% references the way the guest process's environment would; unknown ones stay as they are.
         std::function<std::u16string(std::u16string_view)> environment_string_expander();
 
-        windows_emulator(std::unique_ptr<guest_machine> emu, application_settings app_settings, const emulator_settings& settings = {},
-                         emulator_callbacks callbacks = {}, emulator_interfaces interfaces = {});
+        windows_emulator(
+            std::unique_ptr<guest_machine> emu,
+            application_settings app_settings,
+            const emulator_settings& settings = {},
+            emulator_callbacks callbacks = {},
+            emulator_interfaces interfaces = {}
+        );
 
         windows_emulator(windows_emulator&&) = delete;
         windows_emulator(const windows_emulator&) = delete;
@@ -426,6 +455,7 @@ namespace sogen
         x86_64_emulator& x64_emu() const
         {
             auto* x64 = dynamic_cast<x86_64_emulator*>(this->emu_.get());
+
             if (!x64)
             {
                 throw std::runtime_error("This operation is only implemented for x86-64 guest machines");
@@ -451,9 +481,11 @@ namespace sogen
         // process of the machine: the ones of a populated system started one after the other when the machine did.
         uint64_t process_create_time();
         uint64_t process_create_time(uint64_t process_id);
+
         // The same for the threads of the process. A thread nobody saw being created is as old as the process.
         void note_thread_created(uint32_t thread_id);
         uint64_t thread_create_time(uint32_t thread_id);
+
         // The processor time that executing so many instructions took, in the 100 ns units of a FILETIME. Windows
         // accounts it in whole ticks of the clock interrupt, a 64th of a second.
         static uint64_t processor_time(uint64_t instructions);
@@ -489,10 +521,14 @@ namespace sogen
 
             void deserialize(utils::buffer_deserializer& buffer)
             {
-                this->steady =
-                    utils::clock::steady_time_point{utils::clock::steady_duration{buffer.read<utils::clock::steady_duration::rep>()}};
-                this->system =
-                    utils::clock::system_time_point{utils::clock::system_duration{buffer.read<utils::clock::system_duration::rep>()}};
+                this->steady = utils::clock::steady_time_point{
+                    utils::clock::steady_duration{buffer.read<utils::clock::steady_duration::rep>()},
+                };
+
+                this->system = utils::clock::system_time_point{
+                    utils::clock::system_duration{buffer.read<utils::clock::system_duration::rep>()},
+                };
+
                 buffer.read(this->timestamp_counter);
             }
         };
@@ -500,9 +536,9 @@ namespace sogen
         guest_time current_guest_time() const;
 
         // With keep_guest_time_across_snapshots, the guest's steady time (interrupt time, tick count, timeouts) and its
-        // timestamp counter go on from a saved point: the time a snapshot took to write or to load stays out of what the
-        // guest sees. System time stays the host's, and deadlines the guest gave as system times move with it. Without
-        // the option the guest's clocks stay the host's.
+        // timestamp counter go on from a saved point: the time a snapshot took to write or to load stays out of what
+        // the guest sees. System time stays the host's, and deadlines the guest gave as system times move with it.
+        // Without the option the guest's clocks stay the host's.
         void continue_time_at(const guest_time& time);
 
         network::network_mode network_mode() const
@@ -583,8 +619,10 @@ namespace sogen
 
         // Makes this process the debuggee of a debugger in the parent process.
         void attach_debugger();
+
         // Runs on the process manager connection thread.
         void detach_debugger();
+
         // Closes a handle the way NtClose does, for requests that arrive from outside the guest.
         bool close_handle(handle h);
 
@@ -621,7 +659,10 @@ namespace sogen
         void release_held_input();
 
         // Input held for low-level hooks: the next hook the given thread has to run, marked as running.
-        std::optional<std::pair<process_context::low_level_input, user_low_level_hook>> begin_low_level_hook(emulator_thread& thread);
+        std::optional<std::pair<process_context::low_level_input, user_low_level_hook>> begin_low_level_hook(
+            emulator_thread& thread
+        );
+
         void finish_low_level_hook(emulator_thread& thread, bool swallow);
         bool has_low_level_hook_work(uint32_t thread_id);
         emulator_thread* drain_low_level_input();
@@ -667,13 +708,16 @@ namespace sogen
         {
             const std::scoped_lock lock(this->kernel_lock_);
             const scoped_dispatch dispatch(*this, this->vcpu(cpu.index()));
+
             return std::forward<Function>(fn)();
         }
 
         // A memory access hook callback that runs as dispatch_on_cpu runs fn.
         memory_access_hook_callback dispatch_memory_access(memory_access_hook_callback callback)
         {
-            return [this, callback = std::move(callback)](cpu_interface& cpu, const uint64_t address, const void* data, const size_t size) {
+            return [this, callback = std::move(callback)](
+                       cpu_interface& cpu, const uint64_t address, const void* data, const size_t size
+                   ) {
                 this->dispatch_on_cpu(cpu, [&] { callback(cpu, address, data, size); });
             };
         }
@@ -694,10 +738,12 @@ namespace sogen
             {
                 throw std::runtime_error("External APC admission requires one vCPU");
             }
+
             if (this->kernel_lock_.is_held_by_current_thread())
             {
                 return std::forward<Function>(fn)();
             }
+
             return this->dispatch_on_cpu(this->vcpu(0).cpu, std::forward<Function>(fn));
         }
 
@@ -777,13 +823,15 @@ namespace sogen
 
         void wake_idle_vcpu();
         void wake_idle_vcpus(size_t count);
+
         // Completes the wait-any waits the signal satisfies right away, as KeSetEvent does, so that a reset following
         // before the waiters run cannot take the wake back. Returns whether the event was signaled before.
         bool signal_event(event& e);
         void hand_over_mutant(mutant& m);
         size_t ready_unlisted_waiters(const ref_counted_object& object);
-        // Wakes an idle vCPU, or the next one to go idle, to look for threads that can run. For host threads that make a
-        // parked guest thread runnable, such as one ending a GPU wait.
+
+        // Wakes an idle vCPU, or the next one to go idle, to look for threads that can run. For host threads that make
+        // a parked guest thread runnable, such as one ending a GPU wait.
         void credit_idle_wakeup();
 
         uint64_t get_executed_instructions() const
@@ -919,6 +967,7 @@ namespace sogen
 
         // Stops the process for a snapshot: right away, or at the end of the next frame of a device that waits for one.
         void request_suspend();
+
         // Called by such a device at the end of a frame.
         bool take_suspend_request();
         void cancel_suspend_request();
@@ -929,15 +978,22 @@ namespace sogen
         uint64_t add_instruction_breakpoint(uint64_t address);
         uint64_t park_current_thread();
         void complete_external_wait(uint64_t token, NTSTATUS status);
+
         // A pending external callback owns the stopped thread's continuation.
         // Unlike a completed wait, releasing it must not replace RAX/status or
         // make the thread alertable. Siblings may run while this owner is held.
         uint64_t park_external_callback();
         void restore_external_callback(uint64_t token);
         void complete_external_callback(uint64_t token);
+
         // Kernel-owner requests mutate stopped, single-vCPU user state. The
         // current actor remains alive until the separate final process exit.
-        void terminate_external_threads(const std::vector<uint32_t>& expected_live, const std::vector<uint32_t>& subjects, NTSTATUS status);
+        void terminate_external_threads(
+            const std::vector<uint32_t>& expected_live,
+            const std::vector<uint32_t>& subjects,
+            NTSTATUS status
+        );
+
         void complete_external_process_termination(uint32_t expected_thread, NTSTATUS status);
 
         bool is_external_callback_pending(uint64_t token) const
@@ -961,6 +1017,7 @@ namespace sogen
         uint16_t get_host_port(const uint16_t emulator_port) const
         {
             const auto entry = this->port_mappings_.find(emulator_port);
+
             if (entry == this->port_mappings_.end())
             {
                 return emulator_port;
@@ -991,6 +1048,7 @@ namespace sogen
             }
 
             const auto entry = this->port_mappings_.find(emulator_port);
+
             if (entry != this->port_mappings_.end())
             {
                 this->port_mappings_.erase(entry);
@@ -1002,6 +1060,7 @@ namespace sogen
         bool perform_thread_switch(vcpu_context& vcpu);
         void commit_thread_stacks_without_guarded_growth();
         bool activate_thread(vcpu_context& vcpu, uint32_t id);
+
         // Prepare an inactive new thread without scheduling, guest execution or callbacks.
         // The paused caller retains the vCPU, its registers and the scheduler lock.
         void prepare_external_thread_context(uint64_t handle_bits, uint32_t id);
@@ -1019,8 +1078,10 @@ namespace sogen
         decltype(auto) run_without_kernel_lock(F&& f)
         {
             this->kernel_lock_.assert_held();
+
             auto* dispatch_vcpu = this->dispatch_vcpu_;
             const auto saved = this->save_dispatching_thread(dispatch_vcpu);
+
             this->dispatch_vcpu_ = nullptr;
             this->kernel_lock_.unlock();
 
@@ -1028,17 +1089,20 @@ namespace sogen
                 const auto _ = utils::finally([this, dispatch_vcpu, saved] {
                     this->kernel_lock_.lock();
                     this->dispatch_vcpu_ = dispatch_vcpu;
+
                     if (saved)
                     {
                         dispatch_vcpu->active_thread_saved = false;
                     }
                 });
+
                 return f();
             };
 
             if constexpr (std::is_void_v<decltype(run_unlocked())>)
             {
                 run_unlocked();
+
                 if (saved)
                 {
                     this->reload_dispatching_thread(*dispatch_vcpu);
@@ -1047,6 +1111,7 @@ namespace sogen
             else
             {
                 auto result = run_unlocked();
+
                 if (saved)
                 {
                     this->reload_dispatching_thread(*dispatch_vcpu);
@@ -1093,12 +1158,15 @@ namespace sogen
         bool elevated_{false};
         bool populated_system_{false};
         bool hypervisor_present_{false};
+
         // The model-specific registers that ring 0 wrote, by logical processor. Only drivers run in ring 0, and a
         // process with drivers is not serialized.
         std::map<std::pair<uint32_t, uint32_t>, uint64_t> written_msrs_{};
         bool secure_platform_{false};
         bool platform_security_applied_{false};
+
         void apply_platform_security();
+
         uint32_t processor_count_{1};
         bool allow_child_processes_{true};
         std::optional<display_mode> max_display_mode_{};
@@ -1119,6 +1187,7 @@ namespace sogen
         // The emulator kernel lock: held by all code touching shared kernel state,
         // released while guest code executes (docs/multi-vcpu-design.md, section 7).
         kernel_lock kernel_lock_{};
+
         // Notified under the kernel lock whenever a thread's registers become saved or leave transit.
         std::condition_variable_any thread_registers_saved_{};
 
@@ -1143,6 +1212,7 @@ namespace sogen
 
         std::vector<std::byte> process_snapshot_{};
         std::optional<uint64_t> snapshot_clock_offset_{};
+
         // std::optional<process_context> process_snapshot_{};
 
         stop_reason last_stop_reason_{stop_reason::none};
@@ -1152,15 +1222,22 @@ namespace sogen
         basic_memory_region<> last_executed_section_{};
 
         void start_with_policy(size_t count, bool yield_when_idle);
+
         emulator_hook* rdtsc_hook_{};
         emulator_hook* rdtscp_hook_{};
 
         void setup_hooks();
         void setup_x64_hooks(x86_64_emulator& emu);
+
         // Answers CPUID for the thread of the vCPU. False when the backend's own answer is the one to give.
         bool answer_cpuid(vcpu_context& vcpu, uint32_t leaf, uint32_t subleaf);
-        emulator_hook* hook_timestamp_counter(x86_64_emulator& emu, x86_hookable_instructions instruction,
-                                              const emulator_callbacks::opt_func<void()>& observer);
+
+        emulator_hook* hook_timestamp_counter(
+            x86_64_emulator& emu,
+            x86_hookable_instructions instruction,
+            const emulator_callbacks::opt_func<void()>& observer
+        );
+
         void setup_arm64_hooks(arm64_emulator& emu);
         void handle_arm64_breakpoint(vcpu_context& vcpu);
         void setup_process();

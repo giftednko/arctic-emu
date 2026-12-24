@@ -60,44 +60,66 @@ namespace sogen
                 {
                     this->buffer_text(std::exchange(this->read_text_, {}));
                 }
+
                 if (length == 0 || !this->input_.empty())
                 {
                     return buffered_console_backend::try_read_input(length);
                 }
+
                 if (this->reader_.joinable())
                 {
                     if (WaitForSingleObject(utils::nt::get_thread_handle(this->reader_), 0) != WAIT_OBJECT_0)
                     {
                         return std::nullopt;
                     }
+
                     this->reader_.join();
+
                     const auto has_text = !this->read_text_.empty();
+
                     this->buffer_text(std::exchange(this->read_text_, {}));
+
                     if (this->input_.empty())
                     {
                         return has_text ? this->try_read_input(length) : std::optional<std::string>{std::string{}};
                     }
+
                     return buffered_console_backend::try_read_input(length);
                 }
+
                 if (!this->reader_handle_)
                 {
-                    this->reader_handle_ =
-                        CreateFileW(L"CONIN$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+                    this->reader_handle_ = CreateFileW(
+                        L"CONIN$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr
+                    );
+
                     if (!this->reader_handle_)
                     {
-                        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Opening console reader");
+                        throw std::system_error(
+                            static_cast<int>(GetLastError()), std::system_category(), "Opening console reader"
+                        );
                     }
                 }
+
                 this->read_text_.resize(std::min<size_t>(length, 256));
+
                 this->reader_ = std::thread([this] {
                     DWORD count{};
-                    if (!ReadConsoleW(this->reader_handle_, this->read_text_.data(), static_cast<DWORD>(this->read_text_.size()), &count,
-                                      nullptr))
+
+                    if (!ReadConsoleW(
+                            this->reader_handle_,
+                            this->read_text_.data(),
+                            static_cast<DWORD>(this->read_text_.size()),
+                            &count,
+                            nullptr
+                        ))
                     {
                         count = 0;
                     }
+
                     this->read_text_.resize(count);
                 });
+
                 return std::nullopt;
             }
 
@@ -107,20 +129,25 @@ namespace sogen
                 {
                     return true;
                 }
+
                 if (!CancelIoEx(this->reader_handle_, nullptr))
                 {
                     const auto error = GetLastError();
+
                     if (error != ERROR_NOT_FOUND)
                     {
                         throw std::system_error(static_cast<int>(error), std::system_category(), "CancelIoEx");
                     }
                 }
+
                 if (WaitForSingleObject(utils::nt::get_thread_handle(this->reader_), 0) != WAIT_OBJECT_0)
                 {
                     return false;
                 }
+
                 this->reader_.join();
                 this->reader_handle_ = INVALID_HANDLE_VALUE;
+
                 return true;
             }
 
@@ -130,36 +157,50 @@ namespace sogen
                 {
                     return {};
                 }
+
                 while (this->input_.empty())
                 {
                     std::array<wchar_t, 256> text{};
                     DWORD count{};
-                    if (!ReadConsoleW(this->input_handle_, text.data(), static_cast<DWORD>(std::min(length, text.size())), &count,
-                                      nullptr) ||
-                        count == 0)
+
+                    if (!ReadConsoleW(
+                            this->input_handle_,
+                            text.data(),
+                            static_cast<DWORD>(std::min(length, text.size())),
+                            &count,
+                            nullptr
+                        )
+                        || count == 0)
                     {
                         return {};
                     }
+
                     this->buffer_text(std::u16string{text.begin(), text.begin() + count});
                 }
+
                 return buffered_console_backend::read_input(length);
             }
 
             void set_input_mode(const console_input_mode& mode) override
             {
-                auto configured = this->original_mode_ & ~(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+                auto configured = this->original_mode_
+                    & ~(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+
                 if (mode.processed)
                 {
                     configured |= ENABLE_PROCESSED_INPUT;
                 }
+
                 if (mode.line)
                 {
                     configured |= ENABLE_LINE_INPUT;
+
                     if (mode.echo)
                     {
                         configured |= ENABLE_ECHO_INPUT;
                     }
                 }
+
                 if (SetConsoleMode(this->input_handle_, configured))
                 {
                     this->terminal_modified_ = true;
@@ -182,14 +223,20 @@ namespace sogen
                 {
                     return;
                 }
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout_ms, 0));
+
+                const auto deadline = std::chrono::steady_clock::now()
+                    + std::chrono::milliseconds(std::max(timeout_ms, 0));
+
                 while (this->input_.empty())
                 {
                     const auto now = std::chrono::steady_clock::now();
+
                     const auto timeout = timeout_ms < 0
-                                             ? INFINITE
-                                             : static_cast<DWORD>(std::max<int64_t>(
-                                                   0, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count()));
+                        ? INFINITE
+                        : static_cast<DWORD>(std::max<int64_t>(
+                              0, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count()
+                          ));
+
                     if (WaitForSingleObject(this->input_handle_, timeout) != WAIT_OBJECT_0)
                     {
                         return;
@@ -197,31 +244,41 @@ namespace sogen
 
                     std::array<INPUT_RECORD, 64> records{};
                     DWORD count{};
-                    if (!ReadConsoleInputW(this->input_handle_, records.data(), static_cast<DWORD>(records.size()), &count))
+
+                    if (!ReadConsoleInputW(
+                            this->input_handle_, records.data(), static_cast<DWORD>(records.size()), &count
+                        ))
                     {
                         return;
                     }
 
                     std::u16string text;
+
                     for (const auto& record : std::span(records).first(count))
                     {
                         if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown)
                         {
                             continue;
                         }
+
                         const auto& key = record.Event.KeyEvent;
                         const auto control = (key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
                         const auto synthesized = key.wVirtualKeyCode == 0 || key.wVirtualKeyCode == VK_PACKET;
+
                         constexpr auto alt_gr_mask = LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED | RIGHT_ALT_PRESSED;
-                        const auto alt_gr = key.uChar.UnicodeChar >= L' ' && key.uChar.UnicodeChar != L'\x7F' &&
-                                            (key.dwControlKeyState & alt_gr_mask) == (LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED);
+
+                        const auto alt_gr = key.uChar.UnicodeChar >= L' ' && key.uChar.UnicodeChar != L'\x7F'
+                            && (key.dwControlKeyState & alt_gr_mask) == (LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED);
+
                         for (WORD i = 0; i < key.wRepeatCount; ++i)
                         {
                             if (key.uChar.UnicodeChar)
                             {
                                 if (control && !synthesized && !alt_gr)
                                 {
-                                    const auto sequence = "\x1B[" + std::to_string(static_cast<uint16_t>(key.uChar.UnicodeChar)) + ";5u";
+                                    const auto sequence = "\x1B["
+                                        + std::to_string(static_cast<uint16_t>(key.uChar.UnicodeChar)) + ";5u";
+
                                     text.append(sequence.begin(), sequence.end());
                                 }
                                 else
@@ -235,7 +292,9 @@ namespace sogen
                             }
                         }
                     }
+
                     this->buffer_text(std::move(text));
+
                     if (timeout_ms >= 0 && std::chrono::steady_clock::now() >= deadline)
                     {
                         return;
@@ -251,6 +310,7 @@ namespace sogen
                     // Cancellation can race the worker entering ReadConsoleW, so retry until it has actually exited.
                     WaitForSingleObject(utils::nt::get_thread_handle(this->reader_), 1);
                 }
+
                 this->read_text_.clear();
             }
 
@@ -261,11 +321,13 @@ namespace sogen
                     text.insert(text.begin(), this->pending_surrogate_);
                     this->pending_surrogate_ = 0;
                 }
+
                 if (!text.empty() && text.back() >= 0xD800 && text.back() <= 0xDBFF)
                 {
                     this->pending_surrogate_ = text.back();
                     text.pop_back();
                 }
+
                 const auto utf8 = u16_to_u8(text);
                 this->input_.insert(this->input_.end(), utf8.begin(), utf8.end());
             }
@@ -293,10 +355,12 @@ namespace sogen
     {
         auto* const input = GetStdHandle(STD_INPUT_HANDLE);
         DWORD mode{};
+
         if (!GetConsoleMode(input, &mode))
         {
             return {};
         }
+
         return std::make_unique<windows_console_backend>(input, mode);
     }
 }

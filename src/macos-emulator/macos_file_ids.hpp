@@ -38,6 +38,7 @@ namespace sogen
             const macos_file_id id{.fsid = ROOT_FSID, .object_id = this->next_object_id_++};
             this->ids_[guest_path] = id;
             this->paths_[id] = guest_path;
+
             return id;
         }
 

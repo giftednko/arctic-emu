@@ -31,10 +31,12 @@ namespace sogen
                 // NOLINTBEGIN(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
                 char magic[4] = {'S', 'N', 'A', 'P'};
                 char build_id[64]{};
+
                 // NOLINTEND(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
                 uint32_t modified{};
                 uint32_t machine{static_cast<uint32_t>(PEMachineType::AMD64)};
                 uint32_t reserved{};
+
                 // A streamed zstd frame does not record its decompressed size.
                 uint64_t state_size{};
             };
@@ -44,15 +46,18 @@ namespace sogen
 
             std::string describe_build(const std::string_view build_id, const bool modified)
             {
-                return std::string{build_id.substr(0, short_build_id_length)} + (modified ? " with uncommitted changes" : "");
+                return std::string{build_id.substr(0, short_build_id_length)}
+                + (modified ? " with uncommitted changes" : "");
             }
 
             void require_build_id()
             {
                 if (version::build_id.empty())
                 {
-                    throw std::runtime_error("Snapshots need a build identity, which this build does not have: it was made without Git "
-                                             "history and without SOGEN_BUILD_ID");
+                    throw std::runtime_error(
+                        "Snapshots need a build identity, which this build does not have: it was made without Git "
+                        "history and without SOGEN_BUILD_ID"
+                    );
                 }
             }
 
@@ -61,16 +66,20 @@ namespace sogen
             {
                 const std::string_view field{header.build_id, sizeof(header.build_id)};
                 const auto length = field.find('\0');
-                if (length == 0 || length == std::string_view::npos || field.find_first_not_of('\0', length) != std::string_view::npos)
+
+                if (length == 0 || length == std::string_view::npos
+                    || field.find_first_not_of('\0', length) != std::string_view::npos)
                 {
                     return std::nullopt;
                 }
 
                 const auto build_id = field.substr(0, length);
+
                 const auto valid = std::ranges::all_of(build_id, [](const char c) {
-                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '+' ||
-                           c == '-';
+                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.'
+                        || c == '_' || c == '+' || c == '-';
                 });
+
                 return valid ? std::optional{build_id} : std::nullopt;
             }
 
@@ -92,18 +101,25 @@ namespace sogen
                 }
 
                 const auto build_id = read_build_id(header);
+
                 if (!build_id)
                 {
                     throw std::runtime_error(
-                        "The snapshot was saved by an older Sogen build and cannot be continued; start over to discard it");
+                        "The snapshot was saved by an older Sogen build and cannot be continued; start over to discard "
+                        "it"
+                    );
                 }
 
                 require_build_id();
+
                 if (*build_id != version::build_id)
                 {
                     throw std::runtime_error(
-                        "The snapshot was saved by another Sogen build (" + describe_build(*build_id, header.modified != 0) + ", this is " +
-                        describe_build(version::build_id, version::modified) + ") and cannot be continued; start over to discard it");
+                        "The snapshot was saved by another Sogen build ("
+                        + describe_build(*build_id, header.modified != 0) + ", this is "
+                        + describe_build(version::build_id, version::modified)
+                        + ") and cannot be continued; start over to discard it"
+                    );
                 }
 
                 if (header.reserved != 0)
@@ -117,6 +133,7 @@ namespace sogen
             size_t get_state_size(const snapshot_header& header)
             {
                 const auto size = static_cast<size_t>(header.state_size);
+
                 if (size != header.state_size)
                 {
                     throw std::runtime_error("The snapshot is too large for this host");
@@ -128,7 +145,11 @@ namespace sogen
             std::vector<std::byte> get_decompressed_emulator_state(const std::span<const std::byte> snapshot)
             {
                 const auto header = read_header(snapshot);
-                auto state = utils::compression::zstd::decompress(snapshot.subspan(sizeof(snapshot_header)), get_state_size(header));
+
+                auto state = utils::compression::zstd::decompress(
+                    snapshot.subspan(sizeof(snapshot_header)), get_state_size(header)
+                );
+
                 if (state.size() != header.state_size)
                 {
                     throw std::runtime_error("Failed to decompress snapshot");
@@ -143,10 +164,16 @@ namespace sogen
 
                 snapshot_header header{};
                 std::ranges::copy(version::build_id, std::begin(header.build_id));
+
                 header.modified = version::modified ? 1 : 0;
+
                 header.machine = static_cast<uint32_t>(
-                    win_emu.process.native_architecture == windows_guest_architecture::arm64 ? PEMachineType::ARM64 : PEMachineType::AMD64);
+                    win_emu.process.native_architecture == windows_guest_architecture::arm64 ? PEMachineType::ARM64
+                                                                                             : PEMachineType::AMD64
+                );
+
                 header.state_size = state_size;
+
                 return header;
             }
 
@@ -155,15 +182,21 @@ namespace sogen
                 return {reinterpret_cast<const std::byte*>(&header), sizeof(header)};
             }
 
-            void serialize_emulator_state(const windows_emulator& win_emu, const std::string_view configuration,
-                                          utils::buffer_serializer& serializer)
+            void serialize_emulator_state(
+                const windows_emulator& win_emu,
+                const std::string_view configuration,
+                utils::buffer_serializer& serializer
+            )
             {
                 serializer.write_string(configuration);
                 win_emu.serialize(serializer);
             }
 
-            void deserialize_emulator_state(windows_emulator& win_emu, const std::string_view configuration,
-                                            utils::buffer_deserializer& deserializer)
+            void deserialize_emulator_state(
+                windows_emulator& win_emu,
+                const std::string_view configuration,
+                utils::buffer_deserializer& deserializer
+            )
             {
                 if (deserializer.read_string<char>() != configuration)
                 {
@@ -173,7 +206,8 @@ namespace sogen
                 win_emu.deserialize(deserializer);
             }
 
-            // Every worker keeps its own buffers, which a device with little memory may not afford while saving a large process.
+            // Every worker keeps its own buffers, which a device with little memory may not afford while saving a large
+            // process.
             constexpr unsigned max_compression_workers = 4;
 
             std::string random_suffix()
@@ -185,6 +219,7 @@ namespace sogen
             std::string get_main_executable_name(const windows_emulator& win_emu)
             {
                 const auto* exe = win_emu.mod_manager.executable;
+
                 if (exe)
                 {
                     return std::filesystem::path(exe->name).stem().string();
@@ -205,6 +240,7 @@ namespace sogen
 
             utils::buffer_serializer serializer{};
             serialize_emulator_state(win_emu, configuration, serializer);
+
             const auto state = utils::compression::zstd::compress(serializer.get_buffer(), 1);
 
             const auto header = make_header(win_emu, serializer.size());
@@ -220,7 +256,8 @@ namespace sogen
 
         std::filesystem::path write_emulator_snapshot(windows_emulator& win_emu, const bool log)
         {
-            std::filesystem::path snapshot_file = get_main_executable_name(win_emu) + "-" + std::to_string(time(nullptr)) + ".snap";
+            std::filesystem::path snapshot_file = get_main_executable_name(win_emu) + "-"
+                + std::to_string(time(nullptr)) + ".snap";
 
             if (log)
             {
@@ -228,22 +265,28 @@ namespace sogen
             }
 
             write_emulator_snapshot(win_emu, snapshot_file);
+
             return snapshot_file;
         }
 
-        void write_emulator_snapshot(windows_emulator& win_emu, const std::filesystem::path& snapshot_file,
-                                     const std::string_view configuration, const std::function<bool()>& should_commit)
+        void write_emulator_snapshot(
+            windows_emulator& win_emu,
+            const std::filesystem::path& snapshot_file,
+            const std::string_view configuration,
+            const std::function<bool()>& should_commit
+        )
         {
-            // With keep_guest_time_across_snapshots the guest's time stands still while it is written (seconds for a large
-            // process), as it does in the snapshot itself, so a process that keeps running does not see the write as time
-            // that passed.
+            // With keep_guest_time_across_snapshots the guest's time stands still while it is written (seconds for a
+            // large process), as it does in the snapshot itself, so a process that keeps running does not see the write
+            // as time that passed.
             const auto time = win_emu.current_guest_time();
             const auto continue_time = utils::finally([&] { win_emu.continue_time_at(time); });
 
             win_emu.emu().ensure_restorable_in_new_process();
             win_emu.prepare_serialization();
 
-            // Written next to the destination and moved over it, so a failed write never leaves a truncated snapshot behind.
+            // Written next to the destination and moved over it, so a failed write never leaves a truncated snapshot
+            // behind.
             auto temporary_file = snapshot_file;
             temporary_file += "." + random_suffix() + ".tmp";
 
@@ -254,19 +297,30 @@ namespace sogen
 
             {
                 std::ofstream stream{temporary_file, std::ios::binary | std::ios::trunc};
+
                 const auto write = [&](const std::span<const std::byte> data) {
-                    if (!stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size())))
+                    if (!stream.write(
+                            reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size())
+                        ))
                     {
                         throw std::runtime_error("Failed to write snapshot: " + snapshot_file.string());
                     }
                 };
 
-                // The state is streamed to the file rather than held in memory, so its size is filled into the header last.
+                // The state is streamed to the file rather than held in memory, so its size is filled into the header
+                // last.
                 write(header_bytes(make_header(win_emu, 0)));
 
                 utils::compression::zstd::stream_compressor compressor{
-                    write, 1, std::min(std::thread::hardware_concurrency(), max_compression_workers)};
-                utils::buffer_serializer serializer{[&](const std::span<const std::byte> data) { compressor.write(data); }};
+                    write,
+                    1,
+                    std::min(std::thread::hardware_concurrency(), max_compression_workers),
+                };
+
+                utils::buffer_serializer serializer{
+                    [&](const std::span<const std::byte> data) { compressor.write(data); },
+                };
+
                 serialize_emulator_state(win_emu, configuration, serializer);
                 serializer.flush();
                 compressor.finish();
@@ -275,6 +329,7 @@ namespace sogen
                 write(header_bytes(make_header(win_emu, serializer.size())));
 
                 stream.close();
+
                 if (stream.fail())
                 {
                     throw std::runtime_error("Failed to write snapshot: " + snapshot_file.string());
@@ -294,6 +349,7 @@ namespace sogen
         {
             std::array<std::byte, sizeof(snapshot_header)> header{};
             std::ifstream stream{snapshot_file, std::ios::binary};
+
             if (!stream.read(reinterpret_cast<char*>(header.data()), header.size()))
             {
                 throw std::runtime_error("Failed to read snapshot file: " + snapshot_file.string());
@@ -302,8 +358,11 @@ namespace sogen
             return static_cast<PEMachineType>(read_header(header).machine);
         }
 
-        void load_emulator_snapshot(windows_emulator& win_emu, const std::span<const std::byte> snapshot,
-                                    const std::string_view configuration)
+        void load_emulator_snapshot(
+            windows_emulator& win_emu,
+            const std::span<const std::byte> snapshot,
+            const std::string_view configuration
+        )
         {
             const auto data = get_decompressed_emulator_state(snapshot);
 
@@ -311,24 +370,36 @@ namespace sogen
             deserialize_emulator_state(win_emu, configuration, deserializer);
         }
 
-        void load_emulator_snapshot(windows_emulator& win_emu, const std::filesystem::path& snapshot_file,
-                                    const std::string_view configuration)
+        void load_emulator_snapshot(
+            windows_emulator& win_emu,
+            const std::filesystem::path& snapshot_file,
+            const std::string_view configuration
+        )
         {
             std::ifstream stream{snapshot_file, std::ios::binary};
             std::array<std::byte, sizeof(snapshot_header)> header_data{};
+
             if (!stream.read(reinterpret_cast<char*>(header_data.data()), header_data.size()))
             {
                 throw std::runtime_error("Failed to read snapshot file: " + snapshot_file.string());
             }
 
             // The state is decompressed while it is restored rather than held in memory.
-            utils::compression::zstd::stream_decompressor decompressor{[&](const std::span<std::byte> compressed) {
-                stream.read(reinterpret_cast<char*>(compressed.data()), static_cast<std::streamsize>(compressed.size()));
-                return static_cast<size_t>(stream.gcount());
-            }};
+            utils::compression::zstd::stream_decompressor decompressor{
+                [&](const std::span<std::byte> compressed) {
+                    stream.read(
+                        reinterpret_cast<char*>(compressed.data()), static_cast<std::streamsize>(compressed.size())
+                    );
 
-            utils::buffer_deserializer deserializer{[&](const std::span<std::byte> data) { decompressor.read(data); },
-                                                    get_state_size(read_header(header_data))};
+                    return static_cast<size_t>(stream.gcount());
+                },
+            };
+
+            utils::buffer_deserializer deserializer{
+                [&](const std::span<std::byte> data) { decompressor.read(data); },
+                get_state_size(read_header(header_data)),
+            };
+
             deserialize_emulator_state(win_emu, configuration, deserializer);
 
             if (deserializer.get_remaining_size() != 0)
@@ -339,8 +410,13 @@ namespace sogen
             decompressor.finish();
         }
 
-        controller::controller(windows_emulator& win_emu, std::string configuration, std::filesystem::path directory,
-                               outcome_callback on_outcome, const bool keep_running)
+        controller::controller(
+            windows_emulator& win_emu,
+            std::string configuration,
+            std::filesystem::path directory,
+            outcome_callback on_outcome,
+            const bool keep_running
+        )
             : win_emu_(win_emu),
               configuration_(std::move(configuration)),
               directory_(std::move(directory)),
@@ -354,8 +430,10 @@ namespace sogen
         {
             {
                 const std::scoped_lock lock(this->mutex_);
+
                 this->watching_ = false;
             }
+
             this->changed_.notify_all();
             this->watcher_.join();
         }
@@ -364,31 +442,39 @@ namespace sogen
         {
             {
                 const std::scoped_lock lock(this->mutex_);
+
                 if (this->pending_)
                 {
                     return false;
                 }
+
                 this->pending_ = std::move(destination);
             }
+
             this->changed_.notify_all();
+
             return true;
         }
 
         void controller::stop()
         {
             const std::scoped_lock lock(this->mutex_);
+
             this->stop_requested_ = true;
             this->win_emu_.stop();
         }
 
-        // Requesting a suspend takes locks the emulator may hold while it handles input, so it happens on this thread. Starting
-        // the emulator clears a stop that came just before, so stops and requests are repeated until the run ends.
+        // Requesting a suspend takes locks the emulator may hold while it handles input, so it happens on this thread.
+        // Starting the emulator clears a stop that came just before, so stops and requests are repeated until the run
+        // ends.
         void controller::watch()
         {
             std::unique_lock lock(this->mutex_);
+
             while (this->watching_)
             {
                 this->changed_.wait_for(lock, std::chrono::milliseconds(50));
+
                 if (!this->running_)
                 {
                     continue;
@@ -406,6 +492,7 @@ namespace sogen
                 }
 
                 const auto now = std::chrono::steady_clock::now();
+
                 if (!this->suspend_requested_)
                 {
                     this->suspend_requested_ = true;
@@ -425,8 +512,9 @@ namespace sogen
 
         std::filesystem::path controller::next_snapshot_path() const
         {
-            return this->directory_ /
-                   (get_main_executable_name(this->win_emu_) + "-" + std::to_string(time(nullptr)) + "-" + random_suffix() + ".snap");
+            return this->directory_
+                / (get_main_executable_name(this->win_emu_) + "-" + std::to_string(time(nullptr)) + "-"
+                   + random_suffix() + ".snap");
         }
 
         bool controller::run()
@@ -435,24 +523,32 @@ namespace sogen
             {
                 {
                     const std::scoped_lock lock(this->mutex_);
+
                     if (this->stop_requested_)
                     {
                         return false;
                     }
+
                     this->running_ = true;
                 }
 
                 this->win_emu_.start();
 
                 std::unique_lock lock(this->mutex_);
+
                 this->running_ = false;
+
                 if (!this->pending_)
                 {
                     return false;
                 }
 
-                snapshot_outcome outcome{.path = this->pending_->empty() ? this->next_snapshot_path() : *this->pending_};
+                snapshot_outcome outcome{
+                    .path = this->pending_->empty() ? this->next_snapshot_path() : *this->pending_,
+                };
+
                 bool ended = this->stop_requested_ || this->win_emu_.process.exit_status.has_value();
+
                 lock.unlock();
 
                 if (ended)
@@ -467,6 +563,7 @@ namespace sogen
                         {
                             std::filesystem::create_directories(outcome.path.parent_path());
                         }
+
                         write_emulator_snapshot(this->win_emu_, outcome.path, this->configuration_, [this] {
                             const std::scoped_lock commit_lock(this->mutex_);
                             return !this->stop_requested_;

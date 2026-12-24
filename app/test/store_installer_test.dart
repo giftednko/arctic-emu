@@ -72,20 +72,24 @@ void main() {
       executable: 'game.exe',
       source: GameSource(store: 'gog', productId: '42', buildId: '7', language: 'en-US'),
     );
+
     File(p.join(support.path, 'downloads', installId, 'install.json'))
       ..createSync(recursive: true)
       ..writeAsStringSync(jsonEncode({'format': 1, 'installId': installId, 'game': game.toJson(), 'script': []}));
     File(p.join(support.path, 'downloads', installId, 'plan.json')).writeAsStringSync(jsonEncode({'format': 1}));
 
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
     messenger.setMockMethodCallHandler(downloads, (call) async {
       if (call.method == 'start') {
         starts.add(call.arguments['installId'] as String);
       } else if (call.method == 'cancel') {
         cancels.add(call.arguments['installId'] as String);
       }
+
       return null;
     });
+
     messenger.setMockStreamHandler(events, MockStreamHandler.inline(onListen: (_, _) {}));
   });
 
@@ -98,11 +102,13 @@ void main() {
 
   test('a second start while the first one fetches its links is refused', () async {
     final links = _SlowLinks();
+
     final installer = StoreInstaller(
       GameLibrary.at(File(p.join(support.path, 'games.json')), []),
       _OneAccount(GogInstallSource(links)),
       supportDirectory: () async => support,
     );
+
     await installer.restore();
     final download = installer.download('gog', '42')!;
     expect(download.status, DownloadStatus.paused);
@@ -118,11 +124,13 @@ void main() {
 
   test('cancelling while a start fetches its links calls the start off before it reaches the downloader', () async {
     final links = _SlowLinks();
+
     final installer = StoreInstaller(
       GameLibrary.at(File(p.join(support.path, 'games.json')), []),
       _OneAccount(GogInstallSource(links)),
       supportDirectory: () async => support,
     );
+
     await installer.restore();
 
     final download = installer.download('gog', '42')!;

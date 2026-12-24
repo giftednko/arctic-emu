@@ -50,6 +50,7 @@ namespace sogen::unicorn
 
       private:
         uint32_t count_{};
+
         uc_mem_region* regions_{};
 
         void release()

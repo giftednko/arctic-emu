@@ -174,6 +174,7 @@ export function attachSogenUiHost(
   options: AttachSogenUiHostOptions = {},
 ) {
   const context = canvas.getContext("2d");
+
   if (!context) {
     throw new Error("Failed to create 2D canvas context");
   }
@@ -182,6 +183,7 @@ export function attachSogenUiHost(
 
   const windows = new Map<number, HostWindowState>();
   let focusedWindow = 0;
+
   let dragState: { hwnd: number; offsetX: number; offsetY: number } | null =
     null;
   let hoverState: { hwnd: number; command: CaptionCommand } | null = null;
@@ -194,6 +196,7 @@ export function attachSogenUiHost(
 
   function getWindow(hwnd: number) {
     let window = windows.get(hwnd);
+
     if (!window) {
       window = {
         hwnd,
@@ -212,6 +215,7 @@ export function attachSogenUiHost(
         imageData: null,
         surfaceCanvas: null,
       };
+
       windows.set(hwnd, window);
       notifyWindowCount();
     }
@@ -244,6 +248,7 @@ export function attachSogenUiHost(
       message.format ?? 0,
       pixels,
     );
+
     return new ImageData(rgba, message.width, message.height);
   }
 
@@ -252,6 +257,7 @@ export function attachSogenUiHost(
     imageData: ImageData | null,
   ) {
     window.imageData = imageData;
+
     if (!imageData) {
       window.surfaceCanvas = null;
       return;
@@ -262,6 +268,7 @@ export function attachSogenUiHost(
     surfaceCanvas.width = imageData.width;
     surfaceCanvas.height = imageData.height;
     const surfaceContext = surfaceCanvas.getContext("2d");
+
     if (!surfaceContext) {
       window.surfaceCanvas = null;
       return;
@@ -302,10 +309,12 @@ export function attachSogenUiHost(
     const outerHeight = Math.max(0, window.rect.bottom - window.rect.top);
     const clientLeft = Math.min(outerWidth, window.clientInsets.left);
     const clientTop = Math.min(outerHeight, window.clientInsets.top);
+
     const clientRight = Math.max(
       clientLeft,
       outerWidth - window.clientInsets.right,
     );
+
     const clientBottom = Math.max(
       clientTop,
       outerHeight - window.clientInsets.bottom,
@@ -322,6 +331,7 @@ export function attachSogenUiHost(
   function frameRect(window: HostWindowState): Rect {
     const client = clientRect(window);
     const caption = captionHeight(window);
+
     return {
       left: Math.min(window.rect.left, client.left - FRAME_BORDER),
       top: Math.min(window.rect.top, client.top - caption - FRAME_BORDER),
@@ -342,6 +352,7 @@ export function attachSogenUiHost(
   function captionRect(window: HostWindowState): Rect {
     const client = clientRect(window);
     const frame = frameRect(window);
+
     return {
       left: frame.left,
       top: frame.top,
@@ -368,6 +379,7 @@ export function attachSogenUiHost(
       top,
       bottom,
     };
+
     buttons.push(close);
 
     if (window.style & WS_MAXIMIZEBOX) {
@@ -382,6 +394,7 @@ export function attachSogenUiHost(
 
     if (window.style & WS_MINIMIZEBOX) {
       const reference = buttons[buttons.length - 1];
+
       buttons.push({
         command: "minimize",
         left: reference.left - CAPTION_BUTTON_WIDTH,
@@ -400,6 +413,7 @@ export function attachSogenUiHost(
 
   function orderedTopLevelWindows() {
     const ordered: HostWindowState[] = [];
+
     for (const window of windows.values()) {
       if (window.visible && window.topLevel) {
         ordered.push(window);
@@ -465,6 +479,7 @@ export function attachSogenUiHost(
     viewportHeight: number,
   ) {
     const bounds = visibleWindowBounds(windowsToDraw);
+
     if (!bounds) {
       viewportOffset = { x: 0, y: 0 };
       return;
@@ -508,6 +523,7 @@ export function attachSogenUiHost(
 
   function drawChrome(window: HostWindowState) {
     const captioned = hasCaption(window);
+
     if (!captioned && !hasNonClientInsets(window)) {
       return;
     }
@@ -516,6 +532,7 @@ export function attachSogenUiHost(
     const focused = window.hwnd === focusedWindow;
 
     context2d.fillStyle = CHROME_COLORS.frame;
+
     context2d.fillRect(
       frame.left,
       frame.top,
@@ -528,6 +545,7 @@ export function attachSogenUiHost(
     }
 
     const caption = captionRect(window);
+
     context2d.fillStyle = focused
       ? CHROME_COLORS.captionFocused
       : CHROME_COLORS.captionUnfocused;
@@ -571,26 +589,32 @@ export function attachSogenUiHost(
       ? buttons[buttons.length - 1].left
       : caption.right - FRAME_BORDER;
     const available = titleRight - (caption.left + 10);
+
     if (window.title && available > 8) {
       context2d.save();
       context2d.beginPath();
+
       context2d.rect(
         caption.left + 8,
         caption.top,
         available,
         caption.bottom - caption.top,
       );
+
       context2d.clip();
+
       context2d.fillStyle = focused
         ? CHROME_COLORS.titleFocused
         : CHROME_COLORS.titleUnfocused;
       context2d.font = '13px "Segoe UI", system-ui, sans-serif';
       context2d.textBaseline = "middle";
+
       context2d.fillText(
         window.title,
         caption.left + 10,
         (caption.top + caption.bottom) / 2 + 1,
       );
+
       context2d.restore();
     }
   }
@@ -603,6 +627,7 @@ export function attachSogenUiHost(
     drawChrome(window);
 
     const client = clientRect(window);
+
     if (
       window.surfaceCanvas &&
       client.right > client.left &&
@@ -610,12 +635,14 @@ export function attachSogenUiHost(
     ) {
       context2d.save();
       context2d.beginPath();
+
       context2d.rect(
         client.left,
         client.top,
         client.right - client.left,
         client.bottom - client.top,
       );
+
       context2d.clip();
       context2d.drawImage(window.surfaceCanvas, client.left, client.top);
       context2d.restore();
@@ -631,15 +658,18 @@ export function attachSogenUiHost(
     context2d.fillRect(0, 0, rect.width, rect.height);
 
     const windowsToDraw = orderedTopLevelWindows();
+
     if (!viewportPinnedByUser) {
       updateViewportOffset(windowsToDraw, rect.width, rect.height);
     }
 
     context2d.save();
     context2d.translate(viewportOffset.x, viewportOffset.y);
+
     for (const window of windowsToDraw) {
       drawWindow(window);
     }
+
     context2d.restore();
   }
 
@@ -655,6 +685,7 @@ export function attachSogenUiHost(
 
   function focusTarget(window: HostWindowState) {
     let current: HostWindowState | undefined = window;
+
     for (
       let depth = 0;
       current && isPromotedChild(current) && depth < 32;
@@ -665,14 +696,17 @@ export function attachSogenUiHost(
         current = windows.get(current.parent);
       }
     }
+
     return current && !isPromotedChild(current) ? current.hwnd : 0;
   }
 
   function raiseWindow(hwnd: number) {
     const window = windows.get(hwnd);
+
     if (!window) {
       return;
     }
+
     // Re-insert to move to the end of the Map so it composites on top.
     windows.delete(hwnd);
     windows.set(hwnd, window);
@@ -683,10 +717,12 @@ export function attachSogenUiHost(
 
     for (let i = ordered.length - 1; i >= 0; --i) {
       const window = ordered[i];
+
       if (!window.enabled) {
         if (pointInRect(frameRect(window), x, y)) {
           return { window, region: "disabled" };
         }
+
         continue;
       }
 
@@ -729,6 +765,7 @@ export function attachSogenUiHost(
 
   function toCanvasPoint(event: MouseEvent) {
     const rect = canvas.getBoundingClientRect();
+
     return {
       x: Math.floor(event.clientX - rect.left - viewportOffset.x),
       y: Math.floor(event.clientY - rect.top - viewportOffset.y),
@@ -737,6 +774,7 @@ export function attachSogenUiHost(
 
   function onWorkerMessage(event: MessageEvent) {
     const message = event.data as SogenUiHostMessage;
+
     if (!message || message.type !== "sogen_ui") {
       return;
     }
@@ -751,10 +789,12 @@ export function attachSogenUiHost(
       viewportPinnedByUser = false;
       notifyWindowCount();
       composite();
+
       return;
     }
 
     const hwnd = message.hwnd ?? 0;
+
     if (!hwnd) {
       return;
     }
@@ -775,55 +815,71 @@ export function attachSogenUiHost(
         window.visible = !!message.visible;
         window.enabled = message.enabled ?? true;
         window.topLevel = message.top_level ?? true;
+
         if (window.topLevel && window.visible && !isPromotedChild(window)) {
           focusedWindow = hwnd;
         }
+
         break;
       }
+
       case "destroy_window":
         viewportPinnedByUser = false;
         windows.delete(hwnd);
         notifyWindowCount();
+
         if (focusedWindow === hwnd) {
           focusedWindow = 0;
         }
+
         break;
+
       case "set_rect":
         viewportPinnedByUser = false;
         getWindow(hwnd).rect = cloneRect(message.rect);
         break;
+
       case "set_relationship": {
         const window = getWindow(hwnd);
         const previousFocusTarget = focusTarget(window);
         window.parent = message.parent ?? 0;
         window.owner = message.owner ?? 0;
         window.topLevel = message.top_level ?? true;
+
         if (focusedWindow === hwnd && isPromotedChild(window)) {
           focusedWindow = focusTarget(window);
         } else if (focusedWindow === hwnd && !window.topLevel) {
           focusedWindow =
             previousFocusTarget !== hwnd ? previousFocusTarget : 0;
         }
+
         break;
       }
+
       case "set_visible": {
         viewportPinnedByUser = false;
         const window = getWindow(hwnd);
         window.visible = !!message.value;
+
         if (!window.visible && focusedWindow === hwnd) {
           focusedWindow = focusTarget(window);
         }
+
         break;
       }
+
       case "set_enabled":
         getWindow(hwnd).enabled = !!message.value;
         break;
+
       case "set_title":
         getWindow(hwnd).title = message.title ?? "";
         break;
+
       case "present_surface":
         updateSurfaceCanvas(getWindow(hwnd), unpackPixels(message));
         break;
+
       default:
         break;
     }
@@ -845,18 +901,21 @@ export function attachSogenUiHost(
     canvas.focus();
     const point = toCanvasPoint(event);
     const hit = hitTest(point.x, point.y);
+
     if (!hit || hit.region === "disabled") {
       return;
     }
 
     const window = hit.window;
     const focusWindow = focusTarget(window);
+
     if (focusWindow && focusWindow !== window.hwnd) {
       focusedWindow = focusWindow;
       raiseWindow(focusWindow);
     } else if (!isPromotedChild(window)) {
       focusedWindow = window.hwnd;
     }
+
     raiseWindow(window.hwnd);
 
     if (hit.region === "button") {
@@ -867,25 +926,30 @@ export function attachSogenUiHost(
     if (hit.region === "caption" || hit.region === "frame") {
       if (event.button === 0) {
         viewportPinnedByUser = true;
+
         dragState = {
           hwnd: window.hwnd,
           offsetX: point.x - window.rect.left,
           offsetY: point.y - window.rect.top,
         };
       }
+
       composite();
+
       return;
     }
 
     const client = clientRect(window);
     const localX = point.x - client.left;
     const localY = point.y - client.top;
+
     sendUiEvent(
       window.hwnd,
       event.button === 2 ? WM_RBUTTONDOWN : WM_LBUTTONDOWN,
       event.button === 0 ? MK_LBUTTON : 0,
       packPoint(localX, localY),
     );
+
     composite();
   }
 
@@ -898,6 +962,7 @@ export function attachSogenUiHost(
     }
 
     const hit = hitTest(point.x, point.y);
+
     if (hit && hit.region === "button" && hit.button && event.button === 0) {
       triggerButton(hit.window, hit.button);
       return;
@@ -916,6 +981,7 @@ export function attachSogenUiHost(
     const client = clientRect(target);
     const localX = point.x - client.left;
     const localY = point.y - client.top;
+
     sendUiEvent(
       target.hwnd,
       event.button === 2 ? WM_RBUTTONUP : WM_LBUTTONUP,
@@ -929,22 +995,27 @@ export function attachSogenUiHost(
 
     if (dragState) {
       const window = windows.get(dragState.hwnd);
+
       if (window) {
         const width = window.rect.right - window.rect.left;
         const height = window.rect.bottom - window.rect.top;
+
         window.rect = {
           left: point.x - dragState.offsetX,
           top: point.y - dragState.offsetY,
           right: point.x - dragState.offsetX + width,
           bottom: point.y - dragState.offsetY + height,
         };
+
         composite();
       }
+
       return;
     }
 
     const hit = hitTest(point.x, point.y);
     let nextHover: { hwnd: number; command: CaptionCommand } | null = null;
+
     if (hit && hit.region === "button" && hit.button) {
       nextHover = { hwnd: hit.window.hwnd, command: hit.button.command };
     }
@@ -992,11 +1063,13 @@ export function attachSogenUiHost(
 
     sendUiEvent(focusedWindow, WM_CHAR, event.key.charCodeAt(0), 0);
   });
+
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
   const resizeObserver = new ResizeObserver(() => {
     composite();
   });
+
   resizeObserver.observe(canvas);
 
   worker.addEventListener("message", onWorkerMessage);

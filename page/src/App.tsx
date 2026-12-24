@@ -15,6 +15,7 @@ import "./animation.css";
 function EmulateFile() {
   const { encodedData } = useParams();
   storeEmulateData(encodedData);
+
   return <Navigate to="/playground" replace />;
 }
 

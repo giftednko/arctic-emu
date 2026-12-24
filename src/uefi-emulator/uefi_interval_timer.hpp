@@ -7,9 +7,9 @@
 
 namespace sogen
 {
-    // The interval timer of a PC, an 8254 with three counters: counter 0 ticks on line 0, counter 1 asks for the refresh
-    // of the memory, and counter 2 makes the tone of the speaker, with its gate and its output in a register beside the
-    // keyboard controller.
+    // The interval timer of a PC, an 8254 with three counters: counter 0 ticks on line 0, counter 1 asks for the
+    // refresh of the memory, and counter 2 makes the tone of the speaker, with its gate and its output in a register
+    // beside the keyboard controller.
     class uefi_interval_timer final : public uefi_legacy_device
     {
       public:
@@ -20,6 +20,7 @@ namespace sogen
         std::optional<uint64_t> next_event() const override;
         void service(uint64_t now) override;
         uefi::aml::code namespace_entry() const override;
+
         // The output of counter 0.
         bool holds_line() const;
         void serialize(utils::buffer_serializer& buffer) const override;
@@ -34,6 +35,7 @@ namespace sogen
         struct counter
         {
             uint64_t clock{};
+
             // The control word it was programmed with, without the number of the counter.
             uint8_t control{};
             bool gate{true};
@@ -44,12 +46,15 @@ namespace sogen
             uint32_t count{};
             uint32_t loaded{};
             uint32_t element{};
+
             // The count goes into the counting element with the next clock pulse.
             bool loads{};
             bool counts{};
+
             // The end of the count changes the output; and in the modes 4 and 5 it has changed it, for one clock pulse.
             bool armed{};
             bool strobes{};
+
             // The counting element does not have the count that was written yet.
             bool null_count{true};
 
@@ -65,17 +70,37 @@ namespace sogen
             void keep_count();
             void keep_status();
             void set_gate(bool open);
+
             // Goes on to a later clock pulse, and says how often the output rose on the way.
             uint64_t advance(uint64_t to);
+
             // The clock pulse at which the output changes next, or the count is loaded.
             std::optional<uint64_t> next_change() const;
 
             friend auto fields_of(uefi::archive::is<counter> auto& value)
             {
-                auto& [clock, control, gate, output, count, loaded, element, loads, counts, armed, strobes, null_count, low_written,
-                       writes_high, reads_high, kept_count, kept_status] = value;
-                return std::tie(clock, control, gate, output, count, loaded, element, loads, counts, armed, strobes, null_count,
-                                low_written, writes_high, reads_high, kept_count, kept_status);
+                auto& [clock, control, gate, output, count, loaded, element, loads, counts, armed, strobes, null_count, low_written, writes_high, reads_high, kept_count, kept_status] =
+                    value;
+
+                return std::tie(
+                    clock,
+                    control,
+                    gate,
+                    output,
+                    count,
+                    loaded,
+                    element,
+                    loads,
+                    counts,
+                    armed,
+                    strobes,
+                    null_count,
+                    low_written,
+                    writes_high,
+                    reads_high,
+                    kept_count,
+                    kept_status
+                );
             }
 
           private:

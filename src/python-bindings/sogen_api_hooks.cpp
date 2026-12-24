@@ -9,13 +9,17 @@ namespace sogen::py
     {
         std::string to_lower_ascii(std::string value)
         {
-            std::ranges::transform(value, value.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            std::ranges::transform(value, value.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+
             return value;
         }
 
         api_hook_target parse_api_hook_target(const std::string& key)
         {
             const auto pos = key.find('!');
+
             if (pos == std::string::npos)
             {
                 return {.module = std::nullopt, .name = key};
@@ -34,6 +38,7 @@ namespace sogen::py
             api_hook_signature signature{};
             signature.cc = nb::cast<function_calling_convention>(nb::getattr(callback, "_sogen_api_cc"));
             signature.params = nb::getattr(callback, "_sogen_api_params");
+
             return signature;
         }
 
@@ -47,6 +52,7 @@ namespace sogen::py
             const auto expected = to_lower_ascii(*entry.module_filter);
             const auto name = to_lower_ascii(module.name);
             auto stem = name;
+
             if (const auto dot = stem.rfind('.'); dot != std::string::npos)
             {
                 stem.erase(dot);
@@ -84,9 +90,11 @@ namespace sogen::py
         if (this->remover)
         {
             auto remove_callback = std::move(this->remover);
+
             this->remover = {};
             this->hook = nullptr;
             this->emu = nullptr;
+
             try
             {
                 remove_callback();
@@ -94,6 +102,7 @@ namespace sogen::py
             catch (...)
             {
             }
+
             return;
         }
 
@@ -103,6 +112,7 @@ namespace sogen::py
         }
 
         auto* hook_to_remove = this->hook;
+
         this->hook = nullptr;
 
         try
@@ -139,8 +149,13 @@ namespace sogen::py
     api_hook_registry::api_hook_registry(windows_emulator& emulator)
         : win_emu(&emulator)
     {
-        this->module_load_id = this->win_emu->callbacks.on_module_load.add([this](mapped_module&) { this->refresh_index(); });
-        this->module_unload_id = this->win_emu->callbacks.on_module_unload.add([this](mapped_module&) { this->refresh_index(); });
+        this->module_load_id = this->win_emu->callbacks.on_module_load.add([this](mapped_module&) {
+            this->refresh_index();
+        });
+
+        this->module_unload_id = this->win_emu->callbacks.on_module_unload.add([this](mapped_module&) {
+            this->refresh_index();
+        });
     }
 
     api_hook_registry::~api_hook_registry()
@@ -156,6 +171,7 @@ namespace sogen::py
         {
             entry.hooks.clear();
         }
+
         this->entries.clear();
         this->address_index.clear();
         this->address_hooks.clear();
@@ -180,11 +196,13 @@ namespace sogen::py
         auto target = parse_api_hook_target(key);
         auto signature = read_signature(callback);
         auto& entry = this->entries[key];
+
         entry.module_filter = std::move(target.module);
         entry.name = std::move(target.name);
         entry.callback = std::move(callback);
         entry.cc = signature.cc;
         entry.params = std::move(signature.params);
+
         this->refresh_index();
     }
 
@@ -194,20 +212,24 @@ namespace sogen::py
         const auto count = parameter_count(entry);
         auto& cpu = this->win_emu->active_cpu();
         auto* x64 = dynamic_cast<x86_64_cpu*>(&cpu);
+
         if (!x64)
         {
             for (size_t i = 0; i < count; ++i)
             {
                 params.append(this->win_emu->abi().function_argument(cpu, i));
             }
+
             return params;
         }
 
         const auto cc = is_32bit_code_segment(*x64) ? entry.cc : function_calling_convention::x64_fastcall;
+
         for (const auto value : get_function_arguments(*x64, cc, count))
         {
             params.append(value);
         }
+
         return params;
     }
 
@@ -215,15 +237,19 @@ namespace sogen::py
     {
         auto& cpu = this->win_emu->active_cpu();
         const auto& abi = this->win_emu->abi();
+
         abi.return_value(cpu, call.return_value);
+
         if (auto* x64 = dynamic_cast<x86_64_cpu*>(&cpu))
         {
             auto stack_adjust = static_cast<uint64_t>(sizeof(uint64_t));
+
             if (is_32bit_code_segment(*x64))
             {
                 // Intercepting replaces the callee, so the return has to do the callee's cleanup itself.
                 // A stdcall callee pops its arguments; a cdecl one leaves them to the caller.
                 stack_adjust = sizeof(uint32_t);
+
                 if (entry.cc == function_calling_convention::x86_stdcall)
                 {
                     stack_adjust += sizeof(uint32_t) * parameter_count(entry);
@@ -232,12 +258,14 @@ namespace sogen::py
 
             abi.stack_pointer(cpu, call.stack_pointer + stack_adjust);
         }
+
         abi.instruction_pointer(cpu, call.return_address);
     }
 
     void api_hook_registry::invoke_hook(const api_hook_hit& hit)
     {
         const auto it = this->entries.find(hit.key);
+
         if (it == this->entries.end())
         {
             return;
@@ -245,6 +273,7 @@ namespace sogen::py
 
         auto& entry = it->second;
         auto call = std::make_shared<api_call_info>();
+
         call->module = hit.module_name;
         call->name = hit.export_name;
         call->address = hit.address;
@@ -254,9 +283,11 @@ namespace sogen::py
         nb::gil_scoped_acquire gil{};
 
         const auto params = this->resolve_params(entry);
+
         try
         {
             const auto result = coerce_api_continuation(entry.callback(nb::cast(call), params));
+
             if (result == api_call_continuation::intercept)
             {
                 this->return_from_api(*call, entry);
@@ -284,6 +315,7 @@ namespace sogen::py
         nb::gil_scoped_acquire gil{};
 
         this->address_index.clear();
+
         for (auto& [_, entry] : this->entries)
         {
             entry.hooks.clear();
@@ -304,7 +336,9 @@ namespace sogen::py
     // ones that cannot report every executed instruction. Unchanged addresses keep their hooks.
     void api_hook_registry::sync_address_hooks()
     {
-        std::erase_if(this->address_hooks, [this](const auto& hook) { return !this->address_index.contains(hook.first); });
+        std::erase_if(this->address_hooks, [this](const auto& hook) {
+            return !this->address_index.contains(hook.first);
+        });
 
         for (const auto& [address, _] : this->address_index)
         {
@@ -322,11 +356,16 @@ namespace sogen::py
                 {
                 }
             });
+
             this->address_hooks.emplace(address, hook_handle{this->win_emu->emu(), hook, nb::none()});
         }
     }
 
-    void api_hook_registry::add_entry_for_module(const std::string& key, api_hook_entry& entry, const mapped_module& module)
+    void api_hook_registry::add_entry_for_module(
+        const std::string& key,
+        api_hook_entry& entry,
+        const mapped_module& module
+    )
     {
         if (!matches_module(entry, module))
         {
@@ -344,18 +383,21 @@ namespace sogen::py
                 continue;
             }
 
-            this->address_index[address].push_back(api_hook_hit{
-                .key = key,
-                .module_name = module.name,
-                .export_name = name,
-                .address = address,
-            });
+            this->address_index[address].push_back(
+                api_hook_hit{
+                    .key = key,
+                    .module_name = module.name,
+                    .export_name = name,
+                    .address = address,
+                }
+            );
         }
     }
 
     void api_hook_registry::dispatch_address(const uint64_t address)
     {
         const auto it = this->address_index.find(address);
+
         if (it == this->address_index.end())
         {
             return;
@@ -363,6 +405,7 @@ namespace sogen::py
 
         auto& cpu = this->win_emu->active_cpu();
         uint64_t return_address{};
+
         if (auto* arm64 = dynamic_cast<arm64_cpu*>(&cpu))
         {
             return_address = arm64->reg(arm64_register::lr);
@@ -371,6 +414,7 @@ namespace sogen::py
         {
             auto* x64 = dynamic_cast<x86_64_cpu*>(&cpu);
             const auto pointer_size = (x64 && is_32bit_code_segment(*x64)) ? sizeof(uint32_t) : sizeof(uint64_t);
+
             if (!cpu.try_read_memory(cpu.read_stack_pointer(), &return_address, pointer_size))
             {
                 return;
@@ -378,6 +422,7 @@ namespace sogen::py
         }
 
         auto hits = it->second;
+
         for (auto& hit : hits)
         {
             hit.return_address = return_address;

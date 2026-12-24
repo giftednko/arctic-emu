@@ -10,14 +10,17 @@ namespace sogen::test
         bool connect_to_host_listener(const network::network_mode mode)
         {
             network::tcp_server_socket listener{AF_INET};
+
             if (!listener.bind(network::address{"127.0.0.1", 0}))
             {
                 throw std::runtime_error("Failed to bind host listener");
             }
+
             listener.listen();
 
             const auto factory = network::create_socket_factory(mode);
             const auto socket = factory->create_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+
             return socket->connect(network::address{"127.0.0.1", listener.get_port()});
         }
     }
@@ -37,6 +40,7 @@ namespace sogen::test
     {
         const auto factory = network::create_socket_factory(network::network_mode::offline);
         const auto server = factory->create_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+
         ASSERT_TRUE(server->bind(network::address{"0.0.0.0", 28970}));
         ASSERT_TRUE(server->listen(1));
 
@@ -51,14 +55,17 @@ namespace sogen::test
     {
         const auto factory = network::create_socket_factory(network::network_mode::offline);
         const auto receiver = factory->create_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+
         ASSERT_TRUE(receiver->bind(network::address{"0.0.0.0", 28970}));
 
         const auto sender = factory->create_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         const std::array data{std::byte{1}, std::byte{2}, std::byte{3}};
+
         ASSERT_EQ(sender->sendto(network::address{"127.0.0.1", 28970}, data), static_cast<sent_size>(data.size()));
 
         std::array<std::byte, 8> buffer{};
         network::address source{};
+
         EXPECT_EQ(receiver->recvfrom(source, buffer), static_cast<sent_size>(data.size()));
     }
 
@@ -66,6 +73,7 @@ namespace sogen::test
     {
         const auto factory = network::create_socket_factory(network::network_mode::offline);
         const auto server = factory->create_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+
         ASSERT_TRUE(server->bind(network::address{"127.0.0.1", 0}));
         ASSERT_TRUE(server->listen(1));
 

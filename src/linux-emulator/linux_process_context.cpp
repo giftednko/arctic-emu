@@ -20,6 +20,7 @@ namespace sogen
         uint64_t write_string_to_memory(posix_memory_manager& memory, uint64_t& cursor, const std::string_view str)
         {
             const auto addr = cursor;
+
             memory.write_memory(cursor, str.data(), str.size());
             cursor += str.size();
 
@@ -33,10 +34,17 @@ namespace sogen
 
     }
 
-    void linux_process_context::setup(x86_64_emulator& emu, posix_memory_manager& memory, const linux_mapped_module& exe,
-                                      const std::vector<std::string>& argv_values, const std::vector<std::string>& envp_values,
-                                      std::string process_executable_path, const uint64_t interpreter_base, const uint64_t initial_rip,
-                                      const uint64_t vdso_base)
+    void linux_process_context::setup(
+        x86_64_emulator& emu,
+        posix_memory_manager& memory,
+        const linux_mapped_module& exe,
+        const std::vector<std::string>& argv_values,
+        const std::vector<std::string>& envp_values,
+        std::string process_executable_path,
+        const uint64_t interpreter_base,
+        const uint64_t initial_rip,
+        const uint64_t vdso_base
+    )
     {
         // Store argv/envp for procfs emulation
         this->argv = argv_values;
@@ -56,6 +64,7 @@ namespace sogen
         // brk_base = page-aligned end of last PT_LOAD segment
         {
             uint64_t highest_end = 0;
+
             for (const auto& sec : exe.sections)
             {
                 const auto sec_end = sec.start + sec.length;
@@ -93,6 +102,7 @@ namespace sogen
         // Write argv strings
         std::vector<uint64_t> argv_addrs{};
         argv_addrs.reserve(argv_values.size());
+
         for (const auto& arg : argv_values)
         {
             argv_addrs.push_back(write_string_to_memory(memory, string_cursor, arg));
@@ -101,20 +111,24 @@ namespace sogen
         // Write envp strings
         std::vector<uint64_t> envp_addrs{};
         envp_addrs.reserve(envp_values.size());
+
         for (const auto& env : envp_values)
         {
             envp_addrs.push_back(write_string_to_memory(memory, string_cursor, env));
         }
 
         const auto random_addr = string_cursor;
+
         {
             std::array<uint8_t, 16> random_bytes{};
             uint32_t byte_index = 0;
+
             for (auto& byte : random_bytes)
             {
                 byte = static_cast<uint8_t>((byte_index * 73U + 0xABU) & 0xFFU);
                 ++byte_index;
             }
+
             memory.write_memory(string_cursor, random_bytes.data(), random_bytes.size());
             string_cursor += random_bytes.size();
         }
@@ -137,6 +151,7 @@ namespace sogen
 
         // Calculate the number of entries we need:
         const auto argc = argv_values.size();
+
         // Total entries: argc(1) + argv_ptrs(argc) + null(1) + envp_ptrs(envp.size()) + null(1) + auxv entries
         // Each auxv entry is 2 uint64_t values
 
@@ -155,10 +170,12 @@ namespace sogen
         this->auxv.push_back({.type = AT_RANDOM, .value = random_addr});
         this->auxv.push_back({.type = AT_PLATFORM, .value = platform_addr});
         this->auxv.push_back({.type = AT_CLKTCK, .value = 100});
+
         if (vdso_base != 0)
         {
             this->auxv.push_back({.type = AT_SYSINFO_EHDR, .value = vdso_base});
         }
+
         this->auxv.push_back({.type = AT_NULL, .value = 0});
 
         // Total stack frame size (in uint64_t units):
@@ -236,7 +253,9 @@ namespace sogen
 
         constexpr uint64_t INITIAL_TLS_REGION = 0x7ffff7ff8000; // Base of the TLS allocation region
         constexpr size_t MIN_TLS_REGION_SIZE = 0x6000;          // 24KB minimum (6 pages)
-        constexpr size_t TCB_SIZE = 0xA00; // 2560 bytes for TCB + struct pthread (glibc's struct pthread is ~0x900 bytes)
+
+        constexpr size_t TCB_SIZE =
+            0xA00; // 2560 bytes for TCB + struct pthread (glibc's struct pthread is ~0x900 bytes)
 
         // Determine TLS data size from the executable's PT_TLS segment
         const auto tls_mem_size = exe.tls_mem_size;
@@ -249,7 +268,10 @@ namespace sogen
         // All page-aligned for the allocation.
         const auto aligned_tls_size = align_up(tls_mem_size, tls_alignment);
         const auto total_tls_needed = aligned_tls_size + TCB_SIZE;
-        const auto tls_region_size = page_align_up(std::max(total_tls_needed, static_cast<uint64_t>(MIN_TLS_REGION_SIZE)));
+
+        const auto tls_region_size = page_align_up(
+            std::max(total_tls_needed, static_cast<uint64_t>(MIN_TLS_REGION_SIZE))
+        );
 
         // Position the allocation so that the TCB falls at a known address.
         // We allocate from INITIAL_TLS_REGION and compute the TCB position within it.
@@ -355,6 +377,7 @@ namespace sogen
     void linux_process_context::serialize(utils::buffer_serializer& buffer) const
     {
         this->fds.serialize(buffer);
+
         buffer.write(this->brk_base);
         buffer.write(this->brk_current);
         buffer.write_map(this->threads);
@@ -382,7 +405,9 @@ namespace sogen
         auto new_brk_base = buffer.read<uint64_t>();
         auto new_brk_current = buffer.read<uint64_t>();
         auto new_threads = buffer.read_map<std::map<uint32_t, linux_thread>>();
+
         const auto active_tid = buffer.read<uint32_t>();
+
         auto new_pid = buffer.read<uint32_t>();
         auto new_ppid = buffer.read<uint32_t>();
         auto new_uid = buffer.read<uint32_t>();
@@ -390,7 +415,9 @@ namespace sogen
         auto new_euid = buffer.read<uint32_t>();
         auto new_egid = buffer.read<uint32_t>();
         std::optional<int> new_exit_status{};
+
         buffer.read_optional(new_exit_status);
+
         auto new_current_working_directory = buffer.read<std::string>();
         auto new_executable_path = buffer.read<std::string>();
         auto new_next_tid = buffer.read<uint32_t>();
@@ -403,10 +430,12 @@ namespace sogen
         this->brk_current = new_brk_current;
         this->threads = std::move(new_threads);
         this->active_thread = nullptr;
+
         if (active_tid != 0)
         {
             this->active_thread = &this->threads.at(active_tid);
         }
+
         this->pid = new_pid;
         this->ppid = new_ppid;
         this->uid = new_uid;

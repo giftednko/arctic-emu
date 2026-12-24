@@ -8,7 +8,12 @@ namespace sogen
 {
     namespace syscalls
     {
-        NTSTATUS handle_NtSetEvent(const syscall_context& c, uint64_t event_handle, emulator_object<LONG> previous_state);
+        NTSTATUS handle_NtSetEvent(
+            const syscall_context& c,
+            uint64_t event_handle,
+            emulator_object<LONG> previous_state
+        );
+
         NTSTATUS handle_NtClearEvent(const syscall_context& c, handle event_handle);
     }
 
@@ -21,9 +26,14 @@ namespace sogen
                 return utils::path_key{key.hive.get() / key.path.get()}.get();
             }
 
-            bool is_watched(const std::filesystem::path& watched_path, const bool watch_tree, const std::filesystem::path& changed_path)
+            bool is_watched(
+                const std::filesystem::path& watched_path,
+                const bool watch_tree,
+                const std::filesystem::path& changed_path
+            )
             {
                 auto changed_component = changed_path.begin();
+
                 for (const auto& watched_component : watched_path)
                 {
                     if (changed_component == changed_path.end() || *changed_component != watched_component)
@@ -46,6 +56,7 @@ namespace sogen
             bool is_writable_memory(const syscall_context& c, const uint64_t address, const size_t size)
             {
                 const auto end = address + size;
+
                 if (address == 0 || end < address)
                 {
                     return false;
@@ -54,6 +65,7 @@ namespace sogen
                 for (auto current = address; current < end;)
                 {
                     const auto region = c.win_emu.memory.get_region_info(current);
+
                     if (!region.is_committed || !is_writable(region.permissions.common))
                     {
                         return false;
@@ -69,17 +81,24 @@ namespace sogen
             void write_io_status(const syscall_context& c, const uint64_t io_status_block, const NTSTATUS status)
             {
                 const auto status32 = static_cast<uint32_t>(status);
+
                 if (c.proc.is_wow64_process)
                 {
                     const IO_STATUS_BLOCK<EmulatorTraits<Emu32>> block{.Status = status32, .Information = 0};
                     c.win_emu.memory.try_write_memory(io_status_block, &block, sizeof(block));
+
                     return;
                 }
 
                 constexpr EmulatorTraits<Emu64>::ULONG_PTR information = 0;
+
                 c.win_emu.memory.try_write_memory(io_status_block, &status32, sizeof(status32));
-                c.win_emu.memory.try_write_memory(io_status_block + offsetof(IO_STATUS_BLOCK<EmulatorTraits<Emu64>>, Information),
-                                                  &information, sizeof(information));
+
+                c.win_emu.memory.try_write_memory(
+                    io_status_block + offsetof(IO_STATUS_BLOCK<EmulatorTraits<Emu64>>, Information),
+                    &information,
+                    sizeof(information)
+                );
             }
 
             void release(const syscall_context& c, registry_notify_request& request)
@@ -124,6 +143,7 @@ namespace sogen
                 }
 
                 const auto* thread = c.proc.find_thread_by_id(request.thread_id);
+
                 return !thread || thread->ended_waits != request.thread_ended_waits;
             }
 
@@ -136,6 +156,7 @@ namespace sogen
                     }
 
                     release(c, request);
+
                     return true;
                 });
             }
@@ -155,12 +176,15 @@ namespace sogen
                 for (auto& key : c.proc.registry_keys | std::views::values)
                 {
                     auto& block = key.notify_block;
-                    if (!block || (block->filter & filter) == 0 || !is_watched(get_key_path(key), block->watch_tree, changed_path))
+
+                    if (!block || (block->filter & filter) == 0
+                        || !is_watched(get_key_path(key), block->watch_tree, changed_path))
                     {
                         continue;
                     }
 
                     drop_abandoned_requests(c, *block);
+
                     if (block->requests.empty())
                     {
                         block->change_pending = true;
@@ -175,8 +199,9 @@ namespace sogen
 
         bool has_watchers(const syscall_context& c)
         {
-            return std::ranges::any_of(c.proc.registry_keys | std::views::values,
-                                       [](const registry_key& key) { return key.notify_block.has_value(); });
+            return std::ranges::any_of(c.proc.registry_keys | std::views::values, [](const registry_key& key) {
+                return key.notify_block.has_value();
+            });
         }
 
         bool write_pending_status(const syscall_context& c, const uint64_t io_status_block)
@@ -187,11 +212,17 @@ namespace sogen
             }
 
             write_io_status(c, io_status_block, STATUS_PENDING);
+
             return true;
         }
 
-        NTSTATUS watch(const syscall_context& c, registry_key& key, registry_notify_request request, const ULONG filter,
-                       const bool watch_tree)
+        NTSTATUS watch(
+            const syscall_context& c,
+            registry_key& key,
+            registry_notify_request request,
+            const ULONG filter,
+            const bool watch_tree
+        )
         {
             if (request.event)
             {
@@ -217,10 +248,12 @@ namespace sogen
             {
                 key.notify_block->change_pending = false;
                 complete(c, request, STATUS_NOTIFY_ENUM_DIR);
+
                 return request.synchronous ? STATUS_NOTIFY_ENUM_DIR : STATUS_SUCCESS;
             }
 
             key.notify_block->requests.push_back(request);
+
             return STATUS_PENDING;
         }
 
@@ -229,10 +262,16 @@ namespace sogen
             report_change(c, get_key_path(key), reg_notify_change_last_set);
         }
 
-        void set_value(const syscall_context& c, const registry_key& key, std::string name, const ULONG type,
-                       const std::span<const std::byte> data)
+        void set_value(
+            const syscall_context& c,
+            const registry_key& key,
+            std::string name,
+            const ULONG type,
+            const std::span<const std::byte> data
+        )
         {
             auto reports_change = has_watchers(c);
+
             if (reports_change)
             {
                 const auto previous = c.win_emu.registry.get_value(key, name);
@@ -240,6 +279,7 @@ namespace sogen
             }
 
             c.win_emu.registry.set_value(key, std::move(name), type, data);
+
             if (reports_change)
             {
                 report_value_change(c, key);

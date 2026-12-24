@@ -31,6 +31,7 @@ void main() {
         ..createSync(recursive: true)
         ..writeAsStringSync(content);
     }
+
     Directory(p.join(base.path, 'root', 'filesys')).createSync(recursive: true);
     Directory(p.join(base.path, 'root', 'registry')).createSync(recursive: true);
     File(p.join(base.path, 'root', 'manifest.json')).writeAsStringSync(jsonEncode(installed));
@@ -41,13 +42,17 @@ void main() {
   /// Serves [manifests] one after the other, the last one from then on, and the blobs of [blobs].
   MockClient sogenDev(List<Map<String, Object>> manifests, Map<String, String> blobs, List<String> requests) {
     var served = 0;
+
     return MockClient((request) async {
       requests.add(request.url.path);
+
       if (request.url.path == EmulationRoot.manifestUrl.path) {
         final current = manifests[served < manifests.length ? served++ : manifests.length - 1];
         return http.Response(jsonEncode(current), 200);
       }
+
       final content = blobs[p.posix.basename(request.url.path)];
+
       return content == null ? http.Response('', 404) : http.Response.bytes(gzip.encode(utf8.encode(content)), 200);
     });
   }
@@ -66,6 +71,7 @@ void main() {
     const kept = {'filesys/kept.dll': 'kept', 'registry/moved': 'moved'};
     install(manifest('old', {...kept, 'registry/SOFTWARE': 'old hive'}), {...kept, 'registry/SOFTWARE': 'old hive'});
     final requests = <String>[];
+
     final published = manifest(
       'new',
       {'filesys/kept.dll': 'kept', 'filesys/elsewhere/moved': 'moved', 'registry/SOFTWARE': 'new hive'},
@@ -73,6 +79,7 @@ void main() {
     );
 
     final client = sogenDev([published], blobsOf(['new hive']), requests);
+
     await root.update(
       (await root.findUpdate(appCommit: 'app', client: client))!,
       onProgress: (_) {},
@@ -97,6 +104,7 @@ void main() {
     final latest = manifest('latest', {'registry/SOFTWARE': 'latest hive'});
 
     final client = sogenDev([replaced, latest], blobsOf(['latest hive']), requests);
+
     await root.update(
       (await root.findUpdate(appCommit: 'app', client: client))!,
       onProgress: (_) {},
@@ -133,6 +141,7 @@ void main() {
       blobsOf(['']),
       [],
     );
+
     await root.update(
       (await root.findUpdate(appCommit: 'app', client: client))!,
       onProgress: progress.add,
@@ -156,8 +165,10 @@ void main() {
           for (final path in files) {'path': path, 'sha256': hash(''), 'size': 0},
         ],
       });
+
       expect(() => RootManifest.parse(text), throwsFormatException, reason: '$files');
     }
+
     final collision = jsonEncode({
       'version': 'v',
       'directories': ['filesys/x'],
@@ -165,6 +176,7 @@ void main() {
         {'path': 'filesys/x', 'sha256': hash(''), 'size': 0},
       ],
     });
+
     expect(() => RootManifest.parse(collision), throwsFormatException);
   });
 
@@ -177,6 +189,7 @@ void main() {
           {'path': path, 'sha256': hash(''), 'size': 0},
         ],
       });
+
       expect(() => RootManifest.parse(text), throwsFormatException, reason: path);
     }
   });

@@ -31,6 +31,7 @@ namespace sogen::gdb_stub
         }
 
         auto packet = std::move(this->packets_.front());
+
         this->packets_.pop();
 
         return packet;
@@ -49,6 +50,7 @@ namespace sogen::gdb_stub
             trim_data_stream_start(this->stream_);
 
             const auto end = this->stream_.find_first_of('#');
+
             if (end == std::string::npos)
             {
                 break;
@@ -62,6 +64,7 @@ namespace sogen::gdb_stub
             }
 
             auto packet = this->stream_.substr(0, packet_size);
+
             this->stream_.erase(0, packet_size);
 
             this->enqueue_packet(std::move(packet));

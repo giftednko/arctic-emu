@@ -7,8 +7,8 @@
 
 namespace sogen
 {
-    // A drive for DVDs at the end of a link, with one in it: it takes its commands in packets (Multi-Media Commands - 6), reads blocks
-    // of 2048 bytes, and has a tray a system locks and opens.
+    // A drive for DVDs at the end of a link, with one in it: it takes its commands in packets (Multi-Media Commands -
+    // 6), reads blocks of 2048 bytes, and has a tray a system locks and opens.
     class cd_drive : public ata_device
     {
       public:
@@ -42,14 +42,17 @@ namespace sogen
         struct packet_command;
 
         std::function<const uefi::virtual_disk*()> medium_;
+
         std::string serial_number_;
         disk_notes notes_;
 
         problem last_problem_{};
         bool tray_is_open_{};
         bool is_locked_{};
+
         // The next command that needs the medium is told that it may be another one.
         bool medium_has_changed_{};
+
         // What has happened to the medium since somebody asked.
         uint8_t event_{};
 
@@ -59,6 +62,7 @@ namespace sogen
         void forget_settings() override;
 
         static const packet_command* find_packet_command(uint8_t code);
+
         const uefi::virtual_disk* medium() const;
         uint32_t blocks() const;
 

@@ -1,4 +1,5 @@
 #pragma once
+
 #include "../io_device.hpp"
 
 namespace sogen

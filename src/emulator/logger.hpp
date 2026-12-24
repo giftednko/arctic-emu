@@ -1,4 +1,5 @@
 #pragma once
+
 #include "generic_logger.hpp"
 
 #include <utils/function.hpp>
@@ -38,8 +39,9 @@ namespace sogen
         void success(const char* message, ...) const FORMAT_ATTRIBUTE(2, 3);
         void log(const char* message, ...) const FORMAT_ATTRIBUTE(2, 3);
 
-        // Returns once every line printed before the call has reached stdout. Redirected output is written by a host thread,
-        // so code that writes to stdout directly flushes the logger first to keep its output in order with the log's.
+        // Returns once every line printed before the call has reached stdout. Redirected output is written by a host
+        // thread, so code that writes to stdout directly flushes the logger first to keep its output in order with the
+        // log's.
         void flush() const;
 
         // Prints the line Format(record, out) appends to out. Output redirected to a file or pipe formats it on its
@@ -85,14 +87,22 @@ namespace sogen
 #ifdef _WIN32
         UINT old_cp{};
 #endif
+
         bool disable_output_{false};
         bool silent_{false};
         bool terminal_{true};
         sink sink_{};
         mutable std::mutex print_mutex_{};
         mutable std::unique_ptr<queued_file_writer> redirected_output_{};
+
         void print_message(color c, std::string_view message, bool force = false) const;
-        void print_deferred_record(color c, void (*format)(const void* record, std::string& out), const void* record, size_t size);
+
+        void print_deferred_record(
+            color c,
+            void (*format)(const void* record, std::string& out),
+            const void* record,
+            size_t size
+        );
 
         template <auto Format, typename Record>
         static void format_record(const void* bytes, std::string& out)

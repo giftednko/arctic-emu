@@ -62,8 +62,9 @@ namespace sogen
         template <typename Predicate>
         bool any_open(Predicate predicate) const
         {
-            return std::ranges::any_of(this->entries_,
-                                       [&](const auto& entry) { return entry.second.open && predicate(entry.second.resource); });
+            return std::ranges::any_of(this->entries_, [&](const auto& entry) {
+                return entry.second.open && predicate(entry.second.resource);
+            });
         }
 
         const T* find_queued(const std::uint32_t handle) const
@@ -88,9 +89,11 @@ namespace sogen
         std::size_t close_if(memory_manager& memory, Predicate predicate)
         {
             std::size_t count = 0;
+
             for (auto it = this->entries_.begin(); it != this->entries_.end();)
             {
                 const auto current = it++;
+
                 if (current->second.open && predicate(current->first, current->second.resource))
                 {
                     current->second.open = false;
@@ -98,12 +101,14 @@ namespace sogen
                     ++count;
                 }
             }
+
             return count;
         }
 
         bool close(memory_manager& memory, const std::uint32_t handle)
         {
             const auto it = this->entries_.find(handle);
+
             if (it == this->entries_.end() || !it->second.open)
             {
                 return false;
@@ -111,6 +116,7 @@ namespace sogen
 
             it->second.open = false;
             this->remove_if_unused(memory, it);
+
             return true;
         }
 

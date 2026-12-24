@@ -31,6 +31,7 @@ namespace sogen
     {
         const auto flags = static_cast<int>(get_linux_syscall_argument(c.emu, 3));
         const auto fd = static_cast<int>(get_linux_syscall_argument(c.emu, 4));
+
         const posix_map_request request{
             .address = get_linux_syscall_argument(c.emu, 0),
             .length = get_linux_syscall_argument(c.emu, 1),
@@ -43,6 +44,7 @@ namespace sogen
         const auto result = posix_mmap(c.emu_ref.memory, c.proc.fds, request, posix_errno::enomem);
         const auto* address = std::get_if<uint64_t>(&result);
         const auto* file = request.fd ? c.proc.fds.get(*request.fd) : nullptr;
+
         if (address && file && !file->host_path.empty() && (request.protection & POSIX_PROT_EXEC))
         {
             c.emu_ref.mod_manager.record_runtime_module_mapping(file->host_path, *address, request.offset);
@@ -56,6 +58,7 @@ namespace sogen
         const auto addr = get_linux_syscall_argument(c.emu, 0);
         const auto length = get_linux_syscall_argument(c.emu, 1);
         const auto prot = get_linux_syscall_argument(c.emu, 2);
+
         write_linux_syscall_result(c, posix_mprotect(c.emu_ref.memory, addr, length, prot, posix_errno::enomem));
     }
 
@@ -63,6 +66,7 @@ namespace sogen
     {
         const auto addr = get_linux_syscall_argument(c.emu, 0);
         const auto length = get_linux_syscall_argument(c.emu, 1);
+
         write_linux_syscall_result(c, posix_munmap(c.emu_ref.memory, addr, length));
     }
 
@@ -112,6 +116,7 @@ namespace sogen
         const auto old_size = static_cast<size_t>(get_linux_syscall_argument(c.emu, 1));
         const auto new_size = static_cast<size_t>(get_linux_syscall_argument(c.emu, 2));
         const auto flags = static_cast<int>(get_linux_syscall_argument(c.emu, 3));
+
         // new_address is arg 4 (only used with MREMAP_FIXED)
 
         constexpr int MREMAP_MAYMOVE = 1;
@@ -132,7 +137,9 @@ namespace sogen
             {
                 c.emu_ref.memory.release_memory(old_address + aligned_new_size, aligned_old_size - aligned_new_size);
             }
+
             write_linux_syscall_result(c, static_cast<int64_t>(old_address));
+
             return;
         }
 
@@ -157,6 +164,7 @@ namespace sogen
 
         // Move: allocate new region, copy data, release old
         const auto new_base = c.emu_ref.memory.allocate_memory(aligned_new_size, memory_permission::read_write);
+
         if (!new_base)
         {
             write_linux_syscall_result(c, -LINUX_ENOMEM);

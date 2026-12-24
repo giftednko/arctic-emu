@@ -10,8 +10,16 @@
 // EFI_DNS4_PROTOCOL (UEFI 2.10, 29.3).
 namespace sogen::uefi::dns
 {
-    constexpr std::array<std::string_view, 8> names{"GetModeData",   "Configure",      "HostNameToIp", "IpToHostName",
-                                                    "GeneralLookUp", "UpdateDnsCache", "Poll",         "Cancel"};
+    constexpr std::array<std::string_view, 8> names{
+        "GetModeData",
+        "Configure",
+        "HostNameToIp",
+        "IpToHostName",
+        "GeneralLookUp",
+        "UpdateDnsCache",
+        "Poll",
+        "Cancel",
+    };
 
     struct config
     {

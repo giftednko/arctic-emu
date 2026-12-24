@@ -52,8 +52,10 @@ namespace sogen
         uint32_t allocate_receive_right()
         {
             const auto name = this->next_name_;
+
             this->next_name_ += NAME_INDEX_STEP;
             this->ports_[name] = {.object = mach_port_object::user, .has_receive_right = true};
+
             return name;
         }
 
@@ -69,8 +71,10 @@ namespace sogen
             }
 
             const auto name = this->next_name_;
+
             this->next_name_ += NAME_INDEX_STEP;
             this->ports_[name] = {.object = object, .object_id = object_id, .has_send_right = true};
+
             return name;
         }
 
@@ -88,6 +92,7 @@ namespace sogen
         bool register_ports(const std::span<const uint32_t, REGISTERED_PORT_COUNT> names)
         {
             std::array<std::optional<registered_port>, REGISTERED_PORT_COUNT> registered{};
+
             for (size_t i = 0; i < names.size(); ++i)
             {
                 if (names[i] == 0)
@@ -96,6 +101,7 @@ namespace sogen
                 }
 
                 const auto* entry = this->find(names[i]);
+
                 if (entry == nullptr)
                 {
                     return false;
@@ -105,12 +111,14 @@ namespace sogen
             }
 
             this->registered_ = registered;
+
             return true;
         }
 
         std::array<uint32_t, REGISTERED_PORT_COUNT> lookup_registered_ports()
         {
             std::array<uint32_t, REGISTERED_PORT_COUNT> names{};
+
             for (size_t i = 0; i < names.size(); ++i)
             {
                 if (const auto& port = this->registered_.at(i))
@@ -127,6 +135,7 @@ namespace sogen
         {
             macos_mach_ports ports{};
             ports.registered_ = this->registered_;
+
             return ports;
         }
 

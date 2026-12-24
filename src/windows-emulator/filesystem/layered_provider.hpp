@@ -9,7 +9,8 @@
 namespace sogen
 {
 
-    // Serializes the processes that share one upper. Each holder sees the others' finished changes once it holds the lock.
+    // Serializes the processes that share one upper. Each holder sees the others' finished changes once it holds the
+    // lock.
     class layer_lock
     {
       public:
@@ -44,8 +45,8 @@ namespace sogen
 #endif
     };
 
-    // An append-only log shared by every process that uses the upper. Appends happen under the layer lock; readers pick up
-    // what other processes appended since their last read.
+    // An append-only log shared by every process that uses the upper. Appends happen under the layer lock; readers pick
+    // up what other processes appended since their last read.
     class layer_journal
     {
       public:
@@ -53,6 +54,7 @@ namespace sogen
 
         // Reads the whole journal and cuts off a record a crash left unfinished. Only call it under the layer lock.
         void load();
+
         // Fails when the new records cannot be read; a writer must not change the layer then.
         bool refresh();
 
@@ -84,13 +86,15 @@ namespace sogen
     //
     // Deleting a lower entry and re-creating a deleted lower directory are recorded in a journal that lives beside the
     // upper tree, so no marker file can collide with a guest file name. A journal record is made durable before the
-    // change it describes becomes visible, so a crash leaves a state that some prefix of the operations would have left.
+    // change it describes becomes visible, so a crash leaves a state that some prefix of the operations would have
+    // left.
     //
-    // Renaming a file that only the lower has is a copy followed by hiding the old name, so a crash in between leaves both
-    // names, never neither. It cannot replace an existing destination yet and reports STATUS_OBJECT_NAME_COLLISION.
+    // Renaming a file that only the lower has is a copy followed by hiding the old name, so a crash in between leaves
+    // both names, never neither. It cannot replace an existing destination yet and reports
+    // STATUS_OBJECT_NAME_COLLISION.
     //
-    // The state directory must be on the same filesystem as the upper directory, which the constructor verifies, because
-    // copies are staged there and published by rename.
+    // The state directory must be on the same filesystem as the upper directory, which the constructor verifies,
+    // because copies are staged there and published by rename.
     //
     // A handle opened on a lower file follows the path until it copies up. Removing, renaming or creating that path
     // invalidates the handle, so a later write through it fails instead of resurrecting the old name or modifying an
@@ -98,16 +102,19 @@ namespace sogen
     // change, and a change whose invalidation cannot be journaled is not made.
     //
     // Several processes may use the same upper and state directory. Every change to the layer runs under a lock file in
-    // the state directory and starts from the journal as the other processes left it. A handle that read the lower before
-    // another process copied the file up keeps reading the lower until it writes.
+    // the state directory and starts from the journal as the other processes left it. A handle that read the lower
+    // before another process copied the file up keeps reading the lower until it writes.
     //
     // Renaming a directory that has lower content is not supported yet and reports STATUS_NOT_SAME_DEVICE, which makes
     // callers fall back to copying it.
     class layered_provider final : public mount_provider
     {
       public:
-        layered_provider(std::unique_ptr<mount_provider> lower, std::filesystem::path upper_directory,
-                         const std::filesystem::path& state_directory);
+        layered_provider(
+            std::unique_ptr<mount_provider> lower,
+            std::filesystem::path upper_directory,
+            const std::filesystem::path& state_directory
+        );
 
         std::optional<struct compat_stat> stat(const windows_path& path) const override;
         std::vector<directory_entry> list(const windows_path& path) const override;

@@ -67,6 +67,7 @@ export function ItemList(props: ItemListProps) {
           const nameInput = e.currentTarget.elements.namedItem(
             "name",
           ) as HTMLInputElement;
+
           const newItem = nameInput.value;
           nameInput.value = "";
 

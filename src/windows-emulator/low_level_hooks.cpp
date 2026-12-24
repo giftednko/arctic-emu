@@ -11,9 +11,11 @@ namespace sogen
     namespace
     {
         constexpr int k_hc_action = 0;
+
         constexpr uint32_t k_fn_hk_in_lp_kbdll_hook_struct_callback_id = 0x2D;
         constexpr uint32_t k_fn_hk_in_lp_msll_hook_struct_callback_id = 0x2E;
         constexpr uint32_t k_fn_hk_in_lp_msg_callback_id = 0x2F;
+
         constexpr size_t k_client_pfn_dispatch_hook_index = 19;
         constexpr size_t k_client_info_offset = offsetof(TEB64, Win32ClientInfo);
         constexpr size_t k_client_info_phk_current_index = 6;
@@ -79,7 +81,9 @@ namespace sogen
         uint64_t client_dispatch_hook(const syscall_context& c, const bool ansi = false)
         {
             (void)win32k_userconnect::try_bootstrap_client_pfn_arrays_from_ntdll(c.win_emu);
+
             const auto server_info = c.proc.user_handles.get_server_info().read();
+
             return ansi ? server_info.apfnClientA[k_client_pfn_dispatch_hook_index]
                         : server_info.apfnClientW[k_client_pfn_dispatch_hook_index];
         }
@@ -89,8 +93,13 @@ namespace sogen
             return static_cast<UINT>(code & 0xFFFF) | (static_cast<UINT>(hook.id) << 16);
         }
 
-        fn_hk_in_lp_msg_message make_message_hook_args(const syscall_context& c, const user_thread_hook& hook, const int code,
-                                                       const wparam w_param, const msg& message)
+        fn_hk_in_lp_msg_message make_message_hook_args(
+            const syscall_context& c,
+            const user_thread_hook& hook,
+            const int code,
+            const wparam w_param,
+            const msg& message
+        )
         {
             return fn_hk_in_lp_msg_message{
                 .code = hook_callback_code(hook, code),
@@ -113,24 +122,28 @@ namespace sogen
         {
             const auto l_param = event.lParam;
             DWORD flags = event.injected ? k_llkhf_injected : 0;
+
             if ((l_param & (1ull << 24)) != 0)
             {
                 flags |= k_llkhf_extended;
             }
+
             if ((l_param & (1ull << 29)) != 0)
             {
                 flags |= k_llkhf_altdown;
             }
+
             if (event.message == WM_KEYUP || event.message == WM_SYSKEYUP)
             {
                 flags |= k_llkhf_up;
             }
 
             const auto virtual_key = static_cast<DWORD>(event.wParam & 0xFF);
+
             return kbdll_hook_struct{
                 .vkCode = side_virtual_key(virtual_key, l_param),
-                .scanCode =
-                    virtual_key == VK_PACKET ? static_cast<DWORD>(event.injected_character) : static_cast<DWORD>((l_param >> 16) & 0xFF),
+                .scanCode = virtual_key == VK_PACKET ? static_cast<DWORD>(event.injected_character)
+                                                     : static_cast<DWORD>((l_param >> 16) & 0xFF),
                 .flags = flags,
                 .time = input.time,
                 .dwExtraInfo = event.extra_info,
@@ -141,8 +154,9 @@ namespace sogen
         {
             DWORD mouse_data = 0;
             const auto message = event.message;
-            if (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL || message == WM_XBUTTONDOWN || message == WM_XBUTTONUP ||
-                message == WM_XBUTTONDBLCLK)
+
+            if (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL || message == WM_XBUTTONDOWN
+                || message == WM_XBUTTONUP || message == WM_XBUTTONDBLCLK)
             {
                 mouse_data = static_cast<DWORD>(event.wParam & 0xFFFF0000);
             }
@@ -160,6 +174,7 @@ namespace sogen
     bool dispatch_low_level_hook(const syscall_context& c, const callback_id completion_id)
     {
         const auto hook = c.win_emu.begin_low_level_hook(c.thread());
+
         if (!hook)
         {
             return false;
@@ -171,6 +186,7 @@ namespace sogen
         const auto dispatch = client_dispatch_hook(c);
 
         enter_low_level_hook(c, entry);
+
         if (entry.id == k_wh_keyboard_ll)
         {
             const fn_hk_in_ll_hook_message<kbdll_hook_struct> args{
@@ -180,6 +196,7 @@ namespace sogen
                 .dispatch = dispatch,
                 .hook_data = make_keyboard_hook_data(input, event),
             };
+
             dispatch_user_callback(c, completion_id, k_fn_hk_in_lp_kbdll_hook_struct_callback_id, args);
         }
         else
@@ -191,6 +208,7 @@ namespace sogen
                 .dispatch = dispatch,
                 .hook_data = make_mouse_hook_data(input, event),
             };
+
             dispatch_user_callback(c, completion_id, k_fn_hk_in_lp_msll_hook_struct_callback_id, args);
         }
 
@@ -207,17 +225,25 @@ namespace sogen
     {
         auto& thread = c.thread();
         const auto& teb = *thread.teb64;
-        const auto current = teb.field<uint64_t>(k_client_info_offset + k_client_info_phk_current_index * sizeof(uint64_t));
-        const auto word = teb.field<uint32_t>(k_client_info_offset + k_client_info_hook_current_index * sizeof(uint64_t));
 
-        thread.running_hooks.push_back(running_hook{
-            .handle = hook.handle,
-            .previous_current = current.read(),
-            .previous_word = word.read(),
-        });
+        const auto current = teb.field<uint64_t>(
+            k_client_info_offset + k_client_info_phk_current_index * sizeof(uint64_t)
+        );
 
-        // user32's CallNextHookEx only enters the kernel while phkCurrent, the next valid hook, is set, and takes the hook
-        // type (high word) and the ANSI flag (low word) of the running hook from dwHookCurrent.
+        const auto word = teb.field<uint32_t>(
+            k_client_info_offset + k_client_info_hook_current_index * sizeof(uint64_t)
+        );
+
+        thread.running_hooks.push_back(
+            running_hook{
+                .handle = hook.handle,
+                .previous_current = current.read(),
+                .previous_word = word.read(),
+            }
+        );
+
+        // user32's CallNextHookEx only enters the kernel while phkCurrent, the next valid hook, is set, and takes the
+        // hook type (high word) and the ANSI flag (low word) of the running hook from dwHookCurrent.
         const auto* next = thread.next_older_hook(hook);
         current.write(next ? next->handle : 0);
         word.write((static_cast<uint32_t>(hook.id) << 16) | (hook.ansi ? 1u : 0u));
@@ -227,14 +253,22 @@ namespace sogen
     {
         auto& thread = c.thread();
         const auto& teb = *thread.teb64;
-        const auto current = teb.field<uint64_t>(k_client_info_offset + k_client_info_phk_current_index * sizeof(uint64_t));
-        const auto word = teb.field<uint32_t>(k_client_info_offset + k_client_info_hook_current_index * sizeof(uint64_t));
 
-        thread.running_hooks.push_back(running_hook{
-            .handle = hook.handle,
-            .previous_current = current.read(),
-            .previous_word = word.read(),
-        });
+        const auto current = teb.field<uint64_t>(
+            k_client_info_offset + k_client_info_phk_current_index * sizeof(uint64_t)
+        );
+
+        const auto word = teb.field<uint32_t>(
+            k_client_info_offset + k_client_info_hook_current_index * sizeof(uint64_t)
+        );
+
+        thread.running_hooks.push_back(
+            running_hook{
+                .handle = hook.handle,
+                .previous_current = current.read(),
+                .previous_word = word.read(),
+            }
+        );
 
         word.write(static_cast<uint32_t>(hook.id) << 16);
     }
@@ -244,17 +278,27 @@ namespace sogen
         auto& thread = c.thread();
         const auto& teb = *thread.teb64;
         const auto entry = thread.running_hooks.back();
+
         thread.running_hooks.pop_back();
         thread.erase_destroyed_hook(entry.handle);
 
-        teb.field<uint64_t>(k_client_info_offset + k_client_info_phk_current_index * sizeof(uint64_t)).write(entry.previous_current);
-        teb.field<uint32_t>(k_client_info_offset + k_client_info_hook_current_index * sizeof(uint64_t)).write(entry.previous_word);
+        teb.field<uint64_t>(k_client_info_offset + k_client_info_phk_current_index * sizeof(uint64_t))
+            .write(entry.previous_current);
+
+        teb.field<uint32_t>(k_client_info_offset + k_client_info_hook_current_index * sizeof(uint64_t))
+            .write(entry.previous_word);
     }
 
-    bool dispatch_get_message_hook(const syscall_context& c, const callback_id completion_id, const msg& message, const UINT remove_flags)
+    bool dispatch_get_message_hook(
+        const syscall_context& c,
+        const callback_id completion_id,
+        const msg& message,
+        const UINT remove_flags
+    )
     {
         auto& thread = c.thread();
         const auto* hook = thread.newest_hook(k_wh_getmessage);
+
         if (!hook || runs_get_message_hook(thread))
         {
             return false;
@@ -266,6 +310,7 @@ namespace sogen
         state.message = message;
         enter_hook(c, *hook);
         dispatch_user_callback(c, completion_id, k_fn_hk_in_lp_msg_callback_id, std::move(state), args);
+
         return true;
     }
 
@@ -275,14 +320,26 @@ namespace sogen
         return complete_message_hook(c).value_or(message);
     }
 
-    void dispatch_message_hook(const syscall_context& c, const callback_id completion_id, const user_thread_hook& hook, const int code,
-                               const wparam w_param, const msg& message)
+    void dispatch_message_hook(
+        const syscall_context& c,
+        const callback_id completion_id,
+        const user_thread_hook& hook,
+        const int code,
+        const wparam w_param,
+        const msg& message
+    )
     {
         hook_call_state state{};
         state.hook_id = hook.id;
         enter_hook(c, hook);
-        dispatch_user_callback(c, completion_id, k_fn_hk_in_lp_msg_callback_id, std::move(state),
-                               make_message_hook_args(c, hook, code, w_param, message));
+
+        dispatch_user_callback(
+            c,
+            completion_id,
+            k_fn_hk_in_lp_msg_callback_id,
+            std::move(state),
+            make_message_hook_args(c, hook, code, w_param, message)
+        );
     }
 
     std::optional<msg> complete_message_hook(const syscall_context& c)
@@ -290,6 +347,7 @@ namespace sogen
         leave_hook(c);
 
         const auto& result = c.get_callback_result_object();
+
         if (result.output == 0 || result.output_size < sizeof(msg))
         {
             return std::nullopt;
@@ -297,6 +355,7 @@ namespace sogen
 
         msg message{};
         c.win_emu.memory.read_memory(result.output, &message, sizeof(message));
+
         return message;
     }
 }

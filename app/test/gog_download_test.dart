@@ -83,6 +83,7 @@ class _FakeContent implements GogContent {
     final data = utf8.encode(jsonEncode(json));
     final compressedMd5 = _md5([...data, 0]);
     _smallFiles[compressedMd5] = data;
+
     return _file(path, data.length, md5: _md5(data), compressedMd5: compressedMd5);
   }
 
@@ -276,6 +277,7 @@ void main() {
           },
         ],
       };
+
       expect(InstallScript.parse(utf8.encode(jsonEncode(script)), 'en-US').actions, isEmpty);
     });
 
@@ -290,6 +292,7 @@ void main() {
           },
         ],
       };
+
       expect(InstallScript.parse(utf8.encode(jsonEncode(script)), 'en-US').actions, isEmpty);
     });
 
@@ -304,6 +307,7 @@ void main() {
           },
         ],
       };
+
       expect(() => InstallScript.parse(utf8.encode(jsonEncode(script)), 'en-US'), throwsA(isA<GogException>()));
     });
 
@@ -318,6 +322,7 @@ void main() {
           },
         ],
       };
+
       expect(
         () => InstallScript.parse(utf8.encode(jsonEncode(script)), 'en-US'),
         throwsA(isA<GogException>().having((e) => e.message, 'message', contains('(supportData)'))),
@@ -335,6 +340,7 @@ void main() {
           },
         ],
       };
+
       expect(() => InstallScript.parse(utf8.encode(jsonEncode(script)), 'en-US'), throwsA(isA<GogException>()));
     });
 
@@ -355,6 +361,7 @@ void main() {
           },
         ],
       };
+
       expect(() => InstallScript.parse(utf8.encode(jsonEncode(script)), 'en-US'), throwsA(isA<GogException>()));
     });
   });
@@ -380,6 +387,7 @@ void main() {
         build('d', 2, '2020-01-01T00:00:00+0000'),
       ],
     });
+
     expect(chosen?.buildId, 'e');
   });
 
@@ -401,6 +409,7 @@ void main() {
         'scummvm/scummvm.exe',
         'scummvm/SDL2.dll',
       });
+
       expect(files['scummvm/scummvm.exe']!.source, ChunkSource.dependency);
       expect(planned.plan.buildId, '2');
       expect(planned.plan.dependencies, ['ScummVM']);
@@ -444,6 +453,7 @@ void main() {
             },
           ],
         );
+
         final steps = (await plan(content)).script.actions.whereType<SetIni>().where((step) => step.section == 'sdl');
 
         expect(steps.map((step) => (step.file.relative, step.key, step.value)), [
@@ -462,6 +472,7 @@ void main() {
           },
         ],
       );
+
       final files = (await plan(content)).plan.files.map((file) => file.path);
       expect(files, contains('cloud_saves/SAVEGAME/START.SAV'));
     });
@@ -475,6 +486,7 @@ void main() {
           },
         ],
       );
+
       await expectLater(plan(content), throwsA(isA<GogException>()));
     });
 
@@ -494,6 +506,7 @@ void main() {
           },
         ],
       );
+
       await expectLater(plan(content), throwsA(isA<GogException>()));
     });
 
@@ -503,6 +516,7 @@ void main() {
           {'type': 'DepotLink', 'path': 'link', 'target': '../outside'},
         ],
       );
+
       await expectLater(plan(content), throwsA(isA<GogException>()));
     });
 
@@ -514,6 +528,7 @@ void main() {
       final content = _FakeContent(
         extraNeutralItems: [_FakeContent._file('Data/a.dat', 1), _FakeContent._file('data/b.dat', 1)],
       );
+
       await expectLater(plan(content), throwsA(isA<GogException>()));
     });
 
@@ -524,6 +539,7 @@ void main() {
           {'type': 'DepotDirectory', 'path': r'saves\slot1'},
         ],
       );
+
       await expectLater(plan(content), throwsA(isA<GogException>()));
     });
 
@@ -533,6 +549,7 @@ void main() {
           {'isPrimary': true, 'type': 'FileTask', 'path': r'ScummVM\scummvm.exe', 'workingDir': 'Missing'},
         ],
       };
+
       await expectLater(plan(_FakeContent(info: info)), throwsA(isA<GogException>()));
     });
   });
@@ -555,6 +572,7 @@ void main() {
       staging = Directory(p.join(root.path, 'downloads', 'id'))..createSync(recursive: true);
       installed = Directory(p.join(root.path, 'games', 'id'));
       icons = Directory(p.join(root.path, 'icons'));
+
       File(p.join(staging.path, 'files', 'a.exe'))
         ..createSync(recursive: true)
         ..writeAsStringSync('game');

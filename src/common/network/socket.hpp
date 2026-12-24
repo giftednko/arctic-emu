@@ -9,6 +9,7 @@
 #ifdef _WIN32
 using send_size = int;
 using sent_size = int;
+
 #define GET_SOCKET_ERROR() (WSAGetLastError())
 #define poll               WSAPoll
 #define SERR(x)            (WSA##x)
@@ -17,6 +18,7 @@ using sent_size = int;
 using SOCKET = int;
 using send_size = size_t;
 using sent_size = ssize_t;
+
 #define INVALID_SOCKET     (SOCKET)(~0)
 #define SOCKET_ERROR       (-1)
 #define GET_SOCKET_ERROR() (errno)
@@ -40,6 +42,7 @@ namespace sogen::network
         socket& operator=(const socket& obj) = delete;
 
         socket(socket&& obj) noexcept;
+
         socket& operator=(socket&& obj) noexcept;
 
         explicit operator bool() const;
@@ -52,6 +55,7 @@ namespace sogen::network
         static bool set_blocking(SOCKET s, bool blocking);
 
         static constexpr bool socket_is_ready = true;
+
         bool sleep(std::chrono::milliseconds timeout, bool in_poll = true) const;
         bool sleep_until(std::chrono::high_resolution_clock::time_point time_point, bool in_poll = true) const;
 
@@ -63,9 +67,17 @@ namespace sogen::network
 
         bool is_ready(bool in_poll) const;
 
-        static bool sleep_sockets(const std::span<const socket*>& sockets, std::chrono::milliseconds timeout, bool in_poll);
-        static bool sleep_sockets_until(const std::span<const socket*>& sockets, std::chrono::high_resolution_clock::time_point time_point,
-                                        bool in_poll);
+        static bool sleep_sockets(
+            const std::span<const socket*>& sockets,
+            std::chrono::milliseconds timeout,
+            bool in_poll
+        );
+
+        static bool sleep_sockets_until(
+            const std::span<const socket*>& sockets,
+            std::chrono::high_resolution_clock::time_point time_point,
+            bool in_poll
+        );
 
         static bool is_socket_ready(SOCKET s, bool in_poll);
 

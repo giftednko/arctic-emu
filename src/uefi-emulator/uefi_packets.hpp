@@ -28,13 +28,15 @@ namespace sogen::uefi::packets
     constexpr uint8_t protocol_tcp = 6;
     constexpr uint8_t protocol_udp = 17;
 
-    // Not put together from its two bytes: MSVC 19.51 takes the highest bit of such a number for 0 where it is asked for alone
-    // and the number is used again behind that.
+    // Not put together from its two bytes: MSVC 19.51 takes the highest bit of such a number for 0 where it is asked
+    // for alone and the number is used again behind that.
     inline uint16_t get16(const std::span<const uint8_t> data, const size_t offset)
     {
         static_assert(std::endian::native == std::endian::little);
+
         uint16_t value{};
         std::memcpy(&value, data.subspan(offset, sizeof(value)).data(), sizeof(value));
+
         return static_cast<uint16_t>((value << 8) | (value >> 8));
     }
 
@@ -74,10 +76,12 @@ namespace sogen::uefi::packets
     inline uint32_t sum_of(const std::span<const uint8_t> data)
     {
         uint32_t sum{};
+
         for (size_t i = 0; i < data.size(); ++i)
         {
             sum += (i & 1) != 0 ? data[i] : uint32_t{data[i]} << 8;
         }
+
         return sum;
     }
 
@@ -87,6 +91,7 @@ namespace sogen::uefi::packets
         {
             sum = (sum & 0xFFFF) + (sum >> 16);
         }
+
         return static_cast<uint16_t>(sum);
     }
 
@@ -98,8 +103,8 @@ namespace sogen::uefi::packets
 
     inline std::string address_text(const uint32_t address)
     {
-        return std::to_string(address >> 24) + "." + std::to_string((address >> 16) & 0xFF) + "." + std::to_string((address >> 8) & 0xFF) +
-               "." + std::to_string(address & 0xFF);
+        return std::to_string(address >> 24) + "." + std::to_string((address >> 16) & 0xFF) + "."
+            + std::to_string((address >> 8) & 0xFF) + "." + std::to_string(address & 0xFF);
     }
 
     // What a program asked for goes into the log, where only what can be read of it belongs.
@@ -107,10 +112,12 @@ namespace sogen::uefi::packets
     {
         constexpr size_t most = 200;
         std::string result{};
+
         for (const auto c : text.substr(0, most))
         {
             result.push_back(c > 0x20 && c < 0x7F ? c : '?');
         }
+
         return result;
     }
 }

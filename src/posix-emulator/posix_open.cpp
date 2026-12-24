@@ -49,16 +49,21 @@ namespace sogen
             case ERROR_FILE_NOT_FOUND:
             case ERROR_PATH_NOT_FOUND:
                 return posix_errno::enoent;
+
             case ERROR_ACCESS_DENIED:
             case ERROR_SHARING_VIOLATION:
                 return posix_errno::eacces;
+
             case ERROR_FILE_EXISTS:
             case ERROR_ALREADY_EXISTS:
                 return posix_errno::eexist;
+
             case ERROR_TOO_MANY_OPEN_FILES:
                 return posix_errno::emfile;
+
             case ERROR_DISK_FULL:
                 return posix_errno::enospc;
+
             default:
                 return posix_errno::eio;
             }
@@ -79,10 +84,14 @@ namespace sogen
             return request.truncate ? TRUNCATE_EXISTING : OPEN_EXISTING;
         }
 
-        std::variant<int, posix_errno> open_host_descriptor(const std::filesystem::path& host_path, const posix_open_request& request)
+        std::variant<int, posix_errno> open_host_descriptor(
+            const std::filesystem::path& host_path,
+            const posix_open_request& request
+        )
         {
             DWORD desired_access = GENERIC_READ;
             int crt_flags = _O_BINARY | _O_RDONLY;
+
             if (request.access == posix_access_mode::write_only)
             {
                 desired_access = GENERIC_WRITE;
@@ -99,14 +108,23 @@ namespace sogen
                 crt_flags |= _O_APPEND;
             }
 
-            auto* const handle = CreateFileW(host_path.c_str(), desired_access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                             nullptr, creation_disposition(request), FILE_ATTRIBUTE_NORMAL, nullptr);
+            auto* const handle = CreateFileW(
+                host_path.c_str(),
+                desired_access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                creation_disposition(request),
+                FILE_ATTRIBUTE_NORMAL,
+                nullptr
+            );
+
             if (handle == INVALID_HANDLE_VALUE)
             {
                 return posix_errno_from_windows(GetLastError());
             }
 
             const auto descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(handle), crt_flags);
+
             if (descriptor < 0)
             {
                 CloseHandle(handle);
@@ -129,6 +147,7 @@ namespace sogen
         int host_open_flags(const posix_open_request& request)
         {
             int flags = O_RDONLY;
+
             if (request.access == posix_access_mode::write_only)
             {
                 flags = O_WRONLY;
@@ -142,14 +161,17 @@ namespace sogen
             {
                 flags |= O_CREAT;
             }
+
             if (request.exclusive)
             {
                 flags |= O_EXCL;
             }
+
             if (request.truncate)
             {
                 flags |= O_TRUNC;
             }
+
             if (request.append)
             {
                 flags |= O_APPEND;
@@ -158,11 +180,17 @@ namespace sogen
             return flags;
         }
 
-        std::variant<int, posix_errno> open_host_descriptor(const std::filesystem::path& host_path, const posix_open_request& request)
+        std::variant<int, posix_errno> open_host_descriptor(
+            const std::filesystem::path& host_path,
+            const posix_open_request& request
+        )
         {
             constexpr uint32_t permission_bits = 07777;
 
-            const auto descriptor = ::open(host_path.c_str(), host_open_flags(request), request.creation_mode & permission_bits);
+            const auto descriptor = ::open(
+                host_path.c_str(), host_open_flags(request), request.creation_mode & permission_bits
+            );
+
             if (descriptor < 0)
             {
                 return posix_errno_from_host(errno);
@@ -182,15 +210,20 @@ namespace sogen
         }
 #endif
 
-        std::variant<FILE*, posix_errno> open_host_stream(const std::filesystem::path& host_path, const posix_open_request& request)
+        std::variant<FILE*, posix_errno> open_host_stream(
+            const std::filesystem::path& host_path,
+            const posix_open_request& request
+        )
         {
             const auto descriptor = open_host_descriptor(host_path, request);
+
             if (const auto* error = std::get_if<posix_errno>(&descriptor))
             {
                 return *error;
             }
 
             auto* stream = open_stream(std::get<int>(descriptor), stream_mode(request));
+
             if (stream == nullptr)
             {
                 close_host_descriptor(std::get<int>(descriptor));
@@ -198,6 +231,7 @@ namespace sogen
             }
 
             std::setvbuf(stream, nullptr, _IONBF, 0);
+
             return stream;
         }
 
@@ -207,6 +241,7 @@ namespace sogen
             {
                 std::error_code ec{};
                 const auto status = std::filesystem::status(ancestor, ec);
+
                 if (std::filesystem::exists(status))
                 {
                     return !std::filesystem::is_directory(status);
@@ -226,6 +261,7 @@ namespace sogen
         posix_errno unresolved_path_error(const std::filesystem::path& host_path, const std::error_code& ec)
         {
             const auto condition = ec.default_error_condition();
+
             if (ec && condition.category() == std::generic_category() && condition.value() != ENOENT)
             {
                 return posix_errno_from_host(condition.value());
@@ -234,8 +270,12 @@ namespace sogen
             return has_non_directory_ancestor(host_path) ? posix_errno::enotdir : posix_errno::enoent;
         }
 
-        posix_fd make_descriptor(const fd_type type, const std::filesystem::path& host_path, const posix_open_request& request,
-                                 const bool read_only_mapping)
+        posix_fd make_descriptor(
+            const fd_type type,
+            const std::filesystem::path& host_path,
+            const posix_open_request& request,
+            const bool read_only_mapping
+        )
         {
             posix_fd file{};
             file.type = type;
@@ -243,6 +283,7 @@ namespace sogen
             file.guest_path = request.guest_path;
             file.flags = request.guest_flags;
             file.read_only_mapping = read_only_mapping;
+
             return file;
         }
     }
@@ -262,7 +303,11 @@ namespace sogen
         }
     }
 
-    posix_result posix_open(posix_fd_table& fds, const posix_file_system& file_system, const posix_open_request& request)
+    posix_result posix_open(
+        posix_fd_table& fds,
+        const posix_file_system& file_system,
+        const posix_open_request& request
+    )
     {
         const auto host_path = file_system.translate(request.guest_path);
         const auto read_only_mapping = file_system.is_read_only_guest_path(request.guest_path);
@@ -283,7 +328,10 @@ namespace sogen
                 return posix_errno::eisdir;
             }
 
-            const auto fd = fds.allocate(make_descriptor(fd_type::directory, host_path, request, read_only_mapping), request.close_on_exec);
+            const auto fd = fds.allocate(
+                make_descriptor(fd_type::directory, host_path, request, read_only_mapping), request.close_on_exec
+            );
+
             return static_cast<uint64_t>(fd);
         }
 
@@ -303,6 +351,7 @@ namespace sogen
         }
 
         const auto stream = open_host_stream(host_path, request);
+
         if (const auto* error = std::get_if<posix_errno>(&stream))
         {
             return *error;
@@ -310,6 +359,7 @@ namespace sogen
 
         auto file = make_descriptor(fd_type::file, host_path, request, read_only_mapping);
         file.handle = std::get<FILE*>(stream);
+
         return static_cast<uint64_t>(fds.allocate(std::move(file), request.close_on_exec));
     }
 }

@@ -48,6 +48,7 @@ class OwnedGames extends ChangeNotifier {
     await owned._read();
     accounts.addListener(owned._onAccountsChanged);
     owned._onAccountsChanged();
+
     return owned;
   }
 
@@ -63,38 +64,47 @@ class OwnedGames extends ChangeNotifier {
   Future<void> _refresh(KnownAccount account) {
     final connection = account.connection;
     final running = _refreshes[account.id];
+
     if (running != null && running.connection == connection) {
       return running.done;
     }
 
     late final Future<void> done;
+
     done = _ask(account, connection).whenComplete(() {
       if (_refreshes[account.id]?.done == done) {
         _refreshes.remove(account.id);
       }
     });
+
     _refreshes[account.id] = (connection: connection, done: done);
     _askedWith[account.id] = connection;
+
     return done;
   }
 
   Future<void> _ask(KnownAccount account, StoreConnection connection) async {
     _known[account.id] = AccountGames(games: _known[account.id]?.games, refreshing: true);
     notifyListeners();
+
     try {
       final games = await connection.catalog.games();
+
       if (!_isCurrent(account, connection)) {
         return;
       }
+
       _known[account.id] = AccountGames(games: games);
       _save();
     } catch (error) {
       if (!_isCurrent(account, connection)) {
         return;
       }
+
       debugPrint('Could not load the games of ${account.label}: $error');
       _known[account.id] = AccountGames(games: _known[account.id]?.games, error: error);
     }
+
     notifyListeners();
   }
 
@@ -108,10 +118,12 @@ class OwnedGames extends ChangeNotifier {
     final before = _known.length;
     _known.removeWhere((id, _) => !ids.contains(id));
     _askedWith.removeWhere((id, _) => !ids.contains(id));
+
     if (_known.length != before) {
       _save();
       notifyListeners();
     }
+
     for (final account in signedIn) {
       if (_askedWith[account.id] != account.connection) {
         unawaited(_refresh(account));
@@ -121,21 +133,25 @@ class OwnedGames extends ChangeNotifier {
 
   Future<void> _read() async {
     final Object? stored;
+
     try {
       if (!_file.existsSync()) {
         return;
       }
+
       stored = jsonDecode(await _file.readAsString());
     } on Exception catch (e) {
       debugPrint('Could not read the stored games: $e');
       return;
     }
+
     if (stored is! Map<String, Object?>) {
       return;
     }
 
     for (final account in _accounts.signedIn) {
       final games = stored[account.id];
+
       if (games is List<Object?>) {
         _known[account.id] = AccountGames(
           games: [for (final game in games) ?account.connection.catalog.restore(game)],
@@ -151,6 +167,7 @@ class OwnedGames extends ChangeNotifier {
       for (final MapEntry(:key, :value) in _known.entries)
         if (value.games case final games?) key: [for (final game in games) game.toJson()],
     });
+
     _writes = _writes
         .then((_) async {
           await _file.parent.create(recursive: true);

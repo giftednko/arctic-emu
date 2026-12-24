@@ -16,6 +16,7 @@ namespace sogen
         constexpr size_t master = 0;
         constexpr size_t slave = 1;
         constexpr uint8_t cascade = uefi::legacy::cascade_line;
+
         // The vector a controller answers with when nothing waits is that of its line 7.
         constexpr uint8_t spurious_line = 7;
     }
@@ -24,7 +25,9 @@ namespace sogen
     {
         const auto bit = bit_of(line);
         const auto was_held = (this->lines & bit) != 0;
+
         this->lines = static_cast<uint8_t>(held ? this->lines | bit : this->lines & ~bit);
+
         if (held && (!was_held || (this->levels & bit) != 0))
         {
             this->requested |= bit;
@@ -49,20 +52,24 @@ namespace sogen
         // the slave's more urgent interrupts.
         const auto held_back_by = static_cast<uint8_t>(this->in_service & ~(this->special_mask ? this->mask : 0));
         const auto nested = static_cast<uint8_t>(this->special_nesting && has_slaves ? this->cascade : 0);
+
         for (uint8_t i = 1; i <= 8; ++i)
         {
             const auto line = static_cast<uint8_t>((this->last + i) & reg::line_bits);
             const auto bit = bit_of(line);
             const auto busy = (held_back_by & bit) != 0;
+
             if ((this->requested & ~this->mask & bit) != 0 && (!busy || (nested & bit) != 0))
             {
                 return line;
             }
+
             if (busy)
             {
                 return std::nullopt;
             }
         }
+
         return std::nullopt;
     }
 
@@ -70,24 +77,29 @@ namespace sogen
     {
         // An end that names no line leaves one alone that the special mask mode has masked.
         const auto candidates = this->in_service & ~(this->special_mask ? this->mask : 0);
+
         for (uint8_t i = 1; i <= 8; ++i)
         {
             const auto line = static_cast<uint8_t>((this->last + i) & reg::line_bits);
+
             if ((candidates & bit_of(line)) != 0)
             {
                 return line;
             }
         }
+
         return std::nullopt;
     }
 
     void uefi_interrupt_controllers::controller::take(const uint8_t line)
     {
         const auto bit = bit_of(line);
+
         if ((this->levels & bit) == 0)
         {
             this->requested &= static_cast<uint8_t>(~bit);
         }
+
         if (!this->automatic_end)
         {
             this->in_service |= bit;
@@ -110,6 +122,7 @@ namespace sogen
             .needs_fourth_word = (value & reg::needs_fourth_word) != 0,
             .alone = (value & reg::alone) != 0,
         };
+
         *this = fresh;
     }
 
@@ -121,6 +134,7 @@ namespace sogen
             {
                 this->special_mask = (value & reg::special_mask) != 0;
             }
+
             if ((value & reg::poll) != 0)
             {
                 this->polled = true;
@@ -129,14 +143,18 @@ namespace sogen
             {
                 this->reads_in_service = (value & reg::in_service_register) != 0;
             }
+
             return;
         }
 
         const auto rotates = (value & reg::rotate) != 0;
         const auto names_line = (value & reg::specific) != 0;
+
         if ((value & reg::end_of_interrupt) != 0)
         {
-            const auto line = names_line ? std::optional{static_cast<uint8_t>(value & reg::line_bits)} : this->serviced();
+            const auto line = names_line ? std::optional{static_cast<uint8_t>(value & reg::line_bits)}
+                                         : this->serviced();
+
             if (line)
             {
                 this->in_service &= static_cast<uint8_t>(~bit_of(*line));
@@ -166,11 +184,20 @@ namespace sogen
             this->write_register(port + 1, reg::of_8086);
             this->write_register(port + 1, 0xFF);
         };
+
         set_up(reg::master_port, reg::firmware_master_base, bit_of(cascade));
         set_up(reg::slave_port, reg::firmware_slave_base, cascade);
-        constexpr auto lines_of_pins = std::accumulate(uefi::pin_routes::firmware_lines.begin(), uefi::pin_routes::firmware_lines.end(), 0U,
-                                                       [](const uint32_t bits, const uint8_t line) { return bits | bit_of(line); });
-        this->write_register(reg::trigger_port + slave, static_cast<uint8_t>(bit_of(uefi::power::interrupt_line) | lines_of_pins));
+
+        constexpr auto lines_of_pins = std::accumulate(
+            uefi::pin_routes::firmware_lines.begin(),
+            uefi::pin_routes::firmware_lines.end(),
+            0U,
+            [](const uint32_t bits, const uint8_t line) { return bits | bit_of(line); }
+        );
+
+        this->write_register(
+            reg::trigger_port + slave, static_cast<uint8_t>(bit_of(uefi::power::interrupt_line) | lines_of_pins)
+        );
     }
 
     std::string_view uefi_interrupt_controllers::name() const
@@ -186,12 +213,22 @@ namespace sogen
     uefi::aml::code uefi_interrupt_controllers::namespace_entry() const
     {
         namespace aml = uefi::aml;
-        return aml::device("PIC",
-                           aml::join({
-                               aml::named("_HID", aml::integer(aml::eisa_id("PNP0000"))),
-                               aml::named("_CRS", aml::resources({aml::ports_at(reg::master_port, 2), aml::ports_at(reg::slave_port, 2),
-                                                                  aml::ports_at(reg::trigger_port, 2), aml::interrupt_line(cascade)})),
-                           }));
+
+        return aml::device(
+            "PIC",
+            aml::join({
+                aml::named("_HID", aml::integer(aml::eisa_id("PNP0000"))),
+                aml::named(
+                    "_CRS",
+                    aml::resources({
+                        aml::ports_at(reg::master_port, 2),
+                        aml::ports_at(reg::slave_port, 2),
+                        aml::ports_at(reg::trigger_port, 2),
+                        aml::interrupt_line(cascade),
+                    })
+                ),
+            })
+        );
     }
 
     template <typename Device>
@@ -217,6 +254,7 @@ namespace sogen
         {
             return;
         }
+
         this->controllers.at(line / 8).hold(line & 7, held);
         this->settle();
     }
@@ -235,6 +273,7 @@ namespace sogen
         const auto open = [this](const size_t index, const uint32_t input) {
             return (this->controllers.at(index).mask & bit_of(input)) == 0;
         };
+
         return line < 8 ? open(master, line) : line < uefi::legacy::lines && open(slave, line) && open(master, cascade);
     }
 
@@ -251,7 +290,9 @@ namespace sogen
     void uefi_interrupt_controllers::settle()
     {
         this->controllers[master].hold(cascade, this->waiting(slave).has_value());
+
         const auto asks = this->waiting(master).has_value();
+
         if (asks != this->asked)
         {
             this->asked = asks;
@@ -271,17 +312,21 @@ namespace sogen
         auto& second = this->controllers[slave];
         auto line = this->waiting(master);
         auto vector = static_cast<uint8_t>(first.base + line.value_or(spurious_line));
+
         if (line)
         {
             first.take(*line);
+
             if (*line == cascade && !first.alone && (first.cascade & bit_of(cascade)) != 0)
             {
                 line = this->waiting(slave);
                 vector = static_cast<uint8_t>(second.base + line.value_or(spurious_line));
+
                 if (line)
                 {
                     second.take(*line);
                 }
+
                 this->take_from_slave();
             }
         }
@@ -291,7 +336,9 @@ namespace sogen
         {
             this->ask(false);
         }
+
         this->settle();
+
         return vector;
     }
 
@@ -299,23 +346,30 @@ namespace sogen
     {
         auto& unit = this->controllers.at(index);
         unit.polled = false;
+
         const auto line = this->waiting(index);
+
         if (!line)
         {
             return 0;
         }
+
         unit.take(*line);
+
         if (index == slave)
         {
             this->take_from_slave();
         }
+
         this->settle();
+
         return static_cast<uint8_t>(reg::poll_found_one | *line);
     }
 
     uint8_t uefi_interrupt_controllers::read_byte(const uint16_t port)
     {
         this->bus.settle_lines();
+
         if (port >= reg::trigger_port)
         {
             return this->controllers.at(port - reg::trigger_port).levels;
@@ -323,14 +377,17 @@ namespace sogen
 
         const size_t index = port >= reg::slave_port ? slave : master;
         const auto& unit = this->controllers.at(index);
+
         if (unit.polled)
         {
             return this->poll(index);
         }
+
         if ((port & 1) != 0)
         {
             return unit.mask;
         }
+
         return unit.reads_in_service ? unit.in_service : unit.requested;
     }
 
@@ -346,13 +403,16 @@ namespace sogen
         {
             const size_t index = port - reg::trigger_port;
             auto& unit = this->controllers.at(index);
+
             unit.levels = value & reg::trigger_bits.at(index);
             unit.requested = static_cast<uint8_t>((unit.requested & ~unit.levels) | (unit.lines & unit.levels));
             this->settle();
+
             return;
         }
 
         auto& unit = this->controllers.at(port >= reg::slave_port ? slave : master);
+
         if ((port & 1) == 0)
         {
             if ((value & reg::initialize) != 0)
@@ -363,30 +423,37 @@ namespace sogen
             {
                 unit.command(value);
             }
+
             this->settle();
+
             return;
         }
 
         const auto fourth_or_none = static_cast<uint8_t>(unit.needs_fourth_word ? 4 : 0);
+
         switch (unit.expects)
         {
         case 2:
             unit.base = value & reg::base_bits;
             unit.expects = unit.alone ? fourth_or_none : uint8_t{3};
             break;
+
         case 3:
             unit.cascade = value;
             unit.expects = fourth_or_none;
             break;
+
         case 4:
             unit.automatic_end = (value & reg::automatic_end) != 0;
             unit.special_nesting = (value & reg::special_nesting) != 0;
             unit.expects = 0;
             break;
+
         default:
             unit.mask = value;
             break;
         }
+
         this->settle();
     }
 }

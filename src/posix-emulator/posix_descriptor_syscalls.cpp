@@ -30,7 +30,9 @@ namespace sogen
             }
 
             const auto distance = static_cast<uint64_t>(offset);
-            return base > max_position || distance > max_position - base ? std::nullopt : std::optional{base + distance};
+
+            return base > max_position || distance > max_position - base ? std::nullopt
+                                                                         : std::optional{base + distance};
         }
 
         uint64_t memory_file_seek_base(const posix_memory_fd& memory_file, const int origin)
@@ -49,6 +51,7 @@ namespace sogen
         std::optional<uint64_t> seek_memory_file(posix_memory_fd& memory_file, const int64_t offset, const int origin)
         {
             const auto position = moved_position(memory_file_seek_base(memory_file, origin), offset);
+
             if (position)
             {
                 memory_file.offset = static_cast<size_t>(*position);
@@ -66,6 +69,7 @@ namespace sogen
             }
 
             const auto position = moved_position(origin == SEEK_SET ? 0 : directory.directory_position, offset);
+
             if (position)
             {
                 directory.directory_position = *position;
@@ -80,9 +84,11 @@ namespace sogen
             {
             case fd_type::file:
                 return !file.is_standard_stream();
+
             case fd_type::memory_file:
             case fd_type::directory:
                 return true;
+
             default:
                 return false;
             }
@@ -110,11 +116,17 @@ namespace sogen
         }
 
         remove_from_epoll_entries(fds, fd);
+
         return uint64_t{0};
     }
 
-    posix_result posix_dup(posix_fd_table& fds, const int fd, const int64_t minimum_fd, const bool close_on_exec,
-                           const int descriptor_limit)
+    posix_result posix_dup(
+        posix_fd_table& fds,
+        const int fd,
+        const int64_t minimum_fd,
+        const bool close_on_exec,
+        const int descriptor_limit
+    )
     {
         if (fds.get(fd) == nullptr)
         {
@@ -127,6 +139,7 @@ namespace sogen
         }
 
         const auto new_fd = fds.dup_fd(fd, static_cast<int>(minimum_fd));
+
         if (new_fd >= descriptor_limit)
         {
             fds.close(new_fd);
@@ -134,6 +147,7 @@ namespace sogen
         }
 
         fds.set_close_on_exec(new_fd, close_on_exec);
+
         return static_cast<uint64_t>(new_fd);
     }
 
@@ -145,7 +159,9 @@ namespace sogen
         }
 
         const auto replaces_open_descriptor = fd != new_fd && fds.get(new_fd) != nullptr;
+
         fds.dup2_fd(fd, new_fd);
+
         if (replaces_open_descriptor)
         {
             remove_from_epoll_entries(fds, new_fd);
@@ -172,12 +188,14 @@ namespace sogen
         }
 
         fds.set_close_on_exec(fd, (flags & POSIX_FD_CLOEXEC) != 0);
+
         return uint64_t{0};
     }
 
     posix_result posix_get_status_flags(const posix_fd_table& fds, const int fd)
     {
         const auto* file = fds.get(fd);
+
         if (file == nullptr)
         {
             return posix_errno::ebadf;
@@ -189,6 +207,7 @@ namespace sogen
     posix_result posix_lseek(posix_fd_table& fds, const int fd, const int64_t offset, const uint64_t whence)
     {
         auto* file = fds.get(fd);
+
         if (file == nullptr)
         {
             return posix_errno::ebadf;
@@ -205,6 +224,7 @@ namespace sogen
         }
 
         const auto position = seek(*file, offset, host_seek_origins.at(static_cast<size_t>(whence)));
+
         if (!position)
         {
             return posix_errno::einval;

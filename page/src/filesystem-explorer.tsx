@@ -40,6 +40,7 @@ export interface FilesystemExplorerProps {
   iconCache: Map<string, string | null>;
   linuxMode?: boolean;
 }
+
 export interface FilesystemExplorerState {
   path: string[];
   createFolder: boolean;
@@ -162,6 +163,7 @@ function readFile(file: File): Promise<FileWithData> {
         });
       }
     };
+
     reader.onerror = reject;
     reader.readAsArrayBuffer(file);
   });
@@ -203,6 +205,7 @@ function getPeIcon(
   }
 
   const cachedValue = cache.get(file);
+
   if (cachedValue) {
     return cachedValue;
   }
@@ -250,6 +253,7 @@ function generateBreadcrumbElements(path: string[]): BreadcrumbElement[] {
 
     return e;
   });
+
   elements.unshift({
     node: <HouseFill />,
     targetPath: [],
@@ -267,6 +271,7 @@ function downloadData(
     data.byteOffset,
     data.byteOffset + data.byteLength,
   ) as ArrayBuffer;
+
   const blob = new Blob([buffer], { type: mimeType });
   const url = URL.createObjectURL(blob);
 
@@ -354,6 +359,7 @@ export class FilesystemExplorer extends React.Component<
       file,
       this.props.linuxMode,
     );
+
     const newPath = makeFullPathWithState(
       this.state,
       newFile,
@@ -412,6 +418,7 @@ export class FilesystemExplorer extends React.Component<
       name,
       this.props.linuxMode,
     );
+
     await this.props.filesystem.createFolder(fullPath);
     this.forceUpdate();
   }
@@ -429,6 +436,7 @@ export class FilesystemExplorer extends React.Component<
     const fileData = (await readFiles(files)).map((f) => {
       const name = getFileName(f.file);
       const normalizedName = this.props.linuxMode ? name : name.toLowerCase();
+
       return {
         name: makeFullPathWithState(
           this.state,
@@ -459,6 +467,7 @@ export class FilesystemExplorer extends React.Component<
               const folderName = (
                 e.currentTarget.elements.namedItem("name") as HTMLInputElement
               ).value;
+
               this._onFolderCreate(folderName);
               e.preventDefault();
             }}
@@ -500,6 +509,7 @@ export class FilesystemExplorer extends React.Component<
               const newName = (
                 e.currentTarget.elements.namedItem("name") as HTMLInputElement
               ).value;
+
               this._onFileRename(this.state.renameFile, newName);
               e.preventDefault();
             }}
@@ -594,8 +604,10 @@ export class FilesystemExplorer extends React.Component<
                   this.state.removeFile,
                   this.props.linuxMode,
                 );
+
                 this.setState({ removeFile: "" });
                 this._removeFromCache(file);
+
                 this.props.filesystem
                   .unlink(file)
                   .then(() => this.forceUpdate());
@@ -676,6 +688,7 @@ export class FilesystemExplorer extends React.Component<
       }
 
       const navigate = () => this.setState({ path: e.targetPath });
+
       return [
         <BreadcrumbItem key={`breadcrumb-item-${index}`}>
           <BreadcrumbLink key={`breadcrumb-link-${index}`} onClick={navigate}>
@@ -705,6 +718,7 @@ export class FilesystemExplorer extends React.Component<
       file,
       this.props.linuxMode,
     );
+
     const data = this.props.filesystem.readFile(fullPath);
     downloadData(data, file);
   }

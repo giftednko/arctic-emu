@@ -71,6 +71,7 @@ namespace sogen
             }
 
             this->owner_.store(std::this_thread::get_id(), std::memory_order_relaxed);
+
             return true;
         }
 
@@ -114,7 +115,9 @@ namespace sogen
 
         static uint64_t nanos_since(const clock::time_point start)
         {
-            return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - start).count());
+            return static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - start).count()
+            );
         }
 
         void lock_profiled()
@@ -122,6 +125,7 @@ namespace sogen
             if (!this->mutex_.try_lock())
             {
                 const auto start = clock::now();
+
                 this->mutex_.lock();
                 this->wait_nanos_.fetch_add(nanos_since(start), std::memory_order_relaxed);
                 this->contended_.fetch_add(1, std::memory_order_relaxed);

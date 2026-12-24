@@ -33,7 +33,12 @@ namespace sogen
       public:
         explicit user_profile(registry_manager& registry);
 
-        std::optional<std::u16string> read_string(profile_section section, std::string_view name, size_t capacity = 40) const;
+        std::optional<std::u16string> read_string(
+            profile_section section,
+            std::string_view name,
+            size_t capacity = 40
+        ) const;
+
         uint32_t read_int(profile_section section, std::string_view name, uint32_t default_value) const;
 
         std::optional<registry_key> writable_key(profile_section section) const;

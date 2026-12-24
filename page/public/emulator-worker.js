@@ -37,6 +37,7 @@ function dispatchUiEvent(data, fromMessage = false) {
   }
 
   const bridge = getUiEventBridge();
+
   if (!bridge) {
     pendingUiEvents.push(data);
     return false;
@@ -48,6 +49,7 @@ function dispatchUiEvent(data, fromMessage = false) {
     data.wParam >>> 0,
     data.lParam >>> 0,
   );
+
   return true;
 }
 
@@ -58,6 +60,7 @@ function flushUiEvents() {
 
   const events = pendingUiEvents;
   pendingUiEvents = [];
+
   for (const event of events) {
     if (!dispatchUiEvent(event)) {
       break;
@@ -85,7 +88,9 @@ onmessage = async (event) => {
         payload.wasm64,
         payload.cacheBuster,
       );
+
       break;
+
     case "event":
       msgQueue.push(payload);
       break;
@@ -162,12 +167,14 @@ function runEmulation(
     locateFile: (path, scriptDirectory) => {
       const bitness = wasm64 ? "64" : "32";
       const busterParams = cacheBuster ? `?${cacheBuster}` : "";
+
       return `${scriptDirectory}${bitness}/${path}${busterParams}`;
     },
     onRuntimeInitialized: function () {
       flushUiEvents();
       ensureDirectory(runtimeRoot);
       FS.mount(IDBFS, {}, runtimeRoot);
+
       FS.syncfs(true, function (_) {
         setTimeout(() => {
           flushUiEvents();

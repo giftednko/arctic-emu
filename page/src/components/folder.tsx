@@ -59,6 +59,7 @@ function getIcon(
   className: string = "",
 ) {
   const icon = iconReader(element);
+
   if (icon) {
     return (
       <div className={className}>
@@ -74,6 +75,7 @@ function getIcon(
       if (element.name.endsWith(".dll")) {
         return <FileEarmarkBinary className={className} />;
       }
+
       if (
         element.name.endsWith(".so") ||
         element.name.endsWith(".elf") ||
@@ -81,16 +83,20 @@ function getIcon(
       ) {
         return <FileEarmarkBinary className={className} />;
       }
+
       if (element.name.endsWith(".exe")) {
         return <FiletypeExe className={className} />;
       }
+
       return <FileEarmark className={className} />;
+
     case FolderElementType.Folder:
       return element.name == ".." ? (
         <FolderSymlinkFill className={className} />
       ) : (
         <FolderFill className={className} />
       );
+
     default:
       return <></>;
   }

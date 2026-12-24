@@ -98,6 +98,7 @@ namespace sogen
     {
         uint64_t h1_bits = (h1.bits & 0x00000000FFFFFFFF);
         uint64_t h2_bits = (h2.bits & 0x00000000FFFFFFFF);
+
         return h1_bits == h2_bits;
     }
 
@@ -105,6 +106,7 @@ namespace sogen
     {
         uint64_t h1_bits = (h1.bits & 0x00000000FFFFFFFF);
         uint64_t h2_bits = (h2 & 0x00000000FFFFFFFF);
+
         return h1_bits == h2_bits;
     }
 
@@ -112,6 +114,7 @@ namespace sogen
     {
         handle hh{};
         hh.bits = h;
+
         return hh.value;
     }
 
@@ -132,6 +135,7 @@ namespace sogen
     {
         handle h{};
         h.bits = value;
+
         return h;
     }
 
@@ -168,6 +172,7 @@ namespace sogen
             buffer.write(this->ref_count);
             buffer.write(this->inherit);
             buffer.write(this->protect_from_close);
+
             this->serialize_object(buffer);
         }
 
@@ -176,6 +181,7 @@ namespace sogen
             buffer.read(this->ref_count);
             buffer.read(this->inherit);
             buffer.read(this->protect_from_close);
+
             this->deserialize_object(buffer);
         }
 
@@ -200,6 +206,7 @@ namespace sogen
     {
         handle_types::type type{};
         uint64_t index{};
+
         // Pseudo handles name objects the store does not hold (the current process and thread, the console and so on).
         // They never close, so an internal reference keeps the value itself instead of an index.
         handle pseudo{};
@@ -317,6 +324,7 @@ namespace sogen
     {
       public:
         using index_type = uint64_t;
+
         using handle_id_type = uint32_t;
         using stored_type = std::conditional_t<Shared, std::shared_ptr<T>, T>;
         using value_map = std::map<index_type, stored_type>;
@@ -341,10 +349,17 @@ namespace sogen
 
             const auto index = this->allocate_object_index();
             const auto it = this->store_.emplace(index, make_stored(std::move(value))).first;
-            const auto handle =
-                this->open_index(index, false,
-                                 attributes.value_or(handle_attributes{.inherit = object(it->second).inherit,
-                                                                       .protect_from_close = object(it->second).protect_from_close}));
+
+            const auto handle = this->open_index(
+                index,
+                false,
+                attributes.value_or(
+                    handle_attributes{
+                        .inherit = object(it->second).inherit,
+                        .protect_from_close = object(it->second).protect_from_close,
+                    }
+                )
+            );
 
             return {handle, &object(it->second)};
         }
@@ -373,22 +388,29 @@ namespace sogen
             }
 
             value->ref_count = 1;
+
             const auto index = this->allocate_object_index();
             const auto it = this->store_.emplace(index, std::move(value)).first;
+
             return this->open_index(
-                index, false, handle_attributes{.inherit = it->second->inherit, .protect_from_close = it->second->protect_from_close});
+                index,
+                false,
+                handle_attributes{.inherit = it->second->inherit, .protect_from_close = it->second->protect_from_close}
+            );
         }
 
         std::shared_ptr<T> reference(const handle h)
             requires Shared
         {
             const auto index = this->resolve_index(h.value);
+
             if (!index)
             {
                 return nullptr;
             }
 
             const auto entry = this->store_.find(*index);
+
             return entry == this->store_.end() ? nullptr : entry->second;
         }
 
@@ -398,22 +420,30 @@ namespace sogen
             {
                 throw std::runtime_error("Mutation of handle store is blocked!");
             }
+
             const auto id = static_cast<handle_id_type>(h.value.id);
-            if (h.value.type != Type || h.value.is_pseudo || id == 0 || this->handles_.contains(id) || this->internal_handles_.contains(id))
+
+            if (h.value.type != Type || h.value.is_pseudo || id == 0 || this->handles_.contains(id)
+                || this->internal_handles_.contains(id))
             {
                 return false;
             }
 
             const auto index = this->allocate_object_index();
             const auto [entry, inserted] = this->store_.try_emplace(index, make_stored(std::move(value)));
+
             if (!inserted)
             {
                 return false;
             }
 
             this->handles_.emplace(id, index);
-            this->attributes_[id] = {.inherit = object(entry->second).inherit,
-                                     .protect_from_close = object(entry->second).protect_from_close};
+
+            this->attributes_[id] = {
+                .inherit = object(entry->second).inherit,
+                .protect_from_close = object(entry->second).protect_from_close,
+            };
+
             return true;
         }
 
@@ -433,8 +463,9 @@ namespace sogen
         handle open_by_index_at(const index_type index, const handle at, const handle_attributes& attributes = {})
         {
             const auto id = static_cast<handle_id_type>(at.value.id);
-            if (!this->get_by_index(index) || at.value.type != Type || at.value.is_pseudo || at.value.is_system || id == 0 ||
-                !this->is_free_handle_id(id))
+
+            if (!this->get_by_index(index) || at.value.type != Type || at.value.is_pseudo || at.value.is_system
+                || id == 0 || !this->is_free_handle_id(id))
             {
                 return {};
             }
@@ -442,8 +473,8 @@ namespace sogen
             return this->open_index_at(index, id, true, attributes);
         }
 
-        // A stable value for emulator-internal resolution when the guest has closed every value naming the object. It is
-        // not counted, enumerated or handed to the guest, and it does not keep the object alive.
+        // A stable value for emulator-internal resolution when the guest has closed every value naming the object. It
+        // is not counted, enumerated or handed to the guest, and it does not keep the object alive.
         handle internal_handle(const index_type index)
         {
             for (const auto& [id, target] : this->internal_handles_)
@@ -461,6 +492,7 @@ namespace sogen
 
             const auto id = this->find_free_handle_id();
             this->internal_handles_.emplace(id, index);
+
             return this->make_handle_from_id(id, true);
         }
 
@@ -551,10 +583,12 @@ namespace sogen
         {
             std::vector<handle> all{};
             all.reserve(this->handles_.size());
+
             for (const auto& entry : this->handles_)
             {
                 all.push_back(this->make_handle_from_id(entry.first));
             }
+
             return all;
         }
 
@@ -572,6 +606,7 @@ namespace sogen
         std::optional<index_type> index_of(const T& value) const
         {
             const auto entry = this->find(value);
+
             if (entry == this->store_.end())
             {
                 return std::nullopt;
@@ -597,8 +632,8 @@ namespace sogen
                 generation = this->generation_;
             }
 
-            // The object came from this store, so it is a T (a dynamic_cast would cost more than the lookup this saves).
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+            // The object came from this store, so it is a T (a dynamic_cast would cost more than the lookup this
+            // saves). NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
             return static_cast<T*>(object);
         }
 
@@ -611,6 +646,7 @@ namespace sogen
             }
 
             const auto index = this->resolve_index(h.value);
+
             if (!index)
             {
                 return std::nullopt;
@@ -622,24 +658,28 @@ namespace sogen
         handle_attributes attributes_of(const handle h) const override
         {
             const auto index = this->resolve_index(h.value);
+
             if (!index)
             {
                 return {};
             }
 
             const auto entry = this->attributes_.find(static_cast<handle_id_type>(h.value.id));
+
             return entry == this->attributes_.end() ? handle_attributes{} : entry->second;
         }
 
         bool set_attributes(const handle h, const handle_attributes attributes) override
         {
             const auto index = this->resolve_index(h.value);
+
             if (!index)
             {
                 return false;
             }
 
             this->attributes_[static_cast<handle_id_type>(h.value.id)] = attributes;
+
             return true;
         }
 
@@ -648,6 +688,7 @@ namespace sogen
         std::optional<uint32_t> granted_access_of(const handle h) const
         {
             const auto entry = this->granted_access_.find(static_cast<handle_id_type>(h.value.id));
+
             if (entry == this->granted_access_.end() || !this->resolve_index(h.value))
             {
                 return std::nullopt;
@@ -664,6 +705,7 @@ namespace sogen
             }
 
             this->granted_access_[static_cast<handle_id_type>(h.value.id)] = access;
+
             return true;
         }
 
@@ -671,6 +713,7 @@ namespace sogen
         std::optional<object_reference> reference_of(const handle h) const override
         {
             const auto index = this->resolve_index(h.value);
+
             if (!index)
             {
                 return std::nullopt;
@@ -683,6 +726,7 @@ namespace sogen
         std::optional<object_reference> retain(const handle h) override
         {
             const auto index = this->resolve_index(h.value);
+
             if (!index)
             {
                 return std::nullopt;
@@ -740,6 +784,7 @@ namespace sogen
             }
 
             const auto index = this->resolve_index(h);
+
             if (!index)
             {
                 return false;
@@ -749,10 +794,12 @@ namespace sogen
             {
                 this->internal_handles_.erase(static_cast<handle_id_type>(h.id));
                 this->recycle_handle_id(static_cast<handle_id_type>(h.id));
+
                 return true;
             }
 
             const auto entry = this->handles_.find(static_cast<handle_id_type>(h.id));
+
             if (entry == this->handles_.end() || entry->second != *index)
             {
                 return false;
@@ -763,6 +810,7 @@ namespace sogen
             this->granted_access_.erase(static_cast<handle_id_type>(h.id));
             this->recycle_handle_id(static_cast<handle_id_type>(h.id));
             this->release_index(*index);
+
             return true;
         }
 
@@ -822,6 +870,7 @@ namespace sogen
             buffer.read_map(this->internal_handles_);
             buffer.read_map(this->attributes_);
             buffer.read_map(this->granted_access_);
+
             this->next_handle_id_ = 1;
             ++this->generation_;
         }
@@ -829,6 +878,7 @@ namespace sogen
         value_map::iterator find(const T& value)
         {
             auto i = this->store_.begin();
+
             for (; i != this->store_.end(); ++i)
             {
                 if (&object(i->second) == &value)
@@ -843,6 +893,7 @@ namespace sogen
         value_map::const_iterator find(const T& value) const
         {
             auto i = this->store_.begin();
+
             for (; i != this->store_.end(); ++i)
             {
                 if (&object(i->second) == &value)
@@ -857,6 +908,7 @@ namespace sogen
         handle find_handle(const T& value) const
         {
             const auto entry = this->find(value);
+
             if (entry == this->end())
             {
                 return {};
@@ -916,31 +968,38 @@ namespace sogen
             }
 
             const auto id = static_cast<handle_id_type>(h.id);
+
             if (h.is_system)
             {
                 const auto internal = this->internal_handles_.find(id);
-                return internal == this->internal_handles_.end() ? std::nullopt : std::optional<index_type>{internal->second};
+
+                return internal == this->internal_handles_.end() ? std::nullopt
+                                                                 : std::optional<index_type>{internal->second};
             }
 
             const auto entry = this->handles_.find(id);
+
             return entry == this->handles_.end() ? std::nullopt : std::optional<index_type>{entry->second};
         }
 
         std::optional<object_reference> retain_index(const index_type index)
         {
             auto* object = this->get_by_index(index);
+
             if (!object)
             {
                 return std::nullopt;
             }
 
             ++object->ref_count;
+
             return object_reference{.type = Type, .index = index};
         }
 
         void release_index(const index_type index)
         {
             const auto entry = this->store_.find(index);
+
             if (entry == this->store_.end())
             {
                 return;
@@ -989,12 +1048,19 @@ namespace sogen
                     }
                 }
 
-                std::erase_if(this->attributes_, [&](const auto& attribute) { return !this->handles_.contains(attribute.first); });
-                std::erase_if(this->granted_access_, [&](const auto& access) { return !this->handles_.contains(access.first); });
+                std::erase_if(this->attributes_, [&](const auto& attribute) {
+                    return !this->handles_.contains(attribute.first);
+                });
+
+                std::erase_if(this->granted_access_, [&](const auto& access) {
+                    return !this->handles_.contains(access.first);
+                });
             }
 
             auto new_iter = this->store_.erase(entry);
+
             ++this->generation_;
+
             return new_iter;
         }
 
@@ -1013,9 +1079,15 @@ namespace sogen
             return !this->handles_.contains(id) && !this->internal_handles_.contains(id);
         }
 
-        handle open_index_at(const index_type index, const handle_id_type id, const bool add_reference, const handle_attributes& attributes)
+        handle open_index_at(
+            const index_type index,
+            const handle_id_type id,
+            const bool add_reference,
+            const handle_attributes& attributes
+        )
         {
             auto* object = this->get_by_index(index);
+
             if (!object)
             {
                 throw std::runtime_error("Cannot open a handle for a missing object!");
@@ -1028,15 +1100,18 @@ namespace sogen
 
             this->handles_.emplace(id, index);
             this->attributes_[id] = attributes;
+
             return this->make_handle_from_id(id);
         }
 
         handle_id_type find_free_handle_id()
         {
-            const auto is_free = [this](const handle_id_type id) { return this->is_free_handle_id(id); };
+            const auto is_free = [this](const handle_id_type id) {
+                return this->is_free_handle_id(id);
+            };
 
-            // Start from the hint so a run of allocations does not rescan the ids already handed out; a closed id pulls the
-            // hint back down (recycle_handle_id) so it is reused instead of marching to the end of the space.
+            // Start from the hint so a run of allocations does not rescan the ids already handed out; a closed id pulls
+            // the hint back down (recycle_handle_id) so it is reused instead of marching to the end of the space.
             for (handle_id_type id = this->next_handle_id_; id <= max_handle_id; ++id)
             {
                 if (is_free(id))
@@ -1089,6 +1164,7 @@ namespace sogen
         }
 
         bool block_mutation_{false};
+
         index_type next_object_index_{first_object_index};
         handle_id_type next_handle_id_{1};
         value_map store_{};
@@ -1105,6 +1181,7 @@ namespace sogen
     {
       public:
         using key_type = uint32_t;
+
         using value_map = std::map<key_type, T>;
 
         explicit dummy_handle_store(std::initializer_list<handle> handles)
@@ -1137,6 +1214,7 @@ namespace sogen
         {
             handle hh{};
             hh.value = h;
+
             return this->get(hh);
         }
 
@@ -1144,6 +1222,7 @@ namespace sogen
         {
             handle hh{};
             hh.value = h;
+
             return this->get(hh);
         }
 
@@ -1177,24 +1256,28 @@ namespace sogen
         std::optional<handle> duplicate(const handle h) override
         {
             auto* entry = this->get(h);
+
             if (!entry)
             {
                 return std::nullopt;
             }
 
             ++static_cast<ref_counted_object*>(entry)->ref_count;
+
             return h;
         }
 
         bool erase(const handle h) override
         {
             auto* entry = this->get(h);
+
             if (!entry)
             {
                 return false;
             }
 
             auto& ref_count = static_cast<ref_counted_object*>(entry)->ref_count;
+
             if (ref_count > 1)
             {
                 --ref_count;
@@ -1207,6 +1290,7 @@ namespace sogen
         {
             handle hh{};
             hh.value = h;
+
             return this->erase(hh);
         }
 
@@ -1260,6 +1344,7 @@ namespace sogen
         }
 
         value_map store_{};
+
         std::map<key_type, handle> handles_{};
     };
 
@@ -1274,6 +1359,7 @@ namespace sogen
     constexpr auto KNOWN_DLLS_SYMLINK = make_pseudo_handle(0x1, handle_types::symlink);
     constexpr auto KNOWN_DLLS32_SYMLINK = make_pseudo_handle(0x2, handle_types::symlink);
     constexpr uint32_t DRIVE_SYMLINK_BASE = 0x100;
+
     // \??\PhysicalDrive0, after the 26 drive letters
     constexpr auto PHYSICAL_DRIVE_SYMLINK = make_pseudo_handle(DRIVE_SYMLINK_BASE + 26, handle_types::symlink);
     constexpr auto SHARED_SECTION = make_pseudo_handle(0x1, handle_types::section);

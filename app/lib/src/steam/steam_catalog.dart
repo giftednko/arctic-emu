@@ -19,6 +19,7 @@ class SteamCatalog implements StoreCatalog {
   @override
   Future<List<StoreGame>> games() async {
     final apps = await _client.appInfo(await _client.ownedApps());
+
     final games = [
       for (final MapEntry(key: id, value: info) in apps.entries)
         if (_isWindowsGame(info))
@@ -29,21 +30,25 @@ class SteamCatalog implements StoreCatalog {
             imageUrl: _headerImage(id, info),
           ),
     ];
+
     return games..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
   }
 
   /// The store header the app info names; apps without store art, like test apps, have none.
   static Uri? _headerImage(int id, KeyValues info) {
     final file = info['common']?['header_image']?.value('english');
+
     if (file == null || file.isEmpty || file.contains('..')) {
       return null;
     }
+
     return Uri.https('shared.akamai.steamstatic.com', '/store_item_assets/steam/apps/$id/$file');
   }
 
   static bool _isWindowsGame(KeyValues info) {
     final common = info['common'];
     final oslist = common?.value('oslist') ?? '';
+
     return common?.value('type')?.toLowerCase() == 'game' && (oslist.isEmpty || oslist.split(',').contains('windows'));
   }
 

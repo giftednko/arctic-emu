@@ -41,6 +41,7 @@ namespace sogen::test
         const uint64_t mip0 = 3 * 2 * 16;
         const uint64_t mip1 = 2 * 1 * 16;
         const uint64_t mip2 = 1 * 1 * 16;
+
         EXPECT_EQ((mip0 + mip1 + mip2) * 2, layout.size());
         EXPECT_EQ(mip0, layout.offset(0, 1, 0, 0, 0));
         EXPECT_EQ(mip0 * 2, layout.offset(1, 0, 0, 0, 0));
@@ -53,8 +54,13 @@ namespace sogen::test
         const bc_shadow_layout layout(bc1, 16, 16, 1, 1, 1);
 
         // An 8x8 texel region at (4, 8) from a buffer whose rows are 12 texels (3 blocks) long.
-        const auto plan = plan_bc_copy(layout, bc1, {.offset = 64, .row_length = 12, .image_height = 0},
-                                       {.mip = 0, .base_layer = 0, .layer_count = 1, .x = 4, .y = 8, .width = 8, .height = 8, .depth = 1});
+        const auto plan = plan_bc_copy(
+            layout,
+            bc1,
+            {.offset = 64, .row_length = 12, .image_height = 0},
+            {.mip = 0, .base_layer = 0, .layer_count = 1, .x = 4, .y = 8, .width = 8, .height = 8, .depth = 1}
+        );
+
         ASSERT_TRUE(plan.has_value());
 
         EXPECT_EQ(2u, plan->blocks_x);
@@ -76,12 +82,18 @@ namespace sogen::test
         const auto bc3 = format(k_bc3_unorm);
         const bc_shadow_layout layout(bc3, 6, 6, 1, 1, 3);
 
-        const auto plan = plan_bc_copy(layout, bc3, {.offset = 0, .row_length = 0, .image_height = 0},
-                                       {.mip = 0, .base_layer = 1, .layer_count = 2, .x = 0, .y = 0, .width = 6, .height = 6, .depth = 1});
+        const auto plan = plan_bc_copy(
+            layout,
+            bc3,
+            {.offset = 0, .row_length = 0, .image_height = 0},
+            {.mip = 0, .base_layer = 1, .layer_count = 2, .x = 0, .y = 0, .width = 6, .height = 6, .depth = 1}
+        );
+
         ASSERT_TRUE(plan.has_value());
 
         EXPECT_EQ(2u, plan->slices);
         ASSERT_EQ(2u, plan->rows.size());
+
         const uint64_t layer_bytes = 2 * 2 * 16;
         EXPECT_EQ(layer_bytes, plan->rows[0].shadow_offset);
         EXPECT_EQ(layer_bytes, plan->rows[0].size);
@@ -94,18 +106,28 @@ namespace sogen::test
         const auto bc1 = format(k_bc1_rgba_srgb);
         const bc_shadow_layout layout(bc1, 8, 8, 1, 2, 1);
 
-        EXPECT_FALSE(plan_bc_copy(layout, bc1, {}, {.mip = 0, .layer_count = 1, .x = 2, .y = 0, .width = 4, .height = 4, .depth = 1}));
-        EXPECT_FALSE(plan_bc_copy(layout, bc1, {}, {.mip = 0, .layer_count = 1, .x = 4, .y = 0, .width = 8, .height = 4, .depth = 1}));
+        EXPECT_FALSE(plan_bc_copy(
+            layout, bc1, {}, {.mip = 0, .layer_count = 1, .x = 2, .y = 0, .width = 4, .height = 4, .depth = 1}
+        ));
+
+        EXPECT_FALSE(plan_bc_copy(
+            layout, bc1, {}, {.mip = 0, .layer_count = 1, .x = 4, .y = 0, .width = 8, .height = 4, .depth = 1}
+        ));
+
         EXPECT_FALSE(plan_bc_copy(layout, bc1, {}, {.mip = 2, .layer_count = 1, .width = 1, .height = 1, .depth = 1}));
-        EXPECT_FALSE(plan_bc_copy(layout, bc1, {}, {.mip = 0, .base_layer = 1, .layer_count = 1, .width = 4, .height = 4, .depth = 1}));
+
+        EXPECT_FALSE(plan_bc_copy(
+            layout, bc1, {}, {.mip = 0, .base_layer = 1, .layer_count = 1, .width = 4, .height = 4, .depth = 1}
+        ));
     }
 
-    // vkCmdCopyBufferToImage requires block-aligned offsets, whole blocks except where the region ends at the edge of the
-    // mip level, and buffer offsets, row lengths and image heights in whole blocks no smaller than the region.
+    // vkCmdCopyBufferToImage requires block-aligned offsets, whole blocks except where the region ends at the edge of
+    // the mip level, and buffer offsets, row lengths and image heights in whole blocks no smaller than the region.
     TEST(VulkanBcEmulationTest, CopiesFollowTheRulesForBlockCompressedImages)
     {
         const auto bc1 = format(k_bc1_rgba_srgb);
         const bc_shadow_layout layout(bc1, 10, 10, 1, 1, 1);
+
         const auto region = [](const int32_t x, const uint32_t width) {
             return bc_image_region{.mip = 0, .layer_count = 1, .x = x, .y = 0, .width = width, .height = 4, .depth = 1};
         };
@@ -125,15 +147,23 @@ namespace sogen::test
     {
         const auto bc3 = format(k_bc3_unorm);
         const bc_shadow_layout layout(bc3, 4, 4, 1, 1, 3);
+
         constexpr uint32_t remaining_array_layers = ~0u;
 
         const auto from_second = plan_bc_copy(
-            layout, bc3, {}, {.mip = 0, .base_layer = 1, .layer_count = remaining_array_layers, .width = 4, .height = 4, .depth = 1});
+            layout,
+            bc3,
+            {},
+            {.mip = 0, .base_layer = 1, .layer_count = remaining_array_layers, .width = 4, .height = 4, .depth = 1}
+        );
+
         ASSERT_TRUE(from_second.has_value());
         EXPECT_EQ(2u, from_second->slices);
 
-        const auto all =
-            plan_bc_copy(layout, bc3, {}, {.mip = 0, .layer_count = remaining_array_layers, .width = 4, .height = 4, .depth = 1});
+        const auto all = plan_bc_copy(
+            layout, bc3, {}, {.mip = 0, .layer_count = remaining_array_layers, .width = 4, .height = 4, .depth = 1}
+        );
+
         ASSERT_TRUE(all.has_value());
         EXPECT_EQ(3u, all->slices);
     }
@@ -143,9 +173,16 @@ namespace sogen::test
         const auto bc1 = format(k_bc1_rgba_srgb);
         const bc_shadow_layout layout(bc1, 16, 16, 1, 1, 3);
 
-        EXPECT_FALSE(plan_bc_copy(layout, bc1, {}, {.mip = 0, .layer_count = 1, .x = 8, .width = 0xFFFFFFFC, .height = 4, .depth = 1}));
-        EXPECT_FALSE(plan_bc_copy(layout, bc1, {}, {.mip = 0, .layer_count = 1, .y = 8, .width = 4, .height = 0xFFFFFFFC, .depth = 1}));
-        EXPECT_FALSE(
-            plan_bc_copy(layout, bc1, {}, {.mip = 0, .base_layer = 2, .layer_count = 0xFFFFFFFE, .width = 4, .height = 4, .depth = 1}));
+        EXPECT_FALSE(plan_bc_copy(
+            layout, bc1, {}, {.mip = 0, .layer_count = 1, .x = 8, .width = 0xFFFFFFFC, .height = 4, .depth = 1}
+        ));
+
+        EXPECT_FALSE(plan_bc_copy(
+            layout, bc1, {}, {.mip = 0, .layer_count = 1, .y = 8, .width = 4, .height = 0xFFFFFFFC, .depth = 1}
+        ));
+
+        EXPECT_FALSE(plan_bc_copy(
+            layout, bc1, {}, {.mip = 0, .base_layer = 2, .layer_count = 0xFFFFFFFE, .width = 4, .height = 4, .depth = 1}
+        ));
     }
 }

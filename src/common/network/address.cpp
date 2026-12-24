@@ -26,6 +26,7 @@ namespace sogen::network
             wsa_initializer()
             {
                 WSADATA wsa_data;
+
                 if (WSAStartup(MAKEWORD(2, 2), &wsa_data))
                 {
                     throw std::runtime_error("Unable to initialize WSA");
@@ -36,6 +37,8 @@ namespace sogen::network
             {
                 WSACleanup();
             }
+
+            ,
         } _;
 #endif
     }
@@ -51,6 +54,7 @@ namespace sogen::network
 
             uint16_t parsed_port{};
             const auto [ptr, ec] = std::from_chars(port.data(), port.data() + port.size(), parsed_port);
+
             if (ec == std::errc{} && ptr == port.data() + port.size())
             {
                 return parsed_port;
@@ -127,7 +131,11 @@ namespace sogen::network
 
         if (this->is_ipv6())
         {
-            return !memcmp(this->address6_.sin6_addr.s6_addr, obj.address6_.sin6_addr.s6_addr, sizeof(obj.address6_.sin6_addr.s6_addr));
+            return !memcmp(
+                this->address6_.sin6_addr.s6_addr,
+                obj.address6_.sin6_addr.s6_addr,
+                sizeof(obj.address6_.sin6_addr.s6_addr)
+            );
         }
 
         return false;
@@ -170,9 +178,11 @@ namespace sogen::network
         case AF_INET:
             this->address4_.sin_port = htons(port);
             break;
+
         case AF_INET6:
             this->address6_.sin6_port = htons(port);
             break;
+
         default:
             throw std::runtime_error("Invalid address family");
         }
@@ -202,10 +212,12 @@ namespace sogen::network
             inet_ntop(this->get_family(), &this->address4_.sin_addr, buffer.data(), buffer.size());
             addr = std::string(buffer.data());
             break;
+
         case AF_INET6:
             inet_ntop(this->get_family(), &this->address6_.sin6_addr, buffer.data(), buffer.size());
             addr = "[" + std::string(buffer.data()) + "]";
             break;
+
         default:
             addr = "?";
             break;
@@ -303,6 +315,7 @@ namespace sogen::network
         constexpr auto s6 = sizeof(this->address6_);
         constexpr auto sstore = sizeof(this->storage_);
         constexpr auto max_size = std::max(sstore, std::max(s, std::max(s4, s6)));
+
         static_assert(max_size == sstore);
 
         return static_cast<socklen_t>(max_size);
@@ -335,6 +348,7 @@ namespace sogen::network
         if (!addr.empty() && addr.front() == '[')
         {
             const auto close = addr.find(']');
+
             if (close != std::string_view::npos)
             {
                 if (close + 1 == addr.size())
@@ -354,6 +368,7 @@ namespace sogen::network
         else
         {
             const auto first_colon = addr.find(':');
+
             if (first_colon != std::string_view::npos && addr.find(':', first_colon + 1) == std::string_view::npos)
             {
                 if (const auto parsed_port = parse_port(addr.substr(first_colon + 1)))
@@ -378,6 +393,7 @@ namespace sogen::network
         auto port_reset_action = utils::finally([this, port]() { this->set_port(port); });
 
         const auto result = resolve_multiple(hostname);
+
         for (const auto& addr : result)
         {
             if (addr.is_supported() && (!family || addr.get_addr().sa_family == *family))
@@ -388,6 +404,7 @@ namespace sogen::network
         }
 
         port_reset_action.cancel();
+
         throw std::runtime_error{"Unable to resolve hostname: " + hostname};
     }
 
@@ -396,6 +413,7 @@ namespace sogen::network
         std::vector<address> results{};
 
         addrinfo* result = nullptr;
+
         if (!getaddrinfo(hostname.data(), nullptr, nullptr, &result))
         {
             const auto _2 = utils::finally([&result] { freeaddrinfo(result); });
@@ -427,7 +445,10 @@ namespace sogen::network
         {
             address a{};
             a.set_address(addr, length);
-            if (std::ranges::none_of(addresses, [&](const address& existing) { return is_same_local_address(existing, a); }))
+
+            if (std::ranges::none_of(addresses, [&](const address& existing) {
+                    return is_same_local_address(existing, a);
+                }))
             {
                 addresses.emplace_back(a);
             }
@@ -438,25 +459,35 @@ namespace sogen::network
 #ifdef _WIN32
     std::vector<address> address::get_local_addresses(const int family)
     {
-        constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME;
+        constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER
+            | GAA_FLAG_SKIP_FRIENDLY_NAME;
 
         std::vector<std::byte> buffer{};
         ULONG size = 0x4000;
         ULONG result = ERROR_BUFFER_OVERFLOW;
+
         while (result == ERROR_BUFFER_OVERFLOW)
         {
             buffer.resize(size);
-            result = GetAdaptersAddresses(static_cast<ULONG>(family), flags, nullptr,
-                                          reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()), &size);
+
+            result = GetAdaptersAddresses(
+                static_cast<ULONG>(family),
+                flags,
+                nullptr,
+                reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()),
+                &size
+            );
         }
 
         std::vector<address> addresses{};
+
         if (result != ERROR_SUCCESS)
         {
             return addresses;
         }
 
-        for (const auto* adapter = reinterpret_cast<const IP_ADAPTER_ADDRESSES*>(buffer.data()); adapter; adapter = adapter->Next)
+        for (const auto* adapter = reinterpret_cast<const IP_ADAPTER_ADDRESSES*>(buffer.data()); adapter;
+             adapter = adapter->Next)
         {
             if (adapter->OperStatus != IfOperStatusUp || adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK)
             {
@@ -468,6 +499,7 @@ namespace sogen::network
             for (const auto* unicast = adapter->FirstUnicastAddress; unicast; unicast = unicast->Next)
             {
                 const auto& socket_address = unicast->Address;
+
                 if (socket_address.lpSockaddr->sa_family == family && unicast->DadState == IpDadStatePreferred)
                 {
                     add_unique(addresses, socket_address.lpSockaddr, socket_address.iSockaddrLength);
@@ -488,6 +520,7 @@ namespace sogen::network
         std::vector<address> addresses{};
 
         ifaddrs* interfaces = nullptr;
+
         if (getifaddrs(&interfaces) != 0)
         {
             return addresses;
@@ -497,8 +530,8 @@ namespace sogen::network
 
         for (const auto* entry = interfaces; entry; entry = entry->ifa_next)
         {
-            if (!entry->ifa_addr || entry->ifa_addr->sa_family != family || (entry->ifa_flags & IFF_UP) == 0 ||
-                (entry->ifa_flags & IFF_LOOPBACK) != 0)
+            if (!entry->ifa_addr || entry->ifa_addr->sa_family != family || (entry->ifa_flags & IFF_UP) == 0
+                || (entry->ifa_flags & IFF_LOOPBACK) != 0)
             {
                 continue;
             }
@@ -521,15 +554,21 @@ namespace std
 
         std::size_t hash = std::hash<uint32_t>{}(family);
         hash ^= std::hash<uint32_t>{}(port);
+
         switch (a.get_addr().sa_family)
         {
         case AF_INET:
             hash ^= std::hash<decltype(a.get_in_addr().sin_addr.s_addr)>{}(a.get_in_addr().sin_addr.s_addr);
             break;
+
         case AF_INET6:
-            hash ^= std::hash<std::string_view>{}(std::string_view{reinterpret_cast<const char*>(a.get_in6_addr().sin6_addr.s6_addr),
-                                                                   sizeof(a.get_in6_addr().sin6_addr.s6_addr)});
+            hash ^= std::hash<std::string_view>{}(std::string_view{
+                reinterpret_cast<const char*>(a.get_in6_addr().sin6_addr.s6_addr),
+                sizeof(a.get_in6_addr().sin6_addr.s6_addr),
+            });
+
             break;
+
         default:
             break;
         }

@@ -12,6 +12,7 @@ export class GetMemoryRegionsRequest implements flatbuffers.IUnpackableObject<Ge
   __init(i:number, bb:flatbuffers.ByteBuffer):GetMemoryRegionsRequest {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 

@@ -72,6 +72,7 @@ ThemeData buildSogenTheme() {
   );
 
   final base = ThemeData(colorScheme: scheme, scaffoldBackgroundColor: SogenColors.background, useMaterial3: true);
+
   final textTheme = GoogleFonts.interTextTheme(base.textTheme)
       .apply(bodyColor: SogenColors.neutral100, displayColor: SogenColors.neutral100);
   final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(8));

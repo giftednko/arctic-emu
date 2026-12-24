@@ -2,9 +2,15 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtSetInformationFile(const syscall_context& c, handle file_handle,
-                                         emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status_block, uint64_t file_information,
-                                         ULONG length, FILE_INFORMATION_CLASS info_class);
+    NTSTATUS handle_NtSetInformationFile(
+        const syscall_context& c,
+        handle file_handle,
+        emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status_block,
+        uint64_t file_information,
+        ULONG length,
+        FILE_INFORMATION_CLASS info_class
+    );
+
     NTSTATUS handle_NtClose(const syscall_context& c, handle h);
 }
 
@@ -15,9 +21,9 @@ namespace sogen::test
         class FileRenameTest : public testing::Test
         {
           protected:
-            std::filesystem::path directory =
-                std::filesystem::temp_directory_path() /
-                ("sogen-file-rename-test-" + std::to_string(getpid()) + "-" + std::to_string(std::random_device{}()));
+            std::filesystem::path directory = std::filesystem::temp_directory_path()
+                / ("sogen-file-rename-test-" + std::to_string(getpid()) + "-" + std::to_string(std::random_device{}()));
+
             windows_emulator emu = create_empty_emulator();
             uint64_t storage{};
             handle source_handle{};
@@ -25,6 +31,7 @@ namespace sogen::test
             void SetUp() override
             {
                 ASSERT_TRUE(std::filesystem::create_directory(this->directory));
+
                 std::ofstream(this->directory / "source.txt") << "source";
                 std::ofstream(this->directory / "existing.txt") << "existing";
 
@@ -33,10 +40,13 @@ namespace sogen::test
 
                 const windows_path source{'x', {u"source.txt"}};
                 file f{};
+
                 f.name = source.u16string();
                 f.access_mask = DELETE;
                 f.handle = guest_file{this->emu.file_sys, source, u"rb", this->emu.file_sys.open(source, u"rb").file};
+
                 ASSERT_TRUE(f.handle);
+
                 this->source_handle = this->emu.process.files.store(std::move(f));
             }
 
@@ -48,7 +58,12 @@ namespace sogen::test
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             NTSTATUS rename(const std::u16string_view target, const bool replace_if_exists)
@@ -60,10 +75,19 @@ namespace sogen::test
                 info.ReplaceIfExists = static_cast<BOOLEAN>(replace_if_exists);
                 info.FileNameLength = name_length;
                 this->emu.memory.write_memory(info_address, &info, sizeof(info));
-                this->emu.memory.write_memory(info_address + offsetof(FILE_RENAME_INFORMATION, FileName), target.data(), name_length);
 
-                return syscalls::handle_NtSetInformationFile(this->context(), this->source_handle, {this->emu.memory, this->storage},
-                                                             info_address, sizeof(info) + name_length, FileRenameInformation);
+                this->emu.memory.write_memory(
+                    info_address + offsetof(FILE_RENAME_INFORMATION, FileName), target.data(), name_length
+                );
+
+                return syscalls::handle_NtSetInformationFile(
+                    this->context(),
+                    this->source_handle,
+                    {this->emu.memory, this->storage},
+                    info_address,
+                    sizeof(info) + name_length,
+                    FileRenameInformation
+                );
             }
 
             std::string read_host_file(const std::string_view name) const
@@ -84,6 +108,7 @@ namespace sogen::test
         EXPECT_EQ(STATUS_SUCCESS, this->rename(u"x:\\source.txt", false));
         EXPECT_EQ(STATUS_SUCCESS, this->rename(u"source.txt", false));
         EXPECT_EQ(STATUS_SUCCESS, this->rename(u"x:\\SOURCE.TXT", false));
+
         this->close_source();
 
         EXPECT_EQ("source", this->read_host_file("source.txt"));
@@ -93,6 +118,7 @@ namespace sogen::test
     {
         EXPECT_EQ(STATUS_OBJECT_NAME_COLLISION, this->rename(u"x:\\existing.txt", false));
         EXPECT_EQ(STATUS_OBJECT_NAME_COLLISION, this->rename(u"existing.txt", false));
+
         this->close_source();
 
         EXPECT_EQ("source", this->read_host_file("source.txt"));
@@ -103,6 +129,7 @@ namespace sogen::test
     {
         EXPECT_EQ(STATUS_OBJECT_PATH_NOT_FOUND, this->rename(u"x:\\missing\\target.txt", false));
         EXPECT_EQ(STATUS_OBJECT_PATH_NOT_FOUND, this->rename(u"x:\\existing.txt\\target.txt", true));
+
         this->close_source();
 
         EXPECT_EQ("source", this->read_host_file("source.txt"));
@@ -111,6 +138,7 @@ namespace sogen::test
     TEST_F(FileRenameTest, ReplaceOntoExistingFileRenamesAtClose)
     {
         EXPECT_EQ(STATUS_SUCCESS, this->rename(u"x:\\existing.txt", true));
+
         this->close_source();
 
         EXPECT_FALSE(std::filesystem::exists(this->directory / "source.txt"));
@@ -120,6 +148,7 @@ namespace sogen::test
     TEST_F(FileRenameTest, RenameToFreshNameRenamesAtClose)
     {
         EXPECT_EQ(STATUS_SUCCESS, this->rename(u"fresh.txt", false));
+
         this->close_source();
 
         EXPECT_FALSE(std::filesystem::exists(this->directory / "source.txt"));

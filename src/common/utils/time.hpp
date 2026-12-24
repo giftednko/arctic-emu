@@ -4,8 +4,10 @@
 #include <optional>
 
 #include <platform/platform.hpp>
+
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 #include <intrin.h>
+
 #pragma intrinsic(__rdtsc)
 #elif defined(__x86_64__) || defined(__i386__) || defined(__amd64__)
 #include <x86intrin.h>
@@ -54,10 +56,12 @@ namespace sogen
             /// TODO: find better solution for ARM and Figure out better CPU base frequency heuristics
             virtual uint64_t timestamp_counter()
             {
-#if defined(_M_X64) || defined(_M_AMD64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__) || defined(__amd64__)
+#if defined(_M_X64) || defined(_M_AMD64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__) \
+    || defined(__amd64__)
                 return __rdtsc(); // any x86 system will have this instrinsic
 #else
                 const auto count = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+
                 return static_cast<uint64_t>((count * 38LL) / 10LL);
 #endif
             }
@@ -66,7 +70,11 @@ namespace sogen
         class tick_clock : public clock
         {
           public:
-            tick_clock(const uint64_t frequency = 1, const system_time_point system_start = {}, const steady_time_point steady_start = {})
+            tick_clock(
+                const uint64_t frequency = 1,
+                const system_time_point system_start = {},
+                const steady_time_point steady_start = {}
+            )
                 : frequency_(frequency),
                   system_start_(system_start),
                   steady_start_(steady_start)
@@ -116,9 +124,11 @@ namespace sogen
             }
         };
 
-        std::chrono::steady_clock::time_point convert_delay_interval_to_time_point(clock& c, LARGE_INTEGER delay_interval,
-                                                                                   LARGE_INTEGER infinite_value = {
-                                                                                       .LowPart = 0, .HighPart = -2147483648});
+        std::chrono::steady_clock::time_point convert_delay_interval_to_time_point(
+            clock& c,
+            LARGE_INTEGER delay_interval,
+            LARGE_INTEGER infinite_value = {.LowPart = 0, .HighPart = -2147483648}
+        );
 
         // A positive guest due time is an absolute system time (100 ns units since 1601); zero or a negative one is an
         // interval.
@@ -131,16 +141,22 @@ namespace sogen
         // while steady time did not: earlier when it went forward, later (at most to max, never) when it went back, as
         // Windows moves absolute timers when the system time changes. Interval deadlines and the infinite ones (min and
         // max) stay.
-        inline void follow_system_time(std::optional<std::chrono::steady_clock::time_point>& deadline, const bool absolute,
-                                       const std::chrono::steady_clock::duration system_time_ahead)
+        inline void follow_system_time(
+            std::optional<std::chrono::steady_clock::time_point>& deadline,
+            const bool absolute,
+            const std::chrono::steady_clock::duration system_time_ahead
+        )
         {
             using time_point = std::chrono::steady_clock::time_point;
+
             if (!absolute || !deadline || *deadline == time_point::min() || *deadline == time_point::max())
             {
                 return;
             }
 
-            const auto past_max = system_time_ahead < time_point::duration::zero() && *deadline > time_point::max() + system_time_ahead;
+            const auto past_max = system_time_ahead < time_point::duration::zero()
+                && *deadline > time_point::max() + system_time_ahead;
+
             *deadline = past_max ? time_point::max() : *deadline - system_time_ahead;
         }
 
@@ -148,9 +164,11 @@ namespace sogen
         void convert_to_ksystem_time(volatile KSYSTEM_TIME* dest, const std::chrono::system_clock::time_point& tp);
         std::chrono::system_clock::time_point convert_from_ksystem_time(const KSYSTEM_TIME& time);
         std::chrono::system_clock::time_point convert_from_ksystem_time(const volatile KSYSTEM_TIME& time);
+
 #ifndef OS_WINDOWS
         using __time64_t = int64_t;
 #endif
+
         LARGE_INTEGER convert_unix_to_windows_time(__time64_t unix_time);
     }
 } // namespace sogen

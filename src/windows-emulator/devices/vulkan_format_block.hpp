@@ -12,7 +12,8 @@ namespace sogen
         uint32_t height{};
     };
 
-    // The texel block a buffer copy of one aspect of an image in this format uses. Nothing for formats with several planes.
+    // The texel block a buffer copy of one aspect of an image in this format uses. Nothing for formats with several
+    // planes.
     std::optional<vulkan_format_block> get_vulkan_copy_block(uint32_t format, uint32_t aspect_mask);
 
     // The aspects images in this format have: color, or depth and/or stencil.

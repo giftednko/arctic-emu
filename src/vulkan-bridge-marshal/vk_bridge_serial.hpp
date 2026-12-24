@@ -11,6 +11,7 @@
 #include <vector>
 
 #define VK_NO_PROTOTYPES
+
 #include <vulkan/vulkan_core.h>
 
 namespace sogen::gpu_bridge::marshal
@@ -59,8 +60,10 @@ namespace sogen::gpu_bridge::marshal
             {
                 return false;
             }
+
             std::memcpy(out, this->cur_, size);
             this->cur_ += size;
+
             return true;
         }
 
@@ -73,11 +76,14 @@ namespace sogen::gpu_bridge::marshal
         bool flag(bool& present)
         {
             uint8_t raw = 0;
+
             if (!this->scalar(raw))
             {
                 return false;
             }
+
             present = raw != 0;
+
             return true;
         }
 
@@ -102,9 +108,11 @@ namespace sogen::gpu_bridge::marshal
             {
                 return nullptr;
             }
+
             // Moving a std::vector preserves its heap buffer, so pointers stay valid even when the
             // outer vector reallocates.
             this->blocks_.emplace_back(size);
+
             return this->blocks_.back().data();
         }
 
@@ -115,6 +123,7 @@ namespace sogen::gpu_bridge::marshal
             {
                 return nullptr;
             }
+
             return static_cast<T*>(this->allocate(count * sizeof(T)));
         }
 
@@ -129,7 +138,9 @@ namespace sogen::gpu_bridge::marshal
             w.flag(false);
             return;
         }
+
         w.flag(true);
+
         const auto length = static_cast<uint32_t>(std::strlen(str));
         w.scalar(length);
         w.bytes(str, length);
@@ -138,25 +149,33 @@ namespace sogen::gpu_bridge::marshal
     inline const char* decode_string(reader& r, arena& a)
     {
         bool present = false;
+
         if (!r.flag(present) || !present)
         {
             return nullptr;
         }
+
         uint32_t length = 0;
+
         if (!r.scalar(length))
         {
             return nullptr;
         }
+
         if (length > r.remaining())
         {
             return nullptr;
         }
+
         char* str = a.allocate_array<char>(static_cast<size_t>(length) + 1);
+
         if (!str || !r.bytes(str, length))
         {
             return nullptr;
         }
+
         str[length] = '\0';
+
         return str;
     }
 
@@ -183,6 +202,7 @@ namespace sogen::gpu_bridge::marshal
         }
 
         char** strings = a.allocate_array<char*>(count);
+
         if (!strings)
         {
             return nullptr;

@@ -19,6 +19,7 @@ namespace sogen::test
         std::string write_lines(queued_file_writer& writer, const int first, const int count)
         {
             std::string written{};
+
             for (int i = first; i < first + count; ++i)
             {
                 const auto line = "line " + std::to_string(i) + "\n";
@@ -38,14 +39,17 @@ namespace sogen::test
         std::string with_crlf(const std::string_view text)
         {
             std::string written{};
+
             for (const auto c : text)
             {
                 if (c == '\n')
                 {
                     written += '\r';
                 }
+
                 written += c;
             }
+
             return written;
         }
 #endif
@@ -54,13 +58,16 @@ namespace sogen::test
 #ifdef OS_WINDOWS
     TEST(QueuedFileWriterTest, KeepsEveryLineWhenAnotherHolderOfTheFileSetsItsPositionBack)
     {
-        const auto path =
-            std::filesystem::temp_directory_path() / ("sogen-queued-file-writer-set-back-test-" + std::to_string(getpid()) + ".log");
+        const auto path = std::filesystem::temp_directory_path()
+            / ("sogen-queued-file-writer-set-back-test-" + std::to_string(getpid()) + ".log");
+
         auto* stream = std::fopen(path.string().c_str(), "w");
         ASSERT_NE(stream, nullptr);
+
         auto* const file = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stream)));
 
         std::string expected{};
+
         {
             queued_file_writer writer{stream};
             expected += write_lines(writer, 0, 100);
@@ -68,15 +75,19 @@ namespace sogen::test
 
             LARGE_INTEGER read_position{};
             ASSERT_TRUE(SetFilePointerEx(file, {}, &read_position, FILE_CURRENT));
+
             expected += write_lines(writer, 100, 100);
             writer.flush();
+
             ASSERT_TRUE(SetFilePointerEx(file, read_position, nullptr, FILE_BEGIN));
 
             expected += write_lines(writer, 200, 100);
         }
 
         (void)std::fclose(stream);
+
         const auto written = read_file(path);
+
         std::filesystem::remove(path);
 
         EXPECT_EQ(written, with_crlf(expected));
@@ -88,7 +99,10 @@ namespace sogen::test
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
         GTEST_SKIP() << "Requires host threads";
 #endif
-        const auto path = std::filesystem::temp_directory_path() / ("sogen-queued-file-writer-test-" + std::to_string(getpid()) + ".log");
+
+        const auto path = std::filesystem::temp_directory_path()
+            / ("sogen-queued-file-writer-test-" + std::to_string(getpid()) + ".log");
+
         auto* stream = std::fopen(path.string().c_str(), "wb");
         ASSERT_NE(stream, nullptr);
 
@@ -108,7 +122,9 @@ namespace sogen::test
         }
 
         (void)std::fclose(stream);
+
         const auto written = read_file(path);
+
         std::filesystem::remove(path);
 
         EXPECT_EQ(written_when_wait_returned, expected_when_wait_returned);
@@ -120,8 +136,10 @@ namespace sogen::test
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
         GTEST_SKIP() << "Requires host threads";
 #endif
-        const auto path =
-            std::filesystem::temp_directory_path() / ("sogen-queued-file-writer-flush-test-" + std::to_string(getpid()) + ".log");
+
+        const auto path = std::filesystem::temp_directory_path()
+            / ("sogen-queued-file-writer-flush-test-" + std::to_string(getpid()) + ".log");
+
         auto* stream = std::fopen(path.string().c_str(), "wb");
         ASSERT_NE(stream, nullptr);
 
@@ -146,8 +164,10 @@ namespace sogen::test
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
         GTEST_SKIP() << "Requires host threads";
 #endif
-        const auto path =
-            std::filesystem::temp_directory_path() / ("sogen-queued-file-writer-deferred-test-" + std::to_string(getpid()) + ".log");
+
+        const auto path = std::filesystem::temp_directory_path()
+            / ("sogen-queued-file-writer-deferred-test-" + std::to_string(getpid()) + ".log");
+
         auto* stream = std::fopen(path.string().c_str(), "wb");
         ASSERT_NE(stream, nullptr);
 
@@ -157,16 +177,21 @@ namespace sogen::test
 
         {
             queued_file_writer writer{stream};
+
             for (int i = 0; i < 1000; ++i)
             {
                 writer.write("text " + std::to_string(i) + "\n");
+
                 writer.write_deferred(
                     [](const void* record, std::string& out) {
                         int value{};
                         std::memcpy(&value, record, sizeof(value));
                         out += "deferred " + std::to_string(value) + "\n";
                     },
-                    &i, sizeof(i));
+                    &i,
+                    sizeof(i)
+                );
+
                 expected += "text " + std::to_string(i) + "\ndeferred " + std::to_string(i) + "\n";
             }
 
@@ -177,7 +202,9 @@ namespace sogen::test
         }
 
         (void)std::fclose(stream);
+
         const auto written = read_file(path);
+
         std::filesystem::remove(path);
 
         EXPECT_EQ(written_when_wait_returned, expected_when_wait_returned);
@@ -188,6 +215,7 @@ namespace sogen::test
     {
         logger log{};
         std::string seen{};
+
         log.set_sink([&](const color, const std::string_view message) { seen += message; });
         log.disable_output(true);
 

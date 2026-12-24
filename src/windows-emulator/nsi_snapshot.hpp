@@ -31,6 +31,7 @@ namespace sogen
             buffer.write(parameter_offset);
             buffer.write(count);
             buffer.write(row_sizes);
+
             for (const auto& column : columns)
             {
                 buffer.write_vector(column);
@@ -48,6 +49,7 @@ namespace sogen
             buffer.read(parameter_offset);
             buffer.read(count);
             buffer.read(row_sizes);
+
             for (auto& column : columns)
             {
                 buffer.read_vector(column);
@@ -59,5 +61,6 @@ namespace sogen
 
     class windows_emulator;
     struct io_device_context;
+
     NTSTATUS execute_nsi_snapshot(windows_emulator& emu, const io_device_context& context);
 }

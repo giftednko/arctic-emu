@@ -24,6 +24,7 @@ namespace sogen::test
 
             std::vector<uint8_t> buffer{};
             utils::aligned_binary_writer writer{buffer};
+
             writer.pad(header.HashOffset + count * sizeof(API_SET_HASH_ENTRY));
 
             for (ULONG i = 0; i < count; ++i)
@@ -35,9 +36,11 @@ namespace sogen::test
                 entry.NameLength = static_cast<ULONG>(source.name.size() * sizeof(char16_t));
                 entry.HashedLength = entry.NameLength;
                 entry.ValueCount = static_cast<ULONG>(source.values.size());
+
                 writer.write(source.name.data(), entry.NameLength);
 
                 std::vector<API_SET_VALUE_ENTRY> values{};
+
                 for (const auto& host : source.values)
                 {
                     API_SET_VALUE_ENTRY value{};
@@ -49,6 +52,7 @@ namespace sogen::test
 
                 writer.align_to(alignof(API_SET_VALUE_ENTRY));
                 entry.ValueOffset = static_cast<ULONG>(writer.offset());
+
                 for (const auto& value : values)
                 {
                     writer.write(value);
@@ -64,6 +68,7 @@ namespace sogen::test
             writer.write_at(0, header);
 
             const auto* begin = reinterpret_cast<const std::byte*>(buffer.data());
+
             return {.data = {begin, begin + buffer.size()}};
         }
     }
@@ -81,11 +86,13 @@ namespace sogen::test
 
         constexpr size_t region_size = 0x10000;
         const auto region = memory.allocate_memory(region_size, memory_permission::read_write);
+
         ASSERT_NE(region, 0u);
 
         emulator_allocator allocator{memory, region, region_size};
         const auto clone = apiset::clone(*emu, allocator, source);
         const auto header = clone.read();
+
         ASSERT_EQ(header.Count, 3u);
 
         const emulator_object<API_SET_NAMESPACE_ENTRY> entries{memory, clone.value() + header.EntryOffset};
@@ -94,20 +101,29 @@ namespace sogen::test
         const auto empty_entry = entries.read(1);
         EXPECT_EQ(empty_entry.ValueCount, 0u);
         EXPECT_EQ(empty_entry.ValueOffset, 0u);
-        EXPECT_EQ(read_string<char16_t>(memory, clone.value() + empty_entry.NameOffset, empty_entry.NameLength / sizeof(char16_t)),
-                  u"api-ms-win-core-empty-l1-1-0");
+
+        EXPECT_EQ(
+            read_string<char16_t>(
+                memory, clone.value() + empty_entry.NameOffset, empty_entry.NameLength / sizeof(char16_t)
+            ),
+            u"api-ms-win-core-empty-l1-1-0"
+        );
 
         const auto empty_hash = hashes.read(1);
         EXPECT_EQ(empty_hash.Hash, 0x2000u);
         EXPECT_EQ(empty_hash.Index, 1u);
 
-        const auto cloned_data = memory.read_memory(clone.value(), static_cast<size_t>(region + region_size - clone.value()));
+        const auto cloned_data = memory.read_memory(
+            clone.value(), static_cast<size_t>(region + region_size - clone.value())
+        );
+
         const auto table = apiset::get_namespace_table(reinterpret_cast<const API_SET_NAMESPACE*>(cloned_data.data()));
 
         const apiset_map expected_table{
             {u"api-ms-win-core-first-l1-1-0.dll", u"first.dll"},
             {u"api-ms-win-core-last-l1-1-0.dll", u"last.dll"},
         };
+
         EXPECT_EQ(table, expected_table);
     }
 } // namespace sogen::test

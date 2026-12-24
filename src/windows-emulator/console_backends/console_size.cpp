@@ -15,27 +15,37 @@ namespace sogen
     {
 #ifdef OS_WINDOWS
         CONSOLE_SCREEN_BUFFER_INFO info{};
+
         if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info))
         {
             return {};
         }
+
         const auto width = info.srWindow.Right - info.srWindow.Left + 1;
         const auto height = info.srWindow.Bottom - info.srWindow.Top + 1;
+
         constexpr auto maximum = std::numeric_limits<int16_t>::max();
+
         if (width <= 0 || height <= 0 || width > maximum || height > maximum)
         {
             return {};
         }
+
         return {.width = static_cast<int16_t>(width), .height = static_cast<int16_t>(height)};
 #elif !defined(OS_EMSCRIPTEN)
         winsize size{};
+
         if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) != 0 || size.ws_col == 0 || size.ws_row == 0)
         {
             return {};
         }
+
         constexpr auto maximum = std::numeric_limits<int16_t>::max();
-        return {.width = static_cast<int16_t>(std::min<int>(size.ws_col, maximum)),
-                .height = static_cast<int16_t>(std::min<int>(size.ws_row, maximum))};
+
+        return {
+            .width = static_cast<int16_t>(std::min<int>(size.ws_col, maximum)),
+            .height = static_cast<int16_t>(std::min<int>(size.ws_row, maximum)),
+        };
 #else
         return {};
 #endif

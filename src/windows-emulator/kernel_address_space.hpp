@@ -28,11 +28,14 @@ namespace sogen::kernel_space
     constexpr uint64_t kernel_image_base = 0xFFFFF8046B600000ULL;
     constexpr uint32_t kernel_image_reserve = 0x02000000;
     constexpr uint64_t hal_image_base = kernel_image_base + kernel_image_reserve;
+
     // The loader of the Windows Driver Frameworks and the trace recorder, which drivers import next to the kernel.
     constexpr uint64_t wdfldr_image_base = 0xFFFFF8046D610000ULL;
     constexpr uint64_t wpp_recorder_image_base = 0xFFFFF8046D630000ULL;
+
     // The kernel's interface to the TPM (tbs.sys), which drivers import its functions from.
     constexpr uint64_t tbs_image_base = 0xFFFFF8046D650000ULL;
+
     // Code integrity (CI.dll) and the kernel's cryptography (cng.sys), which a driver that checks signatures looks
     // for among the loaded modules.
     constexpr uint64_t code_integrity_image_base = 0xFFFFF8046D700000ULL;
@@ -48,6 +51,7 @@ namespace sogen::kernel_space
     constexpr uint64_t pool_base = 0xFFFFA28F1C000000ULL;
     constexpr uint64_t stack_base = 0xFFFFD08E21000000ULL;
     constexpr uint64_t stack_size = 0x6000;
+
     // Memory mapped below a stack, outside the bounds a driver sees. ntdll's routines stand in for some of the
     // kernel's, and they may need more stack than the kernel's own code does.
     constexpr uint64_t stack_slack = 0x6000;

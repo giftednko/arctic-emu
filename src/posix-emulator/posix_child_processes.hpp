@@ -34,7 +34,8 @@ namespace sogen
             this->terminated_.push_back(child);
         }
 
-        // Selects as waitpid's pid argument does: a child (> 0), any child (-1), the caller's group (0) or a group (< -1).
+        // Selects as waitpid's pid argument does: a child (> 0), any child (-1), the caller's group (0) or a group (<
+        // -1).
         std::optional<posix_terminated_child> find(const int32_t selector, const uint32_t caller_group_id) const
         {
             const auto it = std::ranges::find_if(this->terminated_, [&](const posix_terminated_child& child) {
@@ -48,7 +49,9 @@ namespace sogen
                     return true;
                 }
 
-                const auto group_id = selector == 0 ? caller_group_id : static_cast<uint32_t>(-static_cast<int64_t>(selector));
+                const auto group_id = selector == 0 ? caller_group_id
+                                                    : static_cast<uint32_t>(-static_cast<int64_t>(selector));
+
                 return child.process_group_id == group_id;
             });
 
@@ -62,7 +65,9 @@ namespace sogen
 
         void reap(const uint32_t process_id)
         {
-            std::erase_if(this->terminated_, [&](const posix_terminated_child& child) { return child.process_id == process_id; });
+            std::erase_if(this->terminated_, [&](const posix_terminated_child& child) {
+                return child.process_id == process_id;
+            });
         }
 
       private:

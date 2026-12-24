@@ -13,6 +13,7 @@ namespace sogen::test
             {
                 GTEST_SKIP() << "The EFI samples are not built";
             }
+
             expect_all_passed(run_image(image, false, {}, x86_processor::intel), answers);
             expect_all_passed(run_image(image, false, {}, x86_processor::amd), 0);
         }

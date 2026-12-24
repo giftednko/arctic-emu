@@ -1,30 +1,41 @@
-# Format Style Options - Created with Clang Power Tools
 ---
 BasedOnStyle: Microsoft
-AlwaysBreakTemplateDeclarations: Yes
-BreakConstructorInitializers: BeforeColon
-DerivePointerAlignment: false
-FixNamespaceComments: false
-KeepEmptyLinesAtTheStartOfBlocks: false
 Language: Cpp
-MaxEmptyLinesToKeep: 1
-NamespaceIndentation: All
-PointerAlignment: Left
-SortIncludes: false
-AlignEscapedNewlines: Left
-PackConstructorInitializers: Never
-IndentPPDirectives: None
-InsertNewlineAtEOF: true
-InsertBraces: true
-SeparateDefinitionBlocks: Always
-ColumnLimit: 140
+ColumnLimit: 120
+
+AlignAfterOpenBracket: BlockIndent
 AlignConsecutiveMacros:
   Enabled: true
   AcrossEmptyLines: true
   AcrossComments: true
   AlignCompound: true
   PadOperators: true
+AlignEscapedNewlines: Left
+AlignOperands: DontAlign
+AllowAllArgumentsOnNextLine: true
+AllowAllParametersOfDeclarationOnNextLine: false
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortLambdasOnASingleLine: Inline
+AlwaysBreakTemplateDeclarations: Yes
+BinPackArguments: false
+BinPackParameters: OnePerLine
 BraceWrapping:
   AfterStruct: true
   AfterUnion: true
+BreakBeforeBinaryOperators: NonAssignment
+BreakConstructorInitializers: BeforeColon
+DerivePointerAlignment: false
+FixNamespaceComments: false
+IndentPPDirectives: None
+InsertBraces: true
+InsertNewlineAtEOF: true
+KeepEmptyLinesAtTheStartOfBlocks: false
+MaxEmptyLinesToKeep: 1
+NamespaceIndentation: All
+PackConstructorInitializers: Never
+PenaltyBreakAssignment: 100
+PenaltyReturnTypeOnItsOwnLine: 1000
+PointerAlignment: Left
+SeparateDefinitionBlocks: Always
+SortIncludes: false
 ...

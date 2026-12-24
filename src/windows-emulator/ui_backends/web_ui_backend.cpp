@@ -23,6 +23,7 @@ namespace sogen
         bool g_web_ui_bridge_available = false;
 
         class web_ui_backend;
+
         web_ui_backend* g_active_web_ui_backend = nullptr;
 
         // clang-format off
@@ -42,6 +43,7 @@ namespace sogen
 
             globalThis.addEventListener('message', function(event) {
                 const message = event.data;
+
                 if (!message || message.type !== 'sogen_ui_event') {
                     return;
                 }
@@ -55,8 +57,10 @@ namespace sogen
             });
 
             postMessage({ type: 'sogen_ui', command: 'host_ready' });
+
             return 1;
         });
+
         // clang-format on
 
         bool has_web_ui_bridge()
@@ -70,15 +74,18 @@ namespace sogen
             {
                 return;
             }
+
             // clang-format off
             EM_ASM({
                 const command = UTF8ToString($0);
+
                 postMessage({
                     type: 'sogen_ui',
                     command: command,
                     hwnd: Number($1 >>> 0),
                 });
             }, command, static_cast<uint32_t>(window));
+
             // clang-format on
         }
 
@@ -88,6 +95,7 @@ namespace sogen
             {
                 return;
             }
+
             // clang-format off
             EM_ASM({
                 postMessage({
@@ -102,6 +110,7 @@ namespace sogen
                     },
                 });
             }, command, static_cast<uint32_t>(window), rect.left, rect.top, rect.right, rect.bottom);
+
             // clang-format on
         }
 
@@ -111,6 +120,7 @@ namespace sogen
             {
                 return;
             }
+
             // clang-format off
             EM_ASM({
                 postMessage({
@@ -120,6 +130,7 @@ namespace sogen
                     value: Boolean($2),
                 });
             }, command, static_cast<uint32_t>(window), value ? 1 : 0);
+
             // clang-format on
         }
 
@@ -131,6 +142,7 @@ namespace sogen
             }
 
             const auto utf8 = u16_to_u8(title);
+
             // clang-format off
             EM_ASM({
                 postMessage({
@@ -140,6 +152,7 @@ namespace sogen
                     title: UTF8ToString($2),
                 });
             }, command, static_cast<uint32_t>(window), utf8.c_str());
+
             // clang-format on
         }
 
@@ -149,6 +162,7 @@ namespace sogen
             {
                 return;
             }
+
             // clang-format off
             EM_ASM({
                 postMessage({
@@ -160,6 +174,7 @@ namespace sogen
                     top_level: Boolean($3),
                 });
             }, static_cast<uint32_t>(window), static_cast<uint32_t>(parent), static_cast<uint32_t>(owner), top_level ? 1 : 0);
+
             // clang-format on
         }
 
@@ -173,6 +188,7 @@ namespace sogen
             const auto class_name = u16_to_u8(desc.class_name);
             const auto title = u16_to_u8(desc.title);
             const auto client_insets = get_web_ui_client_insets(desc);
+
             // clang-format off
             EM_ASM({
                 const rect = Number($3);
@@ -181,6 +197,7 @@ namespace sogen
                 const insets = Number($12);
                 const rectIndex = rect / 4;
                 const insetsIndex = insets / 4;
+
                 postMessage({
                     type: 'sogen_ui',
                     command: 'create_window',
@@ -211,6 +228,7 @@ namespace sogen
             }, static_cast<uint32_t>(desc.handle), static_cast<uint32_t>(desc.parent), static_cast<uint32_t>(desc.owner), &desc.rect,
                class_name.c_str(), title.c_str(), desc.style, desc.ex_style, desc.control_id, desc.visible ? 1 : 0,
                desc.enabled ? 1 : 0, desc.top_level ? 1 : 0, &client_insets);
+
             // clang-format on
         }
 
@@ -228,12 +246,15 @@ namespace sogen
 
             const auto byte_count = static_cast<size_t>(surface.stride) * static_cast<size_t>(surface.height);
             std::vector<std::byte> pixels(byte_count);
+
             std::memcpy(pixels.data(), surface.pixels, byte_count);
 
             const auto* data = reinterpret_cast<const uint8_t*>(pixels.data());
+
             // clang-format off
             EM_ASM({
                 const pixels = HEAPU8.slice($5, $5 + $6);
+
                 postMessage({
                     type: 'sogen_ui',
                     command: 'present_surface',
@@ -246,12 +267,14 @@ namespace sogen
                 }, [pixels.buffer]);
             }, static_cast<uint32_t>(window), surface.width, surface.height, surface.stride, static_cast<int>(surface.format), data,
                byte_count);
+
             // clang-format on
         }
 
         void enqueue_web_ui_event(const ui_event& event)
         {
             std::scoped_lock lock{g_web_ui_event_mutex};
+
             g_web_ui_events.push_back(queued_web_ui_event{.event = event});
         }
 
@@ -292,8 +315,10 @@ namespace sogen
             {
                 {
                     std::scoped_lock lock{g_web_ui_event_mutex};
+
                     g_web_ui_events.clear();
                 }
+
                 post_ui_message("reset", 0);
             }
 
@@ -320,7 +345,12 @@ namespace sogen
                 post_ui_rect_message("set_rect", window, rect);
             }
 
-            void set_window_relationship(const hwnd window, const hwnd parent, const hwnd owner, const bool top_level) override
+            void set_window_relationship(
+                const hwnd window,
+                const hwnd parent,
+                const hwnd owner,
+                const bool top_level
+            ) override
             {
                 post_ui_relationship_message(window, parent, owner, top_level);
             }
@@ -355,6 +385,7 @@ namespace sogen
             void present_surface(const hwnd window, const ui_present_request& request) override
             {
                 post_ui_present_surface(window, request.surface);
+
                 if (request.completion)
                 {
                     request.completion();
@@ -365,8 +396,10 @@ namespace sogen
             void drain_events()
             {
                 std::deque<queued_web_ui_event> events{};
+
                 {
                     std::scoped_lock lock{g_web_ui_event_mutex};
+
                     events.swap(g_web_ui_events);
                 }
 
@@ -388,10 +421,15 @@ namespace sogen
         return std::make_unique<web_ui_backend>();
     }
 
-    extern "C" EMSCRIPTEN_KEEPALIVE void sogen_web_ui_push_event(const uint32_t window, const uint32_t message, const uint32_t wparam,
-                                                                 const uint32_t lparam)
+    extern "C" EMSCRIPTEN_KEEPALIVE void sogen_web_ui_push_event(
+        const uint32_t window,
+        const uint32_t message,
+        const uint32_t wparam,
+        const uint32_t lparam
+    )
     {
         const ui_event event{.window = window, .message = message, .wParam = wparam, .lParam = lparam};
+
         if (g_active_web_ui_backend)
         {
             g_active_web_ui_backend->deliver_external_event(event);

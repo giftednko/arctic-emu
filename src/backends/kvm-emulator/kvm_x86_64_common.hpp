@@ -64,11 +64,13 @@ namespace sogen::kvm::detail
         case x86_register::r14b:
         case x86_register::r15b:
             return gp_register_access{.offset = 0, .width = sizeof(uint8_t)};
+
         case x86_register::ah:
         case x86_register::bh:
         case x86_register::ch:
         case x86_register::dh:
             return gp_register_access{.offset = 1, .width = sizeof(uint8_t)};
+
         case x86_register::ax:
         case x86_register::bx:
         case x86_register::cx:
@@ -88,6 +90,7 @@ namespace sogen::kvm::detail
         case x86_register::ip:
         case x86_register::flags:
             return gp_register_access{.offset = 0, .width = sizeof(uint16_t)};
+
         case x86_register::eax:
         case x86_register::ebx:
         case x86_register::ecx:
@@ -107,6 +110,7 @@ namespace sogen::kvm::detail
         case x86_register::eip:
         case x86_register::eflags:
             return gp_register_access{.offset = 0, .width = sizeof(uint32_t), .zero_extend_32 = true};
+
         case x86_register::rax:
         case x86_register::rbx:
         case x86_register::rcx:
@@ -126,6 +130,7 @@ namespace sogen::kvm::detail
         case x86_register::rip:
         case x86_register::rflags:
             return gp_register_access{.offset = 0, .width = sizeof(uint64_t)};
+
         default:
             return std::nullopt;
         }
@@ -180,8 +185,12 @@ namespace sogen::kvm::detail
     }
 
     template <typename PageTableViews, typename AllocateInternalPageFn>
-    inline uint64_t ensure_child_table(PageTableViews& page_table_views, AllocateInternalPageFn&& allocate_internal_page,
-                                       const uint64_t table_gpa, const size_t index)
+    inline uint64_t ensure_child_table(
+        PageTableViews& page_table_views,
+        AllocateInternalPageFn&& allocate_internal_page,
+        const uint64_t table_gpa,
+        const size_t index
+    )
     {
         auto* const table_entries = get_page_table_entries(page_table_views, table_gpa);
         auto& entry = table_entries[index];
@@ -190,6 +199,7 @@ namespace sogen::kvm::detail
         {
             const auto child_gpa = allocate_internal_page(false, false);
             entry = child_gpa | page_table_entry_present | page_table_entry_writable | page_table_entry_user;
+
             return child_gpa;
         }
 
@@ -197,9 +207,14 @@ namespace sogen::kvm::detail
     }
 
     template <typename PageTableViews, typename AllocateInternalPageFn>
-    inline void ensure_virtual_mapping(PageTableViews& page_table_views, const uint64_t pml4_gpa,
-                                       AllocateInternalPageFn&& allocate_internal_page, const uint64_t guest_address,
-                                       const uint64_t physical_page_base, const bool user_accessible = true)
+    inline void ensure_virtual_mapping(
+        PageTableViews& page_table_views,
+        const uint64_t pml4_gpa,
+        AllocateInternalPageFn&& allocate_internal_page,
+        const uint64_t guest_address,
+        const uint64_t physical_page_base,
+        const bool user_accessible = true
+    )
     {
         const auto page_base = align_down_to_page(guest_address);
         const auto pml4_index = static_cast<size_t>((page_base >> 39) & 0x1FF);
@@ -213,15 +228,23 @@ namespace sogen::kvm::detail
 
         auto* const pt_entries = get_page_table_entries(page_table_views, pt_gpa);
         auto entry = physical_page_base | page_table_entry_present | page_table_entry_writable;
+
         if (user_accessible)
         {
             entry |= page_table_entry_user;
         }
+
         pt_entries[pt_index] = entry;
     }
 
     template <typename PageMap>
-    inline bool access_memory(const PageMap& mapped_pages, const uint64_t address, void* data, size_t size, const bool is_write)
+    inline bool access_memory(
+        const PageMap& mapped_pages,
+        const uint64_t address,
+        void* data,
+        size_t size,
+        const bool is_write
+    )
     {
         auto current_address = address;
         auto* cursor = static_cast<std::byte*>(data);
@@ -230,6 +253,7 @@ namespace sogen::kvm::detail
         {
             const auto page_base = align_down_to_page(current_address);
             const auto entry = mapped_pages.find(page_base);
+
             if (entry == mapped_pages.end() || !entry->second || entry->second->host_page == nullptr)
             {
                 return false;

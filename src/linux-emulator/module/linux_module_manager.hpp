@@ -25,6 +25,7 @@ namespace sogen
         linux_mapped_module* interpreter{};
 
         std::string interpreter_path{};
+
         utils::callback_list<void(linux_mapped_module&)> on_module_load{};
 
         // IRELATIVE relocations collected during ELF loading, to be resolved by running
@@ -32,9 +33,18 @@ namespace sogen
         std::vector<elf_irelative_entry> irelative_entries{};
 
         void map_main_modules(const std::filesystem::path& executable_path);
-        linux_mapped_module* map_module(const std::filesystem::path& path, uint64_t forced_base = 0, bool apply_relocations = false);
-        linux_mapped_module* record_runtime_module_mapping(const std::filesystem::path& path, uint64_t mapped_address,
-                                                           uint64_t file_offset);
+
+        linux_mapped_module* map_module(
+            const std::filesystem::path& path,
+            uint64_t forced_base = 0,
+            bool apply_relocations = false
+        );
+
+        linux_mapped_module* record_runtime_module_mapping(
+            const std::filesystem::path& path,
+            uint64_t mapped_address,
+            uint64_t file_offset
+        );
 
         // Load all DT_NEEDED dependencies of already-loaded modules recursively.
         // Uses DT_RPATH, DT_RUNPATH, configured library paths, and emulation root standard directories.
@@ -46,8 +56,11 @@ namespace sogen
         // Resolve a library name (e.g., "libm.so.6") to a host filesystem path using the
         // standard search order: DT_RPATH, LD_LIBRARY_PATH (configured paths), DT_RUNPATH,
         // then default paths under the emulation root.
-        std::filesystem::path resolve_library(const std::string& name, const linux_mapped_module& requesting_module,
-                                              const posix_file_system& file_sys) const;
+        std::filesystem::path resolve_library(
+            const std::string& name,
+            const linux_mapped_module& requesting_module,
+            const posix_file_system& file_sys
+        ) const;
 
         linux_mapped_module* find_by_address(uint64_t address);
         linux_mapped_module* find_by_name(std::string_view name);
@@ -70,6 +83,7 @@ namespace sogen
             }
 
             static const std::filesystem::path empty{};
+
             return empty;
         }
 
@@ -85,7 +99,10 @@ namespace sogen
 
         // Split a colon-separated path list (e.g., DT_RPATH value) and replace $ORIGIN
         // with the directory containing the requesting module.
-        static std::vector<std::filesystem::path> split_search_paths(const std::string& paths, const std::filesystem::path& origin);
+        static std::vector<std::filesystem::path> split_search_paths(
+            const std::string& paths,
+            const std::filesystem::path& origin
+        );
     };
 
 } // namespace sogen

@@ -83,6 +83,7 @@ data class TransferPlan(
             val containers = json.getJSONArray("containers").objects().map { container ->
                 PlannedContainer(source(container), chunks(container.getJSONArray("chunks")))
             }
+
             val sharedChunks = json.optJSONArray("sharedChunks")?.objects().orEmpty().map(::sharedChunk)
             val files = json.getJSONArray("files").objects().map { file(it, containers, sharedChunks) }
             val directories = json.getJSONArray("directories").strings().map { DepotPaths.validate(it) }
@@ -97,7 +98,9 @@ data class TransferPlan(
                 directories,
                 sharedChunks,
             )
+
             check(plan.requiredBytes in 0..MAX_INSTALL_SIZE, "Plan too large")
+
             return plan
         }
 
@@ -108,9 +111,11 @@ data class TransferPlan(
          */
         private fun checkTree(files: List<String>, directories: List<String>) {
             val folders = HashMap<String, String>()
+
             fun addFolders(path: String, includingSelf: Boolean) {
                 val segments = path.split('/')
                 val depth = if (includingSelf) segments.size else segments.size - 1
+
                 for (end in 1..depth) {
                     val folder = segments.subList(0, end).joinToString("/")
                     val spelling = folders.putIfAbsent(folder.lowercase(), folder)
@@ -122,6 +127,7 @@ data class TransferPlan(
             files.forEach { addFolders(it, includingSelf = false) }
 
             val filePaths = HashSet<String>()
+
             for (file in files) {
                 val key = file.lowercase()
                 check(filePaths.add(key), "Duplicate file")
@@ -137,11 +143,13 @@ data class TransferPlan(
             val offset = if (json.has("offset")) json.getLong("offset") else null
             val parts = json.optJSONArray("parts")?.let { parts(it, sharedChunks) }.orEmpty()
             val chunks = if (container == null && !json.has("parts")) chunks(json.getJSONArray("chunks")) else emptyList()
+
             when {
                 json.has("parts") -> check(
                     container == null && offset == null && parts.fold(0L) { total, part -> Math.addExact(total, part.size) } == size,
                     "Parts do not add up",
                 )
+
                 container == null -> check(
                     offset == null && chunks.fold(0L) { total, chunk -> Math.addExact(total, chunk.size) } == size,
                     "Chunks do not add up",
@@ -176,8 +184,10 @@ data class TransferPlan(
                 compressedSize = json.getLong("compressedSize"),
                 depot = if (json.has("depot")) json.getInt("depot") else null,
             )
+
             check(chunk.size in 0..MAX_CHUNK_SIZE && chunk.compressedSize in 0..MAX_CHUNK_SIZE, "Bad chunk size")
             check((chunk.source == ChunkSource.STEAM) == (chunk.depot != null), "Bad chunk depot")
+
             return chunk
         }
 
@@ -185,8 +195,10 @@ data class TransferPlan(
             if (it.has("zeros")) {
                 val zeros = it.getLong("zeros")
                 check(zeros in 0..MAX_INSTALL_SIZE, "Bad part")
+
                 return@map ChunkPart(chunk = null, offset = 0, size = zeros)
             }
+
             val chunk = it.getInt("chunk")
             val part = ChunkPart(chunk = chunk, offset = it.getLong("offset"), size = it.getLong("size"))
             check(chunk in sharedChunks.indices && part.offset >= 0 && part.size >= 0, "Bad part")
@@ -196,6 +208,7 @@ data class TransferPlan(
 
         private fun chunks(array: JSONArray): List<Chunk> {
             check(array.length() <= MAX_ITEMS, "Too many chunks")
+
             return array.objects().map {
                 val chunk = Chunk(
                     md5 = hash(it, "md5", md5),
@@ -203,6 +216,7 @@ data class TransferPlan(
                     compressedMd5 = hash(it, "compressedMd5", md5),
                     compressedSize = it.getLong("compressedSize"),
                 )
+
                 check(chunk.size in 0..MAX_CHUNK_SIZE && chunk.compressedSize in 0..MAX_CHUNK_SIZE, "Bad chunk size")
                 chunk
             }
@@ -248,9 +262,11 @@ object DepotPaths {
     fun validate(path: String): String {
         val segments = path.split('/')
         val valid = path.isNotEmpty() && path.length <= 1024 && segments.size <= 64 && segments.all(::isPlainName)
+
         if (!valid) {
             throw InvalidPlanException("Unsafe path")
         }
+
         return path
     }
 
@@ -258,9 +274,11 @@ object DepotPaths {
         if (segment.isEmpty() || segment == "." || segment == ".." || segment.length > 255) {
             return false
         }
+
         if (forbidden.containsMatchIn(segment) || segment.endsWith('.') || segment.endsWith(' ')) {
             return false
         }
+
         return !deviceName.matches(segment.substringBefore('.').trimEnd())
     }
 }

@@ -21,7 +21,10 @@ namespace sogen
         constexpr size_t MAX_INSTRUCTION_BYTES = 15;
 
         template <typename Return, typename... Args>
-        std::function<Return(Args...)> make_callback(analysis_context& c, Return (*callback)(analysis_context&, Args...))
+        std::function<Return(Args...)> make_callback(
+            analysis_context& c,
+            Return (*callback)(analysis_context&, Args...)
+        )
         {
             return [&c, callback](Args... args) {
                 return callback(c, std::forward<Args>(args)...); //
@@ -29,7 +32,10 @@ namespace sogen
         }
 
         template <typename Return, typename... Args>
-        std::function<Return(Args...)> make_callback(analysis_context& c, Return (*callback)(const analysis_context&, Args...))
+        std::function<Return(Args...)> make_callback(
+            analysis_context& c,
+            Return (*callback)(const analysis_context&, Args...)
+        )
         {
             return [&c, callback](Args... args) {
                 return callback(c, std::forward<Args>(args)...); //
@@ -40,18 +46,21 @@ namespace sogen
         {
             std::array<uint8_t, MAX_INSTRUCTION_BYTES> instruction_bytes{};
             const auto result = emu.try_read_memory(address, instruction_bytes.data(), instruction_bytes.size());
+
             if (!result)
             {
                 return {};
             }
 
             const auto instructions = d.disassemble(emu, instruction_bytes, 1, address);
+
             if (instructions.empty())
             {
                 return {};
             }
 
             const auto& inst = instructions[0];
+
             return std::string(inst.mnemonic) + (strlen(inst.op_str) ? " "s + inst.op_str : "");
         }
 
@@ -63,6 +72,7 @@ namespace sogen
         uint64_t get_traced_argument(windows_emulator& win_emu, const size_t index)
         {
             auto& cpu = win_emu.active_cpu();
+
             if (auto* x64 = dynamic_cast<x86_64_cpu*>(&cpu))
             {
                 return get_function_argument(*x64, index);
@@ -75,6 +85,7 @@ namespace sogen
         std::string read_arg_as_string(windows_emulator& win_emu, const size_t index)
         {
             const auto var_ptr = get_traced_argument(win_emu, index);
+
             if (!var_ptr || is_int_resource(var_ptr))
             {
                 return {};
@@ -83,6 +94,7 @@ namespace sogen
             try
             {
                 auto str = read_string<CharType>(win_emu.memory, var_ptr);
+
                 if constexpr (std::is_same_v<CharType, char16_t>)
                 {
                     return u16_to_u8(str);
@@ -101,6 +113,7 @@ namespace sogen
         std::string read_module_name(windows_emulator& win_emu, const size_t index)
         {
             const auto var_ptr = get_traced_argument(win_emu, index);
+
             if (!var_ptr)
             {
                 return {};
@@ -115,13 +128,17 @@ namespace sogen
             std::optional<std::string> function{};
         };
 
-        address_symbol_context describe_address(const analysis_context& analysis, const uint64_t address,
-                                                const bool allow_caller_symbol_load = false)
+        address_symbol_context describe_address(
+            const analysis_context& analysis,
+            const uint64_t address,
+            const bool allow_caller_symbol_load = false
+        )
         {
             address_symbol_context context{};
             auto& manager = analysis.win_emu->mod_manager;
 
             mapped_module* mod{};
+
             if (manager.executable && manager.executable->contains(address))
             {
                 mod = manager.executable;
@@ -151,10 +168,12 @@ namespace sogen
                     return false;
                 }
 
-                return analysis.has_report_output || (!analysis.settings->silent && !analysis.win_emu->log.is_output_disabled());
+                return analysis.has_report_output
+                    || (!analysis.settings->silent && !analysis.win_emu->log.is_output_disabled());
             };
 
-            if (allow_caller_symbol_load && analysis.symbols && mod->symbol_address_names.empty() && should_load_caller_symbols(analysis))
+            if (allow_caller_symbol_load && analysis.symbols && mod->symbol_address_names.empty()
+                && should_load_caller_symbols(analysis))
             {
                 analysis.symbols->ensure_caller_symbols(address);
             }
@@ -171,6 +190,7 @@ namespace sogen
             }
 
             auto symbol = mod->symbol_address_names.upper_bound(address);
+
             if (symbol != mod->symbol_address_names.begin())
             {
                 --symbol;
@@ -183,14 +203,19 @@ namespace sogen
             return context;
         }
 
-        std::vector<function_execution_detail> collect_function_details(const analysis_context& c, const std::string_view function)
+        std::vector<function_execution_detail> collect_function_details(
+            const analysis_context& c,
+            const std::string_view function
+        )
         {
             std::vector<function_execution_detail> details{};
 
             const auto push_detail = [&](std::string value, std::string label = {}) {
                 if (!value.empty())
                 {
-                    details.emplace_back(function_execution_detail{.label = std::move(label), .value = std::move(value)});
+                    details.emplace_back(
+                        function_execution_detail{.label = std::move(label), .value = std::move(value)}
+                    );
                 }
             };
 
@@ -223,6 +248,7 @@ namespace sogen
             {
                 auto& cpu = c.win_emu->active_cpu();
                 const auto& abi = c.win_emu->abi();
+
                 if (auto* arm64 = dynamic_cast<arm64_cpu*>(&cpu))
                 {
                     abi.instruction_pointer(cpu, arm64->reg(arm64_register::lr));
@@ -232,6 +258,7 @@ namespace sogen
                     abi.instruction_pointer(cpu, cpu.read_stack(0));
                     abi.stack_pointer(cpu, abi.stack_pointer(cpu) + 8);
                 }
+
                 abi.return_value(cpu, 0);
             }
             else if (function == "lstrcmp" || function == "lstrcmpi")
@@ -272,7 +299,11 @@ namespace sogen
             }
         }
 
-        void handle_generic_access(const analysis_context& c, const std::string_view type, const std::u16string_view name)
+        void handle_generic_access(
+            const analysis_context& c,
+            const std::string_view type,
+            const std::u16string_view name
+        )
         {
             if (!c.settings->skip_generic_activity)
             {
@@ -283,8 +314,13 @@ namespace sogen
             }
         }
 
-        void handle_memory_allocate(const analysis_context& c, const uint64_t address, const uint64_t length,
-                                    const memory_permission permission, const bool commit)
+        void handle_memory_allocate(
+            const analysis_context& c,
+            const uint64_t address,
+            const uint64_t length,
+            const memory_permission permission,
+            const bool commit
+        )
         {
             if (!c.settings->skip_generic_activity)
             {
@@ -297,8 +333,12 @@ namespace sogen
             }
         }
 
-        void handle_memory_protect(const analysis_context& c, const uint64_t address, const uint64_t length,
-                                   const memory_permission permission)
+        void handle_memory_protect(
+            const analysis_context& c,
+            const uint64_t address,
+            const uint64_t length,
+            const memory_permission permission
+        )
         {
             if (!c.settings->skip_generic_activity)
             {
@@ -310,8 +350,13 @@ namespace sogen
             }
         }
 
-        void handle_memory_violate(const analysis_context& c, const uint64_t address, const uint64_t size, const memory_operation operation,
-                                   const memory_violation_type type)
+        void handle_memory_violate(
+            const analysis_context& c,
+            const uint64_t address,
+            const uint64_t size,
+            const memory_operation operation,
+            const memory_violation_type type
+        )
         {
             c.emit_observation<memory_violation_event>([&](auto& event) {
                 event.address = address;
@@ -337,7 +382,12 @@ namespace sogen
             }
         }
 
-        void handle_ioctrl(const analysis_context& c, const io_device&, const std::u16string_view device_name, const ULONG code)
+        void handle_ioctrl(
+            const analysis_context& c,
+            const io_device&,
+            const std::u16string_view device_name,
+            const ULONG code
+        )
         {
             if (!c.settings->skip_generic_activity)
             {
@@ -348,7 +398,11 @@ namespace sogen
             }
         }
 
-        void handle_socket_activity(const analysis_context& c, const network::socket_activity activity, const network::address& address)
+        void handle_socket_activity(
+            const analysis_context& c,
+            const network::socket_activity activity,
+            const network::address& address
+        )
         {
             if (!c.settings->skip_generic_activity)
             {
@@ -372,22 +426,27 @@ namespace sogen
             {
                 flags.emplace_back("suspended");
             }
+
             if (t.create_flags & THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH)
             {
                 flags.emplace_back("skip thread attach");
             }
+
             if (t.create_flags & THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER)
             {
                 flags.emplace_back("hide from debugger");
             }
+
             if (t.create_flags & THREAD_CREATE_FLAGS_LOADER_WORKER)
             {
                 flags.emplace_back("loader worker");
             }
+
             if (t.create_flags & THREAD_CREATE_FLAGS_SKIP_LOADER_INIT)
             {
                 flags.emplace_back("skip loader init");
             }
+
             if (t.create_flags & THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE)
             {
                 flags.emplace_back("bypass process freeze");
@@ -417,7 +476,11 @@ namespace sogen
             });
         }
 
-        void handle_thread_switch(const analysis_context& c, const emulator_thread& current_thread, const emulator_thread& new_thread)
+        void handle_thread_switch(
+            const analysis_context& c,
+            const emulator_thread& current_thread,
+            const emulator_thread& new_thread
+        )
         {
             if (!c.settings->skip_generic_activity)
             {
@@ -470,6 +533,7 @@ namespace sogen
             }
 
             const auto& t = c.win_emu->current_thread();
+
             for (auto entry = c.accessed_imports.begin(); entry != c.accessed_imports.end();)
             {
                 auto& a = *entry;
@@ -482,7 +546,9 @@ namespace sogen
                 }
 
                 constexpr auto inst_delay = 100u;
-                const auto execution_delay_reached = is_same_thread && a.access_inst_count + inst_delay <= t.executed_instructions;
+
+                const auto execution_delay_reached = is_same_thread
+                    && a.access_inst_count + inst_delay <= t.executed_instructions;
 
                 if (!execution_delay_reached && is_thread_alive(c, a.access_context.thread_id))
                 {
@@ -504,18 +570,21 @@ namespace sogen
         {
             std::array<uint8_t, MAX_INSTRUCTION_BYTES> instruction_bytes{};
             const auto result = emu.try_read_memory(address, instruction_bytes.data(), instruction_bytes.size());
+
             if (!result)
             {
                 return false;
             }
 
             const auto instructions = d.disassemble(emu, instruction_bytes, 1, address);
+
             if (instructions.empty())
             {
                 return false;
             }
 
             const auto handle = d.resolve_handle(emu);
+
             return cs_insn_group(handle, instructions.data(), CS_GRP_RET);
         }
 
@@ -524,6 +593,7 @@ namespace sogen
             auto& emu = c.win_emu->active_cpu();
             std::array<uint8_t, MAX_INSTRUCTION_BYTES> instruction_bytes{};
             const auto result = emu.try_read_memory(address, instruction_bytes.data(), instruction_bytes.size());
+
             if (!result)
             {
                 return;
@@ -531,6 +601,7 @@ namespace sogen
 
             disassembler disasm{};
             const auto instructions = disasm.disassemble(emu, instruction_bytes, 1, address);
+
             if (instructions.empty())
             {
                 return;
@@ -553,6 +624,7 @@ namespace sogen
 
             c.auto_break_before_call.reset();
             c.win_emu->stop();
+
             return true;
         }
 
@@ -565,16 +637,23 @@ namespace sogen
 
             c.syscall_to_resume_after_break = address;
             c.win_emu->abi().rewind_syscall(c.win_emu->active_cpu(), address);
+
             return true;
         }
 
-        void handle_section_first_execution(analysis_context& c, const mapped_module& binary, const mapped_section& section,
-                                            const uint64_t address)
+        void handle_section_first_execution(
+            analysis_context& c,
+            const mapped_module& binary,
+            const mapped_section& section,
+            const uint64_t address
+        )
         {
             const auto is_main_exe = &binary == c.win_emu->mod_manager.executable;
+
             if (!c.has_reached_main && c.settings->concise_logging && is_main_exe)
             {
                 c.has_reached_main = true;
+
                 if (!c.settings->silent)
                 {
                     c.win_emu->log.disable_output(false);
@@ -596,6 +675,7 @@ namespace sogen
         void handle_instruction(analysis_context& c, const uint64_t address)
         {
             auto& win_emu = *c.win_emu;
+
             update_import_access(c, address);
 
 #if defined(OS_EMSCRIPTEN) && !defined(SOGEN_EMSCRIPTEN_SUPPORT_NODEJS)
@@ -608,7 +688,9 @@ namespace sogen
 
             const auto& current_thread = c.win_emu->current_thread();
             const auto previous_ip = current_thread.previous_ip;
+
             [[maybe_unused]] const auto current_ip = current_thread.current_ip;
+
             const auto is_main_exe = win_emu.mod_manager.executable->contains(address);
             const auto is_previous_main_exe = win_emu.mod_manager.executable->contains(previous_ip);
 
@@ -640,7 +722,8 @@ namespace sogen
                     return false;
                 }
 
-                return is_current_binary_interesting || (previous_binary && c.settings->modules.contains(previous_binary->name));
+                return is_current_binary_interesting
+                    || (previous_binary && c.settings->modules.contains(previous_binary->name));
             };
 
             if (c.settings->instruction_summary && (is_current_binary_interesting || !binary))
@@ -648,9 +731,9 @@ namespace sogen
                 record_instruction(c, address);
             }
 
-            const auto is_interesting_call = is_previous_main_exe                                              //
-                                             || (!previous_binary && current_thread.executed_instructions > 1) //
-                                             || is_in_interesting_module();
+            const auto is_interesting_call = is_previous_main_exe                 //
+                || (!previous_binary && current_thread.executed_instructions > 1) //
+                || is_in_interesting_module();
 
             if ((!c.settings->verbose_logging && !is_interesting_call) || !binary)
             {
@@ -658,10 +741,13 @@ namespace sogen
             }
 
             const auto export_entry = binary->address_names.find(address);
-            const auto symbol_entry =
-                c.symbols && c.symbols->use_for_trace() ? binary->symbol_address_names.find(address) : binary->symbol_address_names.end();
+
+            const auto symbol_entry = c.symbols && c.symbols->use_for_trace()
+                ? binary->symbol_address_names.find(address)
+                : binary->symbol_address_names.end();
 
             std::optional<std::string_view> function_name{};
+
             if (symbol_entry != binary->symbol_address_names.end())
             {
                 function_name = symbol_entry->second;
@@ -677,20 +763,27 @@ namespace sogen
                 {
                     auto details = collect_function_details(c, *function_name);
                     const auto call_count = next_traced_call_count(c);
+
                     c.emit_observation<function_execution_event>([&](auto& event) {
                         event.call_count = call_count;
                         event.function_name = *function_name;
                         event.interesting = is_interesting_call;
                         event.details = std::move(details);
                     });
+
                     (void)break_before_traced_call(c, call_count);
                 }
             }
             else if (address == binary->entry_point)
             {
-                c.emit_observation<entry_point_execution_event>([&](auto& event) { event.interesting = is_interesting_call; });
+                c.emit_observation<entry_point_execution_event>([&](auto& event) {
+                    event.interesting = is_interesting_call;
+                });
             }
-            else if (is_previous_main_exe && binary != previous_binary && !is_return(c.d, c.win_emu->active_cpu(), previous_ip))
+            else if (
+                is_previous_main_exe && binary != previous_binary
+                && !is_return(c.d, c.win_emu->active_cpu(), previous_ip)
+            )
             {
                 const auto find_nearest_entry = [address](const address_name_mapping& address_names) {
                     auto entry = address_names.upper_bound(address);
@@ -698,18 +791,22 @@ namespace sogen
                 };
 
                 const auto nearest_export = find_nearest_entry(binary->address_names);
-                const auto nearest_symbol = c.symbols && c.symbols->use_for_trace() ? find_nearest_entry(binary->symbol_address_names)
-                                                                                    : binary->symbol_address_names.end();
 
-                const auto prefer_symbol =
-                    nearest_symbol != binary->symbol_address_names.end() &&
-                    (nearest_export == binary->address_names.end() || nearest_symbol->first >= nearest_export->first);
+                const auto nearest_symbol = c.symbols && c.symbols->use_for_trace()
+                    ? find_nearest_entry(binary->symbol_address_names)
+                    : binary->symbol_address_names.end();
+
+                const auto prefer_symbol = nearest_symbol != binary->symbol_address_names.end()
+                    && (nearest_export == binary->address_names.end()
+                        || nearest_symbol->first >= nearest_export->first);
+
                 if (!prefer_symbol && nearest_export == binary->address_names.end())
                 {
                     return;
                 }
 
                 const auto& nearest_entry = prefer_symbol ? *nearest_symbol : *nearest_export;
+
                 c.emit_observation<foreign_code_transition_event>([&](auto& event) {
                     event.function_name = nearest_entry.second;
                     event.function_offset = address - nearest_entry.first;
@@ -750,10 +847,14 @@ namespace sogen
             c.emit_observation<rdtscp_event>();
         }
 
-        emulator_callbacks::continuation handle_syscall(analysis_context& c, const uint32_t syscall_id, const std::string_view syscall_name)
+        emulator_callbacks::continuation handle_syscall(
+            analysis_context& c,
+            const uint32_t syscall_id,
+            const std::string_view syscall_name
+        )
         {
-            if (syscall_name != "NtQuerySystemInformation" && syscall_name != "NtQueryInformationProcess" &&
-                syscall_name != "NtRaiseException" && syscall_name != "NtContinue" && syscall_name != "NtContinueEx")
+            if (syscall_name != "NtQuerySystemInformation" && syscall_name != "NtQueryInformationProcess"
+                && syscall_name != "NtRaiseException" && syscall_name != "NtContinue" && syscall_name != "NtContinueEx")
             {
                 c.mapping_violation = {};
             }
@@ -768,9 +869,11 @@ namespace sogen
             auto* arm64 = dynamic_cast<arm64_cpu*>(&emu);
 
             const auto address = emu.read_instruction_pointer();
+
             if (c.syscall_to_resume_after_break)
             {
                 const auto syscall_to_resume = std::exchange(c.syscall_to_resume_after_break, std::nullopt);
+
                 if (*syscall_to_resume == address)
                 {
                     return instruction_hook_continuation::run_instruction;
@@ -780,15 +883,17 @@ namespace sogen
             const auto* mod = win_emu.mod_manager.find_by_address(address);
             const auto is_sus_module = mod != win_emu.mod_manager.ntdll && mod != win_emu.mod_manager.win32u;
             const auto previous_ip = win_emu.current_thread().previous_ip;
+
             const auto is_valid_32_bit_module = utils::make_lazy([&] {
-                return mod                                                              //
-                       && win_emu.process.is_wow64_process                              //
-                       && (mod->name == "wow64cpu.dll" || mod->name == "wow64win.dll"); //
+                return mod                                                           //
+                    && win_emu.process.is_wow64_process                              //
+                    && (mod->name == "wow64cpu.dll" || mod->name == "wow64win.dll"); //
             });
 
             if (is_sus_module && !is_valid_32_bit_module)
             {
                 const auto call_count = next_traced_call_count(c);
+
                 c.emit_observation<syscall_event>([&](auto& event) {
                     event.call_count = call_count;
                     event.classification = syscall_classification::inline_syscall;
@@ -807,6 +912,7 @@ namespace sogen
                 if (!c.settings->skip_syscalls)
                 {
                     uint64_t return_address{};
+
                     if (arm64)
                     {
                         return_address = arm64->reg(arm64_register::lr);
@@ -874,6 +980,7 @@ namespace sogen
             c.win_emu->setup_process_if_necessary();
 
             const auto& import_list = c.win_emu->mod_manager.executable->imports;
+
             if (import_list.empty())
             {
                 return;
@@ -889,35 +996,45 @@ namespace sogen
             }
 
             c.win_emu->emu().hook_memory_write(
-                min, max - min,
-                c.win_emu->dispatch_memory_access([&c](cpu_interface&, const uint64_t address, const void* value, size_t size) {
-                    const auto& watched_module = *c.win_emu->mod_manager.executable;
+                min,
+                max - min,
+                c.win_emu->dispatch_memory_access(
+                    [&c](cpu_interface&, const uint64_t address, const void* value, size_t size) {
+                        const auto& watched_module = *c.win_emu->mod_manager.executable;
 
-                    const auto sym = watched_module.imports.find(address);
-                    if (sym == watched_module.imports.end())
-                    {
-                        // TODO: Print unaligned write accesses?
-                        return;
+                        const auto sym = watched_module.imports.find(address);
+
+                        if (sym == watched_module.imports.end())
+                        {
+                            // TODO: Print unaligned write accesses?
+                            return;
+                        }
+
+                        uint64_t int_value{};
+                        memcpy(&int_value, value, std::min(size, sizeof(int_value)));
+
+                        const auto import_module = watched_module.imported_modules.at(sym->second.module_index);
+
+                        c.emit_observation<import_write_event>([&](auto& event) {
+                            event.size = size;
+                            event.value = int_value;
+                            event.import_name = sym->second.name;
+                            event.import_module = import_module;
+                        });
                     }
-
-                    uint64_t int_value{};
-                    memcpy(&int_value, value, std::min(size, sizeof(int_value)));
-
-                    const auto import_module = watched_module.imported_modules.at(sym->second.module_index);
-
-                    c.emit_observation<import_write_event>([&](auto& event) {
-                        event.size = size;
-                        event.value = int_value;
-                        event.import_name = sym->second.name;
-                        event.import_module = import_module;
-                    });
-                }));
+                )
+            );
 
             c.win_emu->emu().hook_memory_read(
-                min, max - min, c.win_emu->dispatch_memory_access([&c](cpu_interface&, const uint64_t address, const void*, size_t) {
+                min,
+                max - min,
+                c.win_emu->dispatch_memory_access([&c](cpu_interface&, const uint64_t address, const void*, size_t) {
                     const auto rip = c.win_emu->active_cpu().read_instruction_pointer();
                     const auto& watched_module = *c.win_emu->mod_manager.executable;
-                    const auto accessor_module = get_module_if_interesting(c.win_emu->mod_manager, c.settings->modules, rip);
+
+                    const auto accessor_module = get_module_if_interesting(
+                        c.win_emu->mod_manager, c.settings->modules, rip
+                    );
 
                     if (!accessor_module.has_value())
                     {
@@ -925,6 +1042,7 @@ namespace sogen
                     }
 
                     const auto sym = watched_module.imports.find(address);
+
                     if (sym == watched_module.imports.end())
                     {
                         return;
@@ -940,7 +1058,8 @@ namespace sogen
                     access.access_inst_count = t.executed_instructions;
 
                     c.accessed_imports.push_back(std::move(access));
-                }));
+                })
+            );
         }
     }
 
@@ -970,7 +1089,10 @@ namespace sogen
         {
             const auto& thread = this->win_emu->current_thread();
             const auto previous_ip = thread.previous_ip;
-            const auto previous_context = previous_ip ? std::optional{describe_address(*this, previous_ip, true)} : std::nullopt;
+
+            const auto previous_context = previous_ip ? std::optional{describe_address(*this, previous_ip, true)}
+                                                      : std::nullopt;
+
             context.thread_id = thread.id;
             context.previous_ip = previous_ip ? std::optional<uint64_t>{previous_ip} : std::nullopt;
             context.previous_ip_module = previous_context ? previous_context->module_name : std::nullopt;
@@ -998,12 +1120,15 @@ namespace sogen
 
         cb.on_stdout = make_callback(c, handle_stdout);
         cb.on_syscall = make_callback(c, handle_syscall);
+
         if (c.settings->watch_rdtsc)
         {
             cb.on_rdtsc = make_callback(c, handle_rdtsc);
             cb.on_rdtscp = make_callback(c, handle_rdtscp);
         }
+
         c.win_emu->update_timestamp_counter_hooks();
+
         cb.on_ioctrl = make_callback(c, handle_ioctrl);
 
         cb.on_memory_protect = make_callback(c, handle_memory_protect);
@@ -1030,7 +1155,11 @@ namespace sogen
         watch_import_table(c);
     }
 
-    std::optional<mapped_module*> get_module_if_interesting(module_manager& manager, const string_set& modules, const uint64_t address)
+    std::optional<mapped_module*> get_module_if_interesting(
+        module_manager& manager,
+        const string_set& modules,
+        const uint64_t address
+    )
     {
         if (manager.executable->contains(address))
         {
@@ -1038,6 +1167,7 @@ namespace sogen
         }
 
         auto* mod = manager.find_by_address(address);
+
         if (!mod)
         {
             // Not being part of any module is interesting

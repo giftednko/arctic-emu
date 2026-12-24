@@ -35,6 +35,7 @@ function removeSubstringFromStart(str: string, substring: string): string {
   if (str.startsWith(substring)) {
     return str.slice(substring.length);
   }
+
   return str;
 }
 
@@ -42,6 +43,7 @@ function removeSubstringFromEnd(str: string, substring: string): string {
   if (str.endsWith(substring)) {
     return str.slice(0, -substring.length);
   }
+
   return str;
 }
 
@@ -52,6 +54,7 @@ function removeSpanFromStart(str: string, color: string) {
   if (match) {
     const terminalValue = match[1];
     const cleanedString = str.replace(pattern, "");
+
     return [cleanedString, terminalValue];
   }
 
@@ -61,6 +64,7 @@ function removeSpanFromStart(str: string, color: string) {
 function extractColor(line: string, colorState: ColorState) {
   while (true) {
     const newLine = removeSubstringFromStart(line, "</span>");
+
     if (newLine == line) {
       break;
     }
@@ -72,6 +76,7 @@ function extractColor(line: string, colorState: ColorState) {
   const [nextLine, color] = removeSpanFromStart(line, colorState.color);
 
   const finalLine = removeSubstringFromEnd(nextLine, "</span>");
+
   if (finalLine != nextLine) {
     colorState.color = "";
   } else {
@@ -108,6 +113,7 @@ function mergeLines(
   newLines: string[],
 ): OutputState {
   const result = renderLines(newLines, previousState.color);
+
   return {
     lines: previousState.lines.concat(result.lines),
     color: result.color,
@@ -169,6 +175,7 @@ function LogLineRow({
 }>) {
   {
     const line = lines[index];
+
     return (
       <span className={line.classNames} style={style} {...ariaAttributes}>
         {line.text}
@@ -282,6 +289,7 @@ export class Output extends React.Component<OutputProps, FullOutputState> {
 
   clear() {
     this.state.grouper.clear();
+
     this.setState({
       lines: [],
       color: "",

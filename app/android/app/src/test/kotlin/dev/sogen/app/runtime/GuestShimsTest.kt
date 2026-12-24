@@ -62,6 +62,7 @@ class GuestShimsTest {
         assertThrows(FileNotFoundException::class.java) {
             prepare(directory, replacement - "steamclient64.dll")
         }
+
         assertEquals("a".repeat(64), File(directory, "version").readText())
 
         prepare(directory, replacement)

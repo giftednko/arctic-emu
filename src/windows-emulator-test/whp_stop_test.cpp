@@ -20,25 +20,32 @@ namespace sogen::test
         memory_manager memory{*machine};
         const auto code = memory.allocate_memory(0x1000, memory_permission::read_exec);
         const auto stack = memory.allocate_memory(0x1000, memory_permission::read_write);
+
         ASSERT_NE(0u, code);
+
         const auto spin = code + syscall_instruction.size();
+
         machine->write_memory(code, syscall_instruction.data(), syscall_instruction.size());
         machine->write_memory(spin, jump_to_itself.data(), jump_to_itself.size());
 
         std::atomic_bool exited{false};
+
         auto* hook = machine->hook_instruction(x86_hookable_instructions::syscall, [&](cpu_interface&, uint64_t) {
             exited = true;
             return instruction_hook_continuation::skip_instruction;
         });
 
         auto& cpu = machine->get_cpu(0);
+
         for (size_t round = 0; round < rounds; ++round)
         {
             cpu.reg(x86_register::rip, code);
             cpu.reg(x86_register::rsp, stack + 0x800);
             exited = false;
+
             std::atomic_bool finished{false};
             std::string failure{};
+
             std::thread runner([&] {
                 try
                 {
@@ -48,6 +55,7 @@ namespace sogen::test
                 {
                     failure = e.what();
                 }
+
                 finished = true;
             });
 
@@ -55,6 +63,7 @@ namespace sogen::test
             {
                 std::this_thread::yield();
             }
+
             cpu.stop();
             runner.join();
 

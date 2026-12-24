@@ -21,6 +21,7 @@ def main() -> int:
     app.start()
     print("exit status:", app.process.exit_status)
     print("executed instructions:", app.executed_instructions)
+
     return app.process.exit_status if app.process.exit_status is not None else 1
 
 

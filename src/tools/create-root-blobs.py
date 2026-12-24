@@ -29,20 +29,27 @@ def main():
 
     files = []
     directories = []
+
     for directory, subdirectories, names in os.walk(args.root):
         subdirectories.sort()
         relative = Path(directory).relative_to(args.root)
+
         if relative != Path('.'):
             directories.append(relative.as_posix())
+
         for name in sorted(names):
             path = (relative / name).as_posix()
+
             if path in METADATA:
                 continue
+
             data = (Path(directory) / name).read_bytes()
             digest = hashlib.sha256(data).hexdigest()
             blob = blobs / digest
+
             if not blob.exists():
                 blob.write_bytes(gzip.compress(data, compresslevel=9, mtime=0))
+
             files.append({'path': path, 'sha256': digest, 'size': len(data)})
 
     manifest = json.dumps({'version': args.version, 'directories': directories, 'files': files}, separators=(',', ':'))

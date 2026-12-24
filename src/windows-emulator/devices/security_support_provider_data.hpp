@@ -30,17 +30,35 @@ namespace sogen::ksecdd_data
 
     using enum provider_index;
 
-    inline constexpr std::array<provider_registration, 5> providers = {{
-        {.name = u"Microsoft Primitive Provider",
-         .user_mode = {.name = u"bcryptprimitives.dll", .type = 1},
-         .kernel_mode = {.name = u"cng.sys", .type = 1}},
-        {.name = u"Microsoft Software Key Storage Provider", .user_mode = {.name = u"ncryptprov.dll", .type = 0x10000}, .kernel_mode = {}},
-        {.name = u"Microsoft SSL Protocol Provider",
-         .user_mode = {.name = u"ncryptsslp.dll", .type = 0},
-         .kernel_mode = {.name = u"cng.sys", .type = 0}},
-        {.name = u"Microsoft Key Protection Provider", .user_mode = {.name = u"mskeyprotect.dll", .type = 0x10000}, .kernel_mode = {}},
-        {.name = u"Windows Client Key Protection Provider", .user_mode = {.name = u"mskeyprotcli.dll", .type = 0x10000}, .kernel_mode = {}},
-    }};
+    inline constexpr std::array<provider_registration, 5> providers = {
+        {
+            {
+                .name = u"Microsoft Primitive Provider",
+                .user_mode = {.name = u"bcryptprimitives.dll", .type = 1},
+                .kernel_mode = {.name = u"cng.sys", .type = 1},
+            },
+            {
+                .name = u"Microsoft Software Key Storage Provider",
+                .user_mode = {.name = u"ncryptprov.dll", .type = 0x10000},
+                .kernel_mode = {},
+            },
+            {
+                .name = u"Microsoft SSL Protocol Provider",
+                .user_mode = {.name = u"ncryptsslp.dll", .type = 0},
+                .kernel_mode = {.name = u"cng.sys", .type = 0},
+            },
+            {
+                .name = u"Microsoft Key Protection Provider",
+                .user_mode = {.name = u"mskeyprotect.dll", .type = 0x10000},
+                .kernel_mode = {},
+            },
+            {
+                .name = u"Windows Client Key Protection Provider",
+                .user_mode = {.name = u"mskeyprotcli.dll", .type = 0x10000},
+                .kernel_mode = {},
+            },
+        },
+    };
 
     constexpr const provider_registration& provider_of(const provider_index index)
     {
@@ -51,9 +69,14 @@ namespace sogen::ksecdd_data
 
     struct function_registration
     {
-        constexpr function_registration(const std::u16string_view function_name, const std::uint32_t function_interface,
-                                        const provider_index function_provider, const std::uint32_t function_key_length = 0,
-                                        const std::uint32_t function_listing_marker = 0, const bool function_kernel_mode = true)
+        constexpr function_registration(
+            const std::u16string_view function_name,
+            const std::uint32_t function_interface,
+            const provider_index function_provider,
+            const std::uint32_t function_key_length = 0,
+            const std::uint32_t function_listing_marker = 0,
+            const bool function_kernel_mode = true
+        )
             : name(function_name),
               interface_id(function_interface),
               provider(function_provider),
@@ -198,18 +221,20 @@ namespace sogen::ksecdd_data
         std::u16string_view function;
     };
 
-    inline constexpr std::array<interface_default, 12> interface_defaults = {{
-        {1, u"AES"},
-        {2, u"SHA256"},
-        {3, u"RSA"},
-        {4, u"DH"},
-        {5, u"RSA_SIGN"},
-        {6, u"RNG"},
-        {7, u"SP800_108_CTR_HMAC"},
-        {8, u"ML-KEM"},
-        {0x10001, u"KEY_STORAGE"},
-        {0x10002, u"TLS_AES_256_GCM_SHA384"},
-        {0x10003, u""},
-        {0x10004, u"SID"},
-    }};
+    inline constexpr std::array<interface_default, 12> interface_defaults = {
+        {
+            {1, u"AES"},
+            {2, u"SHA256"},
+            {3, u"RSA"},
+            {4, u"DH"},
+            {5, u"RSA_SIGN"},
+            {6, u"RNG"},
+            {7, u"SP800_108_CTR_HMAC"},
+            {8, u"ML-KEM"},
+            {0x10001, u"KEY_STORAGE"},
+            {0x10002, u"TLS_AES_256_GCM_SHA384"},
+            {0x10003, u""},
+            {0x10004, u"SID"},
+        },
+    };
 }

@@ -12,6 +12,7 @@ export class EmulationStatus implements flatbuffers.IUnpackableObject<EmulationS
   __init(i:number, bb:flatbuffers.ByteBuffer):EmulationStatus {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -37,6 +38,7 @@ mutate_active_threads(value:number):boolean {
   }
 
   this.bb!.writeUint32(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -53,6 +55,7 @@ mutate_reserved_memory(value:bigint):boolean {
   }
 
   this.bb!.writeUint64(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -69,6 +72,7 @@ mutate_committed_memory(value:bigint):boolean {
   }
 
   this.bb!.writeUint64(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -85,6 +89,7 @@ mutate_executed_instructions(value:bigint):boolean {
   }
 
   this.bb!.writeUint64(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -119,6 +124,7 @@ static createEmulationStatus(builder:flatbuffers.Builder, activeThreads:number, 
   EmulationStatus.addReservedMemory(builder, reservedMemory);
   EmulationStatus.addCommittedMemory(builder, committedMemory);
   EmulationStatus.addExecutedInstructions(builder, executedInstructions);
+
   return EmulationStatus.endEmulationStatus(builder);
 }
 

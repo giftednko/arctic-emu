@@ -6,6 +6,7 @@
 #include <cstring>
 #include <array>
 #include <bit>
+
 #if !defined(_WIN32)
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -34,6 +35,7 @@ namespace sogen
 
         // Socket type flags (upper bits)
         constexpr int LINUX_SOCK_CLOEXEC = 02000000;
+
 #if !defined(_WIN32)
         constexpr int LINUX_SOCK_NONBLOCK = 04000;
 #endif
@@ -71,6 +73,7 @@ namespace sogen
         };
 
 #pragma pack(pop)
+
         // NOLINTEND(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
 
         static_assert(sizeof(linux_sockaddr_in) == 16);
@@ -78,14 +81,18 @@ namespace sogen
         uint16_t read_network_u16(const uint16_t value)
         {
             const auto bytes = std::bit_cast<std::array<uint8_t, sizeof(value)>>(value);
-            return static_cast<uint16_t>((static_cast<uint16_t>(bytes.at(0)) << 8U) | static_cast<uint16_t>(bytes.at(1)));
+
+            return static_cast<uint16_t>(
+                (static_cast<uint16_t>(bytes.at(0)) << 8U) | static_cast<uint16_t>(bytes.at(1))
+            );
         }
 
         uint32_t read_network_u32(const uint32_t value)
         {
             const auto bytes = std::bit_cast<std::array<uint8_t, sizeof(value)>>(value);
-            return (static_cast<uint32_t>(bytes.at(0)) << 24U) | (static_cast<uint32_t>(bytes.at(1)) << 16U) |
-                   (static_cast<uint32_t>(bytes.at(2)) << 8U) | static_cast<uint32_t>(bytes.at(3));
+
+            return (static_cast<uint32_t>(bytes.at(0)) << 24U) | (static_cast<uint32_t>(bytes.at(1)) << 16U)
+                | (static_cast<uint32_t>(bytes.at(2)) << 8U) | static_cast<uint32_t>(bytes.at(3));
         }
 
 #if !defined(_WIN32)
@@ -95,6 +102,7 @@ namespace sogen
                 static_cast<uint8_t>((value >> 8U) & 0xFFU),
                 static_cast<uint8_t>(value & 0xFFU),
             };
+
             return std::bit_cast<uint16_t>(bytes);
         }
 
@@ -106,9 +114,11 @@ namespace sogen
                 static_cast<uint8_t>((value >> 8U) & 0xFFU),
                 static_cast<uint8_t>(value & 0xFFU),
             };
+
             return std::bit_cast<uint32_t>(bytes);
         }
 #endif
+
         posix_socket_state* socket_state_for_fd(posix_fd* fd_entry)
         {
             if (!fd_entry || fd_entry->type != fd_type::socket || !fd_entry->socket_state)
@@ -136,41 +146,60 @@ namespace sogen
         {
         case EAGAIN:
 #if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+
         case EWOULDBLOCK:
 #endif
+
             return LINUX_EAGAIN;
+
         case EINTR:
             return LINUX_EINTR;
+
         case EBADF:
             return LINUX_EBADF;
+
         case EINVAL:
             return LINUX_EINVAL;
+
         case EPIPE:
             return LINUX_EPIPE;
+
 #if defined(ECONNRESET)
+
         case ECONNRESET:
             return LINUX_ECONNRESET;
 #endif
+
 #if defined(ECONNREFUSED)
+
         case ECONNREFUSED:
             return LINUX_ECONNREFUSED;
 #endif
+
 #if defined(ENETUNREACH)
+
         case ENETUNREACH:
             return LINUX_ENETUNREACH;
 #endif
+
 #if defined(EHOSTUNREACH)
+
         case EHOSTUNREACH:
             return LINUX_EHOSTUNREACH;
 #endif
+
 #if defined(ETIMEDOUT)
+
         case ETIMEDOUT:
             return LINUX_ETIMEDOUT;
 #endif
+
 #if defined(ENOTCONN)
+
         case ENOTCONN:
             return LINUX_ENOTCONN;
 #endif
+
         default:
             return LINUX_EIO;
         }
@@ -194,12 +223,15 @@ namespace sogen
         }
 
         const auto current = ::fcntl(state.host_socket, F_GETFL, 0);
+
         if (current < 0)
         {
             return;
         }
 
-        const auto desired = ((fd_entry.flags & LINUX_SOCK_NONBLOCK) != 0) ? (current | O_NONBLOCK) : (current & ~O_NONBLOCK);
+        const auto desired = ((fd_entry.flags & LINUX_SOCK_NONBLOCK) != 0) ? (current | O_NONBLOCK)
+                                                                           : (current & ~O_NONBLOCK);
+
         if (desired != current)
         {
             (void)::fcntl(state.host_socket, F_SETFL, desired);
@@ -219,29 +251,39 @@ namespace sogen
     void linux_socket_apply_fd_flags(const int fd, const posix_fd& fd_entry)
     {
         (void)fd;
+
         if (fd_entry.type == fd_type::socket && fd_entry.socket_state)
         {
             apply_host_socket_flags(*fd_entry.socket_state, fd_entry);
         }
     }
 
-    int64_t linux_socket_send_guest_buffer(const linux_syscall_context& c, const int fd, const uint64_t buf_addr, const size_t count,
-                                           const int flags)
+    int64_t linux_socket_send_guest_buffer(
+        const linux_syscall_context& c,
+        const int fd,
+        const uint64_t buf_addr,
+        const size_t count,
+        const int flags
+    )
     {
         auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry)
         {
             return -LINUX_EBADF;
         }
 
         auto* state = socket_state_for_fd(fd_entry);
+
         if (!state || state->host_socket < 0)
         {
             return -LINUX_ENOTCONN;
         }
+
         apply_host_socket_flags(*state, *fd_entry);
 
         std::vector<uint8_t> buffer(count);
+
         if (count != 0)
         {
             c.emu.read_memory(buf_addr, buffer.data(), count);
@@ -249,10 +291,13 @@ namespace sogen
 
 #if defined(_WIN32)
         (void)flags;
+
         return -LINUX_ECONNREFUSED;
 #else
         errno = 0;
+
         const auto written = ::send(state->host_socket, buffer.data(), count, host_send_flags(flags));
+
         if (written < 0)
         {
             return -map_socket_errno_to_linux(errno);
@@ -262,30 +307,42 @@ namespace sogen
 #endif
     }
 
-    int64_t linux_socket_recv_guest_buffer(const linux_syscall_context& c, const int fd, const uint64_t buf_addr, const size_t count,
-                                           const int flags)
+    int64_t linux_socket_recv_guest_buffer(
+        const linux_syscall_context& c,
+        const int fd,
+        const uint64_t buf_addr,
+        const size_t count,
+        const int flags
+    )
     {
         auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry)
         {
             return -LINUX_EBADF;
         }
 
         auto* state = socket_state_for_fd(fd_entry);
+
         if (!state || state->host_socket < 0)
         {
             return -LINUX_ENOTCONN;
         }
+
         apply_host_socket_flags(*state, *fd_entry);
 
         std::vector<uint8_t> buffer(count);
+
 #if defined(_WIN32)
         (void)buf_addr;
         (void)flags;
+
         return -LINUX_ECONNREFUSED;
 #else
         errno = 0;
+
         const auto bytes_read = ::recv(state->host_socket, buffer.data(), count, flags);
+
         if (bytes_read < 0)
         {
             return -map_socket_errno_to_linux(errno);
@@ -300,29 +357,39 @@ namespace sogen
 #endif
     }
 
-    int64_t linux_socket_writev_from_guest_with_flags(const linux_syscall_context& c, const int fd, const uint64_t iov_addr,
-                                                      const int iovcnt, const int flags)
+    int64_t linux_socket_writev_from_guest_with_flags(
+        const linux_syscall_context& c,
+        const int fd,
+        const uint64_t iov_addr,
+        const int iovcnt,
+        const int flags
+    )
     {
         int64_t total_written = 0;
+
         for (int i = 0; i < iovcnt; ++i)
         {
             const auto entry_addr = iov_addr + static_cast<uint64_t>(i) * 16;
             uint64_t iov_base{};
             uint64_t iov_len{};
+
             c.emu.read_memory(entry_addr, &iov_base, 8);
             c.emu.read_memory(entry_addr + 8, &iov_len, 8);
+
             if (iov_len == 0)
             {
                 continue;
             }
 
             const auto written = linux_socket_send_guest_buffer(c, fd, iov_base, static_cast<size_t>(iov_len), flags);
+
             if (written < 0)
             {
                 return total_written > 0 ? total_written : written;
             }
 
             total_written += written;
+
             if (written < static_cast<int64_t>(iov_len))
             {
                 break;
@@ -332,34 +399,51 @@ namespace sogen
         return total_written;
     }
 
-    int64_t linux_socket_writev_from_guest(const linux_syscall_context& c, const int fd, const uint64_t iov_addr, const int iovcnt)
+    int64_t linux_socket_writev_from_guest(
+        const linux_syscall_context& c,
+        const int fd,
+        const uint64_t iov_addr,
+        const int iovcnt
+    )
     {
         return linux_socket_writev_from_guest_with_flags(c, fd, iov_addr, iovcnt, 0);
     }
 
-    int64_t linux_socket_readv_to_guest_with_flags(const linux_syscall_context& c, const int fd, const uint64_t iov_addr, const int iovcnt,
-                                                   const int flags)
+    int64_t linux_socket_readv_to_guest_with_flags(
+        const linux_syscall_context& c,
+        const int fd,
+        const uint64_t iov_addr,
+        const int iovcnt,
+        const int flags
+    )
     {
         int64_t total_read = 0;
+
         for (int i = 0; i < iovcnt; ++i)
         {
             const auto entry_addr = iov_addr + static_cast<uint64_t>(i) * 16;
             uint64_t iov_base{};
             uint64_t iov_len{};
+
             c.emu.read_memory(entry_addr, &iov_base, 8);
             c.emu.read_memory(entry_addr + 8, &iov_len, 8);
+
             if (iov_len == 0)
             {
                 continue;
             }
 
-            const auto bytes_read = linux_socket_recv_guest_buffer(c, fd, iov_base, static_cast<size_t>(iov_len), flags);
+            const auto bytes_read = linux_socket_recv_guest_buffer(
+                c, fd, iov_base, static_cast<size_t>(iov_len), flags
+            );
+
             if (bytes_read < 0)
             {
                 return total_read > 0 ? total_read : bytes_read;
             }
 
             total_read += bytes_read;
+
             if (bytes_read < static_cast<int64_t>(iov_len))
             {
                 break;
@@ -369,7 +453,12 @@ namespace sogen
         return total_read;
     }
 
-    int64_t linux_socket_readv_to_guest(const linux_syscall_context& c, const int fd, const uint64_t iov_addr, const int iovcnt)
+    int64_t linux_socket_readv_to_guest(
+        const linux_syscall_context& c,
+        const int fd,
+        const uint64_t iov_addr,
+        const int iovcnt
+    )
     {
         return linux_socket_readv_to_guest_with_flags(c, fd, iov_addr, iovcnt, 0);
     }
@@ -422,6 +511,7 @@ namespace sogen
         const auto addrlen = static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 2));
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -429,6 +519,7 @@ namespace sogen
         }
 
         auto* state = socket_state_for_fd(fd_entry);
+
         if (!state)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -443,9 +534,11 @@ namespace sogen
 
         linux_sockaddr_in sin{};
         c.emu.read_memory(addr_ptr, &sin, sizeof(sin));
+
         const auto guest_port = read_network_u16(sin.sin_port);
         const auto guest_addr = read_network_u32(sin.sin_addr);
         const auto host_port = c.emu_ref.port_mapper.get_host_port(guest_port);
+
         if (sin.sin_family != LINUX_AF_INET)
         {
             write_linux_syscall_result(c, -LINUX_ECONNREFUSED);
@@ -468,6 +561,7 @@ namespace sogen
         write_linux_syscall_result(c, -LINUX_ECONNREFUSED);
 #else
         const int host_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+
         if (host_fd < 0)
         {
             write_linux_syscall_result(c, -LINUX_ECONNREFUSED);
@@ -478,10 +572,12 @@ namespace sogen
         host_addr.sin_family = AF_INET;
         host_addr.sin_port = write_network_u16(host_port);
         host_addr.sin_addr.s_addr = write_network_u32(0x7F000001U);
+
         if (::connect(host_fd, reinterpret_cast<sockaddr*>(&host_addr), sizeof(host_addr)) != 0)
         {
             ::close(host_fd);
             write_linux_syscall_result(c, -LINUX_ECONNREFUSED);
+
             return;
         }
 
@@ -489,10 +585,12 @@ namespace sogen
         {
             ::close(state->host_socket);
         }
+
         state->host_socket = host_fd;
         state->connected = true;
         state->peer_port = sin.sin_port;
         state->peer_addr = sin.sin_addr;
+
         apply_host_socket_flags(*state, *fd_entry);
         write_linux_syscall_result(c, 0);
 #endif
@@ -503,6 +601,7 @@ namespace sogen
         const auto sockfd = static_cast<int>(get_linux_syscall_argument(c.emu, 0));
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -519,6 +618,7 @@ namespace sogen
         const auto sockfd = static_cast<int>(get_linux_syscall_argument(c.emu, 0));
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -536,6 +636,7 @@ namespace sogen
         const auto flags = static_cast<int>(get_linux_syscall_argument(c.emu, 3));
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -543,6 +644,7 @@ namespace sogen
         }
 
         auto* state = socket_state_for_fd(fd_entry);
+
         if (!state || !state->connected)
         {
             write_linux_syscall_result(c, -LINUX_ENOTCONN);
@@ -566,6 +668,7 @@ namespace sogen
         const auto flags = static_cast<int>(get_linux_syscall_argument(c.emu, 3));
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -573,6 +676,7 @@ namespace sogen
         }
 
         auto* state = socket_state_for_fd(fd_entry);
+
         if (!state || !state->connected)
         {
             write_linux_syscall_result(c, -LINUX_ENOTCONN);
@@ -595,6 +699,7 @@ namespace sogen
         const auto flags = static_cast<int>(get_linux_syscall_argument(c.emu, 2));
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -602,13 +707,19 @@ namespace sogen
         }
 
         const auto* state = socket_state_for_fd(fd_entry);
+
         if (state != nullptr && state->host_socket >= 0)
         {
             uint64_t iov_addr{};
             uint64_t iovcnt{};
+
             c.emu.read_memory(msg_addr + 16, &iov_addr, sizeof(iov_addr));
             c.emu.read_memory(msg_addr + 24, &iovcnt, sizeof(iovcnt));
-            write_linux_syscall_result(c, linux_socket_writev_from_guest_with_flags(c, sockfd, iov_addr, static_cast<int>(iovcnt), flags));
+
+            write_linux_syscall_result(
+                c, linux_socket_writev_from_guest_with_flags(c, sockfd, iov_addr, static_cast<int>(iovcnt), flags)
+            );
+
             return;
         }
 
@@ -622,6 +733,7 @@ namespace sogen
         const auto flags = static_cast<int>(get_linux_syscall_argument(c.emu, 2));
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -629,19 +741,27 @@ namespace sogen
         }
 
         const auto* state = socket_state_for_fd(fd_entry);
+
         if (state != nullptr && state->host_socket >= 0)
         {
             uint64_t iov_addr{};
             uint64_t iovcnt{};
+
             c.emu.read_memory(msg_addr + 16, &iov_addr, sizeof(iov_addr));
             c.emu.read_memory(msg_addr + 24, &iovcnt, sizeof(iovcnt));
-            const auto result = linux_socket_readv_to_guest_with_flags(c, sockfd, iov_addr, static_cast<int>(iovcnt), flags);
+
+            const auto result = linux_socket_readv_to_guest_with_flags(
+                c, sockfd, iov_addr, static_cast<int>(iovcnt), flags
+            );
+
             if (result >= 0)
             {
                 uint32_t msg_flags = 0;
                 c.emu.write_memory(msg_addr + 48, &msg_flags, sizeof(msg_flags));
             }
+
             write_linux_syscall_result(c, result);
+
             return;
         }
 
@@ -653,6 +773,7 @@ namespace sogen
         const auto sockfd = static_cast<int>(get_linux_syscall_argument(c.emu, 0));
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -660,6 +781,7 @@ namespace sogen
         }
 
         auto* state = socket_state_for_fd(fd_entry);
+
         if (state)
         {
 #if !defined(_WIN32)
@@ -669,6 +791,7 @@ namespace sogen
                 state->host_socket = -1;
             }
 #endif
+
             state->connected = false;
             state->peer_port = 0;
             state->peer_addr = 0;
@@ -684,6 +807,7 @@ namespace sogen
         const auto addrlen = static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 2));
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -691,6 +815,7 @@ namespace sogen
         }
 
         auto* state = socket_state_for_fd(fd_entry);
+
         if (!state)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -716,9 +841,11 @@ namespace sogen
     void sys_listen(const linux_syscall_context& c)
     {
         const auto sockfd = static_cast<int>(get_linux_syscall_argument(c.emu, 0));
+
         // backlog is arg 1
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -742,6 +869,7 @@ namespace sogen
         const auto optlen = static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 4));
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -749,6 +877,7 @@ namespace sogen
         }
 
         auto* state = socket_state_for_fd(fd_entry);
+
         if (!state)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -756,6 +885,7 @@ namespace sogen
         }
 
         int val = 0;
+
         if (optval_addr && optlen >= sizeof(int))
         {
             c.emu.read_memory(optval_addr, &val, sizeof(val));
@@ -768,18 +898,23 @@ namespace sogen
             case LINUX_SO_REUSEADDR:
                 state->so_reuseaddr = val;
                 break;
+
             case LINUX_SO_REUSEPORT:
                 state->so_reuseport = val;
                 break;
+
             case LINUX_SO_KEEPALIVE:
                 state->so_keepalive = val;
                 break;
+
             case LINUX_SO_SNDBUF:
                 state->so_sndbuf = val;
                 break;
+
             case LINUX_SO_RCVBUF:
                 state->so_rcvbuf = val;
                 break;
+
             default:
                 break;
             }
@@ -798,6 +933,7 @@ namespace sogen
         const auto optlen_addr = get_linux_syscall_argument(c.emu, 4);
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -805,6 +941,7 @@ namespace sogen
         }
 
         auto* state = socket_state_for_fd(fd_entry);
+
         if (!state)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -820,25 +957,32 @@ namespace sogen
             case LINUX_SO_REUSEADDR:
                 val = state->so_reuseaddr;
                 break;
+
             case LINUX_SO_REUSEPORT:
                 val = state->so_reuseport;
                 break;
+
             case LINUX_SO_KEEPALIVE:
                 val = state->so_keepalive;
                 break;
+
             case LINUX_SO_SNDBUF:
                 val = state->so_sndbuf;
                 break;
+
             case LINUX_SO_RCVBUF:
                 val = state->so_rcvbuf;
                 break;
+
             case LINUX_SO_TYPE:
                 val = state->type;
                 break;
+
             case LINUX_SO_ERROR:
                 val = state->so_error;
                 state->so_error = 0; // Clear after reading
                 break;
+
             default:
                 val = 0;
                 break;
@@ -849,6 +993,7 @@ namespace sogen
         {
             c.emu.write_memory(optval_addr, &val, sizeof(val));
         }
+
         if (optlen_addr)
         {
             uint32_t len = sizeof(int);
@@ -878,6 +1023,7 @@ namespace sogen
         const auto addrlen_ptr = get_linux_syscall_argument(c.emu, 2);
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -885,6 +1031,7 @@ namespace sogen
         }
 
         auto* state = socket_state_for_fd(fd_entry);
+
         if (!state)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -921,6 +1068,7 @@ namespace sogen
         const auto sockfd = static_cast<int>(get_linux_syscall_argument(c.emu, 0));
 
         auto* fd_entry = c.proc.fds.get(sockfd);
+
         if (!fd_entry || fd_entry->type != fd_type::socket)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -928,6 +1076,7 @@ namespace sogen
         }
 
         auto* state = socket_state_for_fd(fd_entry);
+
         if (!state || !state->connected)
         {
             write_linux_syscall_result(c, -LINUX_ENOTCONN);

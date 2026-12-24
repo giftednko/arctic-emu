@@ -128,6 +128,7 @@ export function storeEmulateData(data?: string) {
 
 function getEmulateData() {
   const gt = getGlobalThis();
+
   if (gt.emulateCache) {
     return gt.emulateCache;
   }
@@ -136,6 +137,7 @@ function getEmulateData() {
   localStorage.removeItem("emulate");
 
   gt.emulateCache = emulateData;
+
   return emulateData;
 }
 
@@ -201,6 +203,7 @@ export class Playground extends React.Component<
     }
 
     const next = window.innerWidth - event.clientX;
+
     this.setState({
       uiPanelWidth: Math.min(Math.max(next, 320), window.innerWidth - 160),
     });
@@ -309,6 +312,7 @@ export class Playground extends React.Component<
     );
 
     const isLinux = this.state.settings.mode === "linux";
+
     const internalPath = isLinux
       ? `${runtimeRoots.linux}/${file.file}`
       : windowsToInternalPath(file.file);
@@ -377,16 +381,19 @@ export class Playground extends React.Component<
     const persistFs = this.state.settings.persist;
 
     const mode = this.state.settings.mode;
+
     const new_emulator = new Emulator(
       (l) => this.logLines(l),
       (s) => this._onEmulatorStateChanged(s, persistFs),
       (s) => this._onEmulatorStatusChanged(s),
       mode,
     );
+
     //new_emulator.onTerminate().then(() => this.setState({ emulator: null }));
 
     this.uiHostDispose?.();
     this.uiHostDispose = undefined;
+
     if (this.uiCanvas.current) {
       const host = attachSogenUiHost(
         new_emulator.worker,
@@ -396,6 +403,7 @@ export class Playground extends React.Component<
             this.setState({ uiWindowCount }),
         },
       );
+
       this.uiHostDispose = host.dispose;
     }
 
@@ -493,11 +501,13 @@ export class Playground extends React.Component<
                     if (this.state.settings.mode !== s.mode) {
                       this.state.emulator?.stop();
                       this.resetFilesystemState();
+
                       this.setState({
                         settings: s,
                         emulator: undefined,
                         emulationStatus: undefined,
                       });
+
                       return;
                     }
 

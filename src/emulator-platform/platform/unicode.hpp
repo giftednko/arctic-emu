@@ -22,15 +22,19 @@ namespace sogen
     {
         USHORT Length;
         USHORT MaximumLength;
+
         EMULATOR_CAST(Traits::PVOID, char16_t*) Buffer;
     };
 
     template <typename string_type>
-        requires(std::is_same_v<string_type, std::u16string> || std::is_same_v<string_type, std::u32string> ||
-                 std::is_same_v<string_type, std::wstring>)
+        requires(
+            std::is_same_v<string_type, std::u16string> || std::is_same_v<string_type, std::u32string>
+            || std::is_same_v<string_type, std::wstring>
+        )
     constexpr string_type convert_from_u8(const std::string_view view)
     {
         using char_type = string_type::value_type;
+
         constexpr auto char_size = sizeof(char_type);
 
         string_type result_str;
@@ -47,6 +51,7 @@ namespace sogen
             do
             {
                 recheck = false;
+
                 switch (state)
                 {
                 case 0:
@@ -93,9 +98,12 @@ namespace sogen
                     {
                         result_str.push_back(static_cast<char_type>(0xFFFD));
                     }
+
                     break;
+
                 case 1:
                     state = 0;
+
                     if (ch >= 0x80 && ch <= 0xBF)
                     {
                         result_str.push_back(static_cast<char_type>(((t1 & 0x1F) << 6) + (ch & 0x3F)));
@@ -105,7 +113,9 @@ namespace sogen
                         result_str.push_back(static_cast<char_type>(0xFFFD));
                         recheck = true;
                     }
+
                     break;
+
                 case 2:
                     if (ch >= 0xA0 && ch <= 0xBF)
                     {
@@ -118,7 +128,9 @@ namespace sogen
                         state = 0;
                         recheck = true;
                     }
+
                     break;
+
                 case 3:
                     if (ch >= 0x80 && ch <= 0x9F)
                     {
@@ -131,7 +143,9 @@ namespace sogen
                         state = 0;
                         recheck = true;
                     }
+
                     break;
+
                 case 4:
                     if (ch >= 0x80 && ch <= 0xBF)
                     {
@@ -144,7 +158,9 @@ namespace sogen
                         state = 0;
                         recheck = true;
                     }
+
                     break;
+
                 case 5:
                     if (ch >= 0x90 && ch <= 0xBF)
                     {
@@ -157,7 +173,9 @@ namespace sogen
                         state = 0;
                         recheck = true;
                     }
+
                     break;
+
                 case 6:
                     if (ch >= 0x80 && ch <= 0x8F)
                     {
@@ -170,7 +188,9 @@ namespace sogen
                         state = 0;
                         recheck = true;
                     }
+
                     break;
+
                 case 7:
                     if (ch >= 0x80 && ch <= 0xBF)
                     {
@@ -183,11 +203,16 @@ namespace sogen
                         state = 0;
                         recheck = true;
                     }
+
                     break;
+
                 case 8:
                     if (ch >= 0x80 && ch <= 0xBF)
                     {
-                        result_str.push_back(static_cast<char_type>(((t1 & 0x0F) << 12) + ((t2 & 0x3F) << 6) + (ch & 0x3F)));
+                        result_str.push_back(
+                            static_cast<char_type>(((t1 & 0x0F) << 12) + ((t2 & 0x3F) << 6) + (ch & 0x3F))
+                        );
+
                         state = 0;
                     }
                     else
@@ -196,7 +221,9 @@ namespace sogen
                         state = 0;
                         recheck = true;
                     }
+
                     break;
+
                 case 9:
                     if (ch >= 0x80 && ch <= 0xBF)
                     {
@@ -209,12 +236,16 @@ namespace sogen
                         state = 0;
                         recheck = true;
                     }
+
                     break;
+
                 case 10:
                     state = 0;
+
                     if (ch >= 0x80 && ch <= 0xBF)
                     {
-                        uint32_t codepoint = ((t1 & 0x07) << 18) + ((t2 & 0x3F) << 12) + ((t3 & 0x3F) << 6) + (ch & 0x3F);
+                        uint32_t codepoint = ((t1 & 0x07) << 18) + ((t2 & 0x3F) << 12) + ((t3 & 0x3F) << 6)
+                            + (ch & 0x3F);
 
                         if constexpr (char_size == 2)
                         {
@@ -239,7 +270,9 @@ namespace sogen
                         result_str.push_back(static_cast<char_type>(0xFFFD));
                         recheck = true;
                     }
+
                     break;
+
                 default:
                     break;
                 }
@@ -280,6 +313,7 @@ namespace sogen
             0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, // 0x90-0x97
             0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178, // 0x98-0x9F
         };
+
         return table.at(static_cast<size_t>(ch - 0x80));
     }
 
@@ -336,12 +370,16 @@ namespace sogen
     }
 
     template <typename string_view_type>
-        requires(std::is_same_v<string_view_type, std::u16string_view> || std::is_same_v<string_view_type, std::u32string_view> ||
-                 std::is_same_v<string_view_type, std::wstring_view>)
+        requires(
+            std::is_same_v<string_view_type, std::u16string_view>
+            || std::is_same_v<string_view_type, std::u32string_view>
+            || std::is_same_v<string_view_type, std::wstring_view>
+        )
     constexpr std::string convert_to_u8(const string_view_type view)
     {
         using char_type = string_view_type::value_type;
         using uchar_type = std::make_unsigned_t<char_type>;
+
         constexpr auto char_size = sizeof(char_type);
         constexpr auto upper_codepoint = char_size == 2 ? 0xFFFF : 0x10FFFF;
 
@@ -358,6 +396,7 @@ namespace sogen
             do
             {
                 recheck = false;
+
                 if (wide)
                 {
                     if (ch >= 0xDC00 && ch <= 0xDFFF)
@@ -369,6 +408,7 @@ namespace sogen
                         codepoint = 0xFFFD;
                         recheck = true;
                     }
+
                     wide = 0;
                 }
                 else
@@ -459,6 +499,7 @@ namespace sogen
             do
             {
                 recheck = false;
+
                 if (wide)
                 {
                     if (ch >= 0xDC00 && ch <= 0xDFFF)
@@ -470,6 +511,7 @@ namespace sogen
                         codepoint = 0xFFFD;
                         recheck = true;
                     }
+
                     wide = 0;
                 }
                 else
@@ -530,6 +572,7 @@ namespace sogen
             const auto writes = !mode.starts_with(u'r') || updates;
 
             DWORD access = 0;
+
             if (reads)
             {
                 access |= GENERIC_READ;
@@ -574,16 +617,21 @@ namespace sogen
             case ERROR_BAD_NET_NAME:
             case ERROR_NO_MORE_FILES:
                 return ENOENT;
+
             case ERROR_TOO_MANY_OPEN_FILES:
                 return EMFILE;
+
             case ERROR_FILE_EXISTS:
             case ERROR_ALREADY_EXISTS:
                 return EEXIST;
+
             case ERROR_DISK_FULL:
                 return ENOSPC;
+
             case ERROR_NOT_ENOUGH_MEMORY:
             case ERROR_OUTOFMEMORY:
                 return ENOMEM;
+
             case ERROR_ACCESS_DENIED:
             case ERROR_NETWORK_ACCESS_DENIED:
             case ERROR_CANNOT_MAKE:
@@ -594,45 +642,60 @@ namespace sogen
             case ERROR_NOT_LOCKED:
             case ERROR_LOCK_FAILED:
                 return EACCES;
+
             default:
                 return error >= first_access_denied_error && error <= last_access_denied_error ? EACCES : EINVAL;
             }
         }
     } // namespace open_unicode_detail
 
-    // The CRT stream functions cannot share DELETE access, and without it Windows refuses to delete or rename a file while
-    // another stream on it is open. The errno values follow what _wfsopen reports.
+    // The CRT stream functions cannot share DELETE access, and without it Windows refuses to delete or rename a file
+    // while another stream on it is open. The errno values follow what _wfsopen reports.
     inline int open_unicode(FILE** handle, const std::filesystem::path& fileName, const std::u16string& mode)
     {
         *handle = nullptr;
 
-        auto* const file =
-            CreateFileW(fileName.c_str(), open_unicode_detail::access_rights(mode), FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                        nullptr, open_unicode_detail::creation_disposition(mode), FILE_ATTRIBUTE_NORMAL, nullptr);
+        auto* const file = CreateFileW(
+            fileName.c_str(),
+            open_unicode_detail::access_rights(mode),
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            open_unicode_detail::creation_disposition(mode),
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr
+        );
+
         if (file == INVALID_HANDLE_VALUE)
         {
             return open_unicode_detail::errno_from_system_error(GetLastError());
         }
 
         int flags = mode.find(u'b') != std::u16string::npos ? _O_BINARY : _O_TEXT;
+
         if (mode.starts_with(u'a'))
         {
             flags |= _O_APPEND;
         }
 
         const auto descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(file), flags);
+
         if (descriptor == -1)
         {
             const auto error = errno ? errno : EACCES;
+
             CloseHandle(file);
+
             return error;
         }
 
         *handle = _wfdopen(descriptor, u16_to_w(mode).c_str());
+
         if (!*handle)
         {
             const auto error = errno ? errno : EACCES;
+
             _close(descriptor);
+
             return error;
         }
 

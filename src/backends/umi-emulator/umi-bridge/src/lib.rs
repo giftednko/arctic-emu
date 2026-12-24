@@ -60,15 +60,19 @@ fn result(r: Result<(), Error>) -> i32 {
 /// sogen's memory_permission bits: read 1, write 2, exec 4.
 fn prot(bits: u8) -> Prot {
     let mut p = Prot::NONE;
+
     if bits & 1 != 0 {
         p = p | Prot::R;
     }
+
     if bits & 2 != 0 {
         p = p | Prot::W;
     }
+
     if bits & 4 != 0 {
         p = p | Prot::X;
     }
+
     p
 }
 
@@ -156,7 +160,9 @@ pub unsafe extern "C" fn umi_read(e: *const UmiEngine, address: u64, data: *mut 
     if size == 0 {
         return true;
     }
+
     let out = unsafe { core::slice::from_raw_parts_mut(data, size) };
+
     unsafe { engine(e) }.read(address, out).is_ok()
 }
 
@@ -165,7 +171,9 @@ pub unsafe extern "C" fn umi_write(e: *const UmiEngine, address: u64, data: *con
     if size == 0 {
         return true;
     }
+
     let input = unsafe { core::slice::from_raw_parts(data, size) };
+
     unsafe { engine(e) }.write(address, input).is_ok()
 }
 
@@ -277,6 +285,7 @@ pub unsafe extern "C" fn umi_vcpu_set_block_hook(v: *mut Vcpu, on: bool) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn umi_vcpu_set_memory_watch(v: *mut Vcpu, kind: u32, ranges: *const [u64; 2], count: usize) {
     let kind = if kind == 0 { MemAccess::Read } else { MemAccess::Write };
+
     let ranges: Vec<(u64, u64)> =
         if count == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(ranges, count) }.iter().map(|&[s, e]| (s, e)).collect() };
     unsafe { vcpu(v) }.set_memory_watch(kind, &ranges);
@@ -294,6 +303,7 @@ pub unsafe extern "C" fn umi_vcpu_memory_events(
             MemAccess::Read => 0,
             MemAccess::Write => 1,
         };
+
         unsafe { f(user, kind, e.addr, e.data.as_ptr(), e.size) };
     }
 }
@@ -307,6 +317,7 @@ pub unsafe extern "C" fn umi_vcpu_set_trap(v: *mut Vcpu, instruction: u32, on: b
         2 => TrapInsn::Rdtscp,
         _ => return,
     };
+
     unsafe { vcpu(v) }.set_trap(insn, on);
 }
 
@@ -340,18 +351,21 @@ fn seg_code(s: Seg) -> u32 {
 pub unsafe extern "C" fn umi_vcpu_run(v: *mut Vcpu, out: *mut UmiExit) {
     let exit = unsafe { vcpu(v) }.run();
     let mut x = UmiExit::default();
+
     match exit {
         Exit::Syscall { pc, next } => (x.kind, x.pc, x.next) = (EXIT_SYSCALL, pc, next),
         Exit::Interrupt { vector, pc, next } => (x.kind, x.code, x.pc, x.next) = (EXIT_INTERRUPT, vector.into(), pc, next),
         Exit::Fault { pc, fault } => {
             x.kind = EXIT_FAULT;
             x.pc = pc;
+
             x.code = match fault {
                 Fault::Access { addr, access } => {
                     x.address = addr;
                     x.detail = access_code(access);
                     FAULT_ACCESS
                 }
+
                 Fault::DivideError => FAULT_DIVIDE,
                 Fault::Overflow => FAULT_OVERFLOW,
                 Fault::InvalidOpcode => FAULT_INVALID_OPCODE,
@@ -366,11 +380,13 @@ pub unsafe extern "C" fn umi_vcpu_run(v: *mut Vcpu, out: *mut UmiExit) {
                 }
             };
         }
+
         // `code`: whether a memory watch refused the instruction; `address`/`detail`: the reason (static UTF-8).
         Exit::Unsupported { pc, reason } => {
             let code = if reason.starts_with("memory watch") { UNSUPPORTED_MEMORY_WATCH } else { UNSUPPORTED_INSTRUCTION };
             (x.kind, x.code, x.pc, x.address, x.detail) = (EXIT_UNSUPPORTED, code, pc, reason.as_ptr() as u64, reason.len() as u64)
         }
+
         Exit::Hook { pc } => (x.kind, x.pc) = (EXIT_HOOK, pc),
         Exit::Trap { insn, pc, next } => (x.kind, x.code, x.pc, x.next) = (EXIT_TRAP, trap_code(insn), pc, next),
         Exit::BudgetExhausted => x.kind = EXIT_BUDGET,
@@ -378,10 +394,12 @@ pub unsafe extern "C" fn umi_vcpu_run(v: *mut Vcpu, out: *mut UmiExit) {
         Exit::SegmentLoad { seg, selector, pc, next } => {
             (x.kind, x.code, x.pc, x.next, x.detail) = (EXIT_SEGMENT_LOAD, seg_code(seg), pc, next, selector.into())
         }
+
         Exit::SingleStep { pc, next } => (x.kind, x.pc, x.next) = (EXIT_SINGLE_STEP, pc, next),
         // `code`: the block's instruction count, `detail`: its size in bytes.
         Exit::Block { pc, size, insns } => (x.kind, x.code, x.pc, x.detail) = (EXIT_BLOCK, insns, pc, size.into()),
         Exit::Memory { pc, next } => (x.kind, x.pc, x.next) = (EXIT_MEMORY, pc, next),
     }
+
     unsafe { *out = x };
 }

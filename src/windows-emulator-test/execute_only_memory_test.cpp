@@ -55,6 +55,7 @@ namespace sogen::test
     {
         permission_recorder backend{};
         memory_manager memory{backend};
+
         memory.set_execute_implies_read(true);
 
         const auto address = memory.allocate_memory(k_size, memory_permission::exec);

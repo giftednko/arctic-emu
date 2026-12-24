@@ -22,6 +22,7 @@ namespace sogen::test
                 const auto count = std::min(buffer.size(), this->data_.size() - this->position_);
                 std::memcpy(buffer.data(), this->data_.data() + this->position_, count);
                 this->position_ += count;
+
                 return count;
             }
 
@@ -37,14 +38,19 @@ namespace sogen::test
 
             bool seek(const int64_t offset, const int origin) override
             {
-                const auto base = origin == SEEK_SET ? 0 : (origin == SEEK_CUR ? static_cast<int64_t>(this->position_) : this->size());
+                const auto base = origin == SEEK_SET
+                    ? 0
+                    : (origin == SEEK_CUR ? static_cast<int64_t>(this->position_) : this->size());
+
                 const auto target = base + offset;
+
                 if (target < 0 || target > this->size())
                 {
                     return false;
                 }
 
                 this->position_ = static_cast<size_t>(target);
+
                 return true;
             }
 
@@ -66,8 +72,10 @@ namespace sogen::test
             std::optional<struct compat_stat> stat() override
             {
                 struct compat_stat result{};
+
                 result.st_mode = S_IFREG;
                 result.st_size = this->size();
+
                 return result;
             }
 
@@ -82,7 +90,9 @@ namespace sogen::test
             std::unique_ptr<i_file> open(const std::string& document_id) override
             {
                 this->opened.push_back(document_id);
+
                 const auto file = this->files.find(document_id);
+
                 if (file == this->files.end())
                 {
                     return nullptr;
@@ -114,6 +124,7 @@ namespace sogen::test
         {
             std::string contents(static_cast<size_t>(file.size()), '\0');
             contents.resize(file.read(std::as_writable_bytes(std::span(contents))));
+
             return contents;
         }
 
@@ -122,6 +133,7 @@ namespace sogen::test
             auto source = std::make_shared<memory_source>();
             source->files["primary:Game/Game.exe"] = "MZ executable";
             source->files["primary:Game/Data/Main.pak"] = "pack";
+
             return source;
         }
 
@@ -158,6 +170,7 @@ namespace sogen::test
         document_tree_provider provider{game_entries(), make_source()};
 
         std::map<std::u16string, bool> root{};
+
         for (const auto& entry : provider.list(guest({})))
         {
             root.emplace(entry.name, entry.is_directory);
@@ -176,11 +189,13 @@ namespace sogen::test
 
         const auto game = provider.stat(guest({u"game.exe"}));
         const auto pack = provider.stat(guest({u"data", u"main.pak"}));
+
         ASSERT_TRUE(game.has_value() && pack.has_value());
         EXPECT_NE(game->st_ino, pack->st_ino);
 
         auto opened = provider.open(guest({u"game.exe"}), u"rb");
         ASSERT_EQ(opened.status, STATUS_SUCCESS);
+
         const auto handle = opened.file->stat();
         ASSERT_TRUE(handle.has_value());
         EXPECT_EQ(handle->st_ino, game->st_ino);
@@ -188,6 +203,7 @@ namespace sogen::test
 
         auto renamed = game_entries();
         renamed[0].path = u"Renamed.exe";
+
         document_tree_provider moved{std::move(renamed), make_source()};
         EXPECT_EQ(moved.stat(guest({u"renamed.exe"}))->st_ino, game->st_ino);
     }
@@ -221,27 +237,48 @@ namespace sogen::test
 
     TEST(DocumentTreeProviderTest, RejectsMalformedListings)
     {
-        EXPECT_THROW((document_tree_provider{{file_entry(u"Missing/File.txt", "a", 1)}, make_source()}), std::runtime_error);
-        EXPECT_THROW((document_tree_provider{{file_entry(u"../escape.txt", "a", 1)}, make_source()}), std::runtime_error);
+        EXPECT_THROW(
+            (document_tree_provider{{file_entry(u"Missing/File.txt", "a", 1)}, make_source()}), std::runtime_error
+        );
+
+        EXPECT_THROW(
+            (document_tree_provider{{file_entry(u"../escape.txt", "a", 1)}, make_source()}), std::runtime_error
+        );
+
         EXPECT_THROW((document_tree_provider{{file_entry(u"a\\b.txt", "a", 1)}, make_source()}), std::runtime_error);
-        EXPECT_THROW((document_tree_provider{{file_entry(u"Game.exe", "a", 1), directory_entry_for(u"Game.exe/x", "b")}, make_source()}),
-                     std::runtime_error);
+
+        EXPECT_THROW(
+            (document_tree_provider{
+                {file_entry(u"Game.exe", "a", 1), directory_entry_for(u"Game.exe/x", "b")},
+                make_source(),
+            }),
+            std::runtime_error
+        );
     }
 
     TEST(DocumentTreeProviderTest, WritesThroughALayerLandInTheUpper)
     {
-        const auto root = std::filesystem::temp_directory_path() /
-                          ("sogen-document-tree-test-" + std::to_string(std::random_device{}()) + std::to_string(std::random_device{}()));
+        const auto root = std::filesystem::temp_directory_path()
+            / ("sogen-document-tree-test-" + std::to_string(std::random_device{}())
+               + std::to_string(std::random_device{}()));
+
         std::filesystem::create_directories(root);
 
         {
             const auto source = make_source();
-            layered_provider provider{std::make_unique<document_tree_provider>(game_entries(), source), root / "upper", root / "state"};
+
+            layered_provider provider{
+                std::make_unique<document_tree_provider>(game_entries(), source),
+                root / "upper",
+                root / "state",
+            };
 
             auto opened = provider.open(guest({u"data", u"main.pak"}), u"r+b");
             ASSERT_EQ(opened.status, STATUS_SUCCESS);
+
             const std::string_view text = "PACK";
             EXPECT_EQ(opened.file->write(std::as_bytes(std::span(text))), text.size());
+
             opened.file.reset();
 
             auto reread = provider.open(guest({u"data", u"main.pak"}), u"rb");

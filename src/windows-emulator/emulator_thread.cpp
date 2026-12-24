@@ -1,4 +1,4 @@
-﻿#include "std_include.hpp"
+#include "std_include.hpp"
 #include "emulator_thread.hpp"
 
 #include "cpu_context.hpp"
@@ -23,6 +23,7 @@ namespace sogen
         result.native_environment = process.identity.native_environment;
         result.compatibility_environment = process.identity.compatibility_environment;
         result.command_line = u8_to_u16(process.identity.command_line);
+
         return result;
     }
 
@@ -38,26 +39,32 @@ namespace sogen
             abandoned,
         };
 
-        // KGDT64_R3_CMTEB, selector 0x53: the segment through which 32-bit code reaches its TEB. Windows keeps the number
-        // of the processor in the bits of its limit above the TEB's size, which is where LSL finds it.
-        void write_teb_segment(memory_manager& memory, const uint64_t teb32_addr, const uint64_t gdt_base, const uint32_t processor)
+        // KGDT64_R3_CMTEB, selector 0x53: the segment through which 32-bit code reaches its TEB. Windows keeps the
+        // number of the processor in the bits of its limit above the TEB's size, which is where LSL finds it.
+        void write_teb_segment(
+            memory_manager& memory,
+            const uint64_t teb32_addr,
+            const uint64_t gdt_base,
+            const uint32_t processor
+        )
         {
             const uint64_t base = teb32_addr;
             const uint32_t limit = 0x3C00 | ((processor & 0x3F) << 14);
 
             // Build the GDT descriptor matching Windows format exactly
-            // Format: | Base[31:24] | G|D|L|AVL | Limit[19:16] | P|DPL|S|Type | Base[23:16] | Base[15:0] | Limit[15:0] |
+            // Format: | Base[31:24] | G|D|L|AVL | Limit[19:16] | P|DPL|S|Type | Base[23:16] | Base[15:0] | Limit[15:0]
+            // |
             uint64_t descriptor = 0;
-            descriptor |= (limit & 0xFFFF);                                       // Limit[15:0]
-            descriptor |= ((base & 0xFFFF) << 16);                                // Base[15:0]
-            descriptor |= ((base & 0xFF0000) << 16);                              // Base[23:16]
-            descriptor |= (0xF3ULL << 40);                                        // P=1, DPL=3, S=1, Type=3 (Data RW Accessed)
+            descriptor |= (limit & 0xFFFF);          // Limit[15:0]
+            descriptor |= ((base & 0xFFFF) << 16);   // Base[15:0]
+            descriptor |= ((base & 0xFF0000) << 16); // Base[23:16]
+            descriptor |= (0xF3ULL << 40);           // P=1, DPL=3, S=1, Type=3 (Data RW Accessed)
             descriptor |= (static_cast<uint64_t>((limit & 0xF0000) >> 16) << 48); // Limit[19:16]
-            descriptor |= (0x40ULL << 48);                                        // G=0 (byte), D=1 (32-bit), L=0, AVL=0
-            descriptor |= ((base & 0xFF000000) << 32);                            // Base[31:24]
+            descriptor |= (0x40ULL << 48);             // G=0 (byte), D=1 (32-bit), L=0, AVL=0
+            descriptor |= ((base & 0xFF000000) << 32); // Base[31:24]
 
-            // Write the updated descriptor to GDT index 10 (selector 0x53) of this vCPU's own GDT. A process that was not
-            // set up has no table, and nothing to keep current.
+            // Write the updated descriptor to GDT index 10 (selector 0x53) of this vCPU's own GDT. A process that was
+            // not set up has no table, and nothing to keep current.
             const uint64_t fs_gdt_offset = gdt_base + 10 * sizeof(uint64_t);
             memory.try_write_memory(fs_gdt_offset, &descriptor, sizeof(descriptor));
         }
@@ -67,7 +74,9 @@ namespace sogen
         {
             const auto old_sp = emu.reg(x86_register::rsp);
             const auto new_sp = align_down(old_sp - sizeof(T), std::max(alignof(T), alignof(x86_64_cpu::pointer_type)));
+
             emu.reg(x86_register::rsp, new_sp);
+
             return {emu.memory(), new_sp};
         }
 
@@ -85,7 +94,10 @@ namespace sogen
         constexpr uint64_t native_stack_guard_size = 3 * stack_page_size;
         constexpr uint64_t wow64_stack_guard_size = 2 * stack_page_size;
 
-        constexpr nt_memory_permission stack_guard_permission{memory_permission::read_write, memory_permission_ext::guard};
+        constexpr nt_memory_permission stack_guard_permission{
+            memory_permission::read_write,
+            memory_permission_ext::guard,
+        };
 
         struct thread_stack
         {
@@ -107,16 +119,27 @@ namespace sogen
         };
 
         template <typename Teb>
-        thread_stack read_thread_stack(memory_manager& memory, const uint64_t teb, const uint64_t default_guard_size, const bool is_32bit)
+        thread_stack read_thread_stack(
+            memory_manager& memory,
+            const uint64_t teb,
+            const uint64_t default_guard_size,
+            const bool is_32bit
+        )
         {
             using tib = decltype(Teb::NtTib);
+
             const auto tib_address = teb + offsetof(Teb, NtTib);
-            const auto guaranteed = memory.read_memory<decltype(Teb::GuaranteedStackBytes)>(teb + offsetof(Teb, GuaranteedStackBytes));
+
+            const auto guaranteed = memory.read_memory<decltype(Teb::GuaranteedStackBytes)>(
+                teb + offsetof(Teb, GuaranteedStackBytes)
+            );
 
             return {
-                .deallocation = memory.read_memory<decltype(Teb::DeallocationStack)>(teb + offsetof(Teb, DeallocationStack)),
+                .deallocation =
+                    memory.read_memory<decltype(Teb::DeallocationStack)>(teb + offsetof(Teb, DeallocationStack)),
                 .base = memory.read_memory<decltype(tib::StackBase)>(tib_address + offsetof(tib, StackBase)),
-                .guard_size = std::max(default_guard_size, page_align_up(static_cast<uint64_t>(guaranteed)) + stack_page_size),
+                .guard_size =
+                    std::max(default_guard_size, page_align_up(static_cast<uint64_t>(guaranteed)) + stack_page_size),
                 .limit_address = tib_address + offsetof(tib, StackLimit),
                 .is_32bit = is_32bit,
             };
@@ -125,9 +148,13 @@ namespace sogen
         std::optional<thread_stack> find_thread_stack(const emulator_thread& thread, const uint64_t address)
         {
             auto& memory = *thread.memory_ptr;
+
             if (thread.teb64)
             {
-                const auto stack = read_thread_stack<TEB64>(memory, thread.teb64->value(), native_stack_guard_size, false);
+                const auto stack = read_thread_stack<TEB64>(
+                    memory, thread.teb64->value(), native_stack_guard_size, false
+                );
+
                 if (stack.contains(address))
                 {
                     return stack;
@@ -136,7 +163,10 @@ namespace sogen
 
             if (thread.teb32)
             {
-                const auto stack = read_thread_stack<TEB32>(memory, thread.teb32->value(), wow64_stack_guard_size, true);
+                const auto stack = read_thread_stack<TEB32>(
+                    memory, thread.teb32->value(), wow64_stack_guard_size, true
+                );
+
                 if (stack.contains(address))
                 {
                     return stack;
@@ -171,12 +201,16 @@ namespace sogen
         void commit_stack_in_full(memory_manager& memory, const thread_stack& stack)
         {
             const auto limit = read_stack_limit(memory, stack);
+
             if (limit <= stack.deallocation || limit > stack.base)
             {
                 return;
             }
 
-            memory.commit_memory(stack.deallocation, static_cast<size_t>(limit - stack.deallocation), memory_permission::read_write);
+            memory.commit_memory(
+                stack.deallocation, static_cast<size_t>(limit - stack.deallocation), memory_permission::read_write
+            );
+
             set_stack_limit(memory, stack, stack.deallocation);
         }
 
@@ -185,6 +219,7 @@ namespace sogen
             for (auto page = begin; page < end; page += stack_page_size)
             {
                 const auto region = memory.get_region_info(page);
+
                 if (!region.is_committed || region.permissions.is_guarded())
                 {
                     memory.commit_memory(page, stack_page_size, memory_permission::read_write);
@@ -194,13 +229,17 @@ namespace sogen
 
         void move_stack_guard_below(memory_manager& memory, const thread_stack& stack, const uint64_t page)
         {
-            memory.commit_memory(page - stack.guard_size, static_cast<size_t>(stack.guard_size), stack_guard_permission);
+            memory.commit_memory(
+                page - stack.guard_size, static_cast<size_t>(stack.guard_size), stack_guard_permission
+            );
+
             set_stack_limit(memory, stack, page);
         }
 
         void commit_overflowed_stack(memory_manager& memory, const thread_stack& stack, const uint64_t page)
         {
             const auto limit = stack.deallocation + stack_page_size;
+
             if (page > limit)
             {
                 memory.commit_memory(limit, static_cast<size_t>(page - limit), memory_permission::read_write);
@@ -215,25 +254,37 @@ namespace sogen
             uint64_t limit{};
         };
 
-        allocated_stack allocate_thread_stack(memory_manager& memory, const uint64_t reserve_size, const uint64_t commit_size,
-                                              const uint64_t guard_size)
+        allocated_stack allocate_thread_stack(
+            memory_manager& memory,
+            const uint64_t reserve_size,
+            const uint64_t commit_size,
+            const uint64_t guard_size
+        )
         {
-            // A guard page that never faults would let the stack run into reserved memory, and one whose faulting access
-            // cannot run again would repeat part of it, so such a backend gets the stack committed in full.
+            // A guard page that never faults would let the stack run into reserved memory, and one whose faulting
+            // access cannot run again would repeat part of it, so such a backend gets the stack committed in full.
             if (!memory.supports_guarded_stack_growth())
             {
-                const auto base = memory.allocate_memory(static_cast<size_t>(reserve_size), memory_permission::read_write);
+                const auto base = memory.allocate_memory(
+                    static_cast<size_t>(reserve_size), memory_permission::read_write
+                );
+
                 return {.base = base, .limit = base};
             }
 
-            const auto base = memory.allocate_memory(static_cast<size_t>(reserve_size), memory_permission::read_write, true);
+            const auto base = memory.allocate_memory(
+                static_cast<size_t>(reserve_size), memory_permission::read_write, true
+            );
+
             if (base == 0)
             {
                 return {};
             }
 
-            const auto committed =
-                std::min(page_align_up(std::max(commit_size, stack_page_size)), reserve_size - guard_size - stack_page_size);
+            const auto committed = std::min(
+                page_align_up(std::max(commit_size, stack_page_size)), reserve_size - guard_size - stack_page_size
+            );
+
             const auto limit = base + reserve_size - committed;
             memory.commit_memory(limit, static_cast<size_t>(committed), memory_permission::read_write);
             memory.commit_memory(limit - guard_size, static_cast<size_t>(guard_size), stack_guard_permission);
@@ -241,7 +292,12 @@ namespace sogen
             return {.base = base, .limit = limit};
         }
 
-        void setup_stack(x86_64_cpu& emu, const process_context& context, const uint64_t stack_base, const size_t stack_size)
+        void setup_stack(
+            x86_64_cpu& emu,
+            const process_context& context,
+            const uint64_t stack_base,
+            const size_t stack_size
+        )
         {
             if (!context.is_wow64_process)
             {
@@ -264,7 +320,11 @@ namespace sogen
             });
         }
 
-        wait_state observe_object_signal(windows_emulator& win_emu, const object_reference& ref, const uint32_t current_thread_id)
+        wait_state observe_object_signal(
+            windows_emulator& win_emu,
+            const object_reference& ref,
+            const uint32_t current_thread_id
+        )
         {
             auto& c = win_emu.process;
 
@@ -272,14 +332,19 @@ namespace sogen
             {
             case handle_types::device: {
                 const auto* container = c.devices.get_by_index(ref.index);
+
                 if (const auto* driver_file = container ? container->get_internal_device<driver_device>() : nullptr)
                 {
-                    return win_emu.drivers.is_file_object_signaled(driver_file->file_object()) ? wait_state::signaled
-                                                                                               : wait_state::not_signaled;
+                    return win_emu.drivers.is_file_object_signaled(driver_file->file_object())
+                        ? wait_state::signaled
+                        : wait_state::not_signaled;
                 }
+
                 const auto* pipe = container ? container->get_internal_device<named_pipe>() : nullptr;
+
                 return pipe && pipe->signaled ? wait_state::signaled : wait_state::not_signaled;
             }
+
             default:
                 break;
 
@@ -289,9 +354,11 @@ namespace sogen
                     return wait_state::signaled;
                 }
 
-                if (const auto* process = c.processes.get_by_index(ref.index); process && process->process && win_emu.processes())
+                if (const auto* process = c.processes.get_by_index(ref.index);
+                    process && process->process && win_emu.processes())
                 {
                     const auto status = win_emu.processes()->poll_exit_status(process->process);
+
                     if (status && status.status.has_value())
                     {
                         return wait_state::signaled;
@@ -304,6 +371,7 @@ namespace sogen
                 if (const auto* thread = c.managed_threads.get_by_index(ref.index); thread && win_emu.processes())
                 {
                     const auto status = win_emu.processes()->poll_exit_status(thread->process);
+
                     if (status && status.status.has_value())
                     {
                         return wait_state::signaled;
@@ -319,6 +387,7 @@ namespace sogen
                 }
 
                 const auto* e = c.events.get_by_index(ref.index);
+
                 if (e && e->is_signaled())
                 {
                     return wait_state::signaled;
@@ -340,8 +409,9 @@ namespace sogen
 
                 if (const auto* f = c.files.get_by_index(ref.index))
                 {
-                    return f->change_watches.empty() && !waits_for_lock_without_event(c, ref) ? wait_state::signaled
-                                                                                              : wait_state::not_signaled;
+                    return f->change_watches.empty() && !waits_for_lock_without_event(c, ref)
+                        ? wait_state::signaled
+                        : wait_state::not_signaled;
                 }
 
                 break;
@@ -349,6 +419,7 @@ namespace sogen
 
             case handle_types::mutant: {
                 const auto* e = c.mutants.get_by_index(ref.index);
+
                 if (e && e->is_signaled(mutant::make_owner(c.process_id, current_thread_id)))
                 {
                     return e->is_abandoned() ? wait_state::abandoned : wait_state::signaled;
@@ -364,6 +435,7 @@ namespace sogen
 
             case handle_types::semaphore: {
                 const auto* s = c.semaphores.get_by_index(ref.index);
+
                 if (s && s->current_count > 0)
                 {
                     return wait_state::signaled;
@@ -374,6 +446,7 @@ namespace sogen
 
             case handle_types::port: {
                 const auto* p = c.ports.get_by_index(ref.index);
+
                 if (p && p->has_pending_reply())
                 {
                     return wait_state::signaled;
@@ -384,7 +457,9 @@ namespace sogen
 
             case handle_types::io_completion: {
                 io_completion_wait::materialize_signaled_wait_packets(win_emu, ref);
+
                 const auto* completion = c.io_completions.get_by_index(ref.index);
+
                 if (completion && !completion->queue.empty())
                 {
                     return wait_state::signaled;
@@ -395,6 +470,7 @@ namespace sogen
 
             case handle_types::thread: {
                 const auto* t = c.threads.get_by_index(ref.index);
+
                 // A reaped thread is gone from the store, but its handle stays signaled (it terminated),
                 // so a missing thread counts the same as a terminated one.
                 if (!t || t->is_terminated())
@@ -409,11 +485,16 @@ namespace sogen
             return wait_state::not_signaled;
         }
 
-        // Every scheduler pass checks every waiting thread, so a wait keeps its objects as their stores gave them and looks
-        // each up again only once its store has changed (handle_store::get_cached). It reads what observe_object_signal
-        // reads; anything else, a missing object and a pseudo handle's included, goes to observe_object_signal itself.
-        wait_state observe_cached_object_signal(windows_emulator& win_emu, const object_reference& ref, cached_wait_object& cached,
-                                                const uint32_t current_thread_id)
+        // Every scheduler pass checks every waiting thread, so a wait keeps its objects as their stores gave them and
+        // looks each up again only once its store has changed (handle_store::get_cached). It reads what
+        // observe_object_signal reads; anything else, a missing object and a pseudo handle's included, goes to
+        // observe_object_signal itself.
+        wait_state observe_cached_object_signal(
+            windows_emulator& win_emu,
+            const object_reference& ref,
+            cached_wait_object& cached,
+            const uint32_t current_thread_id
+        )
         {
             if (!(cached.reference == ref))
             {
@@ -425,6 +506,7 @@ namespace sogen
             };
 
             auto& c = win_emu.process;
+
             switch (ref.object_type())
             {
             case handle_types::event:
@@ -432,6 +514,7 @@ namespace sogen
                 {
                     return e->is_signaled() ? wait_state::signaled : wait_state::not_signaled;
                 }
+
                 break;
 
             case handle_types::semaphore:
@@ -439,6 +522,7 @@ namespace sogen
                 {
                     return s->current_count > 0 ? wait_state::signaled : wait_state::not_signaled;
                 }
+
                 break;
 
             case handle_types::mutant:
@@ -451,6 +535,7 @@ namespace sogen
 
                     return m->is_abandoned() ? wait_state::abandoned : wait_state::signaled;
                 }
+
                 break;
 
             case handle_types::timer:
@@ -458,6 +543,7 @@ namespace sogen
                 {
                     return t->is_signaled(win_emu.clock()) ? wait_state::signaled : wait_state::not_signaled;
                 }
+
                 break;
 
             case handle_types::thread:
@@ -465,6 +551,7 @@ namespace sogen
                 {
                     return t->is_terminated() ? wait_state::signaled : wait_state::not_signaled;
                 }
+
                 break;
 
             default:
@@ -476,10 +563,15 @@ namespace sogen
 
         // Puts back what consume_object_signal took. A wait-all that has already taken some objects and then finds a
         // later one gone, because another process took it, has to leave all of them as it found them and keep waiting.
-        void release_consumed_signal(windows_emulator& win_emu, const object_reference& ref, const uint32_t current_thread_id,
-                                     const wait_state taken_as)
+        void release_consumed_signal(
+            windows_emulator& win_emu,
+            const object_reference& ref,
+            const uint32_t current_thread_id,
+            const wait_state taken_as
+        )
         {
             auto& c = win_emu.process;
+
             if (ref.is_pseudo())
             {
                 return;
@@ -494,14 +586,19 @@ namespace sogen
                 {
                     win_emu.signal_event(*event);
                 }
+
                 break;
 
             case handle_types::mutant:
                 if (auto* mutant = c.mutants.get_by_index(ref.index))
                 {
-                    mutant->unlock_and_restore(mutant::make_owner(c.process_id, current_thread_id), taken_as == wait_state::abandoned);
+                    mutant->unlock_and_restore(
+                        mutant::make_owner(c.process_id, current_thread_id), taken_as == wait_state::abandoned
+                    );
+
                     win_emu.hand_over_mutant(*mutant);
                 }
+
                 break;
 
             case handle_types::semaphore:
@@ -509,6 +606,7 @@ namespace sogen
                 {
                     win_emu.wake_idle_vcpus(release_semaphore_units(*semaphore, semaphore->release(1).first));
                 }
+
                 break;
 
             case handle_types::timer:
@@ -516,6 +614,7 @@ namespace sogen
                 {
                     timer->restore_signal();
                 }
+
                 break;
 
             default:
@@ -524,22 +623,31 @@ namespace sogen
             }
         }
 
-        std::optional<wait_state> consume_object_signal(windows_emulator& win_emu, const object_reference& ref,
-                                                        const uint32_t current_thread_id)
+        std::optional<wait_state> consume_object_signal(
+            windows_emulator& win_emu,
+            const object_reference& ref,
+            const uint32_t current_thread_id
+        )
         {
             auto& c = win_emu.process;
+
             switch (ref.object_type())
             {
             case handle_types::device: {
                 const auto* container = c.devices.get_by_index(ref.index);
+
                 if (const auto* driver_file = container ? container->get_internal_device<driver_device>() : nullptr)
                 {
-                    return win_emu.drivers.is_file_object_signaled(driver_file->file_object()) ? std::optional{wait_state::signaled}
-                                                                                               : std::nullopt;
+                    return win_emu.drivers.is_file_object_signaled(driver_file->file_object())
+                        ? std::optional{wait_state::signaled}
+                        : std::nullopt;
                 }
+
                 const auto* pipe = container ? container->get_internal_device<named_pipe>() : nullptr;
+
                 return pipe && pipe->signaled ? std::optional{wait_state::signaled} : std::nullopt;
             }
+
             case handle_types::process: {
                 if (ref == c.reference_of(GUEST_PROCESS_HANDLE))
                 {
@@ -547,23 +655,27 @@ namespace sogen
                 }
 
                 const auto* process = c.processes.get_by_index(ref.index);
+
                 if (!process || !process->process || !win_emu.processes())
                 {
                     return std::nullopt;
                 }
 
                 const auto status = win_emu.processes()->poll_exit_status(process->process);
+
                 return status && status.status.has_value() ? std::optional{wait_state::signaled} : std::nullopt;
             }
 
             case handle_types::managed_thread: {
                 const auto* thread = c.managed_threads.get_by_index(ref.index);
+
                 if (!thread || !win_emu.processes())
                 {
                     return std::nullopt;
                 }
 
                 const auto status = win_emu.processes()->poll_exit_status(thread->process);
+
                 return status && status.status.has_value() ? std::optional{wait_state::signaled} : std::nullopt;
             }
 
@@ -574,6 +686,7 @@ namespace sogen
                 }
 
                 auto* event = c.events.get_by_index(ref.index);
+
                 if (!event || !event->try_acquire())
                 {
                     return std::nullopt;
@@ -589,6 +702,7 @@ namespace sogen
                 }
 
                 const auto* f = c.files.get_by_index(ref.index);
+
                 if (!f || !f->change_watches.empty() || waits_for_lock_without_event(c, ref))
                 {
                     return std::nullopt;
@@ -599,12 +713,14 @@ namespace sogen
 
             case handle_types::mutant: {
                 auto* mutant = c.mutants.get_by_index(ref.index);
+
                 if (!mutant)
                 {
                     return std::nullopt;
                 }
 
                 const auto acquired = mutant->try_lock(mutant::make_owner(c.process_id, current_thread_id));
+
                 if (!acquired.has_value())
                 {
                     return std::nullopt;
@@ -615,16 +731,20 @@ namespace sogen
 
             case handle_types::timer: {
                 auto* entry = c.timers.get_by_index(ref.index);
+
                 if (!entry || !entry->is_signaled(win_emu.clock()))
                 {
                     return std::nullopt;
                 }
+
                 entry->consume_signal();
+
                 return wait_state::signaled;
             }
 
             case handle_types::semaphore: {
                 auto* semaphore = c.semaphores.get_by_index(ref.index);
+
                 if (!semaphore || !semaphore->try_lock())
                 {
                     return std::nullopt;
@@ -635,6 +755,7 @@ namespace sogen
 
             case handle_types::port: {
                 auto* port = c.ports.get_by_index(ref.index);
+
                 if (!port || !port->has_pending_reply())
                 {
                     return std::nullopt;
@@ -645,7 +766,9 @@ namespace sogen
 
             case handle_types::io_completion: {
                 io_completion_wait::materialize_signaled_wait_packets(win_emu, ref);
+
                 const auto* completion = c.io_completions.get_by_index(ref.index);
+
                 if (!completion || completion->queue.empty())
                 {
                     return std::nullopt;
@@ -658,6 +781,7 @@ namespace sogen
 
             case handle_types::thread: {
                 const auto* thread = c.threads.get_by_index(ref.index);
+
                 // A missing (reaped) thread counts as terminated; its signal is sticky, so consuming it
                 // is a no-op.
                 if (thread && !thread->is_terminated())
@@ -746,6 +870,7 @@ namespace sogen
             {
                 const auto bit = mask & (0 - mask);
                 const auto index = std::countr_zero(bit);
+
                 callback(bit, index);
                 mask &= ~bit;
             }
@@ -755,13 +880,22 @@ namespace sogen
         {
             const auto now = clock.steady_now().time_since_epoch();
             const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+
             return static_cast<DWORD>(now_ms);
         }
     }
 
-    emulator_thread::emulator_thread(memory_manager& memory, const process_context& context, const uint64_t start_address,
-                                     const uint64_t argument, const uint64_t stack_size, const uint32_t create_flags, const uint32_t id,
-                                     const bool initial_thread, const uint64_t stack_commit_size)
+    emulator_thread::emulator_thread(
+        memory_manager& memory,
+        const process_context& context,
+        const uint64_t start_address,
+        const uint64_t argument,
+        const uint64_t stack_size,
+        const uint32_t create_flags,
+        const uint32_t id,
+        const bool initial_thread,
+        const uint64_t stack_commit_size
+    )
         : memory_ptr(&memory),
           // stack_size(page_align_up(std::max(stack_size, static_cast<uint64_t>(STACK_SIZE)))),
           start_address(start_address),
@@ -774,13 +908,18 @@ namespace sogen
         {
             throw std::invalid_argument("WoW64 thread setup requires an x86-64 Windows guest");
         }
+
         this->suspended = create_flags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED;
 
         // native 64-bit
         if (!context.is_wow64_process)
         {
             this->stack_size = page_align_up(std::max(stack_size, static_cast<uint64_t>(STACK_SIZE)));
-            const auto stack = allocate_thread_stack(memory, this->stack_size, stack_commit_size, native_stack_guard_size);
+
+            const auto stack = allocate_thread_stack(
+                memory, this->stack_size, stack_commit_size, native_stack_guard_size
+            );
+
             this->stack_base = stack.base;
 
             this->gs_segment = emulator_allocator{
@@ -809,6 +948,7 @@ namespace sogen
                 teb_obj.StaticUnicodeString.Buffer = this->teb64->value() + offsetof(TEB64, StaticUnicodeBuffer);
 
                 const auto desktop_info_obj = this->gs_segment->reserve<USER_DESKTOPINFO>();
+
                 desktop_info_obj.access([&](USER_DESKTOPINFO& info) {
                     if (const auto* wnd = context.windows.get(context.default_desktop_window_handle))
                     {
@@ -816,6 +956,7 @@ namespace sogen
                         info.flags = 0x1;
                     }
                 });
+
                 teb_obj.Win32ClientInfo.arr[4] = desktop_info_obj.value();
                 teb_obj.Win32ClientInfo.arr[29] = USER_DEFAULT_DPI_CONTEXT;
 
@@ -838,9 +979,12 @@ namespace sogen
         constexpr auto teb64_size = sizeof(TEB64);
         constexpr auto teb32_size = sizeof(TEB32);
         constexpr auto wow_teb_offset = page_align_up(teb64_size);
+
         const uint64_t required_gs_size = teb64_size + wow_teb_offset + teb32_size; // Need space for both TEBs
-        const auto actual_gs_size =
-            static_cast<size_t>((required_gs_size > GS_SEGMENT_SIZE) ? page_align_up(required_gs_size) : GS_SEGMENT_SIZE);
+
+        const auto actual_gs_size = static_cast<size_t>(
+            (required_gs_size > GS_SEGMENT_SIZE) ? page_align_up(required_gs_size) : GS_SEGMENT_SIZE
+        );
 
         // Allocate GS segment to hold both TEB32 and TEB64 for WOW64 process
         this->gs_segment = emulator_allocator{
@@ -854,13 +998,15 @@ namespace sogen
 
         // Allocate memory for native stack + WOW64_CPURESERVED structure
         this->stack_base = memory.allocate_memory(WOW64_NATIVE_STACK_SIZE, memory_permission::read_write);
+
         if (this->stack_base == 0)
         {
             throw std::runtime_error("Failed to allocate native stack + WOW64_CPURESERVED memory region");
             return;
         }
 
-        const uint64_t wow64_cpureserved_base = this->stack_base + this->stack_size - sizeof(WOW64_CPURESERVED) - 0x1030;
+        const uint64_t wow64_cpureserved_base = this->stack_base + this->stack_size - sizeof(WOW64_CPURESERVED)
+            - 0x1030;
 
         // Initialize 64-bit TEB first
         this->teb64->access([&](TEB64& teb_obj) {
@@ -900,6 +1046,7 @@ namespace sogen
             // so it needs the desktop-info pointer published here just like the native path does. Without it,
             // user32!GetDesktopWindow dereferences a null Win32ClientInfo[4] on the first UI call of every thread.
             const auto desktop_info_obj = this->gs_segment->reserve<USER_DESKTOPINFO>();
+
             desktop_info_obj.access([&](USER_DESKTOPINFO& info) {
                 if (const auto* wnd = context.windows.get(context.default_desktop_window_handle))
                 {
@@ -907,6 +1054,7 @@ namespace sogen
                     info.flags = 0x1;
                 }
             });
+
             teb_obj.Win32ClientInfo.arr[4] = desktop_info_obj.value();
             teb_obj.Win32ClientInfo.arr[29] = USER_DEFAULT_DPI_CONTEXT;
 
@@ -916,7 +1064,10 @@ namespace sogen
         });
 
         // Allocate dynamic 32-bit stack for WOW64 thread
-        const auto wow64_stack = allocate_thread_stack(memory, this->wow64_stack_size.value(), stack_commit_size, wow64_stack_guard_size);
+        const auto wow64_stack = allocate_thread_stack(
+            memory, this->wow64_stack_size.value(), stack_commit_size, wow64_stack_guard_size
+        );
+
         this->wow64_stack_base = wow64_stack.base;
 
         // Create and initialize 32-bit TEB for WOW64
@@ -935,10 +1086,14 @@ namespace sogen
         this->teb32->access([&](TEB32& teb32_obj) {
             // Set NT_TIB32 fields
             teb32_obj.DeallocationStack = static_cast<uint32_t>(this->wow64_stack_base.value());
-            teb32_obj.NtTib.Self = static_cast<uint32_t>(teb32_addr);                // Self pointer to 32-bit TEB
-            teb32_obj.NtTib.StackBase = static_cast<uint32_t>(nttib32_stack_base);   // Top of 32-bit stack (High address)
-            teb32_obj.NtTib.StackLimit = static_cast<uint32_t>(nttib32_stack_limit); // Bottom of 32-bit stack (Low address)
-            teb32_obj.NtTib.ExceptionList = static_cast<uint32_t>(0xffffffff);       // Must be 0xffffffff on 32-bit TEB
+            teb32_obj.NtTib.Self = static_cast<uint32_t>(teb32_addr);              // Self pointer to 32-bit TEB
+            teb32_obj.NtTib.StackBase = static_cast<uint32_t>(nttib32_stack_base); // Top of 32-bit stack (High address)
+
+            teb32_obj.NtTib.StackLimit = static_cast<uint32_t>(
+                nttib32_stack_limit
+            ); // Bottom of 32-bit stack (Low address)
+
+            teb32_obj.NtTib.ExceptionList = static_cast<uint32_t>(0xffffffff); // Must be 0xffffffff on 32-bit TEB
             teb32_obj.NtTib.SubSystemTib = static_cast<uint32_t>(0x0);
             teb32_obj.NtTib.FiberData = static_cast<uint32_t>(0x1e00);
             teb32_obj.NtTib.ArbitraryUserPointer = static_cast<uint32_t>(0x0);
@@ -966,7 +1121,10 @@ namespace sogen
             teb32_obj.SkipLoaderInit = (create_flags & THREAD_CREATE_FLAGS_SKIP_LOADER_INIT) ? 1 : 0;
             teb32_obj.StaticUnicodeString.Length = 0;
             teb32_obj.StaticUnicodeString.MaximumLength = sizeof(teb32_obj.StaticUnicodeBuffer);
-            teb32_obj.StaticUnicodeString.Buffer = static_cast<uint32_t>(teb32_addr + offsetof(TEB32, StaticUnicodeBuffer));
+
+            teb32_obj.StaticUnicodeString.Buffer = static_cast<uint32_t>(
+                teb32_addr + offsetof(TEB32, StaticUnicodeBuffer)
+            );
 
             // Note: CurrentLocale and other fields will be initialized by WOW64 runtime
         });
@@ -1019,7 +1177,9 @@ namespace sogen
             ctx.Context.Eax = static_cast<uint32_t>(this->start_address);
 
             // ESP - Fixed stack pointer at top of allocated stack
-            ctx.Context.Esp = static_cast<uint32_t>(nttib32_stack_base - 0x10); // Leaving 0x10 bytes at top as per WinDbg
+            ctx.Context.Esp = static_cast<uint32_t>(
+                nttib32_stack_base - 0x10
+            ); // Leaving 0x10 bytes at top as per WinDbg
 
             // EIP - will be set to RtlUserThreadStart during setup_registers()
             ctx.Context.Eip = 0;
@@ -1028,6 +1188,7 @@ namespace sogen
             ctx.Context.EFlags = 0x202; // IF (Interrupt Flag) set
 
             memset(&ctx.Context.FloatSave, 0, sizeof(ctx.Context.FloatSave));
+
             ctx.Context.FloatSave.ControlWord = cpu_context::initial_x87_control;
             ctx.Context.FloatSave.StatusWord = 0;
             ctx.Context.FloatSave.TagWord = 0xFFFF;
@@ -1036,6 +1197,7 @@ namespace sogen
             XMM_SAVE_AREA32 xmm_state{};
             xmm_state.ControlWord = cpu_context::initial_x87_control;
             xmm_state.StatusWord = 0;
+
             // FXSAVE abridged x87 tag: 1 bit per register, 1=valid, 0=empty. A fresh FPU has an empty stack,
             // so this must be 0x00. 0xFF marks all 8 registers valid (a full stack), which makes the first
             // guest x87 FLD overflow and produce the x87 indefinite (NaN) under hardware (WHP) execution.
@@ -1044,7 +1206,9 @@ namespace sogen
             xmm_state.MxCsr_Mask = 0xFFFFFFFF;
 
             memset(&ctx.Context.ExtendedRegisters, 0, sizeof(ctx.Context.ExtendedRegisters));
+
             static_assert(sizeof(xmm_state) <= sizeof(ctx.Context.ExtendedRegisters));
+
             memcpy(ctx.Context.ExtendedRegisters, &xmm_state, sizeof(xmm_state));
         });
     }
@@ -1083,6 +1247,7 @@ namespace sogen
     void emulator_thread::restart_message_wait(cpu_interface& emu, const windows_arch_abi& abi)
     {
         const auto return_register = *this->message_wait_return_register;
+
         this->message_wait_deadline = this->await_time;
         this->mark_as_ready(STATUS_SUCCESS);
         this->pending_status.reset();
@@ -1122,21 +1287,25 @@ namespace sogen
 
     void emulator_thread::end_wait_with_alert()
     {
-        // KeRemoveQueueEx ends the wait with one entry, the alert's status, whose count NtRemoveIoCompletionEx stores under
-        // try: a count it cannot store ends the call with the store's fault instead.
+        // KeRemoveQueueEx ends the wait with one entry, the alert's status, whose count NtRemoveIoCompletionEx stores
+        // under try: a count it cannot store ends the call with the store's fault instead.
         const auto& wait = this->await_io_completion;
+
         const auto stored = wait && wait->type == io_completion_wait_type::remove_multiple && !wait->worker_factory
-                                ? io_completion_wait::write_status_entry_count(*this->memory_ptr, this, wait->entries_removed_ptr)
-                                : STATUS_SUCCESS;
+            ? io_completion_wait::write_status_entry_count(*this->memory_ptr, this, wait->entries_removed_ptr)
+            : STATUS_SUCCESS;
+
         this->mark_as_ready(stored == STATUS_SUCCESS ? STATUS_ALERTED : stored);
     }
 
     user_timer* emulator_thread::find_user_timer(const hwnd hwnd, const uint64_t timer_id)
     {
-        const auto it = this->user_timers.find(user_timer_key{
-            .hwnd = hwnd,
-            .timer_id = timer_id,
-        });
+        const auto it = this->user_timers.find(
+            user_timer_key{
+                .hwnd = hwnd,
+                .timer_id = timer_id,
+            }
+        );
 
         if (it == this->user_timers.end())
         {
@@ -1146,25 +1315,37 @@ namespace sogen
         return &it->second;
     }
 
-    user_timer& emulator_thread::create_user_timer(process_context& process, const hwnd hwnd, uint64_t timer_id, const uint64_t timer_proc,
-                                                   const std::chrono::milliseconds interval,
-                                                   const std::chrono::steady_clock::time_point now, const bool is_system)
+    user_timer& emulator_thread::create_user_timer(
+        process_context& process,
+        const hwnd hwnd,
+        uint64_t timer_id,
+        const uint64_t timer_proc,
+        const std::chrono::milliseconds interval,
+        const std::chrono::steady_clock::time_point now,
+        const bool is_system
+    )
     {
         if (hwnd == 0)
         {
             timer_id = this->next_user_timer_id;
-            while (this->user_timers.contains(user_timer_key{
-                .hwnd = 0,
-                .timer_id = timer_id,
-            }))
+
+            while (this->user_timers.contains(
+                user_timer_key{
+                    .hwnd = 0,
+                    .timer_id = timer_id,
+                }
+            ))
             {
                 ++timer_id;
+
                 if (timer_id == 0)
                 {
                     timer_id = 1;
                 }
             }
+
             this->next_user_timer_id = timer_id + 1;
+
             if (this->next_user_timer_id == 0)
             {
                 this->next_user_timer_id = 1;
@@ -1188,7 +1369,8 @@ namespace sogen
                 .hwnd = hwnd,
                 .timer_id = timer_id,
             },
-            std::move(timer));
+            std::move(timer)
+        );
 
         if (!inserted)
         {
@@ -1200,10 +1382,12 @@ namespace sogen
 
     bool emulator_thread::delete_user_timer(const hwnd hwnd, const uint64_t timer_id)
     {
-        const auto it = this->user_timers.find(user_timer_key{
-            .hwnd = hwnd,
-            .timer_id = timer_id,
-        });
+        const auto it = this->user_timers.find(
+            user_timer_key{
+                .hwnd = hwnd,
+                .timer_id = timer_id,
+            }
+        );
 
         if (it == this->user_timers.end())
         {
@@ -1211,13 +1395,19 @@ namespace sogen
         }
 
         this->user_timers.erase(it);
+
         return true;
     }
 
-    bool emulator_thread::synthesize_due_user_timer(windows_emulator& win_emu, const hwnd hwnd_filter, const UINT filter_min,
-                                                    const UINT filter_max)
+    bool emulator_thread::synthesize_due_user_timer(
+        windows_emulator& win_emu,
+        const hwnd hwnd_filter,
+        const UINT filter_min,
+        const UINT filter_max
+    )
     {
         const auto now = win_emu.clock().steady_now();
+
         for (auto& user_timer : this->user_timers | std::views::values)
         {
             if (!user_timer.due_time.has_value() || user_timer.due_time.value() > now)
@@ -1241,13 +1431,15 @@ namespace sogen
                 continue;
             }
 
-            if ((filter_min != 0 || filter_max != 0) && (timer_message.message < filter_min || timer_message.message > filter_max))
+            if ((filter_min != 0 || filter_max != 0)
+                && (timer_message.message < filter_min || timer_message.message > filter_max))
             {
                 continue;
             }
 
             this->post_message(win_emu, timer_message, true);
             user_timer.due_time = now + user_timer.interval;
+
             return true;
         }
 
@@ -1262,15 +1454,21 @@ namespace sogen
         }
 
         auto status = this->message_queue_status_bits;
+
         if (!this->pending_sent_messages.empty())
         {
             status |= QS_SENDMESSAGE;
         }
-        const auto has_pending_paint = std::ranges::any_of(win_emu.process.windows, [this, &win_emu](const auto& entry) {
-            const auto& win = entry.second;
-            return win.thread_id == this->id && (win.update_pending || win.internal_paint_pending) &&
-                   win_emu.process.is_window_effectively_visible(win.handle);
-        });
+
+        const auto has_pending_paint = std::ranges::any_of(
+            win_emu.process.windows, [this, &win_emu](const auto& entry) {
+                const auto& win = entry.second;
+
+                return win.thread_id == this->id && (win.update_pending || win.internal_paint_pending)
+                    && win_emu.process.is_window_effectively_visible(win.handle);
+            }
+        );
+
         if (has_pending_paint)
         {
             status |= QS_PAINT;
@@ -1284,6 +1482,7 @@ namespace sogen
         bool window_matches_filter(const process_context& process, const hwnd target, const hwnd filter)
         {
             auto current = target;
+
             while (current != 0)
             {
                 if (current == filter)
@@ -1292,6 +1491,7 @@ namespace sogen
                 }
 
                 const auto* win = process.windows.get(current);
+
                 if (!win)
                 {
                     break;
@@ -1304,8 +1504,13 @@ namespace sogen
         }
     }
 
-    std::optional<msg> emulator_thread::peek_queued_message(const process_context& process, const hwnd hwnd_filter, const UINT filter_min,
-                                                            const UINT filter_max, const bool remove)
+    std::optional<msg> emulator_thread::peek_queued_message(
+        const process_context& process,
+        const hwnd hwnd_filter,
+        const UINT filter_min,
+        const UINT filter_max,
+        const bool remove
+    )
     {
         for (auto it = message_queue.begin(); it != message_queue.end(); ++it)
         {
@@ -1327,6 +1532,7 @@ namespace sogen
             }
 
             auto msg = *it;
+
             if (remove)
             {
                 const auto removed_bits = get_message_queue_status_bits(msg);
@@ -1346,16 +1552,23 @@ namespace sogen
                 message_queue.erase(it);
                 this->publish_client_thread_info();
             }
+
             return msg;
         }
 
         return std::nullopt;
     }
 
-    std::optional<msg> emulator_thread::select_pending_message(windows_emulator& win_emu, hwnd hwnd_filter, UINT filter_min,
-                                                               UINT filter_max, bool remove)
+    std::optional<msg> emulator_thread::select_pending_message(
+        windows_emulator& win_emu,
+        hwnd hwnd_filter,
+        UINT filter_min,
+        UINT filter_max,
+        bool remove
+    )
     {
-        if (auto queued_message = this->peek_queued_message(win_emu.process, hwnd_filter, filter_min, filter_max, remove))
+        if (auto queued_message =
+                this->peek_queued_message(win_emu.process, hwnd_filter, filter_min, filter_max, remove))
         {
             return queued_message;
         }
@@ -1365,8 +1578,9 @@ namespace sogen
             for (auto& [index, win] : win_emu.process.windows)
             {
                 (void)index;
-                if (win.thread_id != this->id || (!win.update_pending && !win.internal_paint_pending) ||
-                    !win_emu.process.is_window_effectively_visible(win.handle))
+
+                if (win.thread_id != this->id || (!win.update_pending && !win.internal_paint_pending)
+                    || !win_emu.process.is_window_effectively_visible(win.handle))
                 {
                     continue;
                 }
@@ -1375,12 +1589,14 @@ namespace sogen
                 {
                     continue;
                 }
+
                 if (hwnd_filter != 0 && !window_matches_filter(win_emu.process, win.handle, hwnd_filter))
                 {
                     continue;
                 }
 
                 win.internal_paint_pending = false;
+
                 return msg{
                     .window = win.handle,
                     .message = WM_PAINT,
@@ -1400,8 +1616,13 @@ namespace sogen
         return std::nullopt;
     }
 
-    std::optional<msg> emulator_thread::peek_pending_message(windows_emulator& win_emu, hwnd hwnd_filter, UINT filter_min, UINT filter_max,
-                                                             message_retrieval_mode mode)
+    std::optional<msg> emulator_thread::peek_pending_message(
+        windows_emulator& win_emu,
+        hwnd hwnd_filter,
+        UINT filter_min,
+        UINT filter_max,
+        message_retrieval_mode mode
+    )
     {
         const bool remove = mode != message_retrieval_mode::peek;
         const auto message = this->select_pending_message(win_emu, hwnd_filter, filter_min, filter_max, remove);
@@ -1411,9 +1632,11 @@ namespace sogen
         if (message && remove && !(mode == message_retrieval_mode::get && message->message == WM_QUIT))
         {
             this->last_raw_input_.reset();
+
             if (message->message == WM_INPUT)
             {
                 const auto input = this->queued_raw_inputs_.extract(message->lParam);
+
                 if (input)
                 {
                     this->last_raw_input_ = retrieved_raw_input{.token = input.key(), .payload = input.mapped()};
@@ -1432,6 +1655,7 @@ namespace sogen
         }
 
         const auto& tail_msg = message_queue.back();
+
         if (tail_msg.message != msg.message || tail_msg.window != msg.window)
         {
             return false;
@@ -1456,12 +1680,14 @@ namespace sogen
     {
         msg.time = get_current_message_time(win_emu.clock());
         msg.pt = {.x = win_emu.process.cursor_x, .y = win_emu.process.cursor_y};
+
         const auto bits = get_message_queue_status_bits(msg);
 
         if (try_coalesce && this->can_coalesce_message(msg))
         {
             message_queue.back() = msg;
             this->mark_queue_status_changed(bits);
+
             return;
         }
 
@@ -1475,8 +1701,12 @@ namespace sogen
         win_emu.wake_idle_vcpu();
     }
 
-    void emulator_thread::post_raw_input(windows_emulator& win_emu, const hwnd window, const uint32_t token,
-                                         const raw_input_payload& payload)
+    void emulator_thread::post_raw_input(
+        windows_emulator& win_emu,
+        const hwnd window,
+        const uint32_t token,
+        const raw_input_payload& payload
+    )
     {
         if (this->is_terminated() || (this->last_raw_input_ && this->last_raw_input_->token == token))
         {
@@ -1497,6 +1727,7 @@ namespace sogen
         }
 
         const auto input = this->queued_raw_inputs_.find(token);
+
         return input != this->queued_raw_inputs_.end() ? &input->second : nullptr;
     }
 
@@ -1509,13 +1740,14 @@ namespace sogen
     void emulator_thread::set_active_window(const hwnd window, const bool update_focus)
     {
         this->active_window = window;
+
         if (update_focus)
         {
             this->focus_window = window;
         }
 
-        // Windows gives this thread's queue the foreground as soon as the host activates (xxxSetForegroundWindow2), so a
-        // window the thread activates itself before reading its messages keeps it.
+        // Windows gives this thread's queue the foreground as soon as the host activates (xxxSetForegroundWindow2), so
+        // a window the thread activates itself before reading its messages keeps it.
         if (window != 0 && this->pending_input_activation != 0)
         {
             this->pending_input_activation = window;
@@ -1557,6 +1789,7 @@ namespace sogen
     const user_thread_hook* emulator_thread::next_older_hook(const user_thread_hook& hook) const
     {
         const std::span older(this->thread_hooks.data(), static_cast<size_t>(&hook - this->thread_hooks.data()));
+
         for (const auto& candidate : older | std::views::reverse)
         {
             if (candidate.id == hook.id && !candidate.destroyed)
@@ -1581,6 +1814,7 @@ namespace sogen
         }
 
         ULONG flags = 0;
+
         for (const auto& hook : this->thread_hooks)
         {
             if (hook.id == k_wh_msgfilter && !hook.destroyed)
@@ -1595,13 +1829,14 @@ namespace sogen
     void emulator_thread::destroy_hook(const uint64_t handle)
     {
         const auto hook = std::ranges::find(this->thread_hooks, handle, &user_thread_hook::handle);
+
         if (hook == this->thread_hooks.end())
         {
             return;
         }
 
-        // A hook whose procedure is running stays in its chain until the procedure returns, so that CallNextHookEx still
-        // continues from it.
+        // A hook whose procedure is running stays in its chain until the procedure returns, so that CallNextHookEx
+        // still continues from it.
         if (this->runs_hook(handle))
         {
             hook->destroyed = true;
@@ -1621,12 +1856,15 @@ namespace sogen
             return;
         }
 
-        std::erase_if(this->thread_hooks, [&](const user_thread_hook& hook) { return hook.destroyed && hook.handle == handle; });
+        std::erase_if(this->thread_hooks, [&](const user_thread_hook& hook) {
+            return hook.destroyed && hook.handle == handle;
+        });
     }
 
     void emulator_thread::destroy_hooks_installed_by(const uint32_t installer)
     {
         std::vector<uint64_t> handles{};
+
         for (const auto& hook : this->thread_hooks)
         {
             if (hook.installer == installer && !hook.destroyed)
@@ -1681,11 +1919,15 @@ namespace sogen
         }
 
         this->client_thread_info->access([&](USER_CLIENTTHREADINFO& info) {
-            info.flags = (info.flags & ~k_client_thread_info_sending_message) |
-                         (this->active_sent_messages.empty() ? 0 : k_client_thread_info_sending_message);
+            info.flags = (info.flags & ~k_client_thread_info_sending_message)
+                | (this->active_sent_messages.empty() ? 0 : k_client_thread_info_sending_message);
+
             info.change_bits = static_cast<uint16_t>(this->queue_status_changed_bits);
-            info.wake_bits =
-                static_cast<uint16_t>(this->message_queue_status_bits | (this->pending_sent_messages.empty() ? 0 : QS_SENDMESSAGE));
+
+            info.wake_bits = static_cast<uint16_t>(
+                this->message_queue_status_bits | (this->pending_sent_messages.empty() ? 0 : QS_SENDMESSAGE)
+            );
+
             info.focus_window = this->focus_window;
             info.active_window = this->active_window;
         });
@@ -1707,6 +1949,7 @@ namespace sogen
             }
 
             const auto removed_bits = get_message_queue_status_bits(*it);
+
             for_each_queue_status_bit(removed_bits, [this](const uint32_t bit, const size_t index) {
                 if (this->message_queue_status_bit_counts[index] <= 1)
                 {
@@ -1731,9 +1974,11 @@ namespace sogen
 
     bool emulator_thread::can_be_deleted(const vcpu_context* unloading_vcpu) const
     {
-        const auto loaded = this->last_vcpu && this->last_vcpu != unloading_vcpu && this->last_vcpu->active_thread == this;
-        return this->ref_count == 0 && this->is_terminated() && !loaded && !this->registers_in_transit &&
-               this->pending_register_accesses == 0;
+        const auto loaded = this->last_vcpu && this->last_vcpu != unloading_vcpu
+            && this->last_vcpu->active_thread == this;
+
+        return this->ref_count == 0 && this->is_terminated() && !loaded && !this->registers_in_transit
+            && this->pending_register_accesses == 0;
     }
 
     bool emulator_thread::deleter(emulator_thread& t)
@@ -1754,17 +1999,20 @@ namespace sogen
         }
 
         this->pending_apcs.push_back(apc);
+
         if (this->is_in_alertable_wait())
         {
             this->user_apc_ended_wait = true;
             this->unlink_object_wait();
         }
+
         return STATUS_SUCCESS;
     }
 
     bool emulator_thread::is_thread_ready(windows_emulator& win_emu)
     {
-        if (this->is_terminated() || this->suspended > 0 || this->external_wait_token || win_emu.process.external_termination_status)
+        if (this->is_terminated() || this->suspended > 0 || this->external_wait_token
+            || win_emu.process.external_termination_status)
         {
             return false;
         }
@@ -1774,13 +2022,15 @@ namespace sogen
             return wait->result.has_value() || !this->pending_sent_messages.empty();
         }
 
-        // An alertable wait takes a pending user-mode alert before it looks at anything else, a queued user APC included: one
-        // that starts with the alert pending, or that starts over once its thread resumes from a suspension
-        // (KeWaitForSingleObject, KeRemoveQueueEx; 19041 on the host). A user APC queued during the wait ended it first.
+        // An alertable wait takes a pending user-mode alert before it looks at anything else, a queued user APC
+        // included: one that starts with the alert pending, or that starts over once its thread resumes from a
+        // suspension (KeWaitForSingleObject, KeRemoveQueueEx; 19041 on the host). A user APC queued during the wait
+        // ended it first.
         if (this->has_wait_alert() && !this->user_apc_ended_wait && this->is_in_alertable_wait())
         {
             this->consume_wait_alert();
             this->end_wait_with_alert();
+
             return true;
         }
 
@@ -1794,6 +2044,7 @@ namespace sogen
             }
 
             this->mark_as_ready(status);
+
             return true;
         };
 
@@ -1806,6 +2057,7 @@ namespace sogen
 
             this->await_rerun_condition = {};
             this->await_time = {};
+
             return true;
         }
 
@@ -1828,17 +2080,22 @@ namespace sogen
             {
                 all_signaled = true;
                 this->await_object_cache.resize(this->await_objects.size());
+
                 for (uint32_t i = 0; i < this->await_objects.size(); ++i)
                 {
                     const auto& obj = this->await_objects[i];
 
-                    const auto state = observe_cached_object_signal(win_emu, obj, this->await_object_cache[i], this->id);
+                    const auto state = observe_cached_object_signal(
+                        win_emu, obj, this->await_object_cache[i], this->id
+                    );
+
                     const auto signaled = state != wait_state::not_signaled;
                     all_signaled &= signaled;
 
                     if (signaled && this->await_any)
                     {
                         const auto consumed_state = consume_object_signal(win_emu, obj, this->id);
+
                         if (!consumed_state.has_value())
                         {
                             // A shared object another process took between observing and taking it. It is not ours,
@@ -1848,12 +2105,14 @@ namespace sogen
                         }
 
                         this->satisfy_object_wait(i, *consumed_state == wait_state::abandoned);
+
                         return true;
                     }
                 }
             }
 
             bool message_ready = false;
+
             if (this->await_msg_mask.has_value())
             {
                 const auto current_message_bits = this->get_message_queue_status(win_emu);
@@ -1862,9 +2121,12 @@ namespace sogen
 
             if (this->await_msg_mask.has_value() && message_ready && (this->await_any || this->await_objects.empty()))
             {
-                const auto status =
-                    this->await_msg_ready_status.value_or(static_cast<NTSTATUS>(STATUS_WAIT_0 + this->await_objects.size()));
+                const auto status = this->await_msg_ready_status.value_or(
+                    static_cast<NTSTATUS>(STATUS_WAIT_0 + this->await_objects.size())
+                );
+
                 this->mark_as_ready(status);
+
                 return true;
             }
 
@@ -1878,6 +2140,7 @@ namespace sogen
                 for (; consumed < this->await_objects.size(); ++consumed)
                 {
                     const auto consumed_state = consume_object_signal(win_emu, this->await_objects[consumed], this->id);
+
                     if (!consumed_state.has_value())
                     {
                         break;
@@ -1889,14 +2152,20 @@ namespace sogen
                     }
                 }
 
-                const auto was_abandoned = [&](const size_t index) { return (abandoned_mask & (uint64_t{1} << index)) != 0; };
+                const auto was_abandoned = [&](const size_t index) {
+                    return (abandoned_mask & (uint64_t{1} << index)) != 0;
+                };
 
                 if (consumed != this->await_objects.size())
                 {
                     for (size_t i = 0; i < consumed; ++i)
                     {
-                        release_consumed_signal(win_emu, this->await_objects[i], this->id,
-                                                was_abandoned(i) ? wait_state::abandoned : wait_state::signaled);
+                        release_consumed_signal(
+                            win_emu,
+                            this->await_objects[i],
+                            this->id,
+                            was_abandoned(i) ? wait_state::abandoned : wait_state::signaled
+                        );
                     }
 
                     return complete_if_timed_out(STATUS_TIMEOUT);
@@ -1906,6 +2175,7 @@ namespace sogen
                 // into an abandoned one the observing pass did not see.
                 const auto first_abandoned = std::countr_zero(abandoned_mask);
                 this->mark_as_ready(abandoned_mask != 0 ? (STATUS_ABANDONED_WAIT_0 + first_abandoned) : STATUS_SUCCESS);
+
                 return true;
             }
 
@@ -1915,6 +2185,7 @@ namespace sogen
             }
 
             this->link_object_wait(win_emu);
+
             return false;
         }
 
@@ -1926,11 +2197,14 @@ namespace sogen
         if (this->await_file_io)
         {
             const auto status = this->memory_ptr->read_memory<NTSTATUS>(*this->await_file_io);
+
             if (status == STATUS_PENDING)
             {
                 return false;
             }
+
             this->mark_as_ready(status);
+
             return true;
         }
 
@@ -1960,6 +2234,7 @@ namespace sogen
         if (this->await_debug_event.has_value())
         {
             const auto wait = *this->await_debug_event;
+
             if (deliver_debug_event(win_emu, wait.debug_object, wait.state_change))
             {
                 this->mark_as_ready(STATUS_SUCCESS);
@@ -1967,7 +2242,9 @@ namespace sogen
             }
 
             constexpr auto infinite = std::chrono::steady_clock::time_point::min();
-            if (wait.timeout.has_value() && wait.timeout.value() != infinite && wait.timeout.value() < clock.steady_now())
+
+            if (wait.timeout.has_value() && wait.timeout.value() != infinite
+                && wait.timeout.value() < clock.steady_now())
             {
                 this->mark_as_ready(STATUS_TIMEOUT);
                 return true;
@@ -1980,77 +2257,107 @@ namespace sogen
         {
             auto timeout_expired = [&](const pending_io_completion_wait& wait) {
                 constexpr auto infinite = std::chrono::steady_clock::time_point::min();
-                return wait.timeout.has_value() && wait.timeout.value() != infinite && wait.timeout.value() < clock.steady_now();
+
+                return wait.timeout.has_value() && wait.timeout.value() != infinite
+                    && wait.timeout.value() < clock.steady_now();
             };
 
             auto& wait = *this->await_io_completion;
-            auto* completion =
-                process.io_completions.get_cached(wait.io_completion, wait.io_completion_object, wait.io_completion_generation);
+
+            auto* completion = process.io_completions.get_cached(
+                wait.io_completion, wait.io_completion_object, wait.io_completion_generation
+            );
+
             if (!completion)
             {
                 this->mark_as_ready(STATUS_INVALID_HANDLE);
                 return true;
             }
 
-            // A packet queued while the thread waits is handed to it at once (io_completion_wait::insert), and signaled wait
-            // packets are queued every scheduler pass. The port keeps a packet only when no waiter could take it then, as
-            // when this one was suspended.
+            // A packet queued while the thread waits is handed to it at once (io_completion_wait::insert), and signaled
+            // wait packets are queued every scheduler pass. The port keeps a packet only when no waiter could take it
+            // then, as when this one was suspended.
             if (completion->queue.empty())
             {
                 if (timeout_expired(wait) && !this->has_pending_alertable_apc())
                 {
-                    if (wait.worker_factory && !worker_factory_support::end_worker_wait_by_timeout(win_emu, *this, wait))
+                    if (wait.worker_factory
+                        && !worker_factory_support::end_worker_wait_by_timeout(win_emu, *this, wait))
                     {
                         return false;
                     }
 
-                    // NtRemoveIoCompletionEx stores the count of KeRemoveQueueEx's one entry, STATUS_TIMEOUT, under try;
-                    // NtWaitForWorkViaWorkerFactory stores its count only when it succeeds (19041).
+                    // NtRemoveIoCompletionEx stores the count of KeRemoveQueueEx's one entry, STATUS_TIMEOUT, under
+                    // try; NtWaitForWorkViaWorkerFactory stores its count only when it succeeds (19041).
                     auto status = STATUS_SUCCESS;
+
                     if (wait.type == io_completion_wait_type::remove_multiple && !wait.worker_factory)
                     {
-                        status = io_completion_wait::write_status_entry_count(win_emu.memory, this, wait.entries_removed_ptr);
+                        status = io_completion_wait::write_status_entry_count(
+                            win_emu.memory, this, wait.entries_removed_ptr
+                        );
                     }
 
                     this->mark_as_ready(status == STATUS_SUCCESS ? STATUS_TIMEOUT : status);
+
                     return true;
                 }
 
                 return false;
             }
 
-            // The thread's KeRemoveQueueEx takes what is queued before the thread is back in the port's wait list, so a packet
-            // that taking one queues (the next worker factory release) is not handed to this thread too. The kernel copies the
-            // packets out after taking them.
+            // The thread's KeRemoveQueueEx takes what is queued before the thread is back in the port's wait list, so a
+            // packet that taking one queues (the next worker factory release) is not handed to this thread too. The
+            // kernel copies the packets out after taking them.
             std::erase(completion->waiters, this->id);
+
             if (wait.type == io_completion_wait_type::remove_single)
             {
                 io_completion_message message{};
-                if (!io_completion_wait::dequeue_io_completion_message(win_emu, wait.io_completion, message, wait.worker_factory))
+
+                if (!io_completion_wait::dequeue_io_completion_message(
+                        win_emu, wait.io_completion, message, wait.worker_factory
+                    ))
                 {
                     return false;
                 }
 
-                this->mark_as_ready(io_completion_wait::write_message(win_emu.memory, this, wait.key_context_ptr, wait.apc_context_ptr,
-                                                                      wait.io_status_block_ptr, message));
+                this->mark_as_ready(
+                    io_completion_wait::write_message(
+                        win_emu.memory,
+                        this,
+                        wait.key_context_ptr,
+                        wait.apc_context_ptr,
+                        wait.io_status_block_ptr,
+                        message
+                    )
+                );
+
                 return true;
             }
 
             if (wait.type == io_completion_wait_type::remove_multiple)
             {
-                const auto messages =
-                    io_completion_wait::dequeue_io_completion_entries(win_emu, wait.io_completion, wait.max_entries, wait.worker_factory);
+                const auto messages = io_completion_wait::dequeue_io_completion_entries(
+                    win_emu, wait.io_completion, wait.max_entries, wait.worker_factory
+                );
+
                 if (messages.empty())
                 {
                     return false;
                 }
 
-                this->mark_as_ready(io_completion_wait::write_entries(win_emu.memory, this, wait.completion_entries_ptr,
-                                                                      wait.entries_removed_ptr, messages));
+                this->mark_as_ready(
+                    io_completion_wait::write_entries(
+                        win_emu.memory, this, wait.completion_entries_ptr, wait.entries_removed_ptr, messages
+                    )
+                );
+
                 return true;
             }
 
             this->mark_as_ready(STATUS_INVALID_PARAMETER);
+
             return true;
         }
 
@@ -2070,14 +2377,20 @@ namespace sogen
                 return false;
             }
 
-            if (const auto m = this->peek_pending_message(win_emu, this->await_msg->hwnd_filter, this->await_msg->filter_min,
-                                                          this->await_msg->filter_max, message_retrieval_mode::get))
+            if (const auto m = this->peek_pending_message(
+                    win_emu,
+                    this->await_msg->hwnd_filter,
+                    this->await_msg->filter_min,
+                    this->await_msg->filter_max,
+                    message_retrieval_mode::get
+                ))
             {
                 this->await_msg->message.write(*m);
                 this->record_current_message(*m);
 
                 uint64_t active_handle = 0;
                 uint64_t active_window_ptr = 0;
+
                 if (const auto* win = process.windows.get(m->window))
                 {
                     active_handle = win->handle;
@@ -2090,6 +2403,7 @@ namespace sogen
                 }
 
                 this->mark_as_ready(m->message != WM_QUIT ? TRUE : FALSE);
+
                 return true;
             }
 
@@ -2099,17 +2413,21 @@ namespace sogen
         return true;
     }
 
-    bool emulator_thread::is_parked(const std::chrono::steady_clock::time_point now, const process_context& process) const
+    bool emulator_thread::is_parked(
+        const std::chrono::steady_clock::time_point now,
+        const process_context& process
+    ) const
     {
         constexpr auto infinite = std::chrono::steady_clock::time_point::min();
+
         const auto is_due = [&](const std::optional<std::chrono::steady_clock::time_point>& due_time) {
             return due_time.has_value() && *due_time != infinite && *due_time < now;
         };
 
         // switch_to_thread runs a thread with an APC to deliver or a message hook to call, whatever it waits for, and
         // is_thread_ready ends an alertable wait whose alert is pending first.
-        if (this->message_wait_return_register.has_value() || this->has_pending_alertable_apc() ||
-            (this->has_wait_alert() && !this->user_apc_ended_wait && this->is_in_alertable_wait()))
+        if (this->message_wait_return_register.has_value() || this->has_pending_alertable_apc()
+            || (this->has_wait_alert() && !this->user_apc_ended_wait && this->is_in_alertable_wait()))
         {
             return false;
         }
@@ -2133,8 +2451,9 @@ namespace sogen
 
         if (!this->await_objects.empty())
         {
-            const auto on_every_list = this->await_object_lists.size() == this->await_objects.size() &&
-                                       std::ranges::none_of(this->await_object_lists, [](const object_wait_list* list) { return !list; });
+            const auto on_every_list = this->await_object_lists.size() == this->await_objects.size()
+                && std::ranges::none_of(this->await_object_lists, [](const object_wait_list* list) { return !list; });
+
             return on_every_list && !is_due(this->await_time);
         }
 
@@ -2143,18 +2462,20 @@ namespace sogen
             return !is_due(this->await_time);
         }
 
-        if (this->await_host_condition || this->awaits_restored_host_condition || this->await_debug_event.has_value() ||
-            !this->await_io_completion.has_value())
+        if (this->await_host_condition || this->awaits_restored_host_condition || this->await_debug_event.has_value()
+            || !this->await_io_completion.has_value())
         {
             return false;
         }
 
         // The port as the last check found it: closing any port since has moved its store's generation.
         const auto& wait = *this->await_io_completion;
+
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
         const auto* completion = static_cast<const io_completion*>(wait.io_completion_object);
-        return completion && wait.io_completion_generation == process.io_completions.generation() && completion->queue.empty() &&
-               !is_due(wait.timeout);
+
+        return completion && wait.io_completion_generation == process.io_completions.generation()
+            && completion->queue.empty() && !is_due(wait.timeout);
     }
 
     bool emulator_thread::try_unwait(windows_emulator& win_emu, const ref_counted_object& object)
@@ -2164,9 +2485,14 @@ namespace sogen
             return false;
         }
 
-        const auto refers_to_object = [&](const object_reference& ref) { return win_emu.process.get_object(ref) == &object; };
+        const auto refers_to_object = [&](const object_reference& ref) {
+            return win_emu.process.get_object(ref) == &object;
+        };
+
         const auto awaited = std::ranges::find_if(this->await_objects, refers_to_object);
-        if (awaited == this->await_objects.end() || observe_object_signal(win_emu, *awaited, this->id) == wait_state::not_signaled)
+
+        if (awaited == this->await_objects.end()
+            || observe_object_signal(win_emu, *awaited, this->id) == wait_state::not_signaled)
         {
             return false;
         }
@@ -2191,6 +2517,7 @@ namespace sogen
         }
 
         auto& process = win_emu.process;
+
         this->await_object_cache.resize(this->await_objects.size());
         this->await_object_lists.resize(this->await_objects.size());
 
@@ -2198,12 +2525,14 @@ namespace sogen
         {
             const auto& ref = this->await_objects[i];
             auto& cached = this->await_object_cache[i];
+
             if (!(cached.reference == ref))
             {
                 cached = {.reference = ref};
             }
 
             object_wait_list* list = nullptr;
+
             if (!ref.is_pseudo())
             {
                 switch (ref.object_type())
@@ -2213,6 +2542,7 @@ namespace sogen
                     {
                         list = &e->waiters;
                     }
+
                     break;
 
                 case handle_types::semaphore:
@@ -2220,6 +2550,7 @@ namespace sogen
                     {
                         list = &s->waiters;
                     }
+
                     break;
 
                 case handle_types::mutant:
@@ -2227,6 +2558,7 @@ namespace sogen
                     {
                         list = &m->waiters;
                     }
+
                     break;
 
                 default:
@@ -2235,6 +2567,7 @@ namespace sogen
             }
 
             auto* linked = this->await_object_lists[i];
+
             if (linked == list)
             {
                 continue;
@@ -2277,16 +2610,18 @@ namespace sogen
 
     void emulator_thread::resume_object_wait(windows_emulator& win_emu)
     {
-        if (this->suspended != 0 || this->is_terminated() || this->await_objects.empty() || this->is_await_time_over(win_emu.clock()))
+        if (this->suspended != 0 || this->is_terminated() || this->await_objects.empty()
+            || this->is_await_time_over(win_emu.clock()))
         {
             return;
         }
 
         this->await_object_cache.resize(this->await_objects.size());
+
         for (uint32_t i = 0; i < this->await_objects.size(); ++i)
         {
-            if (observe_cached_object_signal(win_emu, this->await_objects[i], this->await_object_cache[i], this->id) !=
-                wait_state::not_signaled)
+            if (observe_cached_object_signal(win_emu, this->await_objects[i], this->await_object_cache[i], this->id)
+                != wait_state::not_signaled)
             {
                 return;
             }
@@ -2309,6 +2644,7 @@ namespace sogen
                 this->trap_frame = trap_frame_registers{.eflags = cpu_context::eflags_interrupt};
             }
         }
+
         if (this->pending_status.has_value())
         {
             context.abi().return_value(emu, static_cast<uint64_t>(*this->pending_status));
@@ -2321,17 +2657,22 @@ namespace sogen
         if (context.is_wow64_process)
         {
             auto* x64 = dynamic_cast<x86_64_cpu*>(&emu);
+
             if (!x64 || context.native_architecture != windows_guest_architecture::x86_64)
             {
                 throw std::invalid_argument("WoW64 thread bootstrap does not match the guest CPU");
             }
+
             this->setup_wow64_registers(*x64, context);
+
             return;
         }
+
         if (!this->teb64 || !this->gs_segment)
         {
             throw std::runtime_error("Missing native thread environment");
         }
+
         const native_thread_bootstrap bootstrap{
             .stack_base = this->stack_base,
             .stack_size = this->stack_size,
@@ -2342,6 +2683,7 @@ namespace sogen
             .ldr_initialize_thunk = context.ldr_initialize_thunk,
             .ntdll_image_base = context.ntdll_image_base,
         };
+
         context.abi().initialize_native_thread(emu, bootstrap);
     }
 
@@ -2375,16 +2717,19 @@ namespace sogen
 
         // Native 64-bit process setup
         setup_stack(emu, context, this->stack_base, static_cast<size_t>(this->stack_size));
+
         emu.set_segment_base(x86_register::gs, this->gs_segment->get_base());
 
-        // Some backends initialise these registers to 0, leaving every floating-point exception unmasked - including the
-        // near-ubiquitous inexact/precision condition - so guest code reading the live control word via fnstcw (e.g. the
-        // CRT's pow/_except1 path) raises a STATUS_FLOAT_INEXACT_RESULT that never occurs on real Windows.
+        // Some backends initialise these registers to 0, leaving every floating-point exception unmasked - including
+        // the near-ubiquitous inexact/precision condition - so guest code reading the live control word via fnstcw
+        // (e.g. the CRT's pow/_except1 path) raises a STATUS_FLOAT_INEXACT_RESULT that never occurs on real Windows.
         emu.reg<uint16_t>(x86_register::fpcw, cpu_context::initial_x87_control);
         emu.reg<uint32_t>(x86_register::mxcsr, cpu_context::initial_mxcsr);
         emu.reg<uint16_t>(x86_register::fptag, cpu_context::x87_stack_empty);
+
         // KiInitializeContextThread puts a new thread's context, whose EFlags is 0, through KxContextToKframes: its
-        // trap frame's EFlags holds IF only. PspInitializeThunkContext hands LdrInitializeThunk that frame as its CONTEXT.
+        // trap frame's EFlags holds IF only. PspInitializeThunkContext hands LdrInitializeThunk that frame as its
+        // CONTEXT.
         emu.reg<uint32_t>(x86_register::eflags, cpu_context::eflags_interrupt | cpu_context::eflags_always_one);
 
         // Windows starts native user threads with interrupts enabled. Do not inherit
@@ -2399,6 +2744,7 @@ namespace sogen
 
         unalign_stack(emu);
         cpu_context::save(emu, ctx);
+
         ctx.EFlags = cpu_context::eflags_interrupt;
 
         ctx.Rip = context.rtl_user_thread_start;
@@ -2418,12 +2764,14 @@ namespace sogen
     stack_guard_fault emulator_thread::handle_stack_guard_fault(const uint64_t address) const
     {
         const auto stack = find_thread_stack(*this, address);
+
         if (!stack)
         {
             return stack_guard_fault::outside_stack;
         }
 
         const auto page = page_align_down(address);
+
         if (stack->guard_reaches_first_page(page))
         {
             commit_overflowed_stack(*this->memory_ptr, *stack, page);
@@ -2431,6 +2779,7 @@ namespace sogen
         }
 
         move_stack_guard_below(*this->memory_ptr, *stack, page);
+
         return stack_guard_fault::grown;
     }
 
@@ -2440,12 +2789,14 @@ namespace sogen
     {
         auto& memory = *this->memory_ptr;
         const auto stack = find_thread_stack(*this, address);
+
         if (!stack || address >= end)
         {
             return;
         }
 
         const auto first_page = page_align_down(address);
+
         for (auto page = page_align_down(std::min(end, stack->base) - 1); page >= first_page; page -= stack_page_size)
         {
             if (!memory.is_guard_page(page))
@@ -2466,14 +2817,19 @@ namespace sogen
     void emulator_thread::commit_stacks_in_full() const
     {
         auto& memory = *this->memory_ptr;
+
         if (this->teb64)
         {
-            commit_stack_in_full(memory, read_thread_stack<TEB64>(memory, this->teb64->value(), native_stack_guard_size, false));
+            commit_stack_in_full(
+                memory, read_thread_stack<TEB64>(memory, this->teb64->value(), native_stack_guard_size, false)
+            );
         }
 
         if (this->teb32)
         {
-            commit_stack_in_full(memory, read_thread_stack<TEB32>(memory, this->teb32->value(), wow64_stack_guard_size, true));
+            commit_stack_in_full(
+                memory, read_thread_stack<TEB32>(memory, this->teb32->value(), wow64_stack_guard_size, true)
+            );
         }
 
         // While the thread runs on a fiber, its TEB names the fiber's stack and SwitchToFiber keeps the thread's own
@@ -2485,7 +2841,9 @@ namespace sogen
 
         if (this->wow64_stack_base && this->wow64_stack_size)
         {
-            commit_reserved_and_guard_pages(memory, *this->wow64_stack_base, *this->wow64_stack_base + *this->wow64_stack_size);
+            commit_reserved_and_guard_pages(
+                memory, *this->wow64_stack_base, *this->wow64_stack_base + *this->wow64_stack_size
+            );
         }
     }
 
@@ -2495,12 +2853,16 @@ namespace sogen
         {
             return;
         }
+
         auto* x64 = dynamic_cast<x86_64_cpu*>(&cpu);
+
         if (!x64)
         {
             throw std::invalid_argument("Unsupported Windows thread CPU architecture");
         }
+
         auto& emu = *x64;
+
         // Point this vCPU's GDTR at its own per-vCPU GDT. The saved thread context restores whatever
         // GDTR the thread last ran with (possibly another vCPU's GDT), so re-assert it here on every
         // switch. Cheap and keeps each vCPU reading its own descriptors.
@@ -2511,7 +2873,13 @@ namespace sogen
         // reloads FS reads the correct base regardless of which vCPU runs the thread, and its limit names the processor
         // this thread is on. The GDT is kernel memory, which is closed while a system call from user mode is handled.
         const scoped_kernel_access kernel_access{*this->memory_ptr, true};
-        write_teb_segment(*this->memory_ptr, this->teb32.has_value() ? this->teb32->value() : 0, vcpu_gdt_base, this->current_processor);
+
+        write_teb_segment(
+            *this->memory_ptr,
+            this->teb32.has_value() ? this->teb32->value() : 0,
+            vcpu_gdt_base,
+            this->current_processor
+        );
     }
 
     callback_frame::callback_frame() = default;
@@ -2540,6 +2908,7 @@ namespace sogen
             context.ContextFlags = arm64_context_all;
             cpu_context::save(*arm64, context);
             this->arm64_registers = context;
+
             return;
         }
 
@@ -2580,6 +2949,7 @@ namespace sogen
             }
 
             cpu_context::restore(*arm64, *this->arm64_registers);
+
             return;
         }
 
@@ -2645,6 +3015,7 @@ namespace sogen
         buffer.write(this->trap_stack_pointer);
 
         buffer.write(static_cast<bool>(this->state));
+
         if (this->state)
         {
             buffer.write(*this->state);
@@ -2686,11 +3057,15 @@ namespace sogen
         if (has_state)
         {
             this->state = syscall_dispatcher::create_completion_state(this->handler_id);
+
             if (!this->state)
             {
                 throw std::runtime_error(
-                    "Serialized data indicates a completion state is present, but state creation failed for this callback id");
+                    "Serialized data indicates a completion state is present, but state creation failed for this "
+                    "callback id"
+                );
             }
+
             buffer.read(*this->state);
         }
     }

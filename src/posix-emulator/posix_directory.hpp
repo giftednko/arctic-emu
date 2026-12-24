@@ -36,6 +36,9 @@ namespace sogen
 
     // Packs whole records from the directory position until the next one would not fit; the caller moves the position
     // to end_position once the records reached the guest.
-    std::variant<posix_directory_records, posix_errno> posix_read_directory(posix_fd& directory, uint64_t buffer_size,
-                                                                            const posix_directory_record_encoder& encode);
+    std::variant<posix_directory_records, posix_errno> posix_read_directory(
+        posix_fd& directory,
+        uint64_t buffer_size,
+        const posix_directory_record_encoder& encode
+    );
 }

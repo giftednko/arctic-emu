@@ -24,9 +24,9 @@ namespace sogen::uefi
     // The pages by which a Windows asks whether it is connected to the Internet, or nothing for any other.
     std::optional<std::vector<uint8_t>> known_page(std::string_view server, std::string_view path);
 
-    // The network behind the machine's card. It is a play: a router, a server for addresses (DHCP), one for names (DNS), one for
-    // the time (NTP) and one for pages (HTTP) that answers for every address there is. Nothing of it reaches a network of the
-    // host, and the same questions at the same times get the same answers.
+    // The network behind the machine's card. It is a play: a router, a server for addresses (DHCP), one for names
+    // (DNS), one for the time (NTP) and one for pages (HTTP) that answers for every address there is. Nothing of it
+    // reaches a network of the host, and the same questions at the same times get the same answers.
     class virtual_lan
     {
       public:
@@ -41,12 +41,16 @@ namespace sogen::uefi
         {
             // A line for whoever reads what a program does on the network.
             std::function<void(const std::string&)> log{};
+
             // The time of day in nanoseconds since 1970, at a time of the machine.
             std::function<uint64_t(uint64_t)> time_of_day{};
+
             // The page a server has for a path, or nothing where it has none.
             std::function<std::optional<std::vector<uint8_t>>(std::string_view server, std::string_view path)> page{};
+
             // The same for the files the router hands out by TFTP; without it, it has no such server.
             std::function<std::optional<std::vector<uint8_t>>(std::string_view path)> file{};
+
             // The file a machine that starts from the network is told to begin with.
             std::string boot_file{};
         };
@@ -75,6 +79,7 @@ namespace sogen::uefi
             uint32_t to{};
             uint8_t protocol{};
             std::span<const uint8_t> body{};
+
             // With its header, as an answer that it could not be delivered quotes it.
             std::span<const uint8_t> whole{};
         };
@@ -92,10 +97,12 @@ namespace sogen::uefi
             bool open{};
             bool peer_finished{};
             std::string request{};
+
             // What is sent and not confirmed, from first_unconfirmed on, and how much of it went out. The end of the
             // connection counts as one more.
             std::vector<uint8_t> unconfirmed{};
             uint32_t sent{};
+
             // The server has nothing more to say, and the machine confirmed that.
             bool finishing{};
             bool finished{};
@@ -104,10 +111,25 @@ namespace sogen::uefi
                 requires(std::same_as<std::remove_const_t<T>, connection>)
             friend auto fields_of(T& value)
             {
-                auto& [card, next_wanted, first_unconfirmed, largest_segment, window, resend_at, resends, open, peer_finished, request,
-                       unconfirmed, sent, finishing, finished] = value;
-                return std::tie(card, next_wanted, first_unconfirmed, largest_segment, window, resend_at, resends, open, peer_finished,
-                                request, unconfirmed, sent, finishing, finished);
+                auto& [card, next_wanted, first_unconfirmed, largest_segment, window, resend_at, resends, open, peer_finished, request, unconfirmed, sent, finishing, finished] =
+                    value;
+
+                return std::tie(
+                    card,
+                    next_wanted,
+                    first_unconfirmed,
+                    largest_segment,
+                    window,
+                    resend_at,
+                    resends,
+                    open,
+                    peer_finished,
+                    request,
+                    unconfirmed,
+                    sent,
+                    finishing,
+                    finished
+                );
             }
         };
 
@@ -120,6 +142,7 @@ namespace sogen::uefi
             uint32_t from{};
             uint32_t block_size{};
             uint32_t window{};
+
             // The answer to the options of the question, until it is confirmed as block 0.
             std::vector<uint8_t> options{};
             std::vector<uint8_t> file{};
@@ -131,8 +154,12 @@ namespace sogen::uefi
                 requires(std::same_as<std::remove_const_t<T>, transfer>)
             friend auto fields_of(T& value)
             {
-                auto& [card, to, to_port, from, block_size, window, options, file, confirmed, resend_at, resends] = value;
-                return std::tie(card, to, to_port, from, block_size, window, options, file, confirmed, resend_at, resends);
+                auto& [card, to, to_port, from, block_size, window, options, file, confirmed, resend_at, resends] =
+                    value;
+
+                return std::tie(
+                    card, to, to_port, from, block_size, window, options, file, confirmed, resend_at, resends
+                );
             }
         };
 
@@ -143,10 +170,12 @@ namespace sogen::uefi
         uint64_t now_{};
         std::deque<std::pair<uint64_t, std::vector<uint8_t>>> frames_{};
         uint16_t identification_{};
+
         // The names that were asked for, each with an address of its own, by which a connection is known again.
         std::map<std::string, uint32_t> names_{};
         std::map<connection_key, connection> connections_{};
         std::set<std::string> said_{};
+
         // By the port of the router that each goes out from.
         std::map<uint16_t, transfer> transfers_{};
         uint16_t last_transfer_{};
@@ -157,7 +186,15 @@ namespace sogen::uefi
         std::optional<uint32_t> address_of(const std::string& name);
 
         void send_frame(const hardware_address& to, uint16_t type, std::span<const uint8_t> body);
-        void send_packet(const hardware_address& card, uint32_t from, uint32_t to, uint8_t protocol, std::span<const uint8_t> body);
+
+        void send_packet(
+            const hardware_address& card,
+            uint32_t from,
+            uint32_t to,
+            uint8_t protocol,
+            std::span<const uint8_t> body
+        );
+
         void send_datagram(const packet& asked, std::span<const uint8_t> data);
         void send_datagram(const packet& asked, uint16_t from_port, std::span<const uint8_t> data);
 
@@ -172,7 +209,13 @@ namespace sogen::uefi
 
         // The files of the router (uefi_lan_files.cpp).
         // The file by its path, or as a page of the router's for who starts by HTTP.
-        void name_boot_file(std::vector<uint8_t>& reply, uint8_t server_option, uint8_t file_option, bool as_page) const;
+        void name_boot_file(
+            std::vector<uint8_t>& reply,
+            uint8_t server_option,
+            uint8_t file_option,
+            bool as_page
+        ) const;
+
         void begin_transfer(const packet& asked, std::span<const uint8_t> question);
         void go_on_with_transfer(transfer& under_way, const packet& asked, std::span<const uint8_t> message);
         void refuse_transfer(const packet& asked, uint16_t from_port, uint16_t code, std::string_view why);
@@ -183,8 +226,16 @@ namespace sogen::uefi
         void open_connection(const packet& asked, const connection_key& key, uint32_t sequence, uint32_t window);
         void refuse_segment(const packet& asked, const connection_key& key);
         void confirm(connection& peer, uint32_t confirmed);
-        void send_segment(const connection_key& key, const connection& peer, uint32_t sequence, uint8_t flags,
-                          std::span<const uint8_t> data, bool with_options = false);
+
+        void send_segment(
+            const connection_key& key,
+            const connection& peer,
+            uint32_t sequence,
+            uint8_t flags,
+            std::span<const uint8_t> data,
+            bool with_options = false
+        );
+
         void send_waiting(const connection_key& key, connection& peer);
         void answer_request(const connection_key& key, connection& peer);
     };

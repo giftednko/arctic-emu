@@ -63,6 +63,7 @@ class VirtualControls extends StatelessWidget {
 Widget placeControl(TouchControl control, Size screen, Widget child) {
   final center = control.center(screen);
   final extent = control.extent;
+
   return Positioned(
     left: center.dx - extent / 2,
     top: center.dy - extent / 2,
@@ -121,6 +122,7 @@ class _VirtualKeyState extends State<_VirtualKey> {
     if (_pointers > 0) {
       widget.session.key(widget.window, widget.keyCode, down: false);
     }
+
     super.dispose();
   }
 
@@ -273,6 +275,7 @@ class _DPadState extends State<_DPad> {
     for (final index in _pressed) {
       widget.session.key(widget.window, widget.keyCodes[index], down: false);
     }
+
     super.dispose();
   }
 
@@ -282,13 +285,16 @@ class _DPadState extends State<_DPad> {
     final next = <int>{};
 
     final middle = Offset(_padSize / 2, _padSize / 2);
+
     if (initial && (position - middle).distance > _outerSize * _deadZoneScale) {
       var nearest = 0;
+
       for (var i = 1; i < centers.length; ++i) {
         if ((position - centers[i]).distance < (position - centers[nearest]).distance) {
           nearest = i;
         }
       }
+
       next.add(nearest);
     }
 
@@ -312,6 +318,7 @@ class _DPadState extends State<_DPad> {
     for (final index in _pressed.difference(next)) {
       widget.session.key(widget.window, widget.keyCodes[index], down: false);
     }
+
     for (final index in next.difference(_pressed)) {
       widget.session.key(widget.window, widget.keyCodes[index], down: true);
     }
@@ -381,6 +388,7 @@ class _MouseKeyState extends State<_MouseKey> {
   void _send({required bool down}) {
     final cursor = widget.session.pointer;
     final atCursor = cursor != null && cursor.window == widget.window.handle;
+
     widget.session.mouseButton(
       widget.window,
       widget.button,
@@ -409,6 +417,7 @@ class _MouseKeyState extends State<_MouseKey> {
     if (_pointers > 0) {
       _send(down: false);
     }
+
     super.dispose();
   }
 

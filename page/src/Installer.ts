@@ -40,6 +40,7 @@ class Installer {
     if (!this.setupDone) {
       throw new Error("Need to setup first");
     }
+
     return this.wasInstalled;
   }
 

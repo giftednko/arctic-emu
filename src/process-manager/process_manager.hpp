@@ -143,8 +143,8 @@ namespace sogen
         uint32_t attributes{};
     };
 
-    // A token as another process can name it: the pseudo-handle of its identity and, for an opened token, the privileges
-    // that belong to it rather than to its process.
+    // A token as another process can name it: the pseudo-handle of its identity and, for an opened token, the
+    // privileges that belong to it rather than to its process.
     struct process_token
     {
         uint64_t identity{};
@@ -212,9 +212,11 @@ namespace sogen
         std::unordered_map<std::string, std::string> environment{};
         uint32_t process_id{default_guest_process_id};
         uint32_t thread_id{8};
+
         uint64_t standard_input{};
         uint64_t standard_output{};
         uint64_t standard_error{};
+
         std::vector<process_inherited_pipe> inherited_pipes{};
         std::vector<process_shared_object> inherited_objects{};
         bool debugged{};
@@ -285,10 +287,12 @@ namespace sogen
         uint64_t start_address{};
         std::string path{};
         uint32_t exit_status{};
+
         uint32_t exception_code{};
         uint32_t exception_flags{};
         uint64_t exception_address{};
         std::vector<uint64_t> exception_parameters{};
+
         bool first_chance{};
     };
 
@@ -363,8 +367,15 @@ namespace sogen
         virtual uint64_t compatibility_environment() const = 0;
         virtual uint64_t native_parameters() const = 0;
         virtual uint64_t compatibility_parameters() const = 0;
-        virtual process_memory_result allocate_memory(uint64_t address, uint64_t size, memory_permission permission, bool reserve,
-                                                      bool commit) = 0;
+
+        virtual process_memory_result allocate_memory(
+            uint64_t address,
+            uint64_t size,
+            memory_permission permission,
+            bool reserve,
+            bool commit
+        ) = 0;
+
         virtual process_error free_memory(uint64_t address, uint64_t size, bool release) = 0;
         virtual process_memory_result protect_memory(uint64_t address, uint64_t size, memory_permission permission) = 0;
         virtual process_memory_read_result read_memory(uint64_t address, uint64_t size) const = 0;
@@ -372,6 +383,7 @@ namespace sogen
         virtual process_debug_event_result next_debug_event() = 0;
         virtual process_error continue_debug_event(uint32_t thread_id, uint32_t status) = 0;
         virtual process_error detach_debugger() = 0;
+
         // wow64 selects the 32-bit WOW64_CONTEXT of a WOW64 thread instead of its native context.
         virtual process_thread_context_result get_thread_context(uint32_t thread_id, bool wow64) = 0;
         virtual process_error set_thread_context(uint32_t thread_id, std::span<const uint8_t> context, bool wow64) = 0;
@@ -418,16 +430,38 @@ namespace sogen
             return this->exit_status(process);
         }
 
-        virtual process_memory_result allocate_memory(managed_process process, uint64_t address, uint64_t size,
-                                                      memory_permission permission, bool reserve, bool commit) = 0;
-        virtual process_error free_memory(managed_process process, uint64_t address, uint64_t size, bool release) = 0;
-        virtual process_memory_result protect_memory(managed_process process, uint64_t address, uint64_t size,
-                                                     memory_permission permission) = 0;
-        virtual process_memory_read_result read_memory(managed_process process, uint64_t address, uint64_t size) const = 0;
-        virtual process_memory_result write_memory(managed_process process, uint64_t address, std::span<const uint8_t> data) = 0;
+        virtual process_memory_result allocate_memory(
+            managed_process process,
+            uint64_t address,
+            uint64_t size,
+            memory_permission permission,
+            bool reserve,
+            bool commit
+        ) = 0;
 
-        // On Windows a child outlives the process that created it, so a host process that ends with its guest stays behind
-        // as the broker of the children it started until they have exited.
+        virtual process_error free_memory(managed_process process, uint64_t address, uint64_t size, bool release) = 0;
+
+        virtual process_memory_result protect_memory(
+            managed_process process,
+            uint64_t address,
+            uint64_t size,
+            memory_permission permission
+        ) = 0;
+
+        virtual process_memory_read_result read_memory(
+            managed_process process,
+            uint64_t address,
+            uint64_t size
+        ) const = 0;
+
+        virtual process_memory_result write_memory(
+            managed_process process,
+            uint64_t address,
+            std::span<const uint8_t> data
+        ) = 0;
+
+        // On Windows a child outlives the process that created it, so a host process that ends with its guest stays
+        // behind as the broker of the children it started until they have exited.
         virtual void wait_for_processes()
         {
         }
@@ -437,7 +471,8 @@ namespace sogen
             return {.error = process_error::unavailable};
         }
 
-        virtual process_error continue_debug_event(managed_process /*process*/, uint32_t /*thread_id*/, uint32_t /*status*/)
+        virtual process_error
+        continue_debug_event(managed_process /*process*/, uint32_t /*thread_id*/, uint32_t /*status*/)
         {
             return process_error::unavailable;
         }
@@ -447,7 +482,8 @@ namespace sogen
             return process_error::unavailable;
         }
 
-        virtual process_object_install_result install_object(managed_process /*process*/, const process_shared_object& /*object*/)
+        virtual process_object_install_result
+        install_object(managed_process /*process*/, const process_shared_object& /*object*/)
         {
             return {.error = process_error::unavailable};
         }
@@ -462,7 +498,8 @@ namespace sogen
             return process_error::unavailable;
         }
 
-        virtual process_error set_thread_token(managed_process /*process*/, uint32_t /*thread_id*/, const process_token& /*token*/)
+        virtual process_error
+        set_thread_token(managed_process /*process*/, uint32_t /*thread_id*/, const process_token& /*token*/)
         {
             return process_error::unavailable;
         }
@@ -477,13 +514,18 @@ namespace sogen
             return {.error = process_error::unavailable};
         }
 
-        virtual process_thread_context_result get_thread_context(managed_process /*process*/, uint32_t /*thread_id*/, bool /*wow64*/)
+        virtual process_thread_context_result
+        get_thread_context(managed_process /*process*/, uint32_t /*thread_id*/, bool /*wow64*/)
         {
             return {.error = process_error::unavailable};
         }
 
-        virtual process_error set_thread_context(managed_process /*process*/, uint32_t /*thread_id*/, std::span<const uint8_t> /*context*/,
-                                                 bool /*wow64*/)
+        virtual process_error set_thread_context(
+            managed_process /*process*/,
+            uint32_t /*thread_id*/,
+            std::span<const uint8_t> /*context*/,
+            bool /*wow64*/
+        )
         {
             return process_error::unavailable;
         }
@@ -493,7 +535,8 @@ namespace sogen
             return {.error = process_error::unavailable};
         }
 
-        virtual process_suspend_result suspend_thread(managed_process /*process*/, uint32_t /*thread_id*/, bool /*resume*/)
+        virtual process_suspend_result
+        suspend_thread(managed_process /*process*/, uint32_t /*thread_id*/, bool /*resume*/)
         {
             return {.error = process_error::unavailable};
         }

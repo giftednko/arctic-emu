@@ -30,6 +30,7 @@ namespace sogen::gdb_stub
         bool parse_hex_list(std::string_view input, Values&... values)
         {
             bool first = true;
+
             const auto parse = [&](auto& value) {
                 if (!std::exchange(first, false))
                 {
@@ -42,12 +43,14 @@ namespace sogen::gdb_stub
                 }
 
                 const auto [end, error] = std::from_chars(input.data(), input.data() + input.size(), value, 16);
+
                 if (error != std::errc{})
                 {
                     return false;
                 }
 
                 input.remove_prefix(static_cast<size_t>(end - input.data()));
+
                 return true;
             };
 
@@ -64,6 +67,7 @@ namespace sogen::gdb_stub
 
             uint32_t thread_id{};
             rt_assert(parse_hex_list(input, thread_id));
+
             return thread_id;
         }
 
@@ -83,9 +87,13 @@ namespace sogen::gdb_stub
             command_parser& parser;
         };
 
-        network::tcp_client_socket accept_client(const network::address& bind_address, const utils::optional_function<bool()>& should_stop)
+        network::tcp_client_socket accept_client(
+            const network::address& bind_address,
+            const utils::optional_function<bool()>& should_stop
+        )
         {
             network::tcp_server_socket server{bind_address.get_family()};
+
             if (!server.bind(bind_address))
             {
                 throw binding_error(bind_address.to_string());
@@ -178,6 +186,7 @@ namespace sogen::gdb_stub
             std::string_view args{};
 
             const auto separator_pos = payload.find_first_of(separator);
+
             if (separator_pos != std::string_view::npos)
 
             {
@@ -193,6 +202,7 @@ namespace sogen::gdb_stub
             while (!features.empty())
             {
                 const auto [current, rest] = split_string(features, ';');
+
                 if (current == feature)
                 {
                     return true;
@@ -225,6 +235,7 @@ namespace sogen::gdb_stub
 
                 std::string reply{"O"};
                 const auto chunk = output.substr(offset, chunk_length);
+
                 offset += chunk_length;
                 reply.append(utils::string::to_hex_string(chunk));
                 c.connection.send_reply(reply);
@@ -272,6 +283,7 @@ namespace sogen::gdb_stub
 
             const auto [file, data] = split_string(args, ':');
             const auto target_description = c.handler.get_target_description(file);
+
             send_xfer_data(c.connection, std::string(data), target_description);
         }
 
@@ -279,6 +291,7 @@ namespace sogen::gdb_stub
         {
             std::string result;
             result.reserve(str.size());
+
             for (char c : str)
             {
                 switch (c)
@@ -286,20 +299,25 @@ namespace sogen::gdb_stub
                 case '&':
                     result += "&amp;";
                     break;
+
                 case '<':
                     result += "&lt;";
                     break;
+
                 case '>':
                     result += "&gt;";
                     break;
+
                 case '"':
                     result += "&quot;";
                     break;
+
                 default:
                     result += c;
                     break;
                 }
             }
+
             return result;
         }
 
@@ -354,6 +372,7 @@ namespace sogen::gdb_stub
         void handle_threads(const debugging_context& c, const std::string_view payload)
         {
             const auto [command, args] = split_string(payload, ':');
+
             if (command != "read")
             {
                 c.connection.send_reply({});
@@ -361,6 +380,7 @@ namespace sogen::gdb_stub
             }
 
             const auto [annex, data] = split_string(args, ':');
+
             if (!annex.empty())
             {
                 c.connection.send_reply({});
@@ -377,6 +397,7 @@ namespace sogen::gdb_stub
                 xml += escape_xml(thread.name);
                 xml += "\"/>\n";
             }
+
             xml += "</threads>";
 
             send_xfer_data(c.connection, std::string(data), xml);
@@ -411,13 +432,16 @@ namespace sogen::gdb_stub
         void process_rcmd(const debugging_context& c, const std::string_view cmd)
         {
             c.parser.parse(cmd);
+
             const auto output = c.parser.get_output();
             send_output(c, output);
+
             if (!output.ends_with('\n'))
             {
                 // force gdb to display the prompt on a new line
                 send_output(c, "\n");
             }
+
             c.connection.send_reply("OK");
         }
 
@@ -432,13 +456,16 @@ namespace sogen::gdb_stub
 
                 std::string reply = "PacketSize=";
                 reply.append(utils::string::to_hex_number(max_data_size));
-                reply.append(";qXfer:features:read+"
-                             ";qXfer:libraries:read+"
-                             ";qXfer:exec-file:read+"
-                             ";qXfer:threads:read+"
-                             ";binary-upload+"
-                             ";swbreak+"
-                             ";hwbreak+");
+
+                reply.append(
+                    ";qXfer:features:read+"
+                    ";qXfer:libraries:read+"
+                    ";qXfer:exec-file:read+"
+                    ";qXfer:threads:read+"
+                    ";binary-upload+"
+                    ";swbreak+"
+                    ";hwbreak+"
+                );
 
                 c.connection.send_reply(reply);
             }
@@ -488,6 +515,7 @@ namespace sogen::gdb_stub
             {
                 const auto& [_, hex_cmd] = split_string(name, ',');
                 const auto cmd = utils::string::from_hex_string<std::string>(hex_cmd);
+
                 process_rcmd(c, cmd);
             }
             else
@@ -512,6 +540,7 @@ namespace sogen::gdb_stub
 
             size_t total_copied = 0;
             const auto attachment = escape(data, max_data_size - 1 - hex_size - 1, &total_copied);
+
             c.connection.send_reply("F" + utils::string::to_hex_number(total_copied) + ";" + attachment);
         }
 
@@ -521,9 +550,11 @@ namespace sogen::gdb_stub
 
             uint32_t flags{};
             uint32_t mode{};
+
             rt_assert(parse_hex_list(args, flags, mode));
 
             const auto file_path = utils::string::from_hex_string<std::string>(hex_name);
+
             if (file_path.empty())
             {
                 send_file_error(c, ENOENT);
@@ -531,6 +562,7 @@ namespace sogen::gdb_stub
             }
 
             const auto fd = c.handler.get_filesystem()->open(file_path, flags, mode);
+
             if (fd == 0)
             {
                 send_file_error(c, ENOENT);
@@ -554,6 +586,7 @@ namespace sogen::gdb_stub
             uint32_t fd{};
             size_t count{};
             uint64_t offset{};
+
             rt_assert(parse_hex_list(payload, fd, count, offset));
 
             count = std::min(count, max_data_size);
@@ -576,6 +609,7 @@ namespace sogen::gdb_stub
 
             const auto data = unescape(encoded_data);
             const auto n = c.handler.get_filesystem()->write(fd, offset, data.data(), data.size());
+
             send_file_result(c, static_cast<uint32_t>(n));
         }
 
@@ -585,11 +619,13 @@ namespace sogen::gdb_stub
             rt_assert(parse_hex_list(payload, fd));
 
             const auto data = c.handler.get_filesystem()->fstat(fd);
+
             if (data.empty())
             {
                 send_file_error(c, ENOENT);
                 return;
             }
+
             send_file_attachment(c, data);
         }
 
@@ -608,7 +644,11 @@ namespace sogen::gdb_stub
             }
         }
 
-        void process_file_operation(const debugging_context& c, const std::string_view operation, const std::string_view payload)
+        void process_file_operation(
+            const debugging_context& c,
+            const std::string_view operation,
+            const std::string_view payload
+        )
         {
             if (operation == "open")
             {
@@ -650,8 +690,13 @@ namespace sogen::gdb_stub
             return static_cast<breakpoint_type>(type);
         }
 
-        bool change_breakpoint(debugging_handler& handler, const bool set, const breakpoint_type type, const uint64_t address,
-                               const size_t size)
+        bool change_breakpoint(
+            debugging_handler& handler,
+            const bool set,
+            const breakpoint_type type,
+            const uint64_t address,
+            const size_t size
+        )
         {
             if (set)
             {
@@ -666,6 +711,7 @@ namespace sogen::gdb_stub
             uint32_t type{};
             uint64_t addr{};
             size_t kind{};
+
             rt_assert(parse_hex_list(data, type, addr, kind));
 
             const auto res = change_breakpoint(c.handler, set, translate_breakpoint_type(type), addr, kind);
@@ -696,6 +742,7 @@ namespace sogen::gdb_stub
         void signal_stop(const debugging_context& c)
         {
             const auto exit_status = c.handler.get_exit_code();
+
             if (exit_status)
             {
                 c.connection.send_reply(*exit_status == 0 ? "W00" : "WFF");
@@ -825,6 +872,7 @@ namespace sogen::gdb_stub
         {
             std::string response{};
             std::vector<std::byte> data{};
+
             data.resize(c.handler.get_max_register_size());
 
             const auto registers = c.handler.get_register_count();
@@ -854,6 +902,7 @@ namespace sogen::gdb_stub
             const auto register_size = c.handler.get_max_register_size();
 
             size_t offset = 0;
+
             for (size_t i = 0; i < registers; ++i)
             {
                 if (offset >= data.size())
@@ -907,6 +956,7 @@ namespace sogen::gdb_stub
 
             const auto data = utils::string::from_hex_string(hex_data);
             const auto res = c.handler.write_register(register_index, data.data(), data.size()) > 0;
+
             c.connection.send_reply(res ? "OK" : "E01");
         }
 
@@ -914,6 +964,7 @@ namespace sogen::gdb_stub
         {
             uint64_t address{};
             size_t size{};
+
             rt_assert(parse_hex_list(payload, address, size));
 
             if (size > max_data_size / 2)
@@ -926,6 +977,7 @@ namespace sogen::gdb_stub
             data.resize(size);
 
             const auto res = c.handler.read_memory(address, data.data(), data.size());
+
             if (!res)
             {
                 c.connection.send_reply("E01");
@@ -941,6 +993,7 @@ namespace sogen::gdb_stub
 
             size_t size{};
             uint64_t address{};
+
             rt_assert(parse_hex_list(info, address, size));
 
             if (size > max_data_size)
@@ -962,6 +1015,7 @@ namespace sogen::gdb_stub
 
             size_t size{};
             uint64_t address{};
+
             rt_assert(parse_hex_list(info, address, size));
 
             if (size > max_data_size)
@@ -974,6 +1028,7 @@ namespace sogen::gdb_stub
             data.resize(size);
 
             const auto res = c.handler.write_memory(address, data.data(), data.size());
+
             if (!res)
             {
                 c.connection.send_reply("E01");
@@ -987,6 +1042,7 @@ namespace sogen::gdb_stub
         {
             uint64_t address{};
             size_t size{};
+
             rt_assert(parse_hex_list(payload, address, size));
 
             size = std::min(size, max_data_size - 1);
@@ -1015,6 +1071,7 @@ namespace sogen::gdb_stub
             const auto id = parse_thread_id(payload.substr(1));
 
             const auto operation = payload[0];
+
             if (operation == 'c')
             {
                 c.state.continuation_thread = id;
@@ -1156,24 +1213,28 @@ namespace sogen::gdb_stub
         };
 
         auto client = accept_client(bind_address, should_stop);
+
         if (!client)
         {
             return false;
         }
 
-        async_handler async{[&](std::atomic_bool& can_run) {
-            while (can_run)
-            {
-                (void)client.sleep(100ms);
-                const auto data = client.receive(1);
-
-                if (is_interrupt_packet(data) || !client.is_valid() || should_stop())
+        async_handler async{
+            [&](std::atomic_bool& can_run) {
+                while (can_run)
                 {
-                    handler.on_interrupt();
-                    can_run = false;
+                    (void)client.sleep(100ms);
+
+                    const auto data = client.receive(1);
+
+                    if (is_interrupt_packet(data) || !client.is_valid() || should_stop())
+                    {
+                        handler.on_interrupt();
+                        can_run = false;
+                    }
                 }
-            }
-        }};
+            },
+        };
 
         debugging_state state{};
         connection_handler connection{client, should_stop};
@@ -1196,6 +1257,7 @@ namespace sogen::gdb_stub
         while (!should_stop())
         {
             const auto packet = connection.get_packet();
+
             if (!packet || should_stop())
             {
                 break;

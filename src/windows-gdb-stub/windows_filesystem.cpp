@@ -40,6 +40,7 @@ namespace sogen
     };
 
     static_assert(sizeof(gdb_stat) == 0x40, "bad structure size");
+
 #pragma pack(pop)
 
     static std::optional<std::u16string> flags_to_mode(uint32_t flags)
@@ -54,7 +55,8 @@ namespace sogen
             return std::nullopt;
         }
 
-        if (flags & ~(FILEIO_O_RDWR | FILEIO_O_WRONLY | FILEIO_O_APPEND | FILEIO_O_TRUNC | FILEIO_O_CREAT | FILEIO_O_EXCL))
+        if (flags
+            & ~(FILEIO_O_RDWR | FILEIO_O_WRONLY | FILEIO_O_APPEND | FILEIO_O_TRUNC | FILEIO_O_CREAT | FILEIO_O_EXCL))
         {
             return std::nullopt;
         }
@@ -85,6 +87,7 @@ namespace sogen
     static std::optional<windows_path> to_guest_path(const std::string_view emulated_path)
     {
         windows_path path{std::u8string(emulated_path.begin(), emulated_path.end())};
+
         if (!path.is_absolute())
         {
             return std::nullopt;
@@ -97,6 +100,7 @@ namespace sogen
     {
         const auto open_mode = flags_to_mode(flags);
         const auto path = to_guest_path(file_path);
+
         if (!open_mode || !path)
         {
             return 0;
@@ -108,12 +112,14 @@ namespace sogen
         }
 
         auto result = this->win_emu_->file_sys.open(*path, *open_mode);
+
         if (!result.file)
         {
             return 0;
         }
 
         opened_files.emplace(free_index, std::move(result.file));
+
         return free_index++;
     }
 
@@ -130,12 +136,14 @@ namespace sogen
         }
 
         const auto it = opened_files.find(fd);
+
         if (it == opened_files.end())
         {
             return {};
         }
 
         auto& file = *it->second;
+
         if (!file.seek(static_cast<int64_t>(offset), SEEK_SET))
         {
             return {};
@@ -156,18 +164,21 @@ namespace sogen
         }
 
         const auto it = opened_files.find(fd);
+
         if (it == opened_files.end())
         {
             return 0;
         }
 
         auto& file = *it->second;
+
         if (!file.seek(static_cast<int64_t>(offset), SEEK_SET))
         {
             return 0;
         }
 
         const auto written = file.write(std::span(static_cast<const std::byte*>(data), length));
+
         (void)file.flush();
 
         return written;
@@ -176,12 +187,14 @@ namespace sogen
     std::string windows_filesystem::fstat(const uint32_t fd)
     {
         const auto it = opened_files.find(fd);
+
         if (it == opened_files.end())
         {
             return {};
         }
 
         const auto size = it->second->size();
+
         if (size < 0)
         {
             return {};
@@ -194,12 +207,14 @@ namespace sogen
 
         auto* p = reinterpret_cast<char*>(&stat_buf);
         std::string buffer{p, p + sizeof(stat_buf)};
+
         return buffer;
     }
 
     int windows_filesystem::unlink(const std::string& file_path)
     {
         const auto path = to_guest_path(file_path);
+
         if (!path)
         {
             return -1;

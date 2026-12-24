@@ -22,14 +22,15 @@
 #define CONTEXT_XSTATE_32             (CONTEXT_X86_MAIN | 0x40L)
 #define CONTEXT_XSTATE_64             (CONTEXT_AMD64_MAIN | 0x40L)
 
-#define CONTEXT64_ALL \
-    (CONTEXT_CONTROL_64 | CONTEXT_INTEGER_64 | CONTEXT_SEGMENTS_64 | CONTEXT_FLOATING_POINT_64 | CONTEXT_DEBUG_REGISTERS_64)
+#define CONTEXT64_ALL                                                                          \
+    (CONTEXT_CONTROL_64 | CONTEXT_INTEGER_64 | CONTEXT_SEGMENTS_64 | CONTEXT_FLOATING_POINT_64 \
+     | CONTEXT_DEBUG_REGISTERS_64)
 
 #define CONTEXT32_FULL (CONTEXT_CONTROL_32 | CONTEXT_INTEGER_32 | CONTEXT_SEGMENTS_32)
 
-#define CONTEXT32_ALL                                                                                                         \
-    (CONTEXT_CONTROL_32 | CONTEXT_INTEGER_32 | CONTEXT_SEGMENTS_32 | CONTEXT_FLOATING_POINT_32 | CONTEXT_DEBUG_REGISTERS_32 | \
-     CONTEXT_EXTENDED_REGISTERS_32)
+#define CONTEXT32_ALL                                                                          \
+    (CONTEXT_CONTROL_32 | CONTEXT_INTEGER_32 | CONTEXT_SEGMENTS_32 | CONTEXT_FLOATING_POINT_32 \
+     | CONTEXT_DEBUG_REGISTERS_32 | CONTEXT_EXTENDED_REGISTERS_32)
 
 namespace sogen
 {
@@ -43,7 +44,8 @@ namespace sogen
         SystemProcessInformation,              // q: SYSTEM_PROCESS_INFORMATION
         SystemCallCountInformation,            // q: SYSTEM_CALL_COUNT_INFORMATION
         SystemDeviceInformation,               // q: SYSTEM_DEVICE_INFORMATION
-        SystemProcessorPerformanceInformation, // q: SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION (EX in: USHORT ProcessorGroup)
+        SystemProcessorPerformanceInformation, // q: SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION (EX in: USHORT
+                                               // ProcessorGroup)
         SystemFlagsInformation,                // q: SYSTEM_FLAGS_INFORMATION
         SystemCallTimeInformation,             // not implemented // SYSTEM_CALL_TIME_INFORMATION // 10
         SystemModuleInformation,               // q: RTL_PROCESS_MODULES
@@ -66,17 +68,18 @@ namespace sogen
         SystemLoadGdiDriverInformation,   // s (kernel-mode only)
         SystemUnloadGdiDriverInformation, // s (kernel-mode only)
         SystemTimeAdjustmentInformation,
-        // q: SYSTEM_QUERY_TIME_ADJUST_INFORMATION; s: SYSTEM_SET_TIME_ADJUST_INFORMATION (requires SeSystemtimePrivilege)
+        // q: SYSTEM_QUERY_TIME_ADJUST_INFORMATION; s: SYSTEM_SET_TIME_ADJUST_INFORMATION (requires
+        // SeSystemtimePrivilege)
         SystemSummaryMemoryInformation, // not implemented // SYSTEM_MEMORY_USAGE_INFORMATION
         SystemMirrorMemoryInformation,
         // s (requires license value "Kernel-MemoryMirroringSupported") (requires SeShutdownPrivilege) // 30
-        SystemPerformanceTraceInformation,     // q; s: (type depends on EVENT_TRACE_INFORMATION_CLASS)
-        SystemObsolete0,                       // not implemented
-        SystemExceptionInformation,            // q: SYSTEM_EXCEPTION_INFORMATION
-        SystemCrashDumpStateInformation,       // s: SYSTEM_CRASH_DUMP_STATE_INFORMATION (requires SeDebugPrivilege)
-        SystemKernelDebuggerInformation,       // q: SYSTEM_KERNEL_DEBUGGER_INFORMATION
-        SystemContextSwitchInformation,        // q: SYSTEM_CONTEXT_SWITCH_INFORMATION
-        SystemRegistryQuotaInformation,        // q: SYSTEM_REGISTRY_QUOTA_INFORMATION; s (requires SeIncreaseQuotaPrivilege)
+        SystemPerformanceTraceInformation, // q; s: (type depends on EVENT_TRACE_INFORMATION_CLASS)
+        SystemObsolete0,                   // not implemented
+        SystemExceptionInformation,        // q: SYSTEM_EXCEPTION_INFORMATION
+        SystemCrashDumpStateInformation,   // s: SYSTEM_CRASH_DUMP_STATE_INFORMATION (requires SeDebugPrivilege)
+        SystemKernelDebuggerInformation,   // q: SYSTEM_KERNEL_DEBUGGER_INFORMATION
+        SystemContextSwitchInformation,    // q: SYSTEM_CONTEXT_SWITCH_INFORMATION
+        SystemRegistryQuotaInformation, // q: SYSTEM_REGISTRY_QUOTA_INFORMATION; s (requires SeIncreaseQuotaPrivilege)
         SystemExtendServiceTableInformation,   // s (requires SeLoadDriverPrivilege) // loads win32k only
         SystemPrioritySeperation,              // s (requires SeTcbPrivilege)
         SystemVerifierAddDriverInformation,    // s (requires SeDebugPrivilege) // 40
@@ -95,33 +98,34 @@ namespace sogen
         SystemSessionProcessInformation,       // q: SYSTEM_SESSION_PROCESS_INFORMATION
         SystemLoadGdiDriverInSystemSpace,
         // s: SYSTEM_GDI_DRIVER_INFORMATION (kernel-mode only) (same as SystemLoadGdiDriverInformation)
-        SystemNumaProcessorMap,                        // q: SYSTEM_NUMA_INFORMATION
-        SystemPrefetcherInformation,                   // q; s: PREFETCHER_INFORMATION // PfSnQueryPrefetcherInformation
-        SystemExtendedProcessInformation,              // q: SYSTEM_PROCESS_INFORMATION
-        SystemRecommendedSharedDataAlignment,          // q: ULONG // KeGetRecommendedSharedDataAlignment
-        SystemComPlusPackage,                          // q; s: ULONG
-        SystemNumaAvailableMemory,                     // q: SYSTEM_NUMA_INFORMATION // 60
-        SystemProcessorPowerInformation,               // q: SYSTEM_PROCESSOR_POWER_INFORMATION (EX in: USHORT ProcessorGroup)
-        SystemEmulationBasicInformation,               // q: SYSTEM_BASIC_INFORMATION
-        SystemEmulationProcessorInformation,           // q: SYSTEM_PROCESSOR_INFORMATION
-        SystemExtendedHandleInformation,               // q: SYSTEM_HANDLE_INFORMATION_EX
-        SystemLostDelayedWriteInformation,             // q: ULONG
-        SystemBigPoolInformation,                      // q: SYSTEM_BIGPOOL_INFORMATION
-        SystemSessionPoolTagInformation,               // q: SYSTEM_SESSION_POOLTAG_INFORMATION
-        SystemSessionMappedViewInformation,            // q: SYSTEM_SESSION_MAPPED_VIEW_INFORMATION
-        SystemHotpatchInformation,                     // q; s: SYSTEM_HOTPATCH_CODE_INFORMATION
-        SystemObjectSecurityMode,                      // q: ULONG // 70
-        SystemWatchdogTimerHandler,                    // s: SYSTEM_WATCHDOG_HANDLER_INFORMATION // (kernel-mode only)
-        SystemWatchdogTimerInformation,                // q: SYSTEM_WATCHDOG_TIMER_INFORMATION // (kernel-mode only)
-        SystemLogicalProcessorInformation,             // q: SYSTEM_LOGICAL_PROCESSOR_INFORMATION (EX in: USHORT ProcessorGroup)
-        SystemWow64SharedInformationObsolete,          // not implemented
+        SystemNumaProcessorMap,               // q: SYSTEM_NUMA_INFORMATION
+        SystemPrefetcherInformation,          // q; s: PREFETCHER_INFORMATION // PfSnQueryPrefetcherInformation
+        SystemExtendedProcessInformation,     // q: SYSTEM_PROCESS_INFORMATION
+        SystemRecommendedSharedDataAlignment, // q: ULONG // KeGetRecommendedSharedDataAlignment
+        SystemComPlusPackage,                 // q; s: ULONG
+        SystemNumaAvailableMemory,            // q: SYSTEM_NUMA_INFORMATION // 60
+        SystemProcessorPowerInformation,      // q: SYSTEM_PROCESSOR_POWER_INFORMATION (EX in: USHORT ProcessorGroup)
+        SystemEmulationBasicInformation,      // q: SYSTEM_BASIC_INFORMATION
+        SystemEmulationProcessorInformation,  // q: SYSTEM_PROCESSOR_INFORMATION
+        SystemExtendedHandleInformation,      // q: SYSTEM_HANDLE_INFORMATION_EX
+        SystemLostDelayedWriteInformation,    // q: ULONG
+        SystemBigPoolInformation,             // q: SYSTEM_BIGPOOL_INFORMATION
+        SystemSessionPoolTagInformation,      // q: SYSTEM_SESSION_POOLTAG_INFORMATION
+        SystemSessionMappedViewInformation,   // q: SYSTEM_SESSION_MAPPED_VIEW_INFORMATION
+        SystemHotpatchInformation,            // q; s: SYSTEM_HOTPATCH_CODE_INFORMATION
+        SystemObjectSecurityMode,             // q: ULONG // 70
+        SystemWatchdogTimerHandler,           // s: SYSTEM_WATCHDOG_HANDLER_INFORMATION // (kernel-mode only)
+        SystemWatchdogTimerInformation,       // q: SYSTEM_WATCHDOG_TIMER_INFORMATION // (kernel-mode only)
+        SystemLogicalProcessorInformation,    // q: SYSTEM_LOGICAL_PROCESSOR_INFORMATION (EX in: USHORT ProcessorGroup)
+        SystemWow64SharedInformationObsolete, // not implemented
         SystemRegisterFirmwareTableInformationHandler, // s: SYSTEM_FIRMWARE_TABLE_HANDLER // (kernel-mode only)
         SystemFirmwareTableInformation,                // SYSTEM_FIRMWARE_TABLE_INFORMATION
         SystemModuleInformationEx,                     // q: RTL_PROCESS_MODULE_INFORMATION_EX
         SystemVerifierTriageInformation,               // not implemented
         SystemSuperfetchInformation,                   // q; s: SUPERFETCH_INFORMATION // PfQuerySuperfetchInformation
         SystemMemoryListInformation,
-        // q: SYSTEM_MEMORY_LIST_INFORMATION; s: SYSTEM_MEMORY_LIST_COMMAND (requires SeProfileSingleProcessPrivilege) // 80
+        // q: SYSTEM_MEMORY_LIST_INFORMATION; s: SYSTEM_MEMORY_LIST_COMMAND (requires SeProfileSingleProcessPrivilege)
+        // // 80
         SystemFileCacheInformationEx,
         // q: SYSTEM_FILECACHE_INFORMATION; s (requires SeIncreaseQuotaPrivilege) (same as SystemFileCacheInformation)
         SystemThreadPriorityClientIdInformation,
@@ -151,18 +155,21 @@ namespace sogen
         SystemSystemDiskInformation,      // q: SYSTEM_SYSTEM_DISK_INFORMATION
         SystemProcessorPerformanceDistribution,
         // q: SYSTEM_PROCESSOR_PERFORMANCE_DISTRIBUTION (EX in: USHORT ProcessorGroup) // 100
-        SystemNumaProximityNodeInformation,        // q; s: SYSTEM_NUMA_PROXIMITY_MAP
-        SystemDynamicTimeZoneInformation,          // q; s: RTL_DYNAMIC_TIME_ZONE_INFORMATION (requires SeTimeZonePrivilege)
-        SystemCodeIntegrityInformation,            // q: SYSTEM_CODEINTEGRITY_INFORMATION // SeCodeIntegrityQueryInformation
+        SystemNumaProximityNodeInformation, // q; s: SYSTEM_NUMA_PROXIMITY_MAP
+        SystemDynamicTimeZoneInformation,   // q; s: RTL_DYNAMIC_TIME_ZONE_INFORMATION (requires SeTimeZonePrivilege)
+        SystemCodeIntegrityInformation,     // q: SYSTEM_CODEINTEGRITY_INFORMATION // SeCodeIntegrityQueryInformation
         SystemProcessorMicrocodeUpdateInformation, // s: SYSTEM_PROCESSOR_MICROCODE_UPDATE_INFORMATION
-        SystemProcessorBrandString,                // q: CHAR[] // HaliQuerySystemInformation -> HalpGetProcessorBrandString, info class 23
+        SystemProcessorBrandString, // q: CHAR[] // HaliQuerySystemInformation -> HalpGetProcessorBrandString, info
+                                    // class 23
         SystemVirtualAddressInformation,
         // q: SYSTEM_VA_LIST_INFORMATION[]; s: SYSTEM_VA_LIST_INFORMATION[] (requires SeIncreaseQuotaPrivilege) //
         // MmQuerySystemVaInformation
         SystemLogicalProcessorAndGroupInformation,
-        // q: SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX (EX in: LOGICAL_PROCESSOR_RELATIONSHIP RelationshipType) // since WIN7
+        // q: SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX (EX in: LOGICAL_PROCESSOR_RELATIONSHIP RelationshipType) // since
+        // WIN7
         // // KeQueryLogicalProcessorRelationship
-        SystemProcessorCycleTimeInformation, // q: SYSTEM_PROCESSOR_CYCLE_TIME_INFORMATION[] (EX in: USHORT ProcessorGroup)
+        SystemProcessorCycleTimeInformation, // q: SYSTEM_PROCESSOR_CYCLE_TIME_INFORMATION[] (EX in: USHORT
+                                             // ProcessorGroup)
         SystemStoreInformation,
         // q; s: SYSTEM_STORE_INFORMATION (requires SeProfileSingleProcessPrivilege) // SmQueryStoreInformation
         SystemRegistryAppendString,        // s: SYSTEM_REGISTRY_APPEND_STRING_PARAMETERS // 110
@@ -177,7 +184,8 @@ namespace sogen
         SystemPagedPoolInformationEx,
         // q: SYSTEM_FILECACHE_INFORMATION; s (requires SeIncreaseQuotaPrivilege) (info for WorkingSetTypePagedPool)
         SystemSystemPtesInformationEx,
-        // q: SYSTEM_FILECACHE_INFORMATION; s (requires SeIncreaseQuotaPrivilege) (info for WorkingSetTypeSystemPtes) // 120
+        // q: SYSTEM_FILECACHE_INFORMATION; s (requires SeIncreaseQuotaPrivilege) (info for WorkingSetTypeSystemPtes) //
+        // 120
         SystemNodeDistanceInformation, // q: USHORT[4*NumaNodes] // (EX in: USHORT NodeNumber)
         SystemAcpiAuditInformation,
         // q: SYSTEM_ACPI_AUDIT_INFORMATION // HaliQuerySystemInformation -> HalpAuditQueryResults, info class 26
@@ -233,7 +241,8 @@ namespace sogen
         SystemHardwareSecurityTestInterfaceResultsInformation,
         SystemSingleModuleInformation,         // q: SYSTEM_SINGLE_MODULE_INFORMATION
         SystemAllowedCpuSetsInformation,       // s: SYSTEM_WORKLOAD_ALLOWED_CPU_SET_INFORMATION
-        SystemVsmProtectionInformation,        // q: SYSTEM_VSM_PROTECTION_INFORMATION (previously SystemDmaProtectionInformation)
+        SystemVsmProtectionInformation,        // q: SYSTEM_VSM_PROTECTION_INFORMATION (previously
+                                               // SystemDmaProtectionInformation)
         SystemInterruptCpuSetsInformation,     // q: SYSTEM_INTERRUPT_CPU_SET_INFORMATION // 170
         SystemSecureBootPolicyFullInformation, // q: SYSTEM_SECUREBOOT_POLICY_FULL_INFORMATION
         SystemCodeIntegrityPolicyFullInformation,
@@ -283,8 +292,8 @@ namespace sogen
         // q: in: SYSTEM_FEATURE_CONFIGURATION_QUERY, out: SYSTEM_FEATURE_CONFIGURATION_INFORMATION; s:
         // SYSTEM_FEATURE_CONFIGURATION_UPDATE // NtQuerySystemInformationEx // since 20H1 // 210
         SystemFeatureConfigurationSectionInformation,
-        // q: in: SYSTEM_FEATURE_CONFIGURATION_SECTIONS_REQUEST, out: SYSTEM_FEATURE_CONFIGURATION_SECTIONS_INFORMATION //
-        // NtQuerySystemInformationEx
+        // q: in: SYSTEM_FEATURE_CONFIGURATION_SECTIONS_REQUEST, out: SYSTEM_FEATURE_CONFIGURATION_SECTIONS_INFORMATION
+        // // NtQuerySystemInformationEx
         SystemFeatureUsageSubscriptionInformation,
         // q: SYSTEM_FEATURE_USAGE_SUBSCRIPTION_DETAILS; s: SYSTEM_FEATURE_USAGE_SUBSCRIPTION_UPDATE
         SystemSecureSpeculationControlInformation, // SECURE_SPECULATION_CONTROL_INFORMATION
@@ -306,8 +315,8 @@ namespace sogen
         SystemDpcWatchdogInformation,  // q; s: SYSTEM_DPC_WATCHDOG_CONFIGURATION_INFORMATION
         SystemDpcWatchdogInformation2, // q; s: SYSTEM_DPC_WATCHDOG_CONFIGURATION_INFORMATION_V2
         SystemSupportedProcessorArchitectures2,
-        // q: in opt: HANDLE, out: SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION[] // NtQuerySystemInformationEx //
-        // 230
+        // q: in opt: HANDLE, out: SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION[] // NtQuerySystemInformationEx
+        // // 230
         SystemSingleProcessorRelationshipInformation,
         // q: SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX // (EX in: PROCESSOR_NUMBER Processor)
         SystemXfgCheckFailureInformation,     // q: SYSTEM_XFG_FAILURE_INFORMATION
@@ -317,8 +326,8 @@ namespace sogen
         SystemPointerAuthInformation,         // SYSTEM_POINTER_AUTH_INFORMATION
         SystemSecureKernelDebuggerInformation,
         SystemOriginalImageFeatureInformation,
-        // q: in: SYSTEM_ORIGINAL_IMAGE_FEATURE_INFORMATION_INPUT, out: SYSTEM_ORIGINAL_IMAGE_FEATURE_INFORMATION_OUTPUT //
-        // NtQuerySystemInformationEx
+        // q: in: SYSTEM_ORIGINAL_IMAGE_FEATURE_INFORMATION_INPUT, out: SYSTEM_ORIGINAL_IMAGE_FEATURE_INFORMATION_OUTPUT
+        // // NtQuerySystemInformationEx
         SystemMemoryNumaInformation, // SYSTEM_MEMORY_NUMA_INFORMATION_INPUT, SYSTEM_MEMORY_NUMA_INFORMATION_OUTPUT
         SystemMemoryNumaPerformanceInformation,
         // SYSTEM_MEMORY_NUMA_PERFORMANCE_INFORMATION_INPUTSYSTEM_MEMORY_NUMA_PERFORMANCE_INFORMATION_INPUT,
@@ -338,7 +347,7 @@ namespace sogen
         SystemHandleCountInformation,                   // SYSTEM_HANDLECOUNT_INFORMATION
         SystemRuntimeAttestationReport,                 // SYSTEM_RUNTIME_REPORT_INPUT
         SystemPoolTagInformation2,                      // SYSTEM_POOLTAG_INFORMATION2 // since 26H1
-        MaxSystemInfoClass
+        MaxSystemInfoClass,
     };
 
 #ifndef OS_WINDOWS
@@ -382,7 +391,8 @@ namespace sogen
         TokenRestrictedDeviceClaimAttributes, // q: CLAIM_SECURITY_ATTRIBUTES_INFORMATION
         TokenDeviceGroups,                    // q: TOKEN_GROUPS
         TokenRestrictedDeviceGroups,          // q: TOKEN_GROUPS
-        TokenSecurityAttributes,              // q; s: TOKEN_SECURITY_ATTRIBUTES_[AND_OPERATION_]INFORMATION (requires SeTcbPrivilege)
+        TokenSecurityAttributes,              // q; s: TOKEN_SECURITY_ATTRIBUTES_[AND_OPERATION_]INFORMATION (requires
+                                              // SeTcbPrivilege)
         TokenIsRestricted,                    // q: ULONG // 40
         TokenProcessTrustLevel,               // q: TOKEN_PROCESS_TRUST_LEVEL // since WINBLUE
         TokenPrivateNameSpace,                // q; s: ULONG  (requires SeTcbPrivilege) // since THRESHOLD
@@ -391,9 +401,9 @@ namespace sogen
         TokenChildProcessFlags,               // s: ULONG  (requires SeTcbPrivilege) // since REDSTONE3
         TokenIsLessPrivilegedAppContainer,    // q: ULONG // since REDSTONE5
         TokenIsSandboxed,                     // q: ULONG // since 19H1
-        TokenIsAppSilo,                       // q: ULONG // since WIN11 22H2 // previously TokenOriginatingProcessTrustLevel // q:
-                                              // TOKEN_PROCESS_TRUST_LEVEL
-        TokenLoggingInformation,              // TOKEN_LOGGING_INFORMATION // since 24H2
+        TokenIsAppSilo,          // q: ULONG // since WIN11 22H2 // previously TokenOriginatingProcessTrustLevel // q:
+                                 // TOKEN_PROCESS_TRUST_LEVEL
+        TokenLoggingInformation, // TOKEN_LOGGING_INFORMATION // since 24H2
         MaxTokenInfoClass
     } TOKEN_INFORMATION_CLASS, *PTOKEN_INFORMATION_CLASS;
 
@@ -401,48 +411,50 @@ namespace sogen
 
     using PROCESSINFOCLASS = enum _PROCESSINFOCLASS
     {
-        ProcessBasicInformation,                // q: PROCESS_BASIC_INFORMATION, PROCESS_EXTENDED_BASIC_INFORMATION
-        ProcessQuotaLimits,                     // qs: QUOTA_LIMITS, QUOTA_LIMITS_EX
-        ProcessIoCounters,                      // q: IO_COUNTERS
-        ProcessVmCounters,                      // q: VM_COUNTERS, VM_COUNTERS_EX, VM_COUNTERS_EX2
-        ProcessTimes,                           // q: KERNEL_USER_TIMES
-        ProcessBasePriority,                    // s: KPRIORITY
-        ProcessRaisePriority,                   // s: ULONG
-        ProcessDebugPort,                       // q: HANDLE
-        ProcessExceptionPort,                   // s: PROCESS_EXCEPTION_PORT (requires SeTcbPrivilege)
-        ProcessAccessToken,                     // s: PROCESS_ACCESS_TOKEN
-        ProcessLdtInformation,                  // qs: PROCESS_LDT_INFORMATION // 10
-        ProcessLdtSize,                         // s: PROCESS_LDT_SIZE
-        ProcessDefaultHardErrorMode,            // qs: ULONG
-        ProcessIoPortHandlers,                  // (kernel-mode only) // s: PROCESS_IO_PORT_HANDLER_INFORMATION
-        ProcessPooledUsageAndLimits,            // q: POOLED_USAGE_AND_LIMITS
-        ProcessWorkingSetWatch,                 // q: PROCESS_WS_WATCH_INFORMATION[]; s: void
-        ProcessUserModeIOPL,                    // qs: ULONG (requires SeTcbPrivilege)
-        ProcessEnableAlignmentFaultFixup,       // s: BOOLEAN
-        ProcessPriorityClass,                   // qs: PROCESS_PRIORITY_CLASS
-        ProcessWx86Information,                 // qs: ULONG (requires SeTcbPrivilege) (VdmAllowed)
-        ProcessHandleCount,                     // q: ULONG, PROCESS_HANDLE_INFORMATION // 20
-        ProcessAffinityMask,                    // (q >WIN7)s: KAFFINITY, qs: GROUP_AFFINITY
-        ProcessPriorityBoost,                   // qs: ULONG
-        ProcessDeviceMap,                       // qs: PROCESS_DEVICEMAP_INFORMATION, PROCESS_DEVICEMAP_INFORMATION_EX
-        ProcessSessionInformation,              // q: PROCESS_SESSION_INFORMATION
-        ProcessForegroundInformation,           // s: PROCESS_FOREGROUND_BACKGROUND
-        ProcessWow64Information,                // q: ULONG_PTR
-        ProcessImageFileName,                   // q: UNICODE_STRING
-        ProcessLUIDDeviceMapsEnabled,           // q: ULONG
-        ProcessBreakOnTermination,              // qs: ULONG
-        ProcessDebugObjectHandle,               // q: HANDLE // 30
-        ProcessDebugFlags,                      // qs: ULONG
-        ProcessHandleTracing,                   // q: PROCESS_HANDLE_TRACING_QUERY; s: PROCESS_HANDLE_TRACING_ENABLE[_EX] or void to disable
-        ProcessIoPriority,                      // qs: IO_PRIORITY_HINT
-        ProcessExecuteFlags,                    // qs: ULONG (MEM_EXECUTE_OPTION_*)
-        ProcessTlsInformation,                  // PROCESS_TLS_INFORMATION // ProcessResourceManagement
-        ProcessCookie,                          // q: ULONG
-        ProcessImageInformation,                // q: SECTION_IMAGE_INFORMATION
-        ProcessCycleTime,                       // q: PROCESS_CYCLE_TIME_INFORMATION // since VISTA
-        ProcessPagePriority,                    // qs: PAGE_PRIORITY_INFORMATION
+        ProcessBasicInformation,          // q: PROCESS_BASIC_INFORMATION, PROCESS_EXTENDED_BASIC_INFORMATION
+        ProcessQuotaLimits,               // qs: QUOTA_LIMITS, QUOTA_LIMITS_EX
+        ProcessIoCounters,                // q: IO_COUNTERS
+        ProcessVmCounters,                // q: VM_COUNTERS, VM_COUNTERS_EX, VM_COUNTERS_EX2
+        ProcessTimes,                     // q: KERNEL_USER_TIMES
+        ProcessBasePriority,              // s: KPRIORITY
+        ProcessRaisePriority,             // s: ULONG
+        ProcessDebugPort,                 // q: HANDLE
+        ProcessExceptionPort,             // s: PROCESS_EXCEPTION_PORT (requires SeTcbPrivilege)
+        ProcessAccessToken,               // s: PROCESS_ACCESS_TOKEN
+        ProcessLdtInformation,            // qs: PROCESS_LDT_INFORMATION // 10
+        ProcessLdtSize,                   // s: PROCESS_LDT_SIZE
+        ProcessDefaultHardErrorMode,      // qs: ULONG
+        ProcessIoPortHandlers,            // (kernel-mode only) // s: PROCESS_IO_PORT_HANDLER_INFORMATION
+        ProcessPooledUsageAndLimits,      // q: POOLED_USAGE_AND_LIMITS
+        ProcessWorkingSetWatch,           // q: PROCESS_WS_WATCH_INFORMATION[]; s: void
+        ProcessUserModeIOPL,              // qs: ULONG (requires SeTcbPrivilege)
+        ProcessEnableAlignmentFaultFixup, // s: BOOLEAN
+        ProcessPriorityClass,             // qs: PROCESS_PRIORITY_CLASS
+        ProcessWx86Information,           // qs: ULONG (requires SeTcbPrivilege) (VdmAllowed)
+        ProcessHandleCount,               // q: ULONG, PROCESS_HANDLE_INFORMATION // 20
+        ProcessAffinityMask,              // (q >WIN7)s: KAFFINITY, qs: GROUP_AFFINITY
+        ProcessPriorityBoost,             // qs: ULONG
+        ProcessDeviceMap,                 // qs: PROCESS_DEVICEMAP_INFORMATION, PROCESS_DEVICEMAP_INFORMATION_EX
+        ProcessSessionInformation,        // q: PROCESS_SESSION_INFORMATION
+        ProcessForegroundInformation,     // s: PROCESS_FOREGROUND_BACKGROUND
+        ProcessWow64Information,          // q: ULONG_PTR
+        ProcessImageFileName,             // q: UNICODE_STRING
+        ProcessLUIDDeviceMapsEnabled,     // q: ULONG
+        ProcessBreakOnTermination,        // qs: ULONG
+        ProcessDebugObjectHandle,         // q: HANDLE // 30
+        ProcessDebugFlags,                // qs: ULONG
+        ProcessHandleTracing,    // q: PROCESS_HANDLE_TRACING_QUERY; s: PROCESS_HANDLE_TRACING_ENABLE[_EX] or void to
+                                 // disable
+        ProcessIoPriority,       // qs: IO_PRIORITY_HINT
+        ProcessExecuteFlags,     // qs: ULONG (MEM_EXECUTE_OPTION_*)
+        ProcessTlsInformation,   // PROCESS_TLS_INFORMATION // ProcessResourceManagement
+        ProcessCookie,           // q: ULONG
+        ProcessImageInformation, // q: SECTION_IMAGE_INFORMATION
+        ProcessCycleTime,        // q: PROCESS_CYCLE_TIME_INFORMATION // since VISTA
+        ProcessPagePriority,     // qs: PAGE_PRIORITY_INFORMATION
         ProcessInstrumentationCallback,         // s: PVOID or PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION // 40
-        ProcessThreadStackAllocation,           // s: PROCESS_STACK_ALLOCATION_INFORMATION, PROCESS_STACK_ALLOCATION_INFORMATION_EX
+        ProcessThreadStackAllocation,           // s: PROCESS_STACK_ALLOCATION_INFORMATION,
+                                                // PROCESS_STACK_ALLOCATION_INFORMATION_EX
         ProcessWorkingSetWatchEx,               // q: PROCESS_WS_WATCH_INFORMATION_EX[]; s: void
         ProcessImageFileNameWin32,              // q: UNICODE_STRING
         ProcessImageFileMapping,                // q: HANDLE (input)
@@ -503,11 +515,12 @@ namespace sogen
         ProcessFreeFiberShadowStackAllocation,     // s: PROCESS_FREE_FIBER_SHADOW_STACK_ALLOCATION_INFORMATION
         ProcessAltSystemCallInformation,           // s: PROCESS_SYSCALL_PROVIDER_INFORMATION // since 20H1 // 100
         ProcessDynamicEHContinuationTargets,       // s: PROCESS_DYNAMIC_EH_CONTINUATION_TARGETS_INFORMATION
-        ProcessDynamicEnforcedCetCompatibleRanges, // s: PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE_INFORMATION // since 20H2
+        ProcessDynamicEnforcedCetCompatibleRanges, // s: PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE_INFORMATION // since
+                                                   // 20H2
         ProcessCreateStateChange,                  // since WIN11
         ProcessApplyStateChange,
         ProcessEnableOptionalXStateFeatures, // s: ULONG64 // optional XState feature bitmask
-        ProcessAltPrefetchParam,             // qs: OVERRIDE_PREFETCH_PARAMETER // App Launch Prefetch (ALPF) // since 22H1
+        ProcessAltPrefetchParam, // qs: OVERRIDE_PREFETCH_PARAMETER // App Launch Prefetch (ALPF) // since 22H1
         ProcessAssignCpuPartitions,
         ProcessPriorityClassEx,       // s: PROCESS_PRIORITY_CLASS_EX
         ProcessMembershipInformation, // q: PROCESS_MEMBERSHIP_INFORMATION
@@ -517,7 +530,7 @@ namespace sogen
         ProcessSlistRollbackInformation,
         ProcessNetworkIoCounters,         // q: PROCESS_NETWORK_COUNTERS
         ProcessFindFirstThreadByTebValue, // PROCESS_TEB_VALUE_INFORMATION
-        MaxProcessInfoClass
+        MaxProcessInfoClass,
     };
 
     using PS_ATTRIBUTE_NUM = enum _PS_ATTRIBUTE_NUM
@@ -538,7 +551,8 @@ namespace sogen
         PsAttributePreferredNode,      // in PUSHORT
         PsAttributeIdealProcessor,     // in PPROCESSOR_NUMBER
         PsAttributeUmsThread,          // ? in PUMS_CREATE_THREAD_ATTRIBUTES
-        PsAttributeMitigationOptions,  // in PPS_MITIGATION_OPTIONS_MAP (PROCESS_CREATION_MITIGATION_POLICY_*) // since WIN8
+        PsAttributeMitigationOptions,  // in PPS_MITIGATION_OPTIONS_MAP (PROCESS_CREATION_MITIGATION_POLICY_*) // since
+                                       // WIN8
         PsAttributeProtectionLevel,    // in PS_PROTECTION // since WINBLUE
         PsAttributeSecureProcess,      // in PPS_TRUSTLET_CREATE_ATTRIBUTES, since THRESHOLD
         PsAttributeJobList,            // in HANDLE[]
@@ -557,7 +571,7 @@ namespace sogen
         PsAttributeEnableOptionalXStateFeatures, // since WIN11
         PsAttributeSupportedMachines,            // since 24H2
         PsAttributeSveVectorLength,              // PPS_PROCESS_CREATION_SVE_VECTOR_LENGTH
-        PsAttributeMax
+        PsAttributeMax,
     };
 
     enum PS_CREATE_STATE : uint32_t
@@ -651,9 +665,11 @@ namespace sogen
         WORD StatusWord;
         BYTE TagWord;
         BYTE Reserved1;
+
         WORD ErrorOpcode;
         DWORD ErrorOffset;
         WORD ErrorSelector;
+
         WORD Reserved2;
         DWORD DataOffset;
         WORD DataSelector;
@@ -690,12 +706,14 @@ namespace sogen
         DWORD64 P6Home;
         DWORD ContextFlags;
         DWORD MxCsr;
+
         WORD SegCs;
         WORD SegDs;
         WORD SegEs;
         WORD SegFs;
         WORD SegGs;
         WORD SegSs;
+
         DWORD EFlags;
         DWORD64 Dr0;
         DWORD64 Dr1;
@@ -775,8 +793,8 @@ namespace sogen
         CONTEXT_CHUNK KernelCet;
     } CONTEXT_EX, *PCONTEXT_EX;
 
-    // The frame the kernel leaves under ntdll's user-mode dispatchers; their unwind data reads the interrupted RIP and RSP
-    // from it.
+    // The frame the kernel leaves under ntdll's user-mode dispatchers; their unwind data reads the interrupted RIP and
+    // RSP from it.
     typedef struct _MACHINE_FRAME
     {
         DWORD64 Rip;
@@ -810,7 +828,9 @@ namespace sogen
     {
         DWORD ExceptionCode;
         DWORD ExceptionFlags;
+
         EMULATOR_CAST(Traits::PVOID, struct EMU_EXCEPTION_RECORD*) ExceptionRecord;
+
         Traits::PVOID ExceptionAddress;
         DWORD NumberParameters;
         Traits::ULONG_PTR ExceptionInformation[15];
@@ -829,6 +849,7 @@ namespace sogen
     struct EMU_GROUP_AFFINITY64
     {
         EMULATOR_CAST(std::uint64_t, KAFFINITY) Mask;
+
         WORD Group;
         WORD Reserved[3];
     };
@@ -836,6 +857,7 @@ namespace sogen
     struct EMU_GROUP_AFFINITY32
     {
         EMULATOR_CAST(std::uint32_t, KAFFINITY) Mask;
+
         WORD Group;
         WORD Reserved[3];
     };
@@ -868,22 +890,27 @@ namespace sogen
         ULONG LowestPhysicalPageNumber;
         ULONG HighestPhysicalPageNumber;
         ULONG AllocationGranularity;
+
         EMULATOR_CAST(EmulatorTraits<Emu64>::PVOID, ULONG_PTR) MinimumUserModeAddress;
         EMULATOR_CAST(EmulatorTraits<Emu64>::PVOID, ULONG_PTR) MaximumUserModeAddress;
         EMULATOR_CAST(EmulatorTraits<Emu64>::PVOID, KAFFINITY) ActiveProcessorsAffinityMask;
+
         char NumberOfProcessors;
     } SYSTEM_BASIC_INFORMATION64, *PSYSTEM_BASIC_INFORMATION64;
 
-    // The memory counters at the start of SYSTEM_PERFORMANCE_INFORMATION; the rest of it changes between Windows versions.
+    // The memory counters at the start of SYSTEM_PERFORMANCE_INFORMATION; the rest of it changes between Windows
+    // versions.
     struct SYSTEM_PERFORMANCE_MEMORY_INFORMATION64
     {
         LONGLONG IdleProcessTime;
+
         LONGLONG IoReadTransferCount;
         LONGLONG IoWriteTransferCount;
         LONGLONG IoOtherTransferCount;
         ULONG IoReadOperationCount;
         ULONG IoWriteOperationCount;
         ULONG IoOtherOperationCount;
+
         ULONG AvailablePages;
         ULONG CommittedPages;
         ULONG CommitLimit;
@@ -1021,6 +1048,7 @@ namespace sogen
     struct SID_AND_ATTRIBUTES64
     {
         EMULATOR_CAST(EmulatorTraits<Emu64>::PVOID, PSID) Sid;
+
         DWORD Attributes;
     };
 
@@ -1307,6 +1335,7 @@ namespace sogen
         union
         {
             EMU_GROUP_AFFINITY64 GroupMask;
+
             _Field_size_(GroupCount) EMU_GROUP_AFFINITY64 GroupMasks[ANYSIZE_ARRAY];
         };
     };
@@ -1324,6 +1353,7 @@ namespace sogen
         union
         {
             EMU_GROUP_AFFINITY64 GroupMask;
+
             _Field_size_(GroupCount) EMU_GROUP_AFFINITY64 GroupMasks[ANYSIZE_ARRAY];
         };
     };
@@ -1333,6 +1363,7 @@ namespace sogen
         BYTE MaximumProcessorCount;
         BYTE ActiveProcessorCount;
         BYTE Reserved[38];
+
         EMULATOR_CAST(std::uint64_t, KAFFINITY) ActiveProcessorMask;
     };
 
@@ -1341,6 +1372,7 @@ namespace sogen
         WORD MaximumGroupCount;
         WORD ActiveGroupCount;
         BYTE Reserved[20];
+
         _Field_size_(ActiveGroupCount) EMU_PROCESSOR_GROUP_INFO64 GroupInfo[ANYSIZE_ARRAY];
     };
 
@@ -1350,6 +1382,7 @@ namespace sogen
         BYTE EfficiencyClass;
         BYTE Reserved[20];
         WORD GroupCount;
+
         _Field_size_(GroupCount) EMU_GROUP_AFFINITY64 GroupMask[ANYSIZE_ARRAY];
     };
 
@@ -1544,10 +1577,12 @@ namespace sogen
         ULONG PageFaultCount;
         Traits::SIZE_T PeakWorkingSetSize;
         Traits::SIZE_T WorkingSetSize;
+
         Traits::SIZE_T QuotaPeakPagedPoolUsage;
         Traits::SIZE_T QuotaPagedPoolUsage;
         Traits::SIZE_T QuotaPeakNonPagedPoolUsage;
         Traits::SIZE_T QuotaNonPagedPoolUsage;
+
         Traits::SIZE_T PagefileUsage;
         Traits::SIZE_T PeakPagefileUsage;
         Traits::SIZE_T PrivatePageCount;
@@ -1557,6 +1592,7 @@ namespace sogen
         LARGE_INTEGER ReadTransferCount;
         LARGE_INTEGER WriteTransferCount;
         LARGE_INTEGER OtherTransferCount;
+
         // Followed by SYSTEM_THREAD_INFORMATION<Traits> Threads[NumberOfThreads]
     };
 

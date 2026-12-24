@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 #include <fcntl.h>
+
 #if defined(_WIN32)
 #include <io.h>
 #else
@@ -26,22 +27,27 @@ namespace sogen
             {
                 return stdin;
             }
+
             if (path == "/dev/stdout")
             {
                 return stdout;
             }
+
             if (path == "/dev/stderr")
             {
                 return stderr;
             }
+
             return nullptr;
         }
 
         int open_flags_for_snapshot(const int flags)
         {
             const auto access = flags & 3;
+
 #if defined(_WIN32)
             auto open_flags = _O_BINARY;
+
             if (access == 0)
             {
                 open_flags |= _O_RDONLY;
@@ -54,23 +60,27 @@ namespace sogen
             {
                 open_flags |= _O_RDWR;
             }
+
             if ((flags & 02000) != 0)
             {
                 open_flags |= _O_APPEND;
             }
 #else
             auto open_flags = access;
+
             if ((flags & 02000) != 0)
             {
                 open_flags |= O_APPEND;
             }
 #endif
+
             return open_flags;
         }
 
         const char* fdopen_mode_for_flags(const int flags)
         {
             const auto access = flags & 3;
+
             if (access == 0)
             {
                 return "rb";
@@ -137,6 +147,7 @@ namespace sogen
             }
 
             const auto position = std::ftell(handle);
+
             if (position < 0)
             {
                 throw std::runtime_error("Failed to serialize fd position for '" + host_path + "'");
@@ -157,26 +168,39 @@ namespace sogen
             case fd_type::pipe_read:
             case fd_type::pipe_write:
                 throw std::runtime_error("fd snapshot does not support live pipe descriptors");
+
             case fd_type::file:
                 if (fd.host_path.empty())
                 {
-                    throw std::runtime_error("fd snapshot cannot serialize unnamed host file descriptor " + std::to_string(fd_number));
+                    throw std::runtime_error(
+                        "fd snapshot cannot serialize unnamed host file descriptor " + std::to_string(fd_number)
+                    );
                 }
+
                 break;
+
             case fd_type::memory_file:
                 if (!fd.memory_file)
                 {
-                    throw std::runtime_error("fd snapshot found an invalid memory file descriptor " + std::to_string(fd_number));
+                    throw std::runtime_error(
+                        "fd snapshot found an invalid memory file descriptor " + std::to_string(fd_number)
+                    );
                 }
+
                 break;
+
             case fd_type::socket:
                 throw std::runtime_error("fd snapshot does not support socket descriptor " + std::to_string(fd_number));
+
             case fd_type::eventfd:
             case fd_type::directory:
             case fd_type::epoll:
                 break;
+
             default:
-                throw std::runtime_error("fd snapshot found an invalid descriptor type for fd " + std::to_string(fd_number));
+                throw std::runtime_error(
+                    "fd snapshot found an invalid descriptor type for fd " + std::to_string(fd_number)
+                );
             }
         }
 
@@ -210,12 +234,14 @@ namespace sogen
             }
 
             const auto host_fd = open_snapshot_host_file(host_path, flags);
+
             if (host_fd < 0)
             {
                 throw std::runtime_error("Failed to reopen fd snapshot host file '" + host_path + "'");
             }
 
             auto* handle = fdopen_snapshot_host_file(host_fd, flags);
+
             if (!handle)
             {
                 close_snapshot_host_file(host_fd);
@@ -223,6 +249,7 @@ namespace sogen
             }
 
             setvbuf(handle, nullptr, _IONBF, 0);
+
             if (offset != 0 && !seek_host_file(handle, offset))
             {
                 std::fclose(handle);
@@ -249,6 +276,7 @@ namespace sogen
                 fd.memory_file = std::make_shared<posix_memory_fd>();
                 buffer.read(fd.memory_file->content);
                 fd.memory_file->offset = static_cast<size_t>(buffer.read<uint64_t>());
+
                 if (fd.memory_file->offset > fd.memory_file->content.size())
                 {
                     throw std::runtime_error("fd snapshot has an invalid memory file offset");
@@ -257,6 +285,7 @@ namespace sogen
             else
             {
                 const auto offset = buffer.read<int64_t>();
+
                 if (fd.type == fd_type::file)
                 {
                     fd.handle = reopen_host_file(fd.host_path, fd.flags, offset);
@@ -275,13 +304,16 @@ namespace sogen
         }
 
         const auto saved_position = tell_host_file(this->handle);
+
         if (saved_position < 0 || !seek_host_file(this->handle, static_cast<int64_t>(position)))
         {
             return 0;
         }
 
         const auto bytes_read = std::fread(buffer.data(), 1, buffer.size(), this->handle);
+
         seek_host_file(this->handle, saved_position);
+
         return bytes_read;
     }
 
@@ -293,6 +325,7 @@ namespace sogen
         }
 
         const auto position = tell_host_file(this->handle);
+
         return position < 0 ? std::nullopt : std::optional{static_cast<uint64_t>(position)};
     }
 
@@ -300,6 +333,7 @@ namespace sogen
     {
 #if defined(_WIN32)
         const std::wstring wide_mode(mode.begin(), mode.end());
+
         return _wfopen(path.c_str(), wide_mode.c_str());
 #else
         return std::fopen(path.c_str(), std::string{mode}.c_str());
@@ -310,9 +344,11 @@ namespace sogen
     {
         std::vector<const posix_fd*> files{};
         std::map<const posix_fd*, uint64_t> file_indices{};
+
         for (const auto& [fd_number, entry] : this->fds_)
         {
             validate_serializable_fd(fd_number, *entry.file);
+
             if (file_indices.emplace(entry.file.get(), files.size()).second)
             {
                 files.push_back(entry.file.get());
@@ -320,12 +356,14 @@ namespace sogen
         }
 
         buffer.write<uint64_t>(files.size());
+
         for (const auto* file : files)
         {
             serialize_file(buffer, *file);
         }
 
         buffer.write<uint64_t>(this->fds_.size());
+
         for (const auto& [fd_number, entry] : this->fds_)
         {
             buffer.write(fd_number);
@@ -338,7 +376,9 @@ namespace sogen
     {
         const auto file_count = buffer.read<uint64_t>();
         std::vector<std::shared_ptr<posix_fd>> files{};
+
         files.reserve(static_cast<size_t>(file_count));
+
         for (uint64_t i = 0; i < file_count; ++i)
         {
             files.push_back(std::make_shared<posix_fd>(deserialize_file(buffer)));
@@ -346,10 +386,12 @@ namespace sogen
 
         std::map<int, descriptor> restored{};
         const auto fd_count = buffer.read<uint64_t>();
+
         for (uint64_t i = 0; i < fd_count; ++i)
         {
             const auto fd_number = buffer.read<int>();
             const auto file_index = buffer.read<uint64_t>();
+
             if (file_index >= files.size())
             {
                 throw std::runtime_error("fd snapshot references an invalid open file description");
@@ -363,6 +405,7 @@ namespace sogen
         this->fds_ = std::move(restored);
 
         this->epoll_descriptions_.clear();
+
         for (const auto& file : files)
         {
             this->track_description(file);

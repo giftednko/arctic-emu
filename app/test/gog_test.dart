@@ -23,6 +23,7 @@ class _MemorySecrets implements SecretStorage {
     if (!writeStarted.isCompleted) {
       writeStarted.complete();
     }
+
     await writeBlocker?.future;
     values[name] = value;
   }
@@ -41,13 +42,16 @@ Map<String, Object> _tokens(String refreshToken) => {
 
 Future<GogAccount> _signedIn(_MemorySecrets secrets, http.Client client, {GogLoginPage? loginPage}) async {
   secrets.values['gog'] = jsonEncode({'refreshToken': 'stored'});
+
   final account = GogAccount(
     secrets: secrets,
     secretName: 'gog',
     loginPage: loginPage ?? (_) async => null,
     client: client,
   );
+
   await account.restore();
+
   return account;
 }
 
@@ -57,6 +61,7 @@ void main() {
       final secrets = _MemorySecrets();
       final release = Completer<void>();
       var requests = 0;
+
       final account = await _signedIn(
         secrets,
         MockClient((request) async {
@@ -64,6 +69,7 @@ void main() {
           expect(request.bodyFields['grant_type'], 'refresh_token');
           expect(request.bodyFields['refresh_token'], 'stored');
           await release.future;
+
           return _json(_tokens('rotated'));
         }),
       );
@@ -97,6 +103,7 @@ void main() {
         account.accessToken(),
         throwsA(isA<GogException>().having((e) => e, 'signed out', isNot(isA<GogSignedOutException>()))),
       );
+
       expect(account.isSignedIn, isTrue);
       expect(secrets.values, contains('gog'));
     });
@@ -104,6 +111,7 @@ void main() {
     test('a redirect without the state that was sent redeems no code', () async {
       final secrets = _MemorySecrets();
       var requests = 0;
+
       final account = GogAccount(
         secrets: secrets,
         secretName: 'gog',
@@ -122,6 +130,7 @@ void main() {
 
     test('signing in redeems the code GOG sent back with the state', () async {
       final secrets = _MemorySecrets();
+
       final account = GogAccount(
         secrets: secrets,
         secretName: 'gog',
@@ -133,8 +142,10 @@ void main() {
             expect(request.headers['Authorization'], 'Bearer access-new');
             return _json({'username': 'alice'});
           }
+
           expect(request.bodyFields['grant_type'], 'authorization_code');
           expect(request.bodyFields['code'], 'abc');
+
           return _json({..._tokens('new'), 'user_id': '123'});
         }),
       );
@@ -177,8 +188,10 @@ void main() {
         }
 
         expect(request.headers['Authorization'], 'Bearer access-rotated');
+
         return _json(pages(int.parse(request.url.queryParameters['page']!)));
       });
+
       return GogLibrary(await _signedIn(_MemorySecrets(), client), client: client);
     }
 
@@ -202,6 +215,7 @@ void main() {
       final secrets = _MemorySecrets();
       var refreshes = 0;
       var pageRequests = 0;
+
       final client = MockClient((request) async {
         if (request.url.host == 'auth.gog.com') {
           refreshes++;
@@ -209,14 +223,17 @@ void main() {
         }
 
         pageRequests++;
+
         if (request.headers['Authorization'] == 'Bearer access-rotated1') {
           return _json({'error': 'invalid_token'}, status: 401);
         }
+
         return _json({
           'totalPages': 1,
           'products': [product(1, 'Alpha')],
         });
       });
+
       final gog = GogLibrary(await _signedIn(secrets, client), client: client);
 
       expect((await gog.games()).single.productId, '1');
@@ -226,14 +243,17 @@ void main() {
 
     test('a page rejected after a fresh token fails without retrying again', () async {
       var pageRequests = 0;
+
       final client = MockClient((request) async {
         if (request.url.host == 'auth.gog.com') {
           return _json(_tokens('rotated'));
         }
 
         pageRequests++;
+
         return _json({'error': 'invalid_token'}, status: 401);
       });
+
       final gog = GogLibrary(await _signedIn(_MemorySecrets(), client), client: client);
 
       await expectLater(gog.games(), throwsA(isA<GogException>()));

@@ -3470,9 +3470,15 @@ namespace sogen::kernel
     };
 
     inline constexpr std::array<std::string_view, 10> known_code_integrity_exports{
-        "CiCheckSignedFile",     "CiFindPageHashesInCatalog", "CiFindPageHashesInSignedFile",
-        "CiFreePolicyInfo",      "CiGetCertPublisherName",    "CiGetPEInformation",
-        "CiInitialize",          "CiSetTrustedOriginClaimId", "CiValidateFileObject",
+        "CiCheckSignedFile",
+        "CiFindPageHashesInCatalog",
+        "CiFindPageHashesInSignedFile",
+        "CiFreePolicyInfo",
+        "CiGetCertPublisherName",
+        "CiGetPEInformation",
+        "CiInitialize",
+        "CiSetTrustedOriginClaimId",
+        "CiValidateFileObject",
         "CiVerifyHashInCatalog",
     };
 

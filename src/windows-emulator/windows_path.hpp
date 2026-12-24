@@ -61,6 +61,7 @@ namespace sogen
                 {
                     this->drive_ = static_cast<char>(*folder.cbegin());
                     folder.clear();
+
                     continue;
                 }
 
@@ -73,6 +74,7 @@ namespace sogen
 
                     this->spelled_folders_.push_back(std::move(folder));
                     folder = {};
+
                     continue;
                 }
 
@@ -88,9 +90,11 @@ namespace sogen
         }
 
         template <typename T>
-            requires(!std::is_same_v<std::remove_cvref_t<T>, windows_path> &&
-                     !std::is_same_v<std::remove_cvref_t<T>, std::filesystem::path> &&
-                     !std::is_same_v<std::remove_cvref_t<T>, utils::buffer_deserializer>)
+            requires(
+                !std::is_same_v<std::remove_cvref_t<T>, windows_path>
+                && !std::is_same_v<std::remove_cvref_t<T>, std::filesystem::path>
+                && !std::is_same_v<std::remove_cvref_t<T>, utils::buffer_deserializer>
+            )
         windows_path(T&& path_like)
             : windows_path(std::filesystem::path(std::forward<T>(path_like)))
         {
@@ -148,6 +152,7 @@ namespace sogen
         std::filesystem::path to_portable_path() const
         {
             std::u16string path{};
+
             if (this->drive_)
             {
                 path.push_back(static_cast<char16_t>(*this->drive_));
@@ -187,6 +192,7 @@ namespace sogen
 
             std::u16string name = u"\\Device\\HarddiskVolume";
             name.append(drive_number.begin(), drive_number.end());
+
             return name;
         }
 
@@ -226,6 +232,7 @@ namespace sogen
         windows_path parent() const
         {
             auto folders = this->spelled_folders_;
+
             if (!folders.empty())
             {
                 folders.pop_back();
@@ -279,12 +286,14 @@ namespace sogen
 
             auto self_it = this->folders_.begin();
             auto spelled_it = this->spelled_folders_.begin();
+
             for (const auto& base_folder : base.folders_)
             {
                 if (*self_it != base_folder)
                 {
                     return std::nullopt;
                 }
+
                 ++self_it;
                 ++spelled_it;
             }
@@ -332,6 +341,7 @@ namespace sogen
 
       private:
         std::optional<char> drive_{};
+
         // Components in lower case, which identify the path, and as they were given.
         std::list<std::u16string> folders_{};
         std::list<std::u16string> spelled_folders_{};
@@ -339,6 +349,7 @@ namespace sogen
         std::u16string join(const std::list<std::u16string>& folders) const
         {
             std::u16string path{};
+
             if (this->drive_)
             {
                 path.push_back(static_cast<char16_t>(*this->drive_));
@@ -371,6 +382,7 @@ namespace sogen
             }
 
             this->folders_ = this->spelled_folders_;
+
             for (auto& folder : this->folders_)
             {
                 for (auto& chr : folder)

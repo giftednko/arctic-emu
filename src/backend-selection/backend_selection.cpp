@@ -3,9 +3,11 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string_view>
+
 #if defined(SOGEN_ENABLE_SECCOMP)
 #include <seccomp_emulator.hpp>
 #endif
+
 #if !defined(_M_ARM64)
 #include <unicorn_x86_64_emulator.hpp>
 #include <unicorn_arm64_emulator.hpp>
@@ -51,11 +53,13 @@ namespace sogen
             switch (backend)
             {
 #if !defined(_M_ARM64)
+
             case backend_type::unicorn:
                 return unicorn::create_x86_64_emulator();
 #endif
 
 #if SOGEN_ENABLE_RUST_CODE
+
             case backend_type::icicle:
                 // TODO: Add proper handling for WOW64 case (x64 -> x86 emulation is not supported yet).
                 // icicle does not support automatic cross-architecture conversion from x64 to x86.
@@ -71,24 +75,29 @@ namespace sogen
 #endif
 
 #if defined(SOGEN_ENABLE_UMI)
+
             case backend_type::umi:
                 return umi::create_x86_64_emulator(vcpu_count);
 #endif
 
 #if defined(__linux__) && !defined(__ANDROID__) && (defined(__x86_64__) || defined(__amd64__))
+
             case backend_type::kvm:
                 return kvm::create_x86_64_emulator();
 #endif
 
 #if defined(SOGEN_ENABLE_FEX)
+
             case backend_type::fex:
                 return fex::create_x86_64_emulator();
 #endif
 
 #if defined(SOGEN_ENABLE_HVF) && defined(__x86_64__)
+
             case backend_type::hvf:
                 return hvf::create_x86_64_emulator(vcpu_count);
 #elif defined(SOGEN_ENABLE_HVF) && defined(SOGEN_ENABLE_FEX)
+
             // Apple Silicon runs x86-64 code in Hypervisor.framework through FEX's translation.
             case backend_type::hvf:
                 return fex::create_hypervisor_x86_64_emulator();
@@ -107,6 +116,7 @@ namespace sogen
     {
 #if defined(_M_ARM64)
         (void)processor;
+
         throw std::runtime_error("The backend with a processor of its own is not part of this Windows ARM64 build");
 #else
         return unicorn::create_x86_64_emulator(processor);
@@ -118,9 +128,11 @@ namespace sogen
 #if defined(_M_ARM64) && !SOGEN_ENABLE_RUST_CODE
         (void)backend;
         (void)vcpu_count;
+
         throw std::runtime_error("No x86-64 guest backend is available in this Windows ARM64 build");
 #else
         auto emulator = create_backend(backend, vcpu_count);
+
         if (vcpu_count > 1 && !emulator->supports_multiple_vcpus())
         {
             throw std::invalid_argument("The " + emulator->get_name() + " backend does not support multiple vCPUs");
@@ -133,25 +145,31 @@ namespace sogen
     std::unique_ptr<arm64_emulator> create_arm64_emulator(const backend_type backend, const size_t vcpu_count)
     {
         std::unique_ptr<arm64_emulator> emulator{};
+
         switch (backend)
         {
 #if defined(SOGEN_ENABLE_SECCOMP)
+
         case backend_type::seccomp:
             emulator = seccomp::create_arm64_emulator();
             break;
 #endif
+
 #if !defined(_M_ARM64)
+
         case backend_type::unicorn:
             emulator = unicorn::create_arm64_emulator();
             break;
 #endif
 
 #if defined(_M_ARM64) && !defined(__MINGW64__)
+
         case backend_type::whp:
             return whp::create_arm64_emulator(vcpu_count);
 #endif
 
 #if defined(SOGEN_ENABLE_HVF) && !defined(__x86_64__)
+
         case backend_type::hvf:
             return hvf::create_arm64_emulator(vcpu_count);
 #endif
@@ -177,11 +195,13 @@ namespace sogen
     {
 #if defined(SOGEN_ENABLE_SECCOMP)
         const auto* seccomp_backend = getenv("EMULATOR_SECCOMP");
+
         if (seccomp_backend && (seccomp_backend == "1"sv || seccomp_backend == "true"sv))
         {
             return backend_type::seccomp;
         }
 #endif
+
 #if defined(_M_ARM64) && !defined(__MINGW64__)
         return backend_type::whp;
 #else
@@ -189,16 +209,19 @@ namespace sogen
             const auto* env = getenv(name);
             return env && (env == "1"sv || env == "true"sv);
         };
+
         if (enabled("EMULATOR_UNICORN"))
         {
             return backend_type::unicorn;
         }
+
 #if defined(SOGEN_ENABLE_HVF) && !defined(__x86_64__)
         if (hvf::is_available())
         {
             return backend_type::hvf;
         }
 #endif
+
         return backend_type::unicorn;
 #endif
     }
@@ -208,15 +231,21 @@ namespace sogen
         return create_arm64_emulator(get_arm64_emulator_backend_from_environment(), vcpu_count);
     }
 
-    std::unique_ptr<guest_machine> create_emulator_for_machine(const machine_type machine, const std::optional<backend_type> backend,
-                                                               const size_t vcpu_count)
+    std::unique_ptr<guest_machine> create_emulator_for_machine(
+        const machine_type machine,
+        const std::optional<backend_type> backend,
+        const size_t vcpu_count
+    )
     {
         switch (machine)
         {
         case machine_type::x86_64:
-            return backend ? create_x86_64_emulator(*backend, vcpu_count) : create_x86_64_emulator_from_environment(vcpu_count);
+            return backend ? create_x86_64_emulator(*backend, vcpu_count)
+                           : create_x86_64_emulator_from_environment(vcpu_count);
+
         case machine_type::arm64:
-            return backend ? create_arm64_emulator(*backend, vcpu_count) : create_arm64_emulator_from_environment(vcpu_count);
+            return backend ? create_arm64_emulator(*backend, vcpu_count)
+                           : create_arm64_emulator_from_environment(vcpu_count);
         }
 
         throw std::invalid_argument("Unsupported machine type");
@@ -231,6 +260,7 @@ namespace sogen
 
         {
             const auto* env = getenv("EMULATOR_WHP");
+
             if (env && (env == "1"sv || env == "true"sv))
             {
                 backend = backend_type::whp;
@@ -239,6 +269,7 @@ namespace sogen
 
         {
             const auto* env = getenv("EMULATOR_ICICLE");
+
             if (env && (env == "1"sv || env == "true"sv))
             {
                 // TODO: Add proper handling for WOW64 case (x64 -> x86 emulation is not supported yet).
@@ -250,6 +281,7 @@ namespace sogen
 
         {
             const auto* env = getenv("EMULATOR_KVM");
+
             if (env && (env == "1"sv || env == "true"sv))
             {
                 backend = backend_type::kvm;
@@ -258,6 +290,7 @@ namespace sogen
 
         {
             const auto* env = getenv("EMULATOR_FEX");
+
             if (env && (env == "1"sv || env == "true"sv))
             {
                 backend = backend_type::fex;
@@ -266,6 +299,7 @@ namespace sogen
 
         {
             const auto* env = getenv("EMULATOR_HVF");
+
             if (env && (env == "1"sv || env == "true"sv))
             {
                 backend = backend_type::hvf;
@@ -274,6 +308,7 @@ namespace sogen
 
         {
             const auto* env = getenv("EMULATOR_UMI");
+
             if (env && (env == "1"sv || env == "true"sv))
             {
                 backend = backend_type::umi;
@@ -288,6 +323,7 @@ namespace sogen
     {
 #if defined(_M_ARM64) && !SOGEN_ENABLE_RUST_CODE
         (void)vcpu_count;
+
         throw std::runtime_error("No x86-64 guest backend is available in this Windows ARM64 build");
 #else
         return create_x86_64_emulator(get_x86_64_emulator_backend_from_environment(), vcpu_count);

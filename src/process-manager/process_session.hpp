@@ -19,6 +19,7 @@ namespace sogen
 
       private:
         friend class process_session;
+
         process_identity identity_{};
         mutable std::mutex mutex_{};
         process_exit_status_result status_{};
@@ -53,10 +54,15 @@ namespace sogen
     {
       public:
         using clock_source = std::function<std::chrono::steady_clock::time_point()>;
+
         static constexpr auto watch_lifetime = std::chrono::seconds(1);
 
-        explicit process_session(process_session_endpoint remote = {}, clock_source now = std::chrono::steady_clock::now,
-                                 std::chrono::milliseconds request_timeout = std::chrono::seconds(5));
+        explicit process_session(
+            process_session_endpoint remote = {},
+            clock_source now = std::chrono::steady_clock::now,
+            std::chrono::milliseconds request_timeout = std::chrono::seconds(5)
+        );
+
         ~process_session();
 
         process_session(const process_session&) = delete;
@@ -78,6 +84,7 @@ namespace sogen
 
       private:
         struct implementation;
+
         std::unique_ptr<implementation> implementation_;
     };
 }

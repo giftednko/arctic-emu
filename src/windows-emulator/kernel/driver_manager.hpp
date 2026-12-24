@@ -43,6 +43,7 @@ namespace sogen
         struct driver_info
         {
             std::string name{};
+
             // The image's path as the kernel records it.
             std::string path{};
             uint64_t image_base{};
@@ -67,7 +68,9 @@ namespace sogen
         std::vector<driver_info> drivers() const;
 
         void setup();
-        // NtQuerySystemInformation(SystemCodeIntegrityCertificateInformation): the NTSTATUS for a file and a kind of image.
+
+        // NtQuerySystemInformation(SystemCodeIntegrityCertificateInformation): the NTSTATUS for a file and a kind of
+        // image.
         uint32_t validate_image_file(uint64_t file_handle, uint32_t type);
 
         // Raw syscall numbers of the kernel stubs; the syscall dispatcher hands them over before its own lookup. The
@@ -76,11 +79,13 @@ namespace sogen
 
         // A thread that is in the kernel is on its processor again: the processor's control block names it.
         void on_thread_switch(vcpu_context& vcpu);
+
         // The timers drivers set: those that are due are signaled and their routines queued, and the next of the
         // others is due at the time the second tells, if there is one. The scheduler asks, so that a timer fires
         // while every thread waits.
         void fire_due_timers();
         std::optional<std::chrono::steady_clock::time_point> next_timer_due() const;
+
         // A lock request of a driver that waited is over, with the lock or without, and no thread of the kernel is
         // there to complete it: a thread of its own does.
         void complete_lock_request(uint64_t irp, int32_t status);
@@ -103,8 +108,14 @@ namespace sogen
         // Cancels them as IoCancelIrp does. Says how many there were that were not cancelled before; the system
         // call's status block and return value are written - found, or not_found - once the cancel routines of
         // the drivers have run.
-        int32_t cancel_requests(const syscall_context& c, const cancellation& which, uint64_t io_status_block, int32_t found,
-                                int32_t not_found);
+        int32_t cancel_requests(
+            const syscall_context& c,
+            const cancellation& which,
+            uint64_t io_status_block,
+            int32_t found,
+            int32_t not_found
+        );
+
         // The last handle of an open of a file is closed. The FILE_OBJECT that stood for the open goes with it, and
         // with it the emulator's hold on the file, unless a driver holds the object.
         void file_closed(uint64_t handle);
@@ -112,12 +123,14 @@ namespace sogen
 
         // The size of ntoskrnl.exe's image: the root's file when it has one, else the emulator's own image.
         uint32_t kernel_image_size() const;
+
         // That size with the time stamp and the checksum of the image's header.
         system_population::image_identity kernel_image_identity() const;
 
         // Whether the thread is one the kernel started for work of its own: a work item, a timer, a system thread. The
         // program does not see those among its threads.
         bool is_system_thread(uint32_t thread_id) const;
+
         // The ids of those of them that are threads of the System process and have not ended.
         std::vector<uint32_t> system_thread_ids() const;
         thread_condition condition_of(const emulator_thread& thread) const;
@@ -126,15 +139,28 @@ namespace sogen
         bool start_pending_initialization(vcpu_context& vcpu);
 
         // NtCreateFile for a device or symbolic link a driver created; nullopt for other paths.
-        std::optional<int32_t> create_file(const syscall_context& c, std::u16string_view path, uint64_t file_handle_address,
-                                           uint64_t io_status_block_address, uint32_t desired_access, uint32_t create_options,
-                                           uint32_t share_access, uint32_t file_attributes);
+        std::optional<int32_t> create_file(
+            const syscall_context& c,
+            std::u16string_view path,
+            uint64_t file_handle_address,
+            uint64_t io_status_block_address,
+            uint32_t desired_access,
+            uint32_t create_options,
+            uint32_t share_access,
+            uint32_t file_attributes
+        );
 
         // NtDeviceIoControlFile/NtFsControlFile on a handle of a driver device.
         // With IRP_MJ_READ the output buffer of the context receives the data, and with IRP_MJ_WRITE its input buffer
         // holds it. How the driver sees the buffer follows the device's DO_BUFFERED_IO and DO_DIRECT_IO flags.
-        int32_t device_control(const syscall_context& c, uint64_t device_object, uint64_t file_object, const io_device_context& context,
-                               uint8_t major_function, uint64_t byte_offset = 0);
+        int32_t device_control(
+            const syscall_context& c,
+            uint64_t device_object,
+            uint64_t file_object,
+            const io_device_context& context,
+            uint8_t major_function,
+            uint64_t byte_offset = 0
+        );
 
         // NtLoadDriver: loads the image the service key names and runs its DriverEntry.
         int32_t load_driver_service(const syscall_context& c, std::u16string_view service_key);
@@ -148,8 +174,15 @@ namespace sogen
         // (has_notifications, run_notifications).
         void on_thread_created(uint32_t thread_id);
         void on_image_mapped(std::u16string_view path, uint64_t base, uint64_t size);
-        void on_process_created(uint32_t process_id, uint32_t first_thread_id, uint32_t creating_thread_id, std::u16string_view image,
-                                std::u16string_view command_line);
+
+        void on_process_created(
+            uint32_t process_id,
+            uint32_t first_thread_id,
+            uint32_t creating_thread_id,
+            std::u16string_view image,
+            std::u16string_view command_line
+        );
+
         bool has_notifications() const;
         void run_notifications(vcpu_context& vcpu, uint64_t resume_address);
 
@@ -160,6 +193,7 @@ namespace sogen
         {
             // The callbacks run now, and the system call is made again when they are done.
             bool deferred{};
+
             // The system call ends here, with this status.
             std::optional<int32_t> status{};
         };

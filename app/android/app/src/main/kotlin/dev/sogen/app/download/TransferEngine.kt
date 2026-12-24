@@ -80,6 +80,7 @@ class TransferEngine(
         val completed = journal.read().filterTo(HashMap()) { (key, sha256) -> isIntact(key, sha256) }
 
         val remaining = plan.requiredBytes - completed.keys.sumOf(::sizeOf)
+
         if (staging.usableSpace < remaining) {
             throw NotEnoughSpaceException(remaining, staging.usableSpace)
         }
@@ -104,9 +105,11 @@ class TransferEngine(
             }
 
             val container = file.container
+
             if (container != null && containerKey(container) !in completed) {
                 completed[containerKey(container)] = writeContainer(container)
             }
+
             completed[fileKey(file.path)] = writeFile(file)
         }
 
@@ -127,7 +130,9 @@ class TransferEngine(
                 sink.all(inflate(plan.containers[index].source, chunk))
             }
         }
+
         journal.append(containerKey(index), sha256)
+
         return sha256
     }
 
@@ -135,9 +140,11 @@ class TransferEngine(
         val expected = Expected(md5 = file.md5, sha1 = file.sha1, sha256 = file.sha256)
         val sha256 = writeChecked(target(file.path), file.size, expected, countProgress = true) { sink ->
             val container = file.container
+
             if (file.parts.isNotEmpty()) {
                 for (part in file.parts) {
                     val chunk = part.chunk
+
                     if (chunk == null) {
                         writeZeros(sink, part.size)
                     } else {
@@ -161,7 +168,9 @@ class TransferEngine(
                 }
             }
         }
+
         journal.append(fileKey(file.path), sha256)
+
         return sha256
     }
 
@@ -196,22 +205,27 @@ class TransferEngine(
                 }
 
                 length += count
+
                 if (length > size) {
                     throw DamagedDownloadException("A file is larger than its store said")
                 }
+
                 stream.write(bytes, offset, count)
                 md5Digest?.update(bytes, offset, count)
                 sha1Digest?.update(bytes, offset, count)
                 sha256Digest.update(bytes, offset, count)
+
                 if (countProgress) {
                     written += count
                     onProgress(written, plan.installedBytes)
                 }
             }
+
             stream.fd.sync()
         }
 
         val actualSha256 = sha256Digest.digest().toHex()
+
         val damaged = length != size || md5Digest != null && md5Digest.digest().toHex() != expected.md5 ||
             sha1Digest != null && sha1Digest.digest().toHex() != expected.sha1 ||
             expected.sha256 != null && actualSha256 != expected.sha256
@@ -222,6 +236,7 @@ class TransferEngine(
 
         // A damaged file from an earlier run is replaced; File.renameTo only replaces on some platforms.
         Files.move(part.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+
         return actualSha256
     }
 
@@ -239,6 +254,7 @@ class TransferEngine(
 
         fillPrefetch()
         val pending = prefetched.remove(index) ?: submit(index)
+
         val data = try {
             pending.get()
         } catch (e: ExecutionException) {
@@ -254,6 +270,7 @@ class TransferEngine(
             decodedChunkBytes -= entries.next().value.size
             entries.remove()
         }
+
         return data
     }
 
@@ -261,15 +278,19 @@ class TransferEngine(
     private fun fillPrefetch() {
         while (prefetchNext < prefetchOrder.size && prefetched.size < PARALLEL_DOWNLOADS) {
             val index = prefetchOrder[prefetchNext]
+
             if (index in prefetched || index in decodedChunks) {
                 prefetchNext++
                 continue
             }
+
             // A chunk is only added while it fits; the first one always is, so a large chunk cannot stall the transfer.
             val size = plan.sharedChunks[index].size
+
             if (prefetched.isNotEmpty() && prefetchedBytes + size > PREFETCH_BYTES) {
                 break
             }
+
             prefetched[index] = submit(index)
             prefetchNext++
         }
@@ -278,12 +299,14 @@ class TransferEngine(
     private fun submit(index: Int): Future<ByteArray> {
         prefetchedBytes += plan.sharedChunks[index].size
         val pool = prefetch ?: Executors.newSingleThreadExecutor().also { prefetch = it }
+
         return pool.submit<ByteArray> { decodeSharedChunk(index) }
     }
 
     /** Runs on the prefetch threads, so it only reads the plan and what the engine was given. */
     private fun decodeSharedChunk(index: Int): ByteArray {
         val chunk = plan.sharedChunks[index]
+
         val data = when (chunk.source) {
             ChunkSource.EPIC -> EpicChunk.decode(download(chunk.source, chunk.path, chunk.compressedSize), chunk.size)
             ChunkSource.STEAM -> {
@@ -293,9 +316,11 @@ class TransferEngine(
             }
             else -> throw InvalidPlanException("Unknown chunk format")
         }
+
         if (sha1(data) != chunk.sha1) {
             throw DamagedDownloadException("A download was damaged")
         }
+
         return data
     }
 
@@ -303,38 +328,46 @@ class TransferEngine(
         if (isStopped()) {
             throw TransferStoppedException()
         }
+
         if (!mayUseNetwork()) {
             throw MeteredNetworkException()
         }
+
         return fetcher.fetch(source, path, size)
     }
 
     private fun inflate(source: ChunkSource, chunk: Chunk): ByteArray {
         val md5 = chunk.compressedMd5
         val compressed = download(source, "/${md5.substring(0, 2)}/${md5.substring(2, 4)}/$md5", chunk.compressedSize)
+
         if (compressed.size.toLong() != chunk.compressedSize || md5(compressed) != chunk.compressedMd5) {
             throw DamagedDownloadException("A download was damaged")
         }
 
         val inflater = Inflater()
+
         try {
             inflater.setInput(compressed)
             val output = ByteArray(chunk.size.toInt())
             var length = 0
             while (length < output.size) {
                 val inflated = inflater.inflate(output, length, output.size - length)
+
                 if (inflated == 0 && (inflater.finished() || inflater.needsInput() || inflater.needsDictionary())) {
                     break
                 }
+
                 length += inflated
             }
 
             val overlong = !inflater.finished() && inflater.inflate(ByteArray(1)) != 0
+
             if (overlong || length != output.size || !inflater.finished() || inflater.remaining != 0 ||
                 md5(output) != chunk.md5
             ) {
                 throw DamagedDownloadException("A download was damaged")
             }
+
             return output
         } catch (e: DataFormatException) {
             throw DamagedDownloadException("A download was damaged")
@@ -350,6 +383,7 @@ class TransferEngine(
 
     private fun fileOf(key: String): File? = when {
         key.startsWith(FILE_PREFIX) -> plan.files.find { fileKey(it.path) == key }?.let { target(it.path) }
+
         key.startsWith(CONTAINER_PREFIX) -> key.removePrefix(CONTAINER_PREFIX).toIntOrNull()
             ?.takeIf { it in plan.containers.indices }
             ?.let { File(containersRoot, "$it.bin") }
@@ -365,9 +399,11 @@ class TransferEngine(
     private fun target(path: String): File {
         val root = filesRoot.canonicalFile
         val file = File(root, DepotPaths.validate(path))
+
         if (!file.canonicalPath.startsWith(root.path + File.separator)) {
             throw InvalidPlanException("Unsafe path")
         }
+
         return file
     }
 
@@ -382,6 +418,7 @@ class TransferEngine(
             val text = file.readText()
             val lines = text.split('\n')
             val entries = LinkedHashMap<String, String>()
+
             for (line in lines) {
                 if (line.isEmpty()) {
                     continue
@@ -394,6 +431,7 @@ class TransferEngine(
                     throw IOException("The download journal is damaged")
                 }
             }
+
             return entries
         }
 
@@ -403,11 +441,14 @@ class TransferEngine(
                 var end = journal.length()
                 while (end > 0) {
                     journal.seek(end - 1)
+
                     if (journal.read() == '\n'.code) {
                         break
                     }
+
                     end--
                 }
+
                 if (end != journal.length()) {
                     journal.setLength(end)
                     journal.fd.sync()
@@ -446,12 +487,15 @@ class TransferEngine(
                 val buffer = ByteArray(1024 * 1024)
                 while (true) {
                     val read = stream.read(buffer)
+
                     if (read < 0) {
                         break
                     }
+
                     digest.update(buffer, 0, read)
                 }
             }
+
             return digest.digest().toHex()
         }
 

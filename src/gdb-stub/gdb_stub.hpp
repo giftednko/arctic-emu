@@ -1,4 +1,5 @@
 #pragma once
+
 #include <cstdint>
 #include <network/address.hpp>
 #include <stdexcept>

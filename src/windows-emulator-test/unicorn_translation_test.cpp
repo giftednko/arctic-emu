@@ -17,6 +17,7 @@ namespace sogen::test
             emu.reg<uint64_t>(x86_register::rax, 0);
             emu.reg<uint64_t>(x86_register::rip, code_base);
             emu.start(1);
+
             return emu.reg<uint64_t>(x86_register::rax);
         }
     }
@@ -25,9 +26,12 @@ namespace sogen::test
     {
         auto emu = create_x86_64_emulator(backend_type::unicorn);
         memory_manager memory{*emu};
+
         ASSERT_TRUE(memory.allocate_memory(code_base, 0x1000, memory_permission::all));
+
         emu->write_memory(code_base, loads_one.data(), loads_one.size());
         EXPECT_EQ(run(*emu), 1U);
+
         emu->write_memory(code_base, loads_two.data(), loads_two.size());
         EXPECT_EQ(run(*emu), 2U);
         ASSERT_TRUE(emu->try_write_memory(code_base, loads_one.data(), loads_one.size()));
@@ -38,14 +42,19 @@ namespace sogen::test
     {
         auto emu = create_x86_64_emulator(backend_type::unicorn);
         memory_manager memory{*emu};
+
         ASSERT_TRUE(memory.allocate_memory(code_base, 0x2000, memory_permission::all));
+
         emu->write_memory(code_base, loads_one.data(), loads_one.size());
+
         size_t refused{};
+
         emu->hook_memory_violation(
             [&](cpu_interface&, uint64_t, size_t, const memory_operation operation, const memory_violation_type type) {
                 refused += operation == memory_operation::exec && type == memory_violation_type::protection ? 1 : 0;
                 return memory_violation_continuation::stop;
-            });
+            }
+        );
 
         EXPECT_EQ(run(*emu), 1U);
         ASSERT_TRUE(memory.protect_memory(code_base, 0x1000, memory_permission::read_write));

@@ -37,8 +37,15 @@ namespace sogen
         // Write the trampoline code
         // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
         const uint8_t trampoline_code[] = {
-            0x48, 0xC7, 0xC0, 0x0F, 0x00, 0x00, 0x00, // mov rax, 15 (SYS_rt_sigreturn)
-            0x0F, 0x05,                               // syscall
+            0x48,
+            0xC7,
+            0xC0,
+            0x0F,
+            0x00,
+            0x00,
+            0x00, // mov rax, 15 (SYS_rt_sigreturn)
+            0x0F,
+            0x05, // syscall
         };
 
         emu.emu().write_memory(TRAMPOLINE_ADDR, trampoline_code, sizeof(trampoline_code));
@@ -50,14 +57,24 @@ namespace sogen
         this->trampoline_ready = true;
     }
 
-    bool signal_dispatcher::deliver_signal(linux_emulator& emu, const int signum, const uint64_t fault_addr, const int si_code)
+    bool signal_dispatcher::deliver_signal(
+        linux_emulator& emu,
+        const int signum,
+        const uint64_t fault_addr,
+        const int si_code
+    )
     {
         constexpr uint64_t page_fault_trap_number = 14;
         return this->deliver(emu, signum, fault_addr, si_code, signum == LINUX_SIGSEGV ? page_fault_trap_number : 0);
     }
 
-    bool signal_dispatcher::force_fault_signal(linux_emulator& emu, const int signum, const uint64_t fault_addr, const int si_code,
-                                               const uint64_t trap_number)
+    bool signal_dispatcher::force_fault_signal(
+        linux_emulator& emu,
+        const int signum,
+        const uint64_t fault_addr,
+        const int si_code,
+        const uint64_t trap_number
+    )
     {
         if (signum < 1 || signum > LINUX_NSIG)
         {
@@ -68,9 +85,11 @@ namespace sogen
         auto* thread = emu.process.active_thread;
         const auto signal_bit = 1ULL << (signum - 1);
         const bool blocked = thread && (thread->signal_mask & signal_bit);
+
         if (blocked || action.linux_sa_handler == LINUX_SIG_IGN)
         {
             action.linux_sa_handler = LINUX_SIG_DFL;
+
             if (blocked)
             {
                 thread->signal_mask &= ~signal_bit;
@@ -80,8 +99,13 @@ namespace sogen
         return this->deliver(emu, signum, fault_addr, si_code, trap_number);
     }
 
-    bool signal_dispatcher::deliver(linux_emulator& emu, const int signum, const uint64_t fault_addr, const int si_code,
-                                    const uint64_t trap_number)
+    bool signal_dispatcher::deliver(
+        linux_emulator& emu,
+        const int signum,
+        const uint64_t fault_addr,
+        const int si_code,
+        const uint64_t trap_number
+    )
     {
         if (signum < 1 || signum > LINUX_NSIG)
         {
@@ -117,11 +141,15 @@ namespace sogen
                 // Default action: terminate
                 if (!emu.log.is_output_disabled())
                 {
-                    emu.log.error("Signal %d: default action is terminate (fault_addr=0x%" PRIx64 ")\n", signum, fault_addr);
+                    emu.log.error(
+                        "Signal %d: default action is terminate (fault_addr=0x%" PRIx64 ")\n", signum, fault_addr
+                    );
                 }
+
                 emu.process.exit_status = 128 + signum;
                 emu.record_stop(stop_reason::signal_termination, "signal=" + std::to_string(signum));
                 emu.stop();
+
                 return false;
             }
         }
@@ -256,6 +284,7 @@ namespace sogen
     void signal_dispatcher::serialize(utils::buffer_serializer& buffer) const
     {
         static_assert(std::is_trivially_copyable_v<linux_kernel_sigaction>);
+
         buffer.write(this->actions.data(), sizeof(linux_kernel_sigaction) * this->actions.size());
         buffer.write(this->sigreturn_trampoline_addr);
         buffer.write(this->trampoline_ready);
@@ -264,6 +293,7 @@ namespace sogen
     void signal_dispatcher::deserialize(utils::buffer_deserializer& buffer)
     {
         static_assert(std::is_trivially_copyable_v<linux_kernel_sigaction>);
+
         buffer.read(this->actions.data(), sizeof(linux_kernel_sigaction) * this->actions.size());
         buffer.read(this->sigreturn_trampoline_addr);
         buffer.read(this->trampoline_ready);
@@ -279,9 +309,11 @@ namespace sogen
 
         const uint64_t rsp = e.reg(x86_register::rsp);
         const uint64_t frame_addr = rsp - 8;
+
         // Read the frame
         linux_rt_sigframe frame{};
         e.read_memory(frame_addr, &frame, sizeof(frame));
+
         // Restore registers from sigcontext
         const auto& sc = frame.uc.uc_mcontext;
         e.reg(x86_register::r8, sc.r8);

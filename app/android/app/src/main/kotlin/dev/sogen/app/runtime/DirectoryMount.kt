@@ -20,6 +20,7 @@ class DirectoryMount(
         fun resolve(guestPath: String, hostDirectory: String, gamesDirectory: File, layerDirectory: File): DirectoryMount {
             val root = gamesDirectory.canonicalFile.toPath()
             val directory = File(hostDirectory).canonicalFile
+
             if (directory.toPath().parent != root || !directory.isDirectory) {
                 throw IOException("$hostDirectory is not a game folder Sogen installed")
             }

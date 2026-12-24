@@ -29,6 +29,7 @@ namespace sogen
         std::optional<console_key_event> read_input_event_impl(bool wait);
         std::optional<uint8_t> read_byte(int timeout_ms);
         void unread(uint8_t byte);
+
         std::deque<console_key_event> pending_events_{};
         std::vector<uint8_t>* read_recording_{};
     };

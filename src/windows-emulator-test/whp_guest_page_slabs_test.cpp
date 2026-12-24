@@ -36,28 +36,33 @@ namespace sogen::whp
 
             slabs make(const slabs::budget limits = {.trim_above = ~size_t{0}, .trim_to = ~size_t{0}})
             {
-                return slabs{window_base, window_limit,
-                             slabs::mapper{
-                                 .map_read_write =
-                                     [this](const uint64_t gpa, void* host, const size_t size) {
-                                         this->calls.push_back({.map = true, .guest_physical_address = gpa, .size = size});
-                                         this->mapped_hosts.emplace_back(gpa, static_cast<uint8_t*>(host));
-                                     },
-                                 .unmap =
-                                     [this](const uint64_t gpa, const size_t size) {
-                                         this->calls.push_back({
-                                             .guest_physical_address = gpa,
-                                             .size = size,
-                                             .host_committed = is_committed(this->host_of(gpa)),
-                                         });
-                                     },
-                             },
-                             limits};
+                return slabs{
+                    window_base,
+                    window_limit,
+                    slabs::mapper{
+                        .map_read_write =
+                            [this](const uint64_t gpa, void* host, const size_t size) {
+                                this->calls.push_back({.map = true, .guest_physical_address = gpa, .size = size});
+                                this->mapped_hosts.emplace_back(gpa, static_cast<uint8_t*>(host));
+                            },
+                        .unmap =
+                            [this](const uint64_t gpa, const size_t size) {
+                                this->calls.push_back({
+                                    .guest_physical_address = gpa,
+                                    .size = size,
+                                    .host_committed = is_committed(this->host_of(gpa)),
+                                });
+                            },
+                    },
+                    limits,
+                };
             }
 
             slabs::epoch_acknowledged acknowledged() const
             {
-                return [this](const uint64_t epoch) { return epoch <= this->acknowledged_epoch; };
+                return [this](const uint64_t epoch) {
+                    return epoch <= this->acknowledged_epoch;
+                };
             }
 
             const uint8_t* host_of(const uint64_t gpa) const
@@ -69,12 +74,15 @@ namespace sogen::whp
                         return host + (gpa - chunk_gpa);
                     }
                 }
+
                 return nullptr;
             }
 
             size_t count_calls(const bool map) const
             {
-                return static_cast<size_t>(std::ranges::count_if(this->calls, [&](const auto& call) { return call.map == map; }));
+                return static_cast<size_t>(std::ranges::count_if(this->calls, [&](const auto& call) {
+                    return call.map == map;
+                }));
             }
         };
     }
@@ -85,12 +93,14 @@ namespace sogen::whp
         auto memory = this->make();
         const auto first = memory.allocate(this->acknowledged());
         auto previous = first;
+
         for (size_t i = 1; i < slabs::pages_per_chunk + 8; ++i)
         {
             const auto page = memory.allocate(this->acknowledged());
             EXPECT_EQ(previous.guest_physical_address + slabs::page_size, page.guest_physical_address);
             EXPECT_EQ(previous.host + slabs::page_size, page.host);
             EXPECT_TRUE(page.mapped_read_write);
+
             previous = page;
         }
 
@@ -104,6 +114,7 @@ namespace sogen::whp
     {
         auto memory = this->make();
         const auto page = memory.allocate(this->acknowledged());
+
         page.host[0] = 0x5a;
         memory.release(page.guest_physical_address, true, 7);
 
@@ -111,6 +122,7 @@ namespace sogen::whp
         EXPECT_NE(page.guest_physical_address, memory.allocate(this->acknowledged()).guest_physical_address);
 
         this->acknowledged_epoch = 7;
+
         const auto reused = memory.allocate(this->acknowledged());
         EXPECT_EQ(page.guest_physical_address, reused.guest_physical_address);
         EXPECT_TRUE(reused.mapped_read_write);
@@ -121,6 +133,7 @@ namespace sogen::whp
     {
         auto memory = this->make();
         const auto page = memory.allocate(this->acknowledged());
+
         memory.release(page.guest_physical_address, false, 0);
         EXPECT_FALSE(memory.allocate(this->acknowledged()).mapped_read_write);
     }
@@ -129,11 +142,14 @@ namespace sogen::whp
     {
         auto memory = this->make({.trim_above = 0, .trim_to = 0});
         std::vector<slabs::page> pages{};
+
         pages.reserve(2 * slabs::pages_per_chunk);
+
         for (size_t i = 0; i < 2 * slabs::pages_per_chunk; ++i)
         {
             pages.push_back(memory.allocate(this->acknowledged()));
         }
+
         for (const auto& page : pages)
         {
             memory.release(page.guest_physical_address, true, 0);
@@ -142,6 +158,7 @@ namespace sogen::whp
         memory.trim(this->acknowledged());
 
         ASSERT_EQ(2u, this->count_calls(false));
+
         for (const auto& call : this->calls)
         {
             if (!call.map)
@@ -150,6 +167,7 @@ namespace sogen::whp
                 EXPECT_TRUE(call.host_committed);
             }
         }
+
         EXPECT_FALSE(is_committed(pages.front().host));
         EXPECT_EQ(0u, memory.get_statistics().committed_bytes);
     }
@@ -158,7 +176,9 @@ namespace sogen::whp
     {
         auto memory = this->make({.trim_above = 0, .trim_to = 0});
         std::vector<slabs::page> pages{};
+
         pages.reserve(2 * slabs::pages_per_chunk);
+
         for (size_t i = 0; i < 2 * slabs::pages_per_chunk; ++i)
         {
             pages.push_back(memory.allocate(this->acknowledged()));
@@ -168,6 +188,7 @@ namespace sogen::whp
         {
             const bool straggler = i == 5;
             const bool unacknowledged = i >= slabs::pages_per_chunk;
+
             if (!straggler)
             {
                 memory.release(pages[i].guest_physical_address, true, unacknowledged ? 1 : 0);
@@ -177,6 +198,7 @@ namespace sogen::whp
         memory.trim(this->acknowledged());
 
         EXPECT_EQ(0u, this->count_calls(false));
+
         const auto statistics = memory.get_statistics();
         EXPECT_EQ(slabs::page_size, statistics.live_bytes);
         EXPECT_EQ(2 * slabs::chunk_size, statistics.committed_bytes);
@@ -184,6 +206,7 @@ namespace sogen::whp
 
         this->acknowledged_epoch = 1;
         memory.trim(this->acknowledged());
+
         EXPECT_EQ(1u, this->count_calls(false));
         EXPECT_EQ(window_base + slabs::chunk_size, this->calls.back().guest_physical_address);
     }
@@ -192,11 +215,14 @@ namespace sogen::whp
     {
         auto memory = this->make({.trim_above = 0, .trim_to = 0});
         std::vector<slabs::page> pages{};
+
         pages.reserve(slabs::pages_per_chunk);
+
         for (size_t i = 0; i < slabs::pages_per_chunk; ++i)
         {
             pages.push_back(memory.allocate(this->acknowledged()));
         }
+
         for (size_t i = 0; i < pages.size(); ++i)
         {
             memory.release(pages[i].guest_physical_address, i != 10, 0);
@@ -214,11 +240,14 @@ namespace sogen::whp
     {
         auto memory = this->make({.trim_above = slabs::chunk_size, .trim_to = slabs::chunk_size});
         std::vector<slabs::page> pages{};
+
         pages.reserve(3 * slabs::pages_per_chunk);
+
         for (size_t i = 0; i < 3 * slabs::pages_per_chunk; ++i)
         {
             pages.push_back(memory.allocate(this->acknowledged()));
         }
+
         for (const auto& page : pages)
         {
             memory.release(page.guest_physical_address, true, 0);
@@ -234,6 +263,7 @@ namespace sogen::whp
     {
         auto memory = this->make();
         const auto page = memory.allocate(this->acknowledged());
+
         memory.guest_page(page.guest_physical_address) = 0x7ff600010000ull;
         EXPECT_EQ(0x7ff600010000ull, memory.guest_page_of(page.guest_physical_address));
 

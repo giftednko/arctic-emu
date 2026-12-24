@@ -26,6 +26,7 @@ import * as dbg from "@/debugger/api";
 
 const ROW_HEIGHT = 20;
 const DISASM_COUNT = 256;
+
 // Infinite-scroll tuning.
 const DISASM_BATCH = 128; // instructions fetched per extension
 const EDGE_ROWS = 12; // start fetching when this close to either edge

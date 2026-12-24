@@ -8,6 +8,7 @@ function fetchFilesystemZip(progressCallback: DownloadPercentHandler) {
 
 async function fetchOptionalFilesystemZip(path: string) {
   const response = await fetch(path);
+
   if (!response.ok) {
     return null;
   }
@@ -53,6 +54,7 @@ export function internalToWindowsPath(internalPath: string): string {
   }
 
   const winPath = internalPath.substring(windowsFilesystemPrefix.length);
+
   return `${winPath[0]}:${winPath.substring(1)}`;
 }
 
@@ -219,9 +221,11 @@ export async function setupLinuxFilesystem() {
   // This enables dynamic ELF binaries in web mode when a local sysroot archive
   // is present, while still working when no archive exists.
   const linuxRootMarker = `${runtimeRoot}/.linux-root-loaded`;
+
   if (!idbfs.FS.analyzePath(linuxRootMarker, false).exists) {
     try {
       const linuxRootZip = await fetchOptionalFilesystemZip("./linux-root.zip");
+
       if (linuxRootZip) {
         const entries = await parseZipFile(linuxRootZip);
 
@@ -254,6 +258,7 @@ export async function setupLinuxFilesystem() {
             if (!idbfs.FS.analyzePath(fullPath, false).exists) {
               idbfs.FS.mkdirTree(fullPath, 0o777);
             }
+
             continue;
           }
 
@@ -275,6 +280,7 @@ export async function setupLinuxFilesystem() {
   }
 
   await fs.sync();
+
   return fs;
 }
 

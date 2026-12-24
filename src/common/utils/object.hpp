@@ -21,6 +21,7 @@ namespace sogen
         {
             T new_obj{};
             const auto old = std::move(obj);
+
             obj = std::move(new_obj);
         }
     }

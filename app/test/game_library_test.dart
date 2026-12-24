@@ -49,6 +49,7 @@ void main() {
       'executable': 'test.exe',
       'maxDisplayMode': '1000x700',
     });
+
     expect(decoded.maxDisplayMode, isNull);
   });
 
@@ -60,6 +61,7 @@ void main() {
       'executable': 'test.exe',
       'maxDisplayMode': DisplayMode.standard.name,
     });
+
     expect(decoded.maxDisplayMode, isNull);
   });
 
@@ -89,6 +91,7 @@ void main() {
   test('executables are found up to the search depth, relative to the folder', () async {
     final folder = await Directory.systemTemp.createTemp('sogen_executables');
     addTearDown(() => folder.delete(recursive: true));
+
     for (final path in ['Game.exe', 'bin/Launcher.EXE', 'a/b/c/Deep.exe', 'a/b/c/d/TooDeep.exe', 'readme.txt']) {
       await File(p.join(folder.path, path)).create(recursive: true);
     }

@@ -20,8 +20,9 @@ typedef void* PVOID;
 #define STATUS_UNSUCCESSFUL           ((NTSTATUS)0xC0000001L)
 #define STATUS_INSUFFICIENT_RESOURCES ((NTSTATUS)0xC000009AL)
 
-__declspec(dllimport) PVOID MmAllocateContiguousMemorySpecifyCache(SIZE_T size, LONGLONG lowest, LONGLONG highest, LONGLONG boundary,
-                                                                   int cache);
+__declspec(dllimport) PVOID
+MmAllocateContiguousMemorySpecifyCache(SIZE_T size, LONGLONG lowest, LONGLONG highest, LONGLONG boundary, int cache);
+
 __declspec(dllimport) void MmFreeContiguousMemory(PVOID address);
 __declspec(dllimport) LONGLONG MmGetPhysicalAddress(PVOID address);
 __declspec(dllimport) PVOID ExAllocatePoolWithTag(int pool_type, SIZE_T size, ULONG tag);
@@ -167,17 +168,21 @@ typedef struct
 // exit handler is written into it.
 //
 // The selectors: mov ax, cs / ss / ds / es / fs / gs; str eax; sldt eax - each followed by ret.
-static const UCHAR g_selectors[] = {0x66, 0x8C, 0xC8, 0xC3, 0x66, 0x8C, 0xD0, 0xC3, 0x66, 0x8C, 0xD8, 0xC3, 0x66, 0x8C, 0xC0, 0xC3,
-                                    0x66, 0x8C, 0xE0, 0xC3, 0x66, 0x8C, 0xE8, 0xC3, 0x0F, 0x00, 0xC8, 0xC3, 0x0F, 0x00, 0xC0, 0xC3};
+static const UCHAR g_selectors[] = {0x66, 0x8C, 0xC8, 0xC3, 0x66, 0x8C, 0xD0, 0xC3, 0x66, 0x8C, 0xD8,
+                                    0xC3, 0x66, 0x8C, 0xC0, 0xC3, 0x66, 0x8C, 0xE0, 0xC3, 0x66, 0x8C,
+                                    0xE8, 0xC3, 0x0F, 0x00, 0xC8, 0xC3, 0x0F, 0x00, 0xC0, 0xC3};
+
 // The launch. The guest is this very code: it goes on at "resumed", on the stack it is launched from, and returns 0
 // to its caller as the guest. Where the launch is refused it returns 1.
 // push rbx, rbp, rsi, rdi, r12, r13, r14, r15; pushfq; mov eax, 0x681C; vmwrite rax, rsp; lea rdx, [resumed];
 // mov eax, 0x681E; vmwrite rax, rdx; vmlaunch; popfq; mov eax, 1; jmp out; resumed: popfq; xor eax, eax;
 // out: pop r15, r14, r13, r12, rdi, rsi, rbp, rbx; ret
-static const UCHAR g_launch[] = {0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x9C, 0xB8, 0x1C, 0x68,
-                                 0x00, 0x00, 0x0F, 0x79, 0xC4, 0x48, 0x8D, 0x15, 0x13, 0x00, 0x00, 0x00, 0xB8, 0x1E, 0x68, 0x00,
-                                 0x00, 0x0F, 0x79, 0xC2, 0x0F, 0x01, 0xC2, 0x9D, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xEB, 0x03, 0x9D,
-                                 0x31, 0xC0, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D, 0x5B, 0xC3};
+static const UCHAR g_launch[] = {0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x9C,
+                                 0xB8, 0x1C, 0x68, 0x00, 0x00, 0x0F, 0x79, 0xC4, 0x48, 0x8D, 0x15, 0x13, 0x00,
+                                 0x00, 0x00, 0xB8, 0x1E, 0x68, 0x00, 0x00, 0x0F, 0x79, 0xC2, 0x0F, 0x01, 0xC2,
+                                 0x9D, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xEB, 0x03, 0x9D, 0x31, 0xC0, 0x41, 0x5F,
+                                 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D, 0x5B, 0xC3};
+
 // Where the processor comes out of the guest. The guest's registers go on the hypervisor's stack and the handler
 // gets them - the general ones, and the six of XMM that a function may use without putting them back; then the guest
 // is entered again, or - the handler has left VMX operation - what was the guest goes on as itself, with its stack
@@ -186,14 +191,18 @@ static const UCHAR g_launch[] = {0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55,
 // xmm5; mov rax, handler; call rax; movaps xmm0 ... xmm5, [rsp + 0x20 ...]; add rsp, 0x88; test al, al; pop r15 ...
 // r8, rdi, rsi, rbp, rbx, rdx, rcx, rax; jnz leave; vmresume; jmp $; leave: mov rsp, rcx; push r8; popfq; jmp rdx
 static const UCHAR g_exit[] = {
-    0x50, 0x51, 0x52, 0x53, 0x55, 0x56, 0x57, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41,
-    0x57, 0x48, 0x89, 0xE1, 0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00, 0x0F, 0x29, 0x44, 0x24, 0x20, 0x0F, 0x29, 0x4C, 0x24, 0x30, 0x0F,
-    0x29, 0x54, 0x24, 0x40, 0x0F, 0x29, 0x5C, 0x24, 0x50, 0x0F, 0x29, 0x64, 0x24, 0x60, 0x0F, 0x29, 0x6C, 0x24, 0x70, 0x48, 0xB8, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xD0, 0x0F, 0x28, 0x44, 0x24, 0x20, 0x0F, 0x28, 0x4C, 0x24, 0x30, 0x0F, 0x28, 0x54,
-    0x24, 0x40, 0x0F, 0x28, 0x5C, 0x24, 0x50, 0x0F, 0x28, 0x64, 0x24, 0x60, 0x0F, 0x28, 0x6C, 0x24, 0x70, 0x48, 0x81, 0xC4, 0x88, 0x00,
-    0x00, 0x00, 0x84, 0xC0, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5F, 0x5E,
-    0x5D, 0x5B, 0x5A, 0x59, 0x58, 0x75, 0x05, 0x0F, 0x01, 0xC3, 0xEB, 0xFE, 0x48, 0x89, 0xCC, 0x41, 0x50, 0x9D, 0xFF, 0xE2};
+    0x50, 0x51, 0x52, 0x53, 0x55, 0x56, 0x57, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, 0x41, 0x54, 0x41, 0x55,
+    0x41, 0x56, 0x41, 0x57, 0x48, 0x89, 0xE1, 0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00, 0x0F, 0x29, 0x44, 0x24, 0x20,
+    0x0F, 0x29, 0x4C, 0x24, 0x30, 0x0F, 0x29, 0x54, 0x24, 0x40, 0x0F, 0x29, 0x5C, 0x24, 0x50, 0x0F, 0x29, 0x64, 0x24,
+    0x60, 0x0F, 0x29, 0x6C, 0x24, 0x70, 0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xD0, 0x0F,
+    0x28, 0x44, 0x24, 0x20, 0x0F, 0x28, 0x4C, 0x24, 0x30, 0x0F, 0x28, 0x54, 0x24, 0x40, 0x0F, 0x28, 0x5C, 0x24, 0x50,
+    0x0F, 0x28, 0x64, 0x24, 0x60, 0x0F, 0x28, 0x6C, 0x24, 0x70, 0x48, 0x81, 0xC4, 0x88, 0x00, 0x00, 0x00, 0x84, 0xC0,
+    0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5F, 0x5E, 0x5D,
+    0x5B, 0x5A, 0x59, 0x58, 0x75, 0x05, 0x0F, 0x01, 0xC3, 0xEB, 0xFE, 0x48, 0x89, 0xCC, 0x41, 0x50, 0x9D, 0xFF, 0xE2
+};
+
 #define EXIT_HANDLER_OFFSET 0x41
+
 // vmcall; ret - and invept rcx, [rdx]; ret
 static const UCHAR g_call[] = {0x0F, 0x01, 0xC1, 0xC3};
 static const UCHAR g_flush[] = {0x66, 0x0F, 0x38, 0x80, 0x0A, 0xC3};
@@ -217,6 +226,7 @@ static struct
     ULONG Processors;
     UCHAR Launched[MAXIMUM_PROCESSORS];
     UCHAR CanStep;
+
     // Read by the exit handler in the middle of the writes it is set around.
     volatile UCHAR Watching;
     SOGEN_HYPERVISOR State;
@@ -236,6 +246,7 @@ static ULONG64 field(const ULONG64 encoding)
 {
     ULONG64 value = 0;
     __vmx_vmread(encoding, &value);
+
     return value;
 }
 
@@ -263,6 +274,7 @@ static void describe(const ULONG64 descriptors, const USHORT segment, ULONG64* b
     *base = 0;
     *limit = 0;
     *access = 0x10000;
+
     if ((segment & ~7) == 0 || (segment & 4) != 0)
     {
         return;
@@ -270,11 +282,14 @@ static void describe(const ULONG64 descriptors, const USHORT segment, ULONG64* b
 
     const UCHAR* entry = (const UCHAR*)(descriptors + (segment & ~7));
     const ULONG raw = entry[0] | ((ULONG)entry[1] << 8) | ((ULONG)(entry[6] & 0xF) << 16);
+
     *base = entry[2] | ((ULONG64)entry[3] << 8) | ((ULONG64)entry[4] << 16) | ((ULONG64)entry[7] << 24);
+
     if ((entry[5] & 0x10) == 0)
     {
         *base |= (ULONG64) * (const ULONG*)(entry + 8) << 32;
     }
+
     *limit = (entry[6] & 0x80) != 0 ? (raw << 12) | 0xFFF : raw;
     *access = entry[5] | ((ULONG)(entry[6] & 0xF0) << 8);
 }
@@ -282,6 +297,7 @@ static void describe(const ULONG64 descriptors, const USHORT segment, ULONG64* b
 static void inject(const ULONG interruption, const BOOLEAN with_error_code)
 {
     __vmx_vmwrite(FIELD_ENTRY_INTERRUPTION, interruption);
+
     if (with_error_code)
     {
         __vmx_vmwrite(FIELD_ENTRY_ERROR_CODE, 0);
@@ -293,12 +309,14 @@ static UCHAR on_exit(ULONG64* registers)
 {
     const ULONG reason = (ULONG)field(FIELD_EXIT_REASON) & 0xFFFF;
     const ULONG64 next = field(FIELD_GUEST_RIP) + field(FIELD_EXIT_INSTRUCTION_LENGTH);
+
     ++g.State.Exits;
 
     switch (reason)
     {
     case REASON_CPUID: {
         int answer[4] = {0, 0, 0, 0};
+
         if ((ULONG)registers[RAX] == SOGEN_HYPERVISOR_LEAF)
         {
             answer[0] = (int)SOGEN_HYPERVISOR_SIGNATURE;
@@ -307,13 +325,16 @@ static UCHAR on_exit(ULONG64* registers)
         {
             __cpuidex(answer, (int)registers[RAX], (int)registers[RCX]);
         }
+
         registers[RAX] = (ULONG)answer[0];
         registers[RBX] = (ULONG)answer[1];
         registers[RCX] = (ULONG)answer[2];
         registers[RDX] = (ULONG)answer[3];
+
         ++g.State.CpuidExits;
         break;
     }
+
     case REASON_VMCALL:
         if (registers[RCX] == CALL_STOP)
         {
@@ -326,14 +347,18 @@ static UCHAR on_exit(ULONG64* registers)
             table.Base = field(FIELD_GUEST_IDTR_BASE);
             table.Limit = (USHORT)field(FIELD_GUEST_IDTR_LIMIT);
             __lidt(&table);
+
             registers[RCX] = field(FIELD_GUEST_RSP);
             registers[RDX] = next;
             registers[R8] = field(FIELD_GUEST_RFLAGS);
             registers[RAX] = 0;
+
             __vmx_off();
             __writecr4(__readcr4() & ~0x2000ULL);
+
             return 1;
         }
+
         if (registers[RCX] == CALL_FLUSH)
         {
             ULONG64 descriptor[2] = {g.TablesPointer, 0};
@@ -341,13 +366,18 @@ static UCHAR on_exit(ULONG64* registers)
             registers[RAX] = 0;
             break;
         }
+
         inject(0x80000306, 0);
+
         return 0;
+
     case REASON_EPT_VIOLATION: {
         const ULONG64 address = field(FIELD_GUEST_PHYSICAL);
+
         if ((address & ~(PAGE - 1)) == physical(PAGE_PROTECTED))
         {
             ULONG64 descriptor[2] = {g.TablesPointer, 0};
+
             if (g.Watching)
             {
                 __vmx_vmwrite(FIELD_PROCESSOR, field(FIELD_PROCESSOR) | MONITOR_TRAP_FLAG);
@@ -360,6 +390,7 @@ static UCHAR on_exit(ULONG64* registers)
                 g.State.ViolationQualification = field(FIELD_EXIT_QUALIFICATION);
                 ++g.State.PageExits;
             }
+
             ((ULONG64*)page(PAGE_EPT_TABLE))[(address >> 12) & 511] |= 2;
             ((void (*)(ULONG64, ULONG64*))(g.Code + CODE_FLUSH))(1, descriptor);
         }
@@ -367,27 +398,35 @@ static UCHAR on_exit(ULONG64* registers)
         {
             g.State.Unexpected = (ULONG64)reason + 1;
         }
+
         return 0;
     }
+
     case REASON_MONITOR_TRAP: {
         // The instruction that was let through has run, or something else took its place: the right is taken back.
         ULONG64 descriptor[2] = {g.TablesPointer, 0};
+
         __vmx_vmwrite(FIELD_PROCESSOR, field(FIELD_PROCESSOR) & ~(ULONG64)MONITOR_TRAP_FLAG);
         ((ULONG64*)page(PAGE_EPT_TABLE))[(physical(PAGE_PROTECTED) >> 12) & 511] &= ~2ULL;
         ((void (*)(ULONG64, ULONG64*))(g.Code + CODE_FLUSH))(1, descriptor);
         ++g.State.WatchSteps;
+
         return 0;
     }
+
     case REASON_XSETBV:
         _xsetbv((ULONG)registers[RCX], (registers[RDX] << 32) | (ULONG)registers[RAX]);
         break;
+
     case REASON_INVD:
         break;
+
     case REASON_RDMSR:
     case REASON_WRMSR:
         // With a map that asks for none of them, these are registers the processor does not have.
         inject(0x80000B0D, 1);
         return 0;
+
     default:
         if ((reason >= REASON_VMCALL && reason <= REASON_VMXON) || reason == REASON_INVEPT || reason == REASON_INVVPID)
         {
@@ -395,14 +434,17 @@ static UCHAR on_exit(ULONG64* registers)
             inject(0x80000306, 0);
             return 0;
         }
+
         if (g.State.Unexpected == 0)
         {
             g.State.Unexpected = (ULONG64)reason + 1;
         }
+
         break;
     }
 
     __vmx_vmwrite(FIELD_GUEST_RIP, next);
+
     return 0;
 }
 
@@ -419,12 +461,14 @@ static void build_tables(void)
     const ULONG64 target = physical(PAGE_PROTECTED);
 
     top[0] = physical(PAGE_EPT_POINTERS) | everything;
+
     for (ULONG64 i = 0; i < 512; ++i)
     {
         pointers[i] = (i << 30) | 0x80 | memory | everything;
         directory[i] = (target & ~0x3FFFFFFFULL) | (i << 21) | 0x80 | memory | everything;
         table[i] = (target & ~0x1FFFFFULL) | (i << 12) | memory | everything;
     }
+
     pointers[(target >> 30) & 511] = physical(PAGE_EPT_DIRECTORY) | everything;
     directory[(target >> 21) & 511] = physical(PAGE_EPT_TABLE) | everything;
     g.TablesPointer = physical(PAGE_EPT_TOP) | (3 << 3) | 6;
@@ -438,40 +482,52 @@ static BOOLEAN prepare(void)
     }
 
     g.Processors = KeQueryActiveProcessorCount(0);
+
     if (g.Processors > MAXIMUM_PROCESSORS)
     {
         g.Processors = MAXIMUM_PROCESSORS;
     }
-    g.Pages =
-        (UCHAR*)MmAllocateContiguousMemorySpecifyCache((SHARED_PAGES + g.Processors * PROCESSOR_PAGES) * PAGE, 0, 0x7FFFFFFFFFLL, 0, 1);
+
+    g.Pages = (UCHAR*)MmAllocateContiguousMemorySpecifyCache(
+        (SHARED_PAGES + g.Processors * PROCESSOR_PAGES) * PAGE, 0, 0x7FFFFFFFFFLL, 0, 1
+    );
+
     g.Code = (UCHAR*)ExAllocatePoolWithTag(0, CODE_SIZE, TAG);
+
     if (g.Pages == 0 || g.Code == 0)
     {
         return 0;
     }
+
     g.Physical = (ULONG64)MmGetPhysicalAddress(g.Pages);
 
     for (ULONG i = 0; i < sizeof(g_selectors); ++i)
     {
         g.Code[CODE_SELECTORS + i] = g_selectors[i];
     }
+
     for (ULONG i = 0; i < sizeof(g_launch); ++i)
     {
         g.Code[CODE_LAUNCH + i] = g_launch[i];
     }
+
     for (ULONG i = 0; i < sizeof(g_exit); ++i)
     {
         g.Code[CODE_EXIT + i] = g_exit[i];
     }
+
     *(ULONG64*)(g.Code + CODE_EXIT + EXIT_HANDLER_OFFSET) = (ULONG64)on_exit;
+
     for (ULONG i = 0; i < sizeof(g_call); ++i)
     {
         g.Code[CODE_CALL + i] = g_call[i];
     }
+
     for (ULONG i = 0; i < sizeof(g_flush); ++i)
     {
         g.Code[CODE_FLUSH + i] = g_flush[i];
     }
+
     return 1;
 }
 
@@ -481,12 +537,15 @@ static void fill_structure(const ULONG processor)
 {
     TABLE_REGISTER descriptors;
     TABLE_REGISTER interrupts;
+
     _sgdt(&descriptors);
     __sidt(&interrupts);
+
     const BOOLEAN real = (__readmsr(0x480) >> 55) & 1;
     __vmx_vmwrite(FIELD_PIN, controls(0, real ? 0x48D : 0x481));
     __vmx_vmwrite(FIELD_PROCESSOR, controls((1U << 28) | (1U << 31), real ? 0x48E : 0x482));
     g.CanStep = (controls(MONITOR_TRAP_FLAG, real ? 0x48E : 0x482) & MONITOR_TRAP_FLAG) != 0;
+
     __vmx_vmwrite(FIELD_PROCESSOR_2, controls((1U << 1) | (1U << 3) | (1U << 5), 0x48B));
     __vmx_vmwrite(FIELD_EXIT_CONTROLS, controls(1U << 9, real ? 0x48F : 0x483));
     __vmx_vmwrite(FIELD_ENTRY_CONTROLS, controls(1U << 9, real ? 0x490 : 0x484));
@@ -498,34 +557,42 @@ static void fill_structure(const ULONG processor)
     // ES, CS, SS, DS, FS, GS, the local descriptor table and the task, as the fields are numbered.
     static const UCHAR order[8] = {3, 0, 1, 2, 4, 5, 7, 6};
     ULONG64 task_base = 0;
+
     for (ULONG i = 0; i < 8; ++i)
     {
         const USHORT segment = selector(order[i]);
         ULONG64 base = 0;
         ULONG limit = 0;
         ULONG access = 0;
+
         describe(descriptors.Base, segment, &base, &limit, &access);
+
         if (i == 4)
         {
             base = __readmsr(0xC0000100);
         }
+
         if (i == 5)
         {
             base = __readmsr(0xC0000101);
         }
+
         if (i == 7)
         {
             task_base = base;
         }
+
         __vmx_vmwrite(FIELD_GUEST_SELECTOR + i * 2, segment);
         __vmx_vmwrite(FIELD_GUEST_BASE + i * 2, base);
         __vmx_vmwrite(FIELD_GUEST_LIMIT + i * 2, limit);
         __vmx_vmwrite(FIELD_GUEST_ACCESS + i * 2, access);
+
         if (i != 6)
         {
             __vmx_vmwrite(FIELD_HOST_SELECTOR + (i == 7 ? 6 : i) * 2, segment & 0xF8);
         }
     }
+
     __vmx_vmwrite(FIELD_HOST_TR_BASE, task_base);
     __vmx_vmwrite(FIELD_HOST_FS_BASE, __readmsr(0xC0000100));
     __vmx_vmwrite(FIELD_HOST_GS_BASE, __readmsr(0xC0000101));
@@ -563,6 +630,7 @@ static ULONG signature(void)
 {
     int answer[4] = {0, 0, 0, 0};
     __cpuid(answer, (int)SOGEN_HYPERVISOR_LEAF);
+
     return (ULONG)answer[0];
 }
 
@@ -571,39 +639,48 @@ static ULONG signature(void)
 static ULONG start_here(const ULONG processor)
 {
     const ULONG revision = (ULONG)__readmsr(0x480) & 0x7FFFFFFF;
+
     for (ULONG64 i = 0; i < 2 * PAGE; ++i)
     {
         page(of_processor(processor, PAGE_VMXON))[i] = 0;
     }
+
     *(ULONG*)page(of_processor(processor, PAGE_VMXON)) = revision;
     *(ULONG*)page(of_processor(processor, PAGE_STRUCTURE)) = revision;
+
     ULONG64 region = physical(of_processor(processor, PAGE_VMXON));
     ULONG64 structure = physical(of_processor(processor, PAGE_STRUCTURE));
 
     __writecr4(__readcr4() | 0x2000);
+
     if (__vmx_on(&region) != 0)
     {
         __writecr4(__readcr4() & ~0x2000ULL);
         return 0;
     }
+
     if (__vmx_vmclear(&structure) != 0 || __vmx_vmptrld(&structure) != 0)
     {
         __vmx_off();
         __writecr4(__readcr4() & ~0x2000ULL);
+
         return 0;
     }
 
     fill_structure(processor);
+
     if (((ULONG64 (*)(void))(g.Code + CODE_LAUNCH))() != 0)
     {
         g.State.InstructionError = (ULONG)field(FIELD_INSTRUCTION_ERROR);
         __vmx_off();
         __writecr4(__readcr4() & ~0x2000ULL);
+
         return 1;
     }
 
     // From here on this is the guest.
     g.Launched[processor] = 1;
+
     return 2;
 }
 
@@ -612,6 +689,7 @@ static void start(void)
     int features[4] = {0, 0, 0, 0};
     __cpuid(features, 1);
     g.State.Present = (features[2] & 0x20) != 0;
+
     if (!g.State.Present || g.State.Launched || !prepare())
     {
         return;
@@ -623,7 +701,9 @@ static void start(void)
     {
         __writemsr(0x3A, __readmsr(0x3A) | 5);
     }
+
     g.State.Allowed = (__readmsr(0x3A) & 5) == 5;
+
     if (!g.State.Allowed)
     {
         return;
@@ -633,20 +713,24 @@ static void start(void)
     {
         g.Pages[i] = 0;
     }
+
     build_tables();
 
     // One processor after the other: the thread binds itself to each in turn and takes the one it is on.
     g.State.Processors = g.Processors;
     g.State.Entered = 0;
     g.State.Launched = 0;
+
     for (ULONG processor = 0; processor < g.Processors; ++processor)
     {
         const ULONG64 previous = KeSetSystemAffinityThreadEx(1ULL << processor);
         const ULONG reached = start_here(processor);
+
         g.State.Entered += reached >= 1;
         g.State.Launched += reached == 2;
         KeRevertToUserAffinityThreadEx(previous);
     }
+
     g.State.Stopped = 0;
     g.State.Signature = signature();
 }
@@ -662,6 +746,7 @@ static void protect(void)
 
     volatile ULONG64* target = (volatile ULONG64*)(page(PAGE_PROTECTED) + 0x128);
     const ULONG64 call = (ULONG64)(g.Code + CODE_CALL);
+
     g.State.PagePhysical = physical(PAGE_PROTECTED);
     ((ULONG64*)page(PAGE_EPT_TABLE))[(physical(PAGE_PROTECTED) >> 12) & 511] &= ~2ULL;
     ((ULONG64 (*)(ULONG64))call)(CALL_FLUSH);
@@ -671,6 +756,7 @@ static void protect(void)
     // Another frame under the same page: the guest reads what that frame holds, at the address it always used.
     ULONG64* entry = &((ULONG64*)page(PAGE_EPT_TABLE))[(physical(PAGE_PROTECTED) >> 12) & 511];
     const ULONG64 own = *entry;
+
     *(volatile ULONG64*)(page(PAGE_OTHER) + 0x128) = 0x5EC0DF4A3E0F0E11ULL;
     *entry = (own & 0xFFF) | physical(PAGE_OTHER);
     ((ULONG64 (*)(ULONG64))call)(CALL_FLUSH);
@@ -706,11 +792,13 @@ static void stop(void)
         if (g.Launched[processor])
         {
             const ULONG64 previous = KeSetSystemAffinityThreadEx(1ULL << processor);
+
             ((ULONG64 (*)(ULONG64))(g.Code + CODE_CALL))(CALL_STOP);
             g.Launched[processor] = 0;
             KeRevertToUserAffinityThreadEx(previous);
         }
     }
+
     g.State.Launched = 0;
     g.State.Entered = 0;
     g.State.Stopped = 1;
@@ -720,11 +808,13 @@ static void stop(void)
 void sogen_hypervisor_unload(void)
 {
     stop();
+
     if (g.Pages != 0)
     {
         MmFreeContiguousMemory(g.Pages);
         g.Pages = 0;
     }
+
     if (g.Code != 0)
     {
         ExFreePoolWithTag(g.Code, TAG);
@@ -739,16 +829,20 @@ NTSTATUS sogen_hypervisor(const ULONG command, SOGEN_HYPERVISOR* result)
     case SOGEN_HYPERVISOR_START:
         start();
         break;
+
     case SOGEN_HYPERVISOR_PROTECT:
         protect();
         break;
+
     case SOGEN_HYPERVISOR_STOP:
         stop();
         break;
+
     default:
         break;
     }
 
     *result = g.State;
+
     return STATUS_SUCCESS;
 }

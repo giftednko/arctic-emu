@@ -21,6 +21,7 @@ namespace sogen
         unique_fd(const unique_fd&) = delete;
         unique_fd& operator=(const unique_fd&) = delete;
         unique_fd(unique_fd&& other) noexcept;
+
         unique_fd& operator=(unique_fd&& other) noexcept;
 
         int get() const
@@ -61,8 +62,9 @@ namespace sogen
         int64_t position_{};
     };
 
-    // Opening a document through Android's ContentResolver takes milliseconds, so the most recently used descriptors stay
-    // open. Only regular files are accepted: some document providers hand out pipes, which cannot be read by offset.
+    // Opening a document through Android's ContentResolver takes milliseconds, so the most recently used descriptors
+    // stay open. Only regular files are accepted: some document providers hand out pipes, which cannot be read by
+    // offset.
     class descriptor_document_source final : public document_source
     {
       public:

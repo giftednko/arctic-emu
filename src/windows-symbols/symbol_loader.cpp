@@ -9,16 +9,21 @@ namespace sogen::symbols
 {
     namespace
     {
-        bool should_load_symbols_for_module(const windows_emulator& win_emu, const mapped_module& mod, const symbol_options& options,
-                                            const bool for_callers)
+        bool should_load_symbols_for_module(
+            const windows_emulator& win_emu,
+            const mapped_module& mod,
+            const symbol_options& options,
+            const bool for_callers
+        )
         {
             if (for_callers)
             {
                 return options.use_for_callers();
             }
 
-            return options.use_for_trace() &&
-                   (options.verbose_logging || win_emu.mod_manager.executable == &mod || options.interesting_modules.contains(mod.name));
+            return options.use_for_trace()
+                && (options.verbose_logging || win_emu.mod_manager.executable == &mod
+                    || options.interesting_modules.contains(mod.name));
         }
 
         void merge_symbols(mapped_module& mod, const loaded_symbols& symbols)
@@ -40,16 +45,20 @@ namespace sogen::symbols
             this->pdb_ = std::make_unique<pdb_symbol_source>(win_emu, this->options_.pdb);
             this->pdb_->on_event = std::as_const(this->on_event_);
         }
+
         if (!this->options_.maps.empty())
         {
             this->map_ = std::make_unique<map_symbol_source>(win_emu, this->options_.maps);
             this->map_->on_event = std::as_const(this->on_event_);
         }
 
-        this->module_load_callback_ =
-            this->win_emu_->callbacks.on_module_load.add([this](mapped_module& mod) { this->load_for_module(mod, false); });
-        this->module_unload_callback_ =
-            this->win_emu_->callbacks.on_module_unload.add([this](mapped_module& mod) { this->attempted_modules_.erase(mod.image_base); });
+        this->module_load_callback_ = this->win_emu_->callbacks.on_module_load.add([this](mapped_module& mod) {
+            this->load_for_module(mod, false);
+        });
+
+        this->module_unload_callback_ = this->win_emu_->callbacks.on_module_unload.add([this](mapped_module& mod) {
+            this->attempted_modules_.erase(mod.image_base);
+        });
 
         this->load_existing_modules();
     }
@@ -60,6 +69,7 @@ namespace sogen::symbols
         {
             this->win_emu_->callbacks.on_module_load.remove(this->module_load_callback_);
         }
+
         if (this->win_emu_ && this->module_unload_callback_)
         {
             this->win_emu_->callbacks.on_module_unload.remove(this->module_unload_callback_);
@@ -87,8 +97,9 @@ namespace sogen::symbols
         }
 
         auto* mod = this->win_emu_->mod_manager.executable && this->win_emu_->mod_manager.executable->contains(address)
-                        ? this->win_emu_->mod_manager.executable
-                        : this->win_emu_->mod_manager.find_by_address(address);
+            ? this->win_emu_->mod_manager.executable
+            : this->win_emu_->mod_manager.find_by_address(address);
+
         if (mod)
         {
             this->load_for_module(*mod, true);
@@ -102,8 +113,8 @@ namespace sogen::symbols
             return;
         }
 
-        if (!should_load_symbols_for_module(*this->win_emu_, mod, this->options_, for_callers) ||
-            !this->attempted_modules_.insert(mod.image_base).second)
+        if (!should_load_symbols_for_module(*this->win_emu_, mod, this->options_, for_callers)
+            || !this->attempted_modules_.insert(mod.image_base).second)
         {
             return;
         }
@@ -116,14 +127,17 @@ namespace sogen::symbols
             }
             catch (const std::exception& e)
             {
-                this->on_event_(map_load_event{
-                    .status = map_load_status::failed,
-                    .module = mod.name,
-                    .path = {},
-                    .error = std::string{e.what()},
-                });
+                this->on_event_(
+                    map_load_event{
+                        .status = map_load_status::failed,
+                        .module = mod.name,
+                        .path = {},
+                        .error = std::string{e.what()},
+                    }
+                );
             }
         }
+
         if (this->pdb_)
         {
             try
@@ -132,13 +146,15 @@ namespace sogen::symbols
             }
             catch (const std::exception& e)
             {
-                this->on_event_(pdb_load_event{
-                    .status = pdb_load_status::source_failed,
-                    .module = mod.name,
-                    .path = {},
-                    .origin = {},
-                    .error = std::string{e.what()},
-                });
+                this->on_event_(
+                    pdb_load_event{
+                        .status = pdb_load_status::source_failed,
+                        .module = mod.name,
+                        .path = {},
+                        .origin = {},
+                        .error = std::string{e.what()},
+                    }
+                );
             }
         }
 

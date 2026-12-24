@@ -37,9 +37,11 @@ Future<Object> sendJsonValue(
 }) async {
   final (status, bytes) = await sendBounded(service, client, request, maxBytes: maxBytes);
   final body = _decode(bytes);
+
   if (status != HttpStatus.ok) {
     throw onError(status, body is Map<String, Object?> ? body : null);
   }
+
   if (body == null) {
     throw service.error('${service.name} sent an answer Sogen does not understand.');
   }
@@ -55,9 +57,11 @@ Future<Map<String, Object?>> sendJson(
   required StoreException Function(int status, Map<String, Object?>? body) onError,
 }) async {
   final body = await sendJsonValue(service, client, request, onError: onError);
+
   if (body is! Map<String, Object?>) {
     throw service.error('${service.name} sent an answer Sogen does not understand.');
   }
+
   return body;
 }
 
@@ -77,6 +81,7 @@ Future<(int, Uint8List)> sendBounded(
     maxBytes: maxBytes,
     timeout: timeout,
   );
+
   return (status, body);
 }
 
@@ -89,18 +94,22 @@ Future<(int, Uint8List, Map<String, String>)> sendBoundedWithHeaders(
   Duration timeout = _timeout,
 }) async {
   final elapsed = Stopwatch()..start();
+
   try {
     final response = await client.send(request).timeout(timeout);
     final body = BytesBuilder(copy: false);
     final received = Completer<Uint8List>();
     late final StreamSubscription<List<int>> subscription;
+
     subscription = response.stream.listen(
       (chunk) {
         if (chunk.length > maxBytes - body.length) {
           unawaited(subscription.cancel());
           received.completeError(service.error('${service.name} sent an answer that is too large.'));
+
           return;
         }
+
         body.add(chunk);
       },
       onError: received.completeError,
@@ -145,17 +154,20 @@ Uint8List decodeBounded(
 }) {
   final decoded = _BoundedBytes(service, maxBytes);
   final sink = codec.decoder.startChunkedConversion(ByteConversionSink.from(decoded));
+
   try {
     for (var offset = 0; offset < encoded.length; offset += 64 * 1024) {
       final end = offset + 64 * 1024 < encoded.length ? offset + 64 * 1024 : encoded.length;
       sink.add(encoded.sublist(offset, end));
     }
+
     sink.close();
   } on StoreException {
     rethrow;
   } on Exception {
     throw service.error('${service.name} sent data Sogen does not understand.');
   }
+
   return decoded.bytes.takeBytes();
 }
 
@@ -173,6 +185,7 @@ class _BoundedBytes implements Sink<List<int>> {
     if (data.length > _maxBytes - bytes.length) {
       throw _service.error('${_service.name} sent data that is too large.');
     }
+
     bytes.add(data);
   }
 

@@ -28,9 +28,11 @@ namespace sogen::cpu_profile
     {
         uint32_t leaf{};
         uint32_t subleaf{};
+
         // The logical processor the thread runs on, and how many of them the machine has.
         uint32_t processor{};
         uint32_t processor_count{1};
+
         // Whether the machine runs under Hyper-V, as most Windows installations do. Bare metal otherwise.
         bool hypervisor{};
     };
@@ -39,8 +41,8 @@ namespace sogen::cpu_profile
 
     // A model-specific register (RDMSR and WRMSR in ring 0) as the processor has it. The instruction translator keeps
     // the ones that belong to its processor state: the registers of the system call instructions, the segment bases,
-    // the memory types and the machine checks. An index the processor does not have faults with #GP(0), on a read and on
-    // a write, as do a read of a register that can only be written and a write of one that can only be read.
+    // the memory types and the machine checks. An index the processor does not have faults with #GP(0), on a read and
+    // on a write, as do a read of a register that can only be written and a write of one that can only be read.
     enum class msr_kind : uint8_t
     {
         absent,
@@ -57,8 +59,10 @@ namespace sogen::cpu_profile
     {
         uint32_t index{};
         uint32_t processor{};
+
         // The time stamp counter, which some of the registers count with.
         uint64_t timestamp_counter{};
+
         // Whether the machine runs under Hyper-V, whose partition has the synthetic registers of the hypervisor and
         // not the ones of the virtual machine extensions.
         bool hypervisor{};
@@ -92,18 +96,22 @@ namespace sogen::cpu_profile
         uint8_t associativity{};
         uint16_t line_size{};
         uint32_t size{};
+
         // PROCESSOR_CACHE_TYPE: unified, instruction or data
         uint8_t type{};
+
         // One for the whole package instead of one per core.
         bool shared{};
     };
 
-    constexpr std::array<cache_description, 4> caches{{
-        {.level = 1, .associativity = 8, .line_size = 64, .size = 32 * 1024, .type = 2, .shared = false},
-        {.level = 1, .associativity = 8, .line_size = 64, .size = 32 * 1024, .type = 1, .shared = false},
-        {.level = 2, .associativity = 4, .line_size = 64, .size = 256 * 1024, .type = 0, .shared = false},
-        {.level = 3, .associativity = 16, .line_size = 64, .size = 4 * 1024 * 1024, .type = 0, .shared = true},
-    }};
+    constexpr std::array<cache_description, 4> caches{
+        {
+            {.level = 1, .associativity = 8, .line_size = 64, .size = 32 * 1024, .type = 2, .shared = false},
+            {.level = 1, .associativity = 8, .line_size = 64, .size = 32 * 1024, .type = 1, .shared = false},
+            {.level = 2, .associativity = 4, .line_size = 64, .size = 256 * 1024, .type = 0, .shared = false},
+            {.level = 3, .associativity = 16, .line_size = 64, .size = 4 * 1024 * 1024, .type = 0, .shared = true},
+        },
+    };
 
     // Family, and model and stepping, as SYSTEM_INFO has them (wProcessorLevel and wProcessorRevision).
     constexpr uint16_t processor_level = 6;
@@ -136,8 +144,10 @@ namespace sogen::cpu_profile
     constexpr uint32_t msr_cstar = 0xC0000083;
     constexpr uint32_t msr_syscall_mask = 0xC0000084;
     constexpr uint64_t extended_features = 0xD01;
+
     // Ring 0 code at selector 0x10 on the way in, ring 3 code from 0x23 on the way out.
     constexpr uint64_t syscall_selectors = 0x0023001000000000ULL;
+
     // What a system call clears in RFLAGS: trap, interrupt, direction and alignment check.
     constexpr uint64_t syscall_flag_mask = 0x4700;
 

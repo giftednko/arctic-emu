@@ -44,6 +44,7 @@ namespace sogen
                 {
                     this->input_closed_ = false;
                 }
+
                 if (!this->input_.empty() || this->input_closed_)
                 {
                     return;
@@ -58,6 +59,7 @@ namespace sogen
                 {
                     std::array<uint8_t, 256> buffer{};
                     const auto bytes_read = ::read(STDIN_FILENO, buffer.data(), buffer.size());
+
                     if (bytes_read > 0)
                     {
                         this->input_.insert(this->input_.end(), buffer.begin(), buffer.begin() + bytes_read);
@@ -72,6 +74,7 @@ namespace sogen
                         {
                             this->input_closed_ = true;
                         }
+
                         return;
                     }
 
@@ -87,14 +90,17 @@ namespace sogen
             {
                 pollfd descriptor{.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
                 int result{};
+
                 do
                 {
                     result = poll(&descriptor, 1, timeout_ms);
                 } while (result < 0 && errno == EINTR);
+
                 if (result < 0 || (descriptor.revents & (POLLNVAL | POLLERR)) != 0)
                 {
                     this->input_closed_ = true;
                 }
+
                 return result > 0 && (descriptor.revents & (POLLIN | POLLHUP)) != 0;
             }
 
@@ -111,6 +117,7 @@ namespace sogen
                 }
 
                 auto configured = original_terminal_;
+
                 if (!mode.line)
                 {
                     configured.c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
@@ -127,6 +134,7 @@ namespace sogen
 
                 configured.c_lflag = mode.echo ? configured.c_lflag | ECHO : configured.c_lflag & ~(ECHO | ECHONL);
                 configured.c_lflag = mode.processed ? configured.c_lflag | ISIG : configured.c_lflag & ~ISIG;
+
                 if (tcsetattr(STDIN_FILENO, TCSANOW, &configured) == 0)
                 {
                     terminal_modified_ = true;

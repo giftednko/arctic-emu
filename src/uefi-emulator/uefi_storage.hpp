@@ -9,8 +9,9 @@
 
 namespace sogen
 {
-    // The chipset's SATA controller in AHCI mode (Serial ATA AHCI 1.3.1): the registers behind its sixth base address register, and
-    // on each of its ports a drive or none. A command takes the time its data is on the link, and that of the drive.
+    // The chipset's SATA controller in AHCI mode (Serial ATA AHCI 1.3.1): the registers behind its sixth base address
+    // register, and on each of its ports a drive or none. A command takes the time its data is on the link, and that of
+    // the drive.
     class storage_controller : public uefi_device
     {
       public:
@@ -65,24 +66,47 @@ namespace sogen
             uint32_t command{};
             uint32_t task_file{uefi::ahci::no_task_file};
             uint32_t signature{uefi::ahci::no_signature};
+
             uint32_t link_status{};
             uint32_t link_control{};
             uint32_t link_error{};
+
             uint32_t active{};
             uint32_t issued{};
+
             // The slot that is looked at first for the next command.
             uint32_t next_slot{};
             std::vector<running_command> running{};
+
             // When the link has carried the data of all of them.
             uint64_t link_busy_until{};
 
             friend auto fields_of(uefi::archive::is<port> auto& value)
             {
-                auto& [halted, resetting, command_list, command_list_high, received, received_high, status, enable, command, task_file,
-                       signature, link_status, link_control, link_error, active, issued, next_slot, running, link_busy_until] = value;
-                return std::tie(halted, resetting, command_list, command_list_high, received, received_high, status, enable, command,
-                                task_file, signature, link_status, link_control, link_error, active, issued, next_slot, running,
-                                link_busy_until);
+                auto& [halted, resetting, command_list, command_list_high, received, received_high, status, enable, command, task_file, signature, link_status, link_control, link_error, active, issued, next_slot, running, link_busy_until] =
+                    value;
+
+                return std::tie(
+                    halted,
+                    resetting,
+                    command_list,
+                    command_list_high,
+                    received,
+                    received_high,
+                    status,
+                    enable,
+                    command,
+                    task_file,
+                    signature,
+                    link_status,
+                    link_control,
+                    link_error,
+                    active,
+                    issued,
+                    next_slot,
+                    running,
+                    link_busy_until
+                );
             }
         };
 
@@ -93,6 +117,7 @@ namespace sogen
             bool interrupts{};
             uint64_t address{};
             uint16_t count{};
+
             // The commands of the queue that are over, or the bytes the drive announces.
             uint32_t done{};
         };
@@ -121,6 +146,7 @@ namespace sogen
         void write_port_command(port& unit, uint32_t value);
         void control_link(size_t index, uint32_t value);
         void reset_port(size_t index);
+
         // Its list of commands is empty, and none is on its way.
         static void stop_commands(port& unit);
         static uint32_t status_of(const port& unit);

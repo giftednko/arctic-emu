@@ -41,17 +41,25 @@ namespace sogen
             static_assert(sizeof(ini_file_mapping64) == 0x20);
 
             template <typename Pointer>
-            bool loader_list_contains_image(const syscall_context& c, const uint64_t ldr_address, const uint64_t image_base)
+            bool loader_list_contains_image(
+                const syscall_context& c,
+                const uint64_t ldr_address,
+                const uint64_t image_base
+            )
             {
                 if (!ldr_address)
                 {
                     return false;
                 }
 
-                using ldr_data = std::conditional_t<sizeof(Pointer) == sizeof(uint32_t), PEB_LDR_DATA32, PEB_LDR_DATA64>;
+                using ldr_data =
+                    std::conditional_t<sizeof(Pointer) == sizeof(uint32_t), PEB_LDR_DATA32, PEB_LDR_DATA64>;
+
                 constexpr auto dll_base_offset = sizeof(Pointer) == sizeof(uint32_t) ? 0x18 : 0x30;
+
                 const auto list_head = ldr_address + offsetof(ldr_data, InLoadOrderModuleList);
                 Pointer current{};
+
                 if (!c.win_emu.memory.try_read_memory(list_head, &current, sizeof(current)))
                 {
                     return false;
@@ -65,7 +73,10 @@ namespace sogen
                     }
 
                     Pointer dll_base{};
-                    if (!c.win_emu.memory.try_read_memory(static_cast<uint64_t>(current) + dll_base_offset, &dll_base, sizeof(dll_base)))
+
+                    if (!c.win_emu.memory.try_read_memory(
+                            static_cast<uint64_t>(current) + dll_base_offset, &dll_base, sizeof(dll_base)
+                        ))
                     {
                         return false;
                     }
@@ -98,44 +109,65 @@ namespace sogen
                 }
 
                 const auto ldr = c.proc.peb64.read().Ldr;
+
                 return loader_list_contains_image<uint64_t>(c, ldr, module.image_base);
             }
 
-            NTSTATUS initialize_shared_section_base_static_server_data_mapping(const syscall_context& c,
-                                                                               const uint64_t shared_section_address,
-                                                                               const uint64_t shared_section_size, uint64_t& obj_address)
+            NTSTATUS initialize_shared_section_base_static_server_data_mapping(
+                const syscall_context& c,
+                const uint64_t shared_section_address,
+                const uint64_t shared_section_size,
+                uint64_t& obj_address
+            )
             {
                 // BaseStaticServerData starts after shared pointer table entries
-                const auto base_static_server_data_offset =
-                    align_up((k_base_static_server_data_table_index + 1) * sizeof(uint32_t), sizeof(uint64_t));
+                const auto base_static_server_data_offset = align_up(
+                    (k_base_static_server_data_table_index + 1) * sizeof(uint32_t), sizeof(uint64_t)
+                );
 
                 // Emulator-owned ini mapping object at the end
-                const auto ini_file_mapping_offset =
-                    align_up(shared_section_size - sizeof(ini_file_mapping64), alignof(ini_file_mapping64));
+                const auto ini_file_mapping_offset = align_up(
+                    shared_section_size - sizeof(ini_file_mapping64), alignof(ini_file_mapping64)
+                );
 
                 const auto has_room = [&](const uint64_t offset, const uint64_t size) {
                     return size <= shared_section_size && offset <= shared_section_size - size;
                 };
 
-                const bool table_index_has_room = has_room(sizeof(uint32_t) * k_base_static_server_data_table_index, sizeof(uint32_t));
-                const bool ini_mapping_has_room =
-                    has_room(base_static_server_data_offset + k_base_static_server_data_ini_file_mapping_offset, sizeof(uint64_t));
-                const bool bias_has_room =
-                    has_room(base_static_server_data_offset + k_base_static_server_data_bias_offset, sizeof(uint64_t));
-                const bool legacy_tz_id_has_room =
-                    has_room(base_static_server_data_offset + k_base_static_server_data_legacy_time_zone_id_offset, sizeof(uint32_t));
-                const bool win2019_tz_id_has_room =
-                    has_room(base_static_server_data_offset + k_base_static_server_data_win2019_time_zone_id_offset, sizeof(uint32_t));
+                const bool table_index_has_room = has_room(
+                    sizeof(uint32_t) * k_base_static_server_data_table_index, sizeof(uint32_t)
+                );
+
+                const bool ini_mapping_has_room = has_room(
+                    base_static_server_data_offset + k_base_static_server_data_ini_file_mapping_offset, sizeof(uint64_t)
+                );
+
+                const bool bias_has_room = has_room(
+                    base_static_server_data_offset + k_base_static_server_data_bias_offset, sizeof(uint64_t)
+                );
+
+                const bool legacy_tz_id_has_room = has_room(
+                    base_static_server_data_offset + k_base_static_server_data_legacy_time_zone_id_offset,
+                    sizeof(uint32_t)
+                );
+
+                const bool win2019_tz_id_has_room = has_room(
+                    base_static_server_data_offset + k_base_static_server_data_win2019_time_zone_id_offset,
+                    sizeof(uint32_t)
+                );
+
                 const bool ini_file_mapping_has_room = has_room(ini_file_mapping_offset, sizeof(ini_file_mapping64));
 
-                if (!table_index_has_room || !ini_mapping_has_room || !bias_has_room || !legacy_tz_id_has_room || !win2019_tz_id_has_room ||
-                    !ini_file_mapping_has_room)
+                if (!table_index_has_room || !ini_mapping_has_room || !bias_has_room || !legacy_tz_id_has_room
+                    || !win2019_tz_id_has_room || !ini_file_mapping_has_room)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
 
-                c.emu.write_memory<uint32_t>(shared_section_address + (sizeof(uint32_t) * k_base_static_server_data_table_index),
-                                             static_cast<uint32_t>(base_static_server_data_offset));
+                c.emu.write_memory<uint32_t>(
+                    shared_section_address + (sizeof(uint32_t) * k_base_static_server_data_table_index),
+                    static_cast<uint32_t>(base_static_server_data_offset)
+                );
 
                 // BaseStaticServerData (BASE_STATIC_SERVER_DATA)
                 obj_address = shared_section_address + base_static_server_data_offset;
@@ -143,11 +175,19 @@ namespace sogen
                 const auto ini_file_mapping_address = shared_section_address + ini_file_mapping_offset;
                 const auto ini_file_mapping_relative = ini_file_mapping_address - obj_address;
 
-                c.emu.write_memory<uint64_t>(obj_address + k_base_static_server_data_ini_file_mapping_offset, ini_file_mapping_relative);
+                c.emu.write_memory<uint64_t>(
+                    obj_address + k_base_static_server_data_ini_file_mapping_offset, ini_file_mapping_relative
+                );
+
                 c.emu.write_memory<uint64_t>(obj_address + k_base_static_server_data_bias_offset, 0);
 
-                c.emu.write_memory<uint32_t>(obj_address + k_base_static_server_data_legacy_time_zone_id_offset, k_time_zone_id_invalid);
-                c.emu.write_memory<uint32_t>(obj_address + k_base_static_server_data_win2019_time_zone_id_offset, k_time_zone_id_invalid);
+                c.emu.write_memory<uint32_t>(
+                    obj_address + k_base_static_server_data_legacy_time_zone_id_offset, k_time_zone_id_invalid
+                );
+
+                c.emu.write_memory<uint32_t>(
+                    obj_address + k_base_static_server_data_win2019_time_zone_id_offset, k_time_zone_id_invalid
+                );
 
                 const ini_file_mapping64 zero_ini_file_mapping{};
                 c.emu.write_memory(ini_file_mapping_address, &zero_ini_file_mapping, sizeof(zero_ini_file_mapping));
@@ -155,11 +195,15 @@ namespace sogen
                 return STATUS_SUCCESS;
             }
 
-            void initialize_shared_section_base_static_server_data_paths(const syscall_context& c, const uint64_t obj_address,
-                                                                         std::u16string_view windows_dir)
+            void initialize_shared_section_base_static_server_data_paths(
+                const syscall_context& c,
+                const uint64_t obj_address,
+                std::u16string_view windows_dir
+            )
             {
                 const auto windows_dir_size = windows_dir.size() * 2;
                 const emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> windir_obj{c.emu, obj_address};
+
                 windir_obj.access([&](UNICODE_STRING<EmulatorTraits<Emu64>>& ucs) {
                     const auto dir_address = kusd_mmio::address() + offsetof(KUSER_SHARED_DATA64, NtSystemRoot);
 
@@ -169,60 +213,78 @@ namespace sogen
                 });
 
                 std::u16string system32_path{windows_dir};
+
                 if (!system32_path.empty() && system32_path.back() != u'\\')
                 {
                     system32_path.push_back(u'\\');
                 }
+
                 system32_path += u"System32";
 
-                const emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> sysdir_obj{c.emu, windir_obj.value() + windir_obj.size()};
+                const emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> sysdir_obj{
+                    c.emu,
+                    windir_obj.value() + windir_obj.size(),
+                };
+
                 sysdir_obj.access([&](UNICODE_STRING<EmulatorTraits<Emu64>>& ucs) {
                     c.proc.base_allocator.make_unicode_string(ucs, system32_path);
                     ucs.Buffer = ucs.Buffer - obj_address;
                 });
 
-                const emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> base_dir_obj{c.emu, sysdir_obj.value() + sysdir_obj.size()};
+                const emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> base_dir_obj{
+                    c.emu,
+                    sysdir_obj.value() + sysdir_obj.size(),
+                };
+
                 base_dir_obj.access([&](UNICODE_STRING<EmulatorTraits<Emu64>>& ucs) {
                     c.proc.base_allocator.make_unicode_string(ucs, u"\\Sessions\\1\\BaseNamedObjects");
                     ucs.Buffer = ucs.Buffer - obj_address;
                 });
             }
 
-            NTSTATUS validate_section_extended_parameters(const syscall_context& c,
-                                                          const emulator_object<MEM_EXTENDED_PARAMETER64> extended_parameters,
-                                                          const ULONG extended_parameter_count)
+            NTSTATUS validate_section_extended_parameters(
+                const syscall_context& c,
+                const emulator_object<MEM_EXTENDED_PARAMETER64> extended_parameters,
+                const ULONG extended_parameter_count
+            )
             {
                 if (!extended_parameters != (extended_parameter_count == 0))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
 
-                // Windows captures the whole array before validating it, so an unreadable entry anywhere wins over an invalid one.
+                // Windows captures the whole array before validating it, so an unreadable entry anywhere wins over an
+                // invalid one.
                 bool all_valid = extended_parameter_count <= 1;
+
                 for (ULONG i = 0; i < extended_parameter_count; ++i)
                 {
                     const auto parameter = extended_parameters.try_read(i);
+
                     if (!parameter)
                     {
                         return STATUS_ACCESS_VIOLATION;
                     }
 
-                    if (parameter->Type == MemSectionExtendedParameterUserPhysicalFlags ||
-                        parameter->Type == MemSectionExtendedParameterSigningLevel)
+                    if (parameter->Type == MemSectionExtendedParameterUserPhysicalFlags
+                        || parameter->Type == MemSectionExtendedParameterSigningLevel)
                     {
-                        c.win_emu.log.error("NtCreateSectionEx: Unsupported section parameter type %u\n",
-                                            static_cast<uint32_t>(parameter->Type));
+                        c.win_emu.log.error(
+                            "NtCreateSectionEx: Unsupported section parameter type %u\n",
+                            static_cast<uint32_t>(parameter->Type)
+                        );
                     }
 
-                    all_valid = all_valid && parameter->Type == MemSectionExtendedParameterNumaNode && parameter->Reserved == 0 &&
-                                parameter->ULong64 == 0;
+                    all_valid = all_valid && parameter->Type == MemSectionExtendedParameterNumaNode
+                        && parameter->Reserved == 0 && parameter->ULong64 == 0;
                 }
 
                 return all_valid ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
             }
 
-            // Where a view goes when the caller names no base. Windows searches for its place as for an allocation's when the
-            // caller asks for the top or names a range, which the emulator follows; otherwise it keeps its own placement.
+            // Where a view goes when the caller names no base. Windows searches for its place as for an allocation's
+            // when the caller asks for the top or names a range, which the emulator follows; otherwise it keeps its own
+            // placement.
             struct view_placement
             {
                 allocation_address_requirements requirements{};
@@ -234,13 +296,19 @@ namespace sogen
                 }
             };
 
-            NTSTATUS map_section_storage_view(const syscall_context& c, const section& section_entry, const uint64_t offset,
-                                              const nt_memory_permission protection, const view_placement& placement,
-                                              const emulator_object<uint64_t> base_address,
-                                              const emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
-                                              const ULONG allocation_type)
+            NTSTATUS map_section_storage_view(
+                const syscall_context& c,
+                const section& section_entry,
+                const uint64_t offset,
+                const nt_memory_permission protection,
+                const view_placement& placement,
+                const emulator_object<uint64_t> base_address,
+                const emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
+                const ULONG allocation_type
+            )
             {
                 const auto storage_size = c.proc.section_views.storage_size(section_entry.view_storage_id);
+
                 if (offset >= storage_size)
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -248,35 +316,49 @@ namespace sogen
 
                 const auto aligned_offset = page_align_down(offset);
                 uint64_t size = storage_size - aligned_offset;
-                if (const auto requested_size = view_size ? static_cast<uint64_t>(view_size.read()) : 0; requested_size != 0)
+
+                if (const auto requested_size = view_size ? static_cast<uint64_t>(view_size.read()) : 0;
+                    requested_size != 0)
                 {
                     if (requested_size > storage_size - offset)
                     {
                         return STATUS_INVALID_VIEW_SIZE;
                     }
+
                     size = page_align_up(offset + requested_size) - aligned_offset;
                 }
 
                 const auto requested_address = base_address ? base_address.read() : 0;
-                if ((allocation_type & MEM_REPLACE_PLACEHOLDER) != 0 &&
-                    (requested_address == 0 || c.win_emu.memory.get_region_kind(requested_address) != memory_region_kind::placeholder))
+
+                if ((allocation_type & MEM_REPLACE_PLACEHOLDER) != 0
+                    && (requested_address == 0
+                        || c.win_emu.memory.get_region_kind(requested_address) != memory_region_kind::placeholder))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
 
                 auto address = requested_address;
+
                 if (address == 0 && placement.needs_search())
                 {
                     address = find_allocation_base(c, size, placement.requirements, placement.top_down);
+
                     if (address == 0)
                     {
                         return STATUS_NO_MEMORY;
                     }
                 }
 
-                address =
-                    c.proc.section_views.map_view(c.win_emu.memory, section_entry.view_storage_id, aligned_offset,
-                                                  static_cast<size_t>(size), protection, placement.requirements.highest_address, address);
+                address = c.proc.section_views.map_view(
+                    c.win_emu.memory,
+                    section_entry.view_storage_id,
+                    aligned_offset,
+                    static_cast<size_t>(size),
+                    protection,
+                    placement.requirements.highest_address,
+                    address
+                );
+
                 if (address == 0)
                 {
                     return requested_address != 0 ? STATUS_CONFLICTING_ADDRESSES : STATUS_NO_MEMORY;
@@ -286,7 +368,9 @@ namespace sogen
                 {
                     view_size.write(size);
                 }
+
                 base_address.write(address);
+
                 return STATUS_SUCCESS;
             }
 
@@ -297,8 +381,11 @@ namespace sogen
             };
 
             // MiMapViewOfSection.
-            std::optional<data_view_range> get_data_view_range(const uint64_t section_size, const uint64_t offset,
-                                                               const uint64_t requested_size)
+            std::optional<data_view_range> get_data_view_range(
+                const uint64_t section_size,
+                const uint64_t offset,
+                const uint64_t requested_size
+            )
             {
                 if (offset > section_size || requested_size > section_size - offset)
                 {
@@ -306,7 +393,10 @@ namespace sogen
                 }
 
                 const auto aligned_offset = align_down(offset, ALLOCATION_GRANULARITY);
-                const auto size = (requested_size != 0 ? requested_size : section_size - offset) + (offset - aligned_offset);
+
+                const auto size = (requested_size != 0 ? requested_size : section_size - offset)
+                    + (offset - aligned_offset);
+
                 if (size == 0)
                 {
                     return std::nullopt;
@@ -324,19 +414,26 @@ namespace sogen
                 {
                 case PAGE_NOACCESS:
                     return PAGE_NOACCESS;
+
                 case PAGE_READONLY:
                 case PAGE_WRITECOPY:
                     return PAGE_NOACCESS | PAGE_READONLY | PAGE_WRITECOPY;
+
                 case PAGE_READWRITE:
                     return PAGE_NOACCESS | PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY;
+
                 case PAGE_EXECUTE:
                     return PAGE_NOACCESS | PAGE_EXECUTE;
+
                 case PAGE_EXECUTE_READ:
                 case PAGE_EXECUTE_WRITECOPY:
-                    return PAGE_NOACCESS | PAGE_READONLY | PAGE_WRITECOPY | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_WRITECOPY;
+                    return PAGE_NOACCESS | PAGE_READONLY | PAGE_WRITECOPY | PAGE_EXECUTE | PAGE_EXECUTE_READ
+                        | PAGE_EXECUTE_WRITECOPY;
+
                 case PAGE_EXECUTE_READWRITE:
-                    return PAGE_NOACCESS | PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE | PAGE_EXECUTE_READ |
-                           PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+                    return PAGE_NOACCESS | PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE
+                        | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+
                 default:
                     return 0;
                 }
@@ -352,6 +449,7 @@ namespace sogen
             {
                 const auto position = file.tell();
                 const auto restore_position = utils::finally([&] { file.seek_to(position); });
+
                 if (!file.seek_to(static_cast<int64_t>(offset)))
                 {
                     return false;
@@ -360,17 +458,23 @@ namespace sogen
                 for (size_t read = 0; read < buffer.size();)
                 {
                     const auto chunk = file.read(buffer.subspan(read));
+
                     if (chunk == 0)
                     {
                         return false;
                     }
+
                     read += chunk;
                 }
 
                 return true;
             }
 
-            std::span<std::byte> storage_bytes(utils::shared_host_buffer& memory, const uint64_t offset, const uint64_t end)
+            std::span<std::byte> storage_bytes(
+                utils::shared_host_buffer& memory,
+                const uint64_t offset,
+                const uint64_t end
+            )
             {
                 return {reinterpret_cast<std::byte*>(memory.data()) + offset, static_cast<size_t>(end - offset)};
             }
@@ -381,6 +485,7 @@ namespace sogen
             {
                 const auto identity = file.get_identity();
                 const auto info = file.stat();
+
                 if (!identity || !info)
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -388,6 +493,7 @@ namespace sogen
 
                 const auto stamp = section_view_manager::get_file_stamp(*info);
                 const auto section_size = page_align_up(std::max(stamp.size, section_entry.maximum_size));
+
                 if (!std::in_range<size_t>(section_size))
                 {
                     return STATUS_NO_MEMORY;
@@ -396,13 +502,16 @@ namespace sogen
                 const auto storage_size = static_cast<size_t>(section_size);
                 auto& views = c.proc.section_views;
                 auto storage = views.find_reusable_file_storage(*identity, stamp, storage_size);
+
                 if (storage == 0)
                 {
                     utils::shared_host_buffer memory{storage_size};
+
                     if (!read_file_range(file, 0, storage_bytes(memory, 0, stamp.size)))
                     {
                         return STATUS_INVALID_PARAMETER;
                     }
+
                     storage = views.adopt_file_storage(std::move(memory), *identity, section_entry.file_name, stamp);
                 }
                 else
@@ -410,50 +519,76 @@ namespace sogen
                     if (const auto current_size = views.storage_size(storage); current_size < storage_size)
                     {
                         utils::shared_host_buffer larger{storage_size};
-                        if (stamp.size > current_size &&
-                            !read_file_range(file, current_size, storage_bytes(larger, current_size, stamp.size)))
+
+                        if (stamp.size > current_size
+                            && !read_file_range(file, current_size, storage_bytes(larger, current_size, stamp.size)))
                         {
                             return STATUS_INVALID_PARAMETER;
                         }
+
                         views.grow_storage(c.win_emu.memory, storage, std::move(larger));
                     }
+
                     views.add_reference(storage);
                 }
 
                 section_entry.view_storage_id = storage;
+
                 return STATUS_SUCCESS;
             }
 
-            NTSTATUS map_file_view_copy(const syscall_context& c, const section& section_entry, const data_view_range& range,
-                                        const nt_memory_permission protection, const uint64_t highest_address, uint64_t& address)
+            NTSTATUS map_file_view_copy(
+                const syscall_context& c,
+                const section& section_entry,
+                const data_view_range& range,
+                const nt_memory_permission protection,
+                const uint64_t highest_address,
+                uint64_t& address
+            )
             {
                 const auto reserve_only = section_entry.allocation_attributes == SEC_RESERVE;
                 std::span<const std::byte> data{};
+
                 if (const auto* memory = c.proc.section_views.storage_memory(section_entry.view_storage_id);
                     memory && !reserve_only && range.offset < memory->size())
                 {
-                    data = {reinterpret_cast<const std::byte*>(memory->data()) + range.offset,
-                            static_cast<size_t>(std::min(range.size, memory->size() - range.offset))};
+                    data = {
+                        reinterpret_cast<const std::byte*>(memory->data()) + range.offset,
+                        static_cast<size_t>(std::min(range.size, memory->size() - range.offset)),
+                    };
                 }
 
                 const auto requested_address = address;
+
                 if (requested_address != 0)
                 {
-                    address = c.win_emu.memory.allocate_memory(requested_address, static_cast<size_t>(range.size), protection, reserve_only,
-                                                               memory_region_kind::file_section_view)
-                                  ? requested_address
-                                  : 0;
+                    address = c.win_emu.memory.allocate_memory(
+                                  requested_address,
+                                  static_cast<size_t>(range.size),
+                                  protection,
+                                  reserve_only,
+                                  memory_region_kind::file_section_view
+                              )
+                        ? requested_address
+                        : 0;
                 }
                 else
                 {
-                    address = c.win_emu.memory.allocate_memory(static_cast<size_t>(range.size), protection, reserve_only, 0,
-                                                               memory_region_kind::file_section_view, highest_address);
+                    address = c.win_emu.memory.allocate_memory(
+                        static_cast<size_t>(range.size),
+                        protection,
+                        reserve_only,
+                        0,
+                        memory_region_kind::file_section_view,
+                        highest_address
+                    );
                 }
 
                 if (address == 0)
                 {
                     return requested_address != 0 ? STATUS_CONFLICTING_ADDRESSES : STATUS_NO_MEMORY;
                 }
+
                 c.win_emu.memory.set_region_mapped_filename(address, section_entry.file_name);
 
                 if (!data.empty())
@@ -464,36 +599,67 @@ namespace sogen
                 return STATUS_SUCCESS;
             }
 
-            uint64_t map_file_storage_view(const syscall_context& c, const section& section_entry, const data_view_range& range,
-                                           const ULONG view_protection, const nt_memory_permission protection,
-                                           const uint64_t highest_address, const uint64_t requested_address)
+            uint64_t map_file_storage_view(
+                const syscall_context& c,
+                const section& section_entry,
+                const data_view_range& range,
+                const ULONG view_protection,
+                const nt_memory_permission protection,
+                const uint64_t highest_address,
+                const uint64_t requested_address
+            )
             {
                 auto& views = c.proc.section_views;
+
                 if (!is_copy_on_write(view_protection))
                 {
-                    return views.map_view(c.win_emu.memory, section_entry.view_storage_id, range.offset, static_cast<size_t>(range.size),
-                                          protection, highest_address, requested_address);
+                    return views.map_view(
+                        c.win_emu.memory,
+                        section_entry.view_storage_id,
+                        range.offset,
+                        static_cast<size_t>(range.size),
+                        protection,
+                        highest_address,
+                        requested_address
+                    );
                 }
 
                 const auto& shared = *views.storage_memory(section_entry.view_storage_id);
                 utils::shared_host_buffer copy{static_cast<size_t>(range.size)};
+
                 std::memcpy(copy.data(), shared.data() + range.offset, static_cast<size_t>(range.size));
 
                 const auto private_storage = views.adopt_private_copy(std::move(copy), section_entry.file_name);
                 const auto release_private_storage = utils::finally([&] { views.release_storage(private_storage); });
-                return views.map_view(c.win_emu.memory, private_storage, 0, static_cast<size_t>(range.size), protection, highest_address,
-                                      requested_address);
+
+                return views.map_view(
+                    c.win_emu.memory,
+                    private_storage,
+                    0,
+                    static_cast<size_t>(range.size),
+                    protection,
+                    highest_address,
+                    requested_address
+                );
             }
 
-            NTSTATUS map_file_section_view(const syscall_context& c, const section& section_entry, const uint64_t offset,
-                                           const ULONG view_protection, const ULONG allocation_type, const view_placement& placement,
-                                           const emulator_object<uint64_t> base_address,
-                                           const emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
-                                           const emulator_object<LARGE_INTEGER> section_offset)
+            NTSTATUS map_file_section_view(
+                const syscall_context& c,
+                const section& section_entry,
+                const uint64_t offset,
+                const ULONG view_protection,
+                const ULONG allocation_type,
+                const view_placement& placement,
+                const emulator_object<uint64_t> base_address,
+                const emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
+                const emulator_object<LARGE_INTEGER> section_offset
+            )
             {
                 const auto highest_address = placement.requirements.highest_address;
-                const auto allowed_protections =
-                    get_compatible_view_protections(section_entry.section_page_protection) | page_protection_modifiers;
+
+                const auto allowed_protections = get_compatible_view_protections(section_entry.section_page_protection)
+                    | page_protection_modifiers;
+
                 if ((view_protection & ~allowed_protections) != 0)
                 {
                     return STATUS_SECTION_PROTECTION;
@@ -501,12 +667,14 @@ namespace sogen
 
                 const auto requested_size = view_size ? static_cast<uint64_t>(view_size.read()) : 0;
                 const auto range = get_data_view_range(section_entry.maximum_size, offset, requested_size);
+
                 if (!range)
                 {
                     return STATUS_INVALID_VIEW_SIZE;
                 }
 
                 const auto protection = try_map_nt_to_emulator_protection(view_protection);
+
                 if (!protection)
                 {
                     return STATUS_INVALID_PAGE_PROTECTION;
@@ -515,8 +683,10 @@ namespace sogen
                 auto address = align_down(base_address.read(), ALLOCATION_GRANULARITY);
                 const auto requested_address = address;
                 const auto replaces_placeholder = (allocation_type & MEM_REPLACE_PLACEHOLDER) != 0;
-                const auto at_placeholder =
-                    requested_address != 0 && c.win_emu.memory.get_region_kind(requested_address) == memory_region_kind::placeholder;
+
+                const auto at_placeholder = requested_address != 0
+                    && c.win_emu.memory.get_region_kind(requested_address) == memory_region_kind::placeholder;
+
                 if (replaces_placeholder != at_placeholder)
                 {
                     return replaces_placeholder ? STATUS_INVALID_PARAMETER : STATUS_CONFLICTING_ADDRESSES;
@@ -524,7 +694,10 @@ namespace sogen
 
                 if (requested_address == 0 && placement.needs_search())
                 {
-                    address = find_allocation_base(c, static_cast<size_t>(range->size), placement.requirements, placement.top_down);
+                    address = find_allocation_base(
+                        c, static_cast<size_t>(range->size), placement.requirements, placement.top_down
+                    );
+
                     if (address == 0)
                     {
                         return STATUS_NO_MEMORY;
@@ -535,7 +708,9 @@ namespace sogen
                 {
                     try
                     {
-                        address = map_file_storage_view(c, section_entry, *range, view_protection, *protection, highest_address, address);
+                        address = map_file_storage_view(
+                            c, section_entry, *range, view_protection, *protection, highest_address, address
+                        );
                     }
                     catch (const std::bad_alloc&)
                     {
@@ -551,8 +726,11 @@ namespace sogen
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
-                else if (const auto status = map_file_view_copy(c, section_entry, *range, *protection, highest_address, address);
-                         status != STATUS_SUCCESS)
+                else if (
+                    const auto status =
+                        map_file_view_copy(c, section_entry, *range, *protection, highest_address, address);
+                    status != STATUS_SUCCESS
+                )
                 {
                     return requested_address == 0 ? STATUS_NO_MEMORY : status;
                 }
@@ -561,11 +739,14 @@ namespace sogen
                 {
                     view_size.write(range->size);
                 }
+
                 if (section_offset)
                 {
                     section_offset.write(LARGE_INTEGER{.QuadPart = static_cast<int64_t>(range->offset)});
                 }
+
                 base_address.write(address);
+
                 return STATUS_SUCCESS;
             }
 
@@ -579,11 +760,13 @@ namespace sogen
                         {
                             --section_entry.mapped_view_count;
                         }
+
                         return;
                     }
                 }
 
                 const auto orphan = c.proc.orphaned_section_backings.find(backing);
+
                 if (orphan != c.proc.orphaned_section_backings.end() && --orphan->second == 0)
                 {
                     c.proc.orphaned_section_backings.erase(orphan);
@@ -591,8 +774,11 @@ namespace sogen
                 }
             }
 
-            std::optional<std::filesystem::path> get_mapped_file_identity(const syscall_context& c, const region_info& region,
-                                                                          const uint64_t address)
+            std::optional<std::filesystem::path> get_mapped_file_identity(
+                const syscall_context& c,
+                const region_info& region,
+                const uint64_t address
+            )
             {
                 if (const auto filename = c.win_emu.memory.get_region_mapped_filename(address))
                 {
@@ -602,6 +788,7 @@ namespace sogen
                 if (region.kind == memory_region_kind::section_image)
                 {
                     const auto* mod = c.win_emu.mod_manager.find_by_address(address);
+
                     if (mod && !mod->module_path.empty())
                     {
                         return module_manager::module_identity(mod->module_path);
@@ -612,11 +799,16 @@ namespace sogen
             }
         }
 
-        NTSTATUS handle_NtCreateSection(const syscall_context& c, const emulator_object<handle> section_handle,
-                                        const ACCESS_MASK desired_access,
-                                        const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
-                                        const emulator_object<ULARGE_INTEGER> maximum_size, const ULONG section_page_protection,
-                                        const ULONG allocation_attributes, const handle file_handle)
+        NTSTATUS handle_NtCreateSection(
+            const syscall_context& c,
+            const emulator_object<handle> section_handle,
+            const ACCESS_MASK desired_access,
+            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+            const emulator_object<ULARGE_INTEGER> maximum_size,
+            const ULONG section_page_protection,
+            const ULONG allocation_attributes,
+            const handle file_handle
+        )
         {
             if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
             {
@@ -629,11 +821,19 @@ namespace sogen
             s.granted_access = section::map_generic_access(desired_access);
 
             const auto* file = c.proc.files.get(file_handle);
+
             if (file_handle.h && !file)
             {
-                const std::array<uint64_t, 10> arguments{section_handle.value(), desired_access,          object_attributes.value(),
-                                                         maximum_size.value(),   section_page_protection, allocation_attributes,
-                                                         file_handle.h};
+                const std::array<uint64_t, 10> arguments{
+                    section_handle.value(),
+                    desired_access,
+                    object_attributes.value(),
+                    maximum_size.value(),
+                    section_page_protection,
+                    allocation_attributes,
+                    file_handle.h,
+                };
+
                 if (const auto status = c.win_emu.callbacks.on_external_section("NtCreateSection", arguments))
                 {
                     return static_cast<NTSTATUS>(*status);
@@ -650,6 +850,7 @@ namespace sogen
             {
                 const auto attributes = object_attributes.read();
                 s.inherit = (attributes.Attributes & OBJ_INHERIT) != 0;
+
                 if (attributes.ObjectName)
                 {
                     auto name = read_unicode_string(c.emu, attributes.ObjectName);
@@ -675,8 +876,8 @@ namespace sogen
                 s.maximum_size = static_cast<uint64_t>(std::max<int64_t>(file->handle.size(), 0));
             }
 
-            if (file && file->is_file() && s.maximum_size != 0 && !(allocation_attributes & SEC_IMAGE) &&
-                allocation_attributes != SEC_RESERVE)
+            if (file && file->is_file() && s.maximum_size != 0 && !(allocation_attributes & SEC_IMAGE)
+                && allocation_attributes != SEC_RESERVE)
             {
                 try
                 {
@@ -695,11 +896,13 @@ namespace sogen
             if ((allocation_attributes & SEC_IMAGE) && !s.file_name.empty())
             {
                 s.backing_file = c.proc.files.reference(file_handle);
+
                 if (s.backing_file && s.backing_file->is_file())
                 {
                     try
                     {
                         const auto file_data = s.backing_file->read_contents();
+
                         if (const auto status = check_image(file_data); status != STATUS_SUCCESS)
                         {
                             return status;
@@ -716,7 +919,9 @@ namespace sogen
                 {
                     // A file object with no open file behind it names its image.
                     s.backing_file.reset();
+
                     std::vector<std::byte> file_data;
+
                     if (c.win_emu.file_sys.read_file(s.file_name, &file_data))
                     {
                         if (const auto status = check_image(file_data); status != STATUS_SUCCESS)
@@ -735,32 +940,49 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtCreateSectionEx(const syscall_context& c, const emulator_object<handle> section_handle,
-                                          const ACCESS_MASK desired_access,
-                                          const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
-                                          const emulator_object<ULARGE_INTEGER> maximum_size, const ULONG section_page_protection,
-                                          const ULONG allocation_attributes, const handle file_handle,
-                                          const emulator_object<MEM_EXTENDED_PARAMETER64> extended_parameters,
-                                          const ULONG extended_parameter_count)
+        NTSTATUS handle_NtCreateSectionEx(
+            const syscall_context& c,
+            const emulator_object<handle> section_handle,
+            const ACCESS_MASK desired_access,
+            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+            const emulator_object<ULARGE_INTEGER> maximum_size,
+            const ULONG section_page_protection,
+            const ULONG allocation_attributes,
+            const handle file_handle,
+            const emulator_object<MEM_EXTENDED_PARAMETER64> extended_parameters,
+            const ULONG extended_parameter_count
+        )
         {
             if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
             {
                 return status;
             }
 
-            if (const auto status = validate_section_extended_parameters(c, extended_parameters, extended_parameter_count);
+            if (const auto status =
+                    validate_section_extended_parameters(c, extended_parameters, extended_parameter_count);
                 status != STATUS_SUCCESS)
             {
                 return status;
             }
 
-            return handle_NtCreateSection(c, section_handle, desired_access, object_attributes, maximum_size, section_page_protection,
-                                          allocation_attributes, file_handle);
+            return handle_NtCreateSection(
+                c,
+                section_handle,
+                desired_access,
+                object_attributes,
+                maximum_size,
+                section_page_protection,
+                allocation_attributes,
+                file_handle
+            );
         }
 
-        NTSTATUS handle_NtOpenSection(const syscall_context& c, const emulator_object<handle> section_handle,
-                                      const ACCESS_MASK /*desired_access*/,
-                                      const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes)
+        NTSTATUS handle_NtOpenSection(
+            const syscall_context& c,
+            const emulator_object<handle> section_handle,
+            const ACCESS_MASK /*desired_access*/,
+            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes
+        )
         {
             if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
             {
@@ -771,22 +993,31 @@ namespace sogen
 
             auto filename = read_unicode_string(c.emu, attributes.ObjectName);
             auto filename_sv = std::u16string_view(filename);
+
             c.win_emu.callbacks.on_generic_access("Opening section", filename);
 
             if (utils::string::equals_ignore_case(filename_sv, u"\\Windows\\SharedSection"sv))
             {
                 constexpr auto shared_section_size = 0x10000;
 
-                const auto address = c.win_emu.memory.allocate_memory(shared_section_size, memory_permission::read_write, false, 0,
-                                                                      memory_region_kind::pagefile_section_view);
+                const auto address = c.win_emu.memory.allocate_memory(
+                    shared_section_size,
+                    memory_permission::read_write,
+                    false,
+                    0,
+                    memory_region_kind::pagefile_section_view
+                );
+
                 if (!address)
                 {
                     return STATUS_NO_MEMORY;
                 }
+
                 c.proc.shared_section_address = address;
                 c.proc.shared_section_size = shared_section_size;
 
                 section_handle.write(SHARED_SECTION);
+
                 return STATUS_SUCCESS;
             }
 
@@ -794,42 +1025,55 @@ namespace sogen
             {
                 constexpr auto dbwin_buffer_section_size = 0x1000;
 
-                const auto address = c.win_emu.memory.allocate_memory(dbwin_buffer_section_size, memory_permission::read_write, false, 0,
-                                                                      memory_region_kind::pagefile_section_view);
+                const auto address = c.win_emu.memory.allocate_memory(
+                    dbwin_buffer_section_size,
+                    memory_permission::read_write,
+                    false,
+                    0,
+                    memory_region_kind::pagefile_section_view
+                );
+
                 if (!address)
                 {
                     return STATUS_NO_MEMORY;
                 }
+
                 c.proc.dbwin_buffer = address;
                 c.proc.dbwin_buffer_size = dbwin_buffer_section_size;
 
                 section_handle.write(DBWIN_BUFFER);
+
                 return STATUS_SUCCESS;
             }
 
-            if (utils::string::equals_ignore_case(filename_sv, u"windows_shell_global_counters"sv) ||
-                utils::string::equals_ignore_case(filename_sv, u"\\Windows\\ThemeSection"sv) ||
-                utils::string::equals_ignore_case(filename_sv, u"Global\\__ComCatalogCache__"sv) ||
-                utils::string::equals_ignore_case(filename_sv, u"{00020000-0000-1005-8005-0000C06B5161}"sv) ||
-                utils::string::equals_ignore_case(filename_sv, u"Global\\{00020000-0000-1005-8005-0000C06B5161}"sv))
+            if (utils::string::equals_ignore_case(filename_sv, u"windows_shell_global_counters"sv)
+                || utils::string::equals_ignore_case(filename_sv, u"\\Windows\\ThemeSection"sv)
+                || utils::string::equals_ignore_case(filename_sv, u"Global\\__ComCatalogCache__"sv)
+                || utils::string::equals_ignore_case(filename_sv, u"{00020000-0000-1005-8005-0000C06B5161}"sv)
+                || utils::string::equals_ignore_case(filename_sv, u"Global\\{00020000-0000-1005-8005-0000C06B5161}"sv))
             {
                 return STATUS_NOT_SUPPORTED;
             }
 
-            bool is_knowndll = (attributes.RootDirectory == KNOWN_DLLS32_DIRECTORY ||
-                                utils::string::starts_with_ignore_case(filename_sv, u"\\KnownDlls32\\"sv)) ||
-                               attributes.RootDirectory == KNOWN_DLLS_DIRECTORY ||
-                               utils::string::starts_with_ignore_case(filename_sv, u"\\KnownDlls\\"sv);
+            bool is_knowndll = (attributes.RootDirectory == KNOWN_DLLS32_DIRECTORY
+                                || utils::string::starts_with_ignore_case(filename_sv, u"\\KnownDlls32\\"sv))
+                || attributes.RootDirectory == KNOWN_DLLS_DIRECTORY
+                || utils::string::starts_with_ignore_case(filename_sv, u"\\KnownDlls\\"sv);
 
             const auto open_named = [&](const std::u16string_view name) -> std::optional<NTSTATUS> {
                 for (auto& [handle, section] : c.proc.sections)
                 {
-                    if (!section.name.empty() && utils::string::equals_ignore_case(std::u16string_view{section.name}, name))
+                    if (!section.name.empty()
+                        && utils::string::equals_ignore_case(std::u16string_view{section.name}, name))
                     {
-                        section_handle.write(c.proc.sections.open_by_index(handle, get_handle_attributes(object_attributes)));
+                        section_handle.write(
+                            c.proc.sections.open_by_index(handle, get_handle_attributes(object_attributes))
+                        );
+
                         return STATUS_SUCCESS;
                     }
                 }
+
                 return std::nullopt;
             };
 
@@ -843,11 +1087,15 @@ namespace sogen
                 }
 
                 auto relative = filename_sv;
+
                 if (utils::string::starts_with_ignore_case(relative, u"\\Sessions\\"sv))
                 {
                     const auto session_end = relative.find(u'\\', 10);
-                    relative = session_end == std::u16string_view::npos ? std::u16string_view{} : relative.substr(session_end);
+
+                    relative = session_end == std::u16string_view::npos ? std::u16string_view{}
+                                                                        : relative.substr(session_end);
                 }
+
                 if (utils::string::starts_with_ignore_case(relative, u"\\BaseNamedObjects\\"sv))
                 {
                     if (const auto opened = open_named(relative.substr(18)))
@@ -855,6 +1103,7 @@ namespace sogen
                         return *opened;
                     }
                 }
+
                 return STATUS_OBJECT_NAME_NOT_FOUND;
             }
 
@@ -865,8 +1114,8 @@ namespace sogen
 
             if (is_knowndll)
             {
-                bool is_knowndll32 = attributes.RootDirectory == KNOWN_DLLS32_DIRECTORY ||
-                                     utils::string::starts_with_ignore_case(filename_sv, u"\\KnownDlls32\\"sv);
+                bool is_knowndll32 = attributes.RootDirectory == KNOWN_DLLS32_DIRECTORY
+                    || utils::string::starts_with_ignore_case(filename_sv, u"\\KnownDlls32\\"sv);
 
                 std::u16string knowndll_name = filename;
 
@@ -881,6 +1130,7 @@ namespace sogen
                 }
 
                 auto section = c.win_emu.process.get_knowndll_section_by_name(knowndll_name, is_knowndll32);
+
                 if (!section.has_value())
                 {
                     return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -888,6 +1138,7 @@ namespace sogen
 
                 section->inherit = (attributes.Attributes & OBJ_INHERIT) != 0;
                 section_handle.write(c.proc.sections.store(std::move(*section)));
+
                 return STATUS_SUCCESS;
             }
 
@@ -899,14 +1150,20 @@ namespace sogen
             return open_named(filename_sv).value_or(STATUS_OBJECT_NAME_NOT_FOUND);
         }
 
-        static NTSTATUS map_view_of_section(const syscall_context& c, const handle section_handle, const handle process_handle,
-                                            const emulator_object<uint64_t> base_address,
-                                            const EMULATOR_CAST(EmulatorTraits<Emu64>::ULONG_PTR, ULONG_PTR) zero_bits,
-                                            const EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T) commit_size,
-                                            const emulator_object<LARGE_INTEGER> section_offset,
-                                            const emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
-                                            const SECTION_INHERIT inherit_disposition, const ULONG allocation_type,
-                                            const ULONG win32_protect, const allocation_address_requirements& requirements)
+        static NTSTATUS map_view_of_section(
+            const syscall_context& c,
+            const handle section_handle,
+            const handle process_handle,
+            const emulator_object<uint64_t> base_address,
+            const EMULATOR_CAST(EmulatorTraits<Emu64>::ULONG_PTR, ULONG_PTR) zero_bits,
+            const EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T) commit_size,
+            const emulator_object<LARGE_INTEGER> section_offset,
+            const emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
+            const SECTION_INHERIT inherit_disposition,
+            const ULONG allocation_type,
+            const ULONG win32_protect,
+            const allocation_address_requirements& requirements
+        )
         {
             if (!c.proc.is_current_process_handle(process_handle))
             {
@@ -918,12 +1175,15 @@ namespace sogen
                 const auto shared_section_size = c.proc.shared_section_size;
                 const auto address = c.proc.shared_section_address;
 
-                const auto windows_dir =
-                    c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return std::u16string{kusd.NtSystemRoot.arr}; });
+                const auto windows_dir = c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) {
+                    return std::u16string{kusd.NtSystemRoot.arr};
+                });
 
                 uint64_t obj_address{};
-                if (const auto status =
-                        initialize_shared_section_base_static_server_data_mapping(c, address, shared_section_size, obj_address);
+
+                if (const auto status = initialize_shared_section_base_static_server_data_mapping(
+                        c, address, shared_section_size, obj_address
+                    );
                     !NT_SUCCESS(status))
                 {
                     return status;
@@ -957,16 +1217,27 @@ namespace sogen
             }
 
             auto* section_entry = c.proc.sections.get(section_handle);
+
             if (!section_entry)
             {
                 const std::array<uint64_t, 10> arguments{
-                    section_handle.h, process_handle.h,       base_address.value(), zero_bits,
-                    commit_size,      section_offset.value(), view_size.value(),    static_cast<uint64_t>(inherit_disposition),
-                    allocation_type,  win32_protect};
+                    section_handle.h,
+                    process_handle.h,
+                    base_address.value(),
+                    zero_bits,
+                    commit_size,
+                    section_offset.value(),
+                    view_size.value(),
+                    static_cast<uint64_t>(inherit_disposition),
+                    allocation_type,
+                    win32_protect,
+                };
+
                 if (const auto status = c.win_emu.callbacks.on_external_section("NtMapViewOfSection", arguments))
                 {
                     return static_cast<NTSTATUS>(*status);
                 }
+
                 return STATUS_INVALID_HANDLE;
             }
 
@@ -976,23 +1247,28 @@ namespace sogen
                 {
                     return status;
                 }
+
                 if (base_address.read() > highest_address_for_zero_bits(zero_bits))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
+
                 const auto file_path = module_manager::module_identity(section_entry->file_name);
                 uint64_t relocation_base{};
                 uint64_t existing_image_base{};
+
                 for (const auto& loaded_module : c.win_emu.mod_manager.modules() | std::views::values)
                 {
                     if (loaded_module.path != file_path)
                     {
                         continue;
                     }
+
                     if (!existing_image_base)
                     {
                         existing_image_base = loaded_module.image_base;
                     }
+
                     if (loader_list_contains_image(c, loaded_module))
                     {
                         relocation_base = loaded_module.image_base;
@@ -1003,11 +1279,21 @@ namespace sogen
 
                 const auto highest_address = highest_address_for_zero_bits(zero_bits);
                 NTSTATUS mapping_status{};
+
                 const auto* binary = section_entry->backing_file
-                                         ? c.win_emu.mod_manager.map_file_section(section_entry->backing_file, c.win_emu.log,
-                                                                                  relocation_base, highest_address, &mapping_status)
-                                         : c.win_emu.mod_manager.map_module(section_entry->file_name, c.win_emu.log, false, true,
-                                                                            relocation_base, highest_address, &mapping_status);
+                    ? c.win_emu.mod_manager.map_file_section(
+                          section_entry->backing_file, c.win_emu.log, relocation_base, highest_address, &mapping_status
+                      )
+                    : c.win_emu.mod_manager.map_module(
+                          section_entry->file_name,
+                          c.win_emu.log,
+                          false,
+                          true,
+                          relocation_base,
+                          highest_address,
+                          &mapping_status
+                      );
+
                 if (!binary)
                 {
                     return mapping_status;
@@ -1022,8 +1308,10 @@ namespace sogen
                 }
 
                 base_address.write(binary->image_base);
-                c.win_emu.drivers.on_image_mapped(windows_path{section_entry->file_name}.to_device_path(), binary->image_base,
-                                                  binary->size_of_image);
+
+                c.win_emu.drivers.on_image_mapped(
+                    windows_path{section_entry->file_name}.to_device_path(), binary->image_base, binary->size_of_image
+                );
 
                 // Should return STATUS_IMAGE_MACHINE_TYPE_MISMATCH if a 64-bit process tried to map a 32-bit PE.
                 if (!c.win_emu.process.is_wow64_process && binary->machine == IMAGE_FILE_MACHINE_I386)
@@ -1031,10 +1319,12 @@ namespace sogen
                     return STATUS_IMAGE_MACHINE_TYPE_MISMATCH;
                 }
 
-                return existing_image_base && existing_image_base != binary->image_base ? STATUS_IMAGE_NOT_AT_BASE : mapping_status;
+                return existing_image_base && existing_image_base != binary->image_base ? STATUS_IMAGE_NOT_AT_BASE
+                                                                                        : mapping_status;
             }
 
             int64_t offset = 0;
+
             if (section_offset)
             {
                 offset = section_offset.read().QuadPart;
@@ -1042,16 +1332,21 @@ namespace sogen
             }
 
             const auto protection = map_nt_to_emulator_protection(section_entry->section_page_protection);
-            // Like allocations, views of a WoW64 process stay where its 32-bit code reaches them; views of host-backed sections
-            // otherwise go above 4 GiB.
+
+            // Like allocations, views of a WoW64 process stay where its 32-bit code reaches them; views of host-backed
+            // sections otherwise go above 4 GiB.
             view_placement placement{.requirements = requirements, .top_down = (allocation_type & MEM_TOP_DOWN) != 0};
-            placement.requirements.highest_address =
-                get_highest_allocation_address(c, std::min(highest_address_for_zero_bits(zero_bits), requirements.highest_address));
+
+            placement.requirements.highest_address = get_highest_allocation_address(
+                c, std::min(highest_address_for_zero_bits(zero_bits), requirements.highest_address)
+            );
+
             const auto highest_address = placement.requirements.highest_address;
 
             if (section_entry->file_name.empty())
             {
                 const auto backing_size = static_cast<size_t>(page_align_up(section_entry->maximum_size));
+
                 if (backing_size == 0)
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -1059,8 +1354,11 @@ namespace sogen
 
                 try
                 {
-                    c.proc.section_view_storage(*section_entry, c.win_emu.memory.can_alias_host_memory_anywhere(),
-                                                c.win_emu.processes() != nullptr);
+                    c.proc.section_view_storage(
+                        *section_entry,
+                        c.win_emu.memory.can_alias_host_memory_anywhere(),
+                        c.win_emu.processes() != nullptr
+                    );
                 }
                 catch (const std::bad_alloc&)
                 {
@@ -1069,8 +1367,16 @@ namespace sogen
 
                 if (section_entry->view_storage_id != 0)
                 {
-                    return map_section_storage_view(c, *section_entry, static_cast<uint64_t>(offset), protection, placement, base_address,
-                                                    view_size, allocation_type);
+                    return map_section_storage_view(
+                        c,
+                        *section_entry,
+                        static_cast<uint64_t>(offset),
+                        protection,
+                        placement,
+                        base_address,
+                        view_size,
+                        allocation_type
+                    );
                 }
 
                 // Without host memory that can be aliased anywhere, all views share ONE persistent guest backing
@@ -1078,12 +1384,21 @@ namespace sogen
                 if (section_entry->backing_address == 0)
                 {
                     const auto reserve_only = section_entry->allocation_attributes == SEC_RESERVE;
-                    const auto backing = c.win_emu.memory.allocate_memory(backing_size, protection, reserve_only, 0,
-                                                                          memory_region_kind::pagefile_section_view, highest_address);
+
+                    const auto backing = c.win_emu.memory.allocate_memory(
+                        backing_size,
+                        protection,
+                        reserve_only,
+                        0,
+                        memory_region_kind::pagefile_section_view,
+                        highest_address
+                    );
+
                     if (!backing)
                     {
                         return STATUS_NO_MEMORY;
                     }
+
                     section_entry->backing_address = backing;
                 }
 
@@ -1094,6 +1409,7 @@ namespace sogen
                 }
 
                 const auto aligned_offset = page_align_down(static_cast<uint64_t>(offset));
+
                 if (aligned_offset >= backing_size)
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -1103,35 +1419,68 @@ namespace sogen
                 {
                     view_size.write(backing_size - aligned_offset);
                 }
+
                 base_address.write(section_entry->backing_address + aligned_offset);
                 ++section_entry->mapped_view_count;
+
                 return STATUS_SUCCESS;
             }
 
-            return map_file_section_view(c, *section_entry, static_cast<uint64_t>(offset), win32_protect, allocation_type, placement,
-                                         base_address, view_size, section_offset);
+            return map_file_section_view(
+                c,
+                *section_entry,
+                static_cast<uint64_t>(offset),
+                win32_protect,
+                allocation_type,
+                placement,
+                base_address,
+                view_size,
+                section_offset
+            );
         }
 
-        NTSTATUS handle_NtMapViewOfSection(const syscall_context& c, const handle section_handle, const handle process_handle,
-                                           const emulator_object<uint64_t> base_address,
-                                           const EMULATOR_CAST(EmulatorTraits<Emu64>::ULONG_PTR, ULONG_PTR) zero_bits,
-                                           const EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T) commit_size,
-                                           const emulator_object<LARGE_INTEGER> section_offset,
-                                           const emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
-                                           const SECTION_INHERIT inherit_disposition, const ULONG allocation_type,
-                                           const ULONG win32_protect)
+        NTSTATUS handle_NtMapViewOfSection(
+            const syscall_context& c,
+            const handle section_handle,
+            const handle process_handle,
+            const emulator_object<uint64_t> base_address,
+            const EMULATOR_CAST(EmulatorTraits<Emu64>::ULONG_PTR, ULONG_PTR) zero_bits,
+            const EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T) commit_size,
+            const emulator_object<LARGE_INTEGER> section_offset,
+            const emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
+            const SECTION_INHERIT inherit_disposition,
+            const ULONG allocation_type,
+            const ULONG win32_protect
+        )
         {
-            return map_view_of_section(c, section_handle, process_handle, base_address, zero_bits, commit_size, section_offset, view_size,
-                                       inherit_disposition, allocation_type, win32_protect, allocation_address_requirements{});
+            return map_view_of_section(
+                c,
+                section_handle,
+                process_handle,
+                base_address,
+                zero_bits,
+                commit_size,
+                section_offset,
+                view_size,
+                inherit_disposition,
+                allocation_type,
+                win32_protect,
+                allocation_address_requirements{}
+            );
         }
 
-        NTSTATUS handle_NtMapViewOfSectionEx(const syscall_context& c, const handle section_handle, const handle process_handle,
-                                             const emulator_object<uint64_t> base_address,
-                                             const emulator_object<LARGE_INTEGER> section_offset,
-                                             const emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
-                                             const ULONG allocation_type, const ULONG page_protection,
-                                             const uint64_t extended_parameters, // PMEM_EXTENDED_PARAMETER
-                                             const ULONG extended_parameter_count)
+        NTSTATUS handle_NtMapViewOfSectionEx(
+            const syscall_context& c,
+            const handle section_handle,
+            const handle process_handle,
+            const emulator_object<uint64_t> base_address,
+            const emulator_object<LARGE_INTEGER> section_offset,
+            const emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
+            const ULONG allocation_type,
+            const ULONG page_protection,
+            const uint64_t extended_parameters, // PMEM_EXTENDED_PARAMETER
+            const ULONG extended_parameter_count
+        )
         {
             struct ExtendedParamsInfo
             {
@@ -1154,7 +1503,10 @@ namespace sogen
 
                     if (!c.emu.try_read_memory(param_addr, &param, sizeof(param)))
                     {
-                        c.win_emu.log.error("NtMapViewOfSectionEx: Failed to read extended parameter %u\n", static_cast<uint32_t>(i));
+                        c.win_emu.log.error(
+                            "NtMapViewOfSectionEx: Failed to read extended parameter %u\n", static_cast<uint32_t>(i)
+                        );
+
                         return STATUS_INVALID_PARAMETER;
                     }
 
@@ -1164,6 +1516,7 @@ namespace sogen
                     {
                     case MemExtendedParameterAddressRequirements: {
                         MEM_ADDRESS_REQUIREMENTS64 addr_req{};
+
                         if (!c.emu.try_read_memory(param.Pointer, &addr_req, sizeof(addr_req)))
                         {
                             c.win_emu.log.error("NtMapViewOfSectionEx: Failed to read address requirements\n");
@@ -1176,11 +1529,13 @@ namespace sogen
                             return STATUS_INVALID_PARAMETER;
                         }
 
-                        if (const auto status = read_allocation_address_requirements(addr_req, requirements); status != STATUS_SUCCESS)
+                        if (const auto status = read_allocation_address_requirements(addr_req, requirements);
+                            status != STATUS_SUCCESS)
                         {
                             return status;
                         }
                     }
+
                     break;
 
                     case MemExtendedParameterNumaNode:
@@ -1220,10 +1575,12 @@ namespace sogen
             {
                 c.proc.last_extended_params_numa_node = ext_info.numa_node;
             }
+
             if (ext_info.has_attributes)
             {
                 c.proc.last_extended_params_attributes = ext_info.attribute_flags;
             }
+
             if (ext_info.has_image_machine)
             {
                 c.proc.last_extended_params_image_machine = ext_info.image_machine;
@@ -1235,20 +1592,29 @@ namespace sogen
                 return STATUS_INVALID_PARAMETER;
             }
 
-            return map_view_of_section(c, section_handle, process_handle, base_address,
-                                       0,               // zero_bits (not in Ex)
-                                       0,               // commit_size (not in Ex)
-                                       section_offset,  // section_offset
-                                       view_size,       // view_size
-                                       ViewUnmap,       // inherit_disposition (default)
-                                       allocation_type, // allocation_type
-                                       page_protection, // page_protection
-                                       requirements);
+            return map_view_of_section(
+                c,
+                section_handle,
+                process_handle,
+                base_address,
+                0,               // zero_bits (not in Ex)
+                0,               // commit_size (not in Ex)
+                section_offset,  // section_offset
+                view_size,       // view_size
+                ViewUnmap,       // inherit_disposition (default)
+                allocation_type, // allocation_type
+                page_protection, // page_protection
+                requirements
+            );
 
             // Note: In a full WOW64 implementation, we would check for Wow64Transition export here
         }
 
-        NTSTATUS handle_NtUnmapViewOfSection(const syscall_context& c, const handle process_handle, const uint64_t base_address)
+        NTSTATUS handle_NtUnmapViewOfSection(
+            const syscall_context& c,
+            const handle process_handle,
+            const uint64_t base_address
+        )
         {
             if (!c.proc.is_current_process_handle(process_handle))
             {
@@ -1261,25 +1627,31 @@ namespace sogen
             }
 
             const std::array<uint64_t, 10> arguments{process_handle.h, base_address};
+
             if (const auto status = c.win_emu.callbacks.on_external_section("NtUnmapViewOfSection", arguments))
             {
                 return static_cast<NTSTATUS>(*status);
             }
 
-            if (c.proc.shared_section_address && base_address >= c.proc.shared_section_address &&
-                base_address < c.proc.shared_section_address + c.proc.shared_section_size)
+            if (c.proc.shared_section_address && base_address >= c.proc.shared_section_address
+                && base_address < c.proc.shared_section_address + c.proc.shared_section_size)
             {
                 const auto address = c.proc.shared_section_address;
+
                 c.proc.shared_section_address = 0;
                 c.win_emu.memory.release_memory(address, static_cast<size_t>(c.proc.shared_section_size));
+
                 return STATUS_SUCCESS;
             }
 
-            if (c.proc.dbwin_buffer && is_within_start_and_length(base_address, c.proc.dbwin_buffer, c.proc.dbwin_buffer_size))
+            if (c.proc.dbwin_buffer
+                && is_within_start_and_length(base_address, c.proc.dbwin_buffer, c.proc.dbwin_buffer_size))
             {
                 const auto address = c.proc.dbwin_buffer;
+
                 c.proc.dbwin_buffer = 0;
                 c.win_emu.memory.release_memory(address, static_cast<size_t>(c.proc.dbwin_buffer_size));
+
                 return STATUS_SUCCESS;
             }
 
@@ -1289,6 +1661,7 @@ namespace sogen
             }
 
             const auto* mod = c.win_emu.mod_manager.find_by_address(base_address);
+
             if (mod != nullptr)
             {
                 if (c.win_emu.mod_manager.unmap(mod->image_base))
@@ -1300,6 +1673,7 @@ namespace sogen
             }
 
             const auto region_info = c.win_emu.memory.get_region_info(base_address);
+
             if (region_info.is_reserved && memory_region_policy::is_section_kind(region_info.kind))
             {
                 // A pagefile section keeps one persistent backing shared by every view, so unmapping a view
@@ -1320,28 +1694,37 @@ namespace sogen
             return STATUS_NOT_MAPPED_VIEW;
         }
 
-        NTSTATUS handle_NtUnmapViewOfSectionEx(const syscall_context& c, const handle process_handle, const uint64_t base_address,
-                                               const ULONG flags)
+        NTSTATUS handle_NtUnmapViewOfSectionEx(
+            const syscall_context& c,
+            const handle process_handle,
+            const uint64_t base_address,
+            const ULONG flags
+        )
         {
             if (flags & ~(MEM_UNMAP_WITH_TRANSIENT_BOOST | MEM_PRESERVE_PLACEHOLDER))
             {
                 return STATUS_INVALID_PARAMETER_3;
             }
 
-            if ((flags & MEM_PRESERVE_PLACEHOLDER) != 0 && c.proc.is_current_process_handle(process_handle) &&
-                c.proc.section_views.contains(base_address, 1))
+            if ((flags & MEM_PRESERVE_PLACEHOLDER) != 0 && c.proc.is_current_process_handle(process_handle)
+                && c.proc.section_views.contains(base_address, 1))
             {
-                return c.proc.section_views.unmap_view(c.win_emu.memory, base_address, true) ? STATUS_SUCCESS : STATUS_NOT_MAPPED_VIEW;
+                return c.proc.section_views.unmap_view(c.win_emu.memory, base_address, true) ? STATUS_SUCCESS
+                                                                                             : STATUS_NOT_MAPPED_VIEW;
             }
 
             return handle_NtUnmapViewOfSection(c, process_handle, base_address);
         }
 
-        NTSTATUS handle_NtAreMappedFilesTheSame(const syscall_context& c, const uint64_t file1_mapped_as_an_image,
-                                                const uint64_t file2_mapped_as_file)
+        NTSTATUS handle_NtAreMappedFilesTheSame(
+            const syscall_context& c,
+            const uint64_t file1_mapped_as_an_image,
+            const uint64_t file2_mapped_as_file
+        )
         {
             const auto first = c.win_emu.memory.get_region_info(file1_mapped_as_an_image);
             const auto second = c.win_emu.memory.get_region_info(file2_mapped_as_file);
+
             if (!first.is_reserved || !second.is_reserved)
             {
                 return STATUS_INVALID_ADDRESS;
@@ -1354,6 +1737,7 @@ namespace sogen
 
             const auto first_file = get_mapped_file_identity(c, first, file1_mapped_as_an_image);
             const auto second_file = get_mapped_file_identity(c, second, file2_mapped_as_file);
+
             if (!first_file || !second_file)
             {
                 return STATUS_CONFLICTING_ADDRESSES;
@@ -1367,10 +1751,14 @@ namespace sogen
             return STATUS_NOT_SAME_DEVICE;
         }
 
-        NTSTATUS handle_NtQuerySection(const syscall_context& c, const handle section_handle,
-                                       const SECTION_INFORMATION_CLASS section_information_class, const uint64_t section_information,
-                                       const EmulatorTraits<Emu64>::SIZE_T section_information_length,
-                                       const emulator_object<EmulatorTraits<Emu64>::SIZE_T> result_length)
+        NTSTATUS handle_NtQuerySection(
+            const syscall_context& c,
+            const handle section_handle,
+            const SECTION_INFORMATION_CLASS section_information_class,
+            const uint64_t section_information,
+            const EmulatorTraits<Emu64>::SIZE_T section_information_length,
+            const emulator_object<EmulatorTraits<Emu64>::SIZE_T> result_length
+        )
         {
             // Check if section handle is valid
             auto* section_entry = c.proc.sections.get(section_handle);
@@ -1475,7 +1863,11 @@ namespace sogen
 
                     // Image flags
                     info.ImageMappedFlat = 1;
-                    info.ImageDynamicallyRelocated = (cached.dll_characteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE) ? 1 : 0;
+
+                    info.ImageDynamicallyRelocated = (cached.dll_characteristics
+                                                      & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE)
+                        ? 1
+                        : 0;
 
                     // Other fields
                     info.ZeroBits = 0;
@@ -1488,6 +1880,7 @@ namespace sogen
                     // Try to get the mapped module to extract PE information
                     // Convert u16string to string for find_by_name
                     std::string narrow_name;
+
                     if (!section_entry->name.empty())
                     {
                         narrow_name = u16_to_u8(section_entry->name);
@@ -1498,6 +1891,7 @@ namespace sogen
                     }
 
                     const mapped_module* module = nullptr;
+
                     if (!narrow_name.empty())
                     {
                         module = c.win_emu.mod_manager.find_by_name(narrow_name);
@@ -1520,8 +1914,10 @@ namespace sogen
                         info.CommittedStackSize = 0x10000; // 64KB
 
                         // Image characteristics
-                        info.ImageCharacteristics = 0x0022; // IMAGE_FILE_EXECUTABLE_IMAGE | IMAGE_FILE_LARGE_ADDRESS_AWARE
-                        info.DllCharacteristics = 0x8160;   // Common DLL characteristics including ASLR and DEP
+                        info.ImageCharacteristics =
+                            0x0022; // IMAGE_FILE_EXECUTABLE_IMAGE | IMAGE_FILE_LARGE_ADDRESS_AWARE
+
+                        info.DllCharacteristics = 0x8160; // Common DLL characteristics including ASLR and DEP
 
                         // Check if it's a DLL
                         if (section_entry->name.find(u".dll") != std::u16string::npos)

@@ -86,12 +86,14 @@ class _PendingInstall {
 
     final installId = json['installId'];
     final game = json['game'];
+
     if (installId is! String || installIdOf(installedFolder(installId)) == null || game is! Map<String, dynamic>) {
       return null;
     }
 
     final entry = Game.fromJson(game);
     final script = json['script'];
+
     if (entry.directory != installedFolder(installId) || entry.source == null || script is! List<dynamic>) {
       return null;
     }
@@ -166,6 +168,7 @@ class StoreInstaller extends ChangeNotifier {
     _subscription = _events.receiveBroadcastStream().listen(_onState);
 
     final directory = await _downloadsDirectory();
+
     if (directory.existsSync()) {
       for (final staging in directory.listSync().whereType<Directory>()) {
         await _restore(staging);
@@ -173,21 +176,25 @@ class StoreInstaller extends ChangeNotifier {
     }
 
     final current = await _channel.invokeMapMethod<String, Object?>('status');
+
     if (current != null) {
       _onState(current);
     }
+
     notifyListeners();
   }
 
   /// A download without a readable description can never be finished, so it is deleted.
   Future<void> _restore(Directory staging) async {
     final pending = await _readPending(staging);
+
     if (pending == null) {
       await staging.delete(recursive: true);
       return;
     }
 
     final installed = Directory(p.join(p.join((await _supportDirectory()).path, 'games'), pending.installId));
+
     if (_library.games.any((game) => game.directory == pending.game.directory)) {
       await staging.delete(recursive: true);
     } else if (installed.existsSync()) {
@@ -200,6 +207,7 @@ class StoreInstaller extends ChangeNotifier {
   void _track(_PendingInstall pending, DownloadStatus status) {
     final source = pending.game.source!;
     _pending[pending.installId] = pending;
+
     _downloads[_keyOf(source)] = GameDownload(
       installId: pending.installId,
       accountId: _accountOf(source),
@@ -212,9 +220,11 @@ class StoreInstaller extends ChangeNotifier {
   InstallSource _sourceOf(_PendingInstall pending) {
     final accountId = _accounts.accountOf(pending.game.source!);
     final source = accountId == null ? null : _accounts.installSource(accountId);
+
     if (source == null) {
       throw const StoreException('Sogen no longer knows the account this game was downloading with.');
     }
+
     return source;
   }
 
@@ -235,6 +245,7 @@ class StoreInstaller extends ChangeNotifier {
 
     try {
       final task = planned.playTask;
+
       final pending = _PendingInstall(
         installId: installId,
         game: Game(
@@ -268,12 +279,15 @@ class StoreInstaller extends ChangeNotifier {
   /// Signed links expire, so every start asks the store for fresh ones.
   Future<void> resume(GameDownload download, {required bool allowMetered}) async {
     final pending = _pending[download.installId];
+
     if (pending == null) {
       return;
     }
+
     if (isBusy) {
       throw const StoreException('Another game is downloading.');
     }
+
     await _start(pending, allowMetered: allowMetered);
   }
 
@@ -282,10 +296,12 @@ class StoreInstaller extends ChangeNotifier {
   /// A start that is still fetching links is called off first, so it never starts a download whose files are gone.
   Future<void> cancel(GameDownload download) async {
     final starting = _startInProgress;
+
     if (_starting == download.installId && starting != null) {
       _cancelledStarts.add(download.installId);
       await starting.catchError((Object _) {});
     }
+
     await _channel.invokeMethod<void>('cancel', {'installId': download.installId});
   }
 
@@ -297,9 +313,11 @@ class StoreInstaller extends ChangeNotifier {
     if (_starting != null) {
       throw const StoreException('Another game is downloading.');
     }
+
     _starting = pending.installId;
     final start = _startReserved(pending, allowMetered: allowMetered);
     _startInProgress = start;
+
     try {
       await start;
     } on _StartCancelled {
@@ -321,16 +339,21 @@ class StoreInstaller extends ChangeNotifier {
 
     final staging = Directory(p.join((await _downloadsDirectory()).path, pending.installId));
     final plan = jsonDecode(await File(p.join(staging.path, 'plan.json')).readAsString());
+
     if (plan is! Map<String, Object?>) {
       throw const StoreException('Sogen cannot continue this download. Please cancel it and download the game again.');
     }
+
     final links = await _sourceOf(pending).links(pending.game.source!.productId, plan);
+
     if (_cancelledStarts.contains(pending.installId)) {
       throw const _StartCancelled();
     }
+
     await _writeAtomically(File(p.join(staging.path, 'links.json')), jsonEncode(links));
 
     _pending[pending.installId] = pending;
+
     try {
       await _channel.invokeMethod<void>('start', {'installId': pending.installId, 'allowMetered': allowMetered});
     } on PlatformException catch (e) {
@@ -338,11 +361,14 @@ class StoreInstaller extends ChangeNotifier {
           ? const StoreException('Another game is downloading.')
           : const StoreException('Sogen could not start the download. Open Sogen and try again.');
     }
+
     final source = pending.game.source!;
+
     // The native side reports the state from here on; a download it already reported on keeps that state.
     if (_downloads[_keyOf(source)]?.installId != pending.installId) {
       _track(pending, DownloadStatus.running);
     }
+
     notifyListeners();
   }
 
@@ -353,12 +379,14 @@ class StoreInstaller extends ChangeNotifier {
 
     final installId = event['installId'];
     final pending = _pending[installId];
+
     if (pending == null) {
       return;
     }
 
     final source = pending.game.source!;
     final key = _keyOf(source);
+
     final status = switch (event['status']) {
       'running' => DownloadStatus.running,
       'metered' => DownloadStatus.metered,
@@ -377,6 +405,7 @@ class StoreInstaller extends ChangeNotifier {
     } else {
       final download =
           _downloads[key] ??
+
           GameDownload(
             installId: pending.installId,
             accountId: _accountOf(source),
@@ -391,6 +420,7 @@ class StoreInstaller extends ChangeNotifier {
         required: (event['required'] as num?)?.toInt(),
       );
     }
+
     notifyListeners();
 
     if (status == DownloadStatus.complete) {
@@ -421,6 +451,7 @@ class StoreInstaller extends ChangeNotifier {
   void _fail(String key, Object error) {
     debugPrint('Could not finish the install: ${error is StoreException ? error.message : error.runtimeType}');
     final download = _downloads[key];
+
     if (download != null) {
       _downloads[key] = download.copyWith(status: DownloadStatus.failed);
       notifyListeners();
@@ -429,6 +460,7 @@ class StoreInstaller extends ChangeNotifier {
 
   Future<void> _commit(_PendingInstall pending) async {
     final support = await _supportDirectory();
+
     await commitInstall(
       staging: Directory(p.join((await _downloadsDirectory()).path, pending.installId)),
       installed: Directory(p.join(p.join((await _supportDirectory()).path, 'games'), pending.installId)),
@@ -448,20 +480,24 @@ class StoreInstaller extends ChangeNotifier {
   Future<void> _storeCover(Directory staging, _PendingInstall pending, Uri? url) async {
     try {
       final source = _sourceOf(pending);
+
       if (url == null) {
         return;
       }
 
       final client = http.Client();
       final (int, List<int>) response;
+
       try {
         response = await sendBounded(source.service, client, http.Request('GET', url), maxBytes: _maxCoverBytes);
       } finally {
         client.close();
       }
+
       final (status, bytes) = response;
       final png = bytes.length > 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4e && bytes[3] == 0x47;
       final jpeg = bytes.length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
+
       if (status == 200 && (png || jpeg)) {
         await _writeAtomically(File(p.join(staging.path, 'icon.png')), bytes);
       }
@@ -472,6 +508,7 @@ class StoreInstaller extends ChangeNotifier {
 
   static Future<_PendingInstall?> _readPending(Directory staging) async {
     final file = File(p.join(staging.path, 'install.json'));
+
     if (!file.existsSync()) {
       return null;
     }
@@ -488,11 +525,13 @@ class StoreInstaller extends ChangeNotifier {
 
   static Future<void> _writeAtomically(File file, Object contents) async {
     final temporary = File('${file.path}.tmp');
+
     if (contents is String) {
       await temporary.writeAsString(contents, flush: true);
     } else {
       await temporary.writeAsBytes(contents as List<int>, flush: true);
     }
+
     await temporary.rename(file.path);
   }
 

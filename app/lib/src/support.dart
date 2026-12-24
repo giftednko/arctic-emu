@@ -7,6 +7,7 @@ final Uri discordUrl = Uri.parse('https://discord.sogen.dev');
 Future<void> openDiscord(BuildContext context) async {
   final messenger = ScaffoldMessenger.of(context);
   bool opened;
+
   try {
     opened = await launchUrl(discordUrl, mode: LaunchMode.externalApplication);
   } on PlatformException {

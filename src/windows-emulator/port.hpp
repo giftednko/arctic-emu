@@ -64,6 +64,7 @@ namespace sogen
             {
                 const auto wow64_message = narrow(native);
                 message.get_memory_interface()->write_memory(message.value(), &wow64_message, sizeof(wow64_message));
+
                 return;
             }
 
@@ -74,7 +75,9 @@ namespace sogen
         {
             lpc_port_message result{};
 
-            const auto prefix = emulator_object<port_message_prefix>{*message.get_memory_interface(), message.value()}.read();
+            const auto prefix =
+                emulator_object<port_message_prefix>{*message.get_memory_interface(), message.value()}.read();
+
             const auto data_length = static_cast<ULONG>(prefix.DataLength);
             const auto total_length = static_cast<ULONG>(prefix.TotalLength);
             const auto header_size = total_length >= data_length ? total_length - data_length : 0;
@@ -128,10 +131,15 @@ namespace sogen
             result.u1.s1.TotalLength = message.u1.s1.TotalLength;
             result.u2.s2.Type = message.u2.s2.Type;
             result.u2.s2.DataInfoOffset = message.u2.s2.DataInfoOffset;
-            result.ClientId.UniqueProcess =
-                narrow<EmulatorTraits<Emu32>::HANDLE>(message.ClientId.UniqueProcess, "LPC ClientId.UniqueProcess");
-            result.ClientId.UniqueThread =
-                narrow<EmulatorTraits<Emu32>::HANDLE>(message.ClientId.UniqueThread, "LPC ClientId.UniqueThread");
+
+            result.ClientId.UniqueProcess = narrow<EmulatorTraits<Emu32>::HANDLE>(
+                message.ClientId.UniqueProcess, "LPC ClientId.UniqueProcess"
+            );
+
+            result.ClientId.UniqueThread = narrow<EmulatorTraits<Emu32>::HANDLE>(
+                message.ClientId.UniqueThread, "LPC ClientId.UniqueThread"
+            );
+
             result.MessageId = message.MessageId;
             result.ClientViewSize = narrow<EmulatorTraits<Emu32>::SIZE_T>(message.ClientViewSize, "LPC ClientViewSize");
 
@@ -206,9 +214,11 @@ namespace sogen
         ULONG send_buffer_length{};
         emulator_pointer recv_buffer{};
         ULONG recv_buffer_length{};
+
         uint64_t send_handle{}; // handle delivered by a client->server ALPC HANDLE attribute (0 = none)
         uint64_t send_view_base{};
         uint64_t send_view_size{};
+
         bool reply_can_be_deferred{};
 
         void serialize(utils::buffer_serializer& buffer) const
@@ -274,6 +284,7 @@ namespace sogen
         std::optional<std::vector<uint8_t>> payload{};
         std::vector<alpc_reply_handle> handles{};
         std::vector<uint8_t> view_payload{};
+
         // The request was accepted without a reply; the port delivers one later under this token.
         std::optional<uint64_t> deferred_token{};
 
@@ -406,6 +417,7 @@ namespace sogen
         std::vector<uint64_t> resource_reserves{};
         uint64_t next_section_handle{0x10};
         std::map<uint64_t, alpc_port_section> sections{};
+
         // The reply headers of requests accepted without a reply, by deferral token.
         std::map<uint64_t, lpc_port_message> deferred_replies{};
 
@@ -439,6 +451,7 @@ namespace sogen
             buffer.write_vector(this->security_context_handles);
             buffer.write(this->next_resource_reserve);
             buffer.write_vector(this->resource_reserves);
+
             if (!this->completed_deferred_payloads.empty())
             {
                 throw std::runtime_error("Completed deferred replies were not delivered before serialization");
@@ -492,40 +505,57 @@ namespace sogen
             }
 
             this->disconnected = true;
+
             return true;
         }
 
         uint64_t create_security_context()
         {
             const auto context_handle = this->next_security_context_handle;
+
             this->next_security_context_handle += 4;
             this->security_context_handles.push_back(context_handle);
+
             return context_handle;
         }
 
         bool delete_security_context(const uint64_t context_handle)
         {
             const auto context = std::ranges::find(this->security_context_handles, context_handle);
+
             if (context == this->security_context_handles.end())
             {
                 return false;
             }
 
             this->security_context_handles.erase(context);
+
             return true;
         }
 
         NTSTATUS create_section(uint64_t size, uint64_t& section_handle, uint64_t& actual_size);
         NTSTATUS delete_section(uint64_t section_handle);
-        NTSTATUS create_section_view(windows_emulator& win_emu, uint64_t section_handle, uint64_t requested_size, uint64_t& result_base,
-                                     uint64_t& actual_size);
+
+        NTSTATUS create_section_view(
+            windows_emulator& win_emu,
+            uint64_t section_handle,
+            uint64_t requested_size,
+            uint64_t& result_base,
+            uint64_t& actual_size
+        );
+
         NTSTATUS delete_section_view(windows_emulator& win_emu, uint64_t address);
         bool owns_section_view(uint64_t section_handle, uint64_t address, uint64_t size) const;
         void release_sections(windows_emulator& win_emu);
 
         virtual lpc_message_result handle_message(windows_emulator& win_emu, const lpc_message_context& c);
+
         // reply_can_be_deferred: the sender does not wait and a completion port will deliver a later reply.
-        lpc_message_result handle_message(windows_emulator& win_emu, const lpc_message_context& c, bool reply_can_be_deferred);
+        lpc_message_result handle_message(
+            windows_emulator& win_emu,
+            const lpc_message_context& c,
+            bool reply_can_be_deferred
+        );
 
         virtual bool accepts_send_only_messages() const
         {
@@ -564,8 +594,13 @@ namespace sogen
             buffer.read_map(this->bindings_);
         }
 
-        virtual NTSTATUS handle_rpc(windows_emulator& win_emu, uint32_t procedure_id, const lpc_request_context& c,
-                                    utils::aligned_binary_writer& writer, std::vector<alpc_reply_handle>& reply_handles) = 0;
+        virtual NTSTATUS handle_rpc(
+            windows_emulator& win_emu,
+            uint32_t procedure_id,
+            const lpc_request_context& c,
+            utils::aligned_binary_writer& writer,
+            std::vector<alpc_reply_handle>& reply_handles
+        ) = 0;
 
         // The interface UUID the client bound to (captured from the LRPC bind). A single ALPC port can host
         // several RPC interfaces whose opnums overlap, so handlers dispatch by (interface, opnum).
@@ -578,12 +613,13 @@ namespace sogen
         // Accepts the RPC call being handled without replying now; complete_deferred_call answers it later. Only a call
         // sent without waiting for its reply can be deferred.
         std::optional<uint64_t> defer_current_call();
+
         // Answers a deferred call. It may only run while the port handles a request: the port container delivers the
         // completed replies as soon as that request returns, so none are ever held across a snapshot.
         void complete_deferred_call(uint64_t token, const std::vector<uint8_t>& ndr_reply);
 
-        // MSVC 19.52 reads this member with an aligned vmovaps in protected_storage_port::handle_rpc, although its type only
-        // guarantees byte alignment, so the load faulted. Aligning the member makes that load valid.
+        // MSVC 19.52 reads this member with an aligned vmovaps in protected_storage_port::handle_rpc, although its type
+        // only guarantees byte alignment, so the load faulted. Aligning the member makes that load valid.
         alignas(16) std::array<uint8_t, 16> bound_interface_{};
 
       private:
@@ -617,7 +653,12 @@ namespace sogen
     };
 
     std::unique_ptr<port> create_port(std::u16string_view port);
-    NTSTATUS map_nsi_endpoint(windows_emulator& win_emu, const lpc_request_context& c, utils::aligned_binary_writer& writer);
+
+    NTSTATUS map_nsi_endpoint(
+        windows_emulator& win_emu,
+        const lpc_request_context& c,
+        utils::aligned_binary_writer& writer
+    );
 
     struct alpc_security_context
     {
@@ -684,6 +725,7 @@ namespace sogen
             buffer.write_map(this->security_contexts);
             buffer.write(this->next_security_context);
             buffer.write_map(this->deferred_contexts_);
+
             this->port_->serialize(buffer);
         }
 
@@ -698,6 +740,7 @@ namespace sogen
             buffer.read_map(this->security_contexts);
             buffer.read(this->next_security_context);
             buffer.read_map(this->deferred_contexts_);
+
             this->setup();
             this->port_->deserialize(buffer);
         }
@@ -707,7 +750,9 @@ namespace sogen
         T* get_internal_port() const
         {
             this->assert_validity();
+
             auto* value = this->port_.get();
+
             return dynamic_cast<T*>(value);
         }
 
@@ -722,8 +767,13 @@ namespace sogen
             return !reply_queue_.empty();
         }
 
-        NTSTATUS associate_completion_port(windows_emulator& win_emu, const emulator_thread* active_thread, uint64_t completion_key,
-                                           handle completion_port);
+        NTSTATUS associate_completion_port(
+            windows_emulator& win_emu,
+            const emulator_thread* active_thread,
+            uint64_t completion_key,
+            handle completion_port
+        );
+
         void release_completion_port(process_context& process);
 
         [[nodiscard]] const object_reference& completion_port() const
@@ -745,6 +795,7 @@ namespace sogen
         uint64_t completion_key_{};
         object_reference completion_port_{};
         ULONG last_message_id_{};
+
         // The ALPC message context of each deferred request, which its eventual reply carries back.
         std::map<uint64_t, uint64_t> deferred_contexts_{};
 

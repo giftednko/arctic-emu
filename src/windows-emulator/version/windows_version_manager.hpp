@@ -29,8 +29,13 @@ namespace sogen
         bool is_build_before_or_equal(uint32_t build, std::optional<uint32_t> ubr = std::nullopt) const;
         bool is_build_after_or_equal(uint32_t build, std::optional<uint32_t> ubr = std::nullopt) const;
         bool is_build_after(uint32_t build, std::optional<uint32_t> ubr = std::nullopt) const;
-        bool is_build_within(uint32_t start_build, uint32_t end_build, std::optional<uint32_t> start_ubr = std::nullopt,
-                             std::optional<uint32_t> end_ubr = std::nullopt) const;
+
+        bool is_build_within(
+            uint32_t start_build,
+            uint32_t end_build,
+            std::optional<uint32_t> start_ubr = std::nullopt,
+            std::optional<uint32_t> end_ubr = std::nullopt
+        ) const;
 
         void serialize(utils::buffer_serializer& buffer) const;
         void deserialize(utils::buffer_deserializer& buffer);

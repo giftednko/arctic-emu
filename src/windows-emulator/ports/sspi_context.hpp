@@ -34,12 +34,15 @@ namespace sogen::sspi
     {
         uint32_t protocol{};
         uint32_t cipher_suite{};
+
         std::array<uint8_t, 16> inbound_raw_key{};
         std::array<uint8_t, 4> inbound_fixed_iv{};
         uint64_t inbound_sequence{};
+
         std::array<uint8_t, 16> outbound_raw_key{};
         std::array<uint8_t, 4> outbound_fixed_iv{};
         uint64_t outbound_sequence{};
+
         uint64_t serialized_context_flags{};
         std::vector<std::vector<uint8_t>> peer_certificates{};
         std::array<uint8_t, 12> tls_unique{};
@@ -48,6 +51,7 @@ namespace sogen::sspi
     std::optional<std::vector<uint8_t>> build_provider_context(const provider_context_input& input);
 
     // The layout schannel's SerializeCertContext produces and its DownloadCertContextCallback reads: the size of a
-    // serialized certificate store holding the whole chain, the store, the size of the leaf's serialized element, the element.
+    // serialized certificate store holding the whole chain, the store, the size of the leaf's serialized element, the
+    // element.
     std::vector<uint8_t> serialize_certificate_context(const std::vector<std::vector<uint8_t>>& chain);
 }

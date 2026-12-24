@@ -1,4 +1,5 @@
 #pragma once
+
 #include "emulator.hpp"
 
 namespace sogen
@@ -72,6 +73,7 @@ namespace sogen
         void remove()
         {
             auto hooks = std::move(this->hooks_);
+
             this->hooks_ = {};
 
             for (auto* hook : hooks)
@@ -88,6 +90,7 @@ namespace sogen
 
       private:
         emulator* emu_{};
+
         std::vector<emulator_hook*> hooks_{};
     };
 

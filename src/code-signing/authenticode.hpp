@@ -23,7 +23,9 @@ namespace sogen::code_signing
     struct image_layout
     {
         size_t checksum{};
-        // The certificate table's entry among the data directories, which a file with fewer than five of them does not have.
+
+        // The certificate table's entry among the data directories, which a file with fewer than five of them does not
+        // have.
         std::optional<size_t> table_entry{};
         size_t headers_size{};
         size_t table{};
@@ -52,6 +54,7 @@ namespace sogen::code_signing
     struct attribute_certificates
     {
         std::vector<attribute_certificate> entries{};
+
         // The entries, each filled up to a multiple of 8 bytes, are all there is in the table.
         bool complete{};
     };

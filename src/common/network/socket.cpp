@@ -20,14 +20,26 @@ namespace sogen::network
         if (af == AF_INET6)
         {
             int i = 1;
-            setsockopt(this->socket_, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char*>(&i), static_cast<int>(sizeof(i)));
+
+            setsockopt(
+                this->socket_, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char*>(&i), static_cast<int>(sizeof(i))
+            );
         }
 
         int optval = 1;
+
 #ifdef _WIN32
-        setsockopt(this->socket_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<char*>(&optval), static_cast<int>(sizeof(optval)));
+        setsockopt(
+            this->socket_,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            reinterpret_cast<char*>(&optval),
+            static_cast<int>(sizeof(optval))
+        );
 #else
-        setsockopt(this->socket_, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<char*>(&optval), static_cast<int>(sizeof(optval)));
+        setsockopt(
+            this->socket_, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<char*>(&optval), static_cast<int>(sizeof(optval))
+        );
 #endif
     }
 
@@ -89,15 +101,18 @@ namespace sogen::network
     {
 #ifdef _WIN32
         auto mode = blocking ? 0UL : 1UL;
+
         return ioctlsocket(s, FIONBIO, &mode) == 0;
 #else
         int flags = fcntl(s, F_GETFL, 0);
+
         if (flags == -1)
         {
             return false;
         }
 
         flags = blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK);
+
         return fcntl(s, F_SETFL, flags) == 0;
 #endif
     }
@@ -125,6 +140,7 @@ namespace sogen::network
     {
         address a{};
         auto len = a.get_max_size();
+
         if (getsockname(this->socket_, &a.get_addr(), &len) == SOCKET_ERROR)
         {
             return std::nullopt;
@@ -136,6 +152,7 @@ namespace sogen::network
     uint16_t socket::get_port() const
     {
         const auto address = this->get_name();
+
         if (!address)
         {
             return 0;
@@ -147,6 +164,7 @@ namespace sogen::network
     int socket::get_address_family() const
     {
         const auto address = this->get_name();
+
         if (!address)
         {
             return AF_UNSPEC;
@@ -160,7 +178,11 @@ namespace sogen::network
         return this->is_valid() && is_socket_ready(this->socket_, in_poll);
     }
 
-    bool socket::sleep_sockets(const std::span<const socket*>& sockets, const std::chrono::milliseconds timeout, const bool in_poll)
+    bool socket::sleep_sockets(
+        const std::span<const socket*>& sockets,
+        const std::chrono::milliseconds timeout,
+        const bool in_poll
+    )
     {
         std::vector<pollfd> pfds{};
         pfds.resize(sockets.size());
@@ -215,8 +237,11 @@ namespace sogen::network
         return !socket_is_ready;
     }
 
-    bool socket::sleep_sockets_until(const std::span<const socket*>& sockets,
-                                     const std::chrono::high_resolution_clock::time_point time_point, const bool in_poll)
+    bool socket::sleep_sockets_until(
+        const std::span<const socket*>& sockets,
+        const std::chrono::high_resolution_clock::time_point time_point,
+        const bool in_poll
+    )
     {
         const auto duration = time_point - std::chrono::high_resolution_clock::now();
         return sleep_sockets(sockets, std::chrono::duration_cast<std::chrono::milliseconds>(duration), in_poll);

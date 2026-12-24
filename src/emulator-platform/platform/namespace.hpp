@@ -24,6 +24,7 @@ namespace sogen
     {
         BOUNDARY_ENTRY_TYPE EntryType;
         ULONG EntrySize;
+
         // union
         // {
         //     WCHAR Name[1];

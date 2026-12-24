@@ -59,11 +59,14 @@ class SessionController(
         val process = HostedProcess(slot = null)
         process.assign(GAME_PROCESS, config, parent = null, request = 0)
         game = process
+
         if (!process.bind(SogenService::class.java)) {
             game = null
             return false
         }
+
         prepareSpare()
+
         return true
     }
 
@@ -79,11 +82,14 @@ class SessionController(
     fun suspend(destination: String) {
         val running = runningProcesses
         val process = running.singleOrNull()
+
         if (process == null) {
             val error = if (running.isEmpty()) "Nothing is running that could be saved" else "A game can only be saved while one of its processes runs"
             emit(mapOf("event" to "snapshot", "path" to destination, "error" to error))
+
             return
         }
+
         call { process.session?.suspend(destination) }
     }
 
@@ -164,12 +170,14 @@ class SessionController(
                     val remote = ISogenSession.Stub.asInterface(binder)
                     session = remote
                     this@HostedProcess.binder = binder
+
                     try {
                         binder.linkToDeath({ mainHandler.post { died() } }, 0)
                     } catch (_: RemoteException) {
                         died()
                         return
                     }
+
                     if (config != null) {
                         start(remote)
                     } else {
@@ -183,12 +191,15 @@ class SessionController(
             }
 
             connection = serviceConnection
+
             if (!context.bindService(Intent(context, service), serviceConnection, Context.BIND_AUTO_CREATE)) {
                 // Android keeps the connection registered even when binding fails.
                 context.unbindService(serviceConnection)
                 connection = null
+
                 return false
             }
+
             return true
         }
 
@@ -203,13 +214,17 @@ class SessionController(
         private fun start(remote: ISogenSession) {
             val config = config ?: return
             val isGame = parent == null
+
             call {
                 remote.start(config.toBundle(), callback)
+
                 if (isGame) {
                     consoleSize?.let { (columns, rows) -> remote.consoleResize(columns, rows) }
                 }
+
                 remote.setStatsInterval(statsInterval)
                 remote.setFrameLimit(frameLimit)
+
                 // The service creates the session synchronously in start, and a stopped session exits as soon
                 // as it runs, reporting its exit code as usual.
                 if (isGame && stopRequested) {
@@ -227,6 +242,7 @@ class SessionController(
             if (finished) {
                 return
             }
+
             finished = true
             this.exitCode = exitCode
 
@@ -234,6 +250,7 @@ class SessionController(
             session = null
             connection?.let { context.unbindService(it) }
             connection = null
+
             if (binder == null || dead) {
                 release()
             }
@@ -249,6 +266,7 @@ class SessionController(
             if (released) {
                 return
             }
+
             released = true
             slot?.let { slots[it] = null }
 
@@ -256,10 +274,12 @@ class SessionController(
                 if (spare === this) {
                     spare = null
                 }
+
                 return
             }
 
             val parent = parent
+
             if (parent == null) {
                 onGameExit(exitCode)
                 return
@@ -273,9 +293,11 @@ class SessionController(
         private fun destroyWindow(window: Long) {
             windows.remove(window)
             this@SessionController.windows.remove(window)?.release()
+
             if (inputWindow == window) {
                 inputWindow = 0
             }
+
             emit(mapOf("event" to "windowDestroyed", "window" to window))
         }
 
@@ -289,9 +311,11 @@ class SessionController(
                 if (finished) {
                     return@post
                 }
+
                 val id = external(window)
                 val producer = textures.createSurfaceProducer()
                 producer.setSize(width, height)
+
                 producer.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
                     override fun onSurfaceAvailable() {
                         call { session?.attachSurface(window, producer.surface) }
@@ -301,6 +325,7 @@ class SessionController(
                         call { session?.detachSurface(window) }
                     }
                 })
+
                 this@SessionController.windows[id] = producer
                 windows.add(id)
                 call { session?.attachSurface(window, producer.surface) }
@@ -320,6 +345,7 @@ class SessionController(
 
             override fun onWindowDestroyed(window: Long) = post {
                 val id = external(window)
+
                 if (id in windows) {
                     destroyWindow(id)
                 }
@@ -371,6 +397,7 @@ class SessionController(
                 if (this@HostedProcess !== foreground) {
                     return@post
                 }
+
                 emit(
                     mapOf(
                         "event" to "stats",
@@ -386,12 +413,14 @@ class SessionController(
 
     private fun startChild(parent: HostedProcess, request: Long, arguments: Array<String>) {
         val config = game?.config
+
         if (config == null || parent.finished) {
             call { parent.session?.childStarted(request, 0) }
             return
         }
 
         val child = spare ?: bindChildService()
+
         if (child == null) {
             call { parent.session?.childStarted(request, NO_FREE_SLOT) }
             return
@@ -412,16 +441,19 @@ class SessionController(
 
     private fun bindChildService(): HostedProcess? {
         val slot = slots.indexOfFirst { it == null }
+
         if (slot < 0) {
             return null
         }
 
         val process = HostedProcess(slot)
         slots[slot] = process
+
         if (!process.bind(childServices[slot])) {
             slots[slot] = null
             return null
         }
+
         return process
     }
 

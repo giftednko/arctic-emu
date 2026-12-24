@@ -49,7 +49,9 @@ namespace sogen
         std::ofstream log_file_;
 
         std::vector<std::string> raw_log_buffer_;
+
         std::array<uint64_t, GPRs_TO_TRACE.size()> previous_registers_{};
+
         bool is_first_instruction_ = true;
 
         std::stringstream mem_read_log_;

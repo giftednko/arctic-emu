@@ -51,6 +51,7 @@ namespace sogen
                 {
                     active_->leaks_[active_->leak_count_] = leak;
                 }
+
                 ++active_->leak_count_;
             }
         }
@@ -63,10 +64,14 @@ namespace sogen
                 message << leak_count_ << " emulator stack allocation(s) were not released";
 
                 const auto recorded_count = std::min(leak_count_, leaks_.size());
+
                 for (size_t i = 0; i < recorded_count; ++i)
                 {
                     const auto& leak = leaks_[i];
-                    message << "\n  guest stack 0x" << std::hex << leak.address << "..0x" << leak.previous_stack_pointer << std::dec;
+
+                    message << "\n  guest stack 0x" << std::hex << leak.address << "..0x" << leak.previous_stack_pointer
+                            << std::dec;
+
                     if (leak.origin.line() != 0)
                     {
                         message << " allocated at " << leak.origin.file_name() << ':' << leak.origin.line() << " in "
@@ -91,30 +96,36 @@ namespace sogen
         static std::string_view get_short_function_name(const std::source_location& origin)
         {
             std::string_view name{origin.function_name()};
+
             if (const auto parameters = name.find('('); parameters != std::string_view::npos)
             {
                 name = name.substr(0, parameters);
             }
 
             const auto end = name.find_last_not_of(' ');
+
             if (end == std::string_view::npos)
             {
                 return {};
             }
+
             name = name.substr(0, end + 1);
 
             if (const auto scope = name.rfind("::"); scope != std::string_view::npos)
             {
                 return name.substr(scope + 2);
             }
+
             if (const auto space = name.find_last_of(' '); space != std::string_view::npos)
             {
                 return name.substr(space + 1);
             }
+
             return name;
         }
 
         inline static thread_local emulator_stack_leak_collector* active_{};
+
         static constexpr size_t max_recorded_leaks = 16;
 
         emulator_stack_leak_collector* previous_{};
@@ -131,7 +142,8 @@ namespace sogen
             if (*this)
             {
                 emulator_stack_leak_collector::report_leak(
-                    {.address = address_, .previous_stack_pointer = previous_stack_pointer_, .origin = origin_});
+                    {.address = address_, .previous_stack_pointer = previous_stack_pointer_, .origin = origin_}
+                );
             }
         }
 
@@ -160,6 +172,7 @@ namespace sogen
                 previous_stack_pointer_ = std::exchange(other.previous_stack_pointer_, 0);
                 origin_ = std::exchange(other.origin_, std::source_location{});
             }
+
             return *this;
         }
 
@@ -188,12 +201,15 @@ namespace sogen
 
             uint64_t address{};
             uint64_t previous_stack_pointer{};
+
             buffer.read(address);
             buffer.read(previous_stack_pointer);
 
             const bool is_active = previous_stack_pointer != 0;
-            if ((!is_active && address != 0) ||
-                (is_active && (address == 0 || previous_stack_pointer <= address || (address & (stack_alignment - 1)) != 0)))
+
+            if ((!is_active && address != 0)
+                || (is_active
+                    && (address == 0 || previous_stack_pointer <= address || (address & (stack_alignment - 1)) != 0)))
             {
                 throw std::runtime_error("Invalid serialized emulator stack allocation");
             }
@@ -208,7 +224,11 @@ namespace sogen
 
         static constexpr uint64_t stack_alignment = 16;
 
-        emulator_stack_allocation(const uint64_t address, const uint64_t previous_stack_pointer, const std::source_location origin)
+        emulator_stack_allocation(
+            const uint64_t address,
+            const uint64_t previous_stack_pointer,
+            const std::source_location origin
+        )
             : address_(address),
               previous_stack_pointer_(previous_stack_pointer),
               origin_(origin)
@@ -245,8 +265,8 @@ namespace sogen
 
         // Ends a single step the backend made of its own over the current instruction (an execution hook's, a patched
         // breakpoint's, a run of one instruction's), as that instruction raises an exception: the trap flag and debug
-        // status go back to the guest's own, so the exception's context shows nothing of the step. Nothing where none is
-        // made.
+        // status go back to the guest's own, so the exception's context shows nothing of the step. Nothing where none
+        // is made.
         virtual void end_own_single_step()
         {
         }
@@ -370,6 +390,7 @@ namespace sogen
         {
             pointer_type result{};
             const auto sp = this->read_stack_pointer();
+
             this->read_memory(sp, &result, sizeof(result));
             this->write_stack_pointer(sp + pointer_size);
 
@@ -378,16 +399,22 @@ namespace sogen
 
         template <typename T>
             requires std::is_trivially_copyable_v<T>
-        [[nodiscard]] emulator_stack_allocation push_stack(const T& data,
-                                                           const std::source_location origin = std::source_location::current())
+        [[nodiscard]] emulator_stack_allocation push_stack(
+            const T& data,
+            const std::source_location origin = std::source_location::current()
+        )
         {
             const auto old_rsp = read_stack_pointer();
+
             if (sizeof(T) > static_cast<uint64_t>(old_rsp))
             {
                 throw std::underflow_error("Emulator stack allocation underflow");
             }
 
-            const auto new_rsp = static_cast<pointer_type>((old_rsp - sizeof(T)) & ~(emulator_stack_allocation::stack_alignment - 1));
+            const auto new_rsp = static_cast<pointer_type>(
+                (old_rsp - sizeof(T)) & ~(emulator_stack_allocation::stack_alignment - 1)
+            );
+
             write_memory(new_rsp, &data, sizeof(T));
             write_stack_pointer(new_rsp);
 
@@ -402,6 +429,7 @@ namespace sogen
             }
 
             const auto current_rsp = read_stack_pointer();
+
             if (current_rsp != allocation.address_ || allocation.previous_stack_pointer_ <= allocation.address_)
             {
                 throw std::runtime_error("Invalid emulator stack deallocation order");
@@ -419,6 +447,7 @@ namespace sogen
         {
             pointer_type value{};
             this->read_raw_register(reg, &value, sizeof(value));
+
             return value;
         }
 
@@ -455,6 +484,7 @@ namespace sogen
         {
             T value{};
             this->read_register(regid, &value, sizeof(value));
+
             return value;
         }
 

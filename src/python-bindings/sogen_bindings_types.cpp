@@ -129,7 +129,10 @@ namespace sogen::py
         nb::class_<handle>(m, "Handle")
             .def(nb::init<>())
             .def_prop_rw(
-                "bits", [](const handle& self) { return self.bits; }, [](handle& self, uint64_t value) { self.bits = value; })
+                "bits",
+                [](const handle& self) { return self.bits; },
+                [](handle& self, uint64_t value) { self.bits = value; }
+            )
             .def_prop_ro("id", [](const handle& self) { return self.value.id; })
             .def_prop_ro("type", [](const handle& self) { return self.value.type; })
             .def_prop_ro("is_system", [](const handle& self) { return self.value.is_system != 0; })
@@ -186,8 +189,10 @@ namespace sogen::py
             .def_prop_ro("address", [](const api_call_info& self) { return self.address; })
             .def_prop_ro("return_address", [](const api_call_info& self) { return self.return_address; })
             .def_prop_rw(
-                "return_value", [](const api_call_info& self) { return self.return_value; },
-                [](api_call_info& self, uint64_t value) { self.return_value = value; });
+                "return_value",
+                [](const api_call_info& self) { return self.return_value; },
+                [](api_call_info& self, uint64_t value) { self.return_value = value; }
+            );
 
         nb::class_<basic_block>(m, "BasicBlock")
             .def_prop_ro("address", [](const basic_block& self) { return self.address; })
@@ -201,7 +206,9 @@ namespace sogen::py
             .def_prop_ro("address", [](const exported_symbol& self) { return self.address; });
 
         nb::class_<backing_file_lease>(m, "BackingFileLease")
-            .def_prop_ro("identity", [](const backing_file_lease& self) { return reinterpret_cast<uintptr_t>(self.value.get()); })
+            .def_prop_ro(
+                "identity", [](const backing_file_lease& self) { return reinterpret_cast<uintptr_t>(self.value.get()); }
+            )
             .def_prop_ro("source_owned", [](const backing_file_lease& self) { return self.value.use_count() > 1; })
             .def("read", [](const backing_file_lease& self) {
                 const auto bytes = self.value->read_contents();
@@ -209,22 +216,28 @@ namespace sogen::py
             });
 
         nb::class_<backing_file_reference>(m, "BackingFileReference")
-            .def_prop_ro("identity",
-                         [](const backing_file_reference& self) { return reinterpret_cast<uintptr_t>(self.value.lock().get()); })
+            .def_prop_ro(
+                "identity",
+                [](const backing_file_reference& self) { return reinterpret_cast<uintptr_t>(self.value.lock().get()); }
+            )
             .def("retain", [](const backing_file_reference& self) {
                 auto owner = self.value.lock();
+
                 if (!owner)
                 {
                     throw std::runtime_error("Section backing file has expired");
                 }
+
                 return backing_file_lease{std::move(owner)};
             });
 
         nb::class_<mapped_module>(m, "MappedModule")
-            .def_prop_ro("backing_file",
-                         [](const mapped_module& self) -> nb::object {
-                             return self.backing_file ? nb::cast(backing_file_reference{self.backing_file}) : nb::none();
-                         })
+            .def_prop_ro(
+                "backing_file",
+                [](const mapped_module& self) -> nb::object {
+                    return self.backing_file ? nb::cast(backing_file_reference{self.backing_file}) : nb::none();
+                }
+            )
             .def_prop_ro("name", [](const mapped_module& self) { return self.name; })
             .def_prop_ro("path", [](const mapped_module& self) { return self.path; })
             .def_prop_ro("module_path", [](const mapped_module& self) { return self.module_path.string(); })
@@ -233,8 +246,10 @@ namespace sogen::py
             .def_prop_ro("size_of_image", [](const mapped_module& self) { return self.size_of_image; })
             .def_prop_ro("entry_point", [](const mapped_module& self) { return self.entry_point; })
             .def_prop_ro(
-                "exports", [](const mapped_module& self) -> const exported_symbols& { return self.exports; },
-                nb::rv_policy::reference_internal)
+                "exports",
+                [](const mapped_module& self) -> const exported_symbols& { return self.exports; },
+                nb::rv_policy::reference_internal
+            )
             .def_prop_ro("is_static", [](const mapped_module& self) { return self.is_static; });
     }
 }

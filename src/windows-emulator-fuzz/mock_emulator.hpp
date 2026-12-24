@@ -56,11 +56,14 @@ namespace sogen::mock
         {
             const region* r = nullptr;
             size_t off = 0;
+
             if (!this->locate(address, size, r, off))
             {
                 return false;
             }
+
             std::memcpy(data, r->data.data() + off, size);
+
             return true;
         }
 
@@ -76,12 +79,15 @@ namespace sogen::mock
         {
             const region* r = nullptr;
             size_t off = 0;
+
             if (!this->locate(address, size, r, off))
             {
                 return false;
             }
+
             // r came from a const locator but the region is owned by this (non-const) call.
             std::memcpy(const_cast<std::byte*>(r->data.data()) + off, data, size);
+
             return true;
         }
 
@@ -103,11 +109,14 @@ namespace sogen::mock
         size_t read_raw_register(int reg, void* value, size_t size) override
         {
             std::memset(value, 0, size);
+
             const auto it = this->registers_.find(reg);
+
             if (it != this->registers_.end())
             {
                 std::memcpy(value, it->second.data(), std::min(size, it->second.size()));
             }
+
             return size;
         }
 
@@ -115,6 +124,7 @@ namespace sogen::mock
         {
             const auto* bytes = static_cast<const std::byte*>(value);
             this->registers_[reg].assign(bytes, bytes + size);
+
             return size;
         }
 
@@ -231,24 +241,33 @@ namespace sogen::mock
                     return false;
                 }
             }
+
             auto it = this->regions_.upper_bound(address);
+
             if (it == this->regions_.begin())
             {
                 return false;
             }
+
             --it;
+
             const uint64_t base = it->first;
+
             if (address < base)
             {
                 return false;
             }
+
             const size_t off = static_cast<size_t>(address - base);
+
             if (off > it->second.size || size > it->second.size - off)
             {
                 return false;
             }
+
             out_region = &it->second;
             out_offset = off;
+
             return true;
         }
 

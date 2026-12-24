@@ -29,15 +29,20 @@ namespace sogen
         static constexpr uint64_t composition_surface_binding_id = 0;
         static constexpr LUID warp_adapter_luid = {.LowPart = 0x1000, .HighPart = 0};
         static constexpr LUID discrete_adapter_luid = {.LowPart = 0x1001, .HighPart = 0};
+
         static constexpr std::array adapters{
-            EMU_D3DKMT_ADAPTERINFO{.hAdapter = discrete_adapter_handle,
-                                   .AdapterLuid = discrete_adapter_luid,
-                                   .NumOfSources = 4,
-                                   .bPrecisePresentRegionsPreferred = FALSE},
-            EMU_D3DKMT_ADAPTERINFO{.hAdapter = warp_adapter_handle,
-                                   .AdapterLuid = warp_adapter_luid,
-                                   .NumOfSources = 1,
-                                   .bPrecisePresentRegionsPreferred = FALSE},
+            EMU_D3DKMT_ADAPTERINFO{
+                .hAdapter = discrete_adapter_handle,
+                .AdapterLuid = discrete_adapter_luid,
+                .NumOfSources = 4,
+                .bPrecisePresentRegionsPreferred = FALSE,
+            },
+            EMU_D3DKMT_ADAPTERINFO{
+                .hAdapter = warp_adapter_handle,
+                .AdapterLuid = warp_adapter_luid,
+                .NumOfSources = 1,
+                .bPrecisePresentRegionsPreferred = FALSE,
+            },
         };
 
         static constexpr bool is_warp_adapter_luid(const LUID& luid) noexcept
@@ -70,7 +75,9 @@ namespace sogen
         static constexpr uint32_t open_resource_resource_private_size = 0x18;
         static constexpr uint32_t open_resource_allocation_private_size = 0x18;
         static constexpr uint32_t open_resource_descriptor_size = 0x80;
-        static constexpr uint32_t open_resource_total_private_size = open_resource_allocation_private_size + open_resource_descriptor_size;
+
+        static constexpr uint32_t open_resource_total_private_size = open_resource_allocation_private_size
+            + open_resource_descriptor_size;
 
         struct surface_layout
         {
@@ -223,20 +230,50 @@ namespace sogen
         bool has_resource(uint32_t resource, std::optional<uint32_t> device = {}) const;
 
         const submission_buffers* get_submission_buffers(uint32_t context_handle) const;
-        const submission_buffers& reserve_submission_buffers(memory_manager& memory, uint32_t context_handle, uint32_t command_size,
-                                                             uint32_t allocation_count, uint32_t patch_count);
+
+        const submission_buffers& reserve_submission_buffers(
+            memory_manager& memory,
+            uint32_t context_handle,
+            uint32_t command_size,
+            uint32_t allocation_count,
+            uint32_t patch_count
+        );
+
         uint32_t queued_submission_count(uint32_t context_handle) const;
         static bool valid_submission_events(process_context& proc, const submission_events& events);
 
-        NTSTATUS submit(process_context& proc, std::span<const uint32_t> context_handles, const std::optional<submission_events>& events);
-        NTSTATUS present(windows_emulator& win_emu, uint32_t context_handle, const present_request& request,
-                         handle composition_surface = {});
+        NTSTATUS submit(
+            process_context& proc,
+            std::span<const uint32_t> context_handles,
+            const std::optional<submission_events>& events
+        );
 
-        NTSTATUS signal_from_gpu(windows_emulator& win_emu, std::span<const uint32_t> context_handles, std::vector<fence_point> points,
-                                 handle notification, bool at_submission, bool allow_rewind);
+        NTSTATUS present(
+            windows_emulator& win_emu,
+            uint32_t context_handle,
+            const present_request& request,
+            handle composition_surface = {}
+        );
+
+        NTSTATUS signal_from_gpu(
+            windows_emulator& win_emu,
+            std::span<const uint32_t> context_handles,
+            std::vector<fence_point> points,
+            handle notification,
+            bool at_submission,
+            bool allow_rewind
+        );
+
         NTSTATUS signal_from_cpu(windows_emulator& win_emu, const std::vector<fence_point>& points, bool allow_rewind);
-        NTSTATUS wait_from_cpu(windows_emulator& win_emu, uint32_t device, std::vector<fence_point> points, bool wait_any,
-                               handle notification, handle& internal_event);
+
+        NTSTATUS wait_from_cpu(
+            windows_emulator& win_emu,
+            uint32_t device,
+            std::vector<fence_point> points,
+            bool wait_any,
+            handle notification,
+            handle& internal_event
+        );
 
         void advance(windows_emulator& win_emu);
         void notify_event_signal(process_context& proc, event& entry);
@@ -247,12 +284,24 @@ namespace sogen
         NTSTATUS can_make_resident(uint32_t queue, std::span<const uint32_t> handles) const;
         bool can_share(uint32_t handle) const;
 
-        uint32_t create_monitored_fence(memory_manager& memory, uint32_t device, uint64_t initial_value, uint64_t& cpu_address,
-                                        uint64_t& gpu_address);
+        uint32_t create_monitored_fence(
+            memory_manager& memory,
+            uint32_t device,
+            uint64_t initial_value,
+            uint64_t& cpu_address,
+            uint64_t& gpu_address
+        );
+
         bool destroy_monitored_fence(windows_emulator& win_emu, uint32_t fence_handle);
 
-        uint32_t create_allocation(memory_manager& memory, uint32_t device, uint32_t resource_handle, uint64_t backing_size,
-                                   surface_layout surface);
+        uint32_t create_allocation(
+            memory_manager& memory,
+            uint32_t device,
+            uint32_t resource_handle,
+            uint64_t backing_size,
+            surface_layout surface
+        );
+
         const dxgk_allocation* get_allocation(uint32_t handle) const;
         bool destroy_allocation(memory_manager& memory, uint32_t handle);
         size_t destroy_resource_allocations(memory_manager& memory, uint32_t resource_handle);
@@ -448,15 +497,26 @@ namespace sogen
         bool wait_satisfied(const memory_manager& memory, const fence_wait& wait, bool retained) const;
         void complete_fence_waits(windows_emulator& win_emu, uint32_t closed_fence = 0);
         void complete_fence_wait(windows_emulator& win_emu, fence_wait& wait);
-        void signal_fences(windows_emulator& win_emu, const std::vector<fence_point>& points, bool allow_rewind, bool retained);
+
+        void signal_fences(
+            windows_emulator& win_emu,
+            const std::vector<fence_point>& points,
+            bool allow_rewind,
+            bool retained
+        );
 
         void release_signal(windows_emulator& win_emu, gpu_signal& signal);
         void finish_signal(windows_emulator& win_emu, gpu_signal& signal);
         void reach_signal(windows_emulator& win_emu, uint64_t signal_id);
 
         void retire_present(windows_emulator& win_emu, pending_present& present);
-        static NTSTATUS execute_present(windows_emulator& win_emu, pending_present& present, const dxgk_allocation* allocation,
-                                        const std::optional<RECT>& source);
+
+        static NTSTATUS execute_present(
+            windows_emulator& win_emu,
+            pending_present& present,
+            const dxgk_allocation* allocation,
+            const std::optional<RECT>& source
+        );
 
         bool advance_context(windows_emulator& win_emu, context& context);
         void discard_context(windows_emulator& win_emu, context& context);

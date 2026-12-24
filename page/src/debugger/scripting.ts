@@ -54,9 +54,11 @@ function buildEmuFacade(emulator: Emulator, handle: ScriptHandle) {
       guard();
       const regs = await dbg.getRegisters(emulator);
       const map: Record<string, string> = {};
+
       for (const r of regs) {
         map[r.name] = r.value;
       }
+
       return map;
     },
     async disassemble(address: bigint | number, count = 16) {
@@ -135,10 +137,13 @@ export async function runScript(
       "console",
       `"use strict"; return (async () => {\n${source}\n})();`,
     );
+
     await fn(emu, log, { log });
+
     return { ok: true };
   } catch (e) {
     const err = e as Error;
+
     return {
       ok: false,
       error: `${err.name}: ${err.message}\n${err.stack ?? ""}`,

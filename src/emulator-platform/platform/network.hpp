@@ -10,6 +10,7 @@ namespace sogen
     struct EMU_WSABUF
     {
         ULONG len;
+
         EMULATOR_CAST(typename Traits::PVOID, CHAR*) buf;
     };
 } // namespace sogen

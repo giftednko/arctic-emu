@@ -33,12 +33,15 @@ namespace sogen
                 io::create_directory(file.parent_path());
             }
 
-            std::ofstream stream(file, std::ios::binary | std::ofstream::out | (append ? std::ofstream::app : std::ofstream::out));
+            std::ofstream stream(
+                file, std::ios::binary | std::ofstream::out | (append ? std::ofstream::app : std::ofstream::out)
+            );
 
             if (stream.is_open())
             {
                 stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
                 stream.close();
+
                 return !stream.fail();
             }
 
@@ -49,6 +52,7 @@ namespace sogen
         {
             std::vector<std::byte> data{};
             read_file(file, &data);
+
             return data;
         }
 
@@ -68,6 +72,7 @@ namespace sogen
             {
                 // Files in /proc and /sys report a size of 0 regardless of their content, so those are streamed below.
                 const auto size = std::filesystem::file_size(file, ec);
+
                 if (!ec && size != 0)
                 {
                     if (size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max()))
@@ -78,6 +83,7 @@ namespace sogen
                     data->resize(static_cast<std::size_t>(size));
 
                     std::ifstream file_stream(file, std::ios::binary);
+
                     if (!file_stream)
                     {
                         data->clear();
@@ -85,6 +91,7 @@ namespace sogen
                     }
 
                     file_stream.read(reinterpret_cast<char*>(data->data()), static_cast<std::streamsize>(data->size()));
+
                     if (static_cast<std::size_t>(file_stream.gcount()) != data->size())
                     {
                         data->clear();
@@ -96,6 +103,7 @@ namespace sogen
             }
 
             std::ifstream file_stream(file, std::ios::binary);
+
             if (!file_stream)
             {
                 return false;
@@ -107,6 +115,7 @@ namespace sogen
             while (file_stream)
             {
                 file_stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+
                 const auto bytes_read = file_stream.gcount();
 
                 if (bytes_read > 0)
@@ -153,8 +162,13 @@ namespace sogen
         void copy_folder(const std::filesystem::path& src, const std::filesystem::path& target)
         {
             std::error_code ec{};
-            std::filesystem::copy(src, target, std::filesystem::copy_options::overwrite_existing | std::filesystem::copy_options::recursive,
-                                  ec);
+
+            std::filesystem::copy(
+                src,
+                target,
+                std::filesystem::copy_options::overwrite_existing | std::filesystem::copy_options::recursive,
+                ec
+            );
         }
 
         std::vector<std::filesystem::path> list_files(const std::filesystem::path& directory, const bool recursive)

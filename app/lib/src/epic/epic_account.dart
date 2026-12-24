@@ -37,10 +37,12 @@ class EpicAccount extends StoreAccount {
   // that open source Epic clients sign in with. Its login page hands the code to this redirect, which shows it as JSON.
   static const clientId = '34a02cf8f4414e29b15921876da36f9a';
   static const _clientSecret = 'daafbccc737745039dffe53d94fc76cf';
+
   static final Uri redirectUrl = Uri.https('www.epicgames.com', '/id/api/redirect', {
     'clientId': clientId,
     'responseType': 'code',
   });
+
   static final Uri _tokenUri = Uri.https('account-public-service-prod03.ol.epicgames.com', '/account/api/oauth/token');
 
   final EpicLoginPage _loginPage;
@@ -52,9 +54,11 @@ class EpicAccount extends StoreAccount {
   Future<Map<String, String>?> authorize() async {
     final loginUrl = Uri.https('www.epicgames.com', '/id/login', {'redirectUrl': redirectUrl.toString()});
     final code = await _loginPage(loginUrl);
+
     if (code == null) {
       return null;
     }
+
     if (code.isEmpty) {
       throw const EpicException('The Epic sign-in did not come back as expected. Please try again.');
     }
@@ -71,6 +75,7 @@ class EpicAccount extends StoreAccount {
   @override
   bool rejectsRefreshToken(int status, Map<String, Object?>? body) {
     final errorCode = body?['errorCode'];
+
     return errorCode is String &&
         (errorCode.endsWith('.invalid_refresh_token') || errorCode.endsWith('.oauth.invalid_grant'));
   }
@@ -82,6 +87,7 @@ class EpicAccount extends StoreAccount {
   ({String? userId, String? displayName}) identityOf(Map<String, Object?> body) {
     final userId = body['account_id'];
     final displayName = body['displayName'];
+
     return (
       userId: userId is String && userId.isNotEmpty ? userId : null,
       displayName: displayName is String && displayName.isNotEmpty ? displayName : null,

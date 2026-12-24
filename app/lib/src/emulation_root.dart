@@ -35,6 +35,7 @@ class EmulationRoot {
     final support = await getApplicationSupportDirectory();
     final root = EmulationRoot._(Directory(p.join(support.path, 'emulation')));
     await root.restoreInterruptedSwap();
+
     return root;
   }
 
@@ -49,9 +50,11 @@ class EmulationRoot {
   /// The files of the installed root, or null for a root from before roots listed them.
   RootManifest? get installedManifest {
     final file = File(p.join(path, 'manifest.json'));
+
     if (!file.existsSync()) {
       return null;
     }
+
     try {
       return RootManifest.parse(file.readAsStringSync());
     } on FormatException {
@@ -65,11 +68,13 @@ class EmulationRoot {
   /// installed root stays.
   Future<PublishedRoot?> findUpdate({String appCommit = buildCommit, http.Client? client}) async {
     final installed = installedVersion;
+
     if (!isInstalled || (installed != null && installed == appCommit)) {
       return null;
     }
 
     final httpClient = client ?? http.Client();
+
     try {
       final published = await _fetchManifest(httpClient, timeout: versionTimeout);
       return published.manifest.version == installed ? null : published;
@@ -95,8 +100,10 @@ class EmulationRoot {
     http.Client? client,
   }) async {
     final installed = installedManifest;
+
     if (installed != null) {
       final httpClient = client ?? http.Client();
+
       try {
         await _updateFrom(installed, published, httpClient, onProgress);
         return;
@@ -108,6 +115,7 @@ class EmulationRoot {
         }
       }
     }
+
     await install(onProgress: onProgress, client: client);
   }
 
@@ -120,27 +128,34 @@ class EmulationRoot {
     final stager = RootStager(installedRoot: Directory(path), installed: installed, blobsUrl: blobsUrl, client: client);
     final staging = Directory('${_baseDirectory.path}.staging');
     var (:manifest, :text) = published;
+
     try {
       for (var attempt = 0; ; attempt++) {
         if (staging.existsSync()) {
           await staging.delete(recursive: true);
         }
+
         final stagedRoot = Directory(p.join(staging.path, 'root'));
+
         try {
           await stager.stage(manifest, stagedRoot, onProgress);
         } on StaleRootManifest {
           // A root published meanwhile replaces the files of the one being downloaded; its list names the new ones.
           final latest = await _fetchManifest(client);
+
           if (attempt > 0 || latest.manifest.version == manifest.version) {
             rethrow;
           }
+
           (:manifest, :text) = latest;
+
           continue;
         }
 
         await File(p.join(stagedRoot.path, 'manifest.json')).writeAsString(text);
         onProgress(null);
         await replaceWith(staging);
+
         return;
       }
     } finally {
@@ -154,9 +169,11 @@ class EmulationRoot {
   static Future<PublishedRoot> _fetchManifest(http.Client client, {Duration timeout = rootDownloadStall}) async {
     final url = manifestUrl.replace(queryParameters: {'t': '${DateTime.now().microsecondsSinceEpoch}'});
     final response = await client.get(url).timeout(timeout);
+
     if (response.statusCode != HttpStatus.ok) {
       throw HttpException('Download failed with status ${response.statusCode}', uri: url);
     }
+
     return (manifest: RootManifest.parse(response.body), text: response.body);
   }
 
@@ -171,6 +188,7 @@ class EmulationRoot {
       onProgress(null);
 
       final staging = Directory('${_baseDirectory.path}.staging');
+
       if (staging.existsSync()) {
         await staging.delete(recursive: true);
       }
@@ -199,11 +217,13 @@ class EmulationRoot {
   @visibleForTesting
   Future<void> swapIn(Directory staging) async {
     final previous = _previous;
+
     if (previous.existsSync()) {
       await previous.delete(recursive: true);
     }
 
     final hadRoot = _baseDirectory.existsSync();
+
     if (hadRoot) {
       await _baseDirectory.rename(previous.path);
     }
@@ -214,6 +234,7 @@ class EmulationRoot {
       if (hadRoot) {
         await previous.rename(_baseDirectory.path);
       }
+
       rethrow;
     }
 
@@ -235,8 +256,10 @@ class EmulationRoot {
 
   Future<void> _download(File target, void Function(double? progress) onProgress, http.Client? injected) async {
     final client = injected ?? http.Client();
+
     try {
       final response = await client.send(http.Request('GET', downloadUrl)).timeout(rootDownloadStall);
+
       if (response.statusCode != HttpStatus.ok) {
         throw HttpException('Download failed with status ${response.statusCode}', uri: downloadUrl);
       }
@@ -244,6 +267,7 @@ class EmulationRoot {
       final total = response.contentLength;
       var received = 0;
       final sink = target.openWrite();
+
       try {
         await for (final chunk in response.stream.timeout(rootDownloadStall)) {
           sink.add(chunk);

@@ -18,7 +18,9 @@ namespace sogen
         std::pair<ULONG, USHORT> write_data(std::vector<uint8_t>& buffer, const std::span<const uint8_t> data)
         {
             const auto offset = buffer.size();
+
             buffer.insert(buffer.end(), data.begin(), data.end());
+
             return std::make_pair(static_cast<ULONG>(offset), static_cast<USHORT>(data.size()));
         }
 
@@ -43,6 +45,7 @@ namespace sogen
             const auto raw = utils::string::to_hex_string(low) + utils::string::to_hex_string(high);
             const std::string_view raw_view{raw};
             std::string str{};
+
             str.reserve(36);
             str.append(raw_view.substr(0, 8));
             str.push_back('-');
@@ -55,6 +58,7 @@ namespace sogen
             str.append(raw_view.substr(20, 12));
 
             const std::string volume = utils::string::va("\\??\\Volume{%s}", str.c_str());
+
             return u8_to_u16(volume);
         }
 
@@ -68,10 +72,12 @@ namespace sogen
             }
 
             auto id = hardware_profile::guid_string(hardware_profile::volume_id(win_emu.hardware(), drive));
+
             for (auto& c : id)
             {
                 c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             }
+
             return u8_to_u16("\\??\\Volume" + id);
         }
 
@@ -83,6 +89,7 @@ namespace sogen
             }
 
             const auto id = hardware_profile::volume_id(win_emu.hardware(), drive);
+
             return "DMIO:ID:" + std::string(reinterpret_cast<const char*>(id.data()), id.size());
         }
 
@@ -140,8 +147,12 @@ namespace sogen
                 points.NumberOfMountPoints = static_cast<ULONG>(mount_points.size());
 
                 memcpy(buffer.data(), &points, sizeof(points));
-                memcpy(buffer.data() + offsetof(MOUNTMGR_MOUNT_POINTS, MountPoints), mount_points.data(),
-                       mount_points.size() * sizeof(MOUNTMGR_MOUNT_POINT));
+
+                memcpy(
+                    buffer.data() + offsetof(MOUNTMGR_MOUNT_POINTS, MountPoints),
+                    mount_points.data(),
+                    mount_points.size() * sizeof(MOUNTMGR_MOUNT_POINT)
+                );
 
                 const auto length = std::min(static_cast<size_t>(c.output_buffer_length), buffer.size());
 
@@ -173,28 +184,36 @@ namespace sogen
 
                 const auto data = win_emu.emu().read_memory(c.input_buffer, c.input_buffer_length);
                 mountdev_target_name_header target_name{};
+
                 std::memcpy(&target_name, data.data(), sizeof(target_name));
 
                 constexpr auto name_offset = sizeof(mountdev_target_name_header);
                 const auto name_length = static_cast<size_t>(target_name.device_name_length);
+
                 if (name_length == 0 || name_length % sizeof(char16_t) != 0 || data.size() - name_offset < name_length)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
 
-                const std::u16string_view file(reinterpret_cast<const char16_t*>(data.data() + name_offset),
-                                               name_length / sizeof(char16_t));
+                const std::u16string_view file(
+                    reinterpret_cast<const char16_t*>(data.data() + name_offset), name_length / sizeof(char16_t)
+                );
 
                 const auto volume_root = win_emu.file_sys.resolve_volume_device_path(std::u16string{file} + u"\\");
-                if (volume_root.size() != 7 || !volume_root.starts_with(u"\\??\\") || volume_root[5] != u':' || volume_root[6] != u'\\')
+
+                if (volume_root.size() != 7 || !volume_root.starts_with(u"\\??\\") || volume_root[5] != u':'
+                    || volume_root[6] != u'\\')
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
+
                 const auto drive = static_cast<char>(utils::string::char_to_lower(volume_root[4]));
+
                 if (win_emu.file_sys.has_volume_device_mappings() && !win_emu.file_sys.list_drives().contains(drive))
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
+
                 const auto drive_letter = static_cast<char>(drive - 'a' + 'A');
 
                 std::string response{};
@@ -245,6 +264,7 @@ namespace sogen
                 }
 
                 win_emu.log.error("Unsupported mount point IOCTL: %X\n", static_cast<uint32_t>(c.io_control_code));
+
                 return STATUS_NOT_SUPPORTED;
             }
         };

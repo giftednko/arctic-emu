@@ -1,4 +1,5 @@
 #pragma once
+
 #include <cstdint>
 
 namespace sogen
@@ -7,6 +8,7 @@ namespace sogen
     inline uint64_t get_untagged_pointer_address(const void* pointer)
     {
         const auto address = reinterpret_cast<uint64_t>(pointer);
+
 #ifdef __ANDROID__
         return address & 0x00FFFFFFFFFFFFFFULL;
 #else
@@ -36,13 +38,22 @@ namespace sogen
         return is_within_start_and_end(value, start, start + length);
     }
 
-    constexpr bool regions_intersect(const uint64_t start1, const uint64_t end1, const uint64_t start2, const uint64_t end2)
+    constexpr bool regions_intersect(
+        const uint64_t start1,
+        const uint64_t end1,
+        const uint64_t start2,
+        const uint64_t end2
+    )
     {
         return start1 < end2 && start2 < end1;
     }
 
-    constexpr bool regions_with_length_intersect(const uint64_t start1, const uint64_t length1, const uint64_t start2,
-                                                 const uint64_t length2)
+    constexpr bool regions_with_length_intersect(
+        const uint64_t start1,
+        const uint64_t length1,
+        const uint64_t start2,
+        const uint64_t length2
+    )
     {
         return regions_intersect(start1, start1 + length1, start2, start2 + length2);
     }

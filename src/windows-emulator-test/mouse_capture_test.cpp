@@ -13,16 +13,25 @@ namespace sogen::test
                 interfaces.ui = std::make_unique<null_ui_backend>();
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
+
                 this->emu = std::make_unique<windows_emulator>(
                     create_x86_64_emulator_from_environment(),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    emulator_callbacks{}, std::move(interfaces));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
 
                 const auto base = this->emu->memory.allocate_memory(0x10000, memory_permission::read_write);
                 this->emu->process.base_allocator = emulator_allocator{this->emu->memory, base, 0x10000};
                 this->emu->process.user_handles.setup(false);
-                this->thread_handle =
-                    this->emu->process.threads.store(emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 8, true});
+
+                this->thread_handle = this->emu->process.threads.store(
+                    emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 8, true}
+                );
             }
 
             uint32_t capture_count() const
@@ -35,6 +44,7 @@ namespace sogen::test
                 auto [window_handle, win] = this->emu->process.windows.create(this->emu->memory);
                 win.thread_id = thread_id;
                 win.handle = window_handle.bits;
+
                 return win.handle;
             }
 
@@ -47,10 +57,12 @@ namespace sogen::test
     {
         auto& process = this->emu->process;
         auto* thread = process.threads.get(this->thread_handle);
+
         ASSERT_NE(nullptr, thread);
 
         const auto window_handle = this->create_window(thread->id);
         process.set_mouse_capture(window_handle);
+
         ASSERT_EQ(window_handle, process.mouse_capture_window);
         ASSERT_EQ(1u, this->capture_count());
 
@@ -64,6 +76,7 @@ namespace sogen::test
     {
         auto& process = this->emu->process;
         auto* thread = process.threads.get(this->thread_handle);
+
         ASSERT_NE(nullptr, thread);
 
         const auto window_handle = this->create_window(thread->id);
@@ -92,10 +105,12 @@ namespace sogen::test
     {
         auto& process = this->emu->process;
         auto* thread = process.threads.get(this->thread_handle);
+
         ASSERT_NE(nullptr, thread);
 
         const auto capturing = this->create_window(thread->id);
         const auto other = this->create_window(thread->id);
+
         process.set_mouse_capture(capturing);
 
         process.release_mouse_capture(other);

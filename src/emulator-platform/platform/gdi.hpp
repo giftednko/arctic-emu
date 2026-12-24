@@ -114,6 +114,7 @@ namespace sogen
         BYTE tmStruckOut;
         BYTE tmPitchAndFamily;
         BYTE tmCharSet;
+
         DWORD ntmFlags;
         UINT ntmSizeEM;
         UINT ntmCellHeight;
@@ -270,6 +271,7 @@ namespace sogen
         ULONG ulBltAlignment;
         ULONG ulPanningHorzRes;
         ULONG ulPanningVertRes;
+
         ULONG xPanningAlignment;
         ULONG yPanningAlignment;
         ULONG ulShadeBlend;
@@ -283,6 +285,7 @@ namespace sogen
         uint64_t Unknown1[4];
         uint64_t StockObjects[GDI_STOCK_OBJECTS_COUNT];   // for system dpi
         uint64_t StockObjects96[GDI_STOCK_OBJECTS_COUNT]; // for standard dpi = 96
+
         // DpiDepDefaultGuiFonts is for DEFAULT_GUI_FONT stock object, but for dpi values
         // other than the system or standard; the index depends on the dpi value:
         // dpi = 120 + 24 * index, 0 <= index < 16

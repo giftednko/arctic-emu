@@ -5,7 +5,15 @@
 namespace sogen::syscalls
 {
     uint64_t handle_NtUserGetControlColor(const syscall_context& c, hwnd parent, hwnd window, hdc dc, uint32_t message);
-    uint64_t completion_NtUserGetControlColor(const syscall_context& c, hwnd parent, hwnd window, hdc dc, uint32_t message);
+
+    uint64_t completion_NtUserGetControlColor(
+        const syscall_context& c,
+        hwnd parent,
+        hwnd window,
+        hdc dc,
+        uint32_t message
+    );
+
     uint64_t handle_NtUserGetControlBrush(const syscall_context& c, hwnd window, hdc dc, uint32_t message);
     uint64_t completion_NtUserGetControlBrush(const syscall_context& c, hwnd window, hdc dc, uint32_t message);
     uint64_t handle_NtGdiCreateSolidBrush(const syscall_context& c, uint32_t color, uint64_t unused);
@@ -46,20 +54,30 @@ namespace sogen::test
                 this->control = this->create_window(this->parent, WS_CHILD | WS_VISIBLE);
 
                 const auto system_brush = syscalls::handle_NtGdiCreateSolidBrush(this->context(), k_system_color, 0);
-                this->emu.process.user_handles.get_server_info().access(
-                    [&](USER_SERVERINFO& server_info) { std::ranges::fill(server_info.ahbrSystem, system_brush); });
+
+                this->emu.process.user_handles.get_server_info().access([&](USER_SERVERINFO& server_info) {
+                    std::ranges::fill(server_info.ahbrSystem, system_brush);
+                });
             }
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             hwnd create_window(const hwnd parent_window, const uint32_t style)
             {
                 auto [handle, win] = this->emu.process.windows.create(this->emu.memory);
                 win.handle = handle.bits;
-                win.parent_handle = parent_window != 0 ? parent_window : this->emu.process.default_desktop_window_handle.bits;
+
+                win.parent_handle = parent_window != 0 ? parent_window
+                                                       : this->emu.process.default_desktop_window_handle.bits;
+
                 win.thread_id = this->emu.vcpu(0).active_thread->id;
                 win.style = style;
                 win.wnd_proc = 0x1000;
@@ -67,15 +85,21 @@ namespace sogen::test
                 win.height = 20;
                 win.host_surface_window = parent_window == 0;
                 win.guest.access([&](USER_WINDOW& guest) { guest.hWnd = handle.bits; });
+
                 return win.handle;
             }
 
             // Checks that the parent was asked with the WM_CTLCOLOR* message and lets its window procedure answer.
-            syscall_context answer_parent(const uint64_t parent_answer, const uint32_t message = k_wm_ctlcolorstatic, const hdc dc = k_dc)
+            syscall_context answer_parent(
+                const uint64_t parent_answer,
+                const uint32_t message = k_wm_ctlcolorstatic,
+                const hdc dc = k_dc
+            )
             {
                 const auto rsp = this->context().x64_cpu().read_stack_pointer();
                 const auto callout = this->emu.memory.read_memory<user_callout_frame>(rsp);
                 const auto args = this->emu.memory.read_memory<dword_callback_args>(callout.buffer);
+
                 EXPECT_EQ(this->emu.process.windows.get(this->parent)->guest.value(), args.pwnd);
                 EXPECT_EQ(message, args.msg);
                 EXPECT_EQ(dc, args.w_param);
@@ -83,48 +107,70 @@ namespace sogen::test
 
                 auto& callbacks = this->emu.vcpu(0).active_thread->callback_stack;
                 auto frame = std::move(callbacks.back());
+
                 callbacks.pop_back();
                 frame.restore_registers(this->emu.vcpu(0).cpu);
 
                 auto completion = this->context();
                 completion.is_callback_completion = true;
                 completion.previous_callback_result.value = parent_answer;
+
                 return completion;
             }
 
             uint64_t control_color(const uint64_t parent_answer)
             {
                 auto call = this->context();
-                (void)syscalls::handle_NtUserGetControlColor(call, this->parent, this->control, k_dc, k_wm_ctlcolorstatic);
+
+                (void)syscalls::handle_NtUserGetControlColor(
+                    call, this->parent, this->control, k_dc, k_wm_ctlcolorstatic
+                );
+
                 EXPECT_TRUE(call.run_callback);
-                return syscalls::completion_NtUserGetControlColor(this->answer_parent(parent_answer), this->parent, this->control, k_dc,
-                                                                  k_wm_ctlcolorstatic);
+
+                return syscalls::completion_NtUserGetControlColor(
+                    this->answer_parent(parent_answer), this->parent, this->control, k_dc, k_wm_ctlcolorstatic
+                );
             }
 
             uint64_t control_brush(const uint64_t parent_answer)
             {
                 auto call = this->context();
                 (void)syscalls::handle_NtUserGetControlBrush(call, this->control, k_dc, k_wm_ctlcolorstatic);
+
                 EXPECT_TRUE(call.run_callback);
-                return syscalls::completion_NtUserGetControlBrush(this->answer_parent(parent_answer), this->control, k_dc,
-                                                                  k_wm_ctlcolorstatic);
+
+                return syscalls::completion_NtUserGetControlBrush(
+                    this->answer_parent(parent_answer), this->control, k_dc, k_wm_ctlcolorstatic
+                );
             }
 
             COLORREF fill_window(const uint64_t parent_answer)
             {
                 const auto dc = syscalls::handle_NtUserGetDC(this->context(), this->control);
                 auto call = this->context();
+
                 (void)syscalls::handle_NtUserFillWindow(call, this->parent, this->control, dc, k_ctlcolor_static);
                 EXPECT_TRUE(call.run_callback);
-                const auto completion =
-                    this->answer_parent(parent_answer, k_wm_ctlcolormsgbox + static_cast<uint32_t>(k_ctlcolor_static), dc);
-                EXPECT_TRUE(syscalls::completion_NtUserFillWindow(completion, this->parent, this->control, dc, k_ctlcolor_static));
+
+                const auto completion = this->answer_parent(
+                    parent_answer, k_wm_ctlcolormsgbox + static_cast<uint32_t>(k_ctlcolor_static), dc
+                );
+
+                EXPECT_TRUE(
+                    syscalls::completion_NtUserFillWindow(
+                        completion, this->parent, this->control, dc, k_ctlcolor_static
+                    )
+                );
+
                 return syscalls::handle_NtGdiGetPixel(this->context(), dc, 5, 5);
             }
 
             uint64_t system_brush()
             {
-                return syscalls::handle_NtUserGetControlColor(this->context(), 0, this->control, k_dc, k_wm_ctlcolorstatic);
+                return syscalls::handle_NtUserGetControlColor(
+                    this->context(), 0, this->control, k_dc, k_wm_ctlcolorstatic
+                );
             }
 
             windows_emulator emu = create_sample_emulator();
@@ -136,6 +182,7 @@ namespace sogen::test
     TEST_F(ControlColorTest, TheParentChoosesTheControlBrush)
     {
         const auto brush = syscalls::handle_NtGdiCreateSolidBrush(this->context(), 0x00112233, 0);
+
         ASSERT_NE(0u, this->system_brush());
         ASSERT_NE(this->system_brush(), brush);
 
@@ -170,10 +217,12 @@ namespace sogen::test
         auto call = this->context();
         call.trap_stack_pointer = trap_rsp;
         (void)syscalls::handle_NtUserGetControlColor(call, this->parent, this->control, k_dc, k_wm_ctlcolorstatic);
+
         ASSERT_TRUE(call.run_callback);
 
         const auto rsp = cpu.read_stack_pointer();
         const auto callout = this->emu.memory.read_memory<user_callout_frame>(rsp);
+
         EXPECT_EQ(rsp + sizeof(user_callout_frame), callout.buffer);
         EXPECT_EQ(syscall_rip + this->emu.abi().syscall_abi().syscall_instruction_size(), callout.machine_frame.Rip);
         EXPECT_EQ(trap_rsp, callout.machine_frame.Rsp);

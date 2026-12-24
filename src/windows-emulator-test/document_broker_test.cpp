@@ -15,6 +15,7 @@ namespace sogen::test
         {
             std::string contents(static_cast<size_t>(file.size()), '\0');
             contents.resize(file.read(std::as_writable_bytes(std::span(contents))));
+
             return contents;
         }
 
@@ -23,9 +24,10 @@ namespace sogen::test
           protected:
             void SetUp() override
             {
-                this->root =
-                    std::filesystem::temp_directory_path() /
-                    ("sogen-document-broker-test-" + std::to_string(std::random_device{}()) + std::to_string(std::random_device{}()));
+                this->root = std::filesystem::temp_directory_path()
+                    / ("sogen-document-broker-test-" + std::to_string(std::random_device{}())
+                       + std::to_string(std::random_device{}()));
+
                 std::filesystem::create_directories(this->root);
 
                 std::ofstream{this->root / "game.exe", std::ios::binary} << "MZ executable";
@@ -43,21 +45,25 @@ namespace sogen::test
                 return std::make_shared<descriptor_document_source>(
                     [this](const std::string& document_id) {
                         ++this->opens;
+
                         if (document_id == "pipe")
                         {
                             std::array<int, 2> pipe_fds{};
+
                             if (::pipe(pipe_fds.data()) != 0)
                             {
                                 return unique_fd{};
                             }
 
                             ::close(pipe_fds[1]);
+
                             return unique_fd{pipe_fds[0]};
                         }
 
                         return unique_fd{::open((this->root / document_id).c_str(), O_RDONLY | O_CLOEXEC)};
                     },
-                    capacity);
+                    capacity
+                );
             }
 
             std::vector<document_entry> entries() const
@@ -80,10 +86,12 @@ namespace sogen::test
         const auto source = this->make_source();
         auto first = source->open("data.pak");
         auto second = source->open("data.pak");
+
         ASSERT_TRUE(first && second);
         EXPECT_EQ(this->opens, 1);
 
         ASSERT_TRUE(first->seek(6, SEEK_SET));
+
         std::array<std::byte, 2> buffer{};
         EXPECT_EQ(second->read(buffer), 2u);
         EXPECT_EQ(first->read(buffer), 2u);
@@ -104,12 +112,14 @@ namespace sogen::test
         const auto source = this->make_source(1);
         auto game = source->open("game.exe");
         auto data = source->open("data.pak");
+
         ASSERT_TRUE(game && data);
 
         EXPECT_EQ(read_all(*game), "MZ executable");
         EXPECT_EQ(this->opens, 2);
 
         auto again = source->open("game.exe");
+
         EXPECT_EQ(this->opens, 3);
     }
 
@@ -133,15 +143,18 @@ namespace sogen::test
 
         std::vector<std::thread> readers{};
         std::atomic_int matches{};
+
         for (int i = 0; i < 4; ++i)
         {
             readers.emplace_back([&] {
                 for (int j = 0; j < 25; ++j)
                 {
                     auto data = tree.source->open("data.pak");
+
                     if (data && data->seek(j % 10, SEEK_SET))
                     {
                         std::array<std::byte, 1> byte{};
+
                         if (data->read(byte) == 1 && static_cast<char>(byte[0]) == static_cast<char>('0' + (j % 10)))
                         {
                             ++matches;

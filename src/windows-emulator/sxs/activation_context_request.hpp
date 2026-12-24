@@ -1,4 +1,5 @@
 #pragma once
+
 #include "../port.hpp"
 
 namespace sogen::sxs

@@ -1,4 +1,5 @@
 #pragma once
+
 #include "std_include.hpp"
 #include <functional>
 #include <map>
@@ -49,8 +50,8 @@ namespace sogen
         memory_region_kind kind{memory_region_kind::free};
     };
 
-    // Field by field: the padding after the permissions holds whatever its memory held, and snapshots of one state must be
-    // equal.
+    // Field by field: the padding after the permissions holds whatever its memory held, and snapshots of one state must
+    // be equal.
     inline void serialize(utils::buffer_serializer& buffer, const basic_memory_region<nt_memory_permission>& region)
     {
         buffer.write(region.start);
@@ -135,7 +136,14 @@ namespace sogen
         };
 
         bool enable_working_set_watch();
-        bool resolve_working_set_fault(uint64_t address, size_t size, uint64_t pc, memory_permission access, uint64_t thread_id = 0);
+
+        bool resolve_working_set_fault(
+            uint64_t address,
+            size_t size,
+            uint64_t pc,
+            memory_permission access,
+            uint64_t thread_id = 0
+        );
 
         bool working_set_watch_enabled() const
         {
@@ -189,10 +197,12 @@ namespace sogen
 
         // Whether all of the range lies in one reservation that watches for writes.
         bool is_write_watched(uint64_t address, size_t size) const;
-        // The written pages of the range, lowest first and at most `limit` of them. With `reset` exactly those are clean
-        // again afterwards.
+
+        // The written pages of the range, lowest first and at most `limit` of them. With `reset` exactly those are
+        // clean again afterwards.
         std::vector<uint64_t> get_written_pages(uint64_t address, size_t size, size_t limit, bool reset);
         void reset_written_pages(uint64_t address, size_t size);
+
         // True when the access faulted only because the page was being watched: it is marked, and the access can be
         // made again.
         bool resolve_write_watch_fault(uint64_t address, size_t size, memory_permission access);
@@ -220,15 +230,30 @@ namespace sogen
         void write_memory(uint64_t address, const void* data, size_t size) final;
         bool try_write_memory(uint64_t address, const void* data, size_t size) final;
 
-        bool protect_memory(uint64_t address, size_t size, nt_memory_permission permissions,
-                            nt_memory_permission* old_permissions = nullptr);
-        bool protect_image_memory(uint64_t address, size_t size, nt_memory_permission permissions,
-                                  nt_memory_permission* old_permissions = nullptr);
+        bool protect_memory(
+            uint64_t address,
+            size_t size,
+            nt_memory_permission permissions,
+            nt_memory_permission* old_permissions = nullptr
+        );
+
+        bool protect_image_memory(
+            uint64_t address,
+            size_t size,
+            nt_memory_permission permissions,
+            nt_memory_permission* old_permissions = nullptr
+        );
+
         bool resolve_image_write(uint64_t address, size_t size);
 
         bool is_guard_page(uint64_t address);
         bool release_guard_page(uint64_t address);
-        std::optional<uint64_t> find_guard_page_violation_address(uint64_t address, size_t size, memory_permission operation);
+
+        std::optional<uint64_t> find_guard_page_violation_address(
+            uint64_t address,
+            size_t size,
+            memory_permission operation
+        );
 
         // Pre-reserves the host ranges the backend reports (memory_interface::reserved_host_ranges) so
         // later guest allocations steer clear. Only ever adds ranges, so it is cheap enough to call
@@ -249,24 +274,53 @@ namespace sogen
         void reset_host_memory_ranges();
 
         bool allocate_mmio(uint64_t address, size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb);
-        bool allocate_host_memory_at(uint64_t address, size_t size, void* host_pointer, nt_memory_permission permissions);
+
+        bool allocate_host_memory_at(
+            uint64_t address,
+            size_t size,
+            void* host_pointer,
+            nt_memory_permission permissions
+        );
+
         // Maps host memory in place of a placeholder of exactly this size; the placeholder stays if mapping fails.
-        bool replace_placeholder_with_host_memory(uint64_t address, size_t size, void* host_pointer, nt_memory_permission permissions);
+        bool replace_placeholder_with_host_memory(
+            uint64_t address,
+            size_t size,
+            void* host_pointer,
+            nt_memory_permission permissions
+        );
+
         // Chooses a compatible guest address and aliases it onto caller-owned host memory (e.g. a host Vulkan
         // mapping). The region is treated like MMIO: not serialized, host_pointer not owned. Returns 0 on failure.
-        uint64_t allocate_host_memory(size_t size, void* host_pointer, nt_memory_permission permissions,
-                                      uint64_t highest_address = MAX_ALLOCATION_END_EXCL - 1);
+        uint64_t allocate_host_memory(
+            size_t size,
+            void* host_pointer,
+            nt_memory_permission permissions,
+            uint64_t highest_address = MAX_ALLOCATION_END_EXCL - 1
+        );
+
         bool can_alias_host_memory_anywhere() const;
         bool host_memory_can_stay_in_place() const override;
+
         // Maps host memory into the guest on backends that need it at a fixed host address (see
         // memory_interface::host_placement_address): picks a free guest range below highest_address, and place maps the
-        // memory at the host address backing it. Returns the guest address, or 0 if the backend has no such addresses or
-        // place fails.
-        uint64_t allocate_placed_host_memory(size_t size, nt_memory_permission permissions, uint64_t highest_address,
-                                             const std::function<bool(void* host_address)>& place);
+        // memory at the host address backing it. Returns the guest address, or 0 if the backend has no such addresses
+        // or place fails.
+        uint64_t allocate_placed_host_memory(
+            size_t size,
+            nt_memory_permission permissions,
+            uint64_t highest_address,
+            const std::function<bool(void* host_address)>& place
+        );
+
         // The same at a given free guest address, such as one a restored process had memory placed at.
-        bool allocate_placed_host_memory_at(uint64_t address, size_t size, nt_memory_permission permissions,
-                                            const std::function<bool(void* host_address)>& place);
+        bool allocate_placed_host_memory_at(
+            uint64_t address,
+            size_t size,
+            nt_memory_permission permissions,
+            const std::function<bool(void* host_address)>& place
+        );
+
         uint64_t host_placement_address(uint64_t address) const override;
         void release_placed_host_range(uint64_t address, uint64_t size) override;
 
@@ -276,15 +330,28 @@ namespace sogen
         bool host_memory_aliasing_is_coherent() const override;
         bool supports_page_granular_protection() const override;
         bool supports_restartable_faults() const override;
-        // Whether a guard page below a thread stack can grow the stack: it has to fault, and the access has to run again.
+
+        // Whether a guard page below a thread stack can grow the stack: it has to fault, and the access has to run
+        // again.
         bool supports_guarded_stack_growth() const;
         void flush_host_memory_cache(const void* host_pointer, size_t size) override;
         bool track_access(uint64_t address, size_t size) override;
-        void take_written_ranges(uint64_t address, size_t size,
-                                 const std::function<void(uint64_t written_address, size_t written_size)>& f) override;
+
+        void take_written_ranges(
+            uint64_t address,
+            size_t size,
+            const std::function<void(uint64_t written_address, size_t written_size)>& f
+        ) override;
+
         void invalidate_cache_on_access(uint64_t address, size_t size) override;
-        bool allocate_memory(uint64_t address, size_t size, nt_memory_permission permissions, bool reserve_only = false,
-                             memory_region_kind kind = memory_region_kind::private_allocation);
+
+        bool allocate_memory(
+            uint64_t address,
+            size_t size,
+            nt_memory_permission permissions,
+            bool reserve_only = false,
+            memory_region_kind kind = memory_region_kind::private_allocation
+        );
 
         bool commit_memory(uint64_t address, size_t size, nt_memory_permission permissions);
         bool commit_image_memory(uint64_t address, size_t size, nt_memory_permission permissions);
@@ -298,25 +365,53 @@ namespace sogen
         bool preserve_placeholder(uint64_t address, size_t size);
         uint64_t secure_memory(uint64_t address, size_t size, uint32_t probe_mode, uint32_t flags);
         bool unsecure_memory(uint64_t token);
-        bool secured_memory_change_allowed(uint64_t address, size_t size, std::optional<nt_memory_permission> permissions = std::nullopt);
+
+        bool secured_memory_change_allowed(
+            uint64_t address,
+            size_t size,
+            std::optional<nt_memory_permission> permissions = std::nullopt
+        );
+
         size_t secured_memory_count() const;
         void rundown_secured_memory();
 
         void unmap_all_memory();
 
-        uint64_t allocate_memory(size_t size, nt_memory_permission permissions, bool reserve_only = false, uint64_t start = 0,
-                                 memory_region_kind kind = memory_region_kind::private_allocation);
+        uint64_t allocate_memory(
+            size_t size,
+            nt_memory_permission permissions,
+            bool reserve_only = false,
+            uint64_t start = 0,
+            memory_region_kind kind = memory_region_kind::private_allocation
+        );
 
-        uint64_t allocate_memory(size_t size, nt_memory_permission permissions, bool reserve_only, uint64_t start, memory_region_kind kind,
-                                 uint64_t highest_address);
+        uint64_t allocate_memory(
+            size_t size,
+            nt_memory_permission permissions,
+            bool reserve_only,
+            uint64_t start,
+            memory_region_kind kind,
+            uint64_t highest_address
+        );
 
         void register_fixed_guest_range(uint64_t address, size_t size) override;
 
         uint64_t find_free_allocation_base(size_t size, uint64_t start = 0) const;
-        uint64_t find_free_allocation_base(size_t size, uint64_t start, uint64_t alignment, uint64_t lowest_address,
-                                           uint64_t highest_address) const;
-        uint64_t find_highest_free_allocation_base(size_t size, uint64_t alignment, uint64_t lowest_address,
-                                                   uint64_t highest_address) const;
+
+        uint64_t find_free_allocation_base(
+            size_t size,
+            uint64_t start,
+            uint64_t alignment,
+            uint64_t lowest_address,
+            uint64_t highest_address
+        ) const;
+
+        uint64_t find_highest_free_allocation_base(
+            size_t size,
+            uint64_t alignment,
+            uint64_t lowest_address,
+            uint64_t highest_address
+        ) const;
 
         // find_free_allocation_base, plus a confirmation that the pick is free at the host level and not
         // merely per sogen's own bookkeeping, re-picking past any foreign host mapping that claimed it
@@ -330,6 +425,7 @@ namespace sogen
 
         region_info get_region_info(uint64_t address);
         std::vector<basic_memory_region<nt_memory_permission>> get_committed_regions(uint64_t region_base) const;
+
         // Private allocation lease; zero for other kinds or absent memory.
         uint64_t get_allocation_generation(uint64_t address);
         uint64_t get_image_view_generation(uint64_t address);
@@ -385,9 +481,11 @@ namespace sogen
 
       private:
         uint64_t get_region_generation(uint64_t address, memory_region_kind kind);
+
         memory_interface* memory_{};
         bool kernel_space_{false};
         reserved_region_map reserved_regions_{};
+
         // External owners must reacquire identity after snapshot restore. These
         // process-local leases intentionally do not enter the snapshot format.
         std::map<uint64_t, uint64_t> allocation_generations_{};
@@ -438,12 +536,19 @@ namespace sogen
 
         // The state of a page that is watched, if it is.
         watched_page* find_watched_page(uint64_t page);
+
         // The pages of a range that was committed or decommitted are as new. Committed ones are kept from being
         // accessed, unless they are not resident anyway.
         void renew_watched_pages(uint64_t address, size_t size, bool accessible);
+
         // Takes from a watched page's protection what its state does not allow. The protection is the one given, or
         // else the one the pages have.
-        void restrict_watched_pages(uint64_t address, size_t size, std::optional<memory_permission> permissions = std::nullopt);
+        void restrict_watched_pages(
+            uint64_t address,
+            size_t size,
+            std::optional<memory_permission> permissions = std::nullopt
+        );
+
         std::vector<working_set_change> working_set_changes_{};
         uint64_t lost_working_set_changes_{};
         bool execute_implies_read_{false};
@@ -462,8 +567,13 @@ namespace sogen
 
         // allocate_memory(address, ...) without the host-range rescan the public overload performs
         // first; reserve_host_memory_ranges calls this to avoid recursing back into itself.
-        bool allocate_memory_raw(uint64_t address, size_t size, nt_memory_permission permissions, bool reserve_only,
-                                 memory_region_kind kind);
+        bool allocate_memory_raw(
+            uint64_t address,
+            size_t size,
+            nt_memory_permission permissions,
+            bool reserve_only,
+            memory_region_kind kind
+        );
 
         void reserve_host_range_gaps(uint64_t address, size_t size);
         void carve_host_reserved_hole(uint64_t address, size_t size);
@@ -475,8 +585,8 @@ namespace sogen
     {
         constexpr bool is_section_kind(const memory_region_kind kind)
         {
-            return kind == memory_region_kind::pagefile_section_view || kind == memory_region_kind::file_section_view ||
-                   kind == memory_region_kind::section_image || kind == memory_region_kind::server_section_view;
+            return kind == memory_region_kind::pagefile_section_view || kind == memory_region_kind::file_section_view
+                || kind == memory_region_kind::section_image || kind == memory_region_kind::server_section_view;
         }
 
         constexpr bool is_mapped_memory_kind(const memory_region_kind kind)
@@ -490,12 +600,15 @@ namespace sogen
             {
             case memory_region_kind::section_image:
                 return MEM_IMAGE;
+
             case memory_region_kind::pagefile_section_view:
             case memory_region_kind::file_section_view:
             case memory_region_kind::server_section_view:
                 return MEM_MAPPED;
+
             case memory_region_kind::mmio:
                 return MEM_MAPPED;
+
             default:
                 return MEM_PRIVATE;
             }
@@ -509,15 +622,20 @@ namespace sogen
             case memory_region_kind::placeholder:
             case memory_region_kind::placeholder_backed_allocation:
                 return 1 << 0;
+
             case memory_region_kind::file_section_view:
                 return 1 << 1;
+
             case memory_region_kind::section_image:
                 return 1 << 2;
+
             case memory_region_kind::pagefile_section_view:
             case memory_region_kind::server_section_view:
                 return 1 << 3;
+
             case memory_region_kind::mmio:
                 return 1 << 4;
+
             case memory_region_kind::free:
             default:
                 return 0;

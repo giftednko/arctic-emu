@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <vector>
+
 #ifdef OS_EMSCRIPTEN
 #include <fstream>
 #endif
@@ -33,7 +34,12 @@ namespace sogen
     class hive_key
     {
       public:
-        hive_key(const int subkey_block_offset, const int value_count, const int value_offsets, const hive_key_class& key_class)
+        hive_key(
+            const int subkey_block_offset,
+            const int value_count,
+            const int value_offsets,
+            const hive_key_class& key_class
+        )
             : subkey_block_offset_(subkey_block_offset),
               value_count_(value_count),
               value_offsets_(value_offsets),
@@ -175,6 +181,7 @@ namespace sogen
         [[nodiscard]] const std::string_view* get_sub_key_name(const std::filesystem::path& key, size_t index)
         {
             auto* target_key = this->get_sub_key(key);
+
             if (!target_key)
             {
                 return nullptr;
@@ -186,6 +193,7 @@ namespace sogen
         [[nodiscard]] const hive_value* get_value(const std::filesystem::path& key, const std::string_view name)
         {
             auto* sub_key = this->get_sub_key(key);
+
             if (!sub_key)
             {
                 return nullptr;
@@ -197,6 +205,7 @@ namespace sogen
         [[nodiscard]] const hive_value* get_value(const std::filesystem::path& key, size_t index)
         {
             auto* sub_key = this->get_sub_key(key);
+
             if (!sub_key)
             {
                 return nullptr;

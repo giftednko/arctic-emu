@@ -12,6 +12,7 @@ export class GetMemoryRegionsResponse implements flatbuffers.IUnpackableObject<G
   __init(i:number, bb:flatbuffers.ByteBuffer):GetMemoryRegionsResponse {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -49,9 +50,11 @@ static addRegions(builder:flatbuffers.Builder, regionsOffset:flatbuffers.Offset)
 
 static createRegionsVector(builder:flatbuffers.Builder, data:number[]|Uint8Array):flatbuffers.Offset {
   builder.startVector(1, data.length, 1);
+
   for (let i = data.length - 1; i >= 0; i--) {
     builder.addInt8(data[i]!);
   }
+
   return builder.endVector();
 }
 
@@ -67,6 +70,7 @@ static endGetMemoryRegionsResponse(builder:flatbuffers.Builder):flatbuffers.Offs
 static createGetMemoryRegionsResponse(builder:flatbuffers.Builder, regionsOffset:flatbuffers.Offset):flatbuffers.Offset {
   GetMemoryRegionsResponse.startGetMemoryRegionsResponse(builder);
   GetMemoryRegionsResponse.addRegions(builder, regionsOffset);
+
   return GetMemoryRegionsResponse.endGetMemoryRegionsResponse(builder);
 }
 

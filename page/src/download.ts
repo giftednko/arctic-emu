@@ -38,6 +38,7 @@ export function downloadBinaryFile(
     },
   }).then((response) => {
     const maybeReader = response.body?.getReader();
+
     if (!maybeReader) {
       throw new Error("Bad reader");
     }
@@ -64,8 +65,10 @@ export function downloadBinaryFile(
       if (!res.done) {
         return reader.read().then(processData);
       }
+
       const chunksAll = new Uint8Array(receivedLength);
       let position = 0;
+
       for (const chunk of chunks) {
         chunksAll.set(new Uint8Array(chunk), position);
         position += chunk.length;

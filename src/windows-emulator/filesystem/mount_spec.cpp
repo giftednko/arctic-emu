@@ -15,7 +15,9 @@ namespace sogen
             for (size_t i = spec.size(); i > 3; --i)
             {
                 const auto drive_separator = i - 1;
-                if (spec[drive_separator] == ':' && is_drive_letter(spec[drive_separator - 1]) && spec[drive_separator - 2] == ':')
+
+                if (spec[drive_separator] == ':' && is_drive_letter(spec[drive_separator - 1])
+                    && spec[drive_separator - 2] == ':')
                 {
                     return drive_separator - 1;
                 }
@@ -43,9 +45,12 @@ namespace sogen
         }
 
         const auto guest_start = find_guest_path(rest);
+
         if (!guest_start)
         {
-            throw std::runtime_error("Mount must have the form HOST:GUEST[:MODE] with a guest drive letter: " + std::string(spec));
+            throw std::runtime_error(
+                "Mount must have the form HOST:GUEST[:MODE] with a guest drive letter: " + std::string(spec)
+            );
         }
 
         const auto host = rest.substr(0, *guest_start - 1);
@@ -53,18 +58,23 @@ namespace sogen
 
         if (guest.find(':', 2) != std::string_view::npos)
         {
-            throw std::runtime_error("Mount GUEST cannot contain ':' after the drive, and MODE must be ro or rw: " + std::string(spec));
+            throw std::runtime_error(
+                "Mount GUEST cannot contain ':' after the drive, and MODE must be ro or rw: " + std::string(spec)
+            );
         }
 
         result.host_path = std::filesystem::path(std::u8string(host.begin(), host.end()));
         result.guest_path = windows_path{std::u8string(guest.begin(), guest.end())};
+
         return result;
     }
 
     std::string render_mount_spec(const mount_spec& spec)
     {
         const auto host = spec.host_path.u8string();
-        return std::string(host.begin(), host.end()) + ":" + spec.guest_path.string() + ":" + std::string(to_string(spec.mode));
+
+        return std::string(host.begin(), host.end()) + ":" + spec.guest_path.string() + ":"
+            + std::string(to_string(spec.mode));
     }
 
 } // namespace sogen

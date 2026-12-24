@@ -21,6 +21,7 @@ class PrimaryButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
+
     final textStyle = Theme.of(context).textTheme.titleMedium
         ?.copyWith(color: SogenColors.neutral900, fontWeight: FontWeight.w600);
 

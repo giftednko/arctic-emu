@@ -20,6 +20,7 @@
 
 #include "steam_api.h"
 #include "steam_gameserver.h"
+
 #if __has_include("isteamappticket.h")
 #include "isteamappticket.h"
 #endif
@@ -78,6 +79,7 @@ namespace sogen::steam_host
             {
                 ++p;
             }
+
             if (p < end)
             {
                 ++p; // consume the NUL
@@ -86,6 +88,7 @@ namespace sogen::steam_host
             {
                 return ""; // unterminated: hand back a safe empty string
             }
+
             return s;
         }
 
@@ -93,17 +96,23 @@ namespace sogen::steam_host
         {
             uint32_t len = 0;
             get(&len, sizeof(len));
+
             const size_t avail = (p <= end) ? static_cast<size_t>(end - p) : 0;
+
             if (len > avail)
             {
                 len = static_cast<uint32_t>(avail);
             }
+
             if (len > max_payload)
             {
                 len = static_cast<uint32_t>(max_payload);
             }
+
             std::vector<unsigned char> v(p, p + len);
+
             p += len;
+
             return v;
         }
     };
@@ -126,8 +135,10 @@ namespace sogen::steam_host
             {
                 s = "";
             }
+
             const size_t n = std::strlen(s);
             put_out(s, n);
+
             const unsigned char nul = 0;
             out.push_back(nul);
             ret = (n != 0) ? 1 : 0;
@@ -148,6 +159,7 @@ namespace sogen::steam_host
         void put_ret_floating(T v)
         {
             ret = 0;
+
             if constexpr (sizeof(T) == 4)
             {
                 uint32_t b = 0;

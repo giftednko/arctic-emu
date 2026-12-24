@@ -17,6 +17,7 @@ namespace sogen::uefi
 
     // The algorithm of a signature that is the digest of an image or of other data.
     std::optional<mbedtls_md_type_t> digest_algorithm(const signature& entry);
+
     // Whether a database has one of the digests.
     bool lists_digest(const std::vector<signature>& database, code_signing::digest_cache& digests);
 
@@ -26,14 +27,20 @@ namespace sogen::uefi
       public:
         explicit signer_check(const image_databases& databases);
 
-        // The certificate of the signer or the first above it that is forbidden, or was issued by one that is. One that is
-        // revoked from some time on is good for what a time stamp says was signed before (32.5.3.3); the certificates
-        // of a time stamp are added to those given.
-        const code_signing::certificate* find_forbidden(const code_signing::signed_data& signature, const code_signing::certificate& signer,
-                                                        code_signing::certificate_list& certificates) const;
+        // The certificate of the signer or the first above it that is forbidden, or was issued by one that is. One that
+        // is revoked from some time on is good for what a time stamp says was signed before (32.5.3.3); the
+        // certificates of a time stamp are added to those given.
+        const code_signing::certificate* find_forbidden(
+            const code_signing::signed_data& signature,
+            const code_signing::certificate& signer,
+            code_signing::certificate_list& certificates
+        ) const;
+
         // The certificate that authorizes the signer: its own, or one above it.
-        const code_signing::certificate* find_authority(const code_signing::certificate& signer,
-                                                        const code_signing::certificate_list& certificates) const;
+        const code_signing::certificate* find_authority(
+            const code_signing::certificate& signer,
+            const code_signing::certificate_list& certificates
+        ) const;
 
       private:
         std::vector<signature> forbidden_{};
@@ -42,8 +49,12 @@ namespace sogen::uefi
         code_signing::certificate_list time_stampers_{};
 
         std::optional<time> revocation_of(const code_signing::certificate& member) const;
-        bool was_signed_before(const time& revoked_since, const code_signing::signed_data& signature,
-                               code_signing::certificate_list& certificates) const;
+
+        bool was_signed_before(
+            const time& revoked_since,
+            const code_signing::signed_data& signature,
+            code_signing::certificate_list& certificates
+        ) const;
     };
 
     // One of an image's signatures, or the image's digest, and what the databases say of it.
@@ -51,6 +62,7 @@ namespace sogen::uefi
     {
         // The authentication part of EFI_IMAGE_EXECUTION_ACTION.
         uint32_t action{};
+
         // The signature as a list of a database would have it: the certificate of the signer, or the digest.
         std::vector<uint8_t> list{};
     };
@@ -69,8 +81,10 @@ namespace sogen::uefi
 
         kind result{};
         uint32_t action{};
+
         // The digest of a signed image as a list of a database would have it.
         std::vector<uint8_t> list{};
+
         // What authorized the image or forbids it, for the log.
         std::string reason{};
         std::vector<image_finding> findings{};

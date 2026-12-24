@@ -10,7 +10,13 @@ namespace sogen
     constexpr int MACOS_NSIG = 32;
     constexpr int MACOS_SIGKILL = 9;
     constexpr int MACOS_SIGSTOP = 17;
-    constexpr posix_signal_numbers MACOS_SIGNAL_NUMBERS{.highest = MACOS_NSIG - 1, .kill = MACOS_SIGKILL, .stop = MACOS_SIGSTOP};
+
+    constexpr posix_signal_numbers MACOS_SIGNAL_NUMBERS{
+        .highest = MACOS_NSIG - 1,
+        .kill = MACOS_SIGKILL,
+        .stop = MACOS_SIGSTOP,
+    };
+
     constexpr uint64_t MACOS_SIG_DFL = 0;
     constexpr uint64_t MACOS_SIG_IGN = 1;
     constexpr int32_t MACOS_SS_DISABLE = 4;
@@ -30,8 +36,8 @@ namespace sogen
         std::array<macos_signal_action, MACOS_NSIG> actions{};
         posix_signal_stack stack{MACOS_DISABLED_SIGNAL_STACK};
 
-        // XNU's execsigs: caught signals revert to their default action, ignored ones stay ignored, the mask is kept and
-        // the alternate stack is dropped.
+        // XNU's execsigs: caught signals revert to their default action, ignored ones stay ignored, the mask is kept
+        // and the alternate stack is dropped.
         void reset_on_exec()
         {
             for (auto& action : this->actions)

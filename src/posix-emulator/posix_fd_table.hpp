@@ -76,12 +76,14 @@ namespace sogen
         int protocol{};
         bool listening{};
         bool connected{};
+
         int so_reuseaddr{};
         int so_keepalive{};
         int so_reuseport{};
         int so_sndbuf{65536};
         int so_rcvbuf{65536};
         int so_error{};
+
         int host_socket{-1};
         uint16_t bound_port{};
         uint32_t bound_addr{};
@@ -170,6 +172,7 @@ namespace sogen
                 read_only_mapping = other.read_only_mapping;
                 socket_state = std::move(other.socket_state);
             }
+
             return *this;
         }
 
@@ -202,14 +205,20 @@ namespace sogen
         int allocate(posix_fd fd, const bool close_on_exec = false)
         {
             const int new_fd = this->find_lowest_available(0);
-            this->fds_.emplace(new_fd, descriptor{.file = this->add_description(std::move(fd)), .close_on_exec = close_on_exec});
+
+            this->fds_.emplace(
+                new_fd, descriptor{.file = this->add_description(std::move(fd)), .close_on_exec = close_on_exec}
+            );
+
             return new_fd;
         }
 
         int allocate_at(const int target_fd, posix_fd fd, const bool close_on_exec = false)
         {
-            this->fds_.insert_or_assign(target_fd,
-                                        descriptor{.file = this->add_description(std::move(fd)), .close_on_exec = close_on_exec});
+            this->fds_.insert_or_assign(
+                target_fd, descriptor{.file = this->add_description(std::move(fd)), .close_on_exec = close_on_exec}
+            );
+
             return target_fd;
         }
 
@@ -233,6 +242,7 @@ namespace sogen
         int dup_fd(const int oldfd, const int minimum_fd = 0)
         {
             const auto it = this->fds_.find(oldfd);
+
             if (it == this->fds_.end())
             {
                 return -1;
@@ -240,12 +250,14 @@ namespace sogen
 
             const int new_fd = this->find_lowest_available(minimum_fd);
             this->fds_.emplace(new_fd, descriptor{.file = it->second.file});
+
             return new_fd;
         }
 
         int dup2_fd(const int oldfd, const int newfd)
         {
             const auto it = this->fds_.find(oldfd);
+
             if (it == this->fds_.end())
             {
                 return -1;
@@ -268,6 +280,7 @@ namespace sogen
         void set_close_on_exec(const int fd, const bool value)
         {
             const auto it = this->fds_.find(fd);
+
             if (it != this->fds_.end())
             {
                 it->second.close_on_exec = value;
@@ -278,7 +291,10 @@ namespace sogen
         template <typename Visitor>
         void for_each_epoll_description(const Visitor& visitor)
         {
-            std::erase_if(this->epoll_descriptions_, [](const std::weak_ptr<posix_fd>& description) { return description.expired(); });
+            std::erase_if(this->epoll_descriptions_, [](const std::weak_ptr<posix_fd>& description) {
+                return description.expired();
+            });
+
             for (const auto& description : this->epoll_descriptions_)
             {
                 visitor(*description.lock());
@@ -315,6 +331,7 @@ namespace sogen
         {
             auto description = std::make_shared<posix_fd>(std::move(fd));
             this->track_description(description);
+
             return description;
         }
 
@@ -333,16 +350,19 @@ namespace sogen
             stream->host_path = std::move(host_path);
             stream->handle = handle;
             stream->flags = flags;
+
             return stream;
         }
 
         int find_lowest_available(const int start) const
         {
             int fd = start;
+
             while (this->fds_.contains(fd))
             {
                 ++fd;
             }
+
             return fd;
         }
     };

@@ -18,18 +18,24 @@ namespace sogen::test
     {
         auto emu = create_sample_emulator();
         emu.setup_process_if_necessary();
+
         auto& cpu = emu.vcpu(0).x64_cpu();
         const auto code = emu.memory.allocate_memory(0x1000, memory_permission::all);
+
         emu.memory.write_memory(code, load_from_rax.data(), load_from_rax.size());
 
         size_t code_hits = 0;
         size_t dispatcher_hits = 0;
         std::optional<CONTEXT64> dispatched{}; // the context KiUserExceptionDispatcher starts with
         auto* code_hook = emu.emu().hook_memory_execution(code, [&](cpu_interface&, uint64_t) { ++code_hits; });
-        auto* dispatcher_hook = emu.emu().hook_memory_execution(emu.process.ki_user_exception_dispatcher, [&](cpu_interface&, uint64_t) {
-            ++dispatcher_hits;
-            dispatched = emu.memory.read_memory<CONTEXT64>(cpu.reg(x86_register::rsp));
-        });
+
+        auto* dispatcher_hook = emu.emu().hook_memory_execution(
+            emu.process.ki_user_exception_dispatcher, [&](cpu_interface&, uint64_t) {
+                ++dispatcher_hits;
+                dispatched = emu.memory.read_memory<CONTEXT64>(cpu.reg(x86_register::rsp));
+            }
+        );
+
         cpu.reg(x86_register::rax, uint64_t{0});
         cpu.reg(x86_register::rip, code);
 
@@ -37,11 +43,13 @@ namespace sogen::test
         {
             EXPECT_NO_THROW(emu.start(1)) << "the dispatcher's hook arms a step of its own";
         }
+
         ASSERT_TRUE(dispatched.has_value());
         EXPECT_EQ(code, dispatched->Rip);
         EXPECT_EQ(0u, dispatched->EFlags & trap_flag) << "the handlers see the guest's own trap flag";
         EXPECT_EQ(1u, code_hits);
         EXPECT_EQ(1u, dispatcher_hits);
+
         emu.emu().delete_hook(code_hook);
         emu.emu().delete_hook(dispatcher_hook);
     }

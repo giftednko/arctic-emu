@@ -18,8 +18,10 @@ namespace sogen
         uint8_t device{};
         uint16_t features{};
         uint16_t count{};
+
         // 48 bits.
         uint64_t address{};
+
         // What a drive that takes its commands in packets is to do.
         std::array<uint8_t, 16> packet{};
 
@@ -35,10 +37,13 @@ namespace sogen
     {
         uint64_t bytes{};
         bool to_drive{};
+
         // The drive announces the data in blocks of so many bytes, or moves them by itself where that is 0.
         uint32_t block{};
+
         // One of the commands the drive has several of at a time.
         bool queued{};
+
         // Behind the data the drive says once more that the command is over.
         bool ends_apart{};
 
@@ -69,14 +74,17 @@ namespace sogen
         sata_drive(const sata_drive&) = delete;
         sata_drive& operator=(const sata_drive&) = delete;
 
-        // By what a drive says of which kind it is, behind a reset: its count, and above it the three low bytes of its address.
+        // By what a drive says of which kind it is, behind a reset: its count, and above it the three low bytes of its
+        // address.
         virtual uint32_t signature() const = 0;
+
         // What it says of itself when it is asked.
         virtual std::array<uint16_t, 256> identity() const = 0;
 
         // The link has come up, at the speed of its first, second or third generation.
         virtual void connect(uint8_t generation) = 0;
         virtual void reset() = 0;
+
         // It answers to nothing but a reset.
         virtual bool sleeps() const = 0;
 

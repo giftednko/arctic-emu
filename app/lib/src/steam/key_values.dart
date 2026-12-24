@@ -36,10 +36,13 @@ class KeyValues {
   factory KeyValues.parseText(String text) {
     final reader = _TextReader(text);
     final root = reader.token();
+
     if (root == null || reader.token() != '{') {
       throw const FormatException('Expected a root section');
     }
+
     final tree = reader.section();
+
     return tree;
   }
 
@@ -47,10 +50,13 @@ class KeyValues {
   factory KeyValues.parseBinary(Uint8List bytes) {
     final reader = _BinaryReader(bytes);
     final type = reader.byte();
+
     if (type != _BinaryReader.section) {
       throw const FormatException('Expected a root section');
     }
+
     reader.string();
+
     return reader.children();
   }
 }
@@ -68,20 +74,26 @@ class _TextReader {
     if (++_depth > _maxDepth) {
       throw const FormatException('Nested too deeply');
     }
+
     final children = <String, Object>{};
     while (true) {
       final key = token();
+
       if (key == null) {
         throw const FormatException('Unterminated section');
       }
+
       if (key == '}') {
         _depth--;
         return KeyValues._(children);
       }
+
       final next = token();
+
       if (next == null || next == '}') {
         throw const FormatException('Key without value');
       }
+
       final value = next == '{' ? section() : next;
       children.putIfAbsent(key.toLowerCase(), () => value);
     }
@@ -91,6 +103,7 @@ class _TextReader {
   String? token() {
     while (_position < _text.length) {
       final char = _text[_position];
+
       if (char.trim().isEmpty) {
         _position++;
       } else if (_text.startsWith('//', _position)) {
@@ -103,20 +116,24 @@ class _TextReader {
         break;
       }
     }
+
     if (_position >= _text.length) {
       return null;
     }
 
     final char = _text[_position];
+
     if (char == '{' || char == '}') {
       _position++;
       return char;
     }
+
     if (char != '"') {
       final start = _position;
       while (_position < _text.length && _text[_position].trim().isNotEmpty && !'{}"'.contains(_text[_position])) {
         _position++;
       }
+
       return _text.substring(start, _position);
     }
 
@@ -125,6 +142,7 @@ class _TextReader {
     while (_position < _text.length && _text[_position] != '"') {
       if (_text[_position] == '\\' && _position + 1 < _text.length) {
         _position++;
+
         value.write(switch (_text[_position]) {
           'n' => '\n',
           't' => '\t',
@@ -133,12 +151,16 @@ class _TextReader {
       } else {
         value.write(_text[_position]);
       }
+
       _position++;
     }
+
     if (_position >= _text.length) {
       throw const FormatException('Unterminated string');
     }
+
     _position++;
+
     return value.toString();
   }
 }
@@ -176,21 +198,27 @@ class _BinaryReader {
 
   String string() {
     final end = _bytes.indexOf(0, _position);
+
     if (end < 0) {
       throw const FormatException('Unterminated string');
     }
+
     final value = utf8.decode(Uint8List.sublistView(_bytes, _position, end), allowMalformed: true);
     _position = end + 1;
+
     return value;
   }
 
   int _fixed(int length) {
     _need(length);
+
     final value = switch (length) {
       4 => _view.getInt32(_position, Endian.little),
       _ => _view.getInt64(_position, Endian.little),
     };
+
     _position += length;
+
     return value;
   }
 
@@ -198,6 +226,7 @@ class _BinaryReader {
     _need(4);
     final value = _view.getFloat32(_position, Endian.little);
     _position += 4;
+
     return value;
   }
 
@@ -205,14 +234,18 @@ class _BinaryReader {
     if (++_depth > _maxDepth) {
       throw const FormatException('Nested too deeply');
     }
+
     final values = <String, Object>{};
     while (true) {
       final type = byte();
+
       if (type == _end || type == _alternateEnd) {
         _depth--;
         return KeyValues._(values);
       }
+
       final key = string().toLowerCase();
+
       final Object value = switch (type) {
         section => children(),
         _string => string(),
@@ -221,6 +254,7 @@ class _BinaryReader {
         _uint64 || _int64 => _fixed(8),
         _ => throw const FormatException('Unknown key value type'),
       };
+
       values.putIfAbsent(key, () => value);
     }
   }

@@ -14,8 +14,9 @@
 
 namespace sogen
 {
-    // An Intel 82540EM, the PCI card for gigabit Ethernet systems have had a driver for since they know such cards at all
-    // (PCI/PCI-X Family of Gigabit Ethernet Controllers Software Developer's Manual), with the network at its other end.
+    // An Intel 82540EM, the PCI card for gigabit Ethernet systems have had a driver for since they know such cards at
+    // all (PCI/PCI-X Family of Gigabit Ethernet Controllers Software Developer's Manual), with the network at its other
+    // end.
     class network_card : public uefi_device
     {
       public:

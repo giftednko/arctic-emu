@@ -362,6 +362,7 @@ namespace sogen::macos_test
 
             std::vector<std::byte> data(slide_info_offset + sizeof(dyld_cache::slide_info_v2) + sizeof(uint16_t));
             std::memcpy(data.data(), "dyld_v1  x86_64", 16);
+
             write_at<uint64_t>(data, 0xE0, SHARED_REGION_BASE);
             write_at<uint64_t>(data, 0xE8, 0x10000);
             write_at<uint32_t>(data, 0x138, header_size);
@@ -369,37 +370,54 @@ namespace sogen::macos_test
             write_at<uint64_t>(data, 0x1F0, 0x8000);
             write_at<uint64_t>(data, 0x1F8, 0x4000);
 
-            write_at(data, header_size,
-                     dyld_cache::mapping_and_slide_info{.address = SHARED_REGION_BASE,
-                                                        .size = page_size,
-                                                        .file_offset = 0,
-                                                        .slide_info_file_offset = 0,
-                                                        .slide_info_file_size = 0,
-                                                        .flags = 0,
-                                                        .max_prot = MACOS_PROT_READ | MACOS_PROT_EXECUTE,
-                                                        .init_prot = MACOS_PROT_READ | MACOS_PROT_EXECUTE});
-            write_at(data, header_size + sizeof(dyld_cache::mapping_and_slide_info),
-                     dyld_cache::mapping_and_slide_info{.address = SHARED_REGION_BASE + page_size,
-                                                        .size = page_size,
-                                                        .file_offset = page_size,
-                                                        .slide_info_file_offset = slide_info_offset,
-                                                        .slide_info_file_size = sizeof(dyld_cache::slide_info_v2) + sizeof(uint16_t),
-                                                        .flags = 0,
-                                                        .max_prot = MACOS_PROT_READ | MACOS_PROT_WRITE,
-                                                        .init_prot = MACOS_PROT_READ | MACOS_PROT_WRITE});
+            write_at(
+                data,
+                header_size,
+                dyld_cache::mapping_and_slide_info{
+                    .address = SHARED_REGION_BASE,
+                    .size = page_size,
+                    .file_offset = 0,
+                    .slide_info_file_offset = 0,
+                    .slide_info_file_size = 0,
+                    .flags = 0,
+                    .max_prot = MACOS_PROT_READ | MACOS_PROT_EXECUTE,
+                    .init_prot = MACOS_PROT_READ | MACOS_PROT_EXECUTE,
+                }
+            );
+
+            write_at(
+                data,
+                header_size + sizeof(dyld_cache::mapping_and_slide_info),
+                dyld_cache::mapping_and_slide_info{
+                    .address = SHARED_REGION_BASE + page_size,
+                    .size = page_size,
+                    .file_offset = page_size,
+                    .slide_info_file_offset = slide_info_offset,
+                    .slide_info_file_size = sizeof(dyld_cache::slide_info_v2) + sizeof(uint16_t),
+                    .flags = 0,
+                    .max_prot = MACOS_PROT_READ | MACOS_PROT_WRITE,
+                    .init_prot = MACOS_PROT_READ | MACOS_PROT_WRITE,
+                }
+            );
 
             write_at<uint64_t>(data, page_size, (uint64_t{2} << 40) | 0x1234);
             write_at<uint64_t>(data, page_size + 8, 0x10);
 
-            write_at(data, slide_info_offset,
-                     dyld_cache::slide_info_v2{.version = 2,
-                                               .page_size = page_size,
-                                               .page_starts_offset = sizeof(dyld_cache::slide_info_v2),
-                                               .page_starts_count = 1,
-                                               .page_extras_offset = sizeof(dyld_cache::slide_info_v2) + sizeof(uint16_t),
-                                               .page_extras_count = 0,
-                                               .delta_mask = delta_mask,
-                                               .value_add = SHARED_REGION_BASE});
+            write_at(
+                data,
+                slide_info_offset,
+                dyld_cache::slide_info_v2{
+                    .version = 2,
+                    .page_size = page_size,
+                    .page_starts_offset = sizeof(dyld_cache::slide_info_v2),
+                    .page_starts_count = 1,
+                    .page_extras_offset = sizeof(dyld_cache::slide_info_v2) + sizeof(uint16_t),
+                    .page_extras_count = 0,
+                    .delta_mask = delta_mask,
+                    .value_add = SHARED_REGION_BASE,
+                }
+            );
+
             write_at<uint16_t>(data, slide_info_offset + sizeof(dyld_cache::slide_info_v2), 0);
 
             return data;
@@ -417,13 +435,18 @@ namespace sogen::macos_test
             std::vector<std::byte> serialize() const
             {
                 std::vector<std::byte> data{};
+
                 const auto append = [&data](const void* value, const size_t size) {
                     std::ranges::copy(std::span{static_cast<const std::byte*>(value), size}, std::back_inserter(data));
                 };
 
                 auto final_header = this->header;
                 final_header.ncmds = static_cast<uint32_t>(2 + this->extra_commands.size());
-                final_header.sizeofcmds = static_cast<uint32_t>(sizeof(this->text) + sizeof(this->thread) + sizeof(this->thread_state));
+
+                final_header.sizeofcmds = static_cast<uint32_t>(
+                    sizeof(this->text) + sizeof(this->thread) + sizeof(this->thread_state)
+                );
+
                 for (const auto& command : this->extra_commands)
                 {
                     final_header.sizeofcmds += static_cast<uint32_t>(command.size());
@@ -433,10 +456,12 @@ namespace sogen::macos_test
                 append(&this->text, sizeof(this->text));
                 append(&this->thread, sizeof(this->thread));
                 append(&this->thread_state, sizeof(this->thread_state));
+
                 for (const auto& command : this->extra_commands)
                 {
                     append(command.data(), command.size());
                 }
+
                 append(this->code.data(), this->code.size());
 
                 return data;
@@ -456,7 +481,9 @@ namespace sogen::macos_test
             image.code.assign(code.begin(), code.end());
             image.extra_commands = std::move(options.extra_commands);
 
-            auto code_offset = sizeof(image.header) + sizeof(image.text) + sizeof(image.thread) + sizeof(image.thread_state);
+            auto code_offset = sizeof(image.header) + sizeof(image.text) + sizeof(image.thread)
+                + sizeof(image.thread_state);
+
             for (const auto& command : image.extra_commands)
             {
                 code_offset += command.size();
@@ -468,7 +495,9 @@ namespace sogen::macos_test
 
             image.text.cmd = macho::LC_SEGMENT_64;
             image.text.cmdsize = sizeof(image.text);
+
             std::memcpy(image.text.segname.data(), "__TEXT", sizeof("__TEXT"));
+
             image.text.vmaddr = options.base;
             image.text.vmsize = IMAGE_SIZE;
             image.text.filesize = code_offset + image.code.size();
@@ -494,6 +523,7 @@ namespace sogen::macos_test
             std::vector<std::byte> data(command.cmdsize);
             std::memcpy(data.data(), &command, sizeof(command));
             std::memcpy(data.data() + sizeof(command), path.data(), path.size());
+
             return data;
         }
 
@@ -501,8 +531,11 @@ namespace sogen::macos_test
         {
           public:
             temporary_root()
-                : path_(std::filesystem::temp_directory_path() /
-                        ("sogen-macos-root-" + std::string{::testing::UnitTest::GetInstance()->current_test_info()->name()}))
+                : path_(
+                      std::filesystem::temp_directory_path()
+                      / ("sogen-macos-root-"
+                         + std::string{::testing::UnitTest::GetInstance()->current_test_info()->name()})
+                  )
             {
                 std::filesystem::remove_all(this->path_);
                 std::filesystem::create_directories(this->path_);
@@ -523,6 +556,7 @@ namespace sogen::macos_test
             {
                 const auto host_path = this->path_ / guest_path.substr(1);
                 std::filesystem::create_directories(host_path.parent_path());
+
                 ASSERT_TRUE(utils::io::write_file(host_path, data));
             }
 
@@ -553,6 +587,7 @@ namespace sogen::macos_test
             constexpr uint64_t slice_alignment = 0x1000;
 
             std::vector<std::byte> data{};
+
             const auto append_big_endian_u32 = [&data](const uint64_t value) {
                 for (int shift = 24; shift >= 0; shift -= 8)
                 {
@@ -564,6 +599,7 @@ namespace sogen::macos_test
             append_big_endian_u32(slices.size());
 
             uint64_t slice_offset = slice_alignment;
+
             for (const auto& slice : slices)
             {
                 append_big_endian_u32(slice.cputype);
@@ -571,6 +607,7 @@ namespace sogen::macos_test
                 append_big_endian_u32(slice_offset);
                 append_big_endian_u32(slice.data.size());
                 append_big_endian_u32(12);
+
                 slice_offset += (slice.data.size() + slice_alignment - 1) & ~(slice_alignment - 1);
             }
 
@@ -583,24 +620,37 @@ namespace sogen::macos_test
             return data;
         }
 
-        run_result run_binary(const std::span<const std::byte> data, const std::vector<std::string>& argv = {"test"},
-                              const std::filesystem::path& emulation_root = {})
+        run_result run_binary(
+            const std::span<const std::byte> data,
+            const std::vector<std::string>& argv = {"test"},
+            const std::filesystem::path& emulation_root = {}
+        )
         {
             macos_emulator emu{create_backend, emulation_root, data, "/test", argv, {}};
             emu.log.disable_output(true);
 
             run_result result{};
-            emu.on_stdout = [&result](const std::string_view output) { result.stdout_data += output; };
-            emu.on_stderr = [&result](const std::string_view output) { result.stderr_data += output; };
+
+            emu.on_stdout = [&result](const std::string_view output) {
+                result.stdout_data += output;
+            };
+
+            emu.on_stderr = [&result](const std::string_view output) {
+                result.stderr_data += output;
+            };
 
             emu.start();
 
             result.exit_status = emu.exit_status;
+
             return result;
         }
 
-        run_result run_image(const test_image& image, const std::vector<std::string>& argv = {"test"},
-                             const std::filesystem::path& emulation_root = {})
+        run_result run_image(
+            const test_image& image,
+            const std::vector<std::string>& argv = {"test"},
+            const std::filesystem::path& emulation_root = {}
+        )
         {
             return run_binary(image.serialize(), argv, emulation_root);
         }
@@ -609,17 +659,23 @@ namespace sogen::macos_test
         {
             const temporary_root root{};
             root.add_file("/malformed", malformed.serialize());
-            std::filesystem::permissions(root.path() / "malformed", std::filesystem::perms::owner_exec, std::filesystem::perm_options::add);
+
+            std::filesystem::permissions(
+                root.path() / "malformed", std::filesystem::perms::owner_exec, std::filesystem::perm_options::add
+            );
 
             const auto result = run_image(make_test_image(EXECVE_MALFORMED_CODE), {"test"}, root.path());
 
             constexpr int ebadmacho = 88;
+
             EXPECT_EQ(result.exit_status, (ebadmacho * 2) + 1);
         }
 
         void expect_rejected(const std::span<const std::byte> data, const std::filesystem::path& emulation_root = {})
         {
-            EXPECT_THROW(macos_emulator(create_backend, emulation_root, data, "/test", {"test"}, {}), std::runtime_error);
+            EXPECT_THROW(
+                macos_emulator(create_backend, emulation_root, data, "/test", {"test"}, {}), std::runtime_error
+            );
         }
 
         void expect_rejected(const test_image& image, const std::filesystem::path& emulation_root = {})
@@ -642,6 +698,7 @@ namespace sogen::macos_test
         const auto result = run_image(make_test_image(BAD_FD_WRITE_CODE));
 
         constexpr int ebadf = 9;
+
         EXPECT_EQ(result.exit_status, (ebadf * 2) + 1);
     }
 
@@ -673,6 +730,7 @@ namespace sogen::macos_test
         const auto result = run_image(make_test_image(PIPE_FIONBIO_READ_CODE));
 
         constexpr int eagain = 35;
+
         EXPECT_EQ(result.exit_status, (eagain * 2) + 1);
     }
 
@@ -681,6 +739,7 @@ namespace sogen::macos_test
         const auto result = run_image(make_test_image(FIOCLEX_GETFD_CODE));
 
         constexpr int fd_cloexec = 1;
+
         EXPECT_EQ(result.exit_status, fd_cloexec * 2);
     }
 
@@ -689,6 +748,7 @@ namespace sogen::macos_test
         const auto result = run_image(make_test_image(WRAPPING_MMAP_LENGTH_CODE));
 
         constexpr int einval = 22;
+
         EXPECT_EQ(result.exit_status, (einval * 2) + 1);
     }
 
@@ -697,6 +757,7 @@ namespace sogen::macos_test
         const auto result = run_image(make_test_image(ADDRESS_SPACE_MMAP_LENGTH_CODE));
 
         constexpr int enomem = 12;
+
         EXPECT_EQ(result.exit_status, (enomem * 2) + 1);
     }
 
@@ -708,6 +769,7 @@ namespace sogen::macos_test
         const auto result = run_image(make_test_image(READ_AFTER_FAULTING_READ_CODE), {"test"}, root.path());
 
         constexpr int efault = 14;
+
         EXPECT_EQ(result.exit_status, (efault << 8) + 'A');
     }
 
@@ -716,6 +778,7 @@ namespace sogen::macos_test
         const auto result = run_image(make_test_image(OVERSIZED_WRITE_CODE));
 
         constexpr int efault = 14;
+
         EXPECT_EQ(result.exit_status, (efault * 2) + 1);
     }
 
@@ -780,9 +843,15 @@ namespace sogen::macos_test
     TEST(MacosEmulationTest, StartsDyldWithMainHeaderAndArguments)
     {
         const temporary_root root{};
-        root.add_file("/usr/lib/dyld", make_test_image(FAKE_DYLD_CODE, {.base = 0, .file_type = macho::MH_DYLINKER}).serialize());
 
-        const auto executable = make_test_image(HELLO_CODE, {.extra_commands = {make_dylinker_command("/usr/lib/dyld")}});
+        root.add_file(
+            "/usr/lib/dyld", make_test_image(FAKE_DYLD_CODE, {.base = 0, .file_type = macho::MH_DYLINKER}).serialize()
+        );
+
+        const auto executable = make_test_image(
+            HELLO_CODE, {.extra_commands = {make_dylinker_command("/usr/lib/dyld")}}
+        );
+
         const auto result = run_image(executable, {"test", "a"}, root.path());
 
         EXPECT_TRUE(result.stdout_data.empty());
@@ -792,11 +861,18 @@ namespace sogen::macos_test
     TEST(MacosEmulationTest, RebasesSharedCachePagesOnFirstAccess)
     {
         const temporary_root root{};
-        root.add_file("/usr/lib/dyld",
-                      make_test_image(CHECK_REBASED_CACHE_POINTERS_CODE, {.base = 0, .file_type = macho::MH_DYLINKER}).serialize());
+
+        root.add_file(
+            "/usr/lib/dyld",
+            make_test_image(CHECK_REBASED_CACHE_POINTERS_CODE, {.base = 0, .file_type = macho::MH_DYLINKER}).serialize()
+        );
+
         root.add_file("/System/Library/dyld/dyld_shared_cache_x86_64", make_synthetic_shared_cache());
 
-        const auto executable = make_test_image(HELLO_CODE, {.extra_commands = {make_dylinker_command("/usr/lib/dyld")}});
+        const auto executable = make_test_image(
+            HELLO_CODE, {.extra_commands = {make_dylinker_command("/usr/lib/dyld")}}
+        );
+
         const auto result = run_image(executable, {"test"}, root.path());
 
         EXPECT_EQ(result.exit_status, 3);
@@ -806,7 +882,9 @@ namespace sogen::macos_test
     {
         const temporary_root root{};
 
-        expect_rejected(make_test_image(HELLO_CODE, {.extra_commands = {make_dylinker_command("/usr/lib/dyld")}}), root.path());
+        expect_rejected(
+            make_test_image(HELLO_CODE, {.extra_commands = {make_dylinker_command("/usr/lib/dyld")}}), root.path()
+        );
     }
 
     TEST(MacosLoaderTest, RejectsNonX86_64Image)

@@ -18,6 +18,7 @@ export async function parseZipFile(
   const zip = await JSZip.loadAsync(arrayBuffer);
 
   const files: Promise<FileEntry>[] = [];
+
   const progress = {
     files: 0,
     processed: 0,
@@ -25,6 +26,7 @@ export async function parseZipFile(
 
   zip.forEach(function (relativePath, zipEntry) {
     progress.files += 1;
+
     files.push(
       zipEntry.async("arraybuffer").then((data) => {
         progress.processed += 1;

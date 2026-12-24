@@ -11,6 +11,7 @@ namespace sogen::gdb_stub
             std::string make_description(const CLI::App* app) const override
             {
                 const auto [short_desc, full_desc] = split_description(app->get_description());
+
                 if (!full_desc.empty())
                 {
                     return full_desc;
@@ -48,6 +49,7 @@ namespace sogen::gdb_stub
                 std::ostringstream out;
 
                 const auto bare_help = app->get_parent() == nullptr;
+
                 if (!bare_help)
                 {
                     out << app->get_name();
@@ -104,10 +106,12 @@ namespace sogen::gdb_stub
                     if (!bare_help)
                     {
                         auto usage = make_usage(app, "  " + command_path);
+
                         if (usage.ends_with("\n\n"))
                         {
                             usage.pop_back();
                         }
+
                         out << "Usage:" << usage;
                     }
 
@@ -125,9 +129,11 @@ namespace sogen::gdb_stub
                     }
                     else
                     {
-                        out << "\nType \"help " << command_path << "\" followed by subcommand name for full documentation\n";
+                        out << "\nType \"help " << command_path
+                            << "\" followed by subcommand name for full documentation\n";
                     }
                 }
+
                 return out.str();
             }
 
@@ -135,6 +141,7 @@ namespace sogen::gdb_stub
             static std::pair<std::string, std::string> split_description(const std::string& description)
             {
                 const auto pos = description.find('\n');
+
                 if (pos == std::string::npos)
                 {
                     return {description, {}};
@@ -170,10 +177,12 @@ namespace sogen::gdb_stub
         help_command->alias("?");
         help_command->allow_extras(false);
         help_command->add_option("command", command_, "Show help for the command");
+
         help_command->callback([this]() {
             try
             {
                 CLI::App* subcmd = &parser_;
+
                 parser_.clear();
 
                 for (const auto& command : command_)

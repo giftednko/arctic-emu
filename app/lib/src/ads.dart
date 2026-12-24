@@ -36,17 +36,20 @@ class Ads {
     }
 
     final waited = Stopwatch()..start();
+
     if (!await _gatherConsent(timeout, waited)) {
       return null;
     }
 
     final remaining = timeout - waited.elapsed;
+
     if (remaining <= Duration.zero) {
       return null;
     }
 
     final loaded = Completer<AppOpenAd?>();
     unawaited(_loadAppOpenAd(loaded));
+
     return loaded.future.timeout(
       remaining,
       onTimeout: () {
@@ -58,6 +61,7 @@ class Ads {
 
   Future<void> _loadAppOpenAd(Completer<AppOpenAd?> loaded) async {
     await MobileAds.instance.initialize();
+
     await AppOpenAd.load(
       adUnitId: _appOpenAdUnit,
       request: const AdRequest(),
@@ -72,6 +76,7 @@ class Ads {
   Future<void> showStartupAd(AppOpenAd ad) {
     _lastShown = DateTime.now();
     final closed = Completer<void>();
+
     void finish() {
       if (!closed.isCompleted) {
         ad.dispose();
@@ -97,6 +102,7 @@ class Ads {
     }
 
     await MobileAds.instance.initialize();
+
     await InterstitialAd.load(
       adUnitId: _interstitialAdUnit,
       request: const AdRequest(),
@@ -124,6 +130,7 @@ class Ads {
 
     _interstitial = null;
     _lastShown = now;
+
     ad
       ..fullScreenContentCallback = FullScreenContentCallback(
         onAdDismissedFullScreenContent: (ad) => ad.dispose(),
@@ -135,6 +142,7 @@ class Ads {
   /// Without a timely consent update, falls back to the consent stored from earlier launches.
   Future<bool> _gatherConsent(Duration timeout, Stopwatch waited) async {
     final updated = Completer<bool>();
+
     ConsentInformation.instance.requestConsentInfoUpdate(
       ConsentRequestParameters(),
       () => updated.complete(true),

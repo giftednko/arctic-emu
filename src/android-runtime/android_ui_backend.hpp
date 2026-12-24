@@ -20,13 +20,22 @@ namespace sogen::android
       public:
         virtual ~ui_host() = default;
 
-        virtual void on_window_created(hwnd window, int32_t width, int32_t height, std::u16string_view title, bool visible) = 0;
+        virtual void on_window_created(
+            hwnd window,
+            int32_t width,
+            int32_t height,
+            std::u16string_view title,
+            bool visible
+        ) = 0;
+
         virtual void on_window_destroyed(hwnd window) = 0;
         virtual void on_window_resized(hwnd window, int32_t width, int32_t height) = 0;
         virtual void on_window_visibility_changed(hwnd window, bool visible) = 0;
         virtual void on_window_title_changed(hwnd window, std::u16string_view title) = 0;
+
         // The guest moved the cursor itself, e.g. with SetCursorPos; x and y are in the window's client coordinates.
         virtual void on_cursor_moved(hwnd window, int32_t x, int32_t y) = 0;
+
         // The guest confined and hid the cursor of [window], whose input should then move the mouse by deltas.
         virtual void on_relative_mouse_changed(hwnd window, bool relative) = 0;
     };
@@ -98,6 +107,7 @@ namespace sogen::android
             ui_window_desc desc{};
             ANativeWindow* surface{};
             bool vulkan_owned{};
+
             // The last frame drawn without Vulkan, kept so the window can be drawn again with the popups that cover it.
             ui_surface_desc frame{};
             std::vector<uint8_t> frame_pixels{};
@@ -128,8 +138,9 @@ namespace sogen::android
         std::unordered_map<uint8_t, std::chrono::steady_clock::time_point> key_down_since_{};
         hwnd active_window_{};
         uint16_t mouse_buttons_{};
-        // Touches move a hidden cursor by deltas even without a clip: on Windows, raw input keeps reporting motion when the
-        // cursor stops at the screen edge, and games that hide the cursor steer by it.
+
+        // Touches move a hidden cursor by deltas even without a clip: on Windows, raw input keeps reporting motion when
+        // the cursor stops at the screen edge, and games that hide the cursor steer by it.
         hwnd relative_window_{};
         hwnd clip_relative_window_{};
         bool cursor_hidden_{};

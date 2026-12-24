@@ -1,4 +1,5 @@
 #pragma once
+
 #include "section_view_manager.hpp"
 #include "display_modes.hpp"
 #include "arch/windows_abi.hpp"
@@ -47,8 +48,10 @@ namespace sogen
 #define STACK_SIZE              0x40000ULL // 256KB
 
 #define GDT_LIMIT               0x1000
+
 // The limit SGDT shows: the table Windows uses ends with the 32-bit TEB descriptor at 0x50 and three unused entries.
 #define GDT_TABLE_LIMIT         0x7F
+
 // The task state segment of a vCPU follows its descriptor table in the same page.
 #define GDT_TSS_OFFSET          0x100
 #define GDT_ENTRY_SIZE          0x8
@@ -70,6 +73,7 @@ namespace sogen
         ULONG key{};
         bool exclusive{};
         object_reference owner{};
+
         // The process a request of the emulated kernel asked the lock for, when that is not the program (see
         // byte_range_locks::owner).
         uint64_t process{};
@@ -279,10 +283,13 @@ namespace sogen
         int32_t current_x{};
         int32_t current_y{};
         bool is_memory_dc{};
+
         // Retrieved with GetDC and friends, which hand out the desktop window's DC for no window.
         bool is_window_dc{};
+
         // Handed out by BeginPaint, until EndPaint.
         bool painting{};
+
         // What the children of the DC's window showed when the DC was handed out.
         std::vector<gdi_kept_pixels> kept_children{};
         gdi_dc_bounds application_bounds{};
@@ -298,6 +305,7 @@ namespace sogen
             buffer.write(this->is_window_dc);
             buffer.write(this->painting);
             buffer.write_vector(this->kept_children);
+
             this->application_bounds.serialize(buffer);
             this->window_manager_bounds.serialize(buffer);
         }
@@ -312,6 +320,7 @@ namespace sogen
             buffer.read(this->is_window_dc);
             buffer.read(this->painting);
             buffer.read_vector(this->kept_children);
+
             this->application_bounds.deserialize(buffer);
             this->window_manager_bounds.deserialize(buffer);
         }
@@ -322,13 +331,20 @@ namespace sogen
         struct callbacks
         {
             utils::optional_function<void(handle h, emulator_thread& thr)> on_thread_create{};
-            utils::optional_function<void(handle h, emulator_thread& thr, NTSTATUS status)> on_thread_terminate_request{};
+
+            utils::optional_function<void(handle h, emulator_thread& thr, NTSTATUS status)>
+                on_thread_terminate_request{};
+
             utils::optional_function<void(handle h, emulator_thread& thr)> on_thread_terminated{};
             utils::optional_function<void(emulator_thread& caller, NTSTATUS status)> on_process_exit_request{};
+
             // True transfers a nonreturning self-termination request to the
             // connected kernel owner; completion is a separate lifetime event.
             utils::optional_function<bool(emulator_thread& caller, NTSTATUS status)> on_process_terminate_request{};
-            utils::optional_function<void(emulator_thread& current_thread, emulator_thread& new_thread)> on_thread_switch{};
+
+            utils::optional_function<void(emulator_thread& current_thread, emulator_thread& new_thread)>
+                on_thread_switch{};
+
             utils::optional_function<void(emulator_thread& current_thread)> on_thread_set_name{};
         };
 
@@ -362,9 +378,14 @@ namespace sogen
 
             class_entry() = default;
 
-            class_entry(const emulator_pointer guest_obj, const EMU_WNDCLASSEX& wnd_class,
-                        const CLSMENUNAME<EmulatorTraits<Emu64>>& menu_name, const uint16_t atom, std::u16string name,
-                        const bool ansi_proc = false)
+            class_entry(
+                const emulator_pointer guest_obj,
+                const EMU_WNDCLASSEX& wnd_class,
+                const CLSMENUNAME<EmulatorTraits<Emu64>>& menu_name,
+                const uint16_t atom,
+                std::u16string name,
+                const bool ansi_proc = false
+            )
                 : guest_obj_addr(guest_obj),
                   wnd_class(wnd_class),
                   menu_name(menu_name),
@@ -397,9 +418,16 @@ namespace sogen
             }
         };
 
-        process_context(memory_interface& emu, memory_manager& memory, utils::clock& clock, callbacks& cb, const bool intercept_kusd,
-                        const windows_guest_architecture architecture = windows_guest_architecture::x86_64,
-                        std::function<std::optional<native_tsc>()> read_tsc = {}, process_manager* manager = nullptr)
+        process_context(
+            memory_interface& emu,
+            memory_manager& memory,
+            utils::clock& clock,
+            callbacks& cb,
+            const bool intercept_kusd,
+            const windows_guest_architecture architecture = windows_guest_architecture::x86_64,
+            std::function<std::optional<native_tsc>()> read_tsc = {},
+            process_manager* manager = nullptr
+        )
             : callbacks_(&cb),
               process_manager_(manager),
               base_allocator(emu),
@@ -410,24 +438,50 @@ namespace sogen
         {
             (void)windows_abi_for(architecture);
             this->native_architecture = architecture;
+
             emulator_process current_process{};
             current_process.id = process_id;
             [[maybe_unused]] const auto process_handle = this->processes.store(std::move(current_process));
             assert(process_handle == GUEST_PROCESS_HANDLE);
         }
 
-        void setup(windows_emulator& win_emu, const application_settings& app_settings, const mapped_module& executable,
-                   const mapped_module& ntdll, const apiset::container& apiset_container, const mapped_module* ntdll32 = nullptr);
+        void setup(
+            windows_emulator& win_emu,
+            const application_settings& app_settings,
+            const mapped_module& executable,
+            const mapped_module& ntdll,
+            const apiset::container& apiset_container,
+            const mapped_module* ntdll32 = nullptr
+        );
 
-        // A class's extra bytes follow its 0x58-byte tagCLS (win32kfull's InternalRegisterClassEx allocates 0x58 + cbClsExtra),
-        // where user32's GetClassLongPtr reads positive indexes and xxxSetClassLongPtr writes them.
+        // A class's extra bytes follow its 0x58-byte tagCLS (win32kfull's InternalRegisterClassEx allocates 0x58 +
+        // cbClsExtra), where user32's GetClassLongPtr reads positive indexes and xxxSetClassLongPtr writes them.
         static constexpr uint64_t user_class_extra_offset = 0x58;
-        emulator_pointer allocate_user_class(memory_manager& memory, std::u16string_view class_name, uint32_t class_extra = 0) const;
 
-        handle create_thread(memory_manager& memory, uint64_t start_address, uint64_t argument, uint64_t stack_size, uint32_t create_flags,
-                             bool initial_thread = false, uint64_t stack_commit_size = 0);
-        void terminate_thread(windows_emulator& win_emu, emulator_thread& thread, NTSTATUS thread_exit_status,
-                              std::optional<handle> requested_handle = {}, bool report_request = true);
+        emulator_pointer allocate_user_class(
+            memory_manager& memory,
+            std::u16string_view class_name,
+            uint32_t class_extra = 0
+        ) const;
+
+        handle create_thread(
+            memory_manager& memory,
+            uint64_t start_address,
+            uint64_t argument,
+            uint64_t stack_size,
+            uint32_t create_flags,
+            bool initial_thread = false,
+            uint64_t stack_commit_size = 0
+        );
+
+        void terminate_thread(
+            windows_emulator& win_emu,
+            emulator_thread& thread,
+            NTSTATUS thread_exit_status,
+            std::optional<handle> requested_handle = {},
+            bool report_request = true
+        );
+
         void complete_process_exit(windows_emulator& win_emu, emulator_thread& caller, NTSTATUS status);
         bool reply_to_sent_message(sent_window_message& message, uint64_t result);
 
@@ -435,6 +489,7 @@ namespace sogen
         // given and the guest closing that handle does not end the impersonation. A token identity is not an object
         // and is kept as it is.
         void impersonate_token(emulator_thread& thread, handle token);
+
         // What another process needs to recreate the token: its identity and, for an opened token, its own privileges.
         process_token export_token(handle token) const;
 
@@ -445,8 +500,13 @@ namespace sogen
         std::optional<std::u16string> get_atom_name(uint16_t atom_id) const;
 
         template <typename T>
-        void build_knowndlls_section_table(registry_manager& registry, const file_system& file_system, const apiset_map& apiset,
-                                           const windows_path& system_root, bool is_32bit);
+        void build_knowndlls_section_table(
+            registry_manager& registry,
+            const file_system& file_system,
+            const apiset_map& apiset,
+            const windows_path& system_root,
+            bool is_32bit
+        );
 
         std::optional<section> get_knowndll_section_by_name(const std::u16string& name, bool is_32bit) const;
         void add_knowndll_section(const std::u16string& name, const section& section, bool is_32bit);
@@ -457,16 +517,20 @@ namespace sogen
         void prepare_for_state_restore(windows_emulator& win_emu);
         void restore_after_state_restore(windows_emulator& win_emu);
         void restore_windows_after_state_restore(windows_emulator& win_emu);
+
         // Deadlines the guest gave as absolute system times move earlier by the system time that went on while steady
         // time did not.
         void move_absolute_deadlines(std::chrono::steady_clock::duration system_time_ahead);
 
         generic_handle_store* get_handle_store(handle handle);
         generic_handle_store* get_handle_store(handle_types::type type);
+
         // Identifies the object a handle names without keeping it alive.
         object_reference reference_of(handle handle);
+
         // A handle for the event a request carries as a reference, for what takes the handle's value.
         handle event_handle_of(const object_reference& reference);
+
         // Retains an object without handing out a handle value. Pseudo handles, which cannot close, stay values.
         std::optional<object_reference> retain_object(handle handle);
         std::optional<object_reference> retain_object(const object_reference& reference);
@@ -484,11 +548,13 @@ namespace sogen
         const emulator_thread* find_thread_by_id(uint32_t thread_id) const;
         bool is_window_effectively_visible(hwnd window) const;
 
-        // Whether the window draws into a surface of its own rather than its parent's. SetParent keeps WS_CHILD, so a child
-        // moved under the desktop window, like a combo box's drop-down list, becomes a top-level window that keeps the style.
+        // Whether the window draws into a surface of its own rather than its parent's. SetParent keeps WS_CHILD, so a
+        // child moved under the desktop window, like a combo box's drop-down list, becomes a top-level window that
+        // keeps the style.
         bool is_surface_root(const window& win) const;
 
-        // Where the window's top-left corner is on the screen: a child's x and y are relative to its parent's client area.
+        // Where the window's top-left corner is on the screen: a child's x and y are relative to its parent's client
+        // area.
         POINT window_screen_origin(const window& win) const;
 
         // Updates the guest's screen rectangles of the window and everything inside it, which move along with it.
@@ -499,10 +565,12 @@ namespace sogen
         handle resolve_object_pseudo_handle(handle handle, const emulator_thread* active_thread);
 
         size_t get_live_thread_count() const;
+
         // CPU cycles are not modeled; executed instructions are the closest measure.
         uint64_t get_accumulated_cycles() const;
-        // The clock interval in 100 ns units, which NtQueryTimerResolution reports: a request can only make it finer than the
-        // system's resolution without one, never coarser.
+
+        // The clock interval in 100 ns units, which NtQueryTimerResolution reports: a request can only make it finer
+        // than the system's resolution without one, never coarser.
         ULONG current_timer_resolution() const;
         void commit_thread_stacks_in_full() const;
 
@@ -551,23 +619,29 @@ namespace sogen
         uint64_t ntdll_image_base{};
         uint64_t ldr_initialize_thunk{};
         uint64_t rtl_user_thread_start{};
+
         uint64_t ki_user_apc_dispatcher{};
         uint64_t ki_user_exception_dispatcher{};
         uint64_t ki_user_callback_dispatcher{};
+
         uint64_t instrumentation_callback{};
         uint64_t zw_callback_return{};
         uint64_t dispatch_client_message{};
+
         uint32_t gdi_default_dc_handle{};
         uint32_t gdi_memory_dc_default_bitmap_handle{};
         uint32_t gdi_objects_peak{};
+
         uint32_t user_objects_peak{};
         std::map<uint32_t, gdi_dc_state> gdi_dc_states{};
+
         // Per-DC stack of states pushed by NtGdiSaveDC and popped by NtGdiRestoreDC.
         std::map<uint32_t, std::vector<gdi_dc_state>> gdi_dc_save_states{};
         std::map<uint32_t, gdi_bitmap_surface> gdi_bitmap_surfaces{};
         std::map<uint32_t, EMU_LOGFONTW> gdi_fonts{};
         std::map<uint32_t, std::vector<RECT>> gdi_regions{};
         std::map<uint32_t, std::vector<EMU_PALETTEENTRY>> gdi_palettes{};
+
         // Persistent per-top-level-window paint surface; child controls composite into it at their offset.
         std::map<uint32_t, gdi_bitmap_surface> gdi_window_surfaces{};
         dxgk_state dxgk{};
@@ -576,10 +650,12 @@ namespace sogen
         hwnd update_locked_window{};
         uint32_t update_lock_thread_id{};
         std::optional<ULONG> timer_resolution_request{};
+
         // The window that currently holds keyboard focus / is the foreground window, and the last known
         // cursor position in screen coordinates. Games poll these via GetForegroundWindow/GetActiveWindow
         // and GetCursorPos to drive menu cursors and gate their input loop on the window being active.
         hwnd foreground_window{};
+
         // W32PF_ALLOWFOREGROUNDACTIVATE: a process started from the foreground may bring the first window it activates
         // to the foreground.
         bool foreground_activation_allowed{true};
@@ -587,15 +663,18 @@ namespace sogen
         int32_t cursor_y{};
         hcursor current_cursor{};
         int32_t cursor_show_count{};
+
         // Whether the current cursor has a visible shape. SetCursor(NULL) clears it to hide the pointer
         // without touching the show count (some games hide the cursor that way). Defaults to true since a
         // window without an explicit SetCursor still shows its class cursor. The host pointer is shown only
         // when cursor_show_count >= 0 and this is set.
         bool cursor_shape_visible{true};
         std::optional<RECT> cursor_clip{};
+
         // Per-virtual-key pressed state (0x80 = down), updated from key/mouse-button events and reported by
         // GetKeyState; games poll this for in-game input (movement, etc.) rather than window messages.
         std::array<uint8_t, 256> key_state{};
+
         // Per-virtual-key transition state for GetAsyncKeyState's low bit. A value of 1 means the key or
         // mouse button was pressed since the last GetAsyncKeyState query for that virtual key.
         std::array<uint8_t, 256> async_key_state{};
@@ -605,14 +684,15 @@ namespace sogen
             uint16_t usage_page{};
             uint16_t usage{};
             uint32_t flags{};
+
             // 0 follows the keyboard focus, which is resolved at delivery time so that a registration made before any
             // window is in the foreground still works.
             hwnd target{};
         };
 
-        // The devices registered for raw input, in the order of usage page and usage that NtUserGetRegisteredRawInputDevices
-        // reports them in. A registered mouse or keyboard has its input also arrive as WM_INPUT, which games read for
-        // mouse-look and key presses.
+        // The devices registered for raw input, in the order of usage page and usage that
+        // NtUserGetRegisteredRawInputDevices reports them in. A registered mouse or keyboard has its input also arrive
+        // as WM_INPUT, which games read for mouse-look and key presses.
         std::vector<raw_input_registration> raw_input_registrations{};
 
         const raw_input_registration* find_raw_input_registration(uint16_t usage_page, uint16_t usage) const;
@@ -639,17 +719,21 @@ namespace sogen
                 buffer.write(this->event.wParam);
                 buffer.write(this->event.lParam);
                 buffer.write(this->event.relative_motion.has_value());
+
                 if (this->event.relative_motion)
                 {
                     buffer.write(this->event.relative_motion->first);
                     buffer.write(this->event.relative_motion->second);
                 }
+
                 buffer.write(this->event.cursor_target.has_value());
+
                 if (this->event.cursor_target)
                 {
                     buffer.write(this->event.cursor_target->first);
                     buffer.write(this->event.cursor_target->second);
                 }
+
                 buffer.write(this->event.injected);
                 buffer.write(this->event.extra_info);
                 buffer.write(this->event.injected_character);
@@ -668,8 +752,10 @@ namespace sogen
                 buffer.read(this->event.message);
                 buffer.read(this->event.wParam);
                 buffer.read(this->event.lParam);
+
                 bool has_relative_motion{};
                 buffer.read(has_relative_motion);
+
                 if (has_relative_motion)
                 {
                     std::pair<int32_t, int32_t> relative_motion{};
@@ -681,8 +767,10 @@ namespace sogen
                 {
                     this->event.relative_motion.reset();
                 }
+
                 bool has_cursor_target{};
                 buffer.read(has_cursor_target);
+
                 if (has_cursor_target)
                 {
                     std::pair<int32_t, int32_t> cursor_target{};
@@ -694,6 +782,7 @@ namespace sogen
                 {
                     this->event.cursor_target.reset();
                 }
+
                 buffer.read(this->event.injected);
                 buffer.read(this->event.extra_info);
                 buffer.read(this->event.injected_character);
@@ -701,9 +790,14 @@ namespace sogen
                 buffer.read(this->screen_y);
                 buffer.read(this->time);
                 buffer.read_vector(this->hooks);
+
                 utils::clock::steady_duration::rep waiting_since_ticks{};
                 buffer.read(waiting_since_ticks);
-                this->waiting_since = utils::clock::steady_time_point{utils::clock::steady_duration{waiting_since_ticks}};
+
+                this->waiting_since = utils::clock::steady_time_point{
+                    utils::clock::steady_duration{waiting_since_ticks},
+                };
+
                 buffer.read(this->in_progress);
             }
         };
@@ -711,6 +805,7 @@ namespace sogen
         std::vector<low_level_input> pending_low_level_input{};
         uint64_t next_low_level_input_id{1};
         uint32_t next_hook_uniqueness{1};
+
         // The host sends the character of a key as its own event, so it has to be dropped with a swallowed key press.
         bool drop_low_level_characters{};
 
@@ -735,54 +830,73 @@ namespace sogen
         void release_mouse_capture(hwnd window);
         void release_update_lock(hwnd window);
         void release_update_lock_of_thread(uint32_t locking_thread_id);
-        // The storage a pagefile section's views alias, created on first use. 0 when the section's views share one guest
-        // backing instead, because they cannot alias host memory or the section only reserves.
+
+        // The storage a pagefile section's views alias, created on first use. 0 when the section's views share one
+        // guest backing instead, because they cannot alias host memory or the section only reserves.
         uint64_t section_view_storage(section& section_entry, bool can_alias_host_memory, bool shareable);
         ACCESS_MASK section_access(handle section_handle) const;
         std::optional<process_shared_object> share_section(handle section_handle, bool can_alias_host_memory);
-        // Describes a pagefile section, event or mutant so another process can open the same object. Fails for objects that
-        // cannot be shared, such as file-backed sections or sections whose views share one guest backing.
+
+        // Describes a pagefile section, event or mutant so another process can open the same object. Fails for objects
+        // that cannot be shared, such as file-backed sections or sections whose views share one guest backing.
         std::optional<process_shared_object> share_object(handle object_handle, bool can_alias_host_memory);
-        // Mutants other processes hold handles to stay owned after this process ends unless they are abandoned, as Windows
-        // does when the owning thread exits.
+
+        // Mutants other processes hold handles to stay owned after this process ends unless they are abandoned, as
+        // Windows does when the owning thread exits.
         void abandon_shared_mutants();
         void post_job_notification(job_object& job, uint32_t message, uint32_t member_process_id);
-        // Posts the exit notifications of jobs associated with the completion port, whose member processes run elsewhere.
+
+        // Posts the exit notifications of jobs associated with the completion port, whose member processes run
+        // elsewhere.
         void post_exited_job_processes(windows_emulator& win_emu, const object_reference& io_completion);
         void mark_exited(windows_emulator& win_emu, NTSTATUS status);
-        std::optional<handle> install_shared_object(const process_shared_object& shared, std::optional<handle> at = std::nullopt);
+
+        std::optional<handle> install_shared_object(
+            const process_shared_object& shared,
+            std::optional<handle> at = std::nullopt
+        );
+
         // A job that kills its processes on close does so when its last handle is closed, which includes the owning
         // process exiting.
         static void terminate_job_processes(windows_emulator& win_emu, const job_object& job);
         void terminate_kill_on_close_jobs(windows_emulator& win_emu) const;
+
         // Like win32k's ApplyKeyStateToQueue, after key_state changes: advances the key-state generation, so user32's
         // GetKeyState stops answering keys below 0x20 from a thread's CLIENTINFO cache until NtUserGetKeyState
         // refreshes it.
         void key_state_changed() const;
 
-        // process_context::handle_count() adds up these kernel object stores by hand: a store added here has to be added there too.
+        // process_context::handle_count() adds up these kernel object stores by hand: a store added here has to be
+        // added there too.
         handle_store<handle_types::event, event> events{};
+
         std::vector<object_reference> cng_notification_events{};
         std::vector<uint8_t> cng_entropy{};
         uint64_t cng_entropy_offset{};
+
         bool nsi_snapshot_enabled{};
         std::vector<nsi_snapshot_entry> nsi_snapshot{};
         std::optional<primary_token_snapshot> primary_token{};
         handle_store<handle_types::token, captured_token_handle> token_handles{};
+
         bool service_snapshot_enabled{};
         uint64_t service_handle_serial{};
         std::vector<service_snapshot_entry> service_snapshot{};
+
         bool sspi_packages_enabled{};
         bool host_schannel_enabled{};
+
         std::map<uint64_t, std::shared_ptr<host_schannel_credential>> sspi_credentials{};
         std::map<uint64_t, std::shared_ptr<host_schannel_context>> sspi_contexts{};
         std::vector<sspi_package_snapshot> sspi_packages{};
         std::vector<std::array<uint8_t, 20>> sspi_connections{};
+
         std::vector<activation_context_snapshot> activation_contexts{};
 
         NTSTATUS register_cng_notification(handle event_handle);
         NTSTATUS unregister_cng_notification(handle event_handle);
         void signal_cng_configuration_change();
+
         handle_store<handle_types::file, file, true> files{};
         utils::insensitive_u16string_map<file_lock_ranges> file_locks{};
         std::vector<waiting_file_lock> waiting_file_locks{};
@@ -801,9 +915,11 @@ namespace sogen
         };
 
         std::vector<working_device>& working_devices();
+
         std::vector<working_device> working_device_list{};
         uint64_t working_device_list_generation{};
         size_t working_device_list_size{};
+
         handle console_handle{};
         handle_store<handle_types::semaphore, semaphore> semaphores{};
         handle_store<handle_types::io_completion, io_completion> io_completions{};
@@ -820,6 +936,7 @@ namespace sogen
         handle_store<handle_types::token, token_object> tokens{};
         std::vector<token_privilege> token_privileges{};
         handle_store<handle_types::window_station, window_station> window_stations{};
+
         // WinSta0, the interactive window station every process starts in, is the fixed handle 1.
         uint64_t process_window_station{1};
         user_handle_store<handle_types::window, window> windows{user_handles};
@@ -827,7 +944,10 @@ namespace sogen
         handle_store<handle_types::timer, timer> timers{};
         user_handle_store<handle_types::accelerator_table, accelerator_table> accelerator_tables{user_handles};
         user_handle_store<handle_types::cursor, cursor_icon> cursor_icons{user_handles};
-        handle_store<handle_types::deferred_window_positions, deferred_window_positions> deferred_window_position_batches{};
+
+        handle_store<handle_types::deferred_window_positions, deferred_window_positions>
+            deferred_window_position_batches{};
+
         handle_store<handle_types::registry, registry_key> registry_keys{};
         handle_store<handle_types::process, emulator_process> processes{};
         handle_store<handle_types::managed_thread, managed_process_thread> managed_threads{};
@@ -850,13 +970,18 @@ namespace sogen
         uint32_t parent_process_id{};
         uint32_t spawned_thread_count{0};
         uint32_t first_thread_id{8};
+
         // The ids of the other processes there are and of their threads, in ascending order: no thread gets one of
         // them.
         std::vector<uint32_t> ids_of_others{};
+
         uint64_t next_thread_id() const;
+
         handle_store<handle_types::thread, emulator_thread> threads{};
+
         // Terminated threads that may still be in threads, the only ones the scheduler can delete.
         size_t terminated_thread_count{0};
+
         // Every instruction a thread of this process runs, counted as it runs: PsQueryTotalCycleTimeProcess answers
         // from a process total that keeps its exited threads, and a thread is removed by several paths.
         uint64_t accumulated_thread_cycles{0};

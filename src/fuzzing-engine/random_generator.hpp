@@ -1,4 +1,5 @@
 #pragma once
+
 #include <span>
 #include <random>
 #include <cstdint>
@@ -20,6 +21,7 @@ namespace sogen::fuzzer
         {
             T value{};
             this->fill(&value, sizeof(value));
+
             return value;
         }
 

@@ -186,8 +186,8 @@ enum
 
 #define EVENT_VALID 0x80000000U
 
-// What the control block has at VMCB_VIRTUAL_INTERRUPT beside the task priority: the virtual interrupt and its priority,
-// and the switches of what is virtual.
+// What the control block has at VMCB_VIRTUAL_INTERRUPT beside the task priority: the virtual interrupt and its
+// priority, and the switches of what is virtual.
 enum
 {
     VIRTUAL_INTERRUPT = 1U << 8,
@@ -234,11 +234,13 @@ typedef struct
 {
     EFI_PHYSICAL_ADDRESS pages;
     UINT32 features;
+
     // The control block, and where the processor keeps the host.
     UINT8* block;
     UINT8* host_state;
-    // The guest's code, its stack, the guest's handlers of interrupts and where the next one goes, an interrupt table for
-    // a guest that has one of its own, and pages to do something with.
+
+    // The guest's code, its stack, the guest's handlers of interrupts and where the next one goes, an interrupt table
+    // for a guest that has one of its own, and pages to do something with.
     UINT8* code;
     UINT8* stack;
     UINT8* handlers;
@@ -247,13 +249,16 @@ typedef struct
     UINT8* spare;
     UINT8* io_map;
     UINT8* msr_map;
+
     // The tables of nested paging: the top, the level below it, four directories, and one table.
     UINT64* nested;
     UINT16 code_segment;
     UINT16 data_segment;
     GUEST_REGISTERS* registers;
+
     // Whether the machine's interrupts are let in while the guest runs.
     BOOLEAN interrupts;
+
     VOID(EFIAPI* enter)(GUEST_REGISTERS* registers, UINT8* block, UINT64 interrupts);
 } SVM_HOST;
 
@@ -289,7 +294,14 @@ static __inline UINT64 get64(const UINT8* block, UINTN offset)
 }
 
 // A segment as the control block keeps it: selector, attributes, limit, base.
-static __inline VOID put_segment(UINT8* block, UINTN offset, UINT16 selector, UINT16 attributes, UINT32 limit, UINT64 base)
+static __inline VOID put_segment(
+    UINT8* block,
+    UINTN offset,
+    UINT16 selector,
+    UINT16 attributes,
+    UINT32 limit,
+    UINT64 base
+)
 {
     put16(block, offset, selector);
     put16(block, offset + 2, attributes);
@@ -301,6 +313,7 @@ static __inline BOOLEAN has_svm(void)
 {
     int extended[4] = {0, 0, 0, 0};
     __cpuid(extended, 0x80000001);
+
     return (extended[2] & 4) != 0;
 }
 
@@ -308,6 +321,7 @@ static __inline UINT32 svm_features(void)
 {
     int leaf[4] = {0, 0, 0, 0};
     __cpuid(leaf, 0x8000000A);
+
     return (UINT32)leaf[3];
 }
 
@@ -316,13 +330,16 @@ static __inline BOOLEAN svm_open(SVM_HOST* host)
 {
     EFI_BOOT_SERVICES* boot = g_system->BootServices;
     boot->SetMem(host, sizeof(*host), 0);
-    if ((__readmsr(MSR_VM_CR) & 0x10) != 0 ||
-        boot->AllocatePages(AllocateAnyPages, EfiLoaderCode, SVM_HOST_PAGES, &host->pages) != EFI_SUCCESS)
+
+    if ((__readmsr(MSR_VM_CR) & 0x10) != 0
+        || boot->AllocatePages(AllocateAnyPages, EfiLoaderCode, SVM_HOST_PAGES, &host->pages) != EFI_SUCCESS)
     {
         check(FALSE, L"SVM is not disabled, and the hypervisor has its memory");
         return FALSE;
     }
+
     boot->SetMem((VOID*)host->pages, SVM_HOST_PAGES * 0x1000, 0);
+
     host->features = svm_features();
     host->block = (UINT8*)host->pages;
     host->host_state = host->block + 0x1000;
@@ -338,19 +355,22 @@ static __inline BOOLEAN svm_open(SVM_HOST* host)
 
     // mov ax, cs; ret - mov ax, ss; ret
     static const UINT8 segments[] = {0x66, 0x8C, 0xC8, 0xC3, 0x66, 0x8C, 0xD0, 0xC3};
+
     // The entry into the guest, with the guest's registers in rcx, the control block in rdx and in r8 whether the
     // machine's interrupts are let in while the guest runs. The two worlds are apart with the global interrupt flag
     // off, and the function comes back with the interrupt flag off.
     // push rbx, rbp, rsi, rdi, r12, r13, r14, r15, rcx; mov rax, rdx; mov rbp, r8; mov rdx, [rcx + 8]; ...;
     // mov r10, [rcx + 56]; mov rcx, [rcx]; clgi; test ebp, ebp; jz closed; sti; closed: vmrun rax; xchg rcx, [rsp];
     // mov [rcx + 8], rdx; ...; mov [rcx + 56], r10; pop qword ptr [rcx]; cli; stgi; pop r15, ..., rbx; ret
-    static const UINT8 enter[] = {0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x51, 0x48, 0x8B, 0xC2,
-                                  0x49, 0x8B, 0xE8, 0x48, 0x8B, 0x51, 0x08, 0x48, 0x8B, 0x59, 0x10, 0x48, 0x8B, 0x71, 0x18, 0x48,
-                                  0x8B, 0x79, 0x20, 0x4C, 0x8B, 0x41, 0x28, 0x4C, 0x8B, 0x49, 0x30, 0x4C, 0x8B, 0x51, 0x38, 0x48,
-                                  0x8B, 0x09, 0x0F, 0x01, 0xDD, 0x85, 0xED, 0x74, 0x01, 0xFB, 0x0F, 0x01, 0xD8, 0x48, 0x87, 0x0C,
-                                  0x24, 0x48, 0x89, 0x51, 0x08, 0x48, 0x89, 0x59, 0x10, 0x48, 0x89, 0x71, 0x18, 0x48, 0x89, 0x79,
-                                  0x20, 0x4C, 0x89, 0x41, 0x28, 0x4C, 0x89, 0x49, 0x30, 0x4C, 0x89, 0x51, 0x38, 0x8F, 0x01, 0xFA,
-                                  0x0F, 0x01, 0xDC, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D, 0x5B, 0xC3};
+    static const UINT8 enter[] = {0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x51, 0x48,
+                                  0x8B, 0xC2, 0x49, 0x8B, 0xE8, 0x48, 0x8B, 0x51, 0x08, 0x48, 0x8B, 0x59, 0x10, 0x48,
+                                  0x8B, 0x71, 0x18, 0x48, 0x8B, 0x79, 0x20, 0x4C, 0x8B, 0x41, 0x28, 0x4C, 0x8B, 0x49,
+                                  0x30, 0x4C, 0x8B, 0x51, 0x38, 0x48, 0x8B, 0x09, 0x0F, 0x01, 0xDD, 0x85, 0xED, 0x74,
+                                  0x01, 0xFB, 0x0F, 0x01, 0xD8, 0x48, 0x87, 0x0C, 0x24, 0x48, 0x89, 0x51, 0x08, 0x48,
+                                  0x89, 0x59, 0x10, 0x48, 0x89, 0x71, 0x18, 0x48, 0x89, 0x79, 0x20, 0x4C, 0x89, 0x41,
+                                  0x28, 0x4C, 0x89, 0x49, 0x30, 0x4C, 0x89, 0x51, 0x38, 0x8F, 0x01, 0xFA, 0x0F, 0x01,
+                                  0xDC, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D, 0x5B, 0xC3};
+
     UINT8* own = host->code + 0xF00;
     boot->CopyMem(own, (VOID*)segments, sizeof(segments));
     host->code_segment = ((UINT16(EFIAPI*)(void))own)();
@@ -360,6 +380,7 @@ static __inline BOOLEAN svm_open(SVM_HOST* host)
 
     __writemsr(MSR_EFER, __readmsr(MSR_EFER) | EFER_SVME);
     __writemsr(MSR_VM_HSAVE_PA, (UINT64)host->host_state);
+
     return TRUE;
 }
 
@@ -372,14 +393,20 @@ static __inline VOID svm_close(SVM_HOST* host)
 
 static __inline VOID svm_intercept(SVM_HOST* host, UINT32 exit_code)
 {
-    put32(host->block, VMCB_INTERCEPTS + exit_code / 32 * 4,
-          get32(host->block, VMCB_INTERCEPTS + exit_code / 32 * 4) | 1U << (exit_code % 32));
+    put32(
+        host->block,
+        VMCB_INTERCEPTS + exit_code / 32 * 4,
+        get32(host->block, VMCB_INTERCEPTS + exit_code / 32 * 4) | 1U << (exit_code % 32)
+    );
 }
 
 static __inline VOID svm_let_through(SVM_HOST* host, UINT32 exit_code)
 {
-    put32(host->block, VMCB_INTERCEPTS + exit_code / 32 * 4,
-          get32(host->block, VMCB_INTERCEPTS + exit_code / 32 * 4) & ~(1U << (exit_code % 32)));
+    put32(
+        host->block,
+        VMCB_INTERCEPTS + exit_code / 32 * 4,
+        get32(host->block, VMCB_INTERCEPTS + exit_code / 32 * 4) & ~(1U << (exit_code % 32))
+    );
 }
 
 // A control block made new for a guest that runs the code. VMRUN and VMMCALL always come out, and so does a shutdown,
@@ -388,24 +415,31 @@ static __inline VOID svm_prepare(SVM_HOST* host, const UINT8* code, UINTN size)
 {
     DESCRIPTOR_TABLE table;
     UINT8* block = host->block;
+
     g_system->BootServices->SetMem(block, 0x1000, 0);
     g_system->BootServices->SetMem(host->registers, sizeof(*host->registers), 0);
     g_system->BootServices->CopyMem(host->code, (VOID*)code, size);
+
     host->interrupts = FALSE;
+
     svm_intercept(host, EXIT_VMRUN);
     svm_intercept(host, EXIT_VMMCALL);
     svm_intercept(host, EXIT_SHUTDOWN);
+
     put32(block, VMCB_ASID, 1);
     put64(block, VMCB_IO_MAP, (UINT64)host->io_map);
     put64(block, VMCB_MSR_MAP, (UINT64)host->msr_map);
+
     put_segment(block, VMCB_CS, host->code_segment, 0xA9B, 0xFFFFFFFF, 0);
     put_segment(block, VMCB_SS, host->data_segment, 0xC93, 0xFFFFFFFF, 0);
     put_segment(block, VMCB_DS, host->data_segment, 0xC93, 0xFFFFFFFF, 0);
     put_segment(block, VMCB_ES, host->data_segment, 0xC93, 0xFFFFFFFF, 0);
+
     _sgdt(&table);
     put_segment(block, VMCB_GDTR, 0, 0, table.Limit, table.Base);
     __sidt(&table);
     put_segment(block, VMCB_IDTR, 0, 0, table.Limit, table.Base);
+
     put64(block, VMCB_EFER, __readmsr(MSR_EFER));
     put64(block, VMCB_CR4, __readcr4());
     put64(block, VMCB_CR3, __readcr3());
@@ -439,17 +473,19 @@ static __inline VOID svm_in_ring_3(SVM_HOST* host)
     UINT64* tables = (UINT64*)(host->spare + 0x1000);
     g_system->BootServices->SetMem(tables, 0x2000, 0);
     tables[0] = (UINT64)(tables + 512) | PAGE_ENTRY;
+
     for (UINT64 gigabyte = 0; gigabyte < 4; ++gigabyte)
     {
         tables[512 + gigabyte] = gigabyte << 30 | LARGE_PAGE | PAGE_ENTRY;
     }
+
     put64(host->block, VMCB_CR3, (UINT64)tables);
     host->block[VMCB_CPL] = 3;
 }
 
-// The guest is in 32-bit protected mode without paging. Its segments are flat, and besides them its descriptor table, in
-// the fourth of the spare pages, has three task state segments: the one it is in, one that is free, and one that waits
-// for the return from the first.
+// The guest is in 32-bit protected mode without paging. Its segments are flat, and besides them its descriptor table,
+// in the fourth of the spare pages, has three task state segments: the one it is in, one that is free, and one that
+// waits for the return from the first.
 enum
 {
     SVM_CODE_32 = 0x08,
@@ -461,7 +497,8 @@ enum
 
 static __inline UINT64 svm_descriptor_32(UINT64 base, UINT64 limit, UINT64 attributes)
 {
-    return (limit & 0xFFFF) | (base & 0xFFFFFF) << 16 | (attributes & 0xF0FF) << 40 | (limit >> 16 & 0xF) << 48 | (base >> 24 & 0xFF) << 56;
+    return (limit & 0xFFFF) | (base & 0xFFFFFF) << 16 | (attributes & 0xF0FF) << 40 | (limit >> 16 & 0xF) << 48
+        | (base >> 24 & 0xFF) << 56;
 }
 
 static __inline VOID svm_in_protected_mode(SVM_HOST* host)
@@ -469,19 +506,24 @@ static __inline VOID svm_in_protected_mode(SVM_HOST* host)
     UINT8* block = host->block;
     UINT64* table = (UINT64*)(host->spare + 0x3000);
     UINT8* tasks = host->spare + 0x3100;
+
     g_system->BootServices->SetMem(table, 0x1000, 0);
+
     table[SVM_CODE_32 / 8] = svm_descriptor_32(0, 0xFFFFF, 0xC09B);
     table[SVM_DATA_32 / 8] = svm_descriptor_32(0, 0xFFFFF, 0xC093);
     table[SVM_OWN_TASK / 8] = svm_descriptor_32((UINT64)tasks, 0x67, 0x8B);
     table[SVM_FREE_TASK / 8] = svm_descriptor_32((UINT64)tasks + 0x80, 0x67, 0x89);
     table[SVM_WAITING_TASK / 8] = svm_descriptor_32((UINT64)tasks + 0x100, 0x67, 0x8B);
+
     put16(tasks, 0, SVM_WAITING_TASK);
+
     put_segment(block, VMCB_CS, SVM_CODE_32, 0xC9B, 0xFFFFFFFF, 0);
     put_segment(block, VMCB_SS, SVM_DATA_32, 0xC93, 0xFFFFFFFF, 0);
     put_segment(block, VMCB_DS, SVM_DATA_32, 0xC93, 0xFFFFFFFF, 0);
     put_segment(block, VMCB_ES, SVM_DATA_32, 0xC93, 0xFFFFFFFF, 0);
     put_segment(block, VMCB_TR, SVM_OWN_TASK, 0x8B, 0x67, (UINT64)tasks);
     put_segment(block, VMCB_GDTR, 0, 0, 0xFF, (UINT64)table);
+
     put64(block, VMCB_CR0, 0x11);
     put64(block, VMCB_CR4, 0);
     put64(block, VMCB_EFER, EFER_SVME);
@@ -507,14 +549,16 @@ static __inline VOID* svm_function(SVM_HOST* host, const UINT8* code, UINTN size
     UINT8* place = host->code + 0x700;
     g_system->BootServices->CopyMem(place, (VOID*)code, size);
     place[size] = 0xC3;
+
     return place;
 }
 
-// Whether the guest was left at an instruction, so many bytes behind the beginning of its code, and nRIP is behind that.
+// Whether the guest was left at an instruction, so many bytes behind the beginning of its code, and nRIP is behind
+// that.
 static __inline BOOLEAN svm_left_at(const SVM_HOST* host, UINTN place, UINTN length)
 {
-    return get64(host->block, VMCB_RIP) == (UINT64)host->code + place &&
-           get64(host->block, VMCB_NEXT_RIP) == (length == 0 ? 0 : (UINT64)host->code + place + length);
+    return get64(host->block, VMCB_RIP) == (UINT64)host->code + place
+        && get64(host->block, VMCB_NEXT_RIP) == (length == 0 ? 0 : (UINT64)host->code + place + length);
 }
 
 // Nested page tables that map the first 4 GiB to themselves in pages of 2 MiB, but for the 2 MiB around one address,
@@ -524,23 +568,29 @@ static __inline UINT64* svm_nest(SVM_HOST* host, UINT64 split)
     UINT64* pointers = host->nested + 512;
     UINT64* directories = host->nested + 2 * 512;
     UINT64* table = host->nested + 6 * 512;
+
     g_system->BootServices->SetMem(host->nested, 2 * 0x1000, 0);
     host->nested[0] = (UINT64)pointers | PAGE_ENTRY;
+
     for (UINT64 i = 0; i < 4; ++i)
     {
         pointers[i] = (UINT64)(directories + i * 512) | PAGE_ENTRY;
     }
+
     for (UINT64 i = 0; i < 4 * 512; ++i)
     {
         directories[i] = (i << 21) | LARGE_PAGE | PAGE_ENTRY;
     }
+
     for (UINT64 i = 0; i < 512; ++i)
     {
         table[i] = (split & ~0x1FFFFFULL) | (i << 12) | PAGE_ENTRY;
     }
+
     directories[split >> 21] = (UINT64)table | PAGE_ENTRY;
     put64(host->block, VMCB_NESTED_PAGING, 1);
     put64(host->block, VMCB_NESTED_CR3, (UINT64)host->nested);
+
     return &table[(split >> 12) & 511];
 }
 
@@ -562,17 +612,21 @@ static __inline VOID svm_check(const SVM_HOST* host, BOOLEAN condition, const CH
     };
 
     check(condition, text);
+
     if (condition)
     {
         return;
     }
+
     print(L"      code at ");
     print_hex((UINT64)host->code);
+
     for (UINTN i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i)
     {
         print(fields[i].name);
         print_hex(get64(host->block, fields[i].offset));
     }
+
     print(L"\r\n");
 }
 
@@ -604,19 +658,25 @@ static __inline INT32 raised_by(const UINT8* instruction, UINTN size, UINT64 rcx
     EFI_PHYSICAL_ADDRESS page = 0;
     DESCRIPTOR_TABLE table;
     UINT8 kept[2][16];
+
     if (boot->AllocatePages(AllocateAnyPages, EfiLoaderCode, 1, &page) != EFI_SUCCESS)
     {
         return -2;
     }
+
     UINT8* code = (UINT8*)page;
     boot->CopyMem(code + 0x800, (VOID*)read_code_segment, sizeof(read_code_segment));
+
     const UINT16 segment = ((UINT16(EFIAPI*)(void))(code + 0x800))();
+
     boot->CopyMem(code, (VOID*)before, sizeof(before));
     boot->CopyMem(code + sizeof(before), (VOID*)instruction, size);
     g_raised_return = code + sizeof(before) + size;
     *g_raised_return = 0xC3;
+
     UINT8* invalid_opcode = code + 0x100;
     UINT8* general_protection = make_handler(invalid_opcode, on_invalid_opcode, FALSE);
+
     make_handler(general_protection, on_general_protection, TRUE);
 
     __sidt(&table);
@@ -626,9 +686,11 @@ static __inline INT32 raised_by(const UINT8* instruction, UINTN size, UINT64 rcx
     set_gate((UINT8*)table.Base, 13, general_protection, segment);
     g_raised_vector = ~0ULL;
     ((VOID(EFIAPI*)(UINT64, UINT64))code)(rcx, rax);
+
     boot->CopyMem((UINT8*)table.Base + 6 * 16, kept[0], 16);
     boot->CopyMem((UINT8*)table.Base + 13 * 16, kept[1], 16);
     boot->FreePages(page, 1);
+
     return (INT32)g_raised_vector;
 }
 
@@ -644,6 +706,9 @@ static __inline VOID check_without_svm(void)
 {
     static const UINT8 vmrun[] = {0x0F, 0x01, 0xD8};
     static const UINT8 vmmcall[] = {0x0F, 0x01, 0xD9};
-    check(raised_by(vmrun, sizeof(vmrun), 0, 0) == 6 && raised_by(vmmcall, sizeof(vmmcall), 0, 0) == 6,
-          L"on a processor without SVM VMRUN and VMMCALL are invalid opcodes");
+
+    check(
+        raised_by(vmrun, sizeof(vmrun), 0, 0) == 6 && raised_by(vmmcall, sizeof(vmmcall), 0, 0) == 6,
+        L"on a processor without SVM VMRUN and VMMCALL are invalid opcodes"
+    );
 }

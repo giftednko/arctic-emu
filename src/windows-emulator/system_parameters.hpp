@@ -48,7 +48,12 @@ namespace sogen
         std::optional<uint32_t> probe_output_struct_size(const syscall_context& c, uint64_t value, size_t size);
         bool write_zeroed_output(const syscall_context& c, uint64_t value, size_t size, uint32_t struct_size);
 
-        std::optional<BOOL> handle_accessibility_action(const syscall_context& c, uint32_t action, uint32_t param, uint64_t value,
-                                                        bool update_ini);
+        std::optional<BOOL> handle_accessibility_action(
+            const syscall_context& c,
+            uint32_t action,
+            uint32_t param,
+            uint64_t value,
+            bool update_ini
+        );
     }
 }

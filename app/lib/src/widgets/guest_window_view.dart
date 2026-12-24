@@ -59,6 +59,7 @@ class _GuestWindowViewState extends State<GuestWindowView> {
   @override
   void didUpdateWidget(GuestWindowView oldWidget) {
     super.didUpdateWidget(oldWidget);
+
     if (oldWidget.session != widget.session) {
       oldWidget.session.guestCursor.removeListener(_onGuestCursor);
       widget.session.guestCursor.addListener(_onGuestCursor);
@@ -85,6 +86,7 @@ class _GuestWindowViewState extends State<GuestWindowView> {
     return LayoutBuilder(
       builder: (context, constraints) {
         _scale = _fitScale(constraints.biggest);
+
         return Listener(
           behavior: HitTestBehavior.opaque,
           onPointerDown: _onViewDown,
@@ -99,10 +101,13 @@ class _GuestWindowViewState extends State<GuestWindowView> {
 
   double _fitScale(Size view) {
     final window = widget.window;
+
     if (window.width <= 0 || window.height <= 0 || !view.isFinite) {
       return 1;
     }
+
     final scale = min(view.width / window.width, view.height / window.height);
+
     return scale > 0 ? scale : 1;
   }
 
@@ -140,6 +145,7 @@ class _GuestWindowViewState extends State<GuestWindowView> {
                         builder: (context, cursor, _) {
                           final position = cursor ?? Offset(window.width / 2, window.height / 2);
                           final height = window.height / 36;
+
                           return Positioned(
                             left: position.dx,
                             top: position.dy,
@@ -181,6 +187,7 @@ class _GuestWindowViewState extends State<GuestWindowView> {
     final window = widget.window;
     final x = event.localPosition.dx.round().clamp(0, window.width - 1);
     final y = event.localPosition.dy.round().clamp(0, window.height - 1);
+
     return (x, y);
   }
 
@@ -203,6 +210,7 @@ class _GuestWindowViewState extends State<GuestWindowView> {
   void _onGuestCursor() {
     final cursor = widget.session.guestCursor.value;
     final window = widget.window;
+
     if (cursor == null || cursor.window != window.handle) {
       return;
     }
@@ -243,6 +251,7 @@ class _GuestWindowViewState extends State<GuestWindowView> {
     }
 
     final button = _pressed.remove(event.pointer);
+
     if (button == null) {
       return;
     }
@@ -254,6 +263,7 @@ class _GuestWindowViewState extends State<GuestWindowView> {
   (int, int) _cursorPosition() {
     final window = widget.window;
     final cursor = _cursor.value ?? Offset(window.width / 2, window.height / 2);
+
     return (cursor.dx.round(), cursor.dy.round());
   }
 
@@ -264,9 +274,11 @@ class _GuestWindowViewState extends State<GuestWindowView> {
     }
 
     final pointer = event.pointer;
+
     // A look gesture often starts with a pause, which must not turn into holding the button while looking around.
     final relative = _relative;
     _relativeRemainder = Offset.zero;
+
     _touch = _TrackpadTouch(
       pointer: pointer,
       start: event.timeStamp,
@@ -274,6 +286,7 @@ class _GuestWindowViewState extends State<GuestWindowView> {
           ? null
           : Timer(_dragDelay, () {
               final touch = _touch;
+
               if (touch == null || touch.pointer != pointer || touch.moved) {
                 return;
               }
@@ -288,26 +301,31 @@ class _GuestWindowViewState extends State<GuestWindowView> {
 
   void _onTrackpadMove(PointerEvent event) {
     final touch = _touch;
+
     if (touch == null || touch.pointer != event.pointer) {
       return;
     }
 
     touch.travel += event.delta.distance;
+
     if (touch.travel > kTouchSlop) {
       touch.moved = true;
     }
 
     final window = widget.window;
     final delta = event.delta / _scale;
+
     if (_relative) {
       // The fraction carries over so slow movement adds up.
       final motion = _relativeRemainder + delta * widget.mouseSensitivity;
       final dx = motion.dx.truncate();
       final dy = motion.dy.truncate();
       _relativeRemainder = Offset(motion.dx - dx, motion.dy - dy);
+
       if (dx != 0 || dy != 0) {
         widget.session.mouseMotion(window, dx, dy);
       }
+
       return;
     }
 
@@ -326,6 +344,7 @@ class _GuestWindowViewState extends State<GuestWindowView> {
     final window = widget.window;
     final button = widget.touchButton;
     final (x, y) = _cursorPosition();
+
     if (touch.dragging) {
       widget.session.mouseButton(window, button, down: false, x: x, y: y);
       return;
@@ -345,6 +364,7 @@ class _GuestWindowViewState extends State<GuestWindowView> {
     // One wheel notch is 120 on Windows; scrolling down is negative there.
     const wheelDelta = 120;
     final delta = -event.scrollDelta.dy.sign.toInt() * wheelDelta;
+
     if (delta == 0) {
       return;
     }
@@ -382,6 +402,7 @@ class _CursorPainter extends CustomPainter {
       ..close();
 
     canvas.drawPath(path, Paint()..color = Colors.white);
+
     canvas.drawPath(
       path,
       Paint()

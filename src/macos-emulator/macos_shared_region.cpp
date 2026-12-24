@@ -26,6 +26,7 @@ namespace sogen
             file.clear();
             file.seekg(static_cast<std::streamoff>(offset));
             file.read(static_cast<char*>(data), static_cast<std::streamsize>(size));
+
             if (!file || static_cast<size_t>(file.gcount()) != size)
             {
                 throw std::runtime_error("Failed to read the dyld shared cache");
@@ -37,6 +38,7 @@ namespace sogen
         {
             T value{};
             read_exact(file, offset, &value, sizeof(value));
+
             return value;
         }
 
@@ -44,22 +46,31 @@ namespace sogen
         {
             std::vector<uint16_t> values(count);
             read_exact(file, offset, values.data(), count * sizeof(uint16_t));
+
             return values;
         }
 
-        void rebase_chain(const uint64_t delta_mask, const uint64_t value_add, const std::span<std::byte> page, uint64_t offset)
+        void rebase_chain(
+            const uint64_t delta_mask,
+            const uint64_t value_add,
+            const std::span<std::byte> page,
+            uint64_t offset
+        )
         {
             const auto delta_shift = std::countr_zero(delta_mask) - 2;
             const auto value_mask = ~delta_mask;
 
             uint64_t delta = 1;
+
             while (delta != 0 && offset + sizeof(uint64_t) <= page.size())
             {
                 uint64_t raw{};
                 std::memcpy(&raw, page.data() + offset, sizeof(raw));
 
                 delta = (raw & delta_mask) >> delta_shift;
+
                 auto value = raw & value_mask;
+
                 if (value != 0)
                 {
                     value += value_add;
@@ -71,8 +82,11 @@ namespace sogen
         }
     }
 
-    macos_shared_region::macos_shared_region(const std::filesystem::path& main_cache_file, const std::string& guest_cache_path,
-                                             const macos_file_id& cache_file_id)
+    macos_shared_region::macos_shared_region(
+        const std::filesystem::path& main_cache_file,
+        const std::string& guest_cache_path,
+        const macos_file_id& cache_file_id
+    )
     {
         this->load_cache_file(main_cache_file);
 
@@ -80,6 +94,7 @@ namespace sogen
 
         std::array<char, dyld_cache::MAGIC_SIZE> magic{};
         read_exact(main_file, 0, magic.data(), magic.size());
+
         if (std::string_view{magic.data()} != CACHE_MAGIC)
         {
             throw std::runtime_error("Not an x86-64 dyld shared cache");
@@ -95,9 +110,14 @@ namespace sogen
 
         for (uint32_t i = 0; i < subcache_count; ++i)
         {
-            const auto entry =
-                read_value<dyld_cache::subcache_entry>(this->files_.front(), subcache_offset + (i * sizeof(dyld_cache::subcache_entry)));
-            const std::string_view suffix{entry.file_suffix.data(), strnlen(entry.file_suffix.data(), entry.file_suffix.size())};
+            const auto entry = read_value<dyld_cache::subcache_entry>(
+                this->files_.front(), subcache_offset + (i * sizeof(dyld_cache::subcache_entry))
+            );
+
+            const std::string_view suffix{
+                entry.file_suffix.data(),
+                strnlen(entry.file_suffix.data(), entry.file_suffix.size()),
+            };
 
             auto subcache_file = main_cache_file;
             subcache_file += suffix;
@@ -120,7 +140,9 @@ namespace sogen
             throw std::runtime_error("Failed to reserve the shared region");
         }
 
-        if (!memory.allocate_memory(this->dynamic_region_address_, this->dynamic_region_.size(), memory_permission::read_write))
+        if (!memory.allocate_memory(
+                this->dynamic_region_address_, this->dynamic_region_.size(), memory_permission::read_write
+            ))
         {
             throw std::runtime_error("Failed to map the shared cache dynamic region");
         }
@@ -132,6 +154,7 @@ namespace sogen
     void macos_shared_region::load_cache_file(const std::filesystem::path& path)
     {
         auto& file = this->files_.emplace_back(path, std::ios::binary);
+
         if (!file)
         {
             throw std::runtime_error("Failed to open " + path.string());
@@ -143,20 +166,24 @@ namespace sogen
 
         for (uint32_t i = 0; i < mapping_count; ++i)
         {
-            const auto info =
-                read_value<dyld_cache::mapping_and_slide_info>(file, mapping_offset + (i * sizeof(dyld_cache::mapping_and_slide_info)));
+            const auto info = read_value<dyld_cache::mapping_and_slide_info>(
+                file, mapping_offset + (i * sizeof(dyld_cache::mapping_and_slide_info))
+            );
 
-            auto& entry = this->mappings_.emplace_back(mapping{
-                .address = info.address,
-                .size = info.size,
-                .file_offset = info.file_offset,
-                .permissions = to_memory_permission(info.init_prot),
-                .file_index = file_index,
-            });
+            auto& entry = this->mappings_.emplace_back(
+                mapping{
+                    .address = info.address,
+                    .size = info.size,
+                    .file_offset = info.file_offset,
+                    .permissions = to_memory_permission(info.init_prot),
+                    .file_index = file_index,
+                }
+            );
 
             if (info.slide_info_file_size != 0)
             {
                 const auto header = read_value<dyld_cache::slide_info_v2>(file, info.slide_info_file_offset);
+
                 if (header.version != 2 || header.page_size != MACOS_PAGE_SIZE)
                 {
                     throw std::runtime_error("Unsupported dyld shared cache slide info");
@@ -165,8 +192,12 @@ namespace sogen
                 entry.slide = slide_info{
                     .delta_mask = header.delta_mask,
                     .value_add = header.value_add,
-                    .page_starts = read_u16_array(file, info.slide_info_file_offset + header.page_starts_offset, header.page_starts_count),
-                    .page_extras = read_u16_array(file, info.slide_info_file_offset + header.page_extras_offset, header.page_extras_count),
+                    .page_starts = read_u16_array(
+                        file, info.slide_info_file_offset + header.page_starts_offset, header.page_starts_count
+                    ),
+                    .page_extras = read_u16_array(
+                        file, info.slide_info_file_offset + header.page_extras_offset, header.page_extras_count
+                    ),
                 };
             }
         }
@@ -174,10 +205,14 @@ namespace sogen
 
     // dyld requires a non-zero FileIdTuple, resolves the cache path from it with fsgetpath, and, outside Rosetta,
     // restarts into its own copy inside the cache.
-    std::vector<std::byte> macos_shared_region::make_dynamic_region(const uint64_t size, const std::string& guest_cache_path,
-                                                                    const macos_file_id& cache_file_id)
+    std::vector<std::byte> macos_shared_region::make_dynamic_region(
+        const uint64_t size,
+        const std::string& guest_cache_path,
+        const macos_file_id& cache_file_id
+    )
     {
         std::vector<std::byte> region(static_cast<size_t>(size));
+
         if (DYNAMIC_REGION_HEADER_SIZE + guest_cache_path.size() + 1 > region.size())
         {
             throw std::runtime_error("Shared cache path does not fit the dynamic region");
@@ -185,8 +220,13 @@ namespace sogen
 
         std::memcpy(region.data(), DYNAMIC_REGION_MAGIC.data(), DYNAMIC_REGION_MAGIC.size());
         std::memcpy(region.data() + DYNAMIC_REGION_FILE_ID_OFFSET, &cache_file_id, sizeof(cache_file_id));
-        std::memcpy(region.data() + DYNAMIC_REGION_CACHE_PATH_OFFSET_FIELD, &DYNAMIC_REGION_HEADER_SIZE,
-                    sizeof(DYNAMIC_REGION_HEADER_SIZE));
+
+        std::memcpy(
+            region.data() + DYNAMIC_REGION_CACHE_PATH_OFFSET_FIELD,
+            &DYNAMIC_REGION_HEADER_SIZE,
+            sizeof(DYNAMIC_REGION_HEADER_SIZE)
+        );
+
         std::memcpy(region.data() + DYNAMIC_REGION_HEADER_SIZE, guest_cache_path.c_str(), guest_cache_path.size() + 1);
 
         return region;
@@ -209,6 +249,7 @@ namespace sogen
         const auto page_count = ((page_align_down(address + access_length - 1) - first_page) / MACOS_PAGE_SIZE) + 1;
 
         bool mapped_any = false;
+
         for (uint64_t i = 0; i < page_count; ++i)
         {
             mapped_any |= this->map_page(memory, first_page + (i * MACOS_PAGE_SIZE));
@@ -224,8 +265,10 @@ namespace sogen
             return false;
         }
 
-        const auto it = std::ranges::find_if(
-            this->mappings_, [&](const mapping& entry) { return address >= entry.address && address - entry.address < entry.size; });
+        const auto it = std::ranges::find_if(this->mappings_, [&](const mapping& entry) {
+            return address >= entry.address && address - entry.address < entry.size;
+        });
+
         if (it == this->mappings_.end())
         {
             return false;
@@ -235,8 +278,13 @@ namespace sogen
         const auto offset_in_mapping = page_address - it->address;
 
         std::vector<std::byte> page(MACOS_PAGE_SIZE);
-        read_exact(this->files_.at(it->file_index), it->file_offset + offset_in_mapping, page.data(),
-                   static_cast<size_t>(std::min(MACOS_PAGE_SIZE, it->size - offset_in_mapping)));
+
+        read_exact(
+            this->files_.at(it->file_index),
+            it->file_offset + offset_in_mapping,
+            page.data(),
+            static_cast<size_t>(std::min(MACOS_PAGE_SIZE, it->size - offset_in_mapping))
+        );
 
         if (it->slide)
         {
@@ -250,12 +298,18 @@ namespace sogen
 
         memory.write_memory(page_address, page.data(), page.size());
         memory.protect_memory(page_address, page.size(), it->permissions);
+
         return true;
     }
 
-    void macos_shared_region::rebase_page(const slide_info& slide, const size_t page_index, const std::span<std::byte> page)
+    void macos_shared_region::rebase_page(
+        const slide_info& slide,
+        const size_t page_index,
+        const std::span<std::byte> page
+    )
     {
         const auto page_start = slide.page_starts.at(page_index);
+
         if (page_start == dyld_cache::SLIDE_PAGE_ATTR_NO_REBASE)
         {
             return;
@@ -268,11 +322,18 @@ namespace sogen
         }
 
         auto extra_index = static_cast<size_t>(page_start & dyld_cache::SLIDE_PAGE_VALUE_MASK);
+
         while (true)
         {
             const auto extra = slide.page_extras.at(extra_index++);
-            rebase_chain(slide.delta_mask, slide.value_add, page,
-                         static_cast<uint64_t>(extra & dyld_cache::SLIDE_PAGE_VALUE_MASK) * sizeof(uint32_t));
+
+            rebase_chain(
+                slide.delta_mask,
+                slide.value_add,
+                page,
+                static_cast<uint64_t>(extra & dyld_cache::SLIDE_PAGE_VALUE_MASK) * sizeof(uint32_t)
+            );
+
             if (extra & dyld_cache::SLIDE_PAGE_ATTR_END)
             {
                 break;

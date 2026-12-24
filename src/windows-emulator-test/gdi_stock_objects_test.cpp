@@ -24,14 +24,21 @@ namespace sogen::test
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             uint32_t stock_object(const uint32_t index)
             {
                 const auto table = this->emu.process.peb64.read().GdiSharedHandleTable;
-                return static_cast<uint32_t>(this->emu.memory.read_memory<uint64_t>(table + offsetof(GDI_SHARED_MEMORY64, StockObjects) +
-                                                                                    (index * sizeof(uint64_t))));
+
+                return static_cast<uint32_t>(this->emu.memory.read_memory<uint64_t>(
+                    table + offsetof(GDI_SHARED_MEMORY64, StockObjects) + (index * sizeof(uint64_t))
+                ));
             }
 
             windows_emulator emu = create_sample_emulator();

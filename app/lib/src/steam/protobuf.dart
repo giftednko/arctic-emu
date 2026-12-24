@@ -19,6 +19,7 @@ class ProtoWriter {
       _bytes.addByte(remaining & 0x7F | 0x80);
       remaining = remaining >>> 7;
     }
+
     _bytes.addByte(remaining);
   }
 
@@ -65,16 +66,20 @@ class ProtoMessage {
 
     int readVarint() {
       var result = 0;
+
       for (var shift = 0; shift < 64; shift += 7) {
         if (position >= bytes.length) {
           throw const FormatException('Truncated varint');
         }
+
         final byte = bytes[position++];
         result |= (byte & 0x7F) << shift;
+
         if (byte & 0x80 == 0) {
           return result;
         }
       }
+
       throw const FormatException('Overlong varint');
     }
 
@@ -82,6 +87,7 @@ class ProtoMessage {
       final tag = readVarint();
       final field = tag >>> 3;
       final Object value;
+
       switch (tag & 7) {
         case ProtoWriter._varint:
           value = readVarint();
@@ -89,26 +95,35 @@ class ProtoMessage {
           if (position + 8 > bytes.length) {
             throw const FormatException('Truncated field');
           }
+
           value = view.getUint64(position, Endian.little);
           position += 8;
+
         case ProtoWriter._lengthDelimited:
           final length = readVarint();
+
           if (length < 0 || position + length > bytes.length) {
             throw const FormatException('Truncated field');
           }
+
           value = Uint8List.sublistView(bytes, position, position + length);
           position += length;
+
         case ProtoWriter._fixed32:
           if (position + 4 > bytes.length) {
             throw const FormatException('Truncated field');
           }
+
           value = view.getUint32(position, Endian.little);
           position += 4;
+
         default:
           throw const FormatException('Unknown wire type');
       }
+
       fields.putIfAbsent(field, () => []).add(value);
     }
+
     return ProtoMessage._(fields);
   }
 
@@ -148,6 +163,7 @@ class ProtoMessage {
   /// A repeated varint field, whether it was written packed or one value at a time.
   List<int> integers(int field) {
     final values = <int>[];
+
     for (final value in _fields[field] ?? const <Object>[]) {
       if (value is int) {
         values.add(value);
@@ -156,16 +172,19 @@ class ProtoMessage {
         values.addAll(packed._fields[1]?.whereType<int>() ?? const []);
       }
     }
+
     return values;
   }
 
   /// Packed varints carry no tags; prefixing each with the tag of field 1 lets the parser read them.
   static Iterable<int> _packedAsFields(Uint8List packed) sync* {
     var start = true;
+
     for (final byte in packed) {
       if (start) {
         yield 1 << 3;
       }
+
       yield byte;
       start = byte & 0x80 == 0;
     }

@@ -1,4 +1,5 @@
 #pragma once
+
 #include "register_entry.hpp"
 #include <array>
 

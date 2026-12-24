@@ -24,6 +24,7 @@ namespace sogen::utils
         host_process_watch(const host_process_watch&) = delete;
         host_process_watch& operator=(const host_process_watch&) = delete;
         host_process_watch(host_process_watch&& obj) noexcept;
+
         host_process_watch& operator=(host_process_watch&& obj) noexcept;
 
         uint32_t process_id() const
@@ -36,6 +37,7 @@ namespace sogen::utils
       private:
         uint32_t process_id_{};
         void* handle_{};
+
         // Whether the process could be opened and, when it could not, why. Asking the thread's current last error
         // later would read whatever happened since.
         bool opened_{};

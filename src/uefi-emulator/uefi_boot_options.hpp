@@ -15,13 +15,16 @@ namespace sogen::uefi
     {
         static constexpr uint32_t active = 1;
         static constexpr uint32_t force_reconnect = 2;
+
         // Of what kind a boot option is: only one of the kind zero is started by its place in the order.
         static constexpr uint32_t category = 0x1F00;
 
         uint32_t attributes{};
         std::u16string description{};
+
         // The device path of the image, with the end of the path.
         std::vector<std::byte> path{};
+
         // What the image gets as its load options.
         std::vector<std::byte> data{};
     };

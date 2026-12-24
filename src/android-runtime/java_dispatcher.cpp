@@ -15,6 +15,7 @@ namespace sogen::android
     {
         {
             const std::lock_guard lock{this->mutex_};
+
             this->stopping_ = true;
         }
 
@@ -26,6 +27,7 @@ namespace sogen::android
     {
         {
             const std::lock_guard lock{this->mutex_};
+
             this->tasks_.push_back(std::move(t));
         }
 
@@ -36,6 +38,7 @@ namespace sogen::android
     {
         std::promise<void> done{};
         auto finished = done.get_future();
+
         this->post([&done](JNIEnv&) { done.set_value(); });
         finished.wait();
     }
@@ -44,6 +47,7 @@ namespace sogen::android
     {
         JNIEnv* env{};
         JavaVMAttachArgs args{.version = JNI_VERSION_1_6, .name = "sogen-dispatch", .group = nullptr};
+
         if (this->vm_->AttachCurrentThread(&env, &args) != JNI_OK)
         {
             return;
@@ -67,6 +71,7 @@ namespace sogen::android
             }
 
             current(*env);
+
             if (env->ExceptionCheck())
             {
                 env->ExceptionDescribe();

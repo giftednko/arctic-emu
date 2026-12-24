@@ -11,20 +11,66 @@ namespace sogen::syscalls
     BOOL completion_NtUserShowWindow(const syscall_context& c, hwnd hwnd, LONG cmd_show);
     BOOL handle_NtUserSetForegroundWindow(const syscall_context& c, hwnd hwnd);
     BOOL completion_NtUserSetForegroundWindow(const syscall_context& c);
-    BOOL handle_NtUserSetWindowPos(const syscall_context& c, hwnd hWnd, hwnd hwnd_insert_after, int x, int y, int cx, int cy, UINT flags);
-    BOOL completion_NtUserSetWindowPos(const syscall_context& c, hwnd hWnd, hwnd hwnd_insert_after, int x, int y, int cx, int cy,
-                                       UINT flags);
+
+    BOOL handle_NtUserSetWindowPos(
+        const syscall_context& c,
+        hwnd hWnd,
+        hwnd hwnd_insert_after,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        UINT flags
+    );
+
+    BOOL completion_NtUserSetWindowPos(
+        const syscall_context& c,
+        hwnd hWnd,
+        hwnd hwnd_insert_after,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        UINT flags
+    );
+
     BOOL handle_NtUserDestroyWindow(const syscall_context& c, hwnd window);
     BOOL completion_NtUserDestroyWindow(const syscall_context& c, hwnd window);
     uint64_t handle_NtUserBeginDeferWindowPos(const syscall_context& c, int count);
-    uint64_t handle_NtUserDeferWindowPosAndBand(const syscall_context& c, uint64_t batch_handle, hwnd window, hwnd window_insert_after,
-                                                int x, int y, int width, int height, UINT flags, uint32_t band, BOOL use_band);
+
+    uint64_t handle_NtUserDeferWindowPosAndBand(
+        const syscall_context& c,
+        uint64_t batch_handle,
+        hwnd window,
+        hwnd window_insert_after,
+        int x,
+        int y,
+        int width,
+        int height,
+        UINT flags,
+        uint32_t band,
+        BOOL use_band
+    );
+
     BOOL handle_NtUserEndDeferWindowPosEx(const syscall_context& c, uint64_t batch_handle, BOOL async);
     BOOL completion_NtUserEndDeferWindowPosEx(const syscall_context& c, uint64_t batch_handle, BOOL async);
-    BOOL handle_NtUserPeekMessage(const syscall_context& c, emulator_object<msg> message, hwnd hwnd, UINT msg_filter_min,
-                                  UINT msg_filter_max, UINT remove_message);
-    BOOL handle_NtUserGetMessage(const syscall_context& c, emulator_object<msg> message, hwnd hwnd, UINT msg_filter_min,
-                                 UINT msg_filter_max);
+
+    BOOL handle_NtUserPeekMessage(
+        const syscall_context& c,
+        emulator_object<msg> message,
+        hwnd hwnd,
+        UINT msg_filter_min,
+        UINT msg_filter_max,
+        UINT remove_message
+    );
+
+    BOOL handle_NtUserGetMessage(
+        const syscall_context& c,
+        emulator_object<msg> message,
+        hwnd hwnd,
+        UINT msg_filter_min,
+        UINT msg_filter_max
+    );
 }
 
 namespace sogen::test
@@ -61,20 +107,28 @@ namespace sogen::test
             void SetUp() override
             {
                 this->emu.setup_process_if_necessary();
-                // IncVisWindows treats the right to take the foreground differently from 10.0.26100.5074 on, whatever the
-                // emulation root is.
+
+                // IncVisWindows treats the right to take the foreground differently from 10.0.26100.5074 on, whatever
+                // the emulation root is.
                 this->emu.version.set_windows_build_number(WINDOWS_VERSION::WINDOWS_10_22H2);
 
                 EMU_WNDCLASSEX save_bits_class{};
                 save_bits_class.style = CS_SAVEBITS;
+
                 this->emu.process.classes.insert_or_assign(
                     std::u16string{k_save_bits_class},
-                    process_context::class_entry{0, save_bits_class, {}, 0, std::u16string{k_save_bits_class}});
+                    process_context::class_entry{0, save_bits_class, {}, 0, std::u16string{k_save_bits_class}}
+                );
             }
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             emulator_thread& thread()
@@ -82,11 +136,16 @@ namespace sogen::test
                 return *this->emu.vcpu(0).active_thread;
             }
 
-            hwnd create_window(const std::u16string_view class_name = k_plain_class, const uint32_t ex_style = 0,
-                               const uint32_t style = WS_POPUP, const hwnd owner = 0)
+            hwnd create_window(
+                const std::u16string_view class_name = k_plain_class,
+                const uint32_t ex_style = 0,
+                const uint32_t style = WS_POPUP,
+                const hwnd owner = 0
+            )
             {
                 const auto* owner_win = this->emu.process.windows.get(owner);
                 auto [handle, win] = this->emu.process.windows.create(this->emu.memory);
+
                 win.handle = handle.bits;
                 win.parent_handle = this->emu.process.default_desktop_window_handle.bits;
                 win.owner_handle = owner;
@@ -96,7 +155,11 @@ namespace sogen::test
                 win.ex_style = ex_style;
                 win.width = 50;
                 win.height = 50;
-                win.guest.access([&](USER_WINDOW& guest_win) { guest_win.spwndOwner = owner_win ? owner_win->guest.value() : 0; });
+
+                win.guest.access([&](USER_WINDOW& guest_win) {
+                    guest_win.spwndOwner = owner_win ? owner_win->guest.value() : 0;
+                });
+
                 return win.handle;
             }
 
@@ -105,6 +168,7 @@ namespace sogen::test
                 const auto rsp = this->context().x64_cpu().read_stack_pointer();
                 const auto callout = this->emu.memory.read_memory<user_callout_frame>(rsp);
                 const auto args = this->emu.memory.read_memory<dword_callback_args>(callout.buffer);
+
                 for (const auto& [_, win] : this->emu.process.windows)
                 {
                     if (win.guest.value() == args.pwnd)
@@ -117,23 +181,30 @@ namespace sogen::test
             }
 
             template <typename Completion>
-            void run_sent_messages(const syscall_context& call, const Completion& complete,
-                                   const std::function<void(uint32_t, hwnd)>& on_message = {})
+            void run_sent_messages(
+                const syscall_context& call,
+                const Completion& complete,
+                const std::function<void(uint32_t, hwnd)>& on_message = {}
+            )
             {
                 std::pair<uint32_t, hwnd> sent_message{};
+
                 complete_callbacks(
-                    call, FALSE,
+                    call,
+                    FALSE,
                     [&](const syscall_context& completion) {
                         if (on_message)
                         {
                             on_message(sent_message.first, sent_message.second);
                         }
+
                         return complete(completion);
                     },
                     [&] {
                         sent_message = this->dispatched_message();
                         return default_window_procedure_result(sent_message.first);
-                    });
+                    }
+                );
             }
 
             DWORD min_max_style(const hwnd target)
@@ -150,6 +221,7 @@ namespace sogen::test
             {
                 auto call = this->context();
                 (void)syscalls::handle_NtUserShowWindow(call, target, cmd_show);
+
                 this->run_sent_messages(call, [&](const syscall_context& completion) {
                     return syscalls::completion_NtUserShowWindow(completion, target, cmd_show);
                 });
@@ -159,40 +231,56 @@ namespace sogen::test
             {
                 constexpr UINT flags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
                 auto call = this->context();
+
                 (void)syscalls::handle_NtUserSetWindowPos(call, target, 0, 0, 0, 0, 0, flags);
+
                 this->run_sent_messages(call, [&](const syscall_context& completion) {
                     return syscalls::completion_NtUserSetWindowPos(completion, target, 0, 0, 0, 0, 0, flags);
                 });
             }
 
-            void defer_window_positions(const std::vector<std::pair<hwnd, UINT>>& visibility_changes,
-                                        const std::function<void(uint32_t, hwnd)>& on_message = {})
+            void defer_window_positions(
+                const std::vector<std::pair<hwnd, UINT>>& visibility_changes,
+                const std::function<void(uint32_t, hwnd)>& on_message = {}
+            )
             {
                 constexpr UINT keep_position = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-                const auto batch = syscalls::handle_NtUserBeginDeferWindowPos(this->context(), static_cast<int>(visibility_changes.size()));
+
+                const auto batch = syscalls::handle_NtUserBeginDeferWindowPos(
+                    this->context(), static_cast<int>(visibility_changes.size())
+                );
+
                 for (const auto& [target, flags] : visibility_changes)
                 {
-                    (void)syscalls::handle_NtUserDeferWindowPosAndBand(this->context(), batch, target, 0, 0, 0, 0, 0, flags | keep_position,
-                                                                       0, FALSE);
+                    (void)syscalls::handle_NtUserDeferWindowPosAndBand(
+                        this->context(), batch, target, 0, 0, 0, 0, 0, flags | keep_position, 0, FALSE
+                    );
                 }
 
                 auto call = this->context();
                 (void)syscalls::handle_NtUserEndDeferWindowPosEx(call, batch, FALSE);
+
                 this->run_sent_messages(
                     call,
                     [&](const syscall_context& completion) {
                         return syscalls::completion_NtUserEndDeferWindowPosEx(completion, batch, FALSE);
                     },
-                    on_message);
+                    on_message
+                );
             }
 
             void destroy_window(const hwnd target, const std::function<void(uint32_t, hwnd)>& on_message = {})
             {
                 auto call = this->context();
                 (void)syscalls::handle_NtUserDestroyWindow(call, target);
+
                 this->run_sent_messages(
-                    call, [&](const syscall_context& completion) { return syscalls::completion_NtUserDestroyWindow(completion, target); },
-                    on_message);
+                    call,
+                    [&](const syscall_context& completion) {
+                        return syscalls::completion_NtUserDestroyWindow(completion, target);
+                    },
+                    on_message
+                );
             }
 
             hwnd foreground_window() const
@@ -217,28 +305,41 @@ namespace sogen::test
 
             void read_message()
             {
-                const emulator_object<msg> message{this->emu.memory,
-                                                   this->emu.memory.allocate_memory(0x1000, memory_permission::read_write)};
+                const emulator_object<msg> message{
+                    this->emu.memory,
+                    this->emu.memory.allocate_memory(0x1000, memory_permission::read_write),
+                };
+
                 (void)syscalls::handle_NtUserPeekMessage(this->context(), message, 0, 0, 0, PM_REMOVE);
             }
 
             void wait_for_message(const UINT filter_min, const UINT filter_max)
             {
-                const emulator_object<msg> message{this->emu.memory,
-                                                   this->emu.memory.allocate_memory(0x1000, memory_permission::read_write)};
-                this->emu.synchronize(
-                    [&] { (void)syscalls::handle_NtUserGetMessage(this->context(), message, 0, filter_min, filter_max); });
+                const emulator_object<msg> message{
+                    this->emu.memory,
+                    this->emu.memory.allocate_memory(0x1000, memory_permission::read_write),
+                };
+
+                this->emu.synchronize([&] {
+                    (void)syscalls::handle_NtUserGetMessage(this->context(), message, 0, filter_min, filter_max);
+                });
             }
 
             BOOL set_foreground_window(const hwnd target, const bool allow_deactivation = true)
             {
                 this->activation_messages.clear();
+
                 auto call = this->context();
                 const auto result = syscalls::handle_NtUserSetForegroundWindow(call, target);
+
                 return complete_callbacks(call, result, syscalls::completion_NtUserSetForegroundWindow, [&] {
                     const auto rsp = call.x64_cpu().read_stack_pointer();
                     const auto callout = this->emu.memory.read_memory<user_callout_frame>(rsp);
-                    this->activation_messages.push_back(this->emu.memory.read_memory<activation_message>(callout.buffer));
+
+                    this->activation_messages.push_back(
+                        this->emu.memory.read_memory<activation_message>(callout.buffer)
+                    );
+
                     return allow_deactivation;
                 });
             }
@@ -271,6 +372,7 @@ namespace sogen::test
 
         this->show_window(not_activated, SW_SHOWNA);
         this->show_window(not_activated_either, SW_SHOWNOACTIVATE);
+
         EXPECT_EQ(0u, this->thread().active_window);
 
         this->show_window(activated, SW_SHOWDEFAULT);
@@ -281,6 +383,7 @@ namespace sogen::test
     {
         const auto first = this->create_window();
         const auto second = this->create_window();
+
         this->show_window(first, SW_SHOW);
         this->activate_another_application(first);
 
@@ -293,6 +396,7 @@ namespace sogen::test
     {
         const auto save_bits = this->create_window(k_save_bits_class);
         const auto next = this->create_window();
+
         this->show_window(save_bits, SW_SHOW);
         this->activate_another_application(save_bits);
 
@@ -304,8 +408,10 @@ namespace sogen::test
     {
         this->emu.version.set_windows_build_number(WINDOWS_VERSION::WINDOWS_11_24H2);
         this->emu.version.set_windows_update_build_revision(1742);
+
         const auto save_bits = this->create_window(k_save_bits_class);
         const auto next = this->create_window();
+
         this->show_window(save_bits, SW_SHOW);
         this->activate_another_application(save_bits);
 
@@ -317,8 +423,10 @@ namespace sogen::test
     {
         this->emu.version.set_windows_build_number(WINDOWS_VERSION::WINDOWS_11_24H2);
         this->emu.version.set_windows_update_build_revision(5074);
+
         const auto save_bits = this->create_window(k_save_bits_class);
         const auto next = this->create_window();
+
         this->show_window(save_bits, SW_SHOW);
         this->activate_another_application(save_bits);
 
@@ -374,6 +482,7 @@ namespace sogen::test
     {
         const auto restored = this->create_window(k_plain_class, 0, WS_POPUP | WS_MINIMIZE);
         const auto next = this->create_window();
+
         this->show_window(restored, SW_RESTORE);
         this->activate_another_application(restored);
 
@@ -386,6 +495,7 @@ namespace sogen::test
     {
         const auto minimized = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(minimized, SW_SHOWMINIMIZED);
         this->activate_another_application(minimized);
 
@@ -398,9 +508,11 @@ namespace sogen::test
         const auto minimized_later = this->create_window();
         const auto shown_minimized = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(minimized_later, SW_SHOWNA);
         this->show_window(minimized_later, SW_SHOWMINNOACTIVE);
         this->show_window(shown_minimized, SW_SHOWMINIMIZED);
+
         this->activate_another_application(shown_minimized);
 
         this->show_window(next, SW_SHOW);
@@ -412,9 +524,11 @@ namespace sogen::test
         const auto restored = this->create_window();
         const auto shown_minimized = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(restored, SW_SHOWMINNOACTIVE);
         this->show_window(restored, SW_SHOWNOACTIVATE);
         this->show_window(shown_minimized, SW_SHOWMINIMIZED);
+
         this->activate_another_application(shown_minimized);
 
         this->show_window(next, SW_SHOW);
@@ -426,9 +540,11 @@ namespace sogen::test
     {
         const auto save_bits = this->create_window(k_save_bits_class, 0, WS_POPUP | WS_MAXIMIZE);
         const auto next = this->create_window();
+
         this->show_window(save_bits, SW_SHOWNOACTIVATE);
         this->show_window(save_bits, SW_HIDE);
         this->show_window(save_bits, SW_SHOWNORMAL);
+
         this->activate_another_application(save_bits);
 
         this->show_window(next, SW_SHOW);
@@ -439,12 +555,15 @@ namespace sogen::test
     {
         const auto restored = this->create_window(k_plain_class, 0, WS_POPUP | WS_MAXIMIZE);
         const auto shown_normal = this->create_window(k_plain_class, 0, WS_POPUP | WS_MAXIMIZE);
+
         this->show_window(restored, SW_SHOWMINNOACTIVE);
         this->show_window(shown_normal, SW_SHOWMINNOACTIVE);
+
         EXPECT_EQ(static_cast<DWORD>(WS_MINIMIZE), this->min_max_style(restored));
 
         this->show_window(restored, SW_RESTORE);
         this->show_window(shown_normal, SW_SHOWNORMAL);
+
         EXPECT_EQ(static_cast<DWORD>(WS_MAXIMIZE), this->min_max_style(restored));
         EXPECT_EQ(0u, this->min_max_style(shown_normal));
     }
@@ -453,12 +572,14 @@ namespace sogen::test
     {
         const auto restored = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(restored, SW_SHOWMINNOACTIVE);
         EXPECT_EQ(0u, this->thread().active_window);
 
         this->show_window(restored, SW_RESTORE);
         EXPECT_EQ(restored, this->thread().active_window);
         EXPECT_EQ(restored, this->foreground_window());
+
         this->activate_another_application(restored);
 
         this->show_window(next, SW_SHOW);
@@ -470,11 +591,13 @@ namespace sogen::test
         const auto restored = this->create_window();
         const auto visible = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(restored, SW_SHOWMINNOACTIVE);
         this->show_window(visible, SW_SHOWNA);
 
         this->show_window(restored, SW_RESTORE);
         EXPECT_EQ(restored, this->foreground_window());
+
         this->activate_another_application(restored);
 
         this->show_window(next, SW_SHOW);
@@ -486,11 +609,13 @@ namespace sogen::test
     {
         const auto maximized = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(maximized, SW_SHOWNA);
 
         this->show_window(maximized, SW_SHOWMAXIMIZED);
         EXPECT_EQ(maximized, this->thread().active_window);
         EXPECT_EQ(maximized, this->foreground_window());
+
         this->activate_another_application(maximized);
 
         this->show_window(next, SW_SHOW);
@@ -505,6 +630,7 @@ namespace sogen::test
 
         this->show_window(shown, SW_SHOW);
         this->show_window(shown, SW_RESTORE);
+
         EXPECT_EQ(0u, this->thread().active_window);
         EXPECT_NE(shown, this->foreground_window());
     }
@@ -513,8 +639,10 @@ namespace sogen::test
     {
         this->emu.version.set_windows_build_number(WINDOWS_VERSION::WINDOWS_11_24H2);
         this->emu.version.set_windows_update_build_revision(5074);
+
         const auto restored = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(restored, SW_SHOWMINIMIZED);
         this->show_window(restored, SW_RESTORE);
         this->activate_another_application(restored);
@@ -528,10 +656,13 @@ namespace sogen::test
     {
         const auto clicked = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(clicked, SW_SHOWNA);
         this->click(clicked);
         this->read_message();
+
         EXPECT_EQ(clicked, this->foreground_window());
+
         this->activate_another_application(clicked);
 
         this->show_window(next, SW_SHOW);
@@ -543,8 +674,10 @@ namespace sogen::test
     {
         const auto first = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(first, SW_SHOWNA);
         EXPECT_TRUE(this->set_foreground_window(first));
+
         this->activate_another_application(first);
 
         this->show_window(next, SW_SHOW);
@@ -557,12 +690,18 @@ namespace sogen::test
         const auto hidden = this->create_window();
 
         ASSERT_TRUE(this->set_foreground_window(hidden));
+
         const auto pwnd = this->emu.process.windows.get(hidden)->guest.value();
-        const std::vector<activation_message> expected{{.pwnd = pwnd, .message = WM_ACTIVATEAPP, .w_param = TRUE, .l_param = 0},
-                                                       {.pwnd = pwnd, .message = WM_NCACTIVATE, .w_param = TRUE, .l_param = 0},
-                                                       {.pwnd = pwnd, .message = WM_ACTIVATE, .w_param = WA_ACTIVE, .l_param = 0},
-                                                       {.pwnd = pwnd, .message = WM_SETFOCUS, .w_param = 0, .l_param = 0}};
+
+        const std::vector<activation_message> expected{
+            {.pwnd = pwnd, .message = WM_ACTIVATEAPP, .w_param = TRUE, .l_param = 0},
+            {.pwnd = pwnd, .message = WM_NCACTIVATE, .w_param = TRUE, .l_param = 0},
+            {.pwnd = pwnd, .message = WM_ACTIVATE, .w_param = WA_ACTIVE, .l_param = 0},
+            {.pwnd = pwnd, .message = WM_SETFOCUS, .w_param = 0, .l_param = 0},
+        };
+
         EXPECT_EQ(expected, this->activation_messages);
+
         const auto queued_messages = this->thread().message_queue.size();
 
         this->show_window(hidden, SW_SHOW);
@@ -576,11 +715,13 @@ namespace sogen::test
     {
         const auto window = this->create_window();
         ASSERT_TRUE(this->set_foreground_window(window));
+
         auto& queue = this->thread().message_queue;
         const auto before = queue.size();
 
         const ui_event gained{.window = window, .message = WM_ACTIVATE, .wParam = WA_ACTIVE};
         this->emu.handle_ui_event(gained);
+
         EXPECT_EQ(before, queue.size());
 
         this->activate_another_application(window);
@@ -594,6 +735,7 @@ namespace sogen::test
         EXPECT_EQ(WM_ACTIVATE, queue[before + 2].message);
         EXPECT_EQ(WA_ACTIVE, queue[before + 2].wParam);
         EXPECT_EQ(WM_SETFOCUS, queue[before + 3].message);
+
         this->read_message();
         EXPECT_EQ(window, this->foreground_window());
     }
@@ -602,18 +744,23 @@ namespace sogen::test
     {
         const auto first = this->create_window();
         const auto second = this->create_window();
+
         ASSERT_TRUE(this->set_foreground_window(first));
 
         ASSERT_TRUE(this->set_foreground_window(second));
+
         const auto old_pwnd = this->emu.process.windows.get(first)->guest.value();
         const auto new_pwnd = this->emu.process.windows.get(second)->guest.value();
+
         const std::vector<activation_message> expected{
             {.pwnd = old_pwnd, .message = WM_NCACTIVATE, .w_param = FALSE, .l_param = second},
             {.pwnd = old_pwnd, .message = WM_ACTIVATE, .w_param = WA_INACTIVE, .l_param = second},
             {.pwnd = new_pwnd, .message = WM_NCACTIVATE, .w_param = TRUE, .l_param = first},
             {.pwnd = new_pwnd, .message = WM_ACTIVATE, .w_param = WA_ACTIVE, .l_param = first},
             {.pwnd = old_pwnd, .message = WM_KILLFOCUS, .w_param = second, .l_param = 0},
-            {.pwnd = new_pwnd, .message = WM_SETFOCUS, .w_param = first, .l_param = 0}};
+            {.pwnd = new_pwnd, .message = WM_SETFOCUS, .w_param = first, .l_param = 0},
+        };
+
         EXPECT_EQ(expected, this->activation_messages);
         EXPECT_EQ(second, this->thread().focus_window);
     }
@@ -622,6 +769,7 @@ namespace sogen::test
     {
         const auto first = this->create_window();
         const auto second = this->create_window();
+
         ASSERT_TRUE(this->set_foreground_window(first));
 
         EXPECT_FALSE(this->set_foreground_window(second, false));
@@ -636,11 +784,13 @@ namespace sogen::test
         const auto minimized = this->create_window();
         const auto other = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(minimized, SW_SHOWMINIMIZED);
         this->show_window(other, SW_SHOWNA);
 
         this->click(minimized);
         EXPECT_TRUE(this->set_foreground_window(other));
+
         this->activate_another_application(other);
 
         this->show_window(next, SW_SHOW);
@@ -651,6 +801,7 @@ namespace sogen::test
     {
         const auto splash = this->create_window();
         const auto main = this->create_window();
+
         this->show_window(splash, SW_SHOW);
 
         this->destroy_window(splash);
@@ -664,15 +815,18 @@ namespace sogen::test
         const auto splash = this->create_window();
         const auto shown_while_destroying = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(splash, SW_SHOW);
 
         this->destroy_window(splash, [&](const uint32_t message, hwnd) {
             if (message == WM_DESTROY)
             {
                 EXPECT_FALSE(this->is_visible(splash));
+
                 this->show_window(shown_while_destroying, SW_SHOWNA);
             }
         });
+
         ASSERT_TRUE(this->is_visible(shown_while_destroying));
 
         this->show_window(next, SW_SHOW);
@@ -683,10 +837,12 @@ namespace sogen::test
     {
         const auto owner = this->create_window();
         const auto owned = this->create_window(k_plain_class, 0, WS_POPUP, owner);
+
         this->show_window(owner, SW_SHOW);
         this->show_window(owned, SW_SHOWNA);
 
         std::vector<std::pair<hwnd, uint32_t>> destroy_messages{};
+
         this->destroy_window(owner, [&](const uint32_t message, const hwnd target) {
             if (message != WM_DESTROY && message != WM_NCDESTROY)
             {
@@ -694,6 +850,7 @@ namespace sogen::test
             }
 
             destroy_messages.emplace_back(target, message);
+
             if (message == WM_DESTROY && target == owned)
             {
                 EXPECT_FALSE(this->is_visible(owned));
@@ -710,6 +867,7 @@ namespace sogen::test
             {owner, WM_DESTROY},
             {owner, WM_NCDESTROY},
         };
+
         EXPECT_EQ(expected, destroy_messages);
     }
 
@@ -718,6 +876,7 @@ namespace sogen::test
         const auto owner = this->create_window();
         const auto owned = this->create_window(k_plain_class, 0, WS_POPUP, owner);
         const auto next = this->create_window();
+
         this->show_window(owned, SW_SHOW);
 
         this->destroy_window(owner);
@@ -732,6 +891,7 @@ namespace sogen::test
         const auto owner = this->create_window();
         const auto owned = this->create_window(k_plain_class, 0, WS_POPUP, owner);
         auto* owned_win = this->emu.process.windows.get(owned);
+
         owned_win->thread_id = this->thread().id + 1;
 
         this->destroy_window(owner);
@@ -751,11 +911,13 @@ namespace sogen::test
         this->show_window(hidden_by_show_window, SW_HIDE);
         this->activate_another_application(hidden_by_show_window);
         this->show_window(hidden_by_set_window_pos, SW_SHOW);
+
         EXPECT_EQ(hidden_by_set_window_pos, this->foreground_window());
 
         this->hide_with_set_window_pos(hidden_by_set_window_pos);
         this->activate_another_application(hidden_by_set_window_pos);
         this->show_window(next, SW_SHOW);
+
         EXPECT_EQ(next, this->foreground_window());
     }
 
@@ -764,10 +926,12 @@ namespace sogen::test
         const auto hidden = this->create_window();
         const auto visible = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(hidden, SW_SHOW);
         this->show_window(visible, SW_SHOW);
 
         this->show_window(hidden, SW_HIDE);
+
         this->activate_another_application(visible);
 
         this->show_window(next, SW_SHOW);
@@ -779,6 +943,7 @@ namespace sogen::test
     {
         const auto hidden = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(hidden, SW_SHOW);
         this->activate_another_application(hidden);
 
@@ -794,15 +959,19 @@ namespace sogen::test
         const auto hidden = this->create_window();
         const auto shown = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(hidden, SW_SHOW);
 
-        this->defer_window_positions({{hidden, SWP_HIDEWINDOW}, {shown, SWP_SHOWWINDOW}}, [&](const uint32_t message, hwnd) {
-            if (message == WM_WINDOWPOSCHANGED)
-            {
-                EXPECT_FALSE(this->is_visible(hidden));
-                EXPECT_TRUE(this->is_visible(shown));
+        this->defer_window_positions(
+            {{hidden, SWP_HIDEWINDOW}, {shown, SWP_SHOWWINDOW}}, [&](const uint32_t message, hwnd) {
+                if (message == WM_WINDOWPOSCHANGED)
+                {
+                    EXPECT_FALSE(this->is_visible(hidden));
+                    EXPECT_TRUE(this->is_visible(shown));
+                }
             }
-        });
+        );
+
         this->activate_another_application(hidden);
 
         this->show_window(next, SW_SHOW);
@@ -815,6 +984,7 @@ namespace sogen::test
         const auto first = this->create_window();
         const auto second = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(first, SW_SHOW);
         this->show_window(second, SW_SHOWNA);
 
@@ -829,9 +999,11 @@ namespace sogen::test
     {
         this->emu.version.set_windows_build_number(WINDOWS_VERSION::WINDOWS_11_24H2);
         this->emu.version.set_windows_update_build_revision(5074);
+
         const auto restored = this->create_window();
         const auto hidden = this->create_window();
         const auto next = this->create_window();
+
         this->show_window(restored, SW_SHOWMINIMIZED);
         this->show_window(hidden, SW_SHOWNA);
         this->hide_with_set_window_pos(hidden);
@@ -845,9 +1017,11 @@ namespace sogen::test
 
     TEST_F(ShowWindowActivationTest, TheHostActivatesAWindowWhenItsThreadNextReadsItsMessages)
     {
-        for (const auto& [message, w_param] :
-             {std::pair<uint32_t, uint64_t>{WM_ACTIVATE, WA_ACTIVE}, std::pair<uint32_t, uint64_t>{WM_SETFOCUS, 0},
-              std::pair<uint32_t, uint64_t>{WM_LBUTTONDOWN, MK_LBUTTON}})
+        for (const auto& [message, w_param] : {
+                 std::pair<uint32_t, uint64_t>{WM_ACTIVATE, WA_ACTIVE},
+                 std::pair<uint32_t, uint64_t>{WM_SETFOCUS, 0},
+                 std::pair<uint32_t, uint64_t>{WM_LBUTTONDOWN, MK_LBUTTON},
+             })
         {
             const auto window = this->create_window();
             this->show_window(window, SW_SHOWNA);
@@ -859,6 +1033,7 @@ namespace sogen::test
             this->read_message();
             EXPECT_EQ(window, this->thread().active_window) << message;
             EXPECT_EQ(window, this->foreground_window()) << message;
+
             this->activate_another_application(window);
         }
     }
@@ -868,6 +1043,7 @@ namespace sogen::test
         const auto first = this->create_window();
         const auto activated_by_host = this->create_window();
         const auto shown = this->create_window();
+
         this->show_window(first, SW_SHOW);
         this->activate_another_application(first);
         this->show_window(activated_by_host, SW_SHOWNA);
@@ -884,6 +1060,7 @@ namespace sogen::test
     {
         const auto foreground = this->create_window();
         const auto window = this->create_window();
+
         this->show_window(foreground, SW_SHOW);
         this->show_window(window, SW_SHOWNA);
 

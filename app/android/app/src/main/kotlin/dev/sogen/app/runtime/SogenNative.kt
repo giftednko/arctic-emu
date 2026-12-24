@@ -98,6 +98,7 @@ class SogenNative(listener: NativeListener) : AutoCloseable {
     fun detachSurface(window: Long) = nativeDetachSurface(handle, window)
     fun mouseMove(window: Long, x: Int, y: Int) = nativeMouseMove(handle, window, x, y)
     fun mouseMotion(window: Long, dx: Int, dy: Int) = nativeMouseMotion(handle, window, dx, dy)
+
     fun mouseButton(window: Long, button: Int, down: Boolean, x: Int, y: Int) =
         nativeMouseButton(handle, window, button, down, x, y)
 
@@ -114,6 +115,7 @@ class SogenNative(listener: NativeListener) : AutoCloseable {
 
     private external fun nativeCreate(listener: NativeListener): Long
     private external fun nativeDestroy(handle: Long)
+
     private external fun nativeRun(
         handle: Long,
         root: String,

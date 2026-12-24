@@ -33,7 +33,10 @@ namespace sogen
       public:
         posix_file_system() = default;
 
-        explicit posix_file_system(std::filesystem::path root, const posix_root_access root_access = posix_root_access::read_write)
+        explicit posix_file_system(
+            std::filesystem::path root,
+            const posix_root_access root_access = posix_root_access::read_write
+        )
             : root_(std::move(root)),
               root_access_(root_access)
         {
@@ -89,14 +92,19 @@ namespace sogen
                     return normalized_guest;
                 }
 
-                const auto relative = normalized_guest_string == "/" ? std::string{} : normalized_guest_string.substr(1);
+                const auto relative = normalized_guest_string == "/" ? std::string{}
+                                                                     : normalized_guest_string.substr(1);
+
                 return this->translate_relative_to(this->root_, relative);
             }
 
             return this->translate_relative_to(this->root_, normalized_guest_string);
         }
 
-        std::filesystem::path translate_guest_relative_to(const std::string_view cwd, const std::string_view guest_path) const
+        std::filesystem::path translate_guest_relative_to(
+            const std::string_view cwd,
+            const std::string_view guest_path
+        ) const
         {
             if (guest_path.empty() || guest_path.front() == '/' || guest_path.front() == '\\')
             {
@@ -104,11 +112,14 @@ namespace sogen
             }
 
             const auto absolute_guest = resolve_guest_path_string(cwd, guest_path);
+
             return this->translate(absolute_guest);
         }
 
-        std::filesystem::path translate_symlink_target(const std::string_view target_guest,
-                                                       const std::string_view resolved_link_guest) const
+        std::filesystem::path translate_symlink_target(
+            const std::string_view target_guest,
+            const std::string_view resolved_link_guest
+        ) const
         {
             if (target_guest.empty())
             {
@@ -121,14 +132,19 @@ namespace sogen
             auto target_host = this->translate(resolved_target).lexically_normal();
             const auto link_parent_host = this->translate(link_parent).lexically_normal();
             auto relative = target_host.lexically_relative(link_parent_host);
+
             if (relative.empty())
             {
                 return target_host;
             }
+
             return relative;
         }
 
-        std::filesystem::path translate_relative_to(const std::filesystem::path& base, const std::string_view guest_path) const
+        std::filesystem::path translate_relative_to(
+            const std::filesystem::path& base,
+            const std::string_view guest_path
+        ) const
         {
             auto normalized_base = base.lexically_normal();
             auto candidate = (normalized_base / std::filesystem::path{guest_path}).lexically_normal();
@@ -141,10 +157,14 @@ namespace sogen
             if (is_within(normalized_base, this->root_))
             {
                 auto relative = candidate.lexically_relative(this->root_);
+
                 if (relative.empty() || relative == "." || *relative.begin() == "..")
                 {
                     const auto normalized_guest = normalize_guest_path_string(guest_path);
-                    relative = std::filesystem::path{normalized_guest == "/" ? std::string{} : normalized_guest.substr(1)};
+
+                    relative = std::filesystem::path{
+                        normalized_guest == "/" ? std::string{} : normalized_guest.substr(1),
+                    };
                 }
 
                 return (this->root_ / relative).lexically_normal();
@@ -155,6 +175,7 @@ namespace sogen
                 if (is_within(normalized_base, prefix))
                 {
                     auto relative = candidate.lexically_relative(prefix);
+
                     if (!relative.empty() && relative != "." && *relative.begin() != "..")
                     {
                         return (prefix / relative).lexically_normal();
@@ -175,6 +196,7 @@ namespace sogen
             }
 
             auto normalized = prefix.lexically_normal();
+
             if (!normalized.is_absolute())
             {
                 normalized = std::filesystem::absolute(normalized).lexically_normal();
@@ -191,10 +213,15 @@ namespace sogen
             this->passthrough_prefixes_.push_back(std::move(normalized));
         }
 
-        void add_path_mapping(const std::filesystem::path& guest, const std::filesystem::path& host, const bool read_only)
+        void add_path_mapping(
+            const std::filesystem::path& guest,
+            const std::filesystem::path& host,
+            const bool read_only
+        )
         {
             auto normalized_guest = normalize_guest_path(guest.string());
             auto normalized_host = host.lexically_normal();
+
             if (!normalized_host.is_absolute())
             {
                 normalized_host = std::filesystem::absolute(normalized_host).lexically_normal();
@@ -206,17 +233,22 @@ namespace sogen
                 {
                     mapping.host_root = std::move(normalized_host);
                     mapping.read_only = read_only;
+
                     return;
                 }
             }
 
-            this->path_mappings_.push_back(
-                {.guest_root = std::move(normalized_guest), .host_root = std::move(normalized_host), .read_only = read_only});
+            this->path_mappings_.push_back({
+                .guest_root = std::move(normalized_guest),
+                .host_root = std::move(normalized_host),
+                .read_only = read_only,
+            });
         }
 
         bool is_read_only_guest_path(const std::string_view guest_path) const
         {
             const auto normalized_guest = normalize_guest_path_string(guest_path);
+
             if (const auto* mapping = this->find_mapping(normalized_guest))
             {
                 return mapping->read_only;
@@ -234,18 +266,22 @@ namespace sogen
         {
             std::vector<std::string> components{};
             std::string path{};
+
             path.reserve(guest_path.size() + 1);
+
             for (const char ch : guest_path)
             {
                 path.push_back(ch == '\\' ? '/' : ch);
             }
 
             size_t offset = 0;
+
             while (offset <= path.size())
             {
                 const auto next = path.find('/', offset);
                 const auto end = next == std::string::npos ? path.size() : next;
                 const auto component = std::string_view{path}.substr(offset, end - offset);
+
                 if (component == "..")
                 {
                     if (!components.empty())
@@ -262,16 +298,19 @@ namespace sogen
                 {
                     break;
                 }
+
                 offset = next + 1;
             }
 
             std::string normalized{"/"};
+
             for (const auto& component : components)
             {
                 if (normalized.size() > 1)
                 {
                     normalized.push_back('/');
                 }
+
                 normalized += component;
             }
 
@@ -286,11 +325,14 @@ namespace sogen
             }
 
             auto absolute = normalize_guest_path_string(cwd);
+
             if (absolute != "/")
             {
                 absolute.push_back('/');
             }
+
             absolute.append(guest_path);
+
             return normalize_guest_path_string(absolute);
         }
 
@@ -316,6 +358,7 @@ namespace sogen
         {
             const path_mapping* best{};
             size_t best_depth{};
+
             for (const auto& mapping : this->path_mappings_)
             {
                 if (!is_within(normalized_guest, mapping.guest_root))
@@ -323,7 +366,10 @@ namespace sogen
                     continue;
                 }
 
-                const auto depth = static_cast<size_t>(std::distance(mapping.guest_root.begin(), mapping.guest_root.end()));
+                const auto depth = static_cast<size_t>(
+                    std::distance(mapping.guest_root.begin(), mapping.guest_root.end())
+                );
+
                 if (!best || depth > best_depth)
                 {
                     best = &mapping;
@@ -337,22 +383,26 @@ namespace sogen
         std::optional<std::filesystem::path> translate_mapped_path(const std::filesystem::path& normalized_guest) const
         {
             const auto* mapping = this->find_mapping(normalized_guest);
+
             if (!mapping)
             {
                 return std::nullopt;
             }
 
             auto relative = normalized_guest.lexically_relative(mapping->guest_root);
+
             if (relative == ".")
             {
                 relative.clear();
             }
+
             if (!relative.empty() && *relative.begin() == "..")
             {
                 return std::nullopt;
             }
 
             auto host_path = (mapping->host_root / relative).lexically_normal();
+
             if (!is_within(host_path, mapping->host_root))
             {
                 return std::nullopt;
@@ -368,6 +418,7 @@ namespace sogen
 
             auto path_it = normalized_path.begin();
             auto prefix_it = normalized_prefix.begin();
+
             for (; prefix_it != normalized_prefix.end(); ++prefix_it, ++path_it)
             {
                 if (path_it == normalized_path.end() || *path_it != *prefix_it)

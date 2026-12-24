@@ -28,9 +28,11 @@ class CoverCache {
   Future<File?> cover(Uri url) {
     final name = sha256.convert(url.toString().codeUnits).toString();
     final file = File(p.join(_directory.path, name));
+
     if (file.existsSync()) {
       return Future.value(file);
     }
+
     return _pending[name] ??= _download(url, file).whenComplete(() {
       _pending.remove(name);
     });
@@ -39,13 +41,16 @@ class CoverCache {
   Future<File?> _download(Uri url, File file) async {
     try {
       final response = await _client.send(http.Request('GET', url)).timeout(_timeout);
+
       if (response.statusCode != HttpStatus.ok) {
         return null;
       }
 
       final bytes = BytesBuilder(copy: false);
+
       await for (final chunk in response.stream.timeout(_timeout)) {
         bytes.add(chunk);
+
         if (bytes.length > _maxCoverBytes) {
           return null;
         }
@@ -56,6 +61,7 @@ class CoverCache {
       await temporary.writeAsBytes(bytes.takeBytes(), flush: true);
       await temporary.rename(file.path);
       await _evict();
+
       return file;
     } on IOException {
       return null;
@@ -73,10 +79,12 @@ class CoverCache {
     ]..sort((a, b) => a.$2.modified.compareTo(b.$2.modified));
 
     var total = covers.fold(0, (sum, cover) => sum + cover.$2.size);
+
     for (final (file, stat) in covers) {
       if (total <= maxBytes) {
         break;
       }
+
       total -= stat.size;
       await file.delete();
     }

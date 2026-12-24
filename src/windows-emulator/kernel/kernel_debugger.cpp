@@ -86,9 +86,11 @@ namespace sogen
             static constexpr uint32_t thread_size = 0x798;
             static constexpr uint32_t call_stack = 0x102F8;
             static constexpr uint32_t call_stack_limit = 0x7FFF;
+
             // An entry of the list of drivers: the offset of the driver's name, then its KLDR_DATA_TABLE_ENTRY.
             static constexpr uint32_t driver_entry_size = 0x90;
             static constexpr uint32_t driver_entry_copied = 0x80;
+
             // The code around the instruction pointer, with the TRIAGE_DATA_BLOCK that describes it.
             static constexpr uint32_t code_region_size = 0x1010;
             static constexpr uint32_t data_block_header_size = 0x10;
@@ -98,6 +100,7 @@ namespace sogen
             static constexpr uint32_t field_call_stack = 0x20;
             static constexpr uint32_t field_driver_list = 0x40;
             static constexpr uint32_t field_data_blocks = 0x800;
+
             // TRIAGE_DUMP64.TriageOptions: a part did not fit.
             static constexpr uint32_t option_truncated = 0x100;
 
@@ -125,6 +128,7 @@ namespace sogen
             {
                 T value{};
                 std::memcpy(&value, this->bytes.data() + offset, sizeof(value));
+
                 return value;
             }
         };
@@ -146,7 +150,9 @@ namespace sogen
             {
                 return true;
             }
+
             size = offset < triage_dump::validity_tag_position ? triage_dump::validity_tag_position - offset : 0;
+
             return false;
         }
 
@@ -154,20 +160,24 @@ namespace sogen
         {
             // splitmix64
             state += 0x9E3779B97F4A7C15ULL;
+
             auto value = state;
             value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ULL;
             value = (value ^ (value >> 27)) * 0x94D049BB133111EBULL;
+
             return value ^ (value >> 31);
         }
 
         uint64_t swap_bytes(uint64_t value)
         {
             uint64_t result = 0;
+
             for (int i = 0; i < 8; ++i)
             {
                 result = (result << 8) | (value & 0xFF);
                 value >>= 8;
             }
+
             return result;
         }
 
@@ -190,16 +200,21 @@ namespace sogen
             const auto entry = this->exports_by_name.find(name);
             return entry == this->exports_by_name.end() ? uint64_t{0} : entry->second;
         };
+
         const auto module_list = exported("PsLoadedModuleList");
+
         const auto names_kernel = [&](const uint64_t candidate) {
-            return module_list && this->read<uint64_t>(candidate + block_layout::ps_loaded_module_list) == module_list &&
-                   this->read<uint64_t>(candidate + block_layout::mm_highest_user_address) == exported("MmHighestUserAddress") &&
-                   this->read<uint64_t>(candidate + block_layout::mm_system_range_start) == exported("MmSystemRangeStart");
+            return module_list && this->read<uint64_t>(candidate + block_layout::ps_loaded_module_list) == module_list
+                && this->read<uint64_t>(candidate + block_layout::mm_highest_user_address)
+                == exported("MmHighestUserAddress")
+                && this->read<uint64_t>(candidate + block_layout::mm_system_range_start)
+                == exported("MmSystemRangeStart");
         };
 
         // The real kernel's block is where its symbols put it. Without them it is the one in its data that names the
         // kernel's exported variables, as the block of every Windows does.
         this->debugger_data = 0;
+
         if (this->real_kernel)
         {
             if (const auto symbol = this->kernel_symbol("KdDebuggerDataBlock"); symbol && names_kernel(*symbol))
@@ -209,6 +224,7 @@ namespace sogen
 
             constexpr auto field = block_layout::ps_loaded_module_list / sizeof(uint64_t);
             constexpr auto block_words = block_layout::size / sizeof(uint64_t);
+
             for (const auto& [start, size] : this->real_kernel->data)
             {
                 if (this->debugger_data)
@@ -218,9 +234,11 @@ namespace sogen
 
                 std::vector<uint64_t> words(size / sizeof(uint64_t));
                 this->win_emu.memory.read_memory(start, words.data(), words.size() * sizeof(uint64_t));
+
                 for (size_t i = field; i + block_words - field <= words.size(); ++i)
                 {
                     const auto candidate = start + (i - field) * sizeof(uint64_t);
+
                     if (words[i] == module_list && names_kernel(candidate))
                     {
                         this->debugger_data = candidate;
@@ -229,7 +247,10 @@ namespace sogen
                 }
             }
 
-            const auto variable = [&](const std::string_view name) { return this->kernel_symbol(name).value_or(0); };
+            const auto variable = [&](const std::string_view name) {
+                return this->kernel_symbol(name).value_or(0);
+            };
+
             this->debugger_data_encoded = variable("KdpDataBlockEncoded");
             this->wait_never = variable("KiWaitNever");
             this->wait_always = variable("KiWaitAlways");
@@ -248,10 +269,12 @@ namespace sogen
         // The emulator's own kernel: a block whose fields name the emulator's variables, laid out as the block of
         // Windows 11 24H2.
         const auto block = this->allocate(block_layout::size);
+
         for (const auto& [offset, value] : kernel::debugger_data_layout_values)
         {
             this->write<uint64_t>(block + offset, value);
         }
+
         this->write<uint16_t>(block + block_layout::paging, block_layout::four_level_paging);
         this->write<uint64_t>(block + block_layout::mm_page_size, 0x1000);
         this->write<uint64_t>(block + block_layout::pte_base, block_layout::default_pte_base);
@@ -262,15 +285,23 @@ namespace sogen
 
         // PsActiveProcessHead. Whoever walks the list takes the head for a process as well and reads around it, so it
         // has memory on both sides.
-        this->write<uint64_t>(block + block_layout::ps_active_process_head,
-                              this->allocate(kernel::eprocess_layout::size) + kernel::eprocess_layout::active_process_links);
+        this->write<uint64_t>(
+            block + block_layout::ps_active_process_head,
+            this->allocate(kernel::eprocess_layout::size) + kernel::eprocess_layout::active_process_links
+        );
+
         this->write<uint64_t>(block + block_layout::psp_cid_table, this->allocate(sizeof(uint64_t)));
-        this->write<uint64_t>(block + block_layout::ki_processor_block,
-                              this->allocate(std::max<size_t>(64, this->win_emu.processor_count()) * sizeof(uint64_t)));
+
+        this->write<uint64_t>(
+            block + block_layout::ki_processor_block,
+            this->allocate(std::max<size_t>(64, this->win_emu.processor_count()) * sizeof(uint64_t))
+        );
+
         this->write<uint64_t>(block + block_layout::ke_time_increment, this->allocate(sizeof(uint32_t)));
         this->write<uint64_t>(block + block_layout::cm_nt_csd_version, this->allocate(sizeof(uint32_t)));
         this->write<uint64_t>(block + block_layout::mm_physical_memory_block, this->allocate(sizeof(uint64_t)));
         this->write<uint64_t>(block + block_layout::mm_pfn_database, this->allocate(sizeof(uint64_t)));
+
         this->debugger_data = block;
     }
 
@@ -278,7 +309,9 @@ namespace sogen
     {
         const auto block = this->copy_debugger_data();
         uint64_t value{};
+
         std::memcpy(&value, block.data() + offset, sizeof(value));
+
         return value;
     }
 
@@ -301,17 +334,22 @@ namespace sogen
         {
             for (size_t i = 0; i < this->processor_blocks.size(); ++i)
             {
-                this->write<uint64_t>(processors + i * sizeof(uint64_t), this->processor_blocks[i] + kernel::kpcr_layout::prcb);
+                this->write<uint64_t>(
+                    processors + i * sizeof(uint64_t), this->processor_blocks[i] + kernel::kpcr_layout::prcb
+                );
             }
         }
+
         if (const auto increment = this->debugger_data_field(block_layout::ke_time_increment))
         {
             this->write<uint32_t>(increment, kernel::time_increment);
         }
+
         if (this->pte_base)
         {
             this->write<uint64_t>(block + block_layout::pte_base, this->pte_base);
         }
+
         if (const auto pfn_variable = this->debugger_data_field(block_layout::mm_pfn_database))
         {
             this->write<uint64_t>(pfn_variable, this->pfn_database);
@@ -323,11 +361,13 @@ namespace sogen
             const auto descriptor = this->allocate(16 + physical_memory::runs.size() * 16);
             this->write<uint32_t>(descriptor, static_cast<uint32_t>(physical_memory::runs.size()));
             this->write<uint64_t>(descriptor + 8, physical_memory::page_count);
+
             for (size_t i = 0; i < physical_memory::runs.size(); ++i)
             {
                 this->write<uint64_t>(descriptor + 16 + i * 16, physical_memory::runs[i].base_page);
                 this->write<uint64_t>(descriptor + 24 + i * 16, physical_memory::runs[i].page_count);
             }
+
             this->write<uint64_t>(descriptor_variable, descriptor);
         }
 
@@ -341,8 +381,10 @@ namespace sogen
         uint64_t state = this->win_emu.machine_seed() ^ 0x4B6457616974ULL;
         const auto never = mix(state);
         const auto always = mix(state);
+
         this->write<uint64_t>(this->wait_never, never);
         this->write<uint64_t>(this->wait_always, always);
+
         if (this->booted_without_debugger)
         {
             this->write<uint8_t>(this->booted_without_debugger, 1);
@@ -350,10 +392,12 @@ namespace sogen
 
         std::array<uint64_t, block_layout::size / sizeof(uint64_t)> words{};
         this->win_emu.memory.read_memory(block, words.data(), sizeof(words));
+
         for (auto& word : words)
         {
             word = encode_qword(word, never, always, this->debugger_data_encoded);
         }
+
         this->win_emu.memory.write_memory(block, words.data(), sizeof(words));
         this->write<uint8_t>(this->debugger_data_encoded, 1);
     }
@@ -361,12 +405,14 @@ namespace sogen
     std::vector<std::byte> driver_manager::impl::copy_debugger_data() const
     {
         std::vector<std::byte> block(block_layout::size);
+
         if (!this->debugger_data)
         {
             return block;
         }
 
         this->win_emu.memory.read_memory(this->debugger_data, block.data(), block.size());
+
         if (!this->debugger_data_encoded || !this->read<uint8_t>(this->debugger_data_encoded))
         {
             return block;
@@ -374,6 +420,7 @@ namespace sogen
 
         const auto never = this->read<uint64_t>(this->wait_never);
         const auto always = this->read<uint64_t>(this->wait_always);
+
         for (size_t offset = 0; offset < block.size(); offset += sizeof(uint64_t))
         {
             uint64_t word{};
@@ -381,6 +428,7 @@ namespace sogen
             word = decode_qword(word, never, always, this->debugger_data_encoded);
             std::memcpy(block.data() + offset, &word, sizeof(word));
         }
+
         return block;
     }
 
@@ -389,9 +437,15 @@ namespace sogen
         return this->translate(this->current_directory(), address).has_value();
     }
 
-    uint32_t driver_manager::impl::capture_thread_state(vcpu_context& vcpu, const uint64_t context, uint64_t thread, const uint32_t code,
-                                                        const std::array<uint64_t, 4>& parameters, const uint64_t buffer,
-                                                        const uint8_t irql)
+    uint32_t driver_manager::impl::capture_thread_state(
+        vcpu_context& vcpu,
+        const uint64_t context,
+        uint64_t thread,
+        const uint32_t code,
+        const std::array<uint64_t, 4>& parameters,
+        const uint64_t buffer,
+        const uint8_t irql
+    )
     {
         using dump = triage_dump;
         using ethread = kernel::ethread_layout;
@@ -403,15 +457,16 @@ namespace sogen
         }
 
         // No dump is written while crash dumps are off, or encrypted with a key that is not ready.
-        if ((this->force_dump_disabled && this->read<uint8_t>(this->force_dump_disabled)) ||
-            (this->allow_crash_dump && !this->read<uint8_t>(this->allow_crash_dump)) ||
-            (this->secure_dump_context && this->read<uint8_t>(this->secure_dump_context + 4) &&
-             this->read<uint32_t>(this->secure_dump_context) != 2))
+        if ((this->force_dump_disabled && this->read<uint8_t>(this->force_dump_disabled))
+            || (this->allow_crash_dump && !this->read<uint8_t>(this->allow_crash_dump))
+            || (this->secure_dump_context && this->read<uint8_t>(this->secure_dump_context + 4)
+                && this->read<uint32_t>(this->secure_dump_context) != 2))
         {
             return 0;
         }
 
         const auto current_thread = this->thread_object(vcpu.thread().id);
+
         if (!thread)
         {
             thread = current_thread;
@@ -421,9 +476,13 @@ namespace sogen
             const auto entry = this->exports_by_name.find(name);
             return entry == this->exports_by_name.end() ? uint64_t{0} : entry->second;
         };
-        const auto shared = [&](const uint64_t offset) { return kernel::kuser_shared_data + offset; };
+
+        const auto shared = [&](const uint64_t offset) {
+            return kernel::kuser_shared_data + offset;
+        };
 
         dump_image image{};
+
         const auto copy_in = [&](const uint64_t offset, const uint64_t address, const size_t size) {
             this->win_emu.memory.read_memory(address, image.bytes.data() + offset, size);
         };
@@ -433,16 +492,24 @@ namespace sogen
         {
             image.put(offset, dump::signature);
         }
+
         image.put(dump::valid_dump_field, dump::valid_dump);
 
         const auto build_number = exported("NtBuildNumber");
-        const auto build =
-            build_number ? this->read<uint32_t>(build_number) : uint32_t{0xF0000000} | this->win_emu.version.get_windows_build_number();
+
+        const auto build = build_number ? this->read<uint32_t>(build_number)
+                                        : uint32_t{0xF0000000} | this->win_emu.version.get_windows_build_number();
+
         image.put<uint32_t>(dump::major_version, build >> 28);
         image.put<uint32_t>(dump::minor_version, build & 0xFFFF);
+
         const auto process = this->read<uint64_t>(thread + ethread::apc_state_process);
-        image.put<uint64_t>(dump::directory_table_base,
-                            this->read<uint64_t>(process + kernel::eprocess_layout::directory_table_base) & ~uint64_t{0xFFF});
+
+        image.put<uint64_t>(
+            dump::directory_table_base,
+            this->read<uint64_t>(process + kernel::eprocess_layout::directory_table_base) & ~uint64_t{0xFFF}
+        );
+
         const auto pfn_variable = this->debugger_data_field(block_layout::mm_pfn_database);
         image.put<uint64_t>(dump::pfn_database, pfn_variable ? this->read<uint64_t>(pfn_variable) : 0);
         image.put<uint64_t>(dump::loaded_module_list, exported("PsLoadedModuleList"));
@@ -450,16 +517,20 @@ namespace sogen
         image.put<uint32_t>(dump::machine_image_type, dump::machine_amd64);
         image.put<uint32_t>(dump::number_processors, static_cast<uint32_t>(this->win_emu.processor_count()));
         image.put<uint32_t>(dump::bug_check_code, code);
+
         for (size_t i = 0; i < parameters.size(); ++i)
         {
             image.put<uint64_t>(dump::bug_check_parameters + i * sizeof(uint64_t), parameters[i]);
         }
+
         image.put<uint64_t>(dump::debugger_data_block, this->debugger_data);
 
         // The context the caller hands over, and a breakpoint at its instruction pointer as the exception.
         copy_in(dump::context_record, context, dump::context_size);
+
         const auto rip = image.get<uint64_t>(dump::context_record + context_rip);
         const auto rsp = image.get<uint64_t>(dump::context_record + context_rsp);
+
         image.put<uint32_t>(dump::exception_record, dump::breakpoint);
         image.put<uint32_t>(dump::exception_flags, dump::exception_noncontinuable);
         image.put<uint64_t>(dump::exception_chain, 0);
@@ -487,7 +558,12 @@ namespace sogen
         image.put<uint32_t>(dump::debugger_data_size, static_cast<uint32_t>(block_layout::size));
 
         // The control block of the processor the caller is on, and the thread with its process.
-        copy_in(dump::prcb, this->processor_block(vcpu.thread().current_processor) + kernel::kpcr_layout::prcb, dump::prcb_size);
+        copy_in(
+            dump::prcb,
+            this->processor_block(vcpu.thread().current_processor) + kernel::kpcr_layout::prcb,
+            dump::prcb_size
+        );
+
         image.put<uint32_t>(dump::prcb_offset, dump::prcb);
         copy_in(dump::process, process, dump::process_size);
         image.put<uint32_t>(dump::process_offset, dump::process);
@@ -499,14 +575,19 @@ namespace sogen
         uint32_t end = dump::call_stack;
 
         // The calling thread's kernel stack from the context's stack pointer up, while it is in memory.
-        if (thread == current_thread && (this->read<uint32_t>(thread + ethread::thread_flags) & ethread::thread_flag_kernel_stack_resident))
+        if (thread == current_thread
+            && (this->read<uint32_t>(thread + ethread::thread_flags) & ethread::thread_flag_kernel_stack_resident))
         {
             const auto limit = this->read<uint64_t>(thread + ethread::stack_limit);
             const auto base = this->read<uint64_t>(thread + ethread::stack_base);
             const auto start = rsp >= limit && rsp < base ? rsp : limit;
-            const auto size = static_cast<uint32_t>(std::min<uint64_t>(base > start ? base - start : 0, dump::call_stack_limit));
+
+            const auto size = static_cast<uint32_t>(
+                std::min<uint64_t>(base > start ? base - start : 0, dump::call_stack_limit)
+            );
 
             uint32_t valid = 0;
+
             while (valid < size && this->is_address_valid(start + valid))
             {
                 valid = static_cast<uint32_t>(std::min<uint64_t>(size, ((start + valid) | 0xFFF) + 1 - start));
@@ -518,10 +599,13 @@ namespace sogen
                 {
                     options |= dump::option_truncated;
                 }
+
                 fields |= dump::field_call_stack;
+
                 image.put<uint32_t>(dump::call_stack_offset, end);
                 image.put<uint32_t>(dump::call_stack_size, valid);
                 image.put<uint64_t>(dump::top_of_stack, start);
+
                 copy_in(end, start, valid);
                 end += valid;
             }
@@ -540,13 +624,19 @@ namespace sogen
             std::vector<listed_driver> listed{};
             uint32_t names_size = 0;
             const auto head = exported("PsLoadedModuleList");
-            for (auto entry = head ? this->read<uint64_t>(head) : 0; entry && entry != head; entry = this->read<uint64_t>(entry))
+
+            for (auto entry = head ? this->read<uint64_t>(head) : 0; entry && entry != head;
+                 entry = this->read<uint64_t>(entry))
             {
-                const auto& added = listed.emplace_back(listed_driver{
-                    .entry = entry,
-                    .name_length = this->read<uint16_t>(entry + kldr::base_dll_name),
-                    .name = this->read<uint64_t>(entry + kldr::base_dll_name + kernel::unicode_string_layout::buffer),
-                });
+                const auto& added = listed.emplace_back(
+                    listed_driver{
+                        .entry = entry,
+                        .name_length = this->read<uint16_t>(entry + kldr::base_dll_name),
+                        .name =
+                            this->read<uint64_t>(entry + kldr::base_dll_name + kernel::unicode_string_layout::buffer),
+                    }
+                );
+
                 names_size += 9 + added.name_length;
             }
 
@@ -554,13 +644,16 @@ namespace sogen
             auto list_size = static_cast<uint32_t>(listed.size()) * dump::driver_entry_size;
             const auto pool_start = list_start + list_size;
             auto pool_size = align8(names_size + static_cast<uint32_t>(listed.size()) * 6);
+
             if (list_size && fits_in_dump(list_start, list_size) && pool_size && fits_in_dump(pool_start, pool_size))
             {
                 auto name_offset = pool_start;
+
                 for (size_t i = 0; i < listed.size(); ++i)
                 {
                     const auto& driver = listed[i];
                     const auto characters = static_cast<uint32_t>(driver.name_length / 2);
+
                     image.put<uint32_t>(name_offset, characters);
                     copy_in(name_offset + 4, driver.name, driver.name_length);
                     image.put<uint16_t>(name_offset + 4 + characters * 2, 0);
@@ -569,18 +662,28 @@ namespace sogen
                     const auto entry_offset = list_start + static_cast<uint32_t>(i) * dump::driver_entry_size;
                     image.put<uint32_t>(entry_offset, name_offset);
                     copy_in(entry_offset + 8, driver.entry, dump::driver_entry_copied);
+
                     image.put<uint64_t>(entry_offset + 0x88, this->read<uint64_t>(driver.entry + 0x80));
-                    image.put<uint32_t>(entry_offset + 0x88, this->read<uint32_t>(driver.entry + kldr::time_date_stamp));
-                    image.put<uint32_t>(entry_offset + 8 + kldr::size_of_image,
-                                        this->read<uint32_t>(driver.entry + kldr::size_of_image_not_rounded));
+
+                    image.put<uint32_t>(
+                        entry_offset + 0x88, this->read<uint32_t>(driver.entry + kldr::time_date_stamp)
+                    );
+
+                    image.put<uint32_t>(
+                        entry_offset + 8 + kldr::size_of_image,
+                        this->read<uint32_t>(driver.entry + kldr::size_of_image_not_rounded)
+                    );
+
                     name_offset = align8(name_offset + 4 + (characters + 1) * 2);
                 }
 
                 fields |= dump::field_driver_list;
+
                 image.put<uint32_t>(dump::driver_list_offset, list_start);
                 image.put<uint32_t>(dump::driver_count, static_cast<uint32_t>(listed.size()));
                 image.put<uint32_t>(dump::string_pool_offset, pool_start);
                 image.put<uint32_t>(dump::string_pool_size, pool_size);
+
                 end = pool_start + pool_size;
             }
             else
@@ -592,17 +695,22 @@ namespace sogen
             // section the module discarded after it started, or a module without headers, gives none.
             const auto region_offset = align8(end);
             auto region_size = dump::code_region_size;
+
             fits_in_dump(region_offset, region_size);
+
             std::optional<std::pair<uint64_t, uint64_t>> section{};
             bool refused = false;
+
             for (const auto& driver : listed)
             {
                 const auto base = this->read<uint64_t>(driver.entry + kldr::dll_base);
                 const auto image_size = this->read<uint32_t>(driver.entry + kldr::size_of_image_not_rounded);
+
                 if (rip < base || rip >= base + image_size)
                 {
                     continue;
                 }
+
                 if (this->read<uint16_t>(base) != 0x5A4D)
                 {
                     refused = true;
@@ -612,11 +720,13 @@ namespace sogen
                 const auto nt_headers = base + this->read<uint32_t>(base + 0x3C);
                 const auto count = this->read<uint16_t>(nt_headers + 6);
                 const auto first = nt_headers + 0x18 + this->read<uint16_t>(nt_headers + 0x14);
+
                 for (uint16_t i = 0; i < count && !refused; ++i)
                 {
                     const auto header = first + uint64_t{i} * 40;
                     const auto start = base + this->read<uint32_t>(header + 12);
                     const auto stop = start + this->read<uint32_t>(header + 8);
+
                     if (rip >= start && rip < stop)
                     {
                         refused = (this->read<uint32_t>(header + 36) & section_discardable) != 0;
@@ -624,6 +734,7 @@ namespace sogen
                         break;
                     }
                 }
+
                 if (refused)
                 {
                     break;
@@ -634,6 +745,7 @@ namespace sogen
             {
                 auto size = uint64_t{region_size - dump::data_block_header_size};
                 const auto start = std::max(rip - size / 2 + 1, section->first);
+
                 if (start + size > section->second)
                 {
                     size = section->second - start;
@@ -642,12 +754,15 @@ namespace sogen
                 if (size)
                 {
                     const auto data_offset = align8(region_offset + dump::data_block_header_size);
+
                     fields |= dump::field_data_blocks;
+
                     image.put<uint32_t>(dump::data_blocks_offset, region_offset);
                     image.put<uint32_t>(dump::data_blocks_count, 1);
                     image.put<uint64_t>(region_offset, start);
                     image.put<uint32_t>(region_offset + 8, data_offset);
                     image.put<uint32_t>(region_offset + 12, static_cast<uint32_t>(size));
+
                     copy_in(data_offset, start, static_cast<size_t>(size));
                 }
             }
@@ -657,7 +772,9 @@ namespace sogen
         image.put<uint32_t>(dump::triage_options, options);
         image.put<uint32_t>(dump::valid_offset_field, dump::validity_tag_position);
         image.put<uint32_t>(dump::validity_tag_position, dump::validity_tag);
+
         this->win_emu.memory.write_memory(buffer, image.bytes.data(), image.bytes.size());
+
         return dump::size;
     }
 }

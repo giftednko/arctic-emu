@@ -12,17 +12,27 @@ namespace sogen
         constexpr auto version_key_path = R"(\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion)";
 
         const auto version_key = registry.get_key({version_key_path});
+
         if (!version_key)
         {
             throw std::runtime_error("Failed to get CurrentVersion registry key");
         }
 
-        const std::array<std::string_view, 6> required_names{"SystemRoot", "CurrentBuildNumber",        "CurrentBuild",
-                                                             "UBR",        "CurrentMajorVersionNumber", "CurrentMinorVersionNumber"};
+        const std::array<std::string_view, 6> required_names{
+            "SystemRoot",
+            "CurrentBuildNumber",
+            "CurrentBuild",
+            "UBR",
+            "CurrentMajorVersionNumber",
+            "CurrentMinorVersionNumber",
+        };
+
         std::optional<uint32_t> profile_build{};
+
         for (size_t i = 0;; ++i)
         {
             std::optional<registry_value> value;
+
             if (registry.profile_mode())
             {
                 if (i < required_names.size())
@@ -34,42 +44,54 @@ namespace sogen
             {
                 value = registry.get_value(*version_key, i);
             }
+
             if (!value)
             {
                 if (registry.profile_mode() && i < required_names.size())
                 {
                     throw std::runtime_error("Registry profile is missing a required version value");
                 }
+
                 break;
             }
-            if (registry.profile_mode() && ((i < 3 && (!value->is_string() || value->data.empty() || value->data.size() % 2)) ||
-                                            (i >= 3 && (!value->is_dword() || value->data.size() != 4))))
+
+            if (registry.profile_mode()
+                && ((i < 3 && (!value->is_string() || value->data.empty() || value->data.size() % 2))
+                    || (i >= 3 && (!value->is_dword() || value->data.size() != 4))))
             {
                 throw std::runtime_error("Registry profile version value type/layout mismatch");
             }
+
             const auto name = registry.profile_mode() ? required_names[i] : value->name;
+
             if (registry.profile_mode() && (i == 1 || i == 2))
             {
                 const auto text = value->as_string().value_or(u"");
                 uint64_t number = 0;
+
                 if (text.empty())
                 {
                     throw std::runtime_error("Empty captured Windows build");
                 }
+
                 for (const auto ch : text)
                 {
                     if (ch < u'0' || ch > u'9' || number > (UINT32_MAX - (ch - u'0')) / 10)
                     {
                         throw std::runtime_error("Malformed captured Windows build");
                     }
+
                     number = number * 10 + (ch - u'0');
                 }
+
                 if (!number || (profile_build && *profile_build != number))
                 {
                     throw std::runtime_error("Conflicting captured Windows build values");
                 }
+
                 profile_build = static_cast<uint32_t>(number);
             }
+
             if (name == "SystemRoot" && value->is_string())
             {
                 info_.system_root = windows_path{value->as_string().value_or(u"")};
@@ -115,6 +137,7 @@ namespace sogen
         {
             return info_.windows_build_number < build;
         }
+
         return ubr.has_value() && info_.windows_update_build_revision < *ubr;
     }
 
@@ -124,6 +147,7 @@ namespace sogen
         {
             return info_.windows_build_number < build;
         }
+
         return !ubr.has_value() || info_.windows_update_build_revision <= *ubr;
     }
 
@@ -133,6 +157,7 @@ namespace sogen
         {
             return info_.windows_build_number > build;
         }
+
         return !ubr.has_value() || info_.windows_update_build_revision >= *ubr;
     }
 
@@ -142,11 +167,16 @@ namespace sogen
         {
             return info_.windows_build_number > build;
         }
+
         return ubr.has_value() && info_.windows_update_build_revision > *ubr;
     }
 
-    bool windows_version_manager::is_build_within(uint32_t start_build, uint32_t end_build, std::optional<uint32_t> start_ubr,
-                                                  std::optional<uint32_t> end_ubr) const
+    bool windows_version_manager::is_build_within(
+        uint32_t start_build,
+        uint32_t end_build,
+        std::optional<uint32_t> start_ubr,
+        std::optional<uint32_t> end_ubr
+    ) const
     {
         return is_build_after_or_equal(start_build, start_ubr) && is_build_before(end_build, end_ubr);
     }

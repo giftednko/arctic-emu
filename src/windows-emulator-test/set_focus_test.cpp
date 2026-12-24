@@ -45,19 +45,31 @@ namespace sogen::test
                 interfaces.ui = std::make_unique<null_ui_backend>();
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
+
                 this->emu = std::make_unique<windows_emulator>(
                     create_x86_64_emulator_from_environment(),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    emulator_callbacks{}, std::move(interfaces));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
 
                 const auto base = this->emu->memory.allocate_memory(0x10000, memory_permission::read_write);
                 this->emu->process.base_allocator = emulator_allocator{this->emu->memory, base, 0x10000};
                 this->emu->process.user_handles.setup(false);
-                const auto thread =
-                    this->emu->process.threads.store(emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 8, true});
+
+                const auto thread = this->emu->process.threads.store(
+                    emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 8, true}
+                );
+
                 this->emu->vcpu(0).active_thread = this->emu->process.threads.get(thread);
+
                 const auto stack = this->emu->memory.allocate_memory(0x10000, memory_permission::read_write);
                 this->context().x64_cpu().reg(x86_register::rsp, stack + 0x10000);
+
                 const auto code = this->emu->memory.allocate_memory(0x1000, memory_permission::read_exec);
                 this->context().x64_cpu().reg(x86_register::rip, code);
 
@@ -69,7 +81,12 @@ namespace sogen::test
 
             syscall_context context()
             {
-                return {.win_emu = *this->emu, .emu = this->emu->vcpu(0).cpu, .vcpu = this->emu->vcpu(0), .proc = this->emu->process};
+                return {
+                    .win_emu = *this->emu,
+                    .emu = this->emu->vcpu(0).cpu,
+                    .vcpu = this->emu->vcpu(0),
+                    .proc = this->emu->process,
+                };
             }
 
             emulator_thread& thread()
@@ -87,7 +104,9 @@ namespace sogen::test
                 win.width = 50;
                 win.height = 50;
                 win.guest.access([&](USER_WINDOW& guest) { guest.hWnd = handle.bits; });
+
                 this->windows_by_guest[win.guest.value()] = win.handle;
+
                 return win.handle;
             }
 
@@ -107,16 +126,22 @@ namespace sogen::test
                 const auto rsp = this->context().x64_cpu().read_stack_pointer();
                 const auto callout = this->emu->memory.read_memory<user_callout_frame>(rsp);
                 const auto args = this->emu->memory.read_memory<dword_callback_args>(callout.buffer);
-                return {.window = this->windows_by_guest.at(args.pwnd), .message = args.msg, .other = static_cast<hwnd>(args.w_param)};
+
+                return {
+                    .window = this->windows_by_guest.at(args.pwnd),
+                    .message = args.msg,
+                    .other = static_cast<hwnd>(args.w_param),
+                };
             }
 
-            // Calls SetFocus and runs the callbacks it dispatches, as if each window procedure returned right away. A window
-            // procedure can change the focus itself: on_message runs while its message is being handled.
+            // Calls SetFocus and runs the callbacks it dispatches, as if each window procedure returned right away. A
+            // window procedure can change the focus itself: on_message runs while its message is being handled.
             hwnd set_focus(const hwnd target, const std::function<void(const focus_message&)>& on_message = {})
             {
                 auto call = this->context();
                 auto result = syscalls::handle_NtUserSetFocus(call, target);
                 bool callback_pending = call.run_callback;
+
                 while (callback_pending)
                 {
                     const auto message = this->dispatched_message();
@@ -124,6 +149,7 @@ namespace sogen::test
 
                     auto& callbacks = this->thread().callback_stack;
                     auto frame = std::move(callbacks.back());
+
                     callbacks.pop_back();
                     frame.restore_registers(this->emu->vcpu(0).cpu);
 
@@ -138,6 +164,7 @@ namespace sogen::test
                     result = syscalls::completion_NtUserSetFocus(completion, target);
                     callback_pending = completion.run_callback;
                 }
+
                 return result;
             }
 
@@ -158,8 +185,14 @@ namespace sogen::test
 
         EXPECT_EQ(this->first, this->set_focus(this->second));
         EXPECT_EQ(this->second, this->thread().focus_window);
-        EXPECT_EQ((std::vector<focus_message>{{this->first, WM_KILLFOCUS, this->second}, {this->second, WM_SETFOCUS, this->first}}),
-                  this->messages);
+
+        EXPECT_EQ(
+            (std::vector<focus_message>{
+                {this->first, WM_KILLFOCUS, this->second},
+                {this->second, WM_SETFOCUS, this->first},
+            }),
+            this->messages
+        );
     }
 
     TEST_F(SetFocusTest, FocusingTheFocusedWindowSendsNothing)
@@ -187,6 +220,7 @@ namespace sogen::test
         this->messages.clear();
 
         bool refocused = false;
+
         const auto result = this->set_focus(this->first, [&](const focus_message& message) {
             if (!refocused && message.message == WM_KILLFOCUS && message.window == this->second)
             {
@@ -197,10 +231,15 @@ namespace sogen::test
 
         EXPECT_EQ(this->second, result);
         EXPECT_EQ(this->third, this->thread().focus_window);
-        EXPECT_EQ((std::vector<focus_message>{{this->second, WM_KILLFOCUS, this->first},
-                                              {this->first, WM_KILLFOCUS, this->third},
-                                              {this->third, WM_SETFOCUS, this->first}}),
-                  this->messages);
+
+        EXPECT_EQ(
+            (std::vector<focus_message>{
+                {this->second, WM_KILLFOCUS, this->first},
+                {this->first, WM_KILLFOCUS, this->third},
+                {this->third, WM_SETFOCUS, this->first},
+            }),
+            this->messages
+        );
     }
 
     TEST_F(SetFocusTest, WindowsThatCannotTakeTheFocusLeaveItUnchanged)

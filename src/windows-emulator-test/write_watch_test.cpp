@@ -5,20 +5,59 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtAllocateVirtualMemory(const syscall_context& c, handle process_handle, emulator_object<uint64_t> base_address,
-                                            uint64_t zero_bits, emulator_object<uint64_t> bytes_to_allocate, uint32_t allocation_type,
-                                            uint32_t page_protection);
-    NTSTATUS handle_NtFreeVirtualMemory(const syscall_context& c, handle process_handle, emulator_object<uint64_t> base_address,
-                                        emulator_object<uint64_t> bytes_to_allocate, uint32_t free_type);
-    NTSTATUS handle_NtProtectVirtualMemory(const syscall_context& c, handle process_handle, emulator_object<uint64_t> base_address,
-                                           emulator_object<uint64_t> bytes_to_protect, uint32_t protection,
-                                           emulator_object<uint32_t> old_protection);
-    NTSTATUS handle_NtReadVirtualMemory(const syscall_context& c, handle process, emulator_pointer address, emulator_pointer buffer,
-                                        uint64_t size, emulator_object<uint64_t> transferred);
-    NTSTATUS handle_NtGetWriteWatch(const syscall_context& c, handle process_handle, ULONG flags, uint64_t base_address,
-                                    uint64_t region_size, uint64_t addresses, emulator_object<uint64_t> count,
-                                    emulator_object<ULONG> granularity);
-    NTSTATUS handle_NtResetWriteWatch(const syscall_context& c, handle process_handle, uint64_t base_address, uint64_t region_size);
+    NTSTATUS handle_NtAllocateVirtualMemory(
+        const syscall_context& c,
+        handle process_handle,
+        emulator_object<uint64_t> base_address,
+        uint64_t zero_bits,
+        emulator_object<uint64_t> bytes_to_allocate,
+        uint32_t allocation_type,
+        uint32_t page_protection
+    );
+
+    NTSTATUS handle_NtFreeVirtualMemory(
+        const syscall_context& c,
+        handle process_handle,
+        emulator_object<uint64_t> base_address,
+        emulator_object<uint64_t> bytes_to_allocate,
+        uint32_t free_type
+    );
+
+    NTSTATUS handle_NtProtectVirtualMemory(
+        const syscall_context& c,
+        handle process_handle,
+        emulator_object<uint64_t> base_address,
+        emulator_object<uint64_t> bytes_to_protect,
+        uint32_t protection,
+        emulator_object<uint32_t> old_protection
+    );
+
+    NTSTATUS handle_NtReadVirtualMemory(
+        const syscall_context& c,
+        handle process,
+        emulator_pointer address,
+        emulator_pointer buffer,
+        uint64_t size,
+        emulator_object<uint64_t> transferred
+    );
+
+    NTSTATUS handle_NtGetWriteWatch(
+        const syscall_context& c,
+        handle process_handle,
+        ULONG flags,
+        uint64_t base_address,
+        uint64_t region_size,
+        uint64_t addresses,
+        emulator_object<uint64_t> count,
+        emulator_object<ULONG> granularity
+    );
+
+    NTSTATUS handle_NtResetWriteWatch(
+        const syscall_context& c,
+        handle process_handle,
+        uint64_t base_address,
+        uint64_t region_size
+    );
 }
 
 namespace sogen::test
@@ -46,6 +85,7 @@ namespace sogen::test
             {
                 this->machine = std::make_unique<empty_machine>();
                 this->emu = &this->machine->emu;
+
                 // The arguments of the calls: two numbers at the start, the addresses of written pages after them.
                 this->storage = this->emu->memory.allocate_memory(page_size, memory_permission::read_write);
             }
@@ -57,7 +97,12 @@ namespace sogen::test
 
             static syscall_context context(windows_emulator& win_emu)
             {
-                return {.win_emu = win_emu, .emu = win_emu.vcpu(0).cpu, .vcpu = win_emu.vcpu(0), .proc = win_emu.process};
+                return {
+                    .win_emu = win_emu,
+                    .emu = win_emu.vcpu(0).cpu,
+                    .vcpu = win_emu.vcpu(0),
+                    .proc = win_emu.process,
+                };
             }
 
             syscall_context context()
@@ -69,19 +114,30 @@ namespace sogen::test
             {
                 const emulator_object<uint64_t> address{this->emu->memory, this->storage};
                 const emulator_object<uint64_t> bytes{this->emu->memory, this->storage + 8};
+
                 address.write(base);
                 bytes.write(size);
-                const auto status =
-                    syscalls::handle_NtAllocateVirtualMemory(this->context(), CURRENT_PROCESS, address, 0, bytes, type, protection);
+
+                const auto status = syscalls::handle_NtAllocateVirtualMemory(
+                    this->context(), CURRENT_PROCESS, address, 0, bytes, type, protection
+                );
+
                 base = address.read();
+
                 return status;
             }
 
             uint64_t watch(const uint32_t protection = PAGE_READWRITE)
             {
                 uint64_t base{};
-                EXPECT_EQ(STATUS_SUCCESS,
-                          this->allocate(base, region_pages * page_size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, protection));
+
+                EXPECT_EQ(
+                    STATUS_SUCCESS,
+                    this->allocate(
+                        base, region_pages * page_size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, protection
+                    )
+                );
+
                 return base;
             }
 
@@ -89,8 +145,10 @@ namespace sogen::test
             {
                 const emulator_object<uint64_t> address{this->emu->memory, this->storage};
                 const emulator_object<uint64_t> bytes{this->emu->memory, this->storage + 8};
+
                 address.write(base);
                 bytes.write(size);
+
                 return syscalls::handle_NtFreeVirtualMemory(this->context(), CURRENT_PROCESS, address, bytes, type);
             }
 
@@ -98,26 +156,46 @@ namespace sogen::test
             {
                 const emulator_object<uint64_t> address{this->emu->memory, this->storage};
                 const emulator_object<uint64_t> bytes{this->emu->memory, this->storage + 8};
+
                 address.write(base);
                 bytes.write(size);
-                return syscalls::handle_NtProtectVirtualMemory(this->context(), CURRENT_PROCESS, address, bytes, protection,
-                                                               {this->emu->memory, this->storage + 16});
+
+                return syscalls::handle_NtProtectVirtualMemory(
+                    this->context(),
+                    CURRENT_PROCESS,
+                    address,
+                    bytes,
+                    protection,
+                    {this->emu->memory, this->storage + 16}
+                );
             }
 
-            static written_pages written(windows_emulator& win_emu, const uint64_t storage, const uint64_t base, const uint64_t size,
-                                         const ULONG flags = 0, const uint64_t room = capacity, const handle process = CURRENT_PROCESS,
-                                         const uint64_t origin = 0)
+            static written_pages written(
+                windows_emulator& win_emu,
+                const uint64_t storage,
+                const uint64_t base,
+                const uint64_t size,
+                const ULONG flags = 0,
+                const uint64_t room = capacity,
+                const handle process = CURRENT_PROCESS,
+                const uint64_t origin = 0
+            )
             {
                 const emulator_object<uint64_t> count{win_emu.memory, storage};
                 const emulator_object<ULONG> granularity{win_emu.memory, storage + 8};
                 const auto addresses = storage + 0x100;
+
                 count.write(room);
                 granularity.write(0xDEAD);
 
                 written_pages result{};
-                result.status =
-                    syscalls::handle_NtGetWriteWatch(context(win_emu), process, flags, base, size, addresses, count, granularity);
+
+                result.status = syscalls::handle_NtGetWriteWatch(
+                    context(win_emu), process, flags, base, size, addresses, count, granularity
+                );
+
                 result.granularity = granularity.read();
+
                 if (result.status == STATUS_SUCCESS)
                 {
                     for (uint64_t i = 0; i < count.read(); ++i)
@@ -126,6 +204,7 @@ namespace sogen::test
                         result.pages.push_back((page - (origin ? origin : base)) / page_size);
                     }
                 }
+
                 return result;
             }
 
@@ -139,6 +218,7 @@ namespace sogen::test
                 const auto result = this->written(base, flags);
                 EXPECT_EQ(STATUS_SUCCESS, result.status);
                 EXPECT_EQ(page_size, result.granularity);
+
                 return result.pages;
             }
 
@@ -173,29 +253,52 @@ namespace sogen::test
         for (const auto protection : {PAGE_READWRITE, PAGE_READONLY, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS})
         {
             uint64_t base{};
-            EXPECT_EQ(STATUS_SUCCESS,
-                      this->allocate(base, region_pages * page_size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, protection));
+
+            EXPECT_EQ(
+                STATUS_SUCCESS,
+                this->allocate(base, region_pages * page_size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, protection)
+            );
+
             EXPECT_TRUE(this->emu->memory.is_write_watched(base, region_pages * page_size));
             EXPECT_EQ(STATUS_SUCCESS, this->free(base, 0, MEM_RELEASE));
         }
 
         uint64_t reserved{};
-        EXPECT_EQ(STATUS_SUCCESS, this->allocate(reserved, region_pages * page_size, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE));
+
+        EXPECT_EQ(
+            STATUS_SUCCESS,
+            this->allocate(reserved, region_pages * page_size, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE)
+        );
+
         EXPECT_TRUE(this->pages(reserved).empty());
         EXPECT_EQ(STATUS_SUCCESS, this->free(reserved, 0, MEM_RELEASE));
 
         // Not later, and not without a reservation of its own.
         const auto regions = this->emu->memory.get_reserved_regions().size();
         uint64_t base{};
-        EXPECT_EQ(STATUS_INVALID_PARAMETER, this->allocate(base, region_pages * page_size, MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE));
-        EXPECT_EQ(STATUS_INVALID_PARAMETER, this->allocate(base, region_pages * page_size, MEM_WRITE_WATCH, PAGE_READWRITE));
+
+        EXPECT_EQ(
+            STATUS_INVALID_PARAMETER,
+            this->allocate(base, region_pages * page_size, MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+        );
+
+        EXPECT_EQ(
+            STATUS_INVALID_PARAMETER, this->allocate(base, region_pages * page_size, MEM_WRITE_WATCH, PAGE_READWRITE)
+        );
+
         EXPECT_EQ(0u, base);
         EXPECT_EQ(regions, this->emu->memory.get_reserved_regions().size());
 
         uint64_t plain{};
         ASSERT_EQ(STATUS_SUCCESS, this->allocate(plain, region_pages * page_size, MEM_RESERVE, PAGE_READWRITE));
+
         auto inside = plain;
-        EXPECT_EQ(STATUS_INVALID_PARAMETER, this->allocate(inside, 4 * page_size, MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE));
+
+        EXPECT_EQ(
+            STATUS_INVALID_PARAMETER,
+            this->allocate(inside, 4 * page_size, MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+        );
+
         EXPECT_FALSE(this->emu->memory.is_write_watched(plain, page_size));
         EXPECT_EQ(STATUS_INVALID_PARAMETER_1, this->written(plain).status);
     }
@@ -213,7 +316,9 @@ namespace sogen::test
         this->write(base + 5 * page_size + 7);
         this->write(base + 2 * page_size);
         this->write(base + 2 * page_size + 9);
+
         EXPECT_EQ((page_list{2, 5}), this->pages(base));
+
         // Asking does not change the answer.
         EXPECT_EQ((page_list{2, 5}), this->pages(base));
 
@@ -223,17 +328,33 @@ namespace sogen::test
 
         // The copy a system call makes for the program, into pages 11 and 12.
         const emulator_object<uint64_t> transferred{this->emu->memory, this->storage + 0x80};
-        EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtReadVirtualMemory(this->context(), CURRENT_PROCESS, this->storage,
-                                                                       base + 12 * page_size - 8, 16, transferred));
+
+        EXPECT_EQ(
+            STATUS_SUCCESS,
+            syscalls::handle_NtReadVirtualMemory(
+                this->context(), CURRENT_PROCESS, this->storage, base + 12 * page_size - 8, 16, transferred
+            )
+        );
+
         EXPECT_EQ(16u, transferred.read());
         EXPECT_EQ((page_list{2, 5, 8, 9, 11, 12}), this->pages(base));
 
         // A call that fails before it copies anything writes nothing.
-        EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtResetWriteWatch(this->context(), CURRENT_PROCESS, base, region_pages * page_size));
+        EXPECT_EQ(
+            STATUS_SUCCESS,
+            syscalls::handle_NtResetWriteWatch(this->context(), CURRENT_PROCESS, base, region_pages * page_size)
+        );
+
         handle nothing{};
         nothing.bits = 0x1234;
-        EXPECT_EQ(STATUS_INVALID_HANDLE,
-                  syscalls::handle_NtReadVirtualMemory(this->context(), nothing, this->storage, base + page_size, 16, transferred));
+
+        EXPECT_EQ(
+            STATUS_INVALID_HANDLE,
+            syscalls::handle_NtReadVirtualMemory(
+                this->context(), nothing, this->storage, base + page_size, 16, transferred
+            )
+        );
+
         EXPECT_TRUE(this->pages(base).empty());
     }
 
@@ -245,6 +366,7 @@ namespace sogen::test
         }
 
         const auto base = this->watch();
+
         for (const auto page : page_list{0, 1, 2, 7})
         {
             this->write(base + page * page_size);
@@ -257,7 +379,10 @@ namespace sogen::test
         EXPECT_EQ((page_list{1, 2, 7}), this->pages(base));
 
         // A part of the region, with an address and a size inside pages.
-        result = written(*this->emu, this->storage, base + 2 * page_size + 5, 10, write_watch_reset, capacity, CURRENT_PROCESS, base);
+        result = written(
+            *this->emu, this->storage, base + 2 * page_size + 5, 10, write_watch_reset, capacity, CURRENT_PROCESS, base
+        );
+
         EXPECT_EQ(STATUS_SUCCESS, result.status);
         EXPECT_EQ((page_list{2}), result.pages);
         EXPECT_EQ((page_list{1, 7}), this->pages(base));
@@ -268,7 +393,12 @@ namespace sogen::test
         // A page that was reset is written by the next write to it.
         this->write(base + 7 * page_size + 100);
         EXPECT_EQ((page_list{7}), this->pages(base));
-        EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtResetWriteWatch(this->context(), CURRENT_PROCESS, base + 7 * page_size, page_size));
+
+        EXPECT_EQ(
+            STATUS_SUCCESS,
+            syscalls::handle_NtResetWriteWatch(this->context(), CURRENT_PROCESS, base + 7 * page_size, page_size)
+        );
+
         EXPECT_TRUE(this->pages(base).empty());
     }
 
@@ -281,9 +411,13 @@ namespace sogen::test
 
         const auto base = this->watch();
         const auto size = region_pages * page_size;
+
         this->write(base);
 
-        const auto query = [&](const uint64_t address, const uint64_t length, const ULONG flags = 0, const uint64_t room = capacity,
+        const auto query = [&](const uint64_t address,
+                               const uint64_t length,
+                               const ULONG flags = 0,
+                               const uint64_t room = capacity,
                                const handle process = CURRENT_PROCESS) {
             return written(*this->emu, this->storage, address, length, flags, room, process);
         };
@@ -302,25 +436,57 @@ namespace sogen::test
 
         handle nothing{};
         nothing.bits = 0x1234;
+
         EXPECT_EQ(STATUS_INVALID_HANDLE, query(base, page_size, 0, 4, nothing).status);
         EXPECT_EQ(STATUS_INVALID_HANDLE, syscalls::handle_NtResetWriteWatch(this->context(), nothing, base, page_size));
 
         // The pointers are probed before anything else is looked at.
         const emulator_object<uint64_t> count{this->emu->memory, this->storage};
         const emulator_object<ULONG> granularity{this->emu->memory, this->storage + 8};
-        count.write(4);
-        EXPECT_EQ(STATUS_ACCESS_VIOLATION, syscalls::handle_NtGetWriteWatch(this->context(), CURRENT_PROCESS, 0, base, page_size,
-                                                                            this->storage + 0x100, {this->emu->memory}, granularity));
-        EXPECT_EQ(STATUS_ACCESS_VIOLATION, syscalls::handle_NtGetWriteWatch(this->context(), CURRENT_PROCESS, 0, base, page_size,
-                                                                            this->storage + 0x100, count, {this->emu->memory}));
-        EXPECT_EQ(STATUS_ACCESS_VIOLATION,
-                  syscalls::handle_NtGetWriteWatch(this->context(), CURRENT_PROCESS, 0, base, page_size, 0, count, granularity));
 
-        EXPECT_EQ(STATUS_INVALID_PARAMETER_3, syscalls::handle_NtResetWriteWatch(this->context(), CURRENT_PROCESS, base, 0));
-        EXPECT_EQ(STATUS_INVALID_PARAMETER_1,
-                  syscalls::handle_NtResetWriteWatch(this->context(), CURRENT_PROCESS, base + 8 * page_size, size));
-        EXPECT_EQ(STATUS_INVALID_PARAMETER_1,
-                  syscalls::handle_NtResetWriteWatch(this->context(), CURRENT_PROCESS, this->storage, page_size));
+        count.write(4);
+
+        EXPECT_EQ(
+            STATUS_ACCESS_VIOLATION,
+            syscalls::handle_NtGetWriteWatch(
+                this->context(),
+                CURRENT_PROCESS,
+                0,
+                base,
+                page_size,
+                this->storage + 0x100,
+                {this->emu->memory},
+                granularity
+            )
+        );
+
+        EXPECT_EQ(
+            STATUS_ACCESS_VIOLATION,
+            syscalls::handle_NtGetWriteWatch(
+                this->context(), CURRENT_PROCESS, 0, base, page_size, this->storage + 0x100, count, {this->emu->memory}
+            )
+        );
+
+        EXPECT_EQ(
+            STATUS_ACCESS_VIOLATION,
+            syscalls::handle_NtGetWriteWatch(
+                this->context(), CURRENT_PROCESS, 0, base, page_size, 0, count, granularity
+            )
+        );
+
+        EXPECT_EQ(
+            STATUS_INVALID_PARAMETER_3, syscalls::handle_NtResetWriteWatch(this->context(), CURRENT_PROCESS, base, 0)
+        );
+
+        EXPECT_EQ(
+            STATUS_INVALID_PARAMETER_1,
+            syscalls::handle_NtResetWriteWatch(this->context(), CURRENT_PROCESS, base + 8 * page_size, size)
+        );
+
+        EXPECT_EQ(
+            STATUS_INVALID_PARAMETER_1,
+            syscalls::handle_NtResetWriteWatch(this->context(), CURRENT_PROCESS, this->storage, page_size)
+        );
 
         // None of them reset anything.
         EXPECT_EQ((page_list{0}), this->pages(base));
@@ -341,6 +507,7 @@ namespace sogen::test
         // The pages around the one whose protection changed are watched as before.
         this->write(base + 11 * page_size);
         this->write(base + 13 * page_size);
+
         EXPECT_EQ((page_list{11, 13}), this->pages(base));
 
         this->write(base + 14 * page_size);
@@ -351,6 +518,7 @@ namespace sogen::test
         auto page = base + 14 * page_size;
         EXPECT_EQ(STATUS_SUCCESS, this->allocate(page, page_size, MEM_COMMIT, PAGE_READWRITE));
         EXPECT_EQ((page_list{11, 13}), this->pages(base));
+
         this->write(base + 14 * page_size);
         EXPECT_EQ((page_list{11, 13, 14}), this->pages(base));
 
@@ -369,22 +537,44 @@ namespace sogen::test
         // A quarter of a gigabyte is one mapping, not one for each page: this would take minutes otherwise.
         constexpr uint64_t large_pages = 0x10000;
         uint64_t base{};
-        ASSERT_EQ(STATUS_SUCCESS,
-                  this->allocate(base, large_pages * page_size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE));
+
+        ASSERT_EQ(
+            STATUS_SUCCESS,
+            this->allocate(base, large_pages * page_size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+        );
 
         for (uint64_t page = 0; page < large_pages; page += 0x100)
         {
             this->write(base + page * page_size);
         }
 
-        const auto addresses = this->emu->memory.allocate_memory(0x200 * sizeof(uint64_t), memory_permission::read_write);
+        const auto addresses = this->emu->memory.allocate_memory(
+            0x200 * sizeof(uint64_t), memory_permission::read_write
+        );
+
         const emulator_object<uint64_t> count{this->emu->memory, this->storage};
         count.write(0x200);
-        EXPECT_EQ(STATUS_SUCCESS,
-                  syscalls::handle_NtGetWriteWatch(this->context(), CURRENT_PROCESS, write_watch_reset, base, large_pages * page_size,
-                                                   addresses, count, {this->emu->memory, this->storage + 8}));
+
+        EXPECT_EQ(
+            STATUS_SUCCESS,
+            syscalls::handle_NtGetWriteWatch(
+                this->context(),
+                CURRENT_PROCESS,
+                write_watch_reset,
+                base,
+                large_pages * page_size,
+                addresses,
+                count,
+                {this->emu->memory, this->storage + 8}
+            )
+        );
+
         EXPECT_EQ(0x100u, count.read());
-        EXPECT_EQ(base + 0xFF00 * page_size, this->emu->memory.read_memory<uint64_t>(addresses + 0xFF * sizeof(uint64_t)));
+
+        EXPECT_EQ(
+            base + 0xFF00 * page_size, this->emu->memory.read_memory<uint64_t>(addresses + 0xFF * sizeof(uint64_t))
+        );
+
         EXPECT_EQ(STATUS_SUCCESS, this->free(base, 0, MEM_RELEASE));
     }
 
@@ -398,7 +588,9 @@ namespace sogen::test
         const auto base = this->watch();
         this->write(base + 2 * page_size);
         this->write(base + 5 * page_size);
+
         EXPECT_EQ((page_list{2, 5}), this->pages(base, write_watch_reset));
+
         this->write(base + 5 * page_size);
         this->write(base + 9 * page_size);
 
@@ -407,6 +599,7 @@ namespace sogen::test
 
         auto restored = create_empty_emulator();
         utils::buffer_deserializer reader{state};
+
         restored.deserialize(reader);
 
         // Putting the memory back wrote none of it.
@@ -419,6 +612,7 @@ namespace sogen::test
         const uint8_t value = 1;
         restored.memory.write_memory(base + 2 * page_size, &value, sizeof(value));
         restored.memory.write_memory(base + 3 * page_size, &value, sizeof(value));
+
         EXPECT_EQ((page_list{2, 3, 5, 9}), written(restored, this->storage, base, size).pages);
     }
 }

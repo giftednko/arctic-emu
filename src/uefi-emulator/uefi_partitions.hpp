@@ -24,17 +24,22 @@ namespace sogen::uefi
         };
 
         table kind{};
+
         // From one on, and for a CD from zero: the place of its entry in the table.
         uint32_t number{};
         uint64_t first_sector{};
         uint64_t sectors{};
+
         // Of a GUID partition table.
         guid type{};
+
         // Of a master boot record: the type, and what tells the disk from another.
         uint8_t mbr_type{};
         uint32_t disk_signature{};
+
         // What tells it from another partition: of a GUID partition table.
         guid id{};
+
         // The entry as it stands in the table.
         std::vector<std::byte> entry{};
 
@@ -53,6 +58,7 @@ namespace sogen::uefi
 
     // The partitions of a disk with so many sectors. None when it has no table, or one in which something is wrong.
     std::vector<partition> read_partitions(uint64_t sectors, const sector_reader& read);
+
     // The images of the boot catalog of a CD (El Torito) that are for a machine with this firmware.
     std::vector<partition> read_boot_catalog(uint64_t sectors, const sector_reader& read);
 }

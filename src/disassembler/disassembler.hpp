@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <array>
 #include <capstone/capstone.h>
@@ -42,6 +42,7 @@ namespace sogen
         }
 
         instructions(const instructions&) = delete;
+
         instructions& operator=(const instructions&) = delete;
 
         operator std::span<cs_insn>() const
@@ -86,6 +87,7 @@ namespace sogen
 
       private:
         friend class disassembler;
+
         std::span<cs_insn> instructions_{};
 
         explicit instructions(const std::span<cs_insn> insts)
@@ -103,6 +105,7 @@ namespace sogen
         ~disassembler();
 
         disassembler(disassembler&& obj) noexcept;
+
         disassembler& operator=(disassembler&& obj) noexcept;
 
         disassembler(const disassembler& obj) = delete;
@@ -110,13 +113,25 @@ namespace sogen
 
         using segment_bitness = segment_utils::segment_bitness;
 
-        instructions disassemble(x86_64_cpu& cpu, uint16_t cs_selector, std::span<const uint8_t> data, size_t count,
-                                 uint64_t address = 0) const;
+        instructions disassemble(
+            x86_64_cpu& cpu,
+            uint16_t cs_selector,
+            std::span<const uint8_t> data,
+            size_t count,
+            uint64_t address = 0
+        ) const;
+
         static std::optional<segment_bitness> get_segment_bitness(x86_64_cpu& cpu, uint16_t cs_selector);
         csh resolve_handle(x86_64_cpu& cpu, uint16_t cs_selector) const;
 
         // Decodes with the CPU's current instruction set: the active x86 code segment's bitness, or AArch64.
-        instructions disassemble(guest_cpu& cpu, std::span<const uint8_t> data, size_t count, uint64_t address = 0) const;
+        instructions disassemble(
+            guest_cpu& cpu,
+            std::span<const uint8_t> data,
+            size_t count,
+            uint64_t address = 0
+        ) const;
+
         csh resolve_handle(guest_cpu& cpu) const;
 
         csh get_handle_64() const
@@ -155,51 +170,67 @@ namespace sogen
         case X86_REG_RAX:
             value = cpu.reg<uint64_t>(x86_register::rax);
             return true;
+
         case X86_REG_RCX:
             value = cpu.reg<uint64_t>(x86_register::rcx);
             return true;
+
         case X86_REG_RDX:
             value = cpu.reg<uint64_t>(x86_register::rdx);
             return true;
+
         case X86_REG_RBX:
             value = cpu.reg<uint64_t>(x86_register::rbx);
             return true;
+
         case X86_REG_RSP:
             value = cpu.reg<uint64_t>(x86_register::rsp);
             return true;
+
         case X86_REG_RBP:
             value = cpu.reg<uint64_t>(x86_register::rbp);
             return true;
+
         case X86_REG_RSI:
             value = cpu.reg<uint64_t>(x86_register::rsi);
             return true;
+
         case X86_REG_RDI:
             value = cpu.reg<uint64_t>(x86_register::rdi);
             return true;
+
         case X86_REG_R8:
             value = cpu.reg<uint64_t>(x86_register::r8);
             return true;
+
         case X86_REG_R9:
             value = cpu.reg<uint64_t>(x86_register::r9);
             return true;
+
         case X86_REG_R10:
             value = cpu.reg<uint64_t>(x86_register::r10);
             return true;
+
         case X86_REG_R11:
             value = cpu.reg<uint64_t>(x86_register::r11);
             return true;
+
         case X86_REG_R12:
             value = cpu.reg<uint64_t>(x86_register::r12);
             return true;
+
         case X86_REG_R13:
             value = cpu.reg<uint64_t>(x86_register::r13);
             return true;
+
         case X86_REG_R14:
             value = cpu.reg<uint64_t>(x86_register::r14);
             return true;
+
         case X86_REG_R15:
             value = cpu.reg<uint64_t>(x86_register::r15);
             return true;
+
         default:
             return false;
         }
@@ -213,37 +244,46 @@ namespace sogen
         for (size_t depth = 0; depth < 8; ++depth)
         {
             std::array<uint8_t, 16> bytes{};
+
             if (!cpu.try_read_memory(target, bytes.data(), bytes.size()))
             {
                 return false;
             }
 
-            const auto insts = d.disassemble(cpu, cs_selector, std::span<const uint8_t>(bytes.data(), bytes.size()), 1, target);
+            const auto insts = d.disassemble(
+                cpu, cs_selector, std::span<const uint8_t>(bytes.data(), bytes.size()), 1, target
+            );
+
             if (insts.empty())
             {
                 return false;
             }
 
             const auto& inst = insts[0];
+
             if (inst.id != X86_INS_JMP)
             {
                 return true;
             }
 
             const auto* detail = inst.detail;
+
             if (!detail || detail->x86.op_count == 0)
             {
                 return true;
             }
 
             const auto& op = detail->x86.operands[0];
+
             switch (op.type)
             {
             case X86_OP_IMM:
                 target = static_cast<uint64_t>(op.imm);
                 continue;
+
             case X86_OP_MEM: {
                 uint64_t address = 0;
+
                 if (op.mem.base == X86_REG_RIP)
                 {
                     address = target + inst.size + static_cast<uint64_t>(op.mem.disp);
@@ -261,14 +301,18 @@ namespace sogen
                 {
                     return false;
                 }
+
                 continue;
             }
+
             case X86_OP_REG:
                 if (!read_x86_register_value(cpu, op.reg, target))
                 {
                     return true;
                 }
+
                 continue;
+
             default:
                 return true;
             }

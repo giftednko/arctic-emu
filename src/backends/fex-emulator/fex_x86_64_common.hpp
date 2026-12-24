@@ -64,146 +64,209 @@ namespace sogen::fex::detail
         // 64 bit
         case x86_register::rax:
             return gpr_access{.index = greg_rax, .byte_offset = 0, .width = 8};
+
         case x86_register::rcx:
             return gpr_access{.index = greg_rcx, .byte_offset = 0, .width = 8};
+
         case x86_register::rdx:
             return gpr_access{.index = greg_rdx, .byte_offset = 0, .width = 8};
+
         case x86_register::rbx:
             return gpr_access{.index = greg_rbx, .byte_offset = 0, .width = 8};
+
         case x86_register::rsp:
             return gpr_access{.index = greg_rsp, .byte_offset = 0, .width = 8};
+
         case x86_register::rbp:
             return gpr_access{.index = greg_rbp, .byte_offset = 0, .width = 8};
+
         case x86_register::rsi:
             return gpr_access{.index = greg_rsi, .byte_offset = 0, .width = 8};
+
         case x86_register::rdi:
             return gpr_access{.index = greg_rdi, .byte_offset = 0, .width = 8};
+
         case x86_register::r8:
             return gpr_access{.index = greg_r8 + 0, .byte_offset = 0, .width = 8};
+
         case x86_register::r9:
             return gpr_access{.index = greg_r8 + 1, .byte_offset = 0, .width = 8};
+
         case x86_register::r10:
             return gpr_access{.index = greg_r8 + 2, .byte_offset = 0, .width = 8};
+
         case x86_register::r11:
             return gpr_access{.index = greg_r8 + 3, .byte_offset = 0, .width = 8};
+
         case x86_register::r12:
             return gpr_access{.index = greg_r8 + 4, .byte_offset = 0, .width = 8};
+
         case x86_register::r13:
             return gpr_access{.index = greg_r8 + 5, .byte_offset = 0, .width = 8};
+
         case x86_register::r14:
             return gpr_access{.index = greg_r8 + 6, .byte_offset = 0, .width = 8};
+
         case x86_register::r15:
             return gpr_access{.index = greg_r8 + 7, .byte_offset = 0, .width = 8};
 
         // 32 bit (writes zero-extend to 64 bit)
         case x86_register::eax:
             return gpr_access{.index = greg_rax, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::ecx:
             return gpr_access{.index = greg_rcx, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::edx:
             return gpr_access{.index = greg_rdx, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::ebx:
             return gpr_access{.index = greg_rbx, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::esp:
             return gpr_access{.index = greg_rsp, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::ebp:
             return gpr_access{.index = greg_rbp, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::esi:
             return gpr_access{.index = greg_rsi, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::edi:
             return gpr_access{.index = greg_rdi, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::r8d:
             return gpr_access{.index = greg_r8 + 0, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::r9d:
             return gpr_access{.index = greg_r8 + 1, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::r10d:
             return gpr_access{.index = greg_r8 + 2, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::r11d:
             return gpr_access{.index = greg_r8 + 3, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::r12d:
             return gpr_access{.index = greg_r8 + 4, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::r13d:
             return gpr_access{.index = greg_r8 + 5, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::r14d:
             return gpr_access{.index = greg_r8 + 6, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
+
         case x86_register::r15d:
             return gpr_access{.index = greg_r8 + 7, .byte_offset = 0, .width = 4, .zero_extend_32 = true};
 
         // 16 bit
         case x86_register::ax:
             return gpr_access{.index = greg_rax, .byte_offset = 0, .width = 2};
+
         case x86_register::cx:
             return gpr_access{.index = greg_rcx, .byte_offset = 0, .width = 2};
+
         case x86_register::dx:
             return gpr_access{.index = greg_rdx, .byte_offset = 0, .width = 2};
+
         case x86_register::bx:
             return gpr_access{.index = greg_rbx, .byte_offset = 0, .width = 2};
+
         case x86_register::sp:
             return gpr_access{.index = greg_rsp, .byte_offset = 0, .width = 2};
+
         case x86_register::bp:
             return gpr_access{.index = greg_rbp, .byte_offset = 0, .width = 2};
+
         case x86_register::si:
             return gpr_access{.index = greg_rsi, .byte_offset = 0, .width = 2};
+
         case x86_register::di:
             return gpr_access{.index = greg_rdi, .byte_offset = 0, .width = 2};
+
         case x86_register::r8w:
             return gpr_access{.index = greg_r8 + 0, .byte_offset = 0, .width = 2};
+
         case x86_register::r9w:
             return gpr_access{.index = greg_r8 + 1, .byte_offset = 0, .width = 2};
+
         case x86_register::r10w:
             return gpr_access{.index = greg_r8 + 2, .byte_offset = 0, .width = 2};
+
         case x86_register::r11w:
             return gpr_access{.index = greg_r8 + 3, .byte_offset = 0, .width = 2};
+
         case x86_register::r12w:
             return gpr_access{.index = greg_r8 + 4, .byte_offset = 0, .width = 2};
+
         case x86_register::r13w:
             return gpr_access{.index = greg_r8 + 5, .byte_offset = 0, .width = 2};
+
         case x86_register::r14w:
             return gpr_access{.index = greg_r8 + 6, .byte_offset = 0, .width = 2};
+
         case x86_register::r15w:
             return gpr_access{.index = greg_r8 + 7, .byte_offset = 0, .width = 2};
 
         // 8 bit low
         case x86_register::al:
             return gpr_access{.index = greg_rax, .byte_offset = 0, .width = 1};
+
         case x86_register::cl:
             return gpr_access{.index = greg_rcx, .byte_offset = 0, .width = 1};
+
         case x86_register::dl:
             return gpr_access{.index = greg_rdx, .byte_offset = 0, .width = 1};
+
         case x86_register::bl:
             return gpr_access{.index = greg_rbx, .byte_offset = 0, .width = 1};
+
         case x86_register::spl:
             return gpr_access{.index = greg_rsp, .byte_offset = 0, .width = 1};
+
         case x86_register::bpl:
             return gpr_access{.index = greg_rbp, .byte_offset = 0, .width = 1};
+
         case x86_register::sil:
             return gpr_access{.index = greg_rsi, .byte_offset = 0, .width = 1};
+
         case x86_register::dil:
             return gpr_access{.index = greg_rdi, .byte_offset = 0, .width = 1};
+
         case x86_register::r8b:
             return gpr_access{.index = greg_r8 + 0, .byte_offset = 0, .width = 1};
+
         case x86_register::r9b:
             return gpr_access{.index = greg_r8 + 1, .byte_offset = 0, .width = 1};
+
         case x86_register::r10b:
             return gpr_access{.index = greg_r8 + 2, .byte_offset = 0, .width = 1};
+
         case x86_register::r11b:
             return gpr_access{.index = greg_r8 + 3, .byte_offset = 0, .width = 1};
+
         case x86_register::r12b:
             return gpr_access{.index = greg_r8 + 4, .byte_offset = 0, .width = 1};
+
         case x86_register::r13b:
             return gpr_access{.index = greg_r8 + 5, .byte_offset = 0, .width = 1};
+
         case x86_register::r14b:
             return gpr_access{.index = greg_r8 + 6, .byte_offset = 0, .width = 1};
+
         case x86_register::r15b:
             return gpr_access{.index = greg_r8 + 7, .byte_offset = 0, .width = 1};
 
         // 8 bit high
         case x86_register::ah:
             return gpr_access{.index = greg_rax, .byte_offset = 1, .width = 1};
+
         case x86_register::ch:
             return gpr_access{.index = greg_rcx, .byte_offset = 1, .width = 1};
+
         case x86_register::dh:
             return gpr_access{.index = greg_rdx, .byte_offset = 1, .width = 1};
+
         case x86_register::bh:
             return gpr_access{.index = greg_rbx, .byte_offset = 1, .width = 1};
 
@@ -256,13 +319,16 @@ namespace sogen::fex::detail
 
         case x86_register::fs_base:
             return register_mapping{.kind = register_kind::fs_base};
+
         case x86_register::gs_base:
             return register_mapping{.kind = register_kind::gs_base};
 
         case x86_register::mxcsr:
             return register_mapping{.kind = register_kind::mxcsr};
+
         case x86_register::fpcw:
             return register_mapping{.kind = register_kind::fcw};
+
         case x86_register::fpsw:
             return register_mapping{.kind = register_kind::fsw};
 
@@ -272,12 +338,18 @@ namespace sogen::fex::detail
 
         if (reg >= x86_register::xmm0 && reg <= x86_register::xmm15)
         {
-            return register_mapping{.kind = register_kind::xmm, .index = static_cast<int>(reg) - static_cast<int>(x86_register::xmm0)};
+            return register_mapping{
+                .kind = register_kind::xmm,
+                .index = static_cast<int>(reg) - static_cast<int>(x86_register::xmm0),
+            };
         }
 
         if (reg >= x86_register::mm0 && reg <= x86_register::mm7)
         {
-            return register_mapping{.kind = register_kind::mm, .index = static_cast<int>(reg) - static_cast<int>(x86_register::mm0)};
+            return register_mapping{
+                .kind = register_kind::mm,
+                .index = static_cast<int>(reg) - static_cast<int>(x86_register::mm0),
+            };
         }
 
         if (const auto seg = classify_segment(reg); seg >= 0)

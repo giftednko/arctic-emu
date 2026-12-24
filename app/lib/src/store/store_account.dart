@@ -129,11 +129,13 @@ abstract class StoreAccount extends ChangeNotifier implements StoreSignIn {
   /// Reads the stored session, which the store accounts do once when the app starts.
   Future<void> restore() async {
     String? stored;
+
     try {
       stored = await _secrets.read(_secretName);
     } on PlatformException catch (e) {
       debugPrint('Could not read the ${service.name} account: ${e.message}');
     }
+
     _refreshToken = stored == null ? null : _parseStored(stored);
     notifyListeners();
   }
@@ -154,14 +156,17 @@ abstract class StoreAccount extends ChangeNotifier implements StoreSignIn {
     // The login page would otherwise sign in to the account it remembers instead of letting the user pick another.
     await _forgetLoginPage();
     final grant = await authorize();
+
     if (grant == null) {
       return false;
     }
 
     final accessToken = await _redeem(grant);
+
     if (_userId == null || _displayName == null) {
       await _learnIdentity(accessToken);
     }
+
     return true;
   }
 
@@ -170,7 +175,9 @@ abstract class StoreAccount extends ChangeNotifier implements StoreSignIn {
     if (!isSignedIn || _userId != null) {
       return;
     }
+
     final accessToken = await this.accessToken();
+
     if (_userId == null) {
       await _learnIdentity(accessToken);
     }
@@ -199,6 +206,7 @@ abstract class StoreAccount extends ChangeNotifier implements StoreSignIn {
   Future<void> _changeSecret(Future<void> Function() change) {
     final done = _secretChanges.then((_) => change());
     _secretChanges = done.catchError((Object _) {});
+
     return done;
   }
 
@@ -215,6 +223,7 @@ abstract class StoreAccount extends ChangeNotifier implements StoreSignIn {
   Future<String> accessToken() {
     final token = _accessToken;
     final expiry = _accessTokenExpiry;
+
     if (token != null && expiry != null && _now().isBefore(expiry.subtract(_expiryMargin))) {
       return Future.value(token);
     }
@@ -224,23 +233,27 @@ abstract class StoreAccount extends ChangeNotifier implements StoreSignIn {
 
   Future<String> _refresh() async {
     final refreshToken = _refreshToken;
+
     if (refreshToken == null) {
       throw signedOut();
     }
 
     final session = _session;
+
     try {
       return await _redeem(refreshGrant(refreshToken), signOutIfRejected: true);
     } on SignedOutException {
       if (session == _session) {
         await signOut();
       }
+
       rethrow;
     }
   }
 
   Future<String> _redeem(Map<String, String> grant, {bool signOutIfRejected = false}) async {
     final session = _session;
+
     final body = await sendJson(
       service,
       client,
@@ -249,6 +262,7 @@ abstract class StoreAccount extends ChangeNotifier implements StoreSignIn {
           ? signedOut()
           : service.error('${service.name} sign-in failed with status $status.'),
     );
+
     if (session != _session) {
       throw signedOut();
     }
@@ -256,6 +270,7 @@ abstract class StoreAccount extends ChangeNotifier implements StoreSignIn {
     final accessToken = body['access_token'];
     final refreshToken = body['refresh_token'];
     final expiresIn = body['expires_in'];
+
     if (accessToken is! String ||
         accessToken.isEmpty ||
         refreshToken is! String ||
@@ -265,6 +280,7 @@ abstract class StoreAccount extends ChangeNotifier implements StoreSignIn {
     }
 
     await _changeSecret(() => _secrets.write(_secretName, jsonEncode({'refreshToken': refreshToken})));
+
     if (session != _session) {
       throw signedOut();
     }
@@ -276,6 +292,7 @@ abstract class StoreAccount extends ChangeNotifier implements StoreSignIn {
     _accessToken = accessToken;
     _accessTokenExpiry = _now().add(Duration(seconds: expiresIn));
     notifyListeners();
+
     return accessToken;
   }
 

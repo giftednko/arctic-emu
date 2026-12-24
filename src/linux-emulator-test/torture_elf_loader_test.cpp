@@ -30,6 +30,7 @@ namespace sogen::linux_test
             phdr.p_vaddr = 0x400000;
             phdr.p_memsz = 0x1000;
             phdr.p_align = 0x1000;
+
             return phdr;
         }
 
@@ -55,7 +56,11 @@ namespace sogen::linux_test
             ehdr.e_phnum = static_cast<uint16_t>(phdrs.size());
 
             std::memcpy(data.data(), &ehdr, sizeof(ehdr));
-            std::memcpy(data.data() + static_cast<size_t>(ehdr.e_phoff), phdrs.begin(), sizeof(elf::Elf64_Phdr) * phdrs.size());
+
+            std::memcpy(
+                data.data() + static_cast<size_t>(ehdr.e_phoff), phdrs.begin(), sizeof(elf::Elf64_Phdr) * phdrs.size()
+            );
+
             return data;
         }
     }
@@ -87,6 +92,7 @@ namespace sogen::linux_test
     {
         const auto load_phdr = base_load_segment();
         elf::Elf64_Phdr dynamic_phdr{};
+
         dynamic_phdr.p_type = elf::PT_DYNAMIC;
         dynamic_phdr.p_offset = std::numeric_limits<uint64_t>::max();
         dynamic_phdr.p_filesz = 1;
@@ -101,18 +107,20 @@ namespace sogen::linux_test
         const auto fixture_root = get_linux_torture_fixture_root();
         const auto emulation_root = get_linux_test_root();
 
-        const std::array<fixture_expectation, 10> fixtures = {{
-            {.relative_path = "valid/base_hello.elf", .should_run = true},
-            {.relative_path = "malformed/truncated_ehdr.elf", .should_run = false},
-            {.relative_path = "malformed/truncated_phdr_table.elf", .should_run = false},
-            {.relative_path = "malformed/malformed_pt_dynamic.elf", .should_run = false},
-            {.relative_path = "malformed/wrong_class.elf", .should_run = false},
-            {.relative_path = "malformed/wrong_data_endianness.elf", .should_run = false},
-            {.relative_path = "malformed/wrong_machine.elf", .should_run = false},
-            {.relative_path = "near-valid/pt_load_overlap_conflict.elf", .should_run = true},
-            {.relative_path = "near-valid/sparse_bss_extreme.elf", .should_run = true},
-            {.relative_path = "near-valid/alignment_edge_mismatch.elf", .should_run = false},
-        }};
+        const std::array<fixture_expectation, 10> fixtures = {
+            {
+                {.relative_path = "valid/base_hello.elf", .should_run = true},
+                {.relative_path = "malformed/truncated_ehdr.elf", .should_run = false},
+                {.relative_path = "malformed/truncated_phdr_table.elf", .should_run = false},
+                {.relative_path = "malformed/malformed_pt_dynamic.elf", .should_run = false},
+                {.relative_path = "malformed/wrong_class.elf", .should_run = false},
+                {.relative_path = "malformed/wrong_data_endianness.elf", .should_run = false},
+                {.relative_path = "malformed/wrong_machine.elf", .should_run = false},
+                {.relative_path = "near-valid/pt_load_overlap_conflict.elf", .should_run = true},
+                {.relative_path = "near-valid/sparse_bss_extreme.elf", .should_run = true},
+                {.relative_path = "near-valid/alignment_edge_mismatch.elf", .should_run = false},
+            },
+        };
 
         for (const auto& fixture : fixtures)
         {
@@ -127,6 +135,7 @@ namespace sogen::linux_test
             {
                 EXPECT_FALSE(result.rejected()) << result.diagnostics;
                 EXPECT_TRUE(result.exit_status.has_value()) << "Expected fixture to terminate cleanly";
+
                 if (result.exit_status.has_value())
                 {
                     EXPECT_EQ(*result.exit_status, 0) << result.diagnostics;

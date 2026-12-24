@@ -8,11 +8,20 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtSetContextThread(const syscall_context& c, handle thread_handle, emulator_object<CONTEXT64> thread_context);
+    NTSTATUS handle_NtSetContextThread(
+        const syscall_context& c,
+        handle thread_handle,
+        emulator_object<CONTEXT64> thread_context
+    );
+
     NTSTATUS handle_NtContinueEx(const syscall_context& c, uint64_t thread_context, uint64_t continue_argument);
-    NTSTATUS handle_NtRaiseException(const syscall_context& c,
-                                     emulator_object<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>> exception_record,
-                                     emulator_object<CONTEXT64> thread_context, BOOLEAN first_chance);
+
+    NTSTATUS handle_NtRaiseException(
+        const syscall_context& c,
+        emulator_object<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>> exception_record,
+        emulator_object<CONTEXT64> thread_context,
+        BOOLEAN first_chance
+    );
 }
 
 namespace sogen::test
@@ -36,6 +45,7 @@ namespace sogen::test
             value.SegCs = code_selector;
             value.SegSs = junk_stack_selector;
             value.Rip = non_canonical_rip;
+
             return value;
         }
 
@@ -54,7 +64,12 @@ namespace sogen::test
 
             syscall_context context() const
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             x86_64_cpu& cpu() const
@@ -66,6 +81,7 @@ namespace sogen::test
             {
                 const emulator_object<CONTEXT64> buffer{this->emu.memory, this->storage};
                 buffer.write(value);
+
                 return buffer;
             }
 
@@ -74,8 +90,12 @@ namespace sogen::test
                 EXPECT_EQ(cpu_context::user_code_selector, this->cpu().reg<uint16_t>(x86_register::cs));
                 EXPECT_EQ(cpu_context::user_data_selector, this->cpu().reg<uint16_t>(x86_register::ss));
                 EXPECT_EQ(canonical_rip, this->cpu().reg(x86_register::rip));
-                EXPECT_EQ((junk_eflags & cpu_context::eflags_user_legal) | cpu_context::eflags_interrupt | cpu_context::eflags_always_one,
-                          this->cpu().reg<uint32_t>(x86_register::eflags));
+
+                EXPECT_EQ(
+                    (junk_eflags & cpu_context::eflags_user_legal) | cpu_context::eflags_interrupt
+                        | cpu_context::eflags_always_one,
+                    this->cpu().reg<uint32_t>(x86_register::eflags)
+                );
             }
         };
     }
@@ -85,7 +105,9 @@ namespace sogen::test
         auto emu = create_sample_emulator();
         const sample_process process{emu};
         const auto buffer = process.write_context(junk_control(junk_code_selector));
+
         EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtSetContextThread(process.context(), CURRENT_THREAD, buffer));
+
         process.expect_native_control();
     }
 
@@ -95,6 +117,7 @@ namespace sogen::test
         const sample_process process{emu};
         const auto buffer = process.write_context(junk_control(junk_code_selector));
         const auto continue_argument = process.storage + continue_argument_offset;
+
         emu.memory.write_memory(continue_argument, KCONTINUE_ARGUMENT{});
         syscalls::handle_NtContinueEx(process.context(), buffer.value(), continue_argument);
         process.expect_native_control();
@@ -103,6 +126,7 @@ namespace sogen::test
     TEST(ContextControlTest, ContinueTargetFetchFaultReportsTheRestoredIp)
     {
         auto emu = create_sample_emulator();
+
         if (!emu.uses_instruction_precision())
         {
             GTEST_SKIP() << "Requires instruction precision";
@@ -112,11 +136,14 @@ namespace sogen::test
         auto& thread = emu.vcpu(0).thread();
         const auto syscall_ip = process.cpu().read_instruction_pointer();
         const auto previous_ip = process.storage + 0x900;
+
         thread.previous_ip = previous_ip;
         thread.current_ip = syscall_ip;
+
         auto value = junk_control(cpu_context::user_code_selector);
         value.Rip = process.storage;
         value.Rsp = process.cpu().reg(x86_register::rsp);
+
         const auto buffer = process.write_context(value);
         ASSERT_EQ(STATUS_SUCCESS, syscalls::handle_NtContinueEx(process.context(), buffer.value(), 0));
 
@@ -124,8 +151,13 @@ namespace sogen::test
 
         const auto frame = process.cpu().reg(x86_register::rsp);
         EXPECT_EQ(value.Rip, emu.memory.read_memory<CONTEXT64>(frame).Rip);
+
         constexpr uint64_t exception_record_frame_offset = 0x4F0;
-        const auto record = emu.memory.read_memory<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>>(frame + exception_record_frame_offset);
+
+        const auto record = emu.memory.read_memory<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>>(
+            frame + exception_record_frame_offset
+        );
+
         EXPECT_EQ(STATUS_ACCESS_VIOLATION, static_cast<NTSTATUS>(record.ExceptionCode));
         EXPECT_EQ(value.Rip, record.ExceptionAddress);
         EXPECT_EQ(syscall_ip, thread.current_ip);
@@ -137,17 +169,24 @@ namespace sogen::test
         auto emu = create_sample_emulator();
         const sample_process process{emu};
         auto value = junk_control(cpu_context::user_code_selector);
+
         value.EFlags = 0;
         value.Rip = canonical_rip;
+
         const auto buffer = process.write_context(value);
         EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtSetContextThread(process.context(), CURRENT_THREAD, buffer));
-        EXPECT_EQ(cpu_context::eflags_interrupt | cpu_context::eflags_always_one, process.cpu().reg<uint32_t>(x86_register::eflags));
+
+        EXPECT_EQ(
+            cpu_context::eflags_interrupt | cpu_context::eflags_always_one,
+            process.cpu().reg<uint32_t>(x86_register::eflags)
+        );
     }
 
     TEST(ContextControlTest, AWow64ProcessKeepsThe64BitSelectorAndTakesAnyOtherAsThe32BitOne)
     {
         auto emu = create_sample_emulator();
         const sample_process process{emu};
+
         cpu_context::restore(process.cpu(), junk_control(cpu_context::user_code_selector), true);
         EXPECT_EQ(cpu_context::user_code_selector, process.cpu().reg<uint16_t>(x86_register::cs));
         EXPECT_EQ(canonical_rip, process.cpu().reg(x86_register::rip));
@@ -158,30 +197,41 @@ namespace sogen::test
         EXPECT_EQ(cpu_context::user_data_selector, process.cpu().reg<uint16_t>(x86_register::ss));
     }
 
-    // NtRaiseException's context goes to KxContextToKframes unverified (KiRaiseException runs KeVerifyContextRecord only
-    // for a thread with a CET user shadow stack), so a native process that raises with another selector than the 64-bit
-    // one resumes with the 32-bit one and a 32-bit RIP when a debugger continues the exception.
+    // NtRaiseException's context goes to KxContextToKframes unverified (KiRaiseException runs KeVerifyContextRecord
+    // only for a thread with a CET user shadow stack), so a native process that raises with another selector than the
+    // 64-bit one resumes with the 32-bit one and a 32-bit RIP when a debugger continues the exception.
     TEST(ContextControlTest, AnUnverifiedContextOfANativeProcessTakesAnyOtherSelectorAsThe32BitOne)
     {
         auto emu = create_sample_emulator();
         const sample_process process{emu};
-        cpu_context::restore(process.cpu(), junk_control(junk_code_selector), false, cpu_context::context_verification::unverified);
+
+        cpu_context::restore(
+            process.cpu(), junk_control(junk_code_selector), false, cpu_context::context_verification::unverified
+        );
+
         EXPECT_EQ(cpu_context::wow64_code_selector, process.cpu().reg<uint16_t>(x86_register::cs));
         EXPECT_EQ(uint64_t{static_cast<uint32_t>(non_canonical_rip)}, process.cpu().reg(x86_register::rip));
         EXPECT_EQ(cpu_context::user_data_selector, process.cpu().reg<uint16_t>(x86_register::ss));
     }
 
-    // KiRaiseException puts the raising context in the trap frame before KiDispatchException, which builds the handlers'
-    // CONTEXT from it: with no debugger attached, the handlers see the control registers as KxContextToKframes keeps them,
-    // EFlags with bit 1 clear as the trap frame holds it.
+    // KiRaiseException puts the raising context in the trap frame before KiDispatchException, which builds the
+    // handlers' CONTEXT from it: with no debugger attached, the handlers see the control registers as
+    // KxContextToKframes keeps them, EFlags with bit 1 clear as the trap frame holds it.
     TEST(ContextControlTest, ARaisedExceptionsHandlersSeeTheControlRegistersWindowsKeeps)
     {
         auto emu = create_sample_emulator();
         const sample_process process{emu};
         auto value = junk_control(junk_code_selector);
+
         value.Rsp = process.cpu().reg(x86_register::rsp);
+
         const auto buffer = process.write_context(value);
-        const emulator_object<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>> record{emu.memory, process.storage + exception_record_offset};
+
+        const emulator_object<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>> record{
+            emu.memory,
+            process.storage + exception_record_offset,
+        };
+
         EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>> raised{};
         raised.ExceptionCode = software_exception_code;
         record.write(raised);
@@ -204,28 +254,42 @@ namespace sogen::test
 #if defined(OS_EMSCRIPTEN) && !defined(__EMSCRIPTEN_PTHREADS__)
         GTEST_SKIP() << "Requires host threads";
 #endif
+
         auto emu = create_sample_emulator();
         const sample_process process{emu};
         auto value = junk_control(cpu_context::wow64_code_selector);
+
         value.EFlags |= cpu_context::eflags_trap;
         value.Rsp = process.cpu().reg(x86_register::rsp);
+
         const auto buffer = process.write_context(value);
-        const emulator_object<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>> record{emu.memory, process.storage + exception_record_offset};
+
+        const emulator_object<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>> record{
+            emu.memory,
+            process.storage + exception_record_offset,
+        };
+
         EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>> raised{};
         raised.ExceptionCode = software_exception_code;
         record.write(raised);
 
         emu.attach_debugger();
+
         std::atomic_bool returned{};
         std::optional<process_debug_event> reported{};
+
         std::thread debugger([&] {
             while (!returned)
             {
                 if ((reported = emu.debugger().take_event()))
                 {
-                    emu.debugger().continue_event(reported->thread_id, static_cast<uint32_t>(DBG_EXCEPTION_NOT_HANDLED));
+                    emu.debugger().continue_event(
+                        reported->thread_id, static_cast<uint32_t>(DBG_EXCEPTION_NOT_HANDLED)
+                    );
+
                     return;
                 }
+
                 std::this_thread::yield();
             }
         });

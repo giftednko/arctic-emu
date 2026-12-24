@@ -85,14 +85,27 @@ namespace sogen
     // Parse ELF metadata for a module that was mapped by another component
     // (for example the Linux runtime loader via mmap). This does not write to
     // emulated memory; image_base is the runtime base address of the module.
-    linux_mapped_module read_elf_module_metadata(std::span<const std::byte> data, const std::filesystem::path& path, uint64_t image_base);
+    linux_mapped_module read_elf_module_metadata(
+        std::span<const std::byte> data,
+        const std::filesystem::path& path,
+        uint64_t image_base
+    );
 
     // Map a statically-linked ELF binary from file data into emulated memory
-    linux_mapped_module map_elf_from_data(posix_memory_manager& memory, std::span<const std::byte> data, const std::filesystem::path& path,
-                                          uint64_t forced_base = 0);
+    linux_mapped_module map_elf_from_data(
+        posix_memory_manager& memory,
+        std::span<const std::byte> data,
+        const std::filesystem::path& path,
+        uint64_t forced_base = 0
+    );
 
     // Apply relocations to a mapped ELF module
-    void apply_elf_relocations(posix_memory_manager& memory, linux_mapped_module& mod, std::span<const std::byte> data, int64_t base_delta);
+    void apply_elf_relocations(
+        posix_memory_manager& memory,
+        linux_mapped_module& mod,
+        std::span<const std::byte> data,
+        int64_t base_delta
+    );
 
     // Collect R_X86_64_IRELATIVE relocations from an ELF binary.
     // These need to be resolved by running each resolver function in the emulator

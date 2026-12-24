@@ -16,8 +16,9 @@ namespace sogen::test
           protected:
             void SetUp() override
             {
-                this->file = std::filesystem::temp_directory_path() /
-                             ("sogen-snapshot-identity-" + std::to_string(std::random_device{}()) + std::to_string(std::random_device{}()));
+                this->file = std::filesystem::temp_directory_path()
+                    / ("sogen-snapshot-identity-" + std::to_string(std::random_device{}())
+                       + std::to_string(std::random_device{}()));
             }
 
             void TearDown() override
@@ -54,6 +55,7 @@ namespace sogen::test
             std::vector<char> header(header_size);
             std::memcpy(header.data(), "SNAP", 4);
             std::memcpy(header.data() + build_id_offset, build_id.data(), std::min(build_id.size(), build_id_size));
+
             return header;
         }
     }
@@ -63,6 +65,7 @@ namespace sogen::test
         this->write(header_with_build_id("0123456789abcdef0123456789abcdef01234567"));
 
         const auto error = this->load_error();
+
         if (version::build_id.empty())
         {
             EXPECT_NE(error.find("build identity"), std::string::npos) << error;
@@ -91,6 +94,7 @@ namespace sogen::test
 
         auto unterminated = header_with_build_id(std::string(build_id_size, 'a'));
         this->write(unterminated);
+
         EXPECT_NE(this->load_error().find("older Sogen build"), std::string::npos);
     }
 }

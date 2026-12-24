@@ -12,10 +12,10 @@ namespace sogen
     // when the lock comes free takes it.
     //
     // std::mutex parks a waiter within microseconds, so under the 120K acquisitions a second of a game a released lock
-    // sat free until the OS had woken a parked waiter, about a third of the main thread's waiting. Handing the lock over
-    // in arrival order (a ticket lock) removed that but stalled every waiter behind one that was not running, whenever
-    // other work took the host's cores. A woken waiter spins again before it parks again, so the waiters that never
-    // parked cannot keep it from the lock.
+    // sat free until the OS had woken a parked waiter, about a third of the main thread's waiting. Handing the lock
+    // over in arrival order (a ticket lock) removed that but stalled every waiter behind one that was not running,
+    // whenever other work took the host's cores. A woken waiter spins again before it parks again, so the waiters that
+    // never parked cannot keep it from the lock.
     class adaptive_mutex
     {
       public:
@@ -36,6 +36,7 @@ namespace sogen
             while (this->state_.exchange(held_with_waiters, std::memory_order_acquire) != free)
             {
                 this->state_.wait(held_with_waiters, std::memory_order_relaxed);
+
                 if (this->spin_for(held_with_waiters))
                 {
                     return;
@@ -46,7 +47,10 @@ namespace sogen
         bool try_lock()
         {
             uint32_t expected = free;
-            return this->state_.compare_exchange_strong(expected, held, std::memory_order_acquire, std::memory_order_relaxed);
+
+            return this->state_.compare_exchange_strong(
+                expected, held, std::memory_order_acquire, std::memory_order_relaxed
+            );
         }
 
         void unlock()
@@ -67,12 +71,17 @@ namespace sogen
         bool spin_for(const uint32_t taken_as)
         {
             const auto start = std::chrono::steady_clock::now();
+
             for (uint32_t i = 1;; ++i)
             {
                 utils::concurrency::cpu_relax();
+
                 uint32_t expected = free;
-                if (this->state_.load(std::memory_order_relaxed) == free &&
-                    this->state_.compare_exchange_strong(expected, taken_as, std::memory_order_acquire, std::memory_order_relaxed))
+
+                if (this->state_.load(std::memory_order_relaxed) == free
+                    && this->state_.compare_exchange_strong(
+                        expected, taken_as, std::memory_order_acquire, std::memory_order_relaxed
+                    ))
                 {
                     return true;
                 }

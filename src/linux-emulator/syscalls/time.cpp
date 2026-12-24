@@ -37,8 +37,9 @@ namespace sogen
         const auto now = std::chrono::system_clock::now();
         const auto duration = now.time_since_epoch();
         const auto secs = std::chrono::duration_cast<std::chrono::seconds>(duration);
-        const auto nsecs =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(duration) - std::chrono::duration_cast<std::chrono::nanoseconds>(secs);
+
+        const auto nsecs = std::chrono::duration_cast<std::chrono::nanoseconds>(duration)
+            - std::chrono::duration_cast<std::chrono::nanoseconds>(secs);
 
         linux_timespec ts{};
         ts.tv_sec = secs.count();
@@ -51,13 +52,15 @@ namespace sogen
     void sys_gettimeofday(const linux_syscall_context& c)
     {
         const auto tv_addr = get_linux_syscall_argument(c.emu, 0);
+
         // tz_addr is arg 1, typically NULL
 
         const auto now = std::chrono::system_clock::now();
         const auto duration = now.time_since_epoch();
         const auto secs = std::chrono::duration_cast<std::chrono::seconds>(duration);
-        const auto usecs =
-            std::chrono::duration_cast<std::chrono::microseconds>(duration) - std::chrono::duration_cast<std::chrono::microseconds>(secs);
+
+        const auto usecs = std::chrono::duration_cast<std::chrono::microseconds>(duration)
+            - std::chrono::duration_cast<std::chrono::microseconds>(secs);
 
         linux_timeval tv{};
         tv.tv_sec = secs.count();

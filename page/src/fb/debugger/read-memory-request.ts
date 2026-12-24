@@ -12,6 +12,7 @@ export class ReadMemoryRequest implements flatbuffers.IUnpackableObject<ReadMemo
   __init(i:number, bb:flatbuffers.ByteBuffer):ReadMemoryRequest {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -37,6 +38,7 @@ mutate_address(value:bigint):boolean {
   }
 
   this.bb!.writeUint64(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -53,6 +55,7 @@ mutate_size(value:number):boolean {
   }
 
   this.bb!.writeUint32(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -77,6 +80,7 @@ static createReadMemoryRequest(builder:flatbuffers.Builder, address:bigint, size
   ReadMemoryRequest.startReadMemoryRequest(builder);
   ReadMemoryRequest.addAddress(builder, address);
   ReadMemoryRequest.addSize(builder, size);
+
   return ReadMemoryRequest.endReadMemoryRequest(builder);
 }
 

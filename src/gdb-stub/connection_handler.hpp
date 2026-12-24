@@ -1,4 +1,5 @@
 #pragma once
+
 #include "stream_processor.hpp"
 
 #include <utils/function.hpp>
@@ -34,6 +35,7 @@ namespace sogen::gdb_stub
 
       private:
         utils::optional_function<bool()> should_stop_{};
+
         network::tcp_client_socket& client_;
         stream_processor processor_{};
 

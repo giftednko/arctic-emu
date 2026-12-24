@@ -28,6 +28,7 @@ namespace sogen
 
       private:
         struct state;
+
         std::unique_ptr<state> state_;
     };
 }

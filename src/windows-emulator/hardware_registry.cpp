@@ -37,27 +37,35 @@ namespace sogen::hardware_profile
         // What a hypervisor's devices are called. Words such as "virtual" alone are not among them: a physical machine
         // has its virtual buses and adapters too.
         constexpr std::array guest_words{
-            "vmbus"sv,        "hyper-v"sv,     "hyperv"sv,       "hyper_v"sv,     "vmware"sv,          "vbox"sv,
-            "virtualbox"sv,   "qemu"sv,        "virtio"sv,       "bochs"sv,       "parallels"sv,       "ven_1414"sv,
-            "ven_15ad"sv,     "ven_80ee"sv,    "ven_1af4"sv,     "ven_1234"sv,    "ven_1b36"sv,        "ven_5853"sv,
-            "virtual_disk"sv, "virtual_dvd"sv, "virtual disk"sv, "virtual dvd"sv, "virtual machine"sv, "virtual ethernet"sv,
-            "xenbus"sv,       "red hat"sv,     "vrtual"sv,       "msft&prod"sv,   "gen_counter"sv,
+            "vmbus"sv,        "hyper-v"sv,     "hyperv"sv,          "hyper_v"sv,
+            "vmware"sv,       "vbox"sv,        "virtualbox"sv,      "qemu"sv,
+            "virtio"sv,       "bochs"sv,       "parallels"sv,       "ven_1414"sv,
+            "ven_15ad"sv,     "ven_80ee"sv,    "ven_1af4"sv,        "ven_1234"sv,
+            "ven_1b36"sv,     "ven_5853"sv,    "virtual_disk"sv,    "virtual_dvd"sv,
+            "virtual disk"sv, "virtual dvd"sv, "virtual machine"sv, "virtual ethernet"sv,
+            "xenbus"sv,       "red hat"sv,     "vrtual"sv,          "msft&prod"sv,
+            "gen_counter"sv,
         };
 
         std::string lower(const std::string_view text)
         {
             std::string result(text);
+
             for (auto& c : result)
             {
                 c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             }
+
             return result;
         }
 
         bool names_guest_device(const std::string_view text)
         {
             const auto lowered = lower(text);
-            return std::ranges::any_of(guest_words, [&](const std::string_view word) { return lowered.find(word) != std::string::npos; });
+
+            return std::ranges::any_of(guest_words, [&](const std::string_view word) {
+                return lowered.find(word) != std::string::npos;
+            });
         }
 
         std::u16string widen(const std::string_view text)
@@ -73,10 +81,12 @@ namespace sogen::hardware_profile
         std::string join(const std::initializer_list<std::string_view> parts)
         {
             std::string result{};
+
             for (const auto part : parts)
             {
                 result += part;
             }
+
             return result;
         }
 
@@ -84,6 +94,7 @@ namespace sogen::hardware_profile
         {
             std::array<char, 16> text{};
             snprintf(text.data(), text.size(), "%0*X", width, value);
+
             return text.data();
         }
 
@@ -102,7 +113,11 @@ namespace sogen::hardware_profile
                 return this->key_.has_value();
             }
 
-            const key_writer& string(const std::string_view name, const std::string_view value, const uint32_t type = REG_SZ) const
+            const key_writer& string(
+                const std::string_view name,
+                const std::string_view value,
+                const uint32_t type = REG_SZ
+            ) const
             {
                 const auto text = widen(value);
                 return this->set(name, type, std::as_bytes(std::span{text.data(), text.size() + 1}));
@@ -111,15 +126,20 @@ namespace sogen::hardware_profile
             const key_writer& strings(const std::string_view name, const std::span<const std::string> values) const
             {
                 std::u16string text{};
+
                 for (const auto& value : values)
                 {
                     text += widen(value);
                     text.push_back(u'\0');
                 }
+
                 return this->set(name, REG_MULTI_SZ, std::as_bytes(std::span{text.data(), text.size() + 1}));
             }
 
-            const key_writer& strings(const std::string_view name, const std::initializer_list<std::string> values) const
+            const key_writer& strings(
+                const std::string_view name,
+                const std::initializer_list<std::string> values
+            ) const
             {
                 return this->strings(name, std::span{values.begin(), values.size()});
             }
@@ -134,8 +154,11 @@ namespace sogen::hardware_profile
                 return this->set(name, REG_QWORD, std::as_bytes(std::span{&value, 1}));
             }
 
-            const key_writer& binary(const std::string_view name, const std::span<const uint8_t> value,
-                                     const uint32_t type = REG_BINARY) const
+            const key_writer& binary(
+                const std::string_view name,
+                const std::span<const uint8_t> value,
+                const uint32_t type = REG_BINARY
+            ) const
             {
                 return this->set(name, type, std::as_bytes(value));
             }
@@ -146,6 +169,7 @@ namespace sogen::hardware_profile
                 {
                     this->registry_->delete_value(*this->key_, name);
                 }
+
                 return *this;
             }
 
@@ -158,6 +182,7 @@ namespace sogen::hardware_profile
                 }
 
                 std::vector<std::string> names{};
+
                 for (size_t i = 0; i < this->registry_->get_value_count(*this->key_); ++i)
                 {
                     if (const auto value = this->registry_->get_value(*this->key_, i))
@@ -165,10 +190,12 @@ namespace sogen::hardware_profile
                         names.emplace_back(value->name);
                     }
                 }
+
                 for (const auto& name : names)
                 {
                     this->registry_->delete_value(*this->key_, name);
                 }
+
                 return *this;
             }
 
@@ -176,12 +203,17 @@ namespace sogen::hardware_profile
             registry_manager* registry_{};
             std::optional<registry_key> key_{};
 
-            const key_writer& set(const std::string_view name, const uint32_t type, const std::span<const std::byte> data) const
+            const key_writer& set(
+                const std::string_view name,
+                const uint32_t type,
+                const std::span<const std::byte> data
+            ) const
             {
                 if (this->key_)
                 {
                     this->registry_->set_value(*this->key_, std::string(name), type, data);
                 }
+
                 return *this;
             }
         };
@@ -209,12 +241,14 @@ namespace sogen::hardware_profile
             {
                 std::vector<std::string> names{};
                 const auto key = this->find(location);
+
                 if (!key)
                 {
                     return names;
                 }
 
                 const auto count = this->registry_->get_sub_key_count(*key);
+
                 for (size_t i = 0; i < count; ++i)
                 {
                     if (const auto name = this->registry_->get_sub_key_name(*key, i))
@@ -222,6 +256,7 @@ namespace sogen::hardware_profile
                         names.emplace_back(*name);
                     }
                 }
+
                 return names;
             }
 
@@ -229,28 +264,35 @@ namespace sogen::hardware_profile
             std::string text(const key_path& location, const std::string_view value) const
             {
                 const auto key = this->find(location);
+
                 if (!key)
                 {
                     return {};
                 }
 
                 const auto entry = this->registry_->get_value(*key, value);
+
                 if (!entry || (entry->type != REG_SZ && entry->type != REG_MULTI_SZ && entry->type != REG_EXPAND_SZ))
                 {
                     return {};
                 }
 
                 std::string result{};
+
                 for (size_t i = 0; i + 1 < entry->data.size(); i += 2)
                 {
-                    const auto c =
-                        static_cast<char16_t>(static_cast<uint8_t>(entry->data[i]) | (static_cast<uint8_t>(entry->data[i + 1]) << 8));
+                    const auto c = static_cast<char16_t>(
+                        static_cast<uint8_t>(entry->data[i]) | (static_cast<uint8_t>(entry->data[i + 1]) << 8)
+                    );
+
                     if (!c)
                     {
                         break;
                     }
+
                     result.push_back(c < 0x80 ? static_cast<char>(c) : '?');
                 }
+
                 return result;
             }
 
@@ -287,7 +329,8 @@ namespace sogen::hardware_profile
             registry_manager* registry_{};
         };
 
-        // --- the device tree ------------------------------------------------------------------------------------------
+        // --- the device tree
+        // ------------------------------------------------------------------------------------------
 
         struct pci_device
         {
@@ -307,50 +350,196 @@ namespace sogen::hardware_profile
         constexpr uint32_t board_subsystem = 0x86941043;
 
         // A device of the first PCI bus, in the order the table below is written in.
-        constexpr pci_device on_board(const uint16_t vendor, const uint16_t device, const uint32_t subsystem, const uint8_t revision,
-                                      const uint32_t class_code, const uint8_t slot, const uint8_t function,
-                                      const std::string_view description, const std::string_view manufacturer,
-                                      const std::string_view service, const std::string_view device_class)
+        constexpr pci_device on_board(
+            const uint16_t vendor,
+            const uint16_t device,
+            const uint32_t subsystem,
+            const uint8_t revision,
+            const uint32_t class_code,
+            const uint8_t slot,
+            const uint8_t function,
+            const std::string_view description,
+            const std::string_view manufacturer,
+            const std::string_view service,
+            const std::string_view device_class
+        )
         {
-            return {.vendor = vendor,
-                    .device = device,
-                    .subsystem = subsystem,
-                    .revision = revision,
-                    .class_code = class_code,
-                    .slot = slot,
-                    .function = function,
-                    .description = description,
-                    .manufacturer = manufacturer,
-                    .service = service,
-                    .device_class = device_class};
+            return {
+                .vendor = vendor,
+                .device = device,
+                .subsystem = subsystem,
+                .revision = revision,
+                .class_code = class_code,
+                .slot = slot,
+                .function = function,
+                .description = description,
+                .manufacturer = manufacturer,
+                .service = service,
+                .device_class = device_class,
+            };
         }
 
         // What is on the board's first PCI bus: the processor's own devices, then the chipset's.
-        constexpr std::array<pci_device, 12> pci_devices{{
-            on_board(0x8086, 0x3E0F, board_subsystem, 0x08, 0x060000, 0x00, 0, "PCI standard host CPU bridge", "(Standard system devices)",
-                     "", class_system),
-            on_board(0x8086, 0x3E90, board_subsystem, 0x00, 0x030000, 0x02, 0, display_name, "Intel Corporation", "igfx", class_display),
-            on_board(0x8086, 0xA379, board_subsystem, 0x10, 0x118000, 0x12, 0, "Intel(R) Thermal Subsystem - A379", "Intel", "",
-                     class_system),
-            on_board(0x8086, 0xA36D, board_subsystem, 0x10, 0x0C0330, 0x14, 0,
-                     "Intel(R) USB 3.1 eXtensible Host Controller - 1.10 (Microsoft)", "Generic USB xHCI Host Controller", "USBXHCI",
-                     class_usb),
-            on_board(0x8086, 0xA36F, board_subsystem, 0x10, 0x050000, 0x14, 2, "PCI standard RAM Controller", "(Standard system devices)",
-                     "", class_system),
-            on_board(0x8086, 0xA360, board_subsystem, 0x10, 0x078000, 0x16, 0, "Intel(R) Management Engine Interface", "Intel", "MEIx64",
-                     class_system),
-            on_board(0x8086, 0xA352, board_subsystem, 0x10, 0x010601, 0x17, 0, "Standard SATA AHCI Controller",
-                     "Standard SATA AHCI Controller", "storahci", class_storage_controller),
-            on_board(0x8086, 0xA33C, board_subsystem, 0xF0, 0x060400, 0x1C, 4, "Intel(R) PCI Express Root Port #5 - A33C", "Intel", "pci",
-                     class_system),
-            on_board(0x8086, 0xA308, board_subsystem, 0x10, 0x060100, 0x1F, 0, "Intel(R) LPC Controller (B360) - A308", "Intel", "msisadrv",
-                     class_system),
-            on_board(0x8086, 0xA348, 0x87231043, 0x10, 0x040300, 0x1F, 3, "High Definition Audio Controller", "Microsoft", "HDAudBus",
-                     class_system),
-            on_board(0x8086, 0xA323, board_subsystem, 0x10, 0x0C0500, 0x1F, 4, "Intel(R) SMBus - A323", "Intel", "", class_system),
-            on_board(0x8086, 0xA324, board_subsystem, 0x10, 0x0C8000, 0x1F, 5, "Intel(R) SPI (flash) Controller - A324", "Intel", "",
-                     class_system),
-        }};
+        constexpr std::array<pci_device, 12> pci_devices{
+            {
+                on_board(
+                    0x8086,
+                    0x3E0F,
+                    board_subsystem,
+                    0x08,
+                    0x060000,
+                    0x00,
+                    0,
+                    "PCI standard host CPU bridge",
+                    "(Standard system devices)",
+                    "",
+                    class_system
+                ),
+                on_board(
+                    0x8086,
+                    0x3E90,
+                    board_subsystem,
+                    0x00,
+                    0x030000,
+                    0x02,
+                    0,
+                    display_name,
+                    "Intel Corporation",
+                    "igfx",
+                    class_display
+                ),
+                on_board(
+                    0x8086,
+                    0xA379,
+                    board_subsystem,
+                    0x10,
+                    0x118000,
+                    0x12,
+                    0,
+                    "Intel(R) Thermal Subsystem - A379",
+                    "Intel",
+                    "",
+                    class_system
+                ),
+                on_board(
+                    0x8086,
+                    0xA36D,
+                    board_subsystem,
+                    0x10,
+                    0x0C0330,
+                    0x14,
+                    0,
+                    "Intel(R) USB 3.1 eXtensible Host Controller - 1.10 (Microsoft)",
+                    "Generic USB xHCI Host Controller",
+                    "USBXHCI",
+                    class_usb
+                ),
+                on_board(
+                    0x8086,
+                    0xA36F,
+                    board_subsystem,
+                    0x10,
+                    0x050000,
+                    0x14,
+                    2,
+                    "PCI standard RAM Controller",
+                    "(Standard system devices)",
+                    "",
+                    class_system
+                ),
+                on_board(
+                    0x8086,
+                    0xA360,
+                    board_subsystem,
+                    0x10,
+                    0x078000,
+                    0x16,
+                    0,
+                    "Intel(R) Management Engine Interface",
+                    "Intel",
+                    "MEIx64",
+                    class_system
+                ),
+                on_board(
+                    0x8086,
+                    0xA352,
+                    board_subsystem,
+                    0x10,
+                    0x010601,
+                    0x17,
+                    0,
+                    "Standard SATA AHCI Controller",
+                    "Standard SATA AHCI Controller",
+                    "storahci",
+                    class_storage_controller
+                ),
+                on_board(
+                    0x8086,
+                    0xA33C,
+                    board_subsystem,
+                    0xF0,
+                    0x060400,
+                    0x1C,
+                    4,
+                    "Intel(R) PCI Express Root Port #5 - A33C",
+                    "Intel",
+                    "pci",
+                    class_system
+                ),
+                on_board(
+                    0x8086,
+                    0xA308,
+                    board_subsystem,
+                    0x10,
+                    0x060100,
+                    0x1F,
+                    0,
+                    "Intel(R) LPC Controller (B360) - A308",
+                    "Intel",
+                    "msisadrv",
+                    class_system
+                ),
+                on_board(
+                    0x8086,
+                    0xA348,
+                    0x87231043,
+                    0x10,
+                    0x040300,
+                    0x1F,
+                    3,
+                    "High Definition Audio Controller",
+                    "Microsoft",
+                    "HDAudBus",
+                    class_system
+                ),
+                on_board(
+                    0x8086,
+                    0xA323,
+                    board_subsystem,
+                    0x10,
+                    0x0C0500,
+                    0x1F,
+                    4,
+                    "Intel(R) SMBus - A323",
+                    "Intel",
+                    "",
+                    class_system
+                ),
+                on_board(
+                    0x8086,
+                    0xA324,
+                    board_subsystem,
+                    0x10,
+                    0x0C8000,
+                    0x1F,
+                    5,
+                    "Intel(R) SPI (flash) Controller - A324",
+                    "Intel",
+                    "",
+                    class_system
+                ),
+            },
+        };
 
         struct acpi_device
         {
@@ -363,36 +552,55 @@ namespace sogen::hardware_profile
 
         constexpr std::string_view bridge_children = "4&1a0e23b3&0";
 
-        constexpr acpi_device in_namespace(const std::string_view id, const std::string_view instance, const std::string_view description,
-                                           const std::string_view service, const std::string_view device_class)
+        constexpr acpi_device in_namespace(
+            const std::string_view id,
+            const std::string_view instance,
+            const std::string_view description,
+            const std::string_view service,
+            const std::string_view device_class
+        )
         {
-            return {.id = id, .instance = instance, .description = description, .service = service, .device_class = device_class};
+            return {
+                .id = id,
+                .instance = instance,
+                .description = description,
+                .service = service,
+                .device_class = device_class,
+            };
         }
 
         // The devices of the ACPI namespace (the DSDT of hardware_profile.cpp).
-        constexpr std::array<acpi_device, 12> acpi_devices{{
-            in_namespace("PNP0A08", "0", "PCI Express Root Complex", "pci", class_system),
-            in_namespace("PNP0000", bridge_children, "Programmable interrupt controller", "", class_system),
-            in_namespace("PNP0100", bridge_children, "System timer", "", class_system),
-            in_namespace("PNP0103", bridge_children, "High precision event timer", "", class_system),
-            in_namespace("PNP0B00", bridge_children, "System CMOS/real time clock", "", class_system),
-            in_namespace("PNP0800", bridge_children, "System speaker", "", class_system),
-            in_namespace("PNP0C04", bridge_children, "Numeric data processor", "", class_system),
-            in_namespace("PNP0303", bridge_children, "Standard PS/2 Keyboard", "i8042prt", class_keyboard),
-            in_namespace("PNP0C02", "111", "Motherboard resources", "", class_system),
-            in_namespace("PNP0C0C", "2&daba3ff&1", "ACPI Power Button", "", class_system),
-            in_namespace("FixedButton", "2&daba3ff&1", "ACPI Fixed Feature Button", "", class_system),
-            in_namespace("ThermalZone", "TZ00", "ACPI Thermal Zone", "", class_system),
-        }};
+        constexpr std::array<acpi_device, 12> acpi_devices{
+            {
+                in_namespace("PNP0A08", "0", "PCI Express Root Complex", "pci", class_system),
+                in_namespace("PNP0000", bridge_children, "Programmable interrupt controller", "", class_system),
+                in_namespace("PNP0100", bridge_children, "System timer", "", class_system),
+                in_namespace("PNP0103", bridge_children, "High precision event timer", "", class_system),
+                in_namespace("PNP0B00", bridge_children, "System CMOS/real time clock", "", class_system),
+                in_namespace("PNP0800", bridge_children, "System speaker", "", class_system),
+                in_namespace("PNP0C04", bridge_children, "Numeric data processor", "", class_system),
+                in_namespace("PNP0303", bridge_children, "Standard PS/2 Keyboard", "i8042prt", class_keyboard),
+                in_namespace("PNP0C02", "111", "Motherboard resources", "", class_system),
+                in_namespace("PNP0C0C", "2&daba3ff&1", "ACPI Power Button", "", class_system),
+                in_namespace("FixedButton", "2&daba3ff&1", "ACPI Fixed Feature Button", "", class_system),
+                in_namespace("ThermalZone", "TZ00", "ACPI Thermal Zone", "", class_system),
+            },
+        };
 
         std::string pci_key_name(const pci_device& device)
         {
-            return "VEN_" + hex(device.vendor, 4) + "&DEV_" + hex(device.device, 4) + "&SUBSYS_" + hex(device.subsystem, 8) + "&REV_" +
-                   hex(device.revision, 2);
+            return "VEN_" + hex(device.vendor, 4) + "&DEV_" + hex(device.device, 4) + "&SUBSYS_"
+                + hex(device.subsystem, 8) + "&REV_" + hex(device.revision, 2);
         }
 
-        void describe_device(const key_writer& key, const std::string_view description, const std::string_view manufacturer,
-                             const std::string_view service, const std::string_view device_class, const uint32_t class_index)
+        void describe_device(
+            const key_writer& key,
+            const std::string_view description,
+            const std::string_view manufacturer,
+            const std::string_view service,
+            const std::string_view device_class,
+            const uint32_t class_index
+        )
         {
             key.string("DeviceDesc", description)
                 .string("Mfg", manufacturer)
@@ -400,6 +608,7 @@ namespace sogen::hardware_profile
                 .string("Driver", std::string(device_class) + "\\" + hex(class_index, 4))
                 .string("ContainerID", no_container)
                 .number("ConfigFlags", 0);
+
             if (!service.empty())
             {
                 key.string("Service", service);
@@ -412,6 +621,7 @@ namespace sogen::hardware_profile
             registry.hide_children(bus);
 
             uint32_t class_index = 0;
+
             for (const auto& device : pci_devices)
             {
                 const auto vendor = "PCI\\VEN_" + hex(device.vendor, 4);
@@ -420,16 +630,45 @@ namespace sogen::hardware_profile
                 const auto revision = "&REV_" + hex(device.revision, 2);
                 const auto base_class = hex(device.class_code >> 8, 4);
                 const auto full_class = hex(device.class_code, 6);
-                const auto instance = "3&11583659&0&" + hex(static_cast<uint32_t>((device.slot << 3) | device.function), 2);
-                const auto location = join({"@System32\\drivers\\pci.sys,#65536;PCI bus %1, device %2, function %3;(0,",
-                                            std::to_string(device.slot), ",", std::to_string(device.function), ")"});
+
+                const auto instance = "3&11583659&0&"
+                    + hex(static_cast<uint32_t>((device.slot << 3) | device.function), 2);
+
+                const auto location = join({
+                    "@System32\\drivers\\pci.sys,#65536;PCI bus %1, device %2, function %3;(0,",
+                    std::to_string(device.slot),
+                    ",",
+                    std::to_string(device.function),
+                    ")",
+                });
 
                 const auto key = registry.make(bus + pci_key_name(device) + instance);
-                describe_device(key, device.description, device.manufacturer, device.service, device.device_class, class_index++);
-                key.strings("HardwareID", {join({id, subsystem, revision}), id + subsystem, join({id, "&CC_", full_class}),
-                                           join({id, "&CC_", base_class})})
-                    .strings("CompatibleIDs", {id + revision, id, join({vendor, "&CC_", full_class}), join({vendor, "&CC_", base_class}),
-                                               vendor, "PCI\\CC_" + full_class, "PCI\\CC_" + base_class})
+
+                describe_device(
+                    key, device.description, device.manufacturer, device.service, device.device_class, class_index++
+                );
+
+                key.strings(
+                       "HardwareID",
+                       {
+                           join({id, subsystem, revision}),
+                           id + subsystem,
+                           join({id, "&CC_", full_class}),
+                           join({id, "&CC_", base_class}),
+                       }
+                )
+                    .strings(
+                        "CompatibleIDs",
+                        {
+                            id + revision,
+                            id,
+                            join({vendor, "&CC_", full_class}),
+                            join({vendor, "&CC_", base_class}),
+                            vendor,
+                            "PCI\\CC_" + full_class,
+                            "PCI\\CC_" + base_class,
+                        }
+                    )
                     .string("LocationInformation", location)
                     .number("Capabilities", 0)
                     .number("UINumber", device.slot)
@@ -440,12 +679,34 @@ namespace sogen::hardware_profile
             // adapter of the kind has the same.
             const auto adapter = std::string(network_device.substr(4));
             const auto key = registry.make(bus + adapter + network_instance);
+
             describe_device(key, network_name, "Realtek", "rt640x64", class_net, 0);
-            key.strings("HardwareID", {std::string(network_device), R"(PCI\VEN_10EC&DEV_8168&SUBSYS_86771043)",
-                                       R"(PCI\VEN_10EC&DEV_8168&CC_020000)", R"(PCI\VEN_10EC&DEV_8168&CC_0200)"})
-                .strings("CompatibleIDs", {R"(PCI\VEN_10EC&DEV_8168&REV_15)", R"(PCI\VEN_10EC&DEV_8168)", R"(PCI\VEN_10EC&CC_020000)",
-                                           R"(PCI\VEN_10EC&CC_0200)", R"(PCI\VEN_10EC)", R"(PCI\CC_020000)", R"(PCI\CC_0200)"})
-                .string("LocationInformation", "@System32\\drivers\\pci.sys,#65536;PCI bus %1, device %2, function %3;(2,0,0)")
+
+            key.strings(
+                   "HardwareID",
+                   {
+                       std::string(network_device),
+                       R"(PCI\VEN_10EC&DEV_8168&SUBSYS_86771043)",
+                       R"(PCI\VEN_10EC&DEV_8168&CC_020000)",
+                       R"(PCI\VEN_10EC&DEV_8168&CC_0200)",
+                   }
+            )
+                .strings(
+                    "CompatibleIDs",
+                    {
+                        R"(PCI\VEN_10EC&DEV_8168&REV_15)",
+                        R"(PCI\VEN_10EC&DEV_8168)",
+                        R"(PCI\VEN_10EC&CC_020000)",
+                        R"(PCI\VEN_10EC&CC_0200)",
+                        R"(PCI\VEN_10EC)",
+                        R"(PCI\CC_020000)",
+                        R"(PCI\CC_0200)",
+                    }
+                )
+                .string(
+                    "LocationInformation",
+                    "@System32\\drivers\\pci.sys,#65536;PCI bus %1, device %2, function %3;(2,0,0)"
+                )
                 .string("FriendlyName", network_name)
                 .number("Capabilities", 0)
                 .number("UINumber", 0)
@@ -458,38 +719,65 @@ namespace sogen::hardware_profile
             registry.hide_children(bus);
 
             uint32_t class_index = 20;
+
             for (const auto& device : acpi_devices)
             {
                 const auto key = registry.make(bus + device.id + device.instance);
-                describe_device(key, device.description, "(Standard system devices)", device.service, device.device_class, class_index++);
-                key.strings("HardwareID", {"ACPI\\" + std::string(device.id), "*" + std::string(device.id)}).number("Capabilities", 0);
+
+                describe_device(
+                    key,
+                    device.description,
+                    "(Standard system devices)",
+                    device.service,
+                    device.device_class,
+                    class_index++
+                );
+
+                key.strings("HardwareID", {"ACPI\\" + std::string(device.id), "*" + std::string(device.id)})
+                    .number("Capabilities", 0);
             }
 
             // The processors: the key is named after the vendor, the family and model, and the processor's name.
             const auto brand = processor_brand(processor_count);
             auto name = "GenuineIntel_-_Intel64_Family_6_Model_158_-_" + brand;
+
             std::ranges::replace(name, ' ', '_');
+
             for (uint32_t i = 0; i < processor_count; ++i)
             {
                 const auto key = registry.make(bus + name + ("_" + std::to_string(i)));
                 describe_device(key, "Intel Processor", "Intel", "intelppm", class_processor, i);
+
                 key.string("FriendlyName", brand)
-                    .strings("HardwareID", {"ACPI\\GenuineIntel_-_Intel64_Family_6_Model_158", "*GenuineIntel_-_Intel64_Family_6_Model_158",
-                                            "ACPI\\GenuineIntel_-_Intel64_Family_6", "*GenuineIntel_-_Intel64_Family_6",
-                                            "ACPI\\GenuineIntel_-_Intel64", "*GenuineIntel_-_Intel64"})
+                    .strings(
+                        "HardwareID",
+                        {
+                            "ACPI\\GenuineIntel_-_Intel64_Family_6_Model_158",
+                            "*GenuineIntel_-_Intel64_Family_6_Model_158",
+                            "ACPI\\GenuineIntel_-_Intel64_Family_6",
+                            "*GenuineIntel_-_Intel64_Family_6",
+                            "ACPI\\GenuineIntel_-_Intel64",
+                            "*GenuineIntel_-_Intel64",
+                        }
+                    )
                     .strings("CompatibleIDs", {"ACPI\\Processor"})
                     .number("Capabilities", 0);
             }
 
             const auto hal = enumeration + "ACPI_HAL";
             registry.hide_children(hal);
+
             const auto system = registry.make(hal + "PNP0C08" + "0");
             describe_device(system, "Microsoft ACPI-Compliant System", "Microsoft", "ACPI", class_system, 19);
             system.strings("HardwareID", {"ACPI_HAL\\PNP0C08", "*PNP0C08"}).number("Capabilities", 0);
 
             // The computer itself is a device of the root.
             const auto computer = registry.make(enumeration + "ROOT" + "ACPI_HAL" + "0000");
-            describe_device(computer, "ACPI x64-based PC", "(Standard computers)", "\\Driver\\ACPI_HAL", class_computer, 0);
+
+            describe_device(
+                computer, "ACPI x64-based PC", "(Standard computers)", "\\Driver\\ACPI_HAL", class_computer, 0
+            );
+
             computer.strings("HardwareID", {"acpiapic"}).number("Capabilities", 0);
         }
 
@@ -501,16 +789,31 @@ namespace sogen::hardware_profile
 
             const auto& machine = strings();
             const auto model = std::string(machine.disk_model);
-            const auto padded = std::string(machine.disk_vendor_part) + std::string(machine.disk_product_part) + "______";
+
+            const auto padded = std::string(machine.disk_vendor_part) + std::string(machine.disk_product_part)
+                + "______";
+
             const auto instance = std::string(machine.disk_instance);
             const auto separator = instance.rfind('\\');
 
-            const auto key = registry.make(enumeration + "SCSI" + instance.substr(5, separator - 5) + instance.substr(separator + 1));
+            const auto key = registry.make(
+                enumeration + "SCSI" + instance.substr(5, separator - 5) + instance.substr(separator + 1)
+            );
+
             describe_device(key, "Disk drive", "(Standard disk drives)", "disk", class_disk, 0);
+
             key.string("FriendlyName", model)
-                .strings("HardwareID", {"SCSI\\Disk" + padded + std::string(machine.disk_firmware), "SCSI\\Disk" + padded,
-                                        "SCSI\\Disk" + std::string(machine.disk_vendor_part), "SCSI\\" + padded + machine.disk_firmware[0],
-                                        padded + machine.disk_firmware[0], "GenDisk"})
+                .strings(
+                    "HardwareID",
+                    {
+                        "SCSI\\Disk" + padded + std::string(machine.disk_firmware),
+                        "SCSI\\Disk" + padded,
+                        "SCSI\\Disk" + std::string(machine.disk_vendor_part),
+                        "SCSI\\" + padded + machine.disk_firmware[0],
+                        padded + machine.disk_firmware[0],
+                        "GenDisk",
+                    }
+                )
                 .strings("CompatibleIDs", {"SCSI\\Disk", "SCSI\\RAW"})
                 .string("LocationInformation", "Bus Number 0, Target Id 0, LUN 0")
                 .number("Capabilities", 0x60)
@@ -529,7 +832,9 @@ namespace sogen::hardware_profile
             for (const auto& bus : registry.children(enumeration))
             {
                 const auto lowered = lower(bus);
-                if (lowered == "pci" || lowered == "scsi" || lowered == "ide" || lowered == "acpi" || lowered == "acpi_hal")
+
+                if (lowered == "pci" || lowered == "scsi" || lowered == "ide" || lowered == "acpi"
+                    || lowered == "acpi_hal")
                 {
                     continue;
                 }
@@ -541,7 +846,8 @@ namespace sogen::hardware_profile
             }
         }
 
-        // --- the device classes ---------------------------------------------------------------------------------------
+        // --- the device classes
+        // ---------------------------------------------------------------------------------------
 
         bool is_instance(const std::string_view name)
         {
@@ -569,10 +875,12 @@ namespace sogen::hardware_profile
                 "{4d36e96f-e325-11ce-bfc1-08002be10318}"sv, // mice
                 "{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"sv, // human interface devices
             };
+
             for (const auto device_class_name : hardware_classes)
             {
                 const auto device_class = std::string(device_class_name);
                 const auto replaced = lower(device_class) == class_display || lower(device_class) == class_net;
+
                 registry.hide_children_if(classes + device_class, [&](const std::string& instance) {
                     if (!is_instance(instance))
                     {
@@ -581,10 +889,12 @@ namespace sogen::hardware_profile
 
                     const auto location = classes + device_class + instance;
                     const auto matching = lower(registry.text(location, "MatchingDeviceId"));
+
                     if (names_guest_device(registry.text(location, "DriverDesc")) || names_guest_device(matching))
                     {
                         return true;
                     }
+
                     return replaced && (lower(device_class) == class_display || matching.starts_with("pci\\"));
                 });
             }
@@ -605,6 +915,7 @@ namespace sogen::hardware_profile
                 .large_number("HardwareInformation.qwMemorySize", 0x40000000);
 
             const auto interface = guid_string(identity.network_interface);
+
             registry.make(classes + class_net + "0000")
                 .string("DriverDesc", network_name)
                 .string("ProviderName", "Realtek")
@@ -627,7 +938,11 @@ namespace sogen::hardware_profile
             // The display adapter's settings, and where the list of video devices points for them.
             const auto video = control + "Video";
             registry.hide_children(video);
-            registry.make(video + video_adapter_key + "Video").string("Service", "igfx").string("DeviceDesc", display_name);
+
+            registry.make(video + video_adapter_key + "Video")
+                .string("Service", "igfx")
+                .string("DeviceDesc", display_name);
+
             registry.make(video + video_adapter_key + "0000")
                 .string("DriverDesc", display_name)
                 .string("Device Description", display_name)
@@ -639,7 +954,8 @@ namespace sogen::hardware_profile
                 .large_number("HardwareInformation.qwMemorySize", 0x40000000);
         }
 
-        // --- the hardware description ---------------------------------------------------------------------------------
+        // --- the hardware description
+        // ---------------------------------------------------------------------------------
 
         void write_description(const editor& registry, const key_path& machine_root, const uint32_t processor_count)
         {
@@ -655,8 +971,15 @@ namespace sogen::hardware_profile
                     .string("Identifier", "AT/AT COMPATIBLE")
                     .strings(
                         "SystemBiosVersion",
-                        {std::string(machine.acpi_oem) + " - " + hex(machine.acpi_oem_revision, 0), std::string(machine.firmware_version),
-                         "American Megatrends - " + hex((static_cast<uint32_t>(machine.firmware_major) << 16) | machine.firmware_minor, 0)})
+                        {
+                            std::string(machine.acpi_oem) + " - " + hex(machine.acpi_oem_revision, 0),
+                            std::string(machine.firmware_version),
+                            "American Megatrends - "
+                                + hex(
+                                    (static_cast<uint32_t>(machine.firmware_major) << 16) | machine.firmware_minor, 0
+                                ),
+                        }
+                    )
                     .number("BootArchitecture", acpi_boot_architecture)
                     .number("PreferredProfile", acpi_preferred_profile)
                     .number("Capabilities", acpi_capabilities);
@@ -685,18 +1008,25 @@ namespace sogen::hardware_profile
             const auto signature = cpu_profile::cpuid({.leaf = 1, .processor_count = processor_count}).eax;
             const auto family = ((signature >> 8) & 0xF) + ((signature >> 20) & 0xFF);
             const auto model = ((signature >> 4) & 0xF) | ((signature >> 12) & 0xF0);
-            const auto identifier = "Intel64 Family " + std::to_string(family) + " Model " + std::to_string(model) + " Stepping " +
-                                    std::to_string(signature & 0xF);
+
+            const auto identifier = "Intel64 Family " + std::to_string(family) + " Model " + std::to_string(model)
+                + " Stepping " + std::to_string(signature & 0xF);
+
             const auto brand = processor_brand(processor_count);
 
             registry.hide_children(description + "CentralProcessor");
             registry.hide_children(description + "FloatingPointProcessor");
+
             for (uint32_t i = 0; i < processor_count; ++i)
             {
                 std::array<uint8_t, 16> component{};
                 component[8] = static_cast<uint8_t>(i);
                 component[14] = static_cast<uint8_t>(i);
-                constexpr std::array<uint8_t, 16> configuration{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0};
+
+                constexpr std::array<uint8_t, 16> configuration{
+                    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0
+                };
+
                 constexpr std::array<uint8_t, 8> microcode{0x00, 0x00, 0x00, 0x00, 0xF4, 0x00, 0x00, 0x00};
 
                 registry.make(description + "CentralProcessor" + std::to_string(i))
@@ -727,8 +1057,10 @@ namespace sogen::hardware_profile
             // The SATA controller's six ports are buses of one SCSI port, and the disk is on the first.
             const auto scsi = map + "Scsi";
             registry.hide_children(scsi);
+
             const auto port = scsi + "Scsi Port 0";
             registry.make(port).number("Interrupt", 0x10).number("Dma64BitAddresses", 1).string("Driver", "storahci");
+
             for (int bus = 0; bus < 6; ++bus)
             {
                 registry.make(port + ("Scsi Bus " + std::to_string(bus)) + "Initiator Id 255");
@@ -738,17 +1070,25 @@ namespace sogen::hardware_profile
             const auto pad = [](const std::string_view text, const size_t size) {
                 auto result = std::string(text.substr(0, size));
                 result.resize(size, ' ');
+
                 return result;
             };
-            const auto inquiry_text = pad(machine.disk_vendor_part, 8) + pad(machine.disk_product_part, 16) + pad(machine.disk_firmware, 4);
+
+            const auto inquiry_text = pad(machine.disk_vendor_part, 8) + pad(machine.disk_product_part, 16)
+                + pad(machine.disk_firmware, 4);
+
             std::vector<uint8_t> inquiry{0x00, 0x00, 0x05, 0x02, 0x1F, 0x00, 0x00, 0x02};
             inquiry.insert(inquiry.end(), inquiry_text.begin(), inquiry_text.end());
+
             std::vector<uint8_t> identifier_page{0x00, 0x83, 0x00, 0x0C, 0x01, 0x03, 0x00, 0x08};
             identifier_page.insert(identifier_page.end(), identity.disk_name.begin(), identity.disk_name.end());
 
             registry.make(port + "Scsi Bus 0" + "Target Id 0" + "Logical Unit Id 0")
                 .binary("InquiryData", inquiry)
-                .string("SerialNumber", std::string(20 - std::min<size_t>(identity.disk_serial.size(), 20), ' ') + identity.disk_serial)
+                .string(
+                    "SerialNumber",
+                    std::string(20 - std::min<size_t>(identity.disk_serial.size(), 20), ' ') + identity.disk_serial
+                )
                 .string("Identifier", inquiry_text)
                 .string("DeviceType", "DiskPeripheral")
                 .binary("DeviceIdentifierPage", identifier_page);
@@ -756,8 +1096,11 @@ namespace sogen::hardware_profile
             if (const auto video = registry.make(map + "VIDEO"))
             {
                 video.clear()
-                    .string("\\Device\\Video0",
-                            R"(\Registry\Machine\System\CurrentControlSet\Control\Video\)" + std::string(video_adapter_key) + R"(\0000)")
+                    .string(
+                        "\\Device\\Video0",
+                        R"(\Registry\Machine\System\CurrentControlSet\Control\Video\)" + std::string(video_adapter_key)
+                            + R"(\0000)"
+                    )
                     .number("MaxObjectNumber", 0);
             }
         }
@@ -774,21 +1117,27 @@ namespace sogen::hardware_profile
                     std::string text(reinterpret_cast<const char*>(table.data() + offset), size);
                     text = text.substr(0, text.find('\0'));
                     std::ranges::replace(text, ' ', '_');
+
                     return text;
                 };
 
                 uint32_t revision{};
                 memcpy(&revision, table.data() + 24, sizeof(revision));
-                registry.make(acpi + key_name + field(10, 6) + field(16, 8) + hex(revision, 8)).binary("00000000", table);
+
+                registry.make(acpi + key_name + field(10, 6) + field(16, 8) + hex(revision, 8))
+                    .binary("00000000", table);
             };
 
             mirror("DSDT", acpi_table("DSDT", processor_count));
             mirror("FADT", acpi_table("FACP", processor_count));
+
             // The root table is called RSDT here even where the firmware only has the extended one.
             mirror("RSDT", acpi_table("XSDT", processor_count));
+
             registry.make(acpi + "FACS").binary("00000000", acpi_table("FACS", processor_count));
 
             int index = 1;
+
             for (const auto& table : acpi_secondary_tables(processor_count))
             {
                 mirror("SSD" + std::to_string(index++), table);
@@ -799,27 +1148,36 @@ namespace sogen::hardware_profile
         {
             // The identifiers Windows computes from the firmware's strings, the same on every machine of the model.
             uint64_t state = 0x415355535F423336ULL;
+
             const auto next = [&] {
                 state = state * 6364136223846793005ULL + 1442695040888963407ULL;
                 return static_cast<uint8_t>(state >> 56);
             };
 
             std::vector<std::string> ids{};
+
             for (int i = 0; i < 10; ++i)
             {
                 guid_bytes guid{};
+
                 for (auto& byte : guid)
                 {
                     byte = next();
                 }
+
                 guid[7] = static_cast<uint8_t>((guid[7] & 0x0F) | 0x50);
                 guid[8] = static_cast<uint8_t>((guid[8] & 0x3F) | 0x80);
                 ids.push_back(lower(guid_string(guid)));
             }
+
             return ids;
         }
 
-        void write_system_information(const editor& registry, const key_path& machine_root, const machine_identity& identity)
+        void write_system_information(
+            const editor& registry,
+            const key_path& machine_root,
+            const machine_identity& identity
+        )
         {
             const auto& machine = strings();
             const auto system = machine_root + "SYSTEM";
@@ -836,22 +1194,32 @@ namespace sogen::hardware_profile
 
             // The hardware configurations Windows has booted on: this machine's, named after its SMBIOS identifier.
             const auto configurations = system + "HardwareConfig";
+
             if (!registry.find(configurations))
             {
                 return;
             }
 
             const auto configuration = lower(guid_string(identity.system_uuid));
+
             registry.hide_children(configurations);
             registry.make(configurations).string("LastConfig", configuration).number("LastId", 0);
+
             for (const auto& name : {configuration, std::string("Current")})
             {
                 registry.make(configurations + name)
                     .number("Id", 0)
                     .strings(
                         "SystemBiosVersion",
-                        {std::string(machine.acpi_oem) + " - " + hex(machine.acpi_oem_revision, 0), std::string(machine.firmware_version),
-                         "American Megatrends - " + hex((static_cast<uint32_t>(machine.firmware_major) << 16) | machine.firmware_minor, 0)})
+                        {
+                            std::string(machine.acpi_oem) + " - " + hex(machine.acpi_oem_revision, 0),
+                            std::string(machine.firmware_version),
+                            "American Megatrends - "
+                                + hex(
+                                    (static_cast<uint32_t>(machine.firmware_major) << 16) | machine.firmware_minor, 0
+                                ),
+                        }
+                    )
                     .number("EnclosureType", 3)
                     .string("SystemManufacturer", machine.system_manufacturer)
                     .string("SystemFamily", machine.system_family)
@@ -873,58 +1241,65 @@ namespace sogen::hardware_profile
 
             // The devices a driver is bound to. A physical machine has the drivers of the hypervisors too, without
             // devices; and it has no processors of the other vendor.
-            for (const auto* service : {"vmbus",
-                                        "VMBusHID",
-                                        "storvsc",
-                                        "netvsc",
-                                        "hyperkbd",
-                                        "HyperVideo",
-                                        "hvservice",
-                                        "gencounter",
-                                        "vmgid",
-                                        "vpci",
-                                        "vmicheartbeat",
-                                        "vmickvpexchange",
-                                        "vmicshutdown",
-                                        "vmictimesync",
-                                        "vmicvss",
-                                        "vmicrdv",
-                                        "vmicguestinterface",
-                                        "vmicvmsession",
-                                        "hvcrash",
-                                        "kdnic",
-                                        "mlx5",
-                                        "storflt",
-                                        "AmdPPM",
-                                        "vm3dmp",
-                                        "vmci",
-                                        "vmhgfs",
-                                        "vmmouse",
-                                        "vmrawdsk",
-                                        "vmusbmouse",
-                                        "vmx_svga",
-                                        "vmxnet3ndis6",
-                                        "VBoxGuest",
-                                        "VBoxMouse",
-                                        "VBoxSF",
-                                        "VBoxWddm",
-                                        "viostor",
-                                        "vioscsi",
-                                        "netkvm",
-                                        "balloon",
-                                        "intelppm",
-                                        "disk",
-                                        "storahci",
-                                        "atapi",
-                                        "pciide",
-                                        "stornvme",
-                                        "BasicDisplay"})
+            for (const auto* service : {
+                     "vmbus",
+                     "VMBusHID",
+                     "storvsc",
+                     "netvsc",
+                     "hyperkbd",
+                     "HyperVideo",
+                     "hvservice",
+                     "gencounter",
+                     "vmgid",
+                     "vpci",
+                     "vmicheartbeat",
+                     "vmickvpexchange",
+                     "vmicshutdown",
+                     "vmictimesync",
+                     "vmicvss",
+                     "vmicrdv",
+                     "vmicguestinterface",
+                     "vmicvmsession",
+                     "hvcrash",
+                     "kdnic",
+                     "mlx5",
+                     "storflt",
+                     "AmdPPM",
+                     "vm3dmp",
+                     "vmci",
+                     "vmhgfs",
+                     "vmmouse",
+                     "vmrawdsk",
+                     "vmusbmouse",
+                     "vmx_svga",
+                     "vmxnet3ndis6",
+                     "VBoxGuest",
+                     "VBoxMouse",
+                     "VBoxSF",
+                     "VBoxWddm",
+                     "viostor",
+                     "vioscsi",
+                     "netkvm",
+                     "balloon",
+                     "intelppm",
+                     "disk",
+                     "storahci",
+                     "atapi",
+                     "pciide",
+                     "stornvme",
+                     "BasicDisplay",
+                 })
             {
                 registry.hide(services + service + "Enum");
             }
 
             const auto& machine = strings();
-            registry.make(services + "disk" + "Enum").string("0", machine.disk_instance).number("Count", 1).number("NextInstance", 1);
+
+            registry.make(services + "disk" + "Enum")
+                .string("0", machine.disk_instance)
+                .number("Count", 1)
+                .number("NextInstance", 1);
+
             registry.make(services + "storahci" + "Enum")
                 .string("0", R"(PCI\VEN_8086&DEV_A352&SUBSYS_86941043&REV_10\3&11583659&0&B8)")
                 .number("Count", 1)
@@ -932,19 +1307,23 @@ namespace sogen::hardware_profile
 
             const auto brand = processor_brand(processor_count);
             auto name = "ACPI\\GenuineIntel_-_Intel64_Family_6_Model_158_-_" + brand;
+
             std::ranges::replace(name, ' ', '_');
+
             const auto processors = registry.make(services + "intelppm" + "Enum");
+
             for (uint32_t i = 0; i < processor_count; ++i)
             {
                 processors.string(std::to_string(i), name + "\\_" + std::to_string(i));
             }
+
             processors.number("Count", processor_count).number("NextInstance", processor_count);
         }
 
         std::string dotted(const std::array<uint8_t, 4>& address)
         {
-            return std::to_string(address[0]) + "." + std::to_string(address[1]) + "." + std::to_string(address[2]) + "." +
-                   std::to_string(address[3]);
+            return std::to_string(address[0]) + "." + std::to_string(address[1]) + "." + std::to_string(address[2])
+                + "." + std::to_string(address[3]);
         }
 
         // The adapter's connection, and its address: one that was set by hand, with the router as its DNS server.
@@ -952,7 +1331,9 @@ namespace sogen::hardware_profile
         {
             const auto interface = guid_string(identity.network_interface);
             const auto connections = control_set + "Control" + "Network" + "{4D36E972-E325-11CE-BFC1-08002BE10318}";
+
             registry.hide_children_if(connections, [](const std::string& name) { return name.starts_with("{"); });
+
             registry.make(connections + interface + "Connection")
                 .string("Name", "Ethernet")
                 .string("PnPInstanceId", std::string(network_device) + "\\" + std::string(network_instance))
@@ -961,13 +1342,18 @@ namespace sogen::hardware_profile
 
             const auto parameters = control_set + "Services" + "Tcpip" + "Parameters";
             const auto router = dotted(gateway_address);
+
             for (const auto* list : {"Interfaces", "Adapters"})
             {
-                registry.hide_children_if(parameters + list, [](const std::string& name) { return name.starts_with("{"); });
+                registry.hide_children_if(parameters + list, [](const std::string& name) {
+                    return name.starts_with("{");
+                });
             }
+
             registry.make(parameters + "Adapters" + interface)
                 .number("LLInterface", 0)
                 .strings("IpConfig", {R"(Tcpip\Parameters\Interfaces\)" + interface});
+
             registry.make(parameters + "Interfaces" + interface)
                 .number("EnableDHCP", 0)
                 .string("Domain", "")
@@ -993,9 +1379,11 @@ namespace sogen::hardware_profile
             registry.hide(machine_root + "SOFTWARE" + "Oracle" + "VirtualBox Guest Additions");
 
             const auto cards = microsoft + "Windows NT" + "CurrentVersion" + "NetworkCards";
+
             if (registry.find(cards))
             {
                 registry.hide_children(cards);
+
                 registry.make(cards + "1")
                     .string("ServiceName", guid_string(identity.network_interface))
                     .string("Description", network_name);
@@ -1005,8 +1393,10 @@ namespace sogen::hardware_profile
             if (const auto mounted = registry.make(machine_root + "SYSTEM" + "MountedDevices"))
             {
                 constexpr std::string_view prefix = "DMIO:ID:";
+
                 const auto id = volume_id(identity, 'c');
                 std::vector<uint8_t> data(prefix.begin(), prefix.end());
+
                 data.insert(data.end(), id.begin(), id.end());
                 mounted.clear().binary("\\DosDevices\\C:", data).binary("\\??\\Volume" + lower(guid_string(id)), data);
             }

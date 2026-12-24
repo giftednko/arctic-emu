@@ -13,6 +13,7 @@ export class GetStateResponse implements flatbuffers.IUnpackableObject<GetStateR
   __init(i:number, bb:flatbuffers.ByteBuffer):GetStateResponse {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -38,6 +39,7 @@ mutate_state(value:State):boolean {
   }
 
   this.bb!.writeUint32(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -57,6 +59,7 @@ static endGetStateResponse(builder:flatbuffers.Builder):flatbuffers.Offset {
 static createGetStateResponse(builder:flatbuffers.Builder, state:State):flatbuffers.Offset {
   GetStateResponse.startGetStateResponse(builder);
   GetStateResponse.addState(builder, state);
+
   return GetStateResponse.endGetStateResponse(builder);
 }
 

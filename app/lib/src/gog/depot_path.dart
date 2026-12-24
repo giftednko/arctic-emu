@@ -9,6 +9,7 @@ class DepotPath {
   /// Accepts `/` and `\` as separators, as GOG's own manifests use both.
   factory DepotPath.parse(String raw, {StoreService service = gogService}) {
     final segments = raw.split(RegExp(r'[\\/]'));
+
     if (raw.isEmpty || raw.length > _maxLength || segments.length > _maxDepth || !segments.every(_isPlainName)) {
       throw service.error('${service.name} listed a file Sogen cannot install safely: ${_printable(raw)}');
     }
@@ -20,6 +21,7 @@ class DepotPath {
   static const _maxDepth = 64;
 
   static final _forbidden = RegExp(r'[\x00-\x1f<>:"|?*]');
+
   static final _deviceName = RegExp(
     r'^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])$',
     caseSensitive: false,
@@ -29,11 +31,13 @@ class DepotPath {
     if (segment.isEmpty || segment == '.' || segment == '..' || segment.length > 255) {
       return false;
     }
+
     if (_forbidden.hasMatch(segment) || segment.endsWith('.') || segment.endsWith(' ')) {
       return false;
     }
 
     final stem = segment.split('.').first.trimRight();
+
     return !_deviceName.hasMatch(stem);
   }
 
@@ -79,11 +83,13 @@ class FolderSpellings {
   DepotPath spell(DepotPath path, {bool isFolder = false}) {
     final segments = [...path.segments];
     final folders = isFolder ? segments.length + 1 : segments.length;
+
     for (var end = 1; end < folders; end++) {
       final folder = segments.sublist(0, end).join('/');
       final spelling = _spellings.putIfAbsent(folder.toLowerCase(), () => folder);
       segments.replaceRange(0, end, spelling.split('/'));
     }
+
     return DepotPath.parse(segments.join('/'), service: _service);
   }
 }

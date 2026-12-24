@@ -13,6 +13,7 @@ namespace sogen::linux_test
 
         ASSERT_TRUE(result.exit_status.has_value());
         EXPECT_EQ(*result.exit_status, 0) << result.captured_stdout << result.captured_stderr;
+
         EXPECT_NE(result.captured_stdout.find("ALL PASS mmap_brk_torture"), std::string::npos)
             << result.captured_stdout << result.captured_stderr;
     }

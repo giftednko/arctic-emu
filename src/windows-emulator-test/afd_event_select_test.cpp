@@ -28,16 +28,30 @@ namespace sogen::test
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
                 interfaces.socket_factory = network::create_static_socket_factory();
+
                 this->emu = std::make_unique<windows_emulator>(
                     create_x86_64_emulator_from_environment(),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    emulator_callbacks{}, std::move(interfaces));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
+
                 this->storage = this->emu->memory.allocate_memory(0x1000, memory_permission::read_write);
 
                 const endpoint_creation_data creation{};
                 this->emu->memory.write_memory(this->storage, &creation, sizeof(creation));
+
                 this->endpoint = this->emu->process.devices.store(
-                    io_device_container{u"Afd\\Endpoint", *this->emu, {.buffer = this->storage, .length = sizeof(creation)}});
+                    io_device_container{
+                        u"Afd\\Endpoint",
+                        *this->emu,
+                        {.buffer = this->storage, .length = sizeof(creation)},
+                    }
+                );
             }
 
             NTSTATUS event_select(const handle event, const ULONG mask)
@@ -53,6 +67,7 @@ namespace sogen::test
                 request.io_status_block = {this->emu->memory, this->storage + 0x200};
                 request.input_buffer = this->storage + 0x100;
                 request.input_buffer_length = sizeof(info);
+
                 return this->emu->process.devices.get(this->endpoint)->execute_ioctl(*this->emu, request);
             }
 
@@ -69,7 +84,8 @@ namespace sogen::test
         EXPECT_EQ(2u, this->emu->process.events.get(event_handle)->ref_count);
 
         // The socket's own handle is not an event: AfdEventSelect references it with ExEventObjectType, so it must be
-        // rejected without being held (holding it would pin the device past its last handle), and the registration kept.
+        // rejected without being held (holding it would pin the device past its last handle), and the registration
+        // kept.
         ASSERT_EQ(STATUS_OBJECT_TYPE_MISMATCH, this->event_select(this->endpoint, 1));
         EXPECT_EQ(1u, this->emu->process.devices.get(this->endpoint)->ref_count);
         EXPECT_EQ(2u, this->emu->process.events.get(event_handle)->ref_count);

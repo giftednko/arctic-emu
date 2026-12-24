@@ -38,8 +38,10 @@ namespace sogen::fuzz
             static const std::filesystem::path root = [] {
                 const auto dir = std::filesystem::temp_directory_path() / "sogen-fuzz-root";
                 std::filesystem::create_directories(dir / "filesys");
+
                 return dir;
             }();
+
             return root;
         }
 
@@ -68,6 +70,7 @@ namespace sogen::fuzz
             std::vector<std::unique_ptr<io_device>> devices;
             const device_creation_context context{.is_32_bit = false};
             std::unordered_set<device_factory> seen;
+
             for (const auto& [name, factory] : get_device_registry())
             {
                 if (!seen.insert(factory).second)
@@ -86,6 +89,7 @@ namespace sogen::fuzz
                 {
                 }
             }
+
             return devices;
         }
 
@@ -97,6 +101,7 @@ namespace sogen::fuzz
             static constexpr size_t scratch_size = input_capacity + output_capacity;
 
             windows_emulator emu = make_bare_emulator();
+
             // Fuzzed garbage makes the handlers log constantly; fully mute the terminal (errors included).
             bool muted = (emu.log.disable_output(true), emu.log.set_silent(true), true);
             std::vector<std::unique_ptr<io_device>> devices = make_devices();
@@ -114,12 +119,14 @@ namespace sogen::fuzz
     {
         // Header: [u32 device selector][u32 ioctl code][u32 output_buffer_length], then the input payload.
         constexpr size_t header_size = 3 * sizeof(uint32_t);
+
         if (data.size() < header_size)
         {
             return;
         }
 
         auto& s = state();
+
         if (s.devices.empty())
         {
             return;
@@ -128,6 +135,7 @@ namespace sogen::fuzz
         uint32_t selector = 0;
         uint32_t code = 0;
         uint32_t output_len = 0;
+
         std::memcpy(&selector, data.data() + 0, sizeof(selector));
         std::memcpy(&code, data.data() + 4, sizeof(code));
         std::memcpy(&output_len, data.data() + 8, sizeof(output_len));
@@ -149,6 +157,7 @@ namespace sogen::fuzz
         ctx.input_buffer = in_buf;
         ctx.input_buffer_length = static_cast<ULONG>(in_len);
         ctx.output_buffer = out_buf;
+
         // Guest-controlled output length from the fuzz input. The backing buffer is only output_capacity
         // bytes, so a handler that honors an oversized length faults in the (contained) guest domain, while
         // one that sizes a host allocation/arithmetic from it can be caught by the sanitizer.

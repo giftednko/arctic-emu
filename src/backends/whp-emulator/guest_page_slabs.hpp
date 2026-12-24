@@ -72,14 +72,15 @@ namespace sogen::whp
 
         bool contains(const uint64_t guest_physical_address) const
         {
-            return guest_physical_address >= this->window_base_ &&
-                   guest_physical_address < this->window_base_ + (this->slabs_.size() * slab_size);
+            return guest_physical_address >= this->window_base_
+                && guest_physical_address < this->window_base_ + (this->slabs_.size() * slab_size);
         }
 
         // Hands out the lowest reusable page, so consecutive allocations get consecutive addresses.
         page allocate(const epoch_acknowledged& acknowledged)
         {
             this->release_acknowledged_pages(acknowledged);
+
             if (this->slabs_with_free_pages_.empty())
             {
                 this->commit_chunk();
@@ -89,7 +90,9 @@ namespace sogen::whp
             auto& slab = *this->slabs_[slab_index];
             const auto first_free = slab.free_pages.begin();
             const auto page_index = *first_free;
+
             slab.free_pages.erase(first_free);
+
             if (slab.free_pages.empty())
             {
                 this->slabs_with_free_pages_.erase(slab_index);
@@ -100,6 +103,7 @@ namespace sogen::whp
             this->add_live_page(slab.chunks[page_index / pages_per_chunk]);
 
             auto* host = slab.host + (page_index * page_size);
+
             if (state.dirty)
             {
                 std::memset(host, 0, page_size);
@@ -119,6 +123,7 @@ namespace sogen::whp
         {
             auto [slab, page_index] = this->locate(guest_physical_address);
             auto& state = slab.pages[page_index];
+
             if (!state.live)
             {
                 throw std::runtime_error("WHP slab page released twice");
@@ -127,6 +132,7 @@ namespace sogen::whp
             state.live = false;
             state.dirty = true;
             state.mapped_read_write = still_mapped_read_write;
+
             slab.guest_pages[page_index] = unassigned_guest_page;
 
             auto& chunk = slab.chunks[page_index / pages_per_chunk];
@@ -144,9 +150,11 @@ namespace sogen::whp
             }
 
             this->release_acknowledged_pages(acknowledged);
+
             for (const auto& owned_slab : std::views::reverse(this->slabs_))
             {
                 auto& slab = *owned_slab;
+
                 for (size_t chunk_index = chunks_per_slab; chunk_index > 0; --chunk_index)
                 {
                     if (this->fully_free_chunks_ * chunk_size <= this->budget_.trim_to)
@@ -155,6 +163,7 @@ namespace sogen::whp
                     }
 
                     const auto& chunk = slab.chunks[chunk_index - 1];
+
                     if (chunk.committed && chunk.live_pages == 0 && chunk.pending_pages == 0)
                     {
                         this->decommit_chunk(slab, chunk_index - 1);
@@ -179,6 +188,7 @@ namespace sogen::whp
             const auto offset = guest_physical_address - this->window_base_;
             const auto& slab = *this->slabs_[offset / slab_size];
             const auto guest_page = slab.guest_pages[(offset % slab_size) / page_size];
+
             if (guest_page == unassigned_guest_page)
             {
                 return std::nullopt;
@@ -248,6 +258,7 @@ namespace sogen::whp
             }
 
             const auto offset = guest_physical_address - this->window_base_;
+
             return {*this->slabs_[offset / slab_size], static_cast<size_t>((offset % slab_size) / page_size)};
         }
 
@@ -256,6 +267,7 @@ namespace sogen::whp
             while (!this->pending_.empty() && acknowledged(this->pending_.front().epoch))
             {
                 const auto pending = this->pending_.front();
+
                 this->pending_.pop_front();
 
                 auto& slab = *this->slabs_[pending.slab];
@@ -285,12 +297,14 @@ namespace sogen::whp
         slab& reserve_slab()
         {
             const auto guest_physical_address = this->window_base_ + (this->slabs_.size() * slab_size);
+
             if (guest_physical_address + slab_size > this->window_limit_)
             {
                 throw std::runtime_error("WHP guest physical address space exhausted");
             }
 
             auto* host = static_cast<uint8_t*>(::VirtualAlloc(nullptr, slab_size, MEM_RESERVE, PAGE_READWRITE));
+
             if (host == nullptr)
             {
                 throw std::runtime_error("VirtualAlloc failed while reserving guest memory");
@@ -301,13 +315,16 @@ namespace sogen::whp
             new_slab->guest_physical_address = guest_physical_address;
             new_slab->reservation.reset(host);
             new_slab->host = host;
+
             this->slabs_.push_back(std::move(new_slab));
+
             return *this->slabs_.back();
         }
 
         void commit_chunk(slab& slab, const size_t chunk_index)
         {
             auto* host = slab.host + (chunk_index * chunk_size);
+
             if (::VirtualAlloc(host, chunk_size, MEM_COMMIT, PAGE_READWRITE) == nullptr)
             {
                 throw std::runtime_error("VirtualAlloc failed while committing guest memory");
@@ -320,11 +337,13 @@ namespace sogen::whp
             ++this->fully_free_chunks_;
 
             const auto first_page = chunk_index * pages_per_chunk;
+
             for (size_t page_index = first_page; page_index < first_page + pages_per_chunk; ++page_index)
             {
                 slab.pages[page_index] = page_state{.mapped_read_write = true};
                 slab.free_pages.insert(page_index);
             }
+
             this->slabs_with_free_pages_.insert(slab.index);
         }
 
@@ -332,6 +351,7 @@ namespace sogen::whp
         {
             const auto first_page = chunk_index * pages_per_chunk;
             const auto last_page = first_page + pages_per_chunk;
+
             for (size_t page_index = first_page; page_index < last_page;)
             {
                 if (!slab.pages[page_index].mapped_read_write)
@@ -341,12 +361,16 @@ namespace sogen::whp
                 }
 
                 auto run_end = page_index + 1;
+
                 while (run_end < last_page && slab.pages[run_end].mapped_read_write)
                 {
                     ++run_end;
                 }
 
-                this->mapping_.unmap(slab.guest_physical_address + (page_index * page_size), (run_end - page_index) * page_size);
+                this->mapping_.unmap(
+                    slab.guest_physical_address + (page_index * page_size), (run_end - page_index) * page_size
+                );
+
                 page_index = run_end;
             }
 
@@ -361,6 +385,7 @@ namespace sogen::whp
                 slab.pages[page_index] = {};
                 slab.free_pages.erase(page_index);
             }
+
             if (slab.free_pages.empty())
             {
                 this->slabs_with_free_pages_.erase(slab.index);
@@ -377,6 +402,7 @@ namespace sogen::whp
             {
                 --this->fully_free_chunks_;
             }
+
             ++this->live_pages_;
         }
 
@@ -386,6 +412,7 @@ namespace sogen::whp
             {
                 ++this->fully_free_chunks_;
             }
+
             --this->live_pages_;
         }
 

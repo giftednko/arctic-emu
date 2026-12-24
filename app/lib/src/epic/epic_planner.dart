@@ -51,31 +51,40 @@ class EpicContent {
     );
 
     final elements = body is Map<String, Object?> ? body['elements'] : null;
+
     if (elements is! List<Object?> || elements.length != 1) {
       throw const _MalformedAnswer();
     }
+
     final element = elements.single;
     final hash = element is Map<String, Object?> ? element['hash'] : null;
     final manifests = element is Map<String, Object?> ? element['manifests'] : null;
+
     if (hash is! String || !RegExp(r'^[0-9a-f]{40}$').hasMatch(hash) || manifests is! List<Object?>) {
       throw const _MalformedAnswer();
     }
 
     final urls = <Uri>[];
+
     for (final manifest in manifests) {
       if (manifest is! Map<String, Object?> || manifest['uri'] is! String) {
         throw const _MalformedAnswer();
       }
+
       final uri = Uri.tryParse(manifest['uri'] as String);
+
       if (uri == null || uri.scheme != 'https') {
         continue;
       }
+
       final parameters = <String, String>{
         for (final parameter in (manifest['queryParams'] as List<Object?>?) ?? const [])
           if (parameter case {'name': final String name, 'value': final String value}) name: value,
       };
+
       urls.add(parameters.isEmpty ? uri : uri.replace(queryParameters: parameters));
     }
+
     if (urls.isEmpty) {
       throw const _MalformedAnswer();
     }
@@ -86,6 +95,7 @@ class EpicContent {
   /// The first manifest a CDN serves intact, checked against the hash the launcher service gave.
   Future<EpicManifest> manifest(EpicManifestLocation location) async {
     StoreException? failure;
+
     for (final url in location.urls) {
       try {
         final (status, bytes) = await sendBounded(
@@ -94,19 +104,23 @@ class EpicContent {
           http.Request('GET', url),
           maxBytes: _maxManifestBytes,
         );
+
         if (status != 200) {
           failure = EpicException('Epic answered with status $status.');
           continue;
         }
+
         if (sha1.convert(bytes).toString() != location.sha1) {
           failure = const EpicException('A download from Epic was damaged.');
           continue;
         }
+
         return EpicManifest.parse(bytes);
       } on EpicException catch (e) {
         failure = e;
       }
     }
+
     throw failure ?? const _MalformedAnswer();
   }
 
@@ -119,6 +133,7 @@ class EpicContent {
       }),
       maxBytes: 32 * 1024 * 1024,
     );
+
     if (assets is List<Object?>) {
       for (final asset in assets) {
         if (asset
@@ -132,6 +147,7 @@ class EpicContent {
         }
       }
     }
+
     throw const EpicException('Epic no longer offers this game for Windows.');
   }
 
@@ -147,6 +163,7 @@ class EpicPlanner {
   Future<PlannedInstall> plan(EpicGame game) async {
     final location = await _content.location(game.namespace, game.catalogItemId, game.appName);
     final manifest = await _content.manifest(location);
+
     return planManifest(game.appName, manifest);
   }
 
@@ -164,17 +181,21 @@ class EpicPlanner {
       }
 
       final path = folders.spell(DepotPath.parse(file.name, service: epicService));
+
       if (!fileKeys.add(path.collisionKey)) {
         throw EpicException('Two files of this game have the same name ($path), which Sogen cannot install.');
       }
 
       final parts = <ChunkPart>[];
+
       for (final part in file.parts) {
         final key = EpicManifest.guidKey(part.guid);
         final chunk = chunksByGuid[key];
+
         if (chunk == null || part.offset + part.size > chunk.size) {
           throw const EpicException('Epic sent a game manifest Sogen does not understand.');
         }
+
         final index = chunkIndices.putIfAbsent(key, () {
           sharedChunks.add(
             SharedChunk(
@@ -185,8 +206,10 @@ class EpicPlanner {
               compressedSize: chunk.fileSize,
             ),
           );
+
           return sharedChunks.length - 1;
         });
+
         parts.add(ChunkPart(chunk: index, offset: part.offset, size: part.size));
       }
 
@@ -203,6 +226,7 @@ class EpicPlanner {
     }
 
     final folderKeys = folders.keys;
+
     for (final key in fileKeys) {
       if (folderKeys.contains(key)) {
         throw const EpicException('This game uses a name for both a file and a folder, which Sogen cannot install.');
@@ -219,6 +243,7 @@ class EpicPlanner {
       directories: const [],
       sharedChunks: sharedChunks,
     );
+
     if (plan.requiredBytes > maxInstallSize) {
       throw const EpicException('This game is larger than Sogen can install.');
     }
@@ -234,7 +259,9 @@ class EpicPlanner {
     if (manifest.launchExe.isEmpty) {
       throw const EpicException('Sogen cannot tell how to start this game yet.');
     }
+
     final executable = folders.spell(DepotPath.parse(manifest.launchExe, service: epicService));
+
     if (!fileKeys.contains(executable.collisionKey)) {
       throw const EpicException('Sogen cannot tell how to start this game yet.');
     }

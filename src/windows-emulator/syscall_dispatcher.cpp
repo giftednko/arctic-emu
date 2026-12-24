@@ -21,6 +21,7 @@ namespace sogen
             user_mode_probe(windows_emulator& win_emu, vcpu_context& vcpu)
             {
                 auto* caller = dynamic_cast<x86_64_cpu*>(&vcpu.cpu);
+
                 if (caller && (caller->reg<uint16_t>(x86_register::cs) & 3) == 3)
                 {
                     this->access_.emplace(win_emu.memory, false);
@@ -55,9 +56,13 @@ namespace sogen
         this->add_callbacks();
     }
 
-    void syscall_dispatcher::setup(const exported_symbols& ntdll_exports, const std::span<const std::byte> ntdll_data,
-                                   const exported_symbols& win32u_exports, const std::span<const std::byte> win32u_data,
-                                   const arch_syscall_abi& abi)
+    void syscall_dispatcher::setup(
+        const exported_symbols& ntdll_exports,
+        const std::span<const std::byte> ntdll_data,
+        const exported_symbols& win32u_exports,
+        const std::span<const std::byte> win32u_data,
+        const arch_syscall_abi& abi
+    )
     {
         this->handlers_ = {};
 
@@ -79,6 +84,7 @@ namespace sogen
         for (auto& entry : this->handlers_ | std::views::values)
         {
             const auto handler = handler_mapping.find(entry.name);
+
             if (handler == handler_mapping.end())
             {
                 continue;
@@ -100,7 +106,8 @@ namespace sogen
         auto& emu = vcpu.cpu;
         auto& context = win_emu.process;
 
-        // Like a scheduling decision, a system call lets the vCPU bring the KUSD's time up to date (perform_thread_switch).
+        // Like a scheduling decision, a system call lets the vCPU bring the KUSD's time up to date
+        // (perform_thread_switch).
         context.kusd.refresh(context.current_timer_resolution());
 
         const auto address = emu.read_instruction_pointer();
@@ -115,6 +122,7 @@ namespace sogen
             win_emu.drivers.dispatch_trap(vcpu, raw_syscall_id);
             return;
         }
+
         if (win_emu.drivers.start_pending_initialization(vcpu))
         {
             return;
@@ -141,15 +149,20 @@ namespace sogen
                 // No service table has this number. Windows refuses it and the caller goes on.
                 win_emu.log.warn("Unknown syscall: 0x%X (raw: 0x%X)\n", syscall_id, raw_syscall_id);
                 win_emu.callbacks.on_suspicious_activity("Unknown system service");
+
                 constexpr NTSTATUS invalid_system_service = 0xC000001C;
+
                 abi.return_value(c.emu, invalid_system_service);
+
                 return;
             }
 
             auto& thread = vcpu.thread();
+
             if (std::exchange(thread.retriggered_syscall_ip, std::nullopt) != address)
             {
                 const auto res = win_emu.callbacks.on_syscall(syscall_id, entry->second.name);
+
                 if (res == instruction_hook_continuation::skip_instruction)
                 {
                     return;
@@ -158,10 +171,17 @@ namespace sogen
 
             if (!entry->second.handler)
             {
-                win_emu.log.error("Unimplemented syscall: %s - 0x%X (raw: 0x%X)\n", entry->second.name.c_str(), syscall_id, raw_syscall_id);
+                win_emu.log.error(
+                    "Unimplemented syscall: %s - 0x%X (raw: 0x%X)\n",
+                    entry->second.name.c_str(),
+                    syscall_id,
+                    raw_syscall_id
+                );
+
                 win_emu.record_stop(stop_reason::unimplemented_syscall, entry->second.name);
                 abi.return_value(c.emu, STATUS_NOT_SUPPORTED);
                 win_emu.stop();
+
                 return;
             }
 
@@ -169,10 +189,12 @@ namespace sogen
             {
                 // Drivers watch some system calls and filter them (ObRegisterCallbacks, CmRegisterCallback).
                 const auto verdict = win_emu.drivers.before_syscall(c, entry->second.name, address);
+
                 if (verdict.deferred)
                 {
                     return;
                 }
+
                 if (verdict.status)
                 {
                     abi.return_value(c.emu, static_cast<uint64_t>(static_cast<NTSTATUS>(*verdict.status)));
@@ -197,11 +219,12 @@ namespace sogen
 
             {
                 const user_mode_probe probe{win_emu, vcpu};
+
                 entry->second.handler(c);
             }
 
-            if (!c.retrigger_syscall && c.write_status && !c.run_callback && emu.read_instruction_pointer() == address &&
-                win_emu.drivers.intercepts_syscalls())
+            if (!c.retrigger_syscall && c.write_status && !c.run_callback && emu.read_instruction_pointer() == address
+                && win_emu.drivers.intercepts_syscalls())
             {
                 // The call is done: the callbacks that come after the operation are due.
                 win_emu.drivers.after_syscall(c, entry->second.name, address);
@@ -211,15 +234,19 @@ namespace sogen
             {
                 thread.retriggered_syscall_ip = address;
             }
-            else if (win_emu.drivers.has_notifications() && !instrumented_entry && c.write_status && !c.run_callback &&
-                     !vcpu.switch_thread && !context.exit_status && emu.read_instruction_pointer() == address)
+            else if (
+                win_emu.drivers.has_notifications() && !instrumented_entry && c.write_status && !c.run_callback
+                && !vcpu.switch_thread && !context.exit_status && emu.read_instruction_pointer() == address
+            )
             {
                 // What the system call did - a thread it created, an image it mapped - is something drivers asked to
                 // be told of. Their routines run on this thread, in the kernel, before the call returns.
                 win_emu.drivers.run_notifications(vcpu, address + 2);
             }
-            else if (instrumented_entry && c.write_status && !c.run_callback && !context.exit_status &&
-                     !context.external_termination_status)
+            else if (
+                instrumented_entry && c.write_status && !c.run_callback && !context.exit_status
+                && !context.external_termination_status
+            )
             {
                 if (vcpu.switch_thread)
                 {
@@ -235,23 +262,42 @@ namespace sogen
         {
             // A pointer the program passed names memory that is not there, or kernel memory. The kernel catches the
             // fault of its own access and fails the call; the program goes on.
-            win_emu.log.warn("Syscall %s was given an invalid pointer: %s of 0x%" PRIx64 " (0x%" PRIx64 ")\n", syscall_name,
-                             fault.write ? "write" : "read", fault.address, address);
+            win_emu.log.warn(
+                "Syscall %s was given an invalid pointer: %s of 0x%" PRIx64 " (0x%" PRIx64 ")\n",
+                syscall_name,
+                fault.write ? "write" : "read",
+                fault.address,
+                address
+            );
+
             win_emu.callbacks.on_suspicious_activity("System call with an invalid pointer");
             abi.return_value(emu, STATUS_ACCESS_VIOLATION);
         }
         catch (std::exception& e)
         {
-            win_emu.log.error("Syscall %s threw an exception: 0x%X (raw: 0x%X) (0x%" PRIx64 ") - %s\n", syscall_name, syscall_id,
-                              raw_syscall_id, address, e.what());
+            win_emu.log.error(
+                "Syscall %s threw an exception: 0x%X (raw: 0x%X) (0x%" PRIx64 ") - %s\n",
+                syscall_name,
+                syscall_id,
+                raw_syscall_id,
+                address,
+                e.what()
+            );
+
             win_emu.record_stop(stop_reason::syscall_exception, std::string(syscall_name) + ": " + e.what());
             abi.return_value(emu, STATUS_UNSUCCESSFUL);
             win_emu.stop();
         }
         catch (...)
         {
-            win_emu.log.error("Syscall %s threw an unknown exception: 0x%X (raw: 0x%X) (0x%" PRIx64 ")\n", syscall_name, syscall_id,
-                              raw_syscall_id, address);
+            win_emu.log.error(
+                "Syscall %s threw an unknown exception: 0x%X (raw: 0x%X) (0x%" PRIx64 ")\n",
+                syscall_name,
+                syscall_id,
+                raw_syscall_id,
+                address
+            );
+
             win_emu.record_stop(stop_reason::syscall_exception, std::string(syscall_name) + ": <unknown exception>");
             abi.return_value(emu, STATUS_UNSUCCESSFUL);
             win_emu.stop();
@@ -281,59 +327,91 @@ namespace sogen
         }
     }
 
-    dispatch_result syscall_dispatcher::dispatch_completion(windows_emulator& win_emu, vcpu_context& vcpu, callback_id callback_id,
-                                                            completion_state* completion_state, const user_callback_result& callback_result,
-                                                            const uint64_t trap_stack_pointer)
+    dispatch_result syscall_dispatcher::dispatch_completion(
+        windows_emulator& win_emu,
+        vcpu_context& vcpu,
+        callback_id callback_id,
+        completion_state* completion_state,
+        const user_callback_result& callback_result,
+        const uint64_t trap_stack_pointer
+    )
     {
         auto& emu = vcpu.cpu;
 
-        const syscall_context c{.win_emu = win_emu,
-                                .emu = emu,
-                                .vcpu = vcpu,
-                                .proc = win_emu.process,
-                                .write_status = true,
-                                .is_callback_completion = true,
-                                .current_completion_state = completion_state,
-                                .previous_callback_result = callback_result,
-                                .trap_stack_pointer = trap_stack_pointer};
+        const syscall_context c{
+            .win_emu = win_emu,
+            .emu = emu,
+            .vcpu = vcpu,
+            .proc = win_emu.process,
+            .write_status = true,
+            .is_callback_completion = true,
+            .current_completion_state = completion_state,
+            .previous_callback_result = callback_result,
+            .trap_stack_pointer = trap_stack_pointer,
+        };
 
         const auto entry = this->completion_handlers_.find(callback_id);
 
         if (entry == this->completion_handlers_.end())
         {
             win_emu.log.error("Unknown callback: 0x%X\n", static_cast<uint32_t>(callback_id));
-            win_emu.record_stop(stop_reason::unimplemented_syscall,
-                                "Unknown callback " + std::to_string(static_cast<uint32_t>(callback_id)));
+
+            win_emu.record_stop(
+                stop_reason::unimplemented_syscall,
+                "Unknown callback " + std::to_string(static_cast<uint32_t>(callback_id))
+            );
+
             win_emu.stop();
+
             return dispatch_result::error;
         }
 
         try
         {
             const user_mode_probe probe{win_emu, vcpu};
+
             entry->second(c);
+
             return c.run_callback ? dispatch_result::new_callback : dispatch_result::completed;
         }
         catch (std::exception& e)
         {
-            win_emu.log.error("Completion for callback 0x%X threw an exception - %s\n", static_cast<int>(callback_id), e.what());
-            win_emu.record_stop(stop_reason::syscall_exception,
-                                "Callback " + std::to_string(static_cast<uint32_t>(callback_id)) + ": " + e.what());
+            win_emu.log.error(
+                "Completion for callback 0x%X threw an exception - %s\n", static_cast<int>(callback_id), e.what()
+            );
+
+            win_emu.record_stop(
+                stop_reason::syscall_exception,
+                "Callback " + std::to_string(static_cast<uint32_t>(callback_id)) + ": " + e.what()
+            );
+
             win_emu.stop();
+
             return dispatch_result::error;
         }
         catch (...)
         {
-            win_emu.log.error("Completion for callback 0x%X threw an unknown exception\n", static_cast<int>(callback_id));
-            win_emu.record_stop(stop_reason::syscall_exception,
-                                "Callback " + std::to_string(static_cast<uint32_t>(callback_id)) + ": <unknown exception>");
+            win_emu.log.error(
+                "Completion for callback 0x%X threw an unknown exception\n", static_cast<int>(callback_id)
+            );
+
+            win_emu.record_stop(
+                stop_reason::syscall_exception,
+                "Callback " + std::to_string(static_cast<uint32_t>(callback_id)) + ": <unknown exception>"
+            );
+
             win_emu.stop();
+
             return dispatch_result::error;
         }
     }
 
-    syscall_dispatcher::syscall_dispatcher(const exported_symbols& ntdll_exports, const std::span<const std::byte> ntdll_data,
-                                           const exported_symbols& win32u_exports, const std::span<const std::byte> win32u_data)
+    syscall_dispatcher::syscall_dispatcher(
+        const exported_symbols& ntdll_exports,
+        const std::span<const std::byte> ntdll_data,
+        const exported_symbols& win32u_exports,
+        const std::span<const std::byte> win32u_data
+    )
     {
         this->setup(ntdll_exports, ntdll_data, win32u_exports, win32u_data);
     }

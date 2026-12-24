@@ -35,6 +35,7 @@
 #define FILE_CREATED     0x00000002
 #define FILE_OVERWRITTEN 0x00000003
 #endif
+
 #define FILE_MAXIMUM_DISPOSITION 0x00000005
 
 #ifndef OS_WINDOWS
@@ -44,6 +45,7 @@
 #define GENERIC_ALL     0x10000000
 
 #undef DELETE
+
 #define DELETE                    0x00010000
 #define READ_CONTROL              0x00020000
 #define WRITE_DAC                 0x00040000
@@ -97,9 +99,9 @@
 #define FILE_256_BYTE_ALIGNMENT        ((1 << (9 - 1)) - 1)
 #define FILE_512_BYTE_ALIGNMENT        ((1 << (10 - 1)) - 1)
 
-#define FILE_MODE_MASK                                                                                        \
-    (FILE_WRITE_THROUGH | FILE_SEQUENTIAL_ONLY | FILE_NO_INTERMEDIATE_BUFFERING | FILE_SYNCHRONOUS_IO_ALERT | \
-     FILE_SYNCHRONOUS_IO_NONALERT | FILE_DELETE_ON_CLOSE)
+#define FILE_MODE_MASK                                                                                      \
+    (FILE_WRITE_THROUGH | FILE_SEQUENTIAL_ONLY | FILE_NO_INTERMEDIATE_BUFFERING | FILE_SYNCHRONOUS_IO_ALERT \
+     | FILE_SYNCHRONOUS_IO_NONALERT | FILE_DELETE_ON_CLOSE)
 
 namespace sogen
 {
@@ -140,7 +142,8 @@ namespace sogen
 #endif
 
 #ifndef CTL_CODE
-#define CTL_CODE(DeviceType, Function, Method, Access) (((DeviceType) << 16) | ((Access) << 14) | ((Function) << 2) | (Method))
+#define CTL_CODE(DeviceType, Function, Method, Access) \
+    (((DeviceType) << 16) | ((Access) << 14) | ((Function) << 2) | (Method))
 #endif
 
 #define METHOD_BUFFERED 0
@@ -170,8 +173,8 @@ namespace sogen
         FileFsObjectIdInformation,   // q; s: FILE_FS_OBJECTID_INFORMATION (s: requires FILE_WRITE_DATA to volume)
         FileFsDriverPathInformation, // q: FILE_FS_DRIVER_PATH_INFORMATION
         FileFsVolumeFlagsInformation,
-        // q; s: FILE_FS_VOLUME_FLAGS_INFORMATION (q: requires FILE_READ_ATTRIBUTES; s: requires FILE_WRITE_ATTRIBUTES to
-        // volume) // 10
+        // q; s: FILE_FS_VOLUME_FLAGS_INFORMATION (q: requires FILE_READ_ATTRIBUTES; s: requires FILE_WRITE_ATTRIBUTES
+        // to volume) // 10
         FileFsSectorSizeInformation,   // q: FILE_FS_SECTOR_SIZE_INFORMATION // since WIN8
         FileFsDataCopyInformation,     // q: FILE_FS_DATA_COPY_INFORMATION
         FileFsMetadataSizeInformation, // q: FILE_FS_METADATA_SIZE_INFORMATION // since THRESHOLD
@@ -206,14 +209,14 @@ namespace sogen
         // q: FILE_BOTH_DIR_INFORMATION (requires FILE_LIST_DIRECTORY) (NtQueryDirectoryFile[Ex])
         FileBasicInformation,
         // q; s: FILE_BASIC_INFORMATION (q: requires FILE_READ_ATTRIBUTES; s: requires FILE_WRITE_ATTRIBUTES)
-        FileStandardInformation,      // q: FILE_STANDARD_INFORMATION, FILE_STANDARD_INFORMATION_EX
-        FileInternalInformation,      // q: FILE_INTERNAL_INFORMATION
-        FileEaInformation,            // q: FILE_EA_INFORMATION
-        FileAccessInformation,        // q: FILE_ACCESS_INFORMATION
-        FileNameInformation,          // q: FILE_NAME_INFORMATION
-        FileRenameInformation,        // s: FILE_RENAME_INFORMATION (requires DELETE) // 10
-        FileLinkInformation,          // s: FILE_LINK_INFORMATION
-        FileNamesInformation,         // q: FILE_NAMES_INFORMATION (requires FILE_LIST_DIRECTORY) (NtQueryDirectoryFile[Ex])
+        FileStandardInformation, // q: FILE_STANDARD_INFORMATION, FILE_STANDARD_INFORMATION_EX
+        FileInternalInformation, // q: FILE_INTERNAL_INFORMATION
+        FileEaInformation,       // q: FILE_EA_INFORMATION
+        FileAccessInformation,   // q: FILE_ACCESS_INFORMATION
+        FileNameInformation,     // q: FILE_NAME_INFORMATION
+        FileRenameInformation,   // s: FILE_RENAME_INFORMATION (requires DELETE) // 10
+        FileLinkInformation,     // s: FILE_LINK_INFORMATION
+        FileNamesInformation,    // q: FILE_NAMES_INFORMATION (requires FILE_LIST_DIRECTORY) (NtQueryDirectoryFile[Ex])
         FileDispositionInformation,   // s: FILE_DISPOSITION_INFORMATION (requires DELETE)
         FilePositionInformation,      // q; s: FILE_POSITION_INFORMATION
         FileFullEaInformation,        // FILE_FULL_EA_INFORMATION
@@ -232,10 +235,11 @@ namespace sogen
         FileMailslotQueryInformation, // q: FILE_MAILSLOT_QUERY_INFORMATION
         FileMailslotSetInformation,   // s: FILE_MAILSLOT_SET_INFORMATION
         FileCompressionInformation,   // q: FILE_COMPRESSION_INFORMATION
-        FileObjectIdInformation,      // q: FILE_OBJECTID_INFORMATION (requires FILE_LIST_DIRECTORY) (NtQueryDirectoryFile[Ex])
+        FileObjectIdInformation,      // q: FILE_OBJECTID_INFORMATION (requires FILE_LIST_DIRECTORY)
+                                      // (NtQueryDirectoryFile[Ex])
         FileCompletionInformation,    // s: FILE_COMPLETION_INFORMATION // 30
         FileMoveClusterInformation,   // s: FILE_MOVE_CLUSTER_INFORMATION (requires FILE_WRITE_DATA)
-        FileQuotaInformation,         // q: FILE_QUOTA_INFORMATION (requires FILE_LIST_DIRECTORY) (NtQueryDirectoryFile[Ex])
+        FileQuotaInformation, // q: FILE_QUOTA_INFORMATION (requires FILE_LIST_DIRECTORY) (NtQueryDirectoryFile[Ex])
         FileReparsePointInformation,
         // q: FILE_REPARSE_POINT_INFORMATION (requires FILE_LIST_DIRECTORY) (NtQueryDirectoryFile[Ex])
         FileNetworkOpenInformation,  // q: FILE_NETWORK_OPEN_INFORMATION (requires FILE_READ_ATTRIBUTES)
@@ -256,12 +260,13 @@ namespace sogen
         FileSfioReserveInformation,         // q; s: FILE_SFIO_RESERVE_INFORMATION (q: requires FILE_READ_DATA)
         FileSfioVolumeInformation,          // q: FILE_SFIO_VOLUME_INFORMATION (requires FILE_READ_ATTRIBUTES)
         FileHardLinkInformation,            // q: FILE_LINKS_INFORMATION
-        FileProcessIdsUsingFileInformation, // q: FILE_PROCESS_IDS_USING_FILE_INFORMATION (requires FILE_READ_ATTRIBUTES)
+        FileProcessIdsUsingFileInformation, // q: FILE_PROCESS_IDS_USING_FILE_INFORMATION (requires
+                                            // FILE_READ_ATTRIBUTES)
         FileNormalizedNameInformation,      // q: FILE_NAME_INFORMATION
         FileNetworkPhysicalNameInformation, // q: FILE_NETWORK_PHYSICAL_NAME_INFORMATION
         FileIdGlobalTxDirectoryInformation,
-        // q: FILE_ID_GLOBAL_TX_DIR_INFORMATION (requires FILE_LIST_DIRECTORY) (NtQueryDirectoryFile[Ex]) // since WIN7 //
-        // 50
+        // q: FILE_ID_GLOBAL_TX_DIR_INFORMATION (requires FILE_LIST_DIRECTORY) (NtQueryDirectoryFile[Ex]) // since WIN7
+        // // 50
         FileIsRemoteDeviceInformation, // q: FILE_IS_REMOTE_DEVICE_INFORMATION (requires FILE_READ_ATTRIBUTES)
         FileUnusedInformation,
         FileNumaNodeInformation,                // q: FILE_NUMA_NODE_INFORMATION
@@ -276,7 +281,8 @@ namespace sogen
         FileReplaceCompletionInformation, // s: FILE_COMPLETION_INFORMATION // since WINBLUE
         FileHardLinkFullIdInformation,    // q: FILE_LINK_ENTRY_FULL_ID_INFORMATION // FILE_LINKS_FULL_ID_INFORMATION
         FileIdExtdBothDirectoryInformation,
-        // q: FILE_ID_EXTD_BOTH_DIR_INFORMATION (requires FILE_LIST_DIRECTORY) (NtQueryDirectoryFile[Ex]) // since THRESHOLD
+        // q: FILE_ID_EXTD_BOTH_DIR_INFORMATION (requires FILE_LIST_DIRECTORY) (NtQueryDirectoryFile[Ex]) // since
+        // THRESHOLD
         FileDispositionInformationEx,             // s: FILE_DISPOSITION_INFO_EX (requires DELETE) // since REDSTONE
         FileRenameInformationEx,                  // s: FILE_RENAME_INFORMATION_EX
         FileRenameInformationExBypassAccessCheck, // (kernel-mode only); s: FILE_RENAME_INFORMATION_EX
@@ -292,7 +298,8 @@ namespace sogen
         FileLinkInformationEx,                  // s: FILE_LINK_INFORMATION_EX // since REDSTONE5
         FileLinkInformationExBypassAccessCheck, // (kernel-mode only); s: FILE_LINK_INFORMATION_EX
         FileStorageReserveIdInformation,
-        // q; s: FILE_STORAGE_RESERVE_ID_INFORMATION (q: requires FILE_READ_ATTRIBUTES; s: requires FILE_WRITE_ATTRIBUTES)
+        // q; s: FILE_STORAGE_RESERVE_ID_INFORMATION (q: requires FILE_READ_ATTRIBUTES; s: requires
+        // FILE_WRITE_ATTRIBUTES)
         FileCaseSensitiveInformationForceAccessCheck, // q; s: FILE_CASE_SENSITIVE_INFORMATION
         FileKnownFolderInformation,
         // q; s: FILE_KNOWN_FOLDER_INFORMATION (q: requires FILE_READ_ATTRIBUTES; s: requires FILE_WRITE_ATTRIBUTES) //
@@ -316,7 +323,7 @@ namespace sogen
         ObjectHandleFlagInformation,    // qs: OBJECT_HANDLE_FLAG_INFORMATION
         ObjectSessionInformation,       // s: void // change object session // (requires SeTcbPrivilege)
         ObjectSessionObjectInformation, // s: void // change object session // (requires SeTcbPrivilege)
-        MaxObjectInfoClass
+        MaxObjectInfoClass,
     };
 
     using WORKERFACTORYINFOCLASS = enum _WORKERFACTORYINFOCLASS
@@ -337,7 +344,7 @@ namespace sogen
         WorkerFactoryFlags,
         WorkerFactoryThreadSoftMaximum,
         WorkerFactoryThreadCpuSets,
-        MaxWorkerFactoryInfoClass
+        MaxWorkerFactoryInfoClass,
     };
 
     template <typename Traits>
@@ -385,7 +392,7 @@ namespace sogen
         OptionYesNoCancel,
         OptionShutdownSystem,
         OptionOkNoWait,
-        OptionCancelTryContinue
+        OptionCancelTryContinue,
     };
 
     using HARDERROR_RESPONSE = enum _HARDERROR_RESPONSE
@@ -400,7 +407,7 @@ namespace sogen
         ResponseRetry,
         ResponseYes,
         ResponseTryAgain,
-        ResponseContinue
+        ResponseContinue,
     };
 
     using RTL_ATOM = USHORT;
@@ -430,7 +437,9 @@ namespace sogen
     {
         ULONG Length;
         Traits::HANDLE RootDirectory;
+
         EMULATOR_CAST(Traits::PVOID, UNICODE_STRING*) ObjectName;
+
         ULONG Attributes;
         Traits::PVOID SecurityDescriptor;       // PSECURITY_DESCRIPTOR;
         Traits::PVOID SecurityQualityOfService; // PSECURITY_QUALITY_OF_SERVICE
@@ -570,6 +579,7 @@ namespace sogen
         LARGE_INTEGER ChangeTime;
         LARGE_INTEGER EndOfFile;
         LARGE_INTEGER AllocationSize;
+
         ULONG FileAttributes;
         ULONG FileNameLength;
         char16_t FileName[1];
@@ -631,7 +641,9 @@ namespace sogen
     typedef struct _FILE_RENAME_INFORMATION
     {
         BOOLEAN ReplaceIfExists;
+
         EMULATOR_CAST(uint64_t, HANDLE) RootDirectory;
+
         ULONG FileNameLength;
         char16_t FileName[1];
     } FILE_RENAME_INFORMATION, *PFILE_RENAME_INFORMATION;
@@ -734,9 +746,13 @@ namespace sogen
     typedef struct _PORT_VIEW64
     {
         ULONG Length;
+
         EMULATOR_CAST(std::uint64_t, HANDLE) SectionHandle;
+
         ULONG SectionOffset;
+
         EMULATOR_CAST(std::int64_t, SIZE_T) ViewSize;
+
         EmulatorTraits<Emu64>::PVOID ViewBase;
         EmulatorTraits<Emu64>::PVOID ViewRemoteBase;
     } PORT_VIEW64, *PPORT_VIEW64;
@@ -744,7 +760,9 @@ namespace sogen
     typedef struct _REMOTE_PORT_VIEW64
     {
         ULONG Length;
+
         EMULATOR_CAST(std::int64_t, SIZE_T) ViewSize;
+
         EmulatorTraits<Emu64>::PVOID ViewBase;
     } REMOTE_PORT_VIEW64, *PREMOTE_PORT_VIEW64;
 

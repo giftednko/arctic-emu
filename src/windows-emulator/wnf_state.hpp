@@ -15,6 +15,7 @@ namespace sogen
         constexpr uint64_t version = 1;
         constexpr uint64_t temporary_lifetime = 3;
         constexpr uint64_t system_scope = 0;
+
         return (version | (temporary_lifetime << 4) | (system_scope << 6) | (sequence << 11)) ^ wnf_state_name_key;
     }
 

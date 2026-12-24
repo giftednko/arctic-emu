@@ -1,4 +1,4 @@
-﻿#include "../std_include.hpp"
+#include "../std_include.hpp"
 #include "../emulator_utils.hpp"
 #include "../syscall_utils.hpp"
 #include "../system_population.hpp"
@@ -15,10 +15,14 @@ namespace sogen
     {
         namespace
         {
-            // SYSTEM_FIRMWARE_TABLE_INFORMATION, followed by the table. Only the raw SMBIOS provider exists, and it has one
-            // table that it returns for any table ID, like ntoskrnl's.
-            NTSTATUS query_firmware_table(const syscall_context& c, const uint64_t system_information,
-                                          const uint32_t system_information_length, const emulator_object<uint32_t> return_length)
+            // SYSTEM_FIRMWARE_TABLE_INFORMATION, followed by the table. Only the raw SMBIOS provider exists, and it has
+            // one table that it returns for any table ID, like ntoskrnl's.
+            NTSTATUS query_firmware_table(
+                const syscall_context& c,
+                const uint64_t system_information,
+                const uint32_t system_information_length,
+                const emulator_object<uint32_t> return_length
+            )
             {
                 struct firmware_table_information
                 {
@@ -33,44 +37,57 @@ namespace sogen
                 constexpr uint32_t get_action = 1;
                 constexpr uint32_t smbios_table_id = 0;
 
-                const auto write_return_length = [&](const uint32_t length) { return !return_length || return_length.try_write(length); };
+                const auto write_return_length = [&](const uint32_t length) {
+                    return !return_length || return_length.try_write(length);
+                };
 
                 firmware_table_information header{};
+
                 if (system_information_length < sizeof(header))
                 {
                     return write_return_length(sizeof(header)) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_VIOLATION;
                 }
+
                 if (!c.emu.try_read_memory(system_information, &header, sizeof(header)))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 if (header.provider_signature != raw_smbios_provider)
                 {
                     return write_return_length(0) ? STATUS_NOT_IMPLEMENTED : STATUS_ACCESS_VIOLATION;
                 }
+
                 if (header.action != enumerate_action && header.action != get_action)
                 {
-                    return write_return_length(system_information_length) ? STATUS_INVALID_PARAMETER_1 : STATUS_ACCESS_VIOLATION;
+                    return write_return_length(system_information_length) ? STATUS_INVALID_PARAMETER_1
+                                                                          : STATUS_ACCESS_VIOLATION;
                 }
 
                 const auto& smbios = smbios::raw_smbios_data();
-                const std::span<const uint8_t> table =
-                    header.action == get_action ? std::span{smbios}
-                                                : std::span{reinterpret_cast<const uint8_t*>(&smbios_table_id), sizeof(smbios_table_id)};
+
+                const std::span<const uint8_t> table = header.action == get_action
+                    ? std::span{smbios}
+                    : std::span{reinterpret_cast<const uint8_t*>(&smbios_table_id), sizeof(smbios_table_id)};
 
                 header.table_buffer_length = static_cast<uint32_t>(table.size());
+
                 const auto required = static_cast<uint32_t>(sizeof(header) + table.size());
-                if (!write_return_length(required) || !c.emu.try_write_memory(system_information, &header, sizeof(header)))
+
+                if (!write_return_length(required)
+                    || !c.emu.try_write_memory(system_information, &header, sizeof(header)))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 if (system_information_length < required)
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
 
-                return c.emu.try_write_memory(system_information + sizeof(header), table.data(), table.size()) ? STATUS_SUCCESS
-                                                                                                               : STATUS_ACCESS_VIOLATION;
+                return c.emu.try_write_memory(system_information + sizeof(header), table.data(), table.size())
+                    ? STATUS_SUCCESS
+                    : STATUS_ACCESS_VIOLATION;
             }
 
             // Physical memory has holes, so the page numbers span more than the simulated page count.
@@ -88,6 +105,7 @@ namespace sogen
                 {
                 case SystemLocksInformation:
                     return sizeof(uint64_t);
+
                 case SystemKernelDebuggerInformation:
                 case SystemSecureBootInformation:
                 case SystemPortableWorkspaceEfiLauncherInformation:
@@ -98,17 +116,24 @@ namespace sogen
                 case SystemDmaGuardPolicyInformation:
                 case SystemPoolZeroingInformation:
                     return sizeof(uint8_t);
+
                 default:
                     return sizeof(ULONG);
                 }
             }
 
-            // ExpQuerySystemInformation probes a user-mode caller's buffers under try before it looks at the class: the buffer
-            // with ProbeForWrite at the class's alignment, each of its pages read and written back unless it is empty, then the
-            // returned length, all of it read and then written back, with no alignment of its own. A probe that faults ends the
-            // query with the fault's code, and a guard page it reaches loses its guard (19041).
-            NTSTATUS probe_system_information(const syscall_context& c, const uint32_t info_class, const uint64_t system_information,
-                                              const uint32_t system_information_length, const emulator_object<uint32_t> return_length)
+            // ExpQuerySystemInformation probes a user-mode caller's buffers under try before it looks at the class: the
+            // buffer with ProbeForWrite at the class's alignment, each of its pages read and written back unless it is
+            // empty, then the returned length, all of it read and then written back, with no alignment of its own. A
+            // probe that faults ends the query with the fault's code, and a guard page it reaches loses its guard
+            // (19041).
+            NTSTATUS probe_system_information(
+                const syscall_context& c,
+                const uint32_t info_class,
+                const uint64_t system_information,
+                const uint32_t system_information_length,
+                const emulator_object<uint32_t> return_length
+            )
             {
                 if (calls_from_kernel(c.win_emu))
                 {
@@ -122,7 +147,9 @@ namespace sogen
                         return STATUS_DATATYPE_MISALIGNMENT;
                     }
 
-                    if (const auto status = probe_range(c.win_emu, system_information, system_information_length, memory_permission::write);
+                    if (const auto status = probe_range(
+                            c.win_emu, system_information, system_information_length, memory_permission::write
+                        );
                         status != STATUS_SUCCESS)
                     {
                         return status;
@@ -134,7 +161,8 @@ namespace sogen
                     return STATUS_SUCCESS;
                 }
 
-                if (const auto status = probe_range(c.win_emu, return_length.value(), sizeof(ULONG), memory_permission::read);
+                if (const auto status =
+                        probe_range(c.win_emu, return_length.value(), sizeof(ULONG), memory_permission::read);
                     status != STATUS_SUCCESS)
                 {
                     return status;
@@ -146,8 +174,8 @@ namespace sogen
             // MM_USER_PROBE_ADDRESS: ProbeForRead on behalf of user mode fails a range that reaches it.
             constexpr uint64_t user_probe_address = 0x7FFFFFFF0000;
 
-            // The classes NtQuerySystemInformation turns away before ExpQuerySystemInformation, so it probes none of their
-            // buffers: they take an input, which only NtQuerySystemInformationEx passes (19041).
+            // The classes NtQuerySystemInformation turns away before ExpQuerySystemInformation, so it probes none of
+            // their buffers: they take an input, which only NtQuerySystemInformationEx passes (19041).
             bool takes_input_only(const uint32_t info_class)
             {
                 switch (info_class)
@@ -158,14 +186,15 @@ namespace sogen
                 case SystemFeatureConfigurationInformation:
                 case SystemFeatureConfigurationSectionInformation:
                     return true;
+
                 default:
                     return false;
                 }
             }
 
-            // The classes NtQuerySystemInformationEx takes, with the alignment it asks of each one's input; it turns any other
-            // away (19041). SystemSupportedProcessorArchitectures2, which 19041 does not have, takes a process handle as
-            // SystemSupportedProcessorArchitectures does.
+            // The classes NtQuerySystemInformationEx takes, with the alignment it asks of each one's input; it turns
+            // any other away (19041). SystemSupportedProcessorArchitectures2, which 19041 does not have, takes a
+            // process handle as SystemSupportedProcessorArchitectures does.
             std::optional<size_t> system_information_input_alignment(const uint32_t info_class)
             {
                 switch (info_class)
@@ -182,11 +211,13 @@ namespace sogen
                 case SystemProcessorPerformanceInformationEx:
                 case SystemProcessorCycleStatsInformation:
                     return sizeof(USHORT);
+
                 case SystemWatchdogTimerInformation:
                 case SystemLogicalProcessorAndGroupInformation:
                 case SystemInterruptSteeringInformation:
                 case SystemFeatureConfigurationInformation:
                     return sizeof(ULONG);
+
                 case SystemIsolatedUserModeInformation:
                 case SystemCpuSetInformation:
                 case SystemSecureKernelProfileInformation:
@@ -195,6 +226,7 @@ namespace sogen
                 case SystemFeatureConfigurationSectionInformation:
                 case SystemSupportedProcessorArchitectures2:
                     return sizeof(uint64_t);
+
                 default:
                     return std::nullopt;
                 }
@@ -216,14 +248,15 @@ namespace sogen
                 case SystemProcessorPerformanceInformationEx:
                 case SystemProcessorCycleStatsInformation:
                     return true;
+
                 default:
                     return false;
                 }
             }
 
-            // NtQuerySystemInformation passes these classes a processor group from its own stack as their input: group 0 for
-            // SystemLogicalProcessorInformation, the group of the processor the caller runs on for the others (19041). Every vCPU
-            // is in group 0.
+            // NtQuerySystemInformation passes these classes a processor group from its own stack as their input: group
+            // 0 for SystemLogicalProcessorInformation, the group of the processor the caller runs on for the others
+            // (19041). Every vCPU is in group 0.
             std::optional<USHORT> own_processor_group(const uint32_t info_class)
             {
                 constexpr USHORT current_processor_group = 0;
@@ -232,6 +265,7 @@ namespace sogen
                 {
                 case SystemLogicalProcessorInformation:
                     return USHORT{0};
+
                 case SystemProcessorPerformanceInformation:
                 case SystemInterruptInformation:
                 case SystemProcessorIdleInformation:
@@ -241,18 +275,24 @@ namespace sogen
                 case SystemProcessorCycleTimeInformation:
                 case SystemProcessorPerformanceInformationEx:
                     return current_processor_group;
+
                 default:
                     return std::nullopt;
                 }
             }
 
-            // The group is the syscall's own, or the first two bytes of the caller's input, read under try. A NULL input, which
-            // NtQuerySystemInformationEx turns away before it looks at the class, a shorter one or a group past the active ones
-            // fails with STATUS_INVALID_PARAMETER (19041).
-            NTSTATUS check_processor_group(const syscall_context& c, const std::optional<USHORT> own_group, const uint64_t input_buffer,
-                                           const uint32_t input_buffer_length)
+            // The group is the syscall's own, or the first two bytes of the caller's input, read under try. A NULL
+            // input, which NtQuerySystemInformationEx turns away before it looks at the class, a shorter one or a group
+            // past the active ones fails with STATUS_INVALID_PARAMETER (19041).
+            NTSTATUS check_processor_group(
+                const syscall_context& c,
+                const std::optional<USHORT> own_group,
+                const uint64_t input_buffer,
+                const uint32_t input_buffer_length
+            )
             {
                 USHORT group = 0;
+
                 if (own_group)
                 {
                     group = *own_group;
@@ -264,7 +304,8 @@ namespace sogen
                         return STATUS_INVALID_PARAMETER;
                     }
 
-                    if (const auto status = probe_range(c.win_emu, input_buffer, sizeof(group), memory_permission::read);
+                    if (const auto status =
+                            probe_range(c.win_emu, input_buffer, sizeof(group), memory_permission::read);
                         status != STATUS_SUCCESS)
                     {
                         return status;
@@ -273,13 +314,20 @@ namespace sogen
                     group = c.emu.read_memory<USHORT>(input_buffer);
                 }
 
-                const auto active_group_count = c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return kusd.ActiveGroupCount; });
+                const auto active_group_count = c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) {
+                    return kusd.ActiveGroupCount;
+                });
+
                 return group < active_group_count ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
             }
 
-            NTSTATUS handle_system_memory_usage_information(const syscall_context& c, const uint32_t info_class,
-                                                            const uint64_t system_information, const uint32_t system_information_length,
-                                                            const emulator_object<uint32_t> return_length)
+            NTSTATUS handle_system_memory_usage_information(
+                const syscall_context& c,
+                const uint32_t info_class,
+                const uint64_t system_information,
+                const uint32_t system_information_length,
+                const emulator_object<uint32_t> return_length
+            )
             {
                 struct basic_memory_status_information
                 {
@@ -292,7 +340,8 @@ namespace sogen
                     uint64_t reserved2;
                 };
 
-                if (info_class == SystemMemoryUsageInformation && system_information_length == sizeof(basic_memory_status_information))
+                if (info_class == SystemMemoryUsageInformation
+                    && system_information_length == sizeof(basic_memory_status_information))
                 {
                     constexpr uint64_t total_physical_bytes = static_cast<uint64_t>(physical_page_count) * 0x1000;
 
@@ -307,6 +356,7 @@ namespace sogen
                     };
 
                     c.emu.write_memory(system_information, &info, sizeof(info));
+
                     if (return_length)
                     {
                         return_length.write(sizeof(info));
@@ -321,7 +371,9 @@ namespace sogen
 
                 constexpr auto header_size = static_cast<uint32_t>(offsetof(info_t, MemoryUsage));
                 constexpr auto usage_name = std::to_array(u"System Memory");
-                constexpr auto required_length = header_size + static_cast<uint32_t>(sizeof(usage_t) + sizeof(usage_name));
+
+                constexpr auto required_length = header_size
+                    + static_cast<uint32_t>(sizeof(usage_t) + sizeof(usage_name));
 
                 if (return_length)
                 {
@@ -333,10 +385,16 @@ namespace sogen
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
 
-                const info_t header{.Reserved = 0, .EndOfData = system_information + header_size + sizeof(usage_t), .MemoryUsage = {}};
+                const info_t header{
+                    .Reserved = 0,
+                    .EndOfData = system_information + header_size + sizeof(usage_t),
+                    .MemoryUsage = {},
+                };
+
                 c.emu.write_memory(system_information, &header, header_size);
 
                 const USHORT base_valid = info_class == SystemFullMemoryInformation ? 0x2000 : 0x1000;
+
                 const usage_t usage{
                     .Name = system_information + header_size + sizeof(usage_t),
                     .Valid = base_valid,
@@ -346,19 +404,31 @@ namespace sogen
                 };
 
                 c.emu.write_memory(system_information + header_size, &usage, sizeof(usage));
-                c.emu.write_memory(system_information + header_size + sizeof(usage), usage_name.data(), sizeof(usage_name));
+
+                c.emu.write_memory(
+                    system_information + header_size + sizeof(usage), usage_name.data(), sizeof(usage_name)
+                );
+
                 return STATUS_SUCCESS;
             }
 
             // Windows assigns CPU set IDs starting at 0x100, one per logical processor.
-            NTSTATUS handle_cpu_set_information(const syscall_context& c, const uint64_t system_information,
-                                                const uint32_t system_information_length, const emulator_object<uint32_t> return_length)
+            NTSTATUS handle_cpu_set_information(
+                const syscall_context& c,
+                const uint64_t system_information,
+                const uint32_t system_information_length,
+                const emulator_object<uint32_t> return_length
+            )
             {
                 constexpr uint32_t first_cpu_set_id = 0x100;
 
-                const auto processor_count =
-                    std::min<uint32_t>(c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return kusd.ActiveProcessorCount; }), 64);
-                const auto required_size = static_cast<uint32_t>(processor_count * sizeof(EMU_SYSTEM_CPU_SET_INFORMATION));
+                const auto processor_count = std::min<uint32_t>(
+                    c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return kusd.ActiveProcessorCount; }), 64
+                );
+
+                const auto required_size = static_cast<uint32_t>(
+                    processor_count * sizeof(EMU_SYSTEM_CPU_SET_INFORMATION)
+                );
 
                 if (return_length)
                 {
@@ -377,16 +447,21 @@ namespace sogen
                     cpu_set.Id = first_cpu_set_id + processor;
                     cpu_set.LogicalProcessorIndex = static_cast<BYTE>(processor);
                     cpu_set.CoreIndex = static_cast<BYTE>(processor);
+
                     c.emu.write_memory(system_information + processor * sizeof(cpu_set), cpu_set);
                 }
 
                 return STATUS_SUCCESS;
             }
 
-            NTSTATUS handle_logical_processor_and_group_information(const syscall_context& c, const uint64_t input_buffer,
-                                                                    const uint32_t input_buffer_length, const uint64_t system_information,
-                                                                    const uint32_t system_information_length,
-                                                                    const emulator_object<uint32_t> return_length)
+            NTSTATUS handle_logical_processor_and_group_information(
+                const syscall_context& c,
+                const uint64_t input_buffer,
+                const uint32_t input_buffer_length,
+                const uint64_t system_information,
+                const uint32_t system_information_length,
+                const emulator_object<uint32_t> return_length
+            )
             {
                 constexpr auto group_root_size = offsetof(EMU_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX64, Group);
                 constexpr auto group_size = group_root_size + sizeof(EMU_GROUP_RELATIONSHIP64);
@@ -395,10 +470,13 @@ namespace sogen
                 constexpr auto core_root_size = offsetof(EMU_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX64, Processor);
                 constexpr auto core_size = core_root_size + sizeof(EMU_PROCESSOR_RELATIONSHIP64);
 
-                const auto active_processor_count =
-                    std::min<uint32_t>(c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return kusd.ActiveProcessorCount; }), 64);
-                const auto active_processor_mask =
-                    active_processor_count == 64 ? ~uint64_t{0} : (uint64_t{1} << active_processor_count) - 1;
+                const auto active_processor_count = std::min<uint32_t>(
+                    c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return kusd.ActiveProcessorCount; }), 64
+                );
+
+                const auto active_processor_mask = active_processor_count == 64
+                    ? ~uint64_t{0}
+                    : (uint64_t{1} << active_processor_count) - 1;
 
                 const auto write_group = [&](const uint64_t output_buffer) {
                     EMU_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX64 proc_info{};
@@ -436,6 +514,7 @@ namespace sogen
 
                 // A core has two logical processors when the machine has an even number of them (see cpu_profile.hpp).
                 constexpr BYTE smt_flag = 1; // LTP_PC_SMT
+
                 const auto core_count = cpu_profile::core_count(active_processor_count);
                 const auto has_smt = cpu_profile::threads_per_core(active_processor_count) == 2;
 
@@ -453,6 +532,7 @@ namespace sogen
                         core.Flags = has_smt ? smt_flag : BYTE{0};
                         core.GroupCount = 1;
                         core.GroupMask[0].Mask = cpu_profile::core_mask(index, active_processor_count);
+
                         c.emu.write_memory(entry_buffer + core_root_size, core);
                     }
                 };
@@ -460,7 +540,9 @@ namespace sogen
                 // The caches: one of each per core, except the last level, which the whole package shares.
                 constexpr auto cache_root_size = offsetof(EMU_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX64, Cache);
                 constexpr auto cache_size = cache_root_size + sizeof(EMU_CACHE_RELATIONSHIP64);
+
                 uint32_t cache_count{};
+
                 for (const auto& cache : cpu_profile::caches)
                 {
                     cache_count += cache.shared ? 1 : core_count;
@@ -470,6 +552,7 @@ namespace sogen
                     for (const auto& cache : cpu_profile::caches)
                     {
                         const auto instances = cache.shared ? 1 : core_count;
+
                         for (uint32_t index = 0; index < instances; ++index)
                         {
                             EMU_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX64 proc_info{};
@@ -479,14 +562,17 @@ namespace sogen
 
                             EMU_CACHE_RELATIONSHIP64 entry{};
                             memset(&entry, 0, sizeof(entry));
+
                             entry.Level = cache.level;
                             entry.Associativity = cache.associativity;
                             entry.LineSize = cache.line_size;
                             entry.CacheSize = cache.size;
                             entry.Type = static_cast<PROCESSOR_CACHE_TYPE>(cache.type);
                             entry.GroupCount = 1;
-                            entry.GroupMask.Mask =
-                                cache.shared ? active_processor_mask : cpu_profile::core_mask(index, active_processor_count);
+
+                            entry.GroupMask.Mask = cache.shared ? active_processor_mask
+                                                                : cpu_profile::core_mask(index, active_processor_count);
+
                             c.emu.write_memory(output_buffer + cache_root_size, entry);
 
                             output_buffer += cache_size;
@@ -517,8 +603,10 @@ namespace sogen
                 {
                     const auto core_total_size = static_cast<uint32_t>(core_size * core_count);
                     const auto cache_total_size = static_cast<uint32_t>(cache_size * cache_count);
-                    const auto required_size =
-                        static_cast<uint32_t>(core_total_size + cache_total_size + core_size + group_size + numa_size);
+
+                    const auto required_size = static_cast<uint32_t>(
+                        core_total_size + cache_total_size + core_size + group_size + numa_size
+                    );
 
                     if (return_length)
                     {
@@ -535,6 +623,7 @@ namespace sogen
                     write_package(system_information + core_total_size + cache_total_size);
                     write_numa(system_information + core_total_size + cache_total_size + core_size);
                     write_group(system_information + core_total_size + cache_total_size + core_size + numa_size);
+
                     return STATUS_SUCCESS;
                 }
 
@@ -553,6 +642,7 @@ namespace sogen
                     }
 
                     write_caches(system_information);
+
                     return STATUS_SUCCESS;
                 }
 
@@ -569,6 +659,7 @@ namespace sogen
                     }
 
                     write_package(system_information);
+
                     return STATUS_SUCCESS;
                 }
 
@@ -587,6 +678,7 @@ namespace sogen
                     }
 
                     write_cores(system_information);
+
                     return STATUS_SUCCESS;
                 }
 
@@ -603,6 +695,7 @@ namespace sogen
                     }
 
                     write_group(system_information);
+
                     return STATUS_SUCCESS;
                 }
 
@@ -619,6 +712,7 @@ namespace sogen
                     }
 
                     write_numa(system_information);
+
                     return STATUS_SUCCESS;
                 }
 
@@ -635,12 +729,14 @@ namespace sogen
                 }
 
                 c.emu.stop();
+
                 return STATUS_NOT_SUPPORTED;
             }
         }
 
         constexpr uint64_t FAKE_KERNEL_BASE = kernel_space::kernel_image_base;
         constexpr uint64_t PROCESSOR_FEATURE_BITS = 0x421993DFEULL;
+
         // Observed on Windows on ARM; the bits describe the kernel rather than optional CPU features.
         constexpr ULONG ARM64_PROCESSOR_FEATURE_BITS = 0xA0000000;
 
@@ -648,12 +744,14 @@ namespace sogen
         void fill_ntoskrnl_module(RTL_PROCESS_MODULE_INFORMATION<Traits>& m, const uint32_t kernel_size)
         {
             memset(&m, 0, sizeof(m));
+
             m.ImageBase = static_cast<Traits::PVOID>(FAKE_KERNEL_BASE);
             m.ImageSize = kernel_size;
             m.LoadCount = 1;
 
             constexpr std::string_view directory = R"(\SystemRoot\system32\)";
             constexpr std::string_view full_path = R"(\SystemRoot\system32\ntoskrnl.exe)";
+
             m.OffsetToFileName = static_cast<USHORT>(directory.size());
             memcpy(m.FullPathName, full_path.data(), full_path.size() + 1);
         }
@@ -664,9 +762,11 @@ namespace sogen
         std::vector<RTL_PROCESS_MODULE_INFORMATION<Traits>> list_kernel_modules(const windows_emulator& win_emu)
         {
             std::vector<RTL_PROCESS_MODULE_INFORMATION<Traits>> modules{};
+
             const auto add = [&](const std::string_view path, const uint64_t base, const uint64_t size) {
                 RTL_PROCESS_MODULE_INFORMATION<Traits> m{};
                 memset(&m, 0, sizeof(m));
+
                 m.ImageBase = static_cast<Traits::PVOID>(base);
                 m.ImageSize = static_cast<ULONG>(size);
                 m.Flags = 0x08804000;
@@ -674,20 +774,24 @@ namespace sogen
                 m.InitOrderIndex = 0;
                 m.LoadCount = 1;
                 m.OffsetToFileName = static_cast<USHORT>(path.rfind('\\') + 1);
+
                 memcpy(m.FullPathName, path.data(), std::min(path.size(), sizeof(m.FullPathName) - 1));
                 modules.push_back(m);
             };
 
             // The same list as the kernel's own (PsLoadedModuleList, kernel/kernel_objects.cpp).
             const auto loaded = win_emu.drivers.drivers();
+
             if (win_emu.shows_populated_system() || !loaded.empty())
             {
-                for (const auto& entry :
-                     system_population::listed_kernel_modules(win_emu.shows_populated_system(), win_emu.drivers.kernel_image_identity()))
+                for (const auto& entry : system_population::listed_kernel_modules(
+                         win_emu.shows_populated_system(), win_emu.drivers.kernel_image_identity()
+                     ))
                 {
                     // A module of the list that was loaded for real is there as the driver it is.
-                    if (!std::ranges::any_of(
-                            loaded, [&](const auto& driver) { return system_population::is_same_module_file(entry.path, driver.name); }))
+                    if (!std::ranges::any_of(loaded, [&](const auto& driver) {
+                            return system_population::is_same_module_file(entry.path, driver.name);
+                        }))
                     {
                         add(entry.path, entry.base, entry.size);
                     }
@@ -698,6 +802,7 @@ namespace sogen
             {
                 add(driver.path, driver.image_base, driver.image_size);
             }
+
             return modules;
         }
 
@@ -706,11 +811,13 @@ namespace sogen
         std::vector<RTL_PROCESS_MODULE_INFORMATION<Traits>> listed_modules(const windows_emulator& win_emu)
         {
             auto modules = list_kernel_modules<Traits>(win_emu);
+
             if (modules.empty())
             {
                 modules.emplace_back();
                 fill_ntoskrnl_module<Traits>(modules.back(), win_emu.drivers.kernel_image_size());
             }
+
             return modules;
         }
 
@@ -729,30 +836,43 @@ namespace sogen
             uint16_t dos_magic{};
             uint32_t nt_offset{};
             uint32_t signature{};
-            if (!win_emu.memory.try_read_memory(base, &dos_magic, sizeof(dos_magic)) || dos_magic != 0x5A4D ||
-                !win_emu.memory.try_read_memory(base + 0x3C, &nt_offset, sizeof(nt_offset)) ||
-                !win_emu.memory.try_read_memory(base + nt_offset, &signature, sizeof(signature)) || signature != 0x4550)
+
+            if (!win_emu.memory.try_read_memory(base, &dos_magic, sizeof(dos_magic)) || dos_magic != 0x5A4D
+                || !win_emu.memory.try_read_memory(base + 0x3C, &nt_offset, sizeof(nt_offset))
+                || !win_emu.memory.try_read_memory(base + nt_offset, &signature, sizeof(signature))
+                || signature != 0x4550)
             {
-                for (const auto& entry : system_population::listed_kernel_modules(true, win_emu.drivers.kernel_image_identity()))
+                for (const auto& entry :
+                     system_population::listed_kernel_modules(true, win_emu.drivers.kernel_image_identity()))
                 {
                     if (entry.base == base)
                     {
                         return {.checksum = entry.checksum, .time_date_stamp = entry.time_date_stamp};
                     }
                 }
+
                 return {};
             }
 
             image_stamps stamps{};
-            win_emu.memory.try_read_memory(base + nt_offset + 0x8, &stamps.time_date_stamp, sizeof(stamps.time_date_stamp));
+
+            win_emu.memory.try_read_memory(
+                base + nt_offset + 0x8, &stamps.time_date_stamp, sizeof(stamps.time_date_stamp)
+            );
+
             win_emu.memory.try_read_memory(base + nt_offset + 0x18 + 0x40, &stamps.checksum, sizeof(stamps.checksum));
+
             return stamps;
         }
 
         // The kernel writes what fits of the list, so a buffer that is too small still receives the count and the first
         // entries, and leaves the section and the mapped base of each entry as the buffer had them.
-        NTSTATUS handle_system_module_information(const syscall_context& c, const uint64_t system_information,
-                                                  const uint32_t system_information_length, const emulator_object<uint32_t> return_length)
+        NTSTATUS handle_system_module_information(
+            const syscall_context& c,
+            const uint64_t system_information,
+            const uint32_t system_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
             using Traits = EmulatorTraits<Emu64>;
             using modules_t = RTL_PROCESS_MODULES<Traits>;
@@ -762,6 +882,7 @@ namespace sogen
 
             auto modules = listed_modules<Traits>(c.win_emu);
             const auto size = static_cast<uint32_t>(header_size + modules.size() * sizeof(module_t));
+
             if (return_length)
             {
                 return_length.write(size);
@@ -772,7 +893,9 @@ namespace sogen
                 c.emu.write_memory<ULONG>(system_information, static_cast<ULONG>(modules.size()));
             }
 
-            for (size_t i = 0; i < modules.size() && header_size + (i + 1) * sizeof(module_t) <= system_information_length; ++i)
+            for (size_t i = 0;
+                 i < modules.size() && header_size + (i + 1) * sizeof(module_t) <= system_information_length;
+                 ++i)
             {
                 const auto address = system_information + header_size + i * sizeof(module_t);
                 c.emu.try_read_memory(address, &modules[i], offsetof(module_t, ImageBase));
@@ -782,18 +905,22 @@ namespace sogen
             return system_information_length < size ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
         }
 
-        // Every entry names the offset of the next one, the last entry as well, and a zero offset after the last ends the
-        // list. The mapped base and the default base are zero. The time stamps are for the kernel's own callers and for
-        // a program that may load drivers.
-        NTSTATUS handle_system_module_information_ex(const syscall_context& c, const uint64_t system_information,
-                                                     const uint32_t system_information_length,
-                                                     const emulator_object<uint32_t> return_length)
+        // Every entry names the offset of the next one, the last entry as well, and a zero offset after the last ends
+        // the list. The mapped base and the default base are zero. The time stamps are for the kernel's own callers and
+        // for a program that may load drivers.
+        NTSTATUS handle_system_module_information_ex(
+            const syscall_context& c,
+            const uint64_t system_information,
+            const uint32_t system_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
             using Traits = EmulatorTraits<Emu64>;
             using module_ex_t = RTL_PROCESS_MODULE_INFORMATION_EX<Traits>;
 
             const auto modules = listed_modules<Traits>(c.win_emu);
             const auto size = static_cast<uint32_t>(modules.size() * sizeof(module_ex_t) + sizeof(USHORT));
+
             if (return_length)
             {
                 return_length.write(size);
@@ -805,15 +932,20 @@ namespace sogen
             }
 
             const auto time_stamps = c.win_emu.drivers.in_kernel(c.vcpu.thread().id) || c.win_emu.runs_elevated();
-            for (size_t i = 0; i < modules.size() && (i + 1) * sizeof(module_ex_t) + sizeof(USHORT) <= system_information_length; ++i)
+
+            for (size_t i = 0;
+                 i < modules.size() && (i + 1) * sizeof(module_ex_t) + sizeof(USHORT) <= system_information_length;
+                 ++i)
             {
                 const auto address = system_information + i * sizeof(module_ex_t);
                 module_ex_t entry{};
+
                 memset(&entry, 0, sizeof(entry));
                 c.emu.try_read_memory(address, &entry, sizeof(entry));
 
                 const auto section = entry.BaseInfo.Section;
                 const auto stamps = read_image_stamps(c.win_emu, modules[i].ImageBase);
+
                 entry.NextOffset = static_cast<USHORT>(sizeof(module_ex_t));
                 entry.BaseInfo = modules[i];
                 entry.BaseInfo.Section = section;
@@ -821,6 +953,7 @@ namespace sogen
                 entry.ImageChecksum = stamps.checksum;
                 entry.TimeDateStamp = time_stamps ? stamps.time_date_stamp : 0;
                 entry.DefaultBase = 0;
+
                 c.emu.write_memory(address, &entry, sizeof(entry));
                 c.emu.write_memory<USHORT>(address + sizeof(module_ex_t), 0);
             }
@@ -843,43 +976,62 @@ namespace sogen
             case handle_types::file:
             case handle_types::device:
                 return kernel_object_type{.index = 37, .generic_all = 0x1F01FF};
+
             case handle_types::event:
                 return kernel_object_type{.index = 16, .generic_all = 0x1F0003};
+
             case handle_types::section:
                 return kernel_object_type{.index = 42, .generic_all = 0xF001F};
+
             case handle_types::semaphore:
                 return kernel_object_type{.index = 19, .generic_all = 0x1F0003};
+
             case handle_types::port:
                 return kernel_object_type{.index = 46, .generic_all = 0x1F0001};
+
             case handle_types::thread:
             case handle_types::managed_thread:
                 return kernel_object_type{.index = 8, .generic_all = 0x1FFFFF};
+
             case handle_types::registry:
                 return kernel_object_type{.index = 44, .generic_all = 0xF003F};
+
             case handle_types::mutant:
                 return kernel_object_type{.index = 17, .generic_all = 0x1F0001};
+
             case handle_types::timer:
                 return kernel_object_type{.index = 20, .generic_all = 0x1F0003};
+
             case handle_types::desktop:
                 return kernel_object_type{.index = 25, .generic_all = 0xF01FF};
+
             case handle_types::io_completion:
                 return kernel_object_type{.index = 35, .generic_all = 0x1F0003};
+
             case handle_types::wait_completion_packet:
                 return kernel_object_type{.index = 36, .generic_all = 0xF0001};
+
             case handle_types::worker_factory:
                 return kernel_object_type{.index = 30, .generic_all = 0xF00FF};
+
             case handle_types::token:
                 return kernel_object_type{.index = 5, .generic_all = 0xF01FF};
+
             case handle_types::job:
                 return kernel_object_type{.index = 6, .generic_all = 0x1F003F};
+
             case handle_types::private_namespace:
                 return kernel_object_type{.index = 3, .generic_all = 0xF000F};
+
             case handle_types::process:
                 return kernel_object_type{.index = 7, .generic_all = 0x1FFFFF};
+
             case handle_types::window_station:
                 return kernel_object_type{.index = 24, .generic_all = 0xF037F};
+
             case handle_types::debug_object:
                 return kernel_object_type{.index = 15, .generic_all = 0x1F000F};
+
             default:
                 return std::nullopt;
             }
@@ -889,6 +1041,7 @@ namespace sogen
         {
             handle guest_handle{};
             handle_types::type type{};
+
             // The object's identity; the interactive window station lives in no store and keeps a pseudo reference.
             object_reference reference{};
             handle_attributes attributes{};
@@ -900,10 +1053,13 @@ namespace sogen
             for (const auto& entry : store.handle_entries())
             {
                 const auto handle = entry.first;
-                handles.push_back({.guest_handle = handle,
-                                   .type = Type,
-                                   .reference = store.reference_of(handle).value_or(object_reference{}),
-                                   .attributes = store.attributes_of(handle)});
+
+                handles.push_back({
+                    .guest_handle = handle,
+                    .type = Type,
+                    .reference = store.reference_of(handle).value_or(object_reference{}),
+                    .attributes = store.attributes_of(handle),
+                });
             }
         }
 
@@ -932,17 +1088,26 @@ namespace sogen
             collect_kernel_handles(handles, proc.threads);
             collect_kernel_handles(handles, proc.tokens);
 
-            // Until the process sets another one, NtUserGetProcessWindowStation returns the interactive window station as
-            // the fixed handle 1. It is the process's window station handle like any other, but it lives in no store.
-            if (proc.process_window_station != 0 && make_handle(proc.process_window_station).value.type != handle_types::window_station)
+            // Until the process sets another one, NtUserGetProcessWindowStation returns the interactive window station
+            // as the fixed handle 1. It is the process's window station handle like any other, but it lives in no
+            // store.
+            if (proc.process_window_station != 0
+                && make_handle(proc.process_window_station).value.type != handle_types::window_station)
             {
-                handles.push_back({.guest_handle = make_handle(proc.process_window_station),
-                                   .type = handle_types::window_station,
-                                   .reference = object_reference{.type = handle_types::window_station,
-                                                                 .pseudo = make_pseudo_handle(1, handle_types::window_station)}});
+                handles.push_back({
+                    .guest_handle = make_handle(proc.process_window_station),
+                    .type = handle_types::window_station,
+                    .reference = object_reference{
+                        .type = handle_types::window_station,
+                        .pseudo = make_pseudo_handle(1, handle_types::window_station),
+                    },
+                });
             }
 
-            std::ranges::sort(handles, {}, [](const kernel_handle& h) { return static_cast<uint32_t>(h.guest_handle.bits); });
+            std::ranges::sort(handles, {}, [](const kernel_handle& h) {
+                return static_cast<uint32_t>(h.guest_handle.bits);
+            });
+
             return handles;
         }
 
@@ -950,20 +1115,28 @@ namespace sogen
 
         uint64_t get_fake_kernel_object_address(const object_reference& reference)
         {
-            // ObpCaptureHandleInformationEx takes Object from the handle table entry's object header, so every handle to one
-            // object reports the same address: key by the object's identity, not by the handle value. The key stays compact
-            // (a per-store ordinal plus the type) so the shifted address does not overflow the fake kernel range.
+            // ObpCaptureHandleInformationEx takes Object from the handle table entry's object header, so every handle
+            // to one object reports the same address: key by the object's identity, not by the handle value. The key
+            // stays compact (a per-store ordinal plus the type) so the shifted address does not overflow the fake
+            // kernel range.
             constexpr uint64_t first_object_index = 1ULL << 32;
             constexpr uint64_t ordinal_mask = (1ULL << 30) - 1;
+
             // The interactive station lives in no store; a reserved ordinal keeps it apart from any real station.
-            const auto ordinal = reference.is_pseudo() ? ordinal_mask : (reference.index - first_object_index) & ordinal_mask;
+            const auto ordinal = reference.is_pseudo() ? ordinal_mask
+                                                       : (reference.index - first_object_index) & ordinal_mask;
+
             const auto object_key = (static_cast<uint64_t>(reference.object_type()) << 30) | ordinal;
+
             return FAKE_KERNEL_OBJECT_BASE + (object_key << 6);
         }
 
-        NTSTATUS handle_system_extended_handle_information(const syscall_context& c, const uint64_t system_information,
-                                                           const uint32_t system_information_length,
-                                                           const emulator_object<uint32_t> return_length)
+        NTSTATUS handle_system_extended_handle_information(
+            const syscall_context& c,
+            const uint64_t system_information,
+            const uint32_t system_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
             using Traits = EmulatorTraits<Emu64>;
             using information_t = SYSTEM_HANDLE_INFORMATION_EX<Traits>;
@@ -984,6 +1157,7 @@ namespace sogen
             }
 
             std::vector<std::pair<kernel_handle, kernel_object_type>> entries{};
+
             for (const auto& h : collect_kernel_handles(c.proc))
             {
                 if (const auto type = get_kernel_object_type(h.type))
@@ -1014,19 +1188,25 @@ namespace sogen
                 entry.HandleValue = static_cast<uint32_t>(h.guest_handle.bits);
                 entry.GrantedAccess = type.generic_all;
                 entry.ObjectTypeIndex = type.index;
-                entry.HandleAttributes =
-                    (h.attributes.protect_from_close ? OBJ_PROTECT_CLOSE : 0) | (h.attributes.inherit ? OBJ_INHERIT : 0);
+
+                entry.HandleAttributes = (h.attributes.protect_from_close ? OBJ_PROTECT_CLOSE : 0)
+                    | (h.attributes.inherit ? OBJ_INHERIT : 0);
+
                 c.emu.write_memory(next_entry, &entry, offsetof(entry_t, Reserved));
                 next_entry += sizeof(entry_t);
             }
 
             return_length.write_if_valid(required_size);
+
             return required_size > system_information_length ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_system_basicprocess_information(const syscall_context& c, const uint64_t system_information,
-                                                        const uint32_t system_information_length,
-                                                        const emulator_object<uint32_t> return_length)
+        NTSTATUS handle_system_basicprocess_information(
+            const syscall_context& c,
+            const uint64_t system_information,
+            const uint32_t system_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
             using Traits = EmulatorTraits<Emu64>;
             using proc_t = SYSTEM_BASICPROCESS_INFORMATION<Traits>;
@@ -1035,7 +1215,8 @@ namespace sogen
 
             if (c.vcpu.active_thread && c.vcpu.active_thread->teb64)
             {
-                process_id = c.vcpu.active_thread->teb64->field<CLIENT_ID64>(offsetof(TEB64, ClientId)).read().UniqueProcess;
+                process_id =
+                    c.vcpu.active_thread->teb64->field<CLIENT_ID64>(offsetof(TEB64, ClientId)).read().UniqueProcess;
             }
 
             const auto image_name = u8_to_u16(c.win_emu.mod_manager.executable->name);
@@ -1065,6 +1246,7 @@ namespace sogen
             proc.SequenceNumber = process_id;
 
             const auto image_name_buffer = system_information + sizeof(proc);
+
             proc.ImageName.Length = static_cast<USHORT>(image_name_length);
             proc.ImageName.MaximumLength = static_cast<USHORT>(image_name_buffer_length);
             proc.ImageName.Buffer = image_name_buffer;
@@ -1075,8 +1257,12 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_system_process_information(const syscall_context& c, const uint64_t system_information,
-                                                   const uint32_t system_information_length, const emulator_object<uint32_t> return_length)
+        NTSTATUS handle_system_process_information(
+            const syscall_context& c,
+            const uint64_t system_information,
+            const uint32_t system_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
             using Traits = EmulatorTraits<Emu64>;
             using proc_t = SYSTEM_PROCESS_INFORMATION<Traits>;
@@ -1084,9 +1270,12 @@ namespace sogen
 
             uint64_t process_id = c.proc.process_id;
             uint64_t active_tid = 0;
+
             if (c.vcpu.active_thread && c.vcpu.active_thread->teb64)
             {
-                const auto client_id = c.vcpu.active_thread->teb64->field<CLIENT_ID64>(offsetof(TEB64, ClientId)).read();
+                const auto client_id =
+                    c.vcpu.active_thread->teb64->field<CLIENT_ID64>(offsetof(TEB64, ClientId)).read();
+
                 process_id = client_id.UniqueProcess;
                 active_tid = client_id.UniqueThread;
             }
@@ -1103,9 +1292,11 @@ namespace sogen
 
             constexpr uint32_t state_running = 2;
             constexpr uint32_t state_standby = 3;
+
             const auto system_threads = c.win_emu.drivers.system_thread_ids();
             std::vector<listed_thread> own_threads{};
             std::vector<listed_thread> started_by_drivers{};
+
             for (const auto& t : c.proc.threads | std::views::values)
             {
                 if (t.is_terminated() || !t.teb64)
@@ -1115,14 +1306,19 @@ namespace sogen
 
                 // The threads the emulated kernel started are the System process's, not the program's.
                 const auto condition = c.win_emu.drivers.condition_of(t);
+
                 if (c.win_emu.drivers.is_system_thread(t.id))
                 {
                     if (std::ranges::binary_search(system_threads, t.id))
                     {
-                        started_by_drivers.push_back({.id = t.id, .state = condition.state, .wait_reason = condition.wait_reason});
+                        started_by_drivers.push_back(
+                            {.id = t.id, .state = condition.state, .wait_reason = condition.wait_reason}
+                        );
                     }
+
                     continue;
                 }
+
                 // Only the field is read: a peer thread may be writing its TEB meanwhile.
                 const auto tid = t.teb64->field<CLIENT_ID64>(offsetof(TEB64, ClientId)).read().UniqueThread;
                 own_threads.push_back({.id = tid, .state = condition.state, .wait_reason = condition.wait_reason});
@@ -1144,6 +1340,7 @@ namespace sogen
 
             const auto populated = c.win_emu.shows_populated_system();
             std::vector<listed_process> listed{};
+
             if (populated)
             {
                 for (const auto& process : system_population::processes)
@@ -1159,14 +1356,18 @@ namespace sogen
                         .session_id = process.session_id,
                         .name = std::u16string{process.name},
                     };
+
                     // The threads the kernel's own structures have for the process, each waiting for what it waits
                     // for there, and for the System process those drivers started as well.
                     for (const auto& thread : system_population::threads_of(process.id))
                     {
-                        entry.threads.push_back({.id = thread.id,
-                                                 .state = system_population::thread_state_waiting,
-                                                 .wait_reason = system_population::wait_reason_of(process, thread)});
+                        entry.threads.push_back({
+                            .id = thread.id,
+                            .state = system_population::thread_state_waiting,
+                            .wait_reason = system_population::wait_reason_of(process, thread),
+                        });
                     }
+
                     if (process.id == 4)
                     {
                         std::ranges::copy(started_by_drivers, std::back_inserter(entry.threads));
@@ -1177,31 +1378,46 @@ namespace sogen
                     // the next to run there while it has; the thread for long DPCs, the next to run; and the one for
                     // the isolation of a core's threads, which has never run. KeQueryValuesThread says of each that
                     // its priority is 1.
-                    for (uint32_t processor = 0; process.id == 0 && processor < c.win_emu.processor_count(); ++processor)
+                    for (uint32_t processor = 0; process.id == 0 && processor < c.win_emu.processor_count();
+                         ++processor)
                     {
                         bool busy = false;
+
                         for (size_t i = 0; i < c.win_emu.vcpu_count(); ++i)
                         {
                             const auto* running = c.win_emu.vcpu(i).active_thread;
                             busy = busy || (running && running->current_processor == processor);
                         }
+
                         entry.threads.push_back(
-                            {.id = 0, .state = busy ? state_standby : state_running, .priority = 1, .base_priority = 0});
+                            {.id = 0, .state = busy ? state_standby : state_running, .priority = 1, .base_priority = 0}
+                        );
+
                         if (processor < system_population::processors_with_threads)
                         {
                             const auto ids = system_population::processor_thread_ids;
+
+                            entry.threads.push_back({
+                                .id = ids.at(size_t{processor} * 2),
+                                .state = state_standby,
+                                .priority = 1,
+                                .base_priority = 0,
+                            });
+
                             entry.threads.push_back(
-                                {.id = ids.at(size_t{processor} * 2), .state = state_standby, .priority = 1, .base_priority = 0});
-                            entry.threads.push_back({.id = ids.at(size_t{processor} * 2 + 1), .priority = 1, .base_priority = 0});
+                                {.id = ids.at(size_t{processor} * 2 + 1), .priority = 1, .base_priority = 0}
+                            );
                         }
                     }
+
                     listed.push_back(std::move(entry));
                 }
             }
 
             listed.push_back({
                 .id = process_id,
-                .parent_id = populated && !c.proc.parent_process_id ? system_population::shell_process_id : c.proc.parent_process_id,
+                .parent_id = populated && !c.proc.parent_process_id ? system_population::shell_process_id
+                                                                    : c.proc.parent_process_id,
                 .session_id = populated ? 1u : 0u,
                 .name = u8_to_u16(c.win_emu.mod_manager.executable->name),
                 .threads = std::move(own_threads),
@@ -1211,14 +1427,17 @@ namespace sogen
             const auto entry_size = [&](const listed_process& entry, const bool last) {
                 const auto name_size = entry.name.empty() ? 0 : (entry.name.size() + 1) * sizeof(char16_t);
                 const auto size = sizeof(proc_t) + entry.threads.size() * sizeof(thread_t) + name_size;
+
                 return last ? size : static_cast<size_t>(align_up(size, 8));
             };
 
             size_t total = 0;
+
             for (size_t i = 0; i < listed.size(); ++i)
             {
                 total += entry_size(listed[i], i + 1 == listed.size());
             }
+
             const auto required = static_cast<uint32_t>(total);
 
             if (return_length)
@@ -1232,6 +1451,7 @@ namespace sogen
             }
 
             auto address = system_information;
+
             for (size_t i = 0; i < listed.size(); ++i)
             {
                 const auto& entry = listed[i];
@@ -1242,6 +1462,7 @@ namespace sogen
 
                 proc_t proc{};
                 memset(&proc, 0, sizeof(proc));
+
                 proc.NextEntryOffset = last ? 0 : static_cast<ULONG>(size);
                 proc.NumberOfThreads = static_cast<ULONG>(entry.threads.size());
                 proc.BasePriority = 8;
@@ -1250,27 +1471,35 @@ namespace sogen
                 proc.InheritedFromUniqueProcessId = entry.parent_id;
                 proc.HandleCount = 0;
                 proc.SessionId = entry.session_id;
+
                 if (!entry.name.empty())
                 {
                     proc.ImageName.Length = static_cast<USHORT>(name_length);
                     proc.ImageName.MaximumLength = static_cast<USHORT>(name_length + sizeof(char16_t));
                     proc.ImageName.Buffer = name_buffer;
                 }
+
                 c.emu.write_memory(address, &proc, sizeof(proc));
 
                 for (size_t thread = 0; thread < entry.threads.size(); ++thread)
                 {
                     thread_t info{};
                     memset(&info, 0, sizeof(info));
+
                     info.ClientId.UniqueProcess = entry.id;
                     info.ClientId.UniqueThread = entry.threads[thread].id;
+
                     info.CreateTime.QuadPart = static_cast<int64_t>(
-                        entry.id == c.proc.process_id ? c.win_emu.thread_create_time(static_cast<uint32_t>(entry.threads[thread].id))
-                                                      : c.win_emu.process_create_time(entry.id));
+                        entry.id == c.proc.process_id
+                            ? c.win_emu.thread_create_time(static_cast<uint32_t>(entry.threads[thread].id))
+                            : c.win_emu.process_create_time(entry.id)
+                    );
+
                     info.Priority = entry.threads[thread].priority;
                     info.BasePriority = entry.threads[thread].base_priority;
                     info.ThreadState = entry.threads[thread].state;
                     info.WaitReason = entry.threads[thread].wait_reason;
+
                     c.emu.write_memory(address + sizeof(proc_t) + thread * sizeof(thread_t), &info, sizeof(info));
                 }
 
@@ -1287,9 +1516,12 @@ namespace sogen
 
         // SYSTEM_FIRMWARE_TABLE_INFORMATION: the provider, what to do, the table and the room for it, then the table or
         // the list of tables. GetSystemFirmwareTable and EnumSystemFirmwareTables are this.
-        NTSTATUS handle_system_firmware_table_information(const syscall_context& c, const uint64_t system_information,
-                                                          const uint32_t system_information_length,
-                                                          const emulator_object<uint32_t> return_length)
+        NTSTATUS handle_system_firmware_table_information(
+            const syscall_context& c,
+            const uint64_t system_information,
+            const uint32_t system_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
             struct firmware_table_header
             {
@@ -1321,9 +1553,13 @@ namespace sogen
             }
 
             auto header = c.emu.read_memory<firmware_table_header>(system_information);
+
             const auto reply = hardware_profile::query_firmware(
-                c.win_emu.hardware(), {.provider = header.provider, .action = header.action, .table_id = header.table_id},
-                c.win_emu.processor_count(), static_cast<uint64_t>(physical_page_count) * 0x1000);
+                c.win_emu.hardware(),
+                {.provider = header.provider, .action = header.action, .table_id = header.table_id},
+                c.win_emu.processor_count(),
+                static_cast<uint64_t>(physical_page_count) * 0x1000
+            );
 
             // A request that fails leaves the buffer alone. What it says about the length depends on how far it got.
             if (reply.status != STATUS_SUCCESS)
@@ -1343,11 +1579,16 @@ namespace sogen
             }
 
             c.emu.write_memory(system_information + header_size, reply.data.data(), size);
+
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_system_pagefile_information(const syscall_context& c, const uint64_t system_information,
-                                                    const uint32_t system_information_length, const emulator_object<uint32_t> return_length)
+        NTSTATUS handle_system_pagefile_information(
+            const syscall_context& c,
+            const uint64_t system_information,
+            const uint32_t system_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
             using info_t = SYSTEM_PAGEFILE_INFORMATION<EmulatorTraits<Emu64>>;
 
@@ -1375,71 +1616,101 @@ namespace sogen
 
             c.emu.write_memory(system_information, info);
             c.emu.write_memory(info.PageFileName.Buffer, page_file_name.data(), page_file_name_size);
+
             return STATUS_SUCCESS;
         }
 
         // An answer of a fixed size.
-        NTSTATUS answer_fixed(const syscall_context& c, const uint64_t address, const uint32_t length,
-                              const emulator_object<uint32_t> return_length, const std::span<const uint8_t> data)
+        NTSTATUS answer_fixed(
+            const syscall_context& c,
+            const uint64_t address,
+            const uint32_t length,
+            const emulator_object<uint32_t> return_length,
+            const std::span<const uint8_t> data
+        )
         {
             if (return_length)
             {
                 return_length.write(static_cast<uint32_t>(data.size()));
             }
+
             if (length < data.size())
             {
                 return STATUS_INFO_LENGTH_MISMATCH;
             }
+
             return c.emu.try_write_memory(address, data.data(), data.size()) ? STATUS_SUCCESS : STATUS_ACCESS_VIOLATION;
         }
 
         // NtQuerySystemEnvironmentValueEx: a variable of the UEFI firmware. A program needs a privilege for it, which
         // an elevated one has; the kernel's own callers need none.
-        NTSTATUS handle_NtQuerySystemEnvironmentValueEx(const syscall_context& c,
-                                                        const emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> variable_name,
-                                                        const uint64_t vendor_guid, const uint64_t value,
-                                                        const emulator_object<ULONG> value_length, const emulator_object<ULONG> attributes)
+        NTSTATUS handle_NtQuerySystemEnvironmentValueEx(
+            const syscall_context& c,
+            const emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> variable_name,
+            const uint64_t vendor_guid,
+            const uint64_t value,
+            const emulator_object<ULONG> value_length,
+            const emulator_object<ULONG> attributes
+        )
         {
             constexpr auto privilege_not_held = static_cast<NTSTATUS>(0xC0000061);
             constexpr auto variable_not_found = static_cast<NTSTATUS>(0xC0000100);
+
             if (!c.win_emu.drivers.in_kernel(c.vcpu.thread().id) && !c.win_emu.runs_elevated())
             {
                 return privilege_not_held;
             }
 
             std::array<uint8_t, 16> vendor{};
+
             if (!variable_name || !value_length || !c.emu.try_read_memory(vendor_guid, vendor.data(), vendor.size()))
             {
                 return STATUS_INVALID_PARAMETER;
             }
 
-            const auto variable = platform_security::get_firmware_variable(c.win_emu.has_secure_platform(),
-                                                                           read_unicode_string(c.emu, variable_name), vendor);
+            const auto variable = platform_security::get_firmware_variable(
+                c.win_emu.has_secure_platform(), read_unicode_string(c.emu, variable_name), vendor
+            );
+
             if (!variable)
             {
                 return variable_not_found;
             }
 
             const auto available = value_length.read();
+
             value_length.write(static_cast<ULONG>(variable->data.size()));
+
             if (attributes)
             {
                 attributes.write(variable->attributes);
             }
+
             if (available < variable->data.size() || !value)
             {
                 return STATUS_BUFFER_TOO_SMALL;
             }
-            return c.emu.try_write_memory(value, variable->data.data(), variable->data.size()) ? STATUS_SUCCESS : STATUS_ACCESS_VIOLATION;
+
+            return c.emu.try_write_memory(value, variable->data.data(), variable->data.size())
+                ? STATUS_SUCCESS
+                : STATUS_ACCESS_VIOLATION;
         }
 
         // ExpQuerySystemInformation: what both syscalls ask once their own checks pass.
-        static NTSTATUS query_system_information(const syscall_context& c, const uint32_t info_class, const uint64_t input_buffer,
-                                                 const uint32_t input_buffer_length, const std::optional<USHORT> own_group,
-                                                 const uint64_t system_information, const uint32_t system_information_length,
-                                                 const emulator_object<uint32_t> return_length)
+        static NTSTATUS query_system_information(
+            const syscall_context& c,
+            const uint32_t info_class,
+            const uint64_t input_buffer,
+            const uint32_t input_buffer_length,
+            const std::optional<USHORT> own_group,
+            const uint64_t system_information,
+            const uint32_t system_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
-            if (const auto status = probe_system_information(c, info_class, system_information, system_information_length, return_length);
+            if (const auto status = probe_system_information(
+                    c, info_class, system_information, system_information_length, return_length
+                );
                 status != STATUS_SUCCESS)
             {
                 return status;
@@ -1453,7 +1724,8 @@ namespace sogen
 
             if (answers_for_one_processor_group(info_class))
             {
-                if (const auto status = check_processor_group(c, own_group, input_buffer, input_buffer_length); status != STATUS_SUCCESS)
+                if (const auto status = check_processor_group(c, own_group, input_buffer, input_buffer_length);
+                    status != STATUS_SUCCESS)
                 {
                     return status;
                 }
@@ -1462,25 +1734,37 @@ namespace sogen
             switch (info_class)
             {
             case SystemBasicProcessInformation:
-                return handle_system_basicprocess_information(c, system_information, system_information_length, return_length);
+                return handle_system_basicprocess_information(
+                    c, system_information, system_information_length, return_length
+                );
 
             case SystemProcessInformation:
-                return handle_system_process_information(c, system_information, system_information_length, return_length);
+                return handle_system_process_information(
+                    c, system_information, system_information_length, return_length
+                );
 
             case SystemHandleCountInformation:
                 return handle_query<SYSTEM_HANDLECOUNT_INFORMATION>(
-                    c.emu, system_information, system_information_length, return_length, [&](SYSTEM_HANDLECOUNT_INFORMATION& info) {
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_HANDLECOUNT_INFORMATION& info) {
                         info.ProcessCount = 1;
                         info.ThreadCount = static_cast<ULONG>(std::max<size_t>(c.proc.get_live_thread_count(), 1));
                         info.HandleCount = static_cast<ULONG>(c.proc.handle_count());
-                    });
+                    }
+                );
 
             case SystemHypervisorSharedPageInformation:
                 // ntdll keeps this address and computes QueryPerformanceCounter from the page in user mode.
                 if (const auto page = c.proc.kusd.reference_tsc_page())
                 {
-                    return handle_query<uint64_t>(c.emu, system_information, system_information_length, return_length,
-                                                  [&](uint64_t& address) { address = *page; });
+                    return handle_query<uint64_t>(
+                        c.emu, system_information, system_information_length, return_length, [&](uint64_t& address) {
+                            address = *page;
+                        }
+                    );
                 }
 
                 return STATUS_NOT_SUPPORTED;
@@ -1488,26 +1772,51 @@ namespace sogen
             // The security of the platform (platform_security.hpp): secure boot and its policy, isolated user mode,
             // what protects virtualization-based security, and the hypervisor.
             case SystemSecureBootPolicyInformation:
-                return c.win_emu.has_secure_platform() ? answer_fixed(c, system_information, system_information_length, return_length,
-                                                                      platform_security::secure_boot_policy)
+                return c.win_emu.has_secure_platform() ? answer_fixed(
+                                                             c,
+                                                             system_information,
+                                                             system_information_length,
+                                                             return_length,
+                                                             platform_security::secure_boot_policy
+                                                         )
                                                        : STATUS_NOT_SUPPORTED;
+
             case 149: { // SystemKernelDebuggerInformationEx: not allowed, not enabled, not present
                 constexpr std::array<uint8_t, 3> no_debugger{};
                 return answer_fixed(c, system_information, system_information_length, return_length, no_debugger);
             }
+
             case 145: { // SystemSecureBootInformation: whether it is on, and whether the firmware can do it
-                const std::array<uint8_t, 2> secure_boot{static_cast<uint8_t>(c.win_emu.has_secure_platform() ? 1 : 0), 1};
+                const std::array<uint8_t, 2> secure_boot{
+                    static_cast<uint8_t>(c.win_emu.has_secure_platform() ? 1 : 0),
+                    1,
+                };
+
                 return answer_fixed(c, system_information, system_information_length, return_length, secure_boot);
             }
+
             case 165: { // SystemIsolatedUserModeInformation
                 constexpr std::array<uint8_t, 16> nothing{};
-                return answer_fixed(c, system_information, system_information_length, return_length,
-                                    c.win_emu.has_secure_platform() ? platform_security::isolated_user_mode : nothing);
+
+                return answer_fixed(
+                    c,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    c.win_emu.has_secure_platform() ? platform_security::isolated_user_mode : nothing
+                );
             }
+
             case 169: // SystemVsmProtectionInformation
-                return c.win_emu.has_secure_platform() ? answer_fixed(c, system_information, system_information_length, return_length,
-                                                                      platform_security::vsm_protection)
+                return c.win_emu.has_secure_platform() ? answer_fixed(
+                                                             c,
+                                                             system_information,
+                                                             system_information_length,
+                                                             return_length,
+                                                             platform_security::vsm_protection
+                                                         )
                                                        : STATUS_NOT_SUPPORTED;
+
             case 159: { // SystemHypervisorDetailInformation: the hypervisor's first seven CPUID leaves
                 if (!c.win_emu.has_secure_platform())
                 {
@@ -1515,12 +1824,15 @@ namespace sogen
                 }
 
                 std::array<uint8_t, 0x70> detail{};
+
                 for (uint32_t leaf = 0; leaf < 7; ++leaf)
                 {
                     const auto answer = cpu_profile::cpuid({.leaf = 0x40000000 + leaf, .hypervisor = true});
                     const std::array registers{answer.eax, answer.ebx, answer.ecx, answer.edx};
+
                     memcpy(detail.data() + leaf * 16, registers.data(), 16);
                 }
+
                 return answer_fixed(c, system_information, system_information_length, return_length, detail);
             }
 
@@ -1533,18 +1845,24 @@ namespace sogen
 
             case SystemFirmwareTableInformation:
                 return c.win_emu.has_hardware_profile()
-                           ? handle_system_firmware_table_information(c, system_information, system_information_length, return_length)
-                           : query_firmware_table(c, system_information, system_information_length, return_length);
+                    ? handle_system_firmware_table_information(
+                          c, system_information, system_information_length, return_length
+                      )
+                    : query_firmware_table(c, system_information, system_information_length, return_length);
 
             case SystemControlFlowTransition:
                 c.win_emu.callbacks.on_suspicious_activity("Warbird control flow transition");
                 return STATUS_NOT_SUPPORTED;
 
             case SystemModuleInformation:
-                return handle_system_module_information(c, system_information, system_information_length, return_length);
+                return handle_system_module_information(
+                    c, system_information, system_information_length, return_length
+                );
 
             case SystemModuleInformationEx:
-                return handle_system_module_information_ex(c, system_information, system_information_length, return_length);
+                return handle_system_module_information_ex(
+                    c, system_information, system_information_length, return_length
+                );
 
             case SystemLeapSecondInformation: {
                 struct system_leap_second_information
@@ -1555,35 +1873,51 @@ namespace sogen
                 };
 
                 static_assert(sizeof(system_leap_second_information) == 8);
+
                 if (return_length)
                 {
                     return_length.write(sizeof(system_leap_second_information));
                 }
+
                 if (system_information_length != sizeof(system_leap_second_information))
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
+
                 c.emu.write_memory(system_information, system_leap_second_information{});
+
                 return STATUS_SUCCESS;
             }
 
             case SystemTimeOfDayInformation:
                 return handle_query<SYSTEM_TIMEOFDAY_INFORMATION64>(
-                    c.emu, system_information, system_information_length, return_length, [&](SYSTEM_TIMEOFDAY_INFORMATION64& info) {
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_TIMEOFDAY_INFORMATION64& info) {
                         memset(&info, 0, sizeof(info));
+
                         const auto now = utils::convert_to_ksystem_time(c.win_emu.clock().system_now());
+
                         info.BootTime.QuadPart = static_cast<int64_t>(c.win_emu.boot_time());
                         info.CurrentTime.QuadPart = (static_cast<int64_t>(now.High1Time) << 32) | now.LowPart;
+
                         // Daylight time, an hour ahead of the zone's hour
                         // ahead of UTC (see the time zone below).
                         info.TimeZoneBias.QuadPart = -72000000000LL;
                         info.TimeZoneId = 0x00000002;
-                    });
+                    }
+                );
 
             case SystemTimeZoneInformation:
             case SystemCurrentTimeZoneInformation:
                 return handle_query<SYSTEM_TIMEZONE_INFORMATION>(
-                    c.emu, system_information, system_information_length, return_length, [&](SYSTEM_TIMEZONE_INFORMATION& tzi) {
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_TIMEZONE_INFORMATION& tzi) {
                         memset(&tzi, 0, sizeof(tzi));
 
                         tzi.Bias = -60;
@@ -1591,9 +1925,11 @@ namespace sogen
                         tzi.DaylightBias = -60;
 
                         constexpr std::u16string_view std_name{u"W. Europe Standard Time"};
+
                         memcpy(&tzi.StandardName.arr[0], std_name.data(), std_name.size() * sizeof(char16_t));
 
                         constexpr std::u16string_view dlt_name{u"W. Europe Daylight Time"};
+
                         memcpy(&tzi.DaylightName.arr[0], dlt_name.data(), dlt_name.size() * sizeof(char16_t));
 
                         // Standard Time: Last Sunday in October, 03:00
@@ -1613,11 +1949,16 @@ namespace sogen
                         tzi.DaylightDate.wMinute = 0;
                         tzi.DaylightDate.wSecond = 0;
                         tzi.DaylightDate.wMilliseconds = 0;
-                    });
+                    }
+                );
 
             case SystemDynamicTimeZoneInformation:
                 return handle_query<SYSTEM_DYNAMIC_TIMEZONE_INFORMATION>(
-                    c.emu, system_information, system_information_length, return_length, [&](SYSTEM_DYNAMIC_TIMEZONE_INFORMATION& dtzi) {
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_DYNAMIC_TIMEZONE_INFORMATION& dtzi) {
                         memset(&dtzi, 0, sizeof(dtzi));
 
                         dtzi.Bias = -60;
@@ -1625,12 +1966,15 @@ namespace sogen
                         dtzi.DaylightBias = -60;
 
                         constexpr std::u16string_view std_name{u"W. Europe Standard Time"};
+
                         memcpy(&dtzi.StandardName.arr[0], std_name.data(), std_name.size() * sizeof(char16_t));
 
                         constexpr std::u16string_view dlt_name{u"W. Europe Daylight Time"};
+
                         memcpy(&dtzi.DaylightName.arr[0], dlt_name.data(), dlt_name.size() * sizeof(char16_t));
 
                         constexpr std::u16string_view key_name{u"W. Europe Standard Time"};
+
                         memcpy(&dtzi.TimeZoneKeyName.arr[0], key_name.data(), key_name.size() * sizeof(char16_t));
 
                         // Standard Time: Last Sunday in October, 03:00
@@ -1652,25 +1996,36 @@ namespace sogen
                         dtzi.DaylightDate.wMilliseconds = 0;
 
                         dtzi.DynamicDaylightTimeDisabled = FALSE;
-                    });
+                    }
+                );
 
             case SystemMemoryUsageInformation:
             case SystemFullMemoryInformation:
             case SystemSummaryMemoryInformation:
-                return handle_system_memory_usage_information(c, info_class, system_information, system_information_length, return_length);
+                return handle_system_memory_usage_information(
+                    c, info_class, system_information, system_information_length, return_length
+                );
 
             case SystemRangeStartInformation:
-                return handle_query<SYSTEM_RANGE_START_INFORMATION64>(c.emu, system_information, system_information_length, return_length,
-                                                                      [&](SYSTEM_RANGE_START_INFORMATION64& info) {
-                                                                          info.SystemRangeStart = 0xFFFF800000000000; //
-                                                                      });
+                return handle_query<SYSTEM_RANGE_START_INFORMATION64>(
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_RANGE_START_INFORMATION64& info) {
+                        info.SystemRangeStart = 0xFFFF800000000000; //
+                    }
+                );
 
             case SystemProcessorPerformanceInformation: {
                 // Per-processor CPU time counters. We don't track real CPU time, so report an idle system:
                 // IdleTime == KernelTime (Windows kernel time includes idle), UserTime == 0. Use the
                 // executed-instruction tick as a monotonic clock so consecutive samples differ and callers
                 // computing usage from deltas don't divide by zero.
-                const auto processor_count = c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return kusd.ActiveProcessorCount; });
+                const auto processor_count = c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) {
+                    return kusd.ActiveProcessorCount;
+                });
+
                 constexpr auto entry_size = sizeof(SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION);
                 const auto required = static_cast<uint32_t>(processor_count * entry_size);
 
@@ -1686,6 +2041,7 @@ namespace sogen
 
                 const auto tick = static_cast<int64_t>(c.win_emu.get_executed_instructions());
                 std::vector<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> entries(processor_count);
+
                 for (auto& entry : entries)
                 {
                     memset(&entry, 0, sizeof(entry));
@@ -1694,51 +2050,73 @@ namespace sogen
                 }
 
                 c.emu.write_memory(system_information, entries.data(), entries.size() * entry_size);
+
                 return STATUS_SUCCESS;
             }
 
             case SystemProcessorInformation:
             case SystemEmulationProcessorInformation:
                 return handle_query<SYSTEM_PROCESSOR_INFORMATION64>(
-                    c.emu, system_information, system_information_length, return_length, [&](SYSTEM_PROCESSOR_INFORMATION64& info) {
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_PROCESSOR_INFORMATION64& info) {
                         memset(&info, 0, sizeof(info));
                         info.MaximumProcessors = 2;
+
                         auto* arm64 = dynamic_cast<arm64_cpu*>(&c.emu);
+
                         if (arm64 && info_class == SystemProcessorInformation)
                         {
-                            // Windows on ARM reports the MIDR part number as the level and variant/revision as the revision.
+                            // Windows on ARM reports the MIDR part number as the level and variant/revision as the
+                            // revision.
                             const auto midr = arm64->reg(arm64_register::midr_el1);
+
                             info.ProcessorArchitecture = PROCESSOR_ARCHITECTURE_ARM64;
                             info.ProcessorLevel = static_cast<USHORT>((midr >> 4) & 0xFFF);
                             info.ProcessorRevision = static_cast<USHORT>((((midr >> 20) & 0xF) << 8) | (midr & 0xF));
                             info.ProcessorFeatureBits = ARM64_PROCESSOR_FEATURE_BITS;
+
                             return;
                         }
 
                         info.ProcessorArchitecture =
-                            (info_class == SystemProcessorInformation ? PROCESSOR_ARCHITECTURE_AMD64 : PROCESSOR_ARCHITECTURE_INTEL);
+                            (info_class == SystemProcessorInformation ? PROCESSOR_ARCHITECTURE_AMD64
+                                                                      : PROCESSOR_ARCHITECTURE_INTEL);
+
                         if (const auto* x64 = dynamic_cast<x86_64_cpu*>(&c.emu); x64 && x64->has_emulated_processor())
                         {
                             info.ProcessorLevel = cpu_profile::processor_level;
                             info.ProcessorRevision = cpu_profile::processor_revision;
                             info.MaximumProcessors = static_cast<USHORT>(c.win_emu.processor_count());
                         }
+
                         // TODO: Figure out the best way to derive this from 'kusd.ProcessorFeatures'
                         info.ProcessorFeatureBits = static_cast<ULONG>(PROCESSOR_FEATURE_BITS);
-                    });
+                    }
+                );
 
             case SystemProcessorFeaturesInformation:
-                return handle_query<SYSTEM_PROCESSOR_FEATURES_INFORMATION64>(c.emu, system_information, system_information_length,
-                                                                             return_length,
-                                                                             [&](SYSTEM_PROCESSOR_FEATURES_INFORMATION64& info) {
-                                                                                 // TODO: Figure out the best way to derive this from
-                                                                                 //       'kusd.ProcessorFeatures'
-                                                                                 info.ProcessorFeatureBits = PROCESSOR_FEATURE_BITS;
-                                                                             });
+                return handle_query<SYSTEM_PROCESSOR_FEATURES_INFORMATION64>(
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_PROCESSOR_FEATURES_INFORMATION64& info) {
+                        // TODO: Figure out the best way to derive this from
+                        //       'kusd.ProcessorFeatures'
+                        info.ProcessorFeatureBits = PROCESSOR_FEATURE_BITS;
+                    }
+                );
 
             case SystemProcessorFeaturesBitMapInformation:
                 return handle_query<std::array<ULONG64, 2>>(
-                    c.emu, system_information, system_information_length, return_length, [&](std::array<ULONG64, 2>& bitmap) {
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](std::array<ULONG64, 2>& bitmap) {
                         bitmap = {};
 
                         c.proc.kusd.access([&](KUSER_SHARED_DATA64& kusd) {
@@ -1753,33 +2131,53 @@ namespace sogen
                                 }
                             }
                         });
-                    });
+                    }
+                );
 
             case SystemNumaProcessorMap:
                 return handle_query<SYSTEM_NUMA_INFORMATION64>(
-                    c.emu, system_information, system_information_length, return_length, [&](SYSTEM_NUMA_INFORMATION64& info) {
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_NUMA_INFORMATION64& info) {
                         // One node, with every processor.
                         memset(&info, 0, sizeof(info));
-                        info.ActiveProcessorsGroupAffinity->Mask = cpu_profile::processor_mask(c.win_emu.processor_count());
-                    });
+
+                        info.ActiveProcessorsGroupAffinity->Mask = cpu_profile::processor_mask(
+                            c.win_emu.processor_count()
+                        );
+                    }
+                );
 
             case SystemErrorPortTimeouts:
-                return handle_query<SYSTEM_ERROR_PORT_TIMEOUTS>(c.emu, system_information, system_information_length, return_length,
-                                                                [&](SYSTEM_ERROR_PORT_TIMEOUTS& info) {
-                                                                    info.StartTimeout = 0;
-                                                                    info.CommTimeout = 0;
-                                                                });
+                return handle_query<SYSTEM_ERROR_PORT_TIMEOUTS>(
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_ERROR_PORT_TIMEOUTS& info) {
+                        info.StartTimeout = 0;
+                        info.CommTimeout = 0;
+                    }
+                );
 
             case SystemKernelDebuggerInformation:
-                return handle_query<SYSTEM_KERNEL_DEBUGGER_INFORMATION>(c.emu, system_information, system_information_length, return_length,
-                                                                        [&](SYSTEM_KERNEL_DEBUGGER_INFORMATION& info) {
-                                                                            info.KernelDebuggerEnabled = FALSE;
-                                                                            info.KernelDebuggerNotPresent = TRUE;
-                                                                        });
+                return handle_query<SYSTEM_KERNEL_DEBUGGER_INFORMATION>(
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_KERNEL_DEBUGGER_INFORMATION& info) {
+                        info.KernelDebuggerEnabled = FALSE;
+                        info.KernelDebuggerNotPresent = TRUE;
+                    }
+                );
 
             case SystemLogicalProcessorAndGroupInformation:
-                return handle_logical_processor_and_group_information(c, input_buffer, input_buffer_length, system_information,
-                                                                      system_information_length, return_length);
+                return handle_logical_processor_and_group_information(
+                    c, input_buffer, input_buffer_length, system_information, system_information_length, return_length
+                );
 
             case SystemCpuSetInformation:
                 return handle_cpu_set_information(c, system_information, system_information_length, return_length);
@@ -1789,13 +2187,17 @@ namespace sogen
 
                 // Every core with its caches, then the package, the cache the package shares and the NUMA node.
                 std::vector<info_type> entries{};
-                const auto add = [&](const uint64_t mask, const LOGICAL_PROCESSOR_RELATIONSHIP relationship) -> info_type& {
+
+                const auto add = [&](const uint64_t mask,
+                                     const LOGICAL_PROCESSOR_RELATIONSHIP relationship) -> info_type& {
                     info_type info{};
                     memset(&info, 0, sizeof(info));
                     info.ProcessorMask = mask;
                     info.Relationship = relationship;
+
                     return entries.emplace_back(info);
                 };
+
                 const auto add_cache = [&](const uint64_t mask, const cpu_profile::cache_description& cache) {
                     auto& info = add(mask, RelationCache);
                     info.Cache.Level = cache.level;
@@ -1805,14 +2207,21 @@ namespace sogen
                     info.Cache.Type = static_cast<PROCESSOR_CACHE_TYPE>(cache.type);
                 };
 
-                const auto processors =
-                    std::min<uint32_t>(c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return kusd.ActiveProcessorCount; }), 64);
+                const auto processors = std::min<uint32_t>(
+                    c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return kusd.ActiveProcessorCount; }), 64
+                );
+
                 const auto all = cpu_profile::processor_mask(processors);
 
                 for (uint32_t core = 0; core < cpu_profile::core_count(processors); ++core)
                 {
                     const auto mask = cpu_profile::core_mask(core, processors);
-                    add(mask, RelationProcessorCore).ProcessorCore.Flags = cpu_profile::threads_per_core(processors) == 2 ? 1 : 0;
+
+                    add(mask, RelationProcessorCore).ProcessorCore.Flags = cpu_profile::threads_per_core(processors)
+                            == 2
+                        ? 1
+                        : 0;
+
                     for (const auto& cache : cpu_profile::caches)
                     {
                         if (!cache.shared)
@@ -1823,6 +2232,7 @@ namespace sogen
                 }
 
                 add(all, RelationProcessorPackage);
+
                 for (const auto& cache : cpu_profile::caches)
                 {
                     if (cache.shared)
@@ -1830,9 +2240,11 @@ namespace sogen
                         add_cache(all, cache);
                     }
                 }
+
                 add(all, RelationNumaNode);
 
                 const auto required = static_cast<uint32_t>(entries.size() * sizeof(info_type));
+
                 if (return_length)
                 {
                     return_length.write(required);
@@ -1844,13 +2256,18 @@ namespace sogen
                 }
 
                 c.emu.write_memory(system_information, entries.data(), required);
+
                 return STATUS_SUCCESS;
             }
 
             case SystemBasicInformation:
             case SystemEmulationBasicInformation:
                 return handle_query<SYSTEM_BASIC_INFORMATION64>(
-                    c.emu, system_information, system_information_length, return_length, [&](SYSTEM_BASIC_INFORMATION64& basic_info) {
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_BASIC_INFORMATION64& basic_info) {
                         basic_info.Reserved = 0;
                         basic_info.TimerResolution = 0x0002625a;
                         basic_info.PageSize = 0x1000;
@@ -1859,49 +2276,78 @@ namespace sogen
                         basic_info.HighestPhysicalPageNumber = highest_physical_page;
                         basic_info.AllocationGranularity = ALLOCATION_GRANULARITY;
                         basic_info.MinimumUserModeAddress = MIN_ALLOCATION_ADDRESS;
-                        // WoW64 converts this for 32-bit code: the highest address of its executable, 2 GiB less 64 KiB without
-                        // /LARGEADDRESSAWARE, as Windows 11 tells such a process.
-                        basic_info.MaximumUserModeAddress = info_class == SystemEmulationBasicInformation && c.proc.is_wow64_process
-                                                                ? c.win_emu.highest_user_address()
-                                                                : MAX_ALLOCATION_ADDRESS;
-                        const auto processor_count =
-                            c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return kusd.ActiveProcessorCount; });
-                        basic_info.ActiveProcessorsAffinityMask = (processor_count >= 64) ? ~0ull : ((1ull << processor_count) - 1);
+
+                        // WoW64 converts this for 32-bit code: the highest address of its executable, 2 GiB less 64 KiB
+                        // without /LARGEADDRESSAWARE, as Windows 11 tells such a process.
+                        basic_info.MaximumUserModeAddress = info_class == SystemEmulationBasicInformation
+                                && c.proc.is_wow64_process
+                            ? c.win_emu.highest_user_address()
+                            : MAX_ALLOCATION_ADDRESS;
+
+                        const auto processor_count = c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) {
+                            return kusd.ActiveProcessorCount;
+                        });
+
+                        basic_info.ActiveProcessorsAffinityMask = (processor_count >= 64)
+                            ? ~0ull
+                            : ((1ull << processor_count) - 1);
+
                         basic_info.NumberOfProcessors = static_cast<char>(processor_count);
-                    });
+                    }
+                );
 
             case SystemDeviceInformation:
-                return handle_query<SYSTEM_DEVICE_INFORMATION>(c.emu, system_information, system_information_length, return_length,
-                                                               [&](SYSTEM_DEVICE_INFORMATION& info) {
-                                                                   memset(&info, 0, sizeof(info));
-                                                                   info.NumberOfDisks = 1;
-                                                               });
+                return handle_query<SYSTEM_DEVICE_INFORMATION>(
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_DEVICE_INFORMATION& info) {
+                        memset(&info, 0, sizeof(info));
+                        info.NumberOfDisks = 1;
+                    }
+                );
 
             case SystemExceptionInformation:
                 return handle_query<SYSTEM_EXCEPTION_INFORMATION>(
-                    c.emu, system_information, system_information_length, return_length,
-                    [&](SYSTEM_EXCEPTION_INFORMATION& info) { memset(&info, 0, sizeof(info)); });
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_EXCEPTION_INFORMATION& info) { memset(&info, 0, sizeof(info)); }
+                );
 
             case SystemLookasideInformation:
                 if (return_length)
                 {
                     return_length.try_write(0);
                 }
+
                 return STATUS_SUCCESS;
 
             case SystemPageFileInformation:
-                return handle_system_pagefile_information(c, system_information, system_information_length, return_length);
+                return handle_system_pagefile_information(
+                    c, system_information, system_information_length, return_length
+                );
 
             case SystemMemoryListInformation:
                 return handle_query<SYSTEM_MEMORY_LIST_INFORMATION64>(
-                    c.emu, system_information, system_information_length, return_length,
-                    [&](SYSTEM_MEMORY_LIST_INFORMATION64& info) { memset(&info, 0, sizeof(info)); });
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_MEMORY_LIST_INFORMATION64& info) { memset(&info, 0, sizeof(info)); }
+                );
 
             case SystemFileCacheInformation:
             case SystemFileCacheInformationEx:
                 return handle_query<SYSTEM_FILECACHE_INFORMATION64>(
-                    c.emu, system_information, system_information_length, return_length,
-                    [&](SYSTEM_FILECACHE_INFORMATION64& info) { memset(&info, 0, sizeof(info)); });
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_FILECACHE_INFORMATION64& info) { memset(&info, 0, sizeof(info)); }
+                );
 
             case SystemPerformanceInformation:
                 if (system_information_length < sizeof(SYSTEM_PERFORMANCE_MEMORY_INFORMATION64))
@@ -1910,21 +2356,26 @@ namespace sogen
                     {
                         return_length.try_write(static_cast<ULONG>(sizeof(SYSTEM_PERFORMANCE_MEMORY_INFORMATION64)));
                     }
+
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
 
                 c.emu.set_memory(system_information, 0, system_information_length);
+
                 emulator_object<SYSTEM_PERFORMANCE_MEMORY_INFORMATION64>{c.emu, system_information}.access(
                     [](SYSTEM_PERFORMANCE_MEMORY_INFORMATION64& info) {
                         info.AvailablePages = physical_page_count / 2;
                         info.CommittedPages = physical_page_count / 4;
                         info.CommitLimit = physical_page_count + physical_page_count / 2;
                         info.PeakCommitment = info.CommittedPages;
-                    });
+                    }
+                );
+
                 if (return_length)
                 {
                     return_length.try_write(system_information_length);
                 }
+
                 return STATUS_SUCCESS;
 
             case SystemBasicPerformanceInformation:
@@ -1934,15 +2385,22 @@ namespace sogen
                     {
                         return_length.try_write(sizeof(SYSTEM_BASIC_PERFORMANCE_INFORMATION64));
                     }
+
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
+
                 return handle_query<SYSTEM_BASIC_PERFORMANCE_INFORMATION64>(
-                    c.emu, system_information, system_information_length, return_length, [](SYSTEM_BASIC_PERFORMANCE_INFORMATION64& info) {
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [](SYSTEM_BASIC_PERFORMANCE_INFORMATION64& info) {
                         info.AvailablePages = physical_page_count / 2;
                         info.CommittedPages = physical_page_count / 4;
                         info.CommitLimit = physical_page_count + physical_page_count / 2;
                         info.PeakCommitment = info.CommittedPages;
-                    });
+                    }
+                );
 
             case SystemProcessorPowerInformation:
             case SystemInterruptInformation:
@@ -1953,22 +2411,32 @@ namespace sogen
                 {
                     c.emu.set_memory(system_information, 0, system_information_length);
                 }
+
                 if (return_length)
                 {
                     return_length.try_write(system_information_length);
                 }
+
                 return STATUS_SUCCESS;
 
             case SystemRecommendedSharedDataAlignment:
-                return handle_query<ULONG>(c.emu, system_information, system_information_length, return_length,
-                                           [&](ULONG& alignment) { alignment = 64; });
+                return handle_query<ULONG>(
+                    c.emu, system_information, system_information_length, return_length, [&](ULONG& alignment) {
+                        alignment = 64;
+                    }
+                );
 
             case SystemNumaAvailableMemory:
-                return handle_query<SYSTEM_NUMA_INFORMATION64>(c.emu, system_information, system_information_length, return_length,
-                                                               [&](SYSTEM_NUMA_INFORMATION64& info) {
-                                                                   memset(&info, 0, sizeof(info));
-                                                                   info.AvailableMemory[0] = 0x80000000ull;
-                                                               });
+                return handle_query<SYSTEM_NUMA_INFORMATION64>(
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_NUMA_INFORMATION64& info) {
+                        memset(&info, 0, sizeof(info));
+                        info.AvailableMemory[0] = 0x80000000ull;
+                    }
+                );
 
             // The second class only differs in what newer ntdll builds ask it with, as IsWow64Process does.
             case SystemSupportedProcessorArchitectures:
@@ -1980,24 +2448,35 @@ namespace sogen
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
+
                 handle process{};
+
                 if (!c.emu.try_read_memory(input_buffer, &process, sizeof(process)))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 const auto is_current_process = process.bits != 0 && c.proc.is_current_process_handle(process);
-                const auto* other_process =
-                    !is_current_process && process.value.type == handle_types::process ? c.proc.processes.get(process) : nullptr;
+
+                const auto* other_process = !is_current_process && process.value.type == handle_types::process
+                    ? c.proc.processes.get(process)
+                    : nullptr;
+
                 const auto is_other_process = other_process != nullptr;
-                const auto process_is_wow64 =
-                    is_current_process ? c.proc.is_wow64_process : is_other_process && other_process->is_wow64_process;
+
+                const auto process_is_wow64 = is_current_process ? c.proc.is_wow64_process
+                                                                 : is_other_process && other_process->is_wow64_process;
+
                 if (process.bits != 0 && !is_current_process && !is_other_process)
                 {
-                    return process == CURRENT_THREAD || process.value.type == handle_types::thread ? STATUS_OBJECT_TYPE_MISMATCH
-                                                                                                   : STATUS_INVALID_HANDLE;
+                    return process == CURRENT_THREAD || process.value.type == handle_types::thread
+                        ? STATUS_OBJECT_TYPE_MISMATCH
+                        : STATUS_INVALID_HANDLE;
                 }
 
-                const auto required_length = sizeof(SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION) * (num_arch + 1);
+                const auto required_length = sizeof(SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION)
+                    * (num_arch + 1);
+
                 if (system_information_length < required_length)
                 {
                     if (return_length)
@@ -2010,6 +2489,7 @@ namespace sogen
 
                 std::array<SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION, num_arch + 1> supported_arch{};
                 const auto is_arm64 = c.proc.native_architecture == windows_guest_architecture::arm64;
+
                 supported_arch[0].Machine = is_arm64 ? IMAGE_FILE_MACHINE_ARM64 : IMAGE_FILE_MACHINE_AMD64;
                 supported_arch[0].KernelMode = 1;
                 supported_arch[0].UserMode = 1;
@@ -2021,10 +2501,12 @@ namespace sogen
                 supported_arch[1].WoW64Container = 1;
 
                 c.emu.write_memory(system_information, supported_arch);
+
                 if (return_length)
                 {
                     return_length.try_write(required_length);
                 }
+
                 return STATUS_SUCCESS;
             }
 
@@ -2032,14 +2514,22 @@ namespace sogen
                 // Report a normal retail configuration: code integrity (driver signature enforcement) enabled,
                 // test-signing/debug off, so anti-tamper checks observe a non-tampered system.
                 constexpr ULONG CODEINTEGRITY_OPTION_ENABLED = 0x1;
+
                 return handle_query<SYSTEM_CODEINTEGRITY_INFORMATION>(
-                    c.emu, system_information, system_information_length, return_length, [&](SYSTEM_CODEINTEGRITY_INFORMATION& ci) {
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_CODEINTEGRITY_INFORMATION& ci) {
                         ci.Length = sizeof(ci);
+
                         // With memory integrity, the hypervisor
                         // enforces it for kernel code.
-                        ci.CodeIntegrityOptions =
-                            c.win_emu.has_secure_platform() ? platform_security::code_integrity_options : CODEINTEGRITY_OPTION_ENABLED;
-                    });
+                        ci.CodeIntegrityOptions = c.win_emu.has_secure_platform()
+                            ? platform_security::code_integrity_options
+                            : CODEINTEGRITY_OPTION_ENABLED;
+                    }
+                );
             }
 
             case SystemCodeIntegrityPolicyInformation: {
@@ -2052,6 +2542,7 @@ namespace sogen
                 };
 
                 static_assert(sizeof(system_code_integrity_policy_information) == 32);
+
                 if (return_length)
                 {
                     if (!return_length.try_write(sizeof(system_code_integrity_policy_information)))
@@ -2059,29 +2550,42 @@ namespace sogen
                         return STATUS_ACCESS_VIOLATION;
                     }
                 }
+
                 if (system_information_length != sizeof(system_code_integrity_policy_information))
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
+
                 const system_code_integrity_policy_information information{};
-                return c.emu.try_write_memory(system_information, &information, sizeof(information)) ? STATUS_SUCCESS
-                                                                                                     : STATUS_ACCESS_VIOLATION;
+
+                return c.emu.try_write_memory(system_information, &information, sizeof(information))
+                    ? STATUS_SUCCESS
+                    : STATUS_ACCESS_VIOLATION;
             }
 
             case SystemBootEnvironmentInformation:
                 return handle_query<SYSTEM_BOOT_ENVIRONMENT_INFORMATION>(
-                    c.emu, system_information, system_information_length, return_length, [&](SYSTEM_BOOT_ENVIRONMENT_INFORMATION& info) {
-                        info.BootIdentifier = {.Data1 = 0x7B5E10A1,
-                                               .Data2 = 0xF859,
-                                               .Data3 = 0x4BD4,
-                                               .Data4 = {0xA6, 0x35, 0x15, 0xC2, 0xA4, 0x4D, 0xD1, 0xE3}};
+                    c.emu,
+                    system_information,
+                    system_information_length,
+                    return_length,
+                    [&](SYSTEM_BOOT_ENVIRONMENT_INFORMATION& info) {
+                        info.BootIdentifier = {
+                            .Data1 = 0x7B5E10A1,
+                            .Data2 = 0xF859,
+                            .Data3 = 0x4BD4,
+                            .Data4 = {0xA6, 0x35, 0x15, 0xC2, 0xA4, 0x4D, 0xD1, 0xE3},
+                        };
+
                         info.FirmwareType = 2; // FirmwareTypeUefi
                         info.BootFlags = 0;
-                    });
+                    }
+                );
 
             case 183: // SystemCodeIntegrityCertificateInformation
             {
-                // SYSTEM_CODEINTEGRITY_CERTIFICATE_INFORMATION: the handle of a file, and the kind of image to validate it as.
+                // SYSTEM_CODEINTEGRITY_CERTIFICATE_INFORMATION: the handle of a file, and the kind of image to validate
+                // it as.
                 struct certificate_information
                 {
                     uint64_t image_file;
@@ -2090,36 +2594,51 @@ namespace sogen
                 };
 
                 certificate_information information{};
+
                 if (system_information_length != sizeof(information))
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
+
                 if (!c.emu.try_read_memory(system_information, &information, sizeof(information)))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
-                return static_cast<NTSTATUS>(c.win_emu.drivers.validate_image_file(information.image_file, information.type));
+
+                return static_cast<NTSTATUS>(
+                    c.win_emu.drivers.validate_image_file(information.image_file, information.type)
+                );
             }
 
             case SystemExtendedHandleInformation:
                 if (c.win_emu.version.is_build_within(19041, 19046))
                 {
-                    return handle_system_extended_handle_information(c, system_information, system_information_length, return_length);
+                    return handle_system_extended_handle_information(
+                        c, system_information, system_information_length, return_length
+                    );
                 }
+
                 [[fallthrough]];
 
             default:
                 c.win_emu.log.error("Unsupported system info class: 0x%X\n", info_class);
                 c.emu.stop();
+
                 return STATUS_NOT_SUPPORTED;
             }
         }
 
-        // NtQuerySystemInformationEx's own checks come before ExpQuerySystemInformation's probe: an input, a class it takes, then
-        // the input's alignment for that class and its range, which it does not touch (19041).
-        NTSTATUS handle_NtQuerySystemInformationEx(const syscall_context& c, const uint32_t info_class, const uint64_t input_buffer,
-                                                   const uint32_t input_buffer_length, const uint64_t system_information,
-                                                   const uint32_t system_information_length, const emulator_object<uint32_t> return_length)
+        // NtQuerySystemInformationEx's own checks come before ExpQuerySystemInformation's probe: an input, a class it
+        // takes, then the input's alignment for that class and its range, which it does not touch (19041).
+        NTSTATUS handle_NtQuerySystemInformationEx(
+            const syscall_context& c,
+            const uint32_t info_class,
+            const uint64_t input_buffer,
+            const uint32_t input_buffer_length,
+            const uint64_t system_information,
+            const uint32_t system_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
             if (!input_buffer || input_buffer_length == 0)
             {
@@ -2127,6 +2646,7 @@ namespace sogen
             }
 
             const auto alignment = system_information_input_alignment(info_class);
+
             if (!alignment)
             {
                 return STATUS_INVALID_INFO_CLASS;
@@ -2138,25 +2658,47 @@ namespace sogen
             }
 
             const auto input_end = input_buffer + input_buffer_length;
+
             if (input_end > user_probe_address || input_end < input_buffer)
             {
                 return STATUS_ACCESS_VIOLATION;
             }
 
-            return query_system_information(c, info_class, input_buffer, input_buffer_length, std::nullopt, system_information,
-                                            system_information_length, return_length);
+            return query_system_information(
+                c,
+                info_class,
+                input_buffer,
+                input_buffer_length,
+                std::nullopt,
+                system_information,
+                system_information_length,
+                return_length
+            );
         }
 
-        NTSTATUS handle_NtQuerySystemInformation(const syscall_context& c, const uint32_t info_class, const uint64_t system_information,
-                                                 const uint32_t system_information_length, const emulator_object<uint32_t> return_length)
+        NTSTATUS handle_NtQuerySystemInformation(
+            const syscall_context& c,
+            const uint32_t info_class,
+            const uint64_t system_information,
+            const uint32_t system_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
             if (takes_input_only(info_class))
             {
                 return STATUS_INVALID_INFO_CLASS;
             }
 
-            return query_system_information(c, info_class, 0, 0, own_processor_group(info_class), system_information,
-                                            system_information_length, return_length);
+            return query_system_information(
+                c,
+                info_class,
+                0,
+                0,
+                own_processor_group(info_class),
+                system_information,
+                system_information_length,
+                return_length
+            );
         }
 
         NTSTATUS handle_NtSetSystemInformation()
@@ -2164,9 +2706,14 @@ namespace sogen
             return STATUS_NOT_SUPPORTED;
         }
 
-        NTSTATUS handle_NtPowerInformation(const syscall_context& c, const uint32_t information_level, const uint64_t /*input_buffer*/,
-                                           const uint32_t /*input_buffer_length*/, const uint64_t output_buffer,
-                                           const uint32_t output_buffer_length)
+        NTSTATUS handle_NtPowerInformation(
+            const syscall_context& c,
+            const uint32_t information_level,
+            const uint64_t /*input_buffer*/,
+            const uint32_t /*input_buffer_length*/,
+            const uint64_t output_buffer,
+            const uint32_t output_buffer_length
+        )
         {
             // POWER_INFORMATION_LEVEL: ProcessorInformation = 11 (per-CPU PROCESSOR_POWER_INFORMATION).
             // Games measure CPU speed by spinning until CurrentMhz/MhzLimit reports the CPU at full clock,
@@ -2185,8 +2732,10 @@ namespace sogen
 
             if (information_level == processor_information)
             {
-                const uint32_t count =
-                    output_buffer ? output_buffer_length / static_cast<uint32_t>(sizeof(processor_power_information)) : 0;
+                const uint32_t count = output_buffer
+                    ? output_buffer_length / static_cast<uint32_t>(sizeof(processor_power_information))
+                    : 0;
+
                 for (uint32_t i = 0; i < count; ++i)
                 {
                     const processor_power_information info{
@@ -2197,6 +2746,7 @@ namespace sogen
                         .max_idle_state = 0,
                         .current_idle_state = 0,
                     };
+
                     c.emu.write_memory(output_buffer + static_cast<uint64_t>(i) * sizeof(info), &info, sizeof(info));
                 }
 

@@ -11,6 +11,7 @@ namespace sogen::test
             ui_window_desc desc{};
             desc.rect = RECT{.left = 100, .top = 200, .right = 500, .bottom = 600};
             desc.client_insets = ui_insets{.left = 8, .top = 31, .right = 8, .bottom = 8};
+
             return desc;
         }
     }

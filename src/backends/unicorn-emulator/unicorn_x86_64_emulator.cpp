@@ -1,4 +1,5 @@
 #define UNICORN_EMULATOR_IMPL
+
 #include "unicorn_x86_64_emulator.hpp"
 #include "unicorn_emulator.hpp"
 
@@ -18,6 +19,7 @@ namespace sogen::unicorn
         uint16_t full_x87_tag(const uint16_t abridged_tag)
         {
             uint16_t full{};
+
             for (int i = 0; i < x87::register_count; ++i)
             {
                 if ((abridged_tag & (1u << i)) == 0)
@@ -68,8 +70,11 @@ namespace sogen::unicorn
             // The processor model is the one whose features are exactly what the instruction translator implements:
             // no AVX, and with it none of the VEX-coded extensions.
             explicit unicorn_x86_64_emulator(const x86_processor processor)
-                : unicorn_emulator(UC_ARCH_X86, UC_MODE_64,
-                                   processor == x86_processor::amd ? UC_CPU_X86_EPYC_GENOA : UC_CPU_X86_PENTIUM_GOLD_G5400),
+                : unicorn_emulator(
+                      UC_ARCH_X86,
+                      UC_MODE_64,
+                      processor == x86_processor::amd ? UC_CPU_X86_EPYC_GENOA : UC_CPU_X86_PENTIUM_GOLD_G5400
+                  ),
                   make_(processor)
             {
                 this->enable_kernel_half();
@@ -100,7 +105,9 @@ namespace sogen::unicorn
             {
                 bool armed{};
                 uint64_t time_stamp{};
+
                 uce(uc_x86_timer_deadline(*this, &armed, &time_stamp));
+
                 return armed ? std::optional{time_stamp} : std::nullopt;
             }
 
@@ -123,6 +130,7 @@ namespace sogen::unicorn
             {
                 uint64_t physical{};
                 const auto result = uc_vmem_translate(*this, address, static_cast<uc_prot>(operation), &physical);
+
                 return result == UC_ERR_OK ? std::optional{physical} : std::nullopt;
             }
 
@@ -130,6 +138,7 @@ namespace sogen::unicorn
             {
                 int mode{};
                 uce(uc_x86_guest_mode(*this, &mode));
+
                 return mode == UC_X86_GUEST_SVM || mode == UC_X86_GUEST_VMX;
             }
 
@@ -137,38 +146,61 @@ namespace sogen::unicorn
             {
                 int mode{};
                 uce(uc_x86_guest_mode(*this, &mode));
+
                 return mode == UC_X86_GUEST_VMX_HOST;
             }
 
             void set_physical_memory(const x86_physical_memory& memory) override
             {
                 this->physical_memory_ = memory;
+
                 const auto used = static_cast<bool>(this->physical_memory_.read);
-                uce(uc_x86_physical_memory(*this, used ? &unicorn_x86_64_emulator::access_physical : nullptr,
-                                           used ? &unicorn_x86_64_emulator::translate_physical : nullptr, this));
+
+                uce(uc_x86_physical_memory(
+                    *this,
+                    used ? &unicorn_x86_64_emulator::access_physical : nullptr,
+                    used ? &unicorn_x86_64_emulator::translate_physical : nullptr,
+                    this
+                ));
             }
 
             void set_ports(const x86_ports& ports) override
             {
                 this->ports_ = ports;
+
                 if (std::exchange(this->ports_hooked_, true))
                 {
                     return;
                 }
 
-                function_wrapper<uint32_t, uc_engine*, uint32_t, int> in([this](uc_engine*, const uint32_t port, const int size) {
-                    uint32_t value{};
-                    this->run_hook_guarded([&] {
-                        if (this->ports_.read)
-                        {
-                            value = this->ports_.read(static_cast<uint16_t>(port), static_cast<size_t>(size));
-                        }
-                    });
-                    return value;
-                });
+                function_wrapper<uint32_t, uc_engine*, uint32_t, int> in(
+                    [this](uc_engine*, const uint32_t port, const int size) {
+                        uint32_t value{};
+
+                        this->run_hook_guarded([&] {
+                            if (this->ports_.read)
+                            {
+                                value = this->ports_.read(static_cast<uint16_t>(port), static_cast<size_t>(size));
+                            }
+                        });
+
+                        return value;
+                    }
+                );
+
                 unicorn_hook in_hook{*this};
-                uce(uc_hook_add(*this, in_hook.make_reference(), UC_HOOK_INSN, in.get_function(), in.get_user_data(), 0,
-                                std::numeric_limits<pointer_type>::max(), UC_X86_INS_IN));
+
+                uce(uc_hook_add(
+                    *this,
+                    in_hook.make_reference(),
+                    UC_HOOK_INSN,
+                    in.get_function(),
+                    in.get_user_data(),
+                    0,
+                    std::numeric_limits<pointer_type>::max(),
+                    UC_X86_INS_IN
+                ));
+
                 this->add_hook(std::move(in), std::move(in_hook));
 
                 function_wrapper<void, uc_engine*, uint32_t, int, uint32_t> out(
@@ -179,10 +211,22 @@ namespace sogen::unicorn
                                 this->ports_.write(static_cast<uint16_t>(port), static_cast<size_t>(size), value);
                             }
                         });
-                    });
+                    }
+                );
+
                 unicorn_hook out_hook{*this};
-                uce(uc_hook_add(*this, out_hook.make_reference(), UC_HOOK_INSN, out.get_function(), out.get_user_data(), 0,
-                                std::numeric_limits<pointer_type>::max(), UC_X86_INS_OUT));
+
+                uce(uc_hook_add(
+                    *this,
+                    out_hook.make_reference(),
+                    UC_HOOK_INSN,
+                    out.get_function(),
+                    out.get_user_data(),
+                    0,
+                    std::numeric_limits<pointer_type>::max(),
+                    UC_X86_INS_OUT
+                ));
+
                 this->add_hook(std::move(out), std::move(out_hook));
             }
 
@@ -195,6 +239,7 @@ namespace sogen::unicorn
 
                 size_t size{};
                 uce(uc_x86_processor_state(*this, nullptr, nullptr, &size));
+
                 if (this->processor_states_.size() <= std::max(index, this->processor_))
                 {
                     this->processor_states_.resize(std::max(index, this->processor_) + size_t{1});
@@ -202,6 +247,7 @@ namespace sogen::unicorn
 
                 auto& leaving = this->processor_states_[this->processor_];
                 auto& entering = this->processor_states_[index];
+
                 leaving.resize(size);
                 entering.resize(size);
                 uce(uc_x86_processor_state(*this, leaving.data(), entering.data(), &size));
@@ -217,21 +263,27 @@ namespace sogen::unicorn
             {
                 size_t size{};
                 uce(uc_x86_save_state(*this, nullptr, &size));
+
                 std::vector<std::byte> state(size);
                 uce(uc_x86_save_state(*this, state.data(), &size));
+
                 return state;
             }
 
             bool restore_processor(const std::span<const std::byte> state) override
             {
                 this->forget_run();
+
                 // The state has the interrupt line, but not who acknowledges the interrupt that waits at it.
                 this->set_interrupt_line(-1);
+
                 const auto result = uc_x86_load_state(*this, state.data(), state.size());
+
                 if (result != UC_ERR_ARG)
                 {
                     uce(result);
                 }
+
                 return result == UC_ERR_OK;
             }
 
@@ -244,6 +296,7 @@ namespace sogen::unicorn
             {
                 size_t instructions{};
                 uce(uc_emu_counted(*this, &instructions));
+
                 return instructions;
             }
 
@@ -258,6 +311,7 @@ namespace sogen::unicorn
                     .id = id,
                     .value = value,
                 };
+
                 this->write_register(x86_register::msr, &msr_val, sizeof(msr_val));
             }
 
@@ -267,6 +321,7 @@ namespace sogen::unicorn
                     .id = UC_X86_MSR_RDRAND_SEED,
                     .value = seed,
                 };
+
                 this->write_register(x86_register::msr, &msr_val, sizeof(msr_val));
             }
 
@@ -280,8 +335,10 @@ namespace sogen::unicorn
                 uint16_t full_tag{};
                 const auto result_size = unicorn_emulator::read_raw_register(reg, &full_tag, sizeof(full_tag));
                 const auto abridged = x87::abridged_tag(full_tag);
+
                 memset(value, 0, size);
                 memcpy(value, &abridged, (std::min)(size, sizeof(abridged)));
+
                 return result_size;
             }
 
@@ -294,7 +351,9 @@ namespace sogen::unicorn
 
                 uint16_t abridged{};
                 memcpy(&abridged, value, (std::min)(size, sizeof(abridged)));
+
                 const auto full_tag = full_x87_tag(abridged);
+
                 return unicorn_emulator::write_raw_register(reg, &full_tag, sizeof(full_tag));
             }
 
@@ -341,10 +400,12 @@ namespace sogen::unicorn
                 case x86_register::fs_base:
                     msr_val.id = IA32_FS_BASE_MSR;
                     break;
+
                 case x86_register::gs:
                 case x86_register::gs_base:
                     msr_val.id = IA32_GS_BASE_MSR;
                     break;
+
                 default:
                     return;
                 }
@@ -362,10 +423,12 @@ namespace sogen::unicorn
                 case x86_register::fs_base:
                     msr_val.id = IA32_FS_BASE_MSR;
                     break;
+
                 case x86_register::gs:
                 case x86_register::gs_base:
                     msr_val.id = IA32_GS_BASE_MSR;
                     break;
+
                 default:
                     return 0;
                 }
@@ -380,12 +443,14 @@ namespace sogen::unicorn
             {
                 auto& self = *static_cast<unicorn_x86_64_emulator*>(user_data);
                 int vector = -1;
+
                 self.run_hook_guarded([&] {
                     if (self.interrupt_acknowledge_)
                     {
                         vector = self.interrupt_acknowledge_();
                     }
                 });
+
                 return vector;
             }
 
@@ -395,16 +460,25 @@ namespace sogen::unicorn
             {
                 auto& self = *static_cast<unicorn_x86_64_emulator*>(user_data);
                 uint64_t time_stamp{};
+
                 self.run_hook_guarded([&] { time_stamp = self.time_stamp_source_(); });
+
                 return time_stamp;
             }
 
             std::function<uint64_t()> time_stamp_source_{};
 
-            static void access_physical(uc_engine*, const uint64_t address, void* data, const size_t size, const bool write,
-                                        void* user_data)
+            static void access_physical(
+                uc_engine*,
+                const uint64_t address,
+                void* data,
+                const size_t size,
+                const bool write,
+                void* user_data
+            )
             {
                 auto& self = *static_cast<unicorn_x86_64_emulator*>(user_data);
+
                 self.run_hook_guarded([&] {
                     if (write)
                     {
@@ -419,18 +493,29 @@ namespace sogen::unicorn
 
             // What comes back for a linear address is where the engine has its memory: the kernel half in the upper
             // half of the physical address space (UC_X86_KERNEL_PHYSICAL_MASK).
-            static bool translate_physical(uc_engine*, const uint64_t address, const bool to_physical, uint64_t* result, void* user_data)
+            static bool translate_physical(
+                uc_engine*,
+                const uint64_t address,
+                const bool to_physical,
+                uint64_t* result,
+                void* user_data
+            )
             {
                 auto& self = *static_cast<unicorn_x86_64_emulator*>(user_data);
                 std::optional<uint64_t> translated{};
+
                 self.run_hook_guarded([&] {
-                    translated = to_physical ? self.physical_memory_.physical_of(address) : self.physical_memory_.linear_of(address);
+                    translated = to_physical ? self.physical_memory_.physical_of(address)
+                                             : self.physical_memory_.linear_of(address);
                 });
+
                 if (!translated)
                 {
                     return false;
                 }
+
                 *result = to_physical ? *translated : (*translated & UC_X86_KERNEL_PHYSICAL_MASK);
+
                 return true;
             }
 
@@ -444,6 +529,7 @@ namespace sogen::unicorn
             bool read_descriptor_table(const int reg, descriptor_table_register& table) override
             {
                 const auto which = static_cast<x86_register>(reg);
+
                 if (which != x86_register::gdtr && which != x86_register::idtr && which != x86_register::tr)
                 {
                     return false;
@@ -454,6 +540,7 @@ namespace sogen::unicorn
 
                 table.base = value.base;
                 table.limit = value.limit;
+
                 return true;
             }
 
@@ -467,12 +554,24 @@ namespace sogen::unicorn
                 {
                     function_wrapper<int, uc_engine*> wrapper([c = std::move(callback), this](uc_engine*) {
                         int skip = 0;
-                        this->run_hook_guarded([&] { skip = (c(*this, 0) == instruction_hook_continuation::skip_instruction) ? 1 : 0; });
+
+                        this->run_hook_guarded([&] {
+                            skip = (c(*this, 0) == instruction_hook_continuation::skip_instruction) ? 1 : 0;
+                        });
+
                         return skip;
                     });
 
-                    uce(uc_hook_add(*this, hook.make_reference(), UC_HOOK_INSN_INVALID, wrapper.get_function(), wrapper.get_user_data(), 0,
-                                    std::numeric_limits<pointer_type>::max()));
+                    uce(uc_hook_add(
+                        *this,
+                        hook.make_reference(),
+                        UC_HOOK_INSN_INVALID,
+                        wrapper.get_function(),
+                        wrapper.get_user_data(),
+                        0,
+                        std::numeric_limits<pointer_type>::max()
+                    ));
+
                     return this->add_hook(std::move(wrapper), std::move(hook));
                 }
 
@@ -481,16 +580,28 @@ namespace sogen::unicorn
                     function_wrapper<void, uc_engine*> wrapper([c = std::move(callback), this](uc_engine*) {
                         this->run_hook_guarded([&] {
                             const auto continuation = c(*this, 0);
+
                             if (continuation == instruction_hook_continuation::finalized_instruction_pointer)
                             {
-                                this->reg(x86_register::rip, this->read_instruction_pointer() - syscall_instruction_size);
+                                this->reg(
+                                    x86_register::rip, this->read_instruction_pointer() - syscall_instruction_size
+                                );
                             }
                         });
                     });
 
                     const auto uc_instruction = map_hookable_instruction(inst_type);
-                    uce(uc_hook_add(*this, hook.make_reference(), UC_HOOK_INSN, wrapper.get_function(), wrapper.get_user_data(), 0,
-                                    std::numeric_limits<pointer_type>::max(), uc_instruction));
+
+                    uce(uc_hook_add(
+                        *this,
+                        hook.make_reference(),
+                        UC_HOOK_INSN,
+                        wrapper.get_function(),
+                        wrapper.get_user_data(),
+                        0,
+                        std::numeric_limits<pointer_type>::max(),
+                        uc_instruction
+                    ));
 
                     return this->add_hook(std::move(wrapper), std::move(hook));
                 }
@@ -499,39 +610,60 @@ namespace sogen::unicorn
                 // WRMSR) it faults (uc_x86_msr_access).
                 function_wrapper<int, uc_engine*> wrapper([c = std::move(callback), this](uc_engine*) {
                     int result = UC_X86_MSR_ACCESS_PROCESSOR;
+
                     this->run_hook_guarded([&] {
                         switch (c(*this, 0))
                         {
                         case instruction_hook_continuation::skip_instruction:
                             result = UC_X86_MSR_ACCESS_DONE;
                             break;
+
                         case instruction_hook_continuation::general_protection_fault:
                             result = UC_X86_MSR_ACCESS_FAULT;
                             break;
+
                         default:
                             break;
                         }
                     });
+
                     return result;
                 });
 
                 const auto uc_instruction = map_hookable_instruction(inst_type);
-                uce(uc_hook_add(*this, hook.make_reference(), UC_HOOK_INSN, wrapper.get_function(), wrapper.get_user_data(), 0,
-                                std::numeric_limits<pointer_type>::max(), uc_instruction));
+
+                uce(uc_hook_add(
+                    *this,
+                    hook.make_reference(),
+                    UC_HOOK_INSN,
+                    wrapper.get_function(),
+                    wrapper.get_user_data(),
+                    0,
+                    std::numeric_limits<pointer_type>::max(),
+                    uc_instruction
+                ));
 
                 return this->add_hook(std::move(wrapper), std::move(hook));
             }
 
             emulator_hook* hook_interrupt(interrupt_hook_callback callback) override
             {
-                function_wrapper<void, uc_engine*, int> wrapper([c = std::move(callback), this](uc_engine*, const int interrupt_type) {
+                function_wrapper<void, uc_engine*, int> wrapper([c = std::move(callback),
+                                                                 this](uc_engine*, const int interrupt_type) {
                     this->run_hook_guarded([&] { c(*this, interrupt_type); });
                 });
 
                 unicorn_hook hook{*this};
 
-                uce(uc_hook_add(*this, hook.make_reference(), UC_HOOK_INTR, wrapper.get_function(), wrapper.get_user_data(), 0,
-                                std::numeric_limits<pointer_type>::max()));
+                uce(uc_hook_add(
+                    *this,
+                    hook.make_reference(),
+                    UC_HOOK_INTR,
+                    wrapper.get_function(),
+                    wrapper.get_user_data(),
+                    0,
+                    std::numeric_limits<pointer_type>::max()
+                ));
 
                 return this->add_hook(std::move(wrapper), std::move(hook));
             }

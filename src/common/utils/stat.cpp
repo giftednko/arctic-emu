@@ -28,28 +28,40 @@ namespace sogen
 
     LARGE_INTEGER convert_timespec_to_filetime(const timespec timespec)
     {
-        return {.QuadPart = (timespec.tv_sec * HUNDRED_NANOSECONDS_IN_ONE_SECOND) + (timespec.tv_nsec / 100) + WINDOWS_EPOCH_DIFFERENCE};
+        return {
+            .QuadPart = (timespec.tv_sec * HUNDRED_NANOSECONDS_IN_ONE_SECOND) + (timespec.tv_nsec / 100)
+                + WINDOWS_EPOCH_DIFFERENCE,
+        };
     }
 
 #ifdef _WIN32
 
     static timespec convert_filetime_to_timespec(const FILETIME windows_time)
     {
-        const LARGE_INTEGER time{.LowPart = windows_time.dwLowDateTime, .HighPart = static_cast<LONG>(windows_time.dwHighDateTime)};
+        const LARGE_INTEGER time{
+            .LowPart = windows_time.dwLowDateTime,
+            .HighPart = static_cast<LONG>(windows_time.dwHighDateTime),
+        };
+
         const auto value = time.QuadPart - WINDOWS_EPOCH_DIFFERENCE;
-        return {.tv_sec = value / HUNDRED_NANOSECONDS_IN_ONE_SECOND,
-                .tv_nsec = static_cast<LONG>((value % HUNDRED_NANOSECONDS_IN_ONE_SECOND) * 100)};
+
+        return {
+            .tv_sec = value / HUNDRED_NANOSECONDS_IN_ONE_SECOND,
+            .tv_nsec = static_cast<LONG>((value % HUNDRED_NANOSECONDS_IN_ONE_SECOND) * 100),
+        };
     }
 
     static bool do_stat(HANDLE handle, struct compat_stat* stat)
     {
         const auto file_type = GetFileType(handle);
+
         if (file_type != FILE_TYPE_DISK)
         {
             return false;
         }
 
         BY_HANDLE_FILE_INFORMATION file_info{};
+
         if (!GetFileInformationByHandle(handle, &file_info))
         {
             return false;
@@ -65,6 +77,7 @@ namespace sogen
         st_mode |= (file_info.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? _S_IREAD : _S_IREAD | _S_IWRITE;
         st_mode |= (st_mode & 0700) >> 3;
         st_mode |= (st_mode & 0700) >> 6;
+
         stat->st_mode = st_mode;
 
         stat->st_mtimespec = convert_filetime_to_timespec(file_info.ftLastWriteTime);
@@ -80,6 +93,7 @@ namespace sogen
     bool compat_fstat(int fd, struct compat_stat* stat)
     {
         auto* const handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+
         if (handle == INVALID_HANDLE_VALUE)
         {
             return false;
@@ -95,9 +109,15 @@ namespace sogen
             return false;
         }
 
-        auto* const file_handle =
-            CreateFileW(file_name.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        auto* const file_handle = CreateFileW(
+            file_name.c_str(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            nullptr
+        );
 
         if (file_handle == INVALID_HANDLE_VALUE)
         {
@@ -105,6 +125,7 @@ namespace sogen
         }
 
         const auto result = do_stat(file_handle, stat);
+
         CloseHandle(file_handle);
 
         return result;
@@ -114,6 +135,7 @@ namespace sogen
     {
         std::wstring path(MAX_PATH, L'\0');
         auto length = GetFinalPathNameByHandleW(handle, path.data(), static_cast<DWORD>(path.size()), VOLUME_NAME_DOS);
+
         if (length >= path.size())
         {
             path.resize(length);
@@ -128,6 +150,7 @@ namespace sogen
         path.resize(length);
 
         constexpr std::wstring_view extended_prefix = L"\\\\?\\";
+
         if (path.starts_with(extended_prefix))
         {
             path.erase(0, extended_prefix.size());
@@ -136,11 +159,21 @@ namespace sogen
         return path;
     }
 
-    std::optional<std::filesystem::path> compat_find_path_by_inode(const std::filesystem::path& search_root, const uint64_t inode)
+    std::optional<std::filesystem::path> compat_find_path_by_inode(
+        const std::filesystem::path& search_root,
+        const uint64_t inode
+    )
     {
-        auto* const volume_hint =
-            CreateFileW(search_root.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        auto* const volume_hint = CreateFileW(
+            search_root.c_str(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            nullptr
+        );
+
         if (volume_hint == INVALID_HANDLE_VALUE)
         {
             return std::nullopt;
@@ -151,8 +184,15 @@ namespace sogen
         descriptor.Type = FileIdType;
         descriptor.FileId.QuadPart = static_cast<LONGLONG>(inode);
 
-        auto* const file_handle = OpenFileById(volume_hint, &descriptor, FILE_READ_ATTRIBUTES,
-                                               FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, FILE_FLAG_BACKUP_SEMANTICS);
+        auto* const file_handle = OpenFileById(
+            volume_hint,
+            &descriptor,
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            FILE_FLAG_BACKUP_SEMANTICS
+        );
+
         if (file_handle == INVALID_HANDLE_VALUE)
         {
             CloseHandle(volume_hint);
@@ -161,15 +201,17 @@ namespace sogen
 
         const auto root = get_final_path(volume_hint);
         const auto found = get_final_path(file_handle);
+
         CloseHandle(file_handle);
         CloseHandle(volume_hint);
+
         if (!found)
         {
             return std::nullopt;
         }
 
-        if (root && found->size() >= root->size() && _wcsnicmp(found->c_str(), root->c_str(), root->size()) == 0 &&
-            (found->size() == root->size() || found->at(root->size()) == L'\\' || root->back() == L'\\'))
+        if (root && found->size() >= root->size() && _wcsnicmp(found->c_str(), root->c_str(), root->size()) == 0
+            && (found->size() == root->size() || found->at(root->size()) == L'\\' || root->back() == L'\\'))
         {
             return search_root / std::filesystem::path(found->substr(root->size())).relative_path();
         }
@@ -191,6 +233,7 @@ namespace sogen
         dst->st_mode |= (src->st_mode & 0700) >> 6;
         dst->st_ino = src->st_ino;
         dst->st_size = src->st_size;
+
 #ifdef OS_MAC
         dst->st_atimespec = src->st_atimespec;
         dst->st_mtimespec = src->st_mtimespec;
@@ -205,6 +248,7 @@ namespace sogen
     bool compat_fstat(int fd, struct compat_stat* stat)
     {
         struct stat file_stat{};
+
         if (fstat(fd, &file_stat))
         {
             return false;
@@ -218,6 +262,7 @@ namespace sogen
     bool compat_stat(const std::filesystem::path& file_name, struct compat_stat* stat)
     {
         struct stat file_stat{};
+
         if (::stat(file_name.string().c_str(), &file_stat) != 0)
         {
             return false;
@@ -228,16 +273,21 @@ namespace sogen
         return true;
     }
 
-    std::optional<std::filesystem::path> compat_find_path_by_inode(const std::filesystem::path& search_root, const uint64_t inode)
+    std::optional<std::filesystem::path> compat_find_path_by_inode(
+        const std::filesystem::path& search_root,
+        const uint64_t inode
+    )
     {
 #ifdef OS_MAC
         struct statfs volume{};
+
         if (statfs(search_root.c_str(), &volume) != 0)
         {
             return std::nullopt;
         }
 
         std::array<char, MAXPATHLEN> path{};
+
         if (fsgetpath(path.data(), path.size(), &volume.f_fsid, inode) <= 0)
         {
             return std::nullopt;
@@ -246,6 +296,7 @@ namespace sogen
         return std::filesystem::path(path.data());
 #else
         struct stat root_stat{};
+
         if (::stat(search_root.c_str(), &root_stat) != 0)
         {
             return std::nullopt;
@@ -253,8 +304,9 @@ namespace sogen
 
         const auto has_inode = [&](const std::filesystem::path& candidate) {
             struct stat candidate_stat{};
-            return ::stat(candidate.c_str(), &candidate_stat) == 0 && candidate_stat.st_ino == inode &&
-                   candidate_stat.st_dev == root_stat.st_dev;
+
+            return ::stat(candidate.c_str(), &candidate_stat) == 0 && candidate_stat.st_ino == inode
+                && candidate_stat.st_dev == root_stat.st_dev;
         };
 
         if (has_inode(search_root))
@@ -263,11 +315,15 @@ namespace sogen
         }
 
         std::error_code ec{};
-        for (auto it =
-                 std::filesystem::recursive_directory_iterator(search_root, std::filesystem::directory_options::skip_permission_denied, ec);
-             !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+
+        for (auto it = std::filesystem::recursive_directory_iterator(
+                 search_root, std::filesystem::directory_options::skip_permission_denied, ec
+             );
+             !ec && it != std::filesystem::recursive_directory_iterator();
+             it.increment(ec))
         {
             std::error_code symlink_ec{};
+
             if (!it->is_symlink(symlink_ec) && has_inode(it->path()))
             {
                 return it->path();

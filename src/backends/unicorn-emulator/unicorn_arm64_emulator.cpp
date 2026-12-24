@@ -1,4 +1,5 @@
 #define UNICORN_EMULATOR_IMPL
+
 #include "unicorn_arm64_emulator.hpp"
 #include "unicorn_emulator.hpp"
 
@@ -64,19 +65,22 @@ namespace sogen::unicorn
 
         size_t register_size(const arm64_register reg)
         {
-            if (is_in(reg, arm64_register::q0, arm64_register::q31) || is_in(reg, arm64_register::v0, arm64_register::v31))
+            if (is_in(reg, arm64_register::q0, arm64_register::q31)
+                || is_in(reg, arm64_register::v0, arm64_register::v31))
             {
                 return 16;
             }
 
-            if (is_in(reg, arm64_register::w0, arm64_register::w30) || is_in(reg, arm64_register::bcr0, arm64_register::bcr7) ||
-                is_in(reg, arm64_register::wcr0, arm64_register::wcr1))
+            if (is_in(reg, arm64_register::w0, arm64_register::w30)
+                || is_in(reg, arm64_register::bcr0, arm64_register::bcr7)
+                || is_in(reg, arm64_register::wcr0, arm64_register::wcr1))
             {
                 return sizeof(uint32_t);
             }
 
-            if (is_in(reg, arm64_register::x0, arm64_register::x28) || is_in(reg, arm64_register::bvr0, arm64_register::bvr7) ||
-                is_in(reg, arm64_register::wvr0, arm64_register::wvr1))
+            if (is_in(reg, arm64_register::x0, arm64_register::x28)
+                || is_in(reg, arm64_register::bvr0, arm64_register::bvr7)
+                || is_in(reg, arm64_register::wvr0, arm64_register::wvr1))
             {
                 return sizeof(uint64_t);
             }
@@ -94,6 +98,7 @@ namespace sogen::unicorn
             case arm64_register::id_aa64isar0_el1:
             case arm64_register::id_aa64isar1_el1:
                 return sizeof(uint64_t);
+
             case arm64_register::wsp:
             case arm64_register::wzr:
             case arm64_register::nzcv:
@@ -101,8 +106,11 @@ namespace sogen::unicorn
             case arm64_register::fpcr:
             case arm64_register::fpsr:
                 return sizeof(uint32_t);
+
             default:
-                throw std::invalid_argument("Unsupported Unicorn ARM64 register: " + std::to_string(static_cast<int>(reg)));
+                throw std::invalid_argument(
+                    "Unsupported Unicorn ARM64 register: " + std::to_string(static_cast<int>(reg))
+                );
             }
         }
 
@@ -140,14 +148,17 @@ namespace sogen::unicorn
             {
                 return debug_register{.index = offset(arm64_register::bvr0), .op2 = 4};
             }
+
             if (is_in(reg, arm64_register::bcr0, arm64_register::bcr7))
             {
                 return debug_register{.index = offset(arm64_register::bcr0), .op2 = 5};
             }
+
             if (is_in(reg, arm64_register::wvr0, arm64_register::wvr1))
             {
                 return debug_register{.index = offset(arm64_register::wvr0), .op2 = 6, .watchpoint = true};
             }
+
             if (is_in(reg, arm64_register::wcr0, arm64_register::wcr1))
             {
                 return debug_register{.index = offset(arm64_register::wcr0), .op2 = 7, .watchpoint = true};
@@ -160,8 +171,9 @@ namespace sogen::unicorn
         {
             if (is_in(reg, arm64_register::w0, arm64_register::w28))
             {
-                return static_cast<arm64_register>(static_cast<int>(arm64_register::x0) + static_cast<int>(reg) -
-                                                   static_cast<int>(arm64_register::w0));
+                return static_cast<arm64_register>(
+                    static_cast<int>(arm64_register::x0) + static_cast<int>(reg) - static_cast<int>(arm64_register::w0)
+                );
             }
 
             switch (reg)
@@ -185,8 +197,10 @@ namespace sogen::unicorn
             {
                 // Unicorn resets into EL1 with FP/SIMD trapped; a Windows thread runs at EL0 with both enabled.
                 constexpr uint32_t el0_pstate = 0;
+
                 uce(uc_reg_write(*this, UC_ARM64_REG_PSTATE, &el0_pstate));
                 uce(uc_reg_write(*this, UC_ARM64_REG_CPACR_EL1, &cpacr_fp_simd_enabled));
+
                 // Windows lets user mode read CNTVCT_EL0 directly (CNTKCTL_EL1.EL0VCTEN).
                 this->write_system_register(3, 0, 14, 1, 0, cntkctl_el0_virtual_counter_access);
 
@@ -194,12 +208,22 @@ namespace sogen::unicorn
                 this->breakpoint_count_ = static_cast<size_t>(((debug_features >> 12) & 0xF) + 1);
                 this->watchpoint_count_ = static_cast<size_t>(((debug_features >> 20) & 0xF) + 1);
 
-                function_wrapper<void, uc_engine*, int> wrapper(
-                    [this](uc_engine*, const int exception) { this->run_hook_guarded([&] { this->handle_exception(exception); }); });
+                function_wrapper<void, uc_engine*, int> wrapper([this](uc_engine*, const int exception) {
+                    this->run_hook_guarded([&] { this->handle_exception(exception); });
+                });
 
                 unicorn_hook hook{*this};
-                uce(uc_hook_add(*this, hook.make_reference(), UC_HOOK_INTR, wrapper.get_function(), wrapper.get_user_data(), 0,
-                                std::numeric_limits<pointer_type>::max()));
+
+                uce(uc_hook_add(
+                    *this,
+                    hook.make_reference(),
+                    UC_HOOK_INTR,
+                    wrapper.get_function(),
+                    wrapper.get_user_data(),
+                    0,
+                    std::numeric_limits<pointer_type>::max()
+                ));
+
                 this->add_hook(std::move(wrapper), std::move(hook));
             }
 
@@ -211,19 +235,23 @@ namespace sogen::unicorn
                 if (const auto encoding = map_id_register(id))
                 {
                     std::memset(value, 0, size);
+
                     const auto current = this->read_system_register(3, 0, 0, encoding->first, encoding->second);
                     std::memcpy(value, &current, required);
+
                     return required;
                 }
 
                 if (const auto debug = map_debug_register(id))
                 {
                     std::memset(value, 0, size);
+
                     if (this->has_debug_slot(*debug))
                     {
                         const auto current = this->read_system_register(2, 0, 0, debug->index, debug->op2);
                         std::memcpy(value, &current, required);
                     }
+
                     return required;
                 }
 
@@ -244,6 +272,7 @@ namespace sogen::unicorn
                 {
                     uint32_t pstate{};
                     std::memcpy(&pstate, value, sizeof(pstate));
+
                     if ((pstate & pstate_mode_mask) != 0)
                     {
                         throw std::invalid_argument("Unicorn ARM64 only exposes an AArch64 EL0 CPU");
@@ -259,14 +288,18 @@ namespace sogen::unicorn
                 {
                     uint64_t debug_value{};
                     std::memcpy(&debug_value, value, required);
+
                     if (this->has_debug_slot(*debug))
                     {
                         this->write_system_register(2, 0, 0, debug->index, debug->op2, debug_value);
                     }
                     else if (debug_value != 0)
                     {
-                        throw std::invalid_argument("ARM64 context uses a debug register not implemented by the virtual processor");
+                        throw std::invalid_argument(
+                            "ARM64 context uses a debug register not implemented by the virtual processor"
+                        );
                     }
+
                     return required;
                 }
 
@@ -275,8 +308,10 @@ namespace sogen::unicorn
                 {
                     uint32_t narrow{};
                     std::memcpy(&narrow, value, sizeof(narrow));
+
                     const uint64_t extended = narrow;
                     unicorn_emulator::write_raw_register(static_cast<int>(*full), &extended, sizeof(extended));
+
                     return required;
                 }
 
@@ -294,12 +329,14 @@ namespace sogen::unicorn
                 {
                     throw std::invalid_argument("Unicorn ARM64 requires a nonempty SVC or counter instruction hook");
                 }
+
                 if (this->svc_hook_)
                 {
                     throw std::logic_error("Unicorn ARM64 supports one SVC instruction hook");
                 }
 
                 this->svc_hook_ = std::make_unique<svc_hook>(svc_hook{std::move(callback)});
+
                 return reinterpret_cast<emulator_hook*>(this->svc_hook_.get());
             }
 
@@ -310,7 +347,10 @@ namespace sogen::unicorn
                     throw std::invalid_argument("Unicorn ARM64 requires a nonempty interrupt hook");
                 }
 
-                auto& hook = this->interrupt_hooks_.emplace_back(std::make_unique<interrupt_hook>(interrupt_hook{std::move(callback)}));
+                auto& hook = this->interrupt_hooks_.emplace_back(
+                    std::make_unique<interrupt_hook>(interrupt_hook{std::move(callback)})
+                );
+
                 return reinterpret_cast<emulator_hook*>(hook.get());
             }
 
@@ -322,9 +362,12 @@ namespace sogen::unicorn
                     return;
                 }
 
-                const auto interrupt = std::ranges::find_if(this->interrupt_hooks_, [&](const std::unique_ptr<interrupt_hook>& entry) {
-                    return reinterpret_cast<emulator_hook*>(entry.get()) == hook;
-                });
+                const auto interrupt = std::ranges::find_if(
+                    this->interrupt_hooks_, [&](const std::unique_ptr<interrupt_hook>& entry) {
+                        return reinterpret_cast<emulator_hook*>(entry.get()) == hook;
+                    }
+                );
+
                 if (interrupt != this->interrupt_hooks_.end())
                 {
                     this->interrupt_hooks_.erase(interrupt);
@@ -337,7 +380,9 @@ namespace sogen::unicorn
             void start(const size_t count) override
             {
                 this->stop_requested_ = false;
+
                 auto remaining = count;
+
                 for (;;)
                 {
                     // A step handler may request the next step, so the request is checked again after every step.
@@ -347,14 +392,17 @@ namespace sogen::unicorn
                         {
                             return;
                         }
+
                         remaining -= remaining != 0 ? 1 : 0;
+
                         continue;
                     }
 
                     unicorn_emulator::start(remaining);
 
                     // A context continued with PSTATE.SS ends the run so the step begins at its first instruction.
-                    if (remaining != 0 || this->has_violation() || this->stop_requested_ || !this->software_step_requested())
+                    if (remaining != 0 || this->has_violation() || this->stop_requested_
+                        || !this->software_step_requested())
                     {
                         return;
                     }
@@ -408,8 +456,11 @@ namespace sogen::unicorn
                 const auto pc = this->read_instruction_pointer();
 
                 this->reg<uint32_t>(arm64_register::pstate, pstate & ~pstate_software_step);
+
                 const auto exceptions = this->exception_count_;
+
                 unicorn_emulator::start(1);
+
                 if (this->has_violation() || this->exception_count_ != exceptions)
                 {
                     return true;
@@ -421,8 +472,11 @@ namespace sogen::unicorn
                     // that branches to itself also ends here; running it again has the same effect.
                     if (this->read_instruction_pointer() == pc)
                     {
-                        this->reg<uint32_t>(arm64_register::pstate, this->reg<uint32_t>(arm64_register::pstate) | pstate_software_step);
+                        this->reg<uint32_t>(
+                            arm64_register::pstate, this->reg<uint32_t>(arm64_register::pstate) | pstate_software_step
+                        );
                     }
+
                     return true;
                 }
 
@@ -430,13 +484,16 @@ namespace sogen::unicorn
                 {
                     throw std::runtime_error("Unicorn ARM64 software step without an interrupt hook");
                 }
+
                 this->report_exception(arm64_exception_class::software_step);
+
                 return true;
             }
 
             static size_t validated_register_size(const arm64_register reg, const void* buffer, const size_t size)
             {
                 const auto required = register_size(reg);
+
                 if (!buffer || size < required)
                 {
                     throw std::invalid_argument("Unicorn ARM64 register buffer is too small or null");
@@ -449,9 +506,14 @@ namespace sogen::unicorn
             emulator_hook* hook_counter_read(instruction_hook_callback callback)
             {
                 function_wrapper<uint32_t, uc_engine*, uc_arm64_reg, const uc_arm64_cp_reg*> wrapper(
-                    [c = std::move(callback), this](uc_engine*, const uc_arm64_reg destination, const uc_arm64_cp_reg* reg) -> uint32_t {
-                        const auto is_virtual_counter = reg->op0 == 3 && reg->op1 == 3 && reg->crn == 14 && reg->crm == 0 && reg->op2 == 2;
-                        const auto is_cycle_counter = reg->op0 == 3 && reg->op1 == 3 && reg->crn == 9 && reg->crm == 13 && reg->op2 == 0;
+                    [c = std::move(callback),
+                     this](uc_engine*, const uc_arm64_reg destination, const uc_arm64_cp_reg* reg) -> uint32_t {
+                        const auto is_virtual_counter = reg->op0 == 3 && reg->op1 == 3 && reg->crn == 14
+                            && reg->crm == 0 && reg->op2 == 2;
+
+                        const auto is_cycle_counter = reg->op0 == 3 && reg->op1 == 3 && reg->crn == 9 && reg->crm == 13
+                            && reg->op2 == 0;
+
                         if (!is_virtual_counter && !is_cycle_counter)
                         {
                             return 0;
@@ -459,12 +521,24 @@ namespace sogen::unicorn
 
                         auto continuation = instruction_hook_continuation::skip_instruction;
                         this->run_hook_guarded([&] { continuation = c(*this, static_cast<uint64_t>(destination)); });
+
                         return continuation == instruction_hook_continuation::run_instruction ? 0 : 1;
-                    });
+                    }
+                );
 
                 unicorn_hook hook{*this};
-                uce(uc_hook_add(*this, hook.make_reference(), UC_HOOK_INSN, wrapper.get_function(), wrapper.get_user_data(), 0,
-                                std::numeric_limits<pointer_type>::max(), UC_ARM64_INS_MRS));
+
+                uce(uc_hook_add(
+                    *this,
+                    hook.make_reference(),
+                    UC_HOOK_INSN,
+                    wrapper.get_function(),
+                    wrapper.get_user_data(),
+                    0,
+                    std::numeric_limits<pointer_type>::max(),
+                    UC_ARM64_INS_MRS
+                ));
+
                 return this->add_hook(std::move(wrapper), std::move(hook));
             }
 
@@ -473,16 +547,28 @@ namespace sogen::unicorn
                 return reg.index < (reg.watchpoint ? this->watchpoint_count_ : this->breakpoint_count_);
             }
 
-            uint64_t read_system_register(const uint32_t op0, const uint32_t op1, const uint32_t crn, const uint32_t crm,
-                                          const uint32_t op2) const
+            uint64_t read_system_register(
+                const uint32_t op0,
+                const uint32_t op1,
+                const uint32_t crn,
+                const uint32_t crm,
+                const uint32_t op2
+            ) const
             {
                 uc_arm64_cp_reg reg{.crn = crn, .crm = crm, .op0 = op0, .op1 = op1, .op2 = op2, .val = 0};
                 uce(uc_reg_read(*this, UC_ARM64_REG_CP_REG, &reg));
+
                 return reg.val;
             }
 
-            void write_system_register(const uint32_t op0, const uint32_t op1, const uint32_t crn, const uint32_t crm, const uint32_t op2,
-                                       const uint64_t value)
+            void write_system_register(
+                const uint32_t op0,
+                const uint32_t op1,
+                const uint32_t crn,
+                const uint32_t crm,
+                const uint32_t op2,
+                const uint64_t value
+            )
             {
                 uc_arm64_cp_reg reg{.crn = crn, .crm = crm, .op0 = op0, .op1 = op1, .op2 = op2, .val = value};
                 uce(uc_reg_write(*this, UC_ARM64_REG_CP_REG, &reg));
@@ -492,6 +578,7 @@ namespace sogen::unicorn
             {
                 std::vector<interrupt_hook_callback> callbacks{};
                 callbacks.reserve(this->interrupt_hooks_.size());
+
                 for (const auto& hook : this->interrupt_hooks_)
                 {
                     callbacks.push_back(hook->callback);
@@ -506,7 +593,9 @@ namespace sogen::unicorn
             void handle_exception(const int exception)
             {
                 ++this->exception_count_;
+
                 const auto exception_class = map_exception_class(exception);
+
                 if (exception_class && !this->interrupt_hooks_.empty())
                 {
                     this->report_exception(*exception_class);
@@ -516,8 +605,10 @@ namespace sogen::unicorn
                 if (exception != exception_supervisor_call)
                 {
                     std::ostringstream error{};
+
                     error << "Unhandled Unicorn ARM64 guest exception " << exception << " at PC 0x" << std::hex
                           << this->read_instruction_pointer();
+
                     throw std::runtime_error(error.str());
                 }
 
@@ -528,32 +619,41 @@ namespace sogen::unicorn
             {
                 const auto return_pc = this->read_instruction_pointer();
                 uint32_t instruction{};
-                if (return_pc < instruction_size ||
-                    !this->try_read_memory(return_pc - instruction_size, &instruction, sizeof(instruction)) ||
-                    (instruction & svc_mask) != svc_opcode)
+
+                if (return_pc < instruction_size
+                    || !this->try_read_memory(return_pc - instruction_size, &instruction, sizeof(instruction))
+                    || (instruction & svc_mask) != svc_opcode)
                 {
                     std::ostringstream error{};
-                    error << "Unicorn ARM64 supervisor call does not follow an SVC instruction at PC 0x" << std::hex << return_pc;
+
+                    error << "Unicorn ARM64 supervisor call does not follow an SVC instruction at PC 0x" << std::hex
+                          << return_pc;
+
                     throw std::runtime_error(error.str());
                 }
 
                 // Hooks see the SVC address in PC, as on the WHP backend and as x86 hooks see SYSCALL.
                 this->reg(arm64_register::pc, return_pc - instruction_size);
+
                 if (!this->svc_hook_)
                 {
                     throw std::runtime_error("Unicorn ARM64 guest issued SVC without a syscall hook");
                 }
 
                 auto callback = this->svc_hook_->callback;
+
                 switch (callback(*this, (instruction >> 5) & 0xFFFF))
                 {
                 case instruction_hook_continuation::skip_instruction:
                     this->reg(arm64_register::pc, this->read_instruction_pointer() + instruction_size);
                     return;
+
                 case instruction_hook_continuation::finalized_instruction_pointer:
                     return;
+
                 case instruction_hook_continuation::run_instruction:
                     throw std::runtime_error("Unicorn ARM64 SVC hooks must handle the syscall (skip or finalized PC)");
+
                 default:
                     throw std::runtime_error("Invalid Unicorn ARM64 SVC hook continuation");
                 }
@@ -565,7 +665,9 @@ namespace sogen::unicorn
     {
         if (!uc_arch_supported(UC_ARCH_ARM64))
         {
-            throw std::runtime_error("This Unicorn build does not include the AArch64 guest; configure UNICORN_ARCH with aarch64");
+            throw std::runtime_error(
+                "This Unicorn build does not include the AArch64 guest; configure UNICORN_ARCH with aarch64"
+            );
         }
 
         return std::make_unique<unicorn_arm64_emulator>();

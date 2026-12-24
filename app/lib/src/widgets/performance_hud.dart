@@ -24,6 +24,7 @@ class PerformanceHud extends StatelessWidget {
               valueListenable: stats,
               builder: (context, stats, _) {
                 final thermal = stats?.thermalStatus;
+
                 final text = stats == null
                     ? '…'
                     : [

@@ -41,6 +41,7 @@ namespace sogen::unicorn
             }
 
             this->release();
+
             return &this->hook_;
         }
 
@@ -71,6 +72,7 @@ namespace sogen::unicorn
 
       private:
         uc_engine* uc_{};
+
         uc_hook hook_{};
     };
 } // namespace sogen::unicorn

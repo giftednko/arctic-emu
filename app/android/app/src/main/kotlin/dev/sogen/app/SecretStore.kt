@@ -24,6 +24,7 @@ class SecretStore(context: Context) {
     /** The secret stored as [name], or null when there is none or it can no longer be decrypted. */
     fun read(name: String): String? {
         val file = fileOf(name)
+
         if (!file.exists()) {
             return null
         }
@@ -55,6 +56,7 @@ class SecretStore(context: Context) {
 
     fun delete(name: String) {
         val file = fileOf(name)
+
         if (!file.delete() && file.exists()) {
             throw IOException("Could not delete the secret $name")
         }
@@ -71,6 +73,7 @@ class SecretStore(context: Context) {
         cipher.updateAAD(name.toByteArray())
         val nonce = cipher.iv
         check(nonce.size == NONCE_SIZE)
+
         return byteArrayOf(FORMAT_VERSION) + nonce + cipher.doFinal(value.toByteArray())
     }
 
@@ -83,6 +86,7 @@ class SecretStore(context: Context) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, envelope, 1, NONCE_SIZE))
         cipher.updateAAD(name.toByteArray())
+
         return String(cipher.doFinal(envelope, 1 + NONCE_SIZE, envelope.size - 1 - NONCE_SIZE))
     }
 
@@ -99,6 +103,7 @@ class SecretStore(context: Context) {
                 .setKeySize(256)
                 .build(),
         )
+
         generateKey()
     }
 

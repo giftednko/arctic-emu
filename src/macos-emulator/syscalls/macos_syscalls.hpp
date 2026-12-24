@@ -87,11 +87,21 @@ namespace sogen
 
     constexpr int MACOS_AT_FDCWD = -2;
 
-    std::variant<std::string, posix_errno> read_guest_path_argument(const macos_syscall_context& c, size_t index,
-                                                                    int directory_fd = MACOS_AT_FDCWD);
+    std::variant<std::string, posix_errno> read_guest_path_argument(
+        const macos_syscall_context& c,
+        size_t index,
+        int directory_fd = MACOS_AT_FDCWD
+    );
 
-    std::optional<uint64_t> allocate_virtual_memory(macos_emulator& emu, uint64_t address, uint64_t size, uint64_t mask, uint64_t flags,
-                                                    memory_permission permissions, bool honor_hint);
+    std::optional<uint64_t> allocate_virtual_memory(
+        macos_emulator& emu,
+        uint64_t address,
+        uint64_t size,
+        uint64_t mask,
+        uint64_t flags,
+        memory_permission permissions,
+        bool honor_hint
+    );
 
     void mach_vm_allocate_trap(const macos_syscall_context& c);
     void mach_vm_deallocate_trap(const macos_syscall_context& c);

@@ -26,12 +26,14 @@ namespace sogen::utils
               profile_(profile),
               offset_100ns_(profile.initial_elapsed_100ns)
         {
-            if (profile.epoch_100ns < WINDOWS_EPOCH_DIFFERENCE || profile.epoch_100ns - WINDOWS_EPOCH_DIFFERENCE > max_time_100ns ||
-                profile.tsc_frequency_hz == 0 || profile.tsc_frequency_hz > 32'000'000'000ULL || profile.ticks_per_instruction == 0 ||
-                profile.ticks_per_instruction > 50)
+            if (profile.epoch_100ns < WINDOWS_EPOCH_DIFFERENCE
+                || profile.epoch_100ns - WINDOWS_EPOCH_DIFFERENCE > max_time_100ns || profile.tsc_frequency_hz == 0
+                || profile.tsc_frequency_hz > 32'000'000'000ULL || profile.ticks_per_instruction == 0
+                || profile.ticks_per_instruction > 50)
             {
                 throw std::invalid_argument("Invalid execution clock profile");
             }
+
             this->check_elapsed(this->elapsed_100ns());
             static_cast<void>(this->timestamp_counter());
         }
@@ -40,6 +42,7 @@ namespace sogen::utils
         {
             const auto elapsed = add(this->execution_time(), this->offset_100ns_);
             this->check_elapsed(elapsed);
+
             return elapsed;
         }
 
@@ -49,7 +52,9 @@ namespace sogen::utils
             {
                 throw std::invalid_argument("Execution clock cannot move backwards");
             }
+
             this->check_elapsed(elapsed);
+
             const auto offset = elapsed - this->execution_time();
             static_cast<void>(this->tsc_at(offset));
             this->offset_100ns_ = offset;
@@ -58,12 +63,17 @@ namespace sogen::utils
         system_time_point system_now() override
         {
             const auto elapsed = this->profile_.epoch_100ns - WINDOWS_EPOCH_DIFFERENCE + this->elapsed_100ns();
-            return system_time_point{std::chrono::duration_cast<system_duration>(std::chrono::nanoseconds(elapsed * 100))};
+
+            return system_time_point{
+                std::chrono::duration_cast<system_duration>(std::chrono::nanoseconds(elapsed * 100)),
+            };
         }
 
         steady_time_point steady_now() override
         {
-            return steady_time_point{std::chrono::duration_cast<steady_duration>(std::chrono::nanoseconds(this->elapsed_100ns() * 100))};
+            return steady_time_point{
+                std::chrono::duration_cast<steady_duration>(std::chrono::nanoseconds(this->elapsed_100ns() * 100)),
+            };
         }
 
         uint64_t timestamp_counter() override
@@ -109,6 +119,7 @@ namespace sogen::utils
             {
                 throw std::overflow_error("Execution clock addition overflow");
             }
+
             return left + right;
         }
 
@@ -118,23 +129,30 @@ namespace sogen::utils
             {
                 throw std::overflow_error("Execution clock multiplication overflow");
             }
+
             return left * right;
         }
 
         static uint64_t scale(const uint64_t value, const uint64_t numerator, const uint64_t denominator)
         {
-            return add(multiply(value / denominator, numerator), multiply(value % denominator, numerator) / denominator);
+            return add(
+                multiply(value / denominator, numerator), multiply(value % denominator, numerator) / denominator
+            );
         }
 
         uint64_t execution_time() const
         {
-            return scale(this->instructions_, this->profile_.ticks_per_instruction * frequency, this->profile_.tsc_frequency_hz);
+            return scale(
+                this->instructions_, this->profile_.ticks_per_instruction * frequency, this->profile_.tsc_frequency_hz
+            );
         }
 
         uint64_t tsc_at(const uint64_t offset) const
         {
-            return add(multiply(this->instructions_, this->profile_.ticks_per_instruction),
-                       scale(offset, this->profile_.tsc_frequency_hz, frequency));
+            return add(
+                multiply(this->instructions_, this->profile_.ticks_per_instruction),
+                scale(offset, this->profile_.tsc_frequency_hz, frequency)
+            );
         }
 
         void check_elapsed(const uint64_t elapsed) const

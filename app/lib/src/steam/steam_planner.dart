@@ -45,15 +45,18 @@ class SteamPlanner {
 
   Future<(PlannedInstall, String)?> plan(int appId, LanguageChooser chooseLanguage) async {
     final info = (await _client.appInfo([appId]))[appId];
+
     if (info == null) {
       throw const SteamException('Steam sent no information about this game.');
     }
 
     final lenders = lendingApps(appId, info);
     final depots = windowsDepots(appId, info, lenders: lenders.isEmpty ? const {} : await _client.appInfo(lenders));
+
     final languages = {for (final depot in depots) ?depot.language}.toList()
       ..sort((a, b) => a == 'english' ? -1 : (b == 'english' ? 1 : a.compareTo(b)));
     final language = languages.isEmpty ? '' : await chooseLanguage(languages);
+
     if (language == null) {
       return null;
     }
@@ -62,40 +65,50 @@ class SteamPlanner {
       for (final depot in depots)
         if (depot.language == null || depot.language == language) depot,
     ];
+
     if (chosen.isEmpty) {
       throw const SteamException('This game has no files for Windows that your account owns.');
     }
 
     final hosts = await _client.contentServers();
     final manifests = <SteamManifest>[];
+
     for (final depot in chosen) {
       final key = await _client.depotKey(depot.appId, depot.id);
+
       if (key == null) {
         continue;
       }
+
       final code = await _client.manifestRequestCode(depot.appId, depot.id, depot.manifestId, branch);
       final manifest = SteamManifest.parse(await _manifest(hosts, depot, code), key);
+
       if (manifest.depotId != depot.id || manifest.manifestId != depot.manifestId) {
         throw const SteamException('Steam sent the manifest of another depot.');
       }
+
       manifests.add(manifest);
     }
+
     if (manifests.isEmpty) {
       throw const SteamException('This game has no files for Windows that your account owns.');
     }
 
     final buildId = info['depots']?['branches']?[branch]?.value('buildid') ?? '';
     final depotApps = {for (final depot in chosen) depot.id: depot.appId};
+
     return (planManifests('$appId', buildId, info, manifests, depotApps: depotApps), language);
   }
 
   Future<Uint8List> _manifest(List<String> hosts, SteamDepot depot, int code) async {
     StoreException? failure;
+
     for (final host in hosts.take(4)) {
       final url = Uri.https(
         host,
         '/depot/${depot.id}/manifest/${formatUint64(depot.manifestId)}/5/${formatUint64(code)}',
       );
+
       try {
         final (status, body) = await sendBounded(
           steamService,
@@ -103,14 +116,17 @@ class SteamPlanner {
           http.Request('GET', url),
           maxBytes: _maxManifestBytes,
         );
+
         if (status == 200) {
           return body;
         }
+
         failure = SteamException('Steam answered with status $status.');
       } on StoreException catch (e) {
         failure = e;
       }
     }
+
     throw failure ?? const SteamException('Steam lists no content server to download from.');
   }
 
@@ -126,18 +142,23 @@ class SteamPlanner {
   /// ones are left out. [lenders] holds the app info of the [lendingApps].
   static List<SteamDepot> windowsDepots(int appId, KeyValues info, {Map<int, KeyValues> lenders = const {}}) {
     final depots = <SteamDepot>[];
+
     for (final MapEntry(:key, value: depot) in _installedDepots(info)) {
       final id = int.tryParse(key);
+
       if (id == null) {
         continue;
       }
+
       final lender = _lender(appId, depot);
       final manifestId = _manifestId(depot) ?? _manifestId(lenders[lender]?['depots']?[key]);
+
       if (manifestId == null) {
         continue;
       }
 
       final language = depot['config']?.value('language');
+
       depots.add(
         SteamDepot(
           id: id,
@@ -150,6 +171,7 @@ class SteamPlanner {
     }
 
     final has64Bit = depots.any((depot) => depot.architecture == '64');
+
     return [
       for (final depot in depots)
         if (!has64Bit || depot.architecture != '32') depot,
@@ -161,11 +183,13 @@ class SteamPlanner {
       final depot = entry.value;
       final config = depot['config'];
       final oslist = config?.value('oslist') ?? '';
+
       if (depot.value('sharedinstall') == '1' ||
           (oslist.isNotEmpty && !oslist.split(',').contains('windows')) ||
           config?.value('lowviolence') == '1') {
         continue;
       }
+
       yield entry;
     }
   }
@@ -196,18 +220,23 @@ class SteamPlanner {
 
     for (final manifest in manifests) {
       final inDepot = <String>{};
+
       for (final file in manifest.files) {
         if (file.isSymlink) {
           throw const SteamException('This game contains links between files, which Sogen cannot install yet.');
         }
+
         final path = folders.spell(DepotPath.parse(file.name, service: steamService), isFolder: file.isDirectory);
+
         if (file.isDirectory) {
           directories.add(path.relative);
           continue;
         }
+
         if (!inDepot.add(path.collisionKey)) {
           throw SteamException('Two files of this game have the same name ($path), which Sogen cannot install.');
         }
+
         chosen[path.collisionKey] = (manifest, file, path);
       }
     }
@@ -216,9 +245,11 @@ class SteamPlanner {
     final chunkIndices = <String, int>{};
     final files = <PlannedFile>[];
     final fileKeys = <String, String>{};
+
     for (final MapEntry(:key, value: (manifest, file, path)) in chosen.entries) {
       fileKeys[key] = path.relative;
       final app = depotApps[manifest.depotId] ?? int.parse(appId);
+
       files.add(
         PlannedFile(
           path: path.relative,
@@ -249,9 +280,11 @@ class SteamPlanner {
       ]..sort(),
       sharedChunks: sharedChunks,
     );
+
     if (plan.requiredBytes > maxInstallSize) {
       throw const SteamException('This game is larger than Sogen can install.');
     }
+
     return PlannedInstall(plan: plan, playTask: _playTask(info, fileKeys, folders), script: const InstallScript([]));
   }
 
@@ -267,13 +300,16 @@ class SteamPlanner {
     final chunks = [...file.chunks]..sort((a, b) => a.offset.compareTo(b.offset));
     final parts = <ChunkPart>[];
     var position = 0;
+
     for (final chunk in chunks) {
       if (chunk.offset < position || chunk.offset + chunk.size > file.size || chunk.sha.length != 40) {
         throw const SteamException('Steam sent a depot manifest Sogen does not understand.');
       }
+
       if (chunk.offset > position) {
         parts.add(ChunkPart.zeros(chunk.offset - position));
       }
+
       final index = indices.putIfAbsent('$depotId/${chunk.sha}', () {
         sharedChunks.add(
           SharedChunk(
@@ -286,14 +322,18 @@ class SteamPlanner {
             app: appId,
           ),
         );
+
         return sharedChunks.length - 1;
       });
+
       parts.add(ChunkPart(chunk: index, offset: 0, size: chunk.size));
       position = chunk.offset + chunk.size;
     }
+
     if (position < file.size) {
       parts.add(ChunkPart.zeros(file.size - position));
     }
+
     return parts;
   }
 
@@ -304,6 +344,7 @@ class SteamPlanner {
       final config = option['config'];
       final oslist = config?.value('oslist') ?? '';
       final executable = option.value('executable') ?? '';
+
       if (executable.isEmpty ||
           config?.value('betakey') != null ||
           (oslist.isNotEmpty && !oslist.contains('windows'))) {
@@ -311,10 +352,13 @@ class SteamPlanner {
       }
 
       final path = folders.spell(DepotPath.parse(executable, service: steamService));
+
       if (!fileKeys.containsKey(path.collisionKey)) {
         continue;
       }
+
       final workingDirectory = option.value('workingdir') ?? '';
+
       return PlayTask(
         executable: DepotPath.parse(fileKeys[path.collisionKey]!, service: steamService),
         arguments: splitWindowsCommandLine(option.value('arguments') ?? ''),
@@ -323,6 +367,7 @@ class SteamPlanner {
             : folders.spell(DepotPath.parse(workingDirectory, service: steamService), isFolder: true),
       );
     }
+
     throw const SteamException('Sogen cannot tell how to start this game yet.');
   }
 }
@@ -335,8 +380,10 @@ String formatUint64(int value) => BigInt.from(value).toUnsigned(64).toString();
 /// signed range are negative ints.
 int? parseUint64(String text) {
   final value = BigInt.tryParse(text);
+
   if (value == null || value.isNegative || value.bitLength > 64) {
     return null;
   }
+
   return value.toSigned(64).toInt();
 }

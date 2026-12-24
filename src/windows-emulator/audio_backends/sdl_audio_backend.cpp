@@ -103,20 +103,27 @@ namespace sogen
             std::unique_ptr<audio_output> open_output(const audio_format& format) override
             {
                 const auto sdl_format = to_sdl_format(format);
+
                 if (sdl_format == SDL_AUDIO_UNKNOWN || format.channels == 0 || format.sample_rate == 0)
                 {
                     return nullptr;
                 }
 
                 const auto device = this->device();
+
                 if (!device)
                 {
                     return nullptr;
                 }
 
                 const SDL_AudioSpec spec{
-                    .format = sdl_format, .channels = static_cast<int>(format.channels), .freq = static_cast<int>(format.sample_rate)};
+                    .format = sdl_format,
+                    .channels = static_cast<int>(format.channels),
+                    .freq = static_cast<int>(format.sample_rate),
+                };
+
                 auto* stream = SDL_CreateAudioStream(&spec, nullptr);
+
                 if (!stream)
                 {
                     return nullptr;
@@ -136,6 +143,7 @@ namespace sogen
             std::shared_ptr<sdl_audio_device> device()
             {
                 const std::lock_guard lock{this->mutex_};
+
                 if (this->device_)
                 {
                     return this->device_;
@@ -147,6 +155,7 @@ namespace sogen
                 }
 
                 const auto id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
+
                 if (id == 0)
                 {
                     SDL_QuitSubSystem(SDL_INIT_AUDIO);
@@ -155,6 +164,7 @@ namespace sogen
 
                 SDL_ResumeAudioDevice(id);
                 this->device_ = std::make_shared<sdl_audio_device>(id);
+
                 return this->device_;
             }
 

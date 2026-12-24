@@ -10,16 +10,55 @@ namespace sogen::syscalls
     BOOL handle_NtUserShowOwnedPopups(const syscall_context& c, hwnd owner, BOOL show);
     BOOL handle_NtUserGetCurrentInputMessageSource(const syscall_context& c, emulator_pointer source);
     BOOL handle_NtUserGetTitleBarInfo(const syscall_context& c, hwnd window_handle, emulator_pointer info_address);
-    BOOL handle_NtUserRegisterRawInputDevices(const syscall_context& c, emulator_pointer devices, uint32_t device_count, uint32_t size);
-    uint32_t handle_NtUserGetRegisteredRawInputDevices(const syscall_context& c, emulator_pointer devices, emulator_pointer device_count,
-                                                       uint32_t size);
-    uint32_t handle_NtUserGetRawInputData(const syscall_context& c, emulator_pointer raw_input, uint32_t command, emulator_pointer data,
-                                          emulator_object<uint32_t> size, uint32_t header_size);
-    BOOL handle_NtUserGetMessage(const syscall_context& c, emulator_object<msg> message, hwnd window, UINT filter_min, UINT filter_max);
-    BOOL handle_NtUserPeekMessage(const syscall_context& c, emulator_object<msg> message, hwnd window, UINT filter_min, UINT filter_max,
-                                  UINT remove);
+
+    BOOL handle_NtUserRegisterRawInputDevices(
+        const syscall_context& c,
+        emulator_pointer devices,
+        uint32_t device_count,
+        uint32_t size
+    );
+
+    uint32_t handle_NtUserGetRegisteredRawInputDevices(
+        const syscall_context& c,
+        emulator_pointer devices,
+        emulator_pointer device_count,
+        uint32_t size
+    );
+
+    uint32_t handle_NtUserGetRawInputData(
+        const syscall_context& c,
+        emulator_pointer raw_input,
+        uint32_t command,
+        emulator_pointer data,
+        emulator_object<uint32_t> size,
+        uint32_t header_size
+    );
+
+    BOOL handle_NtUserGetMessage(
+        const syscall_context& c,
+        emulator_object<msg> message,
+        hwnd window,
+        UINT filter_min,
+        UINT filter_max
+    );
+
+    BOOL handle_NtUserPeekMessage(
+        const syscall_context& c,
+        emulator_object<msg> message,
+        hwnd window,
+        UINT filter_min,
+        UINT filter_max,
+        UINT remove
+    );
+
     uint32_t handle_NtUserGetKeyState(const syscall_context& c, int32_t virtual_key);
-    uint32_t handle_NtUserSendInput(const syscall_context& c, uint32_t input_count, emulator_pointer inputs, int32_t input_size);
+
+    uint32_t handle_NtUserSendInput(
+        const syscall_context& c,
+        uint32_t input_count,
+        emulator_pointer inputs,
+        int32_t input_size
+    );
 }
 
 namespace sogen::test
@@ -29,7 +68,9 @@ namespace sogen::test
         constexpr DWORD untouched_error = 0xDEAD;
         constexpr DWORD untouched_value = 0xAAAAAAAA;
         constexpr UINT k_wm_app = 0x8000;
-        constexpr uint32_t k_overlapped_window = WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+
+        constexpr uint32_t k_overlapped_window = WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX
+            | WS_MAXIMIZEBOX;
 
         class UserQueryTest : public testing::Test
         {
@@ -43,7 +84,12 @@ namespace sogen::test
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             DWORD last_error()
@@ -64,6 +110,7 @@ namespace sogen::test
                 win.parent_handle = parent;
                 win.owner_handle = owner;
                 win.style = style;
+
                 return handle.bits;
             }
 
@@ -80,7 +127,10 @@ namespace sogen::test
             BOOL affinity(const hwnd window)
             {
                 this->emu.memory.write_memory(this->storage, untouched_value);
-                return syscalls::handle_NtUserGetWindowDisplayAffinity(this->context(), window, {this->emu.memory, this->storage});
+
+                return syscalls::handle_NtUserGetWindowDisplayAffinity(
+                    this->context(), window, {this->emu.memory, this->storage}
+                );
             }
 
             DWORD affinity_value()
@@ -93,6 +143,7 @@ namespace sogen::test
                 EMU_TITLEBARINFO info{};
                 info.cbSize = size;
                 this->emu.memory.write_memory(this->storage, info);
+
                 return syscalls::handle_NtUserGetTitleBarInfo(this->context(), window, this->storage);
             }
 
@@ -104,8 +155,13 @@ namespace sogen::test
             // CLIENTINFO.dwKeyCache and the two-bit states after it, as user32!GetKeyState reads them.
             std::pair<uint32_t, std::array<uint8_t, 8>> client_key_cache()
             {
-                const auto address = this->emu.vcpu(0).active_thread->teb64->value() + offsetof(TEB64, Win32ClientInfo) + 0x70;
-                return {this->emu.memory.read_memory<uint32_t>(address), this->emu.memory.read_memory<std::array<uint8_t, 8>>(address + 4)};
+                const auto address = this->emu.vcpu(0).active_thread->teb64->value() + offsetof(TEB64, Win32ClientInfo)
+                    + 0x70;
+
+                return {
+                    this->emu.memory.read_memory<uint32_t>(address),
+                    this->emu.memory.read_memory<std::array<uint8_t, 8>>(address + 4),
+                };
             }
 
             uint32_t key_state_generation() const
@@ -121,10 +177,12 @@ namespace sogen::test
             std::optional<msg> peek_raw_input(const UINT remove = PM_REMOVE)
             {
                 const emulator_object<msg> message{this->emu.memory, this->storage + 0x100};
+
                 if (!syscalls::handle_NtUserPeekMessage(this->context(), message, 0, WM_INPUT, WM_INPUT, remove))
                 {
                     return std::nullopt;
                 }
+
                 return message.read();
             }
 
@@ -133,10 +191,16 @@ namespace sogen::test
                 return {this->emu.memory, this->storage};
             }
 
-            uint32_t read_raw_input(const emulator_pointer token, const uint32_t command, const emulator_pointer data,
-                                    const uint32_t header_size = sizeof(RAWINPUTHEADER64))
+            uint32_t read_raw_input(
+                const emulator_pointer token,
+                const uint32_t command,
+                const emulator_pointer data,
+                const uint32_t header_size = sizeof(RAWINPUTHEADER64)
+            )
             {
-                return syscalls::handle_NtUserGetRawInputData(this->context(), token, command, data, this->raw_input_size(), header_size);
+                return syscalls::handle_NtUserGetRawInputData(
+                    this->context(), token, command, data, this->raw_input_size(), header_size
+                );
             }
 
             windows_emulator emu = create_sample_emulator();
@@ -154,6 +218,7 @@ namespace sogen::test
         }
 
         const auto event_handle = this->emu.process.events.store(event{});
+
         for (const auto process : {handle{}, make_handle(0x1234), event_handle})
         {
             this->set_last_error(untouched_error);
@@ -172,6 +237,7 @@ namespace sogen::test
         {
             this->set_last_error(untouched_error);
             this->gui_resources(make_handle(gui_resources_global_process), flags);
+
             EXPECT_EQ(untouched_error, this->last_error());
         }
     }
@@ -180,6 +246,7 @@ namespace sogen::test
     {
         emulator_process child{};
         child.process.value = 1;
+
         const auto child_handle = this->emu.process.processes.store(std::move(child));
 
         for (const auto other_process : {child_handle, handle{STEAM_PROCESS_HANDLE}, handle{PARENT_PROCESS_HANDLE}})
@@ -188,11 +255,13 @@ namespace sogen::test
             {
                 this->set_last_error(untouched_error);
                 this->gui_resources(other_process, flags);
+
                 EXPECT_EQ(untouched_error, this->last_error());
             }
         }
 
         ASSERT_TRUE(this->emu.process.processes.erase(child_handle));
+
         this->set_last_error(untouched_error);
         EXPECT_EQ(0u, this->gui_resources(child_handle, gui_resources_gdiobjects));
         EXPECT_EQ(87u, this->last_error());
@@ -201,31 +270,37 @@ namespace sogen::test
     TEST_F(UserQueryTest, GuiResourcesCountProcessObjectsAndKeepPeaks)
     {
         const auto counts = [&] {
-            return std::array{this->gui_resources(CURRENT_PROCESS, gui_resources_gdiobjects),
-                              this->gui_resources(CURRENT_PROCESS, gui_resources_userobjects),
-                              this->gui_resources(CURRENT_PROCESS, gui_resources_gdiobjects_peak),
-                              this->gui_resources(CURRENT_PROCESS, gui_resources_userobjects_peak)};
+            return std::array{
+                this->gui_resources(CURRENT_PROCESS, gui_resources_gdiobjects),
+                this->gui_resources(CURRENT_PROCESS, gui_resources_userobjects),
+                this->gui_resources(CURRENT_PROCESS, gui_resources_gdiobjects_peak),
+                this->gui_resources(CURRENT_PROCESS, gui_resources_userobjects_peak),
+            };
         };
 
         ASSERT_NE(STATUS_UNSUCCESSFUL, syscalls::handle_NtGdiInit(this->context()));
         EXPECT_EQ((std::array<DWORD, 4>{0, 0, 0, 0}), counts());
 
         std::array<uint32_t, 10> pens{};
+
         for (auto& pen : pens)
         {
             pen = static_cast<uint32_t>(syscalls::handle_NtGdiCreatePen(this->context(), 0, 1, 0x030201));
             ASSERT_NE(0u, pen);
         }
+
         EXPECT_EQ((std::array<DWORD, 4>{10, 0, 10, 0}), counts());
 
         const auto first = this->create_top_level_window();
         const auto second = this->create_top_level_window();
+
         EXPECT_EQ((std::array<DWORD, 4>{10, 2, 10, 2}), counts());
 
         for (const auto pen : pens)
         {
             EXPECT_EQ(1u, syscalls::handle_NtGdiDeleteObjectApp(this->context(), pen));
         }
+
         EXPECT_TRUE(this->emu.process.windows.erase(first));
         EXPECT_TRUE(this->emu.process.windows.erase(second));
 
@@ -252,6 +327,7 @@ namespace sogen::test
 
         const auto destroyed = this->create_top_level_window();
         EXPECT_TRUE(this->emu.process.windows.erase(destroyed));
+
         for (const hwnd window : {hwnd{0}, hwnd{0x1234}, destroyed})
         {
             this->set_last_error(untouched_error);
@@ -260,7 +336,10 @@ namespace sogen::test
             EXPECT_EQ(untouched_value, this->affinity_value());
         }
 
-        EXPECT_EQ(FALSE, syscalls::handle_NtUserGetWindowDisplayAffinity(this->context(), top_level, {this->emu.memory, 0}));
+        EXPECT_EQ(
+            FALSE, syscalls::handle_NtUserGetWindowDisplayAffinity(this->context(), top_level, {this->emu.memory, 0})
+        );
+
         EXPECT_EQ(998u, this->last_error());
     }
 
@@ -273,9 +352,11 @@ namespace sogen::test
         {
             EXPECT_EQ(TRUE, syscalls::handle_NtUserShowOwnedPopups(this->context(), owner, show));
         }
+
         EXPECT_EQ(0u, this->emu.process.windows.get(hidden_popup)->style & WS_VISIBLE);
 
         const auto popup = this->create_top_level_window(owner, WS_POPUP | WS_VISIBLE);
+
         EXPECT_EQ(TRUE, syscalls::handle_NtUserShowOwnedPopups(this->context(), owner, TRUE));
         EXPECT_EQ(TRUE, syscalls::handle_NtUserShowOwnedPopups(this->context(), popup, FALSE));
         EXPECT_NE(0u, this->emu.process.windows.get(popup)->style & WS_VISIBLE);
@@ -342,6 +423,7 @@ namespace sogen::test
             this->emu.process.windows.get(window)->ex_style = ex_style;
 
             ASSERT_EQ(TRUE, this->title_bar_info(window, sizeof(EMU_TITLEBARINFO))) << std::hex << style;
+
             const auto info = this->read_title_bar_info();
             EXPECT_EQ(states, std::to_array(info.rgstate)) << std::hex << style << " " << ex_style;
         }
@@ -351,12 +433,14 @@ namespace sogen::test
     {
         const auto window = this->create_top_level_window(0, WS_POPUP);
         auto* win = this->emu.process.windows.get(window);
+
         win->x = 100;
         win->y = 100;
         win->width = 400;
         win->height = 300;
 
         ASSERT_EQ(TRUE, this->title_bar_info(window, sizeof(EMU_TITLEBARINFO)));
+
         const auto rect = this->read_title_bar_info().rcTitleBar;
         EXPECT_EQ(0, rect.left);
         EXPECT_EQ(0, rect.top);
@@ -364,27 +448,35 @@ namespace sogen::test
         EXPECT_EQ(0, rect.bottom);
     }
 
-    // The results were measured on Windows 11 with GetRegisteredRawInputDevices in a 64-bit process, whose calls go to the
-    // syscall unchanged.
+    // The results were measured on Windows 11 with GetRegisteredRawInputDevices in a 64-bit process, whose calls go to
+    // the syscall unchanged.
     TEST_F(UserQueryTest, RegisteredRawInputDevicesFollowTheWindowsSemantics)
     {
         constexpr uint32_t k_ridev_nolegacy = 0x30;
         constexpr uint64_t count_address_offset = 0x800;
         constexpr uint32_t device_size = sizeof(RAWINPUTDEVICE64);
         constexpr auto failed = static_cast<uint32_t>(-1);
+
         const auto window = this->create_top_level_window(0, k_overlapped_window);
         const uint64_t count_address = this->storage + count_address_offset;
 
         const auto registered = [&](const emulator_pointer devices, const uint32_t capacity, const uint32_t size) {
             this->emu.memory.write_memory(count_address, capacity);
             this->set_last_error(untouched_error);
+
             return syscalls::handle_NtUserGetRegisteredRawInputDevices(this->context(), devices, count_address, size);
         };
-        const auto count = [&] { return this->emu.memory.read_memory<uint32_t>(count_address); };
+
+        const auto count = [&] {
+            return this->emu.memory.read_memory<uint32_t>(count_address);
+        };
+
         const auto register_devices = [&](const std::vector<RAWINPUTDEVICE64>& devices) {
             this->emu.memory.write_memory(this->storage, devices.data(), devices.size() * sizeof(RAWINPUTDEVICE64));
-            return syscalls::handle_NtUserRegisterRawInputDevices(this->context(), this->storage, static_cast<uint32_t>(devices.size()),
-                                                                  device_size);
+
+            return syscalls::handle_NtUserRegisterRawInputDevices(
+                this->context(), this->storage, static_cast<uint32_t>(devices.size()), device_size
+            );
         };
 
         EXPECT_EQ(0u, registered(0, 5, device_size));
@@ -392,9 +484,14 @@ namespace sogen::test
         EXPECT_EQ(failed, registered(this->storage, 0, device_size));
         EXPECT_EQ(87u, this->last_error());
 
-        ASSERT_EQ(TRUE, register_devices({{.usUsagePage = 1, .usUsage = 6, .dwFlags = k_ridev_nolegacy, .hwndTarget = window},
-                                          {.usUsagePage = 1, .usUsage = 2, .dwFlags = 0, .hwndTarget = 0},
-                                          {.usUsagePage = 1, .usUsage = 5, .dwFlags = RIDEV_INPUTSINK, .hwndTarget = window}}));
+        ASSERT_EQ(
+            TRUE,
+            register_devices({
+                {.usUsagePage = 1, .usUsage = 6, .dwFlags = k_ridev_nolegacy, .hwndTarget = window},
+                {.usUsagePage = 1, .usUsage = 2, .dwFlags = 0, .hwndTarget = 0},
+                {.usUsagePage = 1, .usUsage = 5, .dwFlags = RIDEV_INPUTSINK, .hwndTarget = window},
+            })
+        );
 
         EXPECT_EQ(0u, registered(0, 0, device_size));
         EXPECT_EQ(3u, count());
@@ -407,11 +504,14 @@ namespace sogen::test
 
         const uint64_t untouched_device = 0xAAAAAAAAAAAAAAAAULL;
         this->emu.memory.write_memory(this->storage + (3 * device_size), untouched_device);
+
         ASSERT_EQ(3u, registered(this->storage, 8, device_size));
         EXPECT_EQ(8u, count());
+
         const auto device = [&](const uint32_t index) {
             return this->emu.memory.read_memory<RAWINPUTDEVICE64>(this->storage + (index * device_size));
         };
+
         EXPECT_EQ(2, device(0).usUsage);
         EXPECT_EQ(0u, device(0).dwFlags);
         EXPECT_EQ(0u, device(0).hwndTarget);
@@ -422,8 +522,14 @@ namespace sogen::test
         EXPECT_EQ(k_ridev_nolegacy, device(2).dwFlags);
         EXPECT_EQ(untouched_device, this->emu.memory.read_memory<uint64_t>(this->storage + (3 * device_size)));
 
-        ASSERT_EQ(TRUE, register_devices({{.usUsagePage = 1, .usUsage = 2, .dwFlags = RIDEV_INPUTSINK, .hwndTarget = window},
-                                          {.usUsagePage = 1, .usUsage = 6, .dwFlags = RIDEV_REMOVE, .hwndTarget = 0}}));
+        ASSERT_EQ(
+            TRUE,
+            register_devices({
+                {.usUsagePage = 1, .usUsage = 2, .dwFlags = RIDEV_INPUTSINK, .hwndTarget = window},
+                {.usUsagePage = 1, .usUsage = 6, .dwFlags = RIDEV_REMOVE, .hwndTarget = 0},
+            })
+        );
+
         ASSERT_EQ(2u, registered(this->storage, 8, device_size));
         EXPECT_EQ(2, device(0).usUsage);
         EXPECT_EQ(static_cast<uint32_t>(RIDEV_INPUTSINK), device(0).dwFlags);
@@ -431,27 +537,38 @@ namespace sogen::test
         EXPECT_EQ(5, device(1).usUsage);
     }
 
-    // Measured on Windows 11 like the test above: the count only has to be writable when it is written, which a successful call
-    // does not do, and the whole buffer the count names must be writable before anything is written into it.
+    // Measured on Windows 11 like the test above: the count only has to be writable when it is written, which a
+    // successful call does not do, and the whole buffer the count names must be writable before anything is written
+    // into it.
     TEST_F(UserQueryTest, RegisteredRawInputDevicesNeedWritableOutput)
     {
         constexpr uint32_t device_size = sizeof(RAWINPUTDEVICE64);
         constexpr auto failed = static_cast<uint32_t>(-1);
         constexpr DWORD error_noaccess = 998;
 
-        const std::array registrations{RAWINPUTDEVICE64{.usUsagePage = 1, .usUsage = 2, .dwFlags = 0, .hwndTarget = 0},
-                                       RAWINPUTDEVICE64{.usUsagePage = 1, .usUsage = 6, .dwFlags = 0, .hwndTarget = 0}};
+        const std::array registrations{
+            RAWINPUTDEVICE64{.usUsagePage = 1, .usUsage = 2, .dwFlags = 0, .hwndTarget = 0},
+            RAWINPUTDEVICE64{.usUsagePage = 1, .usUsage = 6, .dwFlags = 0, .hwndTarget = 0},
+        };
+
         this->emu.memory.write_memory(this->storage, registrations.data(), sizeof(registrations));
         ASSERT_EQ(TRUE, syscalls::handle_NtUserRegisterRawInputDevices(this->context(), this->storage, 2, device_size));
 
         const auto writable = this->emu.memory.allocate_memory(0x1000, memory_permission::read_write);
         const auto read_only = this->emu.memory.allocate_memory(0x1000, memory_permission::read);
-        const auto registered = [&](const emulator_pointer devices, const emulator_pointer count, const uint32_t capacity) {
+
+        const auto registered = [&](const emulator_pointer devices,
+                                    const emulator_pointer count,
+                                    const uint32_t capacity) {
             this->emu.memory.write_memory(count, capacity);
             this->set_last_error(untouched_error);
+
             return syscalls::handle_NtUserGetRegisteredRawInputDevices(this->context(), devices, count, device_size);
         };
-        const auto count_at = [&](const emulator_pointer count) { return this->emu.memory.read_memory<uint32_t>(count); };
+
+        const auto count_at = [&](const emulator_pointer count) {
+            return this->emu.memory.read_memory<uint32_t>(count);
+        };
 
         EXPECT_EQ(failed, registered(0, read_only, 0));
         EXPECT_EQ(error_noaccess, this->last_error());
@@ -465,6 +582,7 @@ namespace sogen::test
         EXPECT_EQ(8u, count_at(read_only));
 
         const auto count = this->storage + 0x800;
+
         for (const uint32_t capacity : {1u, 8u})
         {
             EXPECT_EQ(failed, registered(read_only, count, capacity));
@@ -474,8 +592,10 @@ namespace sogen::test
 
         const auto pages = this->emu.memory.allocate_memory(0x2000, memory_permission::read_write);
         ASSERT_TRUE(this->emu.memory.protect_memory(pages + 0x1000, 0x1000, memory_permission::read));
+
         const auto ending_before_read_only = pages + 0x1000 - (2 * device_size);
         const std::array<uint8_t, 2 * device_size> untouched{};
+
         this->emu.memory.write_memory(ending_before_read_only, untouched.data(), untouched.size());
         EXPECT_EQ(failed, registered(ending_before_read_only, count, 8));
         EXPECT_EQ(error_noaccess, this->last_error());
@@ -510,13 +630,16 @@ namespace sogen::test
     TEST_F(UserQueryTest, KeyChangeOutdatesTheKeyCacheUntilTheNextKeyStateQuery)
     {
         (void)this->key_state('A');
+
         const auto stamped = this->client_key_cache().first;
 
         this->emu.process.key_state[VK_CONTROL] = 0x80;
         this->emu.process.key_state_changed();
+
         EXPECT_NE(stamped, this->key_state_generation());
 
         (void)this->key_state('A');
+
         const auto [generation, states] = this->client_key_cache();
         EXPECT_EQ(this->key_state_generation(), generation);
         EXPECT_EQ(0x04, states[VK_CONTROL >> 2]); // VK_CONTROL's down bit
@@ -528,18 +651,21 @@ namespace sogen::test
     {
         // Nothing to receive the input: no foreground window and no visible top-level one, the desktop window included.
         this->emu.process.foreground_window = 0;
+
         for (auto& [index, window] : this->emu.process.windows)
         {
             window.style &= ~static_cast<uint32_t>(WS_VISIBLE);
         }
 
         (void)this->key_state('A');
+
         const auto stamped = this->client_key_cache().first;
 
         // INPUT{INPUT_KEYBOARD, KEYBDINPUT{wVk = VK_SHIFT}}, 40 bytes on x64.
         this->emu.memory.set_memory(this->storage, 0, 40);
         this->emu.memory.write_memory(this->storage, uint32_t{1});
         this->emu.memory.write_memory(this->storage + 8, uint16_t{VK_SHIFT});
+
         ASSERT_EQ(1u, syscalls::handle_NtUserSendInput(this->context(), 1, this->storage, 40));
         EXPECT_NE(stamped, this->key_state_generation());
 
@@ -553,6 +679,7 @@ namespace sogen::test
     {
         this->emu.process.key_state[VK_LBUTTON] = 0x80;
         (void)this->key_state('A');
+
         const auto [stamped, states] = this->client_key_cache();
         ASSERT_EQ(0x04, states[VK_LBUTTON >> 2]); // VK_LBUTTON's down bit
 
@@ -572,29 +699,36 @@ namespace sogen::test
     {
         const auto window = this->create_top_level_window();
         this->emu.deliver_raw_input({.dx = -3, .dy = 7}, window);
+
         const auto first = this->peek_raw_input();
         ASSERT_TRUE(first);
 
         this->emu.deliver_raw_input({.dx = 11}, window);
+
         const auto next = this->peek_raw_input(PM_NOREMOVE);
         ASSERT_TRUE(next);
         ASSERT_NE(first->lParam, next->lParam);
         EXPECT_EQ(0u, this->read_raw_input(next->lParam, RID_INPUT, 0));
 
         const auto data = this->storage + 0x40;
+
         constexpr uint32_t header_size = sizeof(RAWINPUTHEADER64);
         constexpr uint32_t total_size = header_size + sizeof(RAWMOUSE32);
         constexpr uint32_t capacity = 64;
+
         this->raw_input_size().write(capacity);
         EXPECT_EQ(header_size, this->read_raw_input(first->lParam, RID_HEADER, data));
+
         for (int read = 0; read < 2; ++read)
         {
             ASSERT_EQ(total_size, this->read_raw_input(first->lParam, RID_INPUT, data));
+
             const auto mouse = this->emu.memory.read_memory<RAWMOUSE32>(data + header_size);
             EXPECT_EQ(-3, mouse.lLastX);
             EXPECT_EQ(7, mouse.lLastY);
             EXPECT_EQ(capacity, this->raw_input_size().read());
         }
+
         EXPECT_EQ(untouched_error, this->last_error());
 
         const auto removed = this->peek_raw_input();
@@ -605,7 +739,10 @@ namespace sogen::test
         EXPECT_EQ(total_size, this->read_raw_input(removed->lParam, RID_INPUT, data));
         EXPECT_EQ(11, this->emu.memory.read_memory<RAWMOUSE32>(data + header_size).lLastX);
 
-        this->emu.vcpu(0).active_thread->post_message(this->emu, {.window = window, .message = k_wm_app, .wParam = 0, .lParam = 0});
+        this->emu.vcpu(0).active_thread->post_message(
+            this->emu, {.window = window, .message = k_wm_app, .wParam = 0, .lParam = 0}
+        );
+
         const emulator_object<msg> ordinary{this->emu.memory, this->storage + 0x100};
         ASSERT_TRUE(syscalls::handle_NtUserPeekMessage(this->context(), ordinary, 0, k_wm_app, k_wm_app, PM_NOREMOVE));
         EXPECT_EQ(total_size, this->read_raw_input(removed->lParam, RID_INPUT, data));
@@ -618,13 +755,24 @@ namespace sogen::test
     {
         const auto window = this->create_top_level_window(0, WS_VISIBLE);
         this->emu.deliver_raw_input({}, window);
+
         const auto input = this->peek_raw_input();
         ASSERT_TRUE(input);
+
         this->emu.process.windows.get(window)->update_pending = true;
+
         const emulator_object<msg> message{this->emu.memory, this->storage + 0x100};
-        ASSERT_TRUE(syscalls::handle_NtUserPeekMessage(this->context(), message, window, WM_PAINT, WM_PAINT, PM_NOREMOVE));
+
+        ASSERT_TRUE(
+            syscalls::handle_NtUserPeekMessage(this->context(), message, window, WM_PAINT, WM_PAINT, PM_NOREMOVE)
+        );
+
         EXPECT_EQ(0u, this->read_raw_input(input->lParam, RID_INPUT, 0));
-        ASSERT_TRUE(syscalls::handle_NtUserPeekMessage(this->context(), message, window, WM_PAINT, WM_PAINT, PM_REMOVE));
+
+        ASSERT_TRUE(
+            syscalls::handle_NtUserPeekMessage(this->context(), message, window, WM_PAINT, WM_PAINT, PM_REMOVE)
+        );
+
         EXPECT_EQ(UINT32_MAX, this->read_raw_input(input->lParam, RID_INPUT, 0));
     }
 
@@ -632,14 +780,18 @@ namespace sogen::test
     {
         const auto window = this->create_top_level_window();
         this->emu.deliver_raw_input({}, window);
+
         const auto input = this->peek_raw_input();
         ASSERT_TRUE(input);
+
         auto& thread = *this->emu.vcpu(0).active_thread;
         const emulator_object<msg> message{this->emu.memory, this->storage + 0x100};
+
         thread.post_message(this->emu, {.window = 0, .message = WM_QUIT, .wParam = 0, .lParam = 0});
         EXPECT_FALSE(syscalls::handle_NtUserGetMessage(this->context(), message, 0, 0, 0));
         EXPECT_EQ(static_cast<UINT>(WM_QUIT), message.read().message);
         EXPECT_EQ(0u, this->read_raw_input(input->lParam, RID_INPUT, 0));
+
         thread.post_message(this->emu, {.window = 0, .message = WM_QUIT, .wParam = 0, .lParam = 0});
         ASSERT_TRUE(syscalls::handle_NtUserPeekMessage(this->context(), message, 0, 0, 0, PM_REMOVE));
         EXPECT_EQ(static_cast<UINT>(WM_QUIT), message.read().message);
@@ -649,15 +801,19 @@ namespace sogen::test
     TEST_F(UserQueryTest, RawInputReportsRequiredSizeWithoutWritingAShortBuffer)
     {
         this->emu.deliver_raw_input({.keyboard = true, .scan_code = 6}, this->create_top_level_window());
+
         const auto input = this->peek_raw_input();
         ASSERT_TRUE(input);
+
         const auto data = this->storage + 0x40;
         constexpr uint32_t total_size = sizeof(RAWINPUTHEADER64) + sizeof(RAWKEYBOARD32);
+
         const std::array<uint8_t, total_size> original{0xAA};
         this->emu.memory.write_memory(data, original);
 
         EXPECT_EQ(0u, this->read_raw_input(input->lParam, RID_INPUT, 0));
         EXPECT_EQ(total_size, this->raw_input_size().read());
+
         this->raw_input_size().write(total_size - 1);
         EXPECT_EQ(UINT32_MAX, this->read_raw_input(input->lParam, RID_INPUT, data));
         EXPECT_EQ(122u, this->last_error());
@@ -670,21 +826,26 @@ namespace sogen::test
     TEST_F(UserQueryTest, RawInputRejectsUnknownCommandsAndWrongHeaderSizes)
     {
         this->emu.deliver_raw_input({}, this->create_top_level_window());
+
         const auto input = this->peek_raw_input();
         ASSERT_TRUE(input);
+
         this->raw_input_size().write(untouched_value);
 
         EXPECT_EQ(UINT32_MAX, this->read_raw_input(input->lParam, 0, 0));
         EXPECT_EQ(87u, this->last_error());
+
         for (const uint32_t size : {0u, 16u, 17u, 23u, 25u, 32u})
         {
             this->set_last_error(untouched_error);
             EXPECT_EQ(UINT32_MAX, this->read_raw_input(input->lParam, RID_INPUT, 0, size));
             EXPECT_EQ(87u, this->last_error());
         }
+
         EXPECT_EQ(untouched_value, this->raw_input_size().read());
 
         this->emu.process.is_wow64_process = true;
+
         for (const uint32_t size : {16u, 24u})
         {
             this->set_last_error(untouched_error);
@@ -698,6 +859,7 @@ namespace sogen::test
     {
         const auto window = this->create_top_level_window();
         this->emu.deliver_raw_input({}, window);
+
         const auto pending = this->peek_raw_input(PM_NOREMOVE);
         ASSERT_TRUE(pending);
         ASSERT_EQ(0u, this->read_raw_input(pending->lParam, RID_INPUT, 0));
@@ -712,18 +874,24 @@ namespace sogen::test
     {
         const auto window = this->create_top_level_window();
         this->emu.deliver_raw_input({}, window);
+
         const auto current = this->peek_raw_input();
         ASSERT_TRUE(current);
 
         constexpr int burst_size = 1024;
+
         for (int i = 0; i < burst_size; ++i)
         {
             this->emu.deliver_raw_input({.dx = i}, window);
         }
+
         EXPECT_EQ(0u, this->read_raw_input(current->lParam, RID_INPUT, 0));
+
         const auto data = this->storage + 0x40;
         constexpr uint32_t packet_size = sizeof(RAWINPUTHEADER64) + sizeof(RAWMOUSE32);
+
         this->raw_input_size().write(packet_size);
+
         for (int i = 0; i < burst_size; ++i)
         {
             const auto input = this->peek_raw_input();
@@ -731,6 +899,7 @@ namespace sogen::test
             ASSERT_EQ(packet_size, this->read_raw_input(input->lParam, RID_INPUT, data));
             EXPECT_EQ(i, this->emu.memory.read_memory<RAWMOUSE32>(data + sizeof(RAWINPUTHEADER64)).lLastX);
         }
+
         EXPECT_FALSE(this->peek_raw_input());
     }
 }

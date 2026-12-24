@@ -19,6 +19,7 @@ namespace sogen
             struct signal_data
             {
                 std::atomic_bool installed{false};
+
                 std::function<void()> handler{};
             };
 
@@ -59,6 +60,7 @@ namespace sogen
             auto& data = get_signal_data();
 
             bool value{false};
+
             if (!data.installed.compare_exchange_strong(value, true))
             {
                 throw std::runtime_error("Global signal handler already installed");

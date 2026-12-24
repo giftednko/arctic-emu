@@ -16,11 +16,14 @@ class SteamInstallSource implements InstallSource {
   @override
   Future<Map<String, Object>> links(String productId, Map<String, Object?> plan) async {
     final keys = <String, String>{};
+
     for (final MapEntry(key: depot, value: app) in _plannedDepots(plan, int.parse(productId)).entries) {
       final key = await _client.depotKey(app, depot);
+
       if (key == null) {
         throw const SteamException('Steam no longer hands out a part of this game. Please download it again.');
       }
+
       keys['$depot'] = key.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
     }
 

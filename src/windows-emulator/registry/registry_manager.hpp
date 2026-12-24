@@ -7,11 +7,11 @@
 #include "../handles.hpp"
 
 #ifndef OS_WINDOWS
-#define REG_NONE (0ul) // No value type
-#define REG_SZ   (1ul) // Unicode nul terminated string
-#define REG_EXPAND_SZ \
-    (2ul)                                    // Unicode nul terminated string
-                                             // (with environment variable references)
+#define REG_NONE                       (0ul) // No value type
+#define REG_SZ                         (1ul) // Unicode nul terminated string
+#define REG_EXPAND_SZ                  (2ul) // Unicode nul terminated string
+
+// (with environment variable references)
 #define REG_BINARY                     (3ul) // Free form binary
 #define REG_DWORD                      (4ul) // 32-bit number
 #define REG_DWORD_LITTLE_ENDIAN        (4ul) // 32-bit number (same as REG_DWORD)
@@ -59,6 +59,7 @@ namespace sogen
             {
                 throw std::runtime_error("Captured registry access handle serialization is unsupported");
             }
+
             buffer.write(this->hive);
             buffer.write(this->path);
             buffer.write(this->generation);
@@ -70,6 +71,7 @@ namespace sogen
         {
             this->granted_access.reset();
             this->lifetime.reset();
+
             buffer.read(this->hive);
             buffer.read(this->path);
             buffer.read(this->generation);
@@ -81,6 +83,7 @@ namespace sogen
         {
             auto key_name = this->hive.get().u16string() + u"\\" + this->path.get().u16string();
             std::ranges::replace(key_name, u'/', u'\\');
+
             return key_name;
         }
     };
@@ -104,12 +107,14 @@ namespace sogen
         std::optional<DWORD> as_dword() const
         {
             DWORD value{};
+
             if (!is_dword() || data.size() < sizeof(value))
             {
                 return std::nullopt;
             }
 
             memcpy(&value, data.data(), sizeof(value));
+
             return value;
         }
 
@@ -123,6 +128,7 @@ namespace sogen
             const auto* data_ptr = reinterpret_cast<const char16_t*>(data.data());
             const auto char_count = data.size() / sizeof(char16_t);
             const auto count = char_count > 0 && data_ptr[char_count - 1] == u'\0' ? char_count - 1 : char_count;
+
             return std::u16string(data_ptr, count);
         }
     };
@@ -188,6 +194,7 @@ namespace sogen
         ~registry_manager();
 
         registry_manager(registry_manager&&) noexcept;
+
         registry_manager& operator=(registry_manager&&) noexcept;
 
         registry_manager(const registry_manager&) = delete;
@@ -201,23 +208,44 @@ namespace sogen
         bool can_create_key(const std::filesystem::path& key) const;
         std::optional<registry_key> create_key(const std::filesystem::path& key);
         void delete_key(const registry_key& key);
-        // Removes a key with everything under it, in one step: neither the key nor anything below it is read from the hive
-        // file from then on. A key of that name that is made afterwards has only what is put into it.
+
+        // Removes a key with everything under it, in one step: neither the key nor anything below it is read from the
+        // hive file from then on. A key of that name that is made afterwards has only what is put into it.
         void discard_key(const registry_key& key);
-        registry_key create_profile_key(const std::filesystem::path& key, registry_key_security security, uint64_t timestamp);
+
+        registry_key create_profile_key(
+            const std::filesystem::path& key,
+            registry_key_security security,
+            uint64_t timestamp
+        );
+
         std::optional<registry_value> get_value(const registry_key& key, std::string_view name);
         std::optional<registry_value> get_value(const registry_key& key, size_t index);
         size_t get_value_count(const registry_key& key);
+
         using value_visitor = std::function<bool(const registry_value&)>;
+
         void for_each_value(const registry_key& key, const value_visitor& visit);
         void set_value(const registry_key& key, std::string name, uint32_t type, std::span<const std::byte> data);
         bool delete_value(const registry_key& key, std::string_view name);
-        void set_profile_value(const registry_key& key, std::string name, uint32_t type, std::span<const std::byte> data,
-                               uint64_t timestamp);
+
+        void set_profile_value(
+            const registry_key& key,
+            std::string name,
+            uint32_t type,
+            std::span<const std::byte> data,
+            uint64_t timestamp
+        );
 
         std::optional<std::string_view> get_sub_key_name(const registry_key& key, size_t index);
         size_t get_sub_key_count(const registry_key& key);
-        const std::vector<uint8_t>* get_sub_key_information(const registry_key& key, size_t index, size_t information_class) const;
+
+        const std::vector<uint8_t>* get_sub_key_information(
+            const registry_key& key,
+            size_t index,
+            size_t information_class
+        ) const;
+
         const std::vector<uint8_t>& get_cached_key_information(const registry_key& key) const;
         const std::vector<uint8_t>& get_key_name_information(const registry_key& key) const;
 
@@ -273,22 +301,36 @@ namespace sogen
         std::optional<registry_profile> profile_{};
         std::map<utils::path_key, registry_profile_key> profile_keys_{};
         std::map<utils::path_key, std::shared_ptr<registry_key_lifetime>> profile_lifetimes_{};
+
         const registry_profile_key& observed_key(const registry_key& key) const;
+
         std::filesystem::path hive_path_{};
         hive_map hives_{};
         std::map<utils::path_key, utils::path_key> path_mapping_{};
         std::map<utils::path_key, overlay_bucket> overlay_values_{};
         std::map<utils::path_key, uint64_t> key_generations_{};
+
         // The full paths of the keys whose part of the hive is discarded (discard_key).
         std::set<std::filesystem::path::string_type> discarded_keys_{};
 
         bool is_discarded(const registry_key& key) const;
 
-        static bool walk_values(const overlay_bucket* bucket, const std::optional<exposed_hive_key>& backing_key, bool skip_hive_values,
-                                const value_visitor& visit);
+        static bool walk_values(
+            const overlay_bucket* bucket,
+            const std::optional<exposed_hive_key>& backing_key,
+            bool skip_hive_values,
+            const value_visitor& visit
+        );
+
         utils::path_key normalize_path(utils::path_key path) const;
-        std::optional<utils::path_key> get_unmapped_sub_key_path(const registry_key& parent, std::u16string_view relative_path) const;
+
+        std::optional<utils::path_key> get_unmapped_sub_key_path(
+            const registry_key& parent,
+            std::u16string_view relative_path
+        ) const;
+
         static const utils::path_key& get_full_key_path(const registry_key& key);
+
         uint64_t get_generation(const utils::path_key& full_path) const;
         bool is_deleted_hive_key(const utils::path_key& full_path) const;
         std::optional<exposed_hive_key> get_original_hive_key(const registry_key& key);

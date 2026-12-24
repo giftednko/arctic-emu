@@ -44,12 +44,14 @@ namespace sogen
             EM_ASYNC_JS(int, sogen_http_bridge_fetch,
                         (const char* url, const char* method, const char* headers_json, const char* body, int body_length), {
                 Module.sogenHttpBridgeResult = null;
+
                 try {
                     const requestUrl = UTF8ToString(Number(url));
                     const requestMethod = UTF8ToString(Number(method));
                     const requestHeaders = JSON.parse(UTF8ToString(Number(headers_json)));
 
                     const init = { method: requestMethod, headers: requestHeaders };
+
                     if (body_length > 0) {
                         const bodyPtr = Number(body);
                         init.body = HEAPU8.slice(bodyPtr, bodyPtr + body_length);
@@ -60,20 +62,25 @@ namespace sogen
                     const headRequest = requestMethod.toUpperCase() === "HEAD";
 
                     let head = "HTTP/1.1 " + response.status + " " + (response.statusText || "") + "\r\n";
+
                     response.headers.forEach(function (value, name) {
                         // fetch() removes transfer framing and decodes response bodies.
                         const lower = name.toLowerCase();
                         const controlled = ["transfer-encoding", "connection", "keep-alive"];
+
                         if (!headRequest) {
                             controlled.push("content-encoding", "content-length");
                         }
+
                         if (controlled.indexOf(lower) < 0) {
                             head += name + ": " + value + "\r\n";
                         }
                     });
+
                     if (!headRequest) {
                         head += "Content-Length: " + payload.length + "\r\n";
                     }
+
                     head += "Connection: close\r\n\r\n";
 
                     const headBytes = new TextEncoder().encode(head);
@@ -82,6 +89,7 @@ namespace sogen
                     result.set(payload, headBytes.length);
 
                     Module.sogenHttpBridgeResult = result;
+
                     return result.length;
                 } catch (error) {
                     console.error("sogen http bridge:", error);
@@ -92,16 +100,20 @@ namespace sogen
             EM_JS(void, sogen_http_bridge_take, (char* destination, int length), {
                 const result = Module.sogenHttpBridgeResult;
                 Module.sogenHttpBridgeResult = null;
+
                 if (result && length > 0) {
                     HEAPU8.set(result.subarray(0, length), Number(destination));
                 }
             });
+
             // clang-format on
 
             std::string to_lower(std::string value)
             {
-                std::transform(value.begin(), value.end(), value.begin(),
-                               [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                std::transform(value.begin(), value.end(), value.begin(), [](const unsigned char c) {
+                    return static_cast<char>(std::tolower(c));
+                });
+
                 return value;
             }
 
@@ -109,6 +121,7 @@ namespace sogen
             {
                 std::string result{};
                 result.reserve(value.size() + 2);
+
                 for (const auto c : value)
                 {
                     switch (c)
@@ -116,9 +129,11 @@ namespace sogen
                     case '"':
                         result += "\\\"";
                         break;
+
                     case '\\':
                         result += "\\\\";
                         break;
+
                     default:
                         if (static_cast<unsigned char>(c) < 0x20)
                         {
@@ -130,9 +145,11 @@ namespace sogen
                         {
                             result.push_back(c);
                         }
+
                         break;
                     }
                 }
+
                 return result;
             }
 
@@ -151,6 +168,7 @@ namespace sogen
             bool parse_request(const std::string& buffer, parsed_request& out)
             {
                 const auto header_end = buffer.find("\r\n\r\n");
+
                 if (header_end == std::string::npos)
                 {
                     return false;
@@ -160,11 +178,14 @@ namespace sogen
                 const auto request_line = buffer.substr(0, request_line_end);
 
                 const auto first_space = request_line.find(' ');
+
                 if (first_space == std::string::npos)
                 {
                     return false;
                 }
+
                 const auto second_space = request_line.find(' ', first_space + 1);
+
                 if (second_space == std::string::npos)
                 {
                     return false;
@@ -178,13 +199,16 @@ namespace sogen
                 size_t content_length = 0;
 
                 auto cursor = request_line_end + 2;
+
                 while (cursor < header_end)
                 {
                     const auto line_end = buffer.find("\r\n", cursor);
                     const auto line = buffer.substr(cursor, line_end - cursor);
+
                     cursor = line_end + 2;
 
                     const auto colon = line.find(':');
+
                     if (colon == std::string::npos)
                     {
                         continue;
@@ -192,12 +216,14 @@ namespace sogen
 
                     auto name = line.substr(0, colon);
                     auto value = line.substr(colon + 1);
+
                     while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
                     {
                         value.erase(value.begin());
                     }
 
                     const auto lower_name = to_lower(name);
+
                     if (lower_name == "content-length")
                     {
                         content_length = static_cast<size_t>(std::strtoull(value.c_str(), nullptr, 10));
@@ -209,9 +235,9 @@ namespace sogen
                     }
 
                     // fetch() sets these itself, and refuses some of them outright.
-                    if (lower_name == "host" || lower_name == "connection" || lower_name == "content-length" ||
-                        lower_name == "transfer-encoding" || lower_name == "upgrade" || lower_name == "keep-alive" ||
-                        lower_name == "proxy-connection")
+                    if (lower_name == "host" || lower_name == "connection" || lower_name == "content-length"
+                        || lower_name == "transfer-encoding" || lower_name == "upgrade" || lower_name == "keep-alive"
+                        || lower_name == "proxy-connection")
                     {
                         continue;
                     }
@@ -220,6 +246,7 @@ namespace sogen
                     {
                         headers_json += ",";
                     }
+
                     first_header = false;
                     headers_json += "\"" + json_escape(name) + "\":\"" + json_escape(value) + "\"";
                 }
@@ -260,8 +287,10 @@ namespace sogen
                 {
                     constexpr auto read_mask = static_cast<int16_t>(POLLIN | POLLRDNORM | POLLRDBAND);
                     constexpr auto write_mask = static_cast<int16_t>(POLLOUT | POLLWRNORM);
+
                     const auto readable = this->dispatched_ ? events & read_mask : 0;
                     const auto writable = this->connected_ ? events & write_mask : 0;
+
                     return static_cast<int16_t>(readable | writable);
                 }
 
@@ -296,6 +325,7 @@ namespace sogen
                     this->peer_ = addr;
                     this->connected_ = true;
                     this->last_error_ = 0;
+
                     return true;
                 }
 
@@ -321,6 +351,7 @@ namespace sogen
 
                     this->request_.append(reinterpret_cast<const char*>(data.data()), data.size());
                     this->try_dispatch();
+
                     return static_cast<sent_size>(data.size());
                 }
 
@@ -331,6 +362,7 @@ namespace sogen
                         this->peer_ = destination;
                         this->connected_ = true;
                     }
+
                     return this->send(data);
                 }
 
@@ -345,6 +377,7 @@ namespace sogen
                     }
 
                     const auto remaining = this->response_.size() - this->response_offset_;
+
                     if (remaining == 0)
                     {
                         return 0;
@@ -353,6 +386,7 @@ namespace sogen
                     const auto count = std::min(remaining, data.size());
                     std::memcpy(data.data(), this->response_.data() + this->response_offset_, count);
                     this->response_offset_ += count;
+
                     return static_cast<sent_size>(count);
                 }
 
@@ -371,6 +405,7 @@ namespace sogen
                     }
 
                     parsed_request request{};
+
                     if (!parse_request(this->request_, request))
                     {
                         return;
@@ -381,8 +416,13 @@ namespace sogen
 
                     const auto* body = this->request_.data() + request.body_offset;
 
-                    const auto length = sogen_http_bridge_fetch(url.c_str(), request.method.c_str(), request.headers_json.c_str(), body,
-                                                                static_cast<int>(request.body_length));
+                    const auto length = sogen_http_bridge_fetch(
+                        url.c_str(),
+                        request.method.c_str(),
+                        request.headers_json.c_str(),
+                        body,
+                        static_cast<int>(request.body_length)
+                    );
 
                     this->dispatched_ = true;
 
@@ -426,9 +466,11 @@ namespace sogen
                 int poll_sockets(const std::span<poll_entry> entries) override
                 {
                     int ready = 0;
+
                     for (auto& entry : entries)
                     {
                         entry.revents = 0;
+
                         if (const auto* socket = dynamic_cast<http_bridge_socket*>(entry.s))
                         {
                             entry.revents = socket->poll_events(entry.events);
@@ -439,6 +481,7 @@ namespace sogen
                             ready += this->fallback_->poll_sockets(std::span{&entry, 1});
                         }
                     }
+
                     return ready;
                 }
 

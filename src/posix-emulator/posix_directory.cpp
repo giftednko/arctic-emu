@@ -38,6 +38,7 @@ namespace sogen
         {
             const auto status = posix_stat_host_path(path, false);
             const auto* file_status = std::get_if<posix_file_status>(&status);
+
             return file_status ? file_status->inode : 0;
         }
 
@@ -46,9 +47,11 @@ namespace sogen
             std::vector<posix_directory_entry> entries{};
 
             std::error_code ec{};
+
             for (const auto& entry : std::filesystem::directory_iterator(directory, ec))
             {
                 std::error_code type_error{};
+
                 entries.push_back({
                     .inode = host_inode(entry.path()),
                     .type = directory_entry_type(entry.symlink_status(type_error).type()),
@@ -59,10 +62,15 @@ namespace sogen
             std::ranges::sort(entries, {}, &posix_directory_entry::name);
 
             const auto parent = directory.has_parent_path() ? directory.parent_path() : directory;
-            entries.insert(entries.begin(), {
-                                                {.inode = host_inode(directory), .type = POSIX_DT_DIR, .name = "."},
-                                                {.inode = host_inode(parent), .type = POSIX_DT_DIR, .name = ".."},
-                                            });
+
+            entries.insert(
+                entries.begin(),
+                {
+                    {.inode = host_inode(directory), .type = POSIX_DT_DIR, .name = "."},
+                    {.inode = host_inode(parent), .type = POSIX_DT_DIR, .name = ".."},
+                }
+            );
+
             return entries;
         }
     }
@@ -78,16 +86,21 @@ namespace sogen
         return *directory.directory_listing;
     }
 
-    std::variant<posix_directory_records, posix_errno> posix_read_directory(posix_fd& directory, const uint64_t buffer_size,
-                                                                            const posix_directory_record_encoder& encode)
+    std::variant<posix_directory_records, posix_errno> posix_read_directory(
+        posix_fd& directory,
+        const uint64_t buffer_size,
+        const posix_directory_record_encoder& encode
+    )
     {
         const auto& entries = posix_directory_listing(directory);
 
         posix_directory_records records{};
         auto position = directory.directory_position;
+
         for (; position < entries.size(); ++position)
         {
             const auto record = encode(entries.at(static_cast<size_t>(position)), position + 1);
+
             if (records.data.size() + record.size() > buffer_size)
             {
                 break;
@@ -103,6 +116,7 @@ namespace sogen
 
         records.end_position = position;
         records.reached_end = position >= entries.size();
+
         return records;
     }
 }

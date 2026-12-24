@@ -10,6 +10,7 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
+
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
             expect_all_passed(run_image("efi-test-processor.efi", false, {}, processor), 6);
@@ -22,6 +23,7 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
+
         expect_all_passed(run_image("efi-test-instructions.efi", false, {}, x86_processor::intel), 16);
         expect_all_passed(run_image("efi-test-instructions.efi", false, {}, x86_processor::amd), 13);
     }
@@ -32,6 +34,7 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
+
         for (const auto processor : {x86_processor::intel, x86_processor::amd})
         {
             expect_all_passed(run_image("efi-test-own-code.efi", false, {}, processor), 2);

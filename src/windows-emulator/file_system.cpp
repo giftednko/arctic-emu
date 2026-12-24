@@ -23,6 +23,7 @@ namespace sogen
             }
 
             const auto root_stat = provider.stat({});
+
             return !root_stat || is_directory(*root_stat);
         }
 
@@ -33,6 +34,7 @@ namespace sogen
             while (true)
             {
                 const auto bytes_read = source.read(buffer);
+
                 if (bytes_read == 0)
                 {
                     break;
@@ -47,8 +49,11 @@ namespace sogen
             return destination.flush() ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
         }
 
-        void validate_root_layer(const std::filesystem::path& root, const filesystem_mode root_mode,
-                                 const std::filesystem::path& root_layer)
+        void validate_root_layer(
+            const std::filesystem::path& root,
+            const filesystem_mode root_mode,
+            const std::filesystem::path& root_layer
+        )
         {
             if (root_mode != filesystem_mode::copy_on_write)
             {
@@ -66,20 +71,30 @@ namespace sogen
             }
         }
 
-        std::unique_ptr<mount_provider> create_drive_provider(const std::filesystem::path& drive_root, const filesystem_mode root_mode,
-                                                              const std::filesystem::path& drive_layer)
+        std::unique_ptr<mount_provider> create_drive_provider(
+            const std::filesystem::path& drive_root,
+            const filesystem_mode root_mode,
+            const std::filesystem::path& drive_layer
+        )
         {
             auto provider = std::make_unique<host_directory_provider>(drive_root);
+
             if (root_mode != filesystem_mode::copy_on_write)
             {
                 return provider;
             }
 
-            return std::make_unique<layered_provider>(std::move(provider), drive_layer / "upper", drive_layer / "state");
+            return std::make_unique<layered_provider>(
+                std::move(provider), drive_layer / "upper", drive_layer / "state"
+            );
         }
     }
 
-    file_system::file_system(const std::filesystem::path& root, const filesystem_mode root_mode, const std::filesystem::path& root_layer)
+    file_system::file_system(
+        const std::filesystem::path& root,
+        const filesystem_mode root_mode,
+        const std::filesystem::path& root_layer
+    )
     {
         validate_root_layer(root, root_mode, root_layer);
 
@@ -89,30 +104,38 @@ namespace sogen
             this->host_passthrough_ = true;
 
             const auto drive_bits = GetLogicalDrives();
+
             for (char drive = 'a'; drive <= 'z'; ++drive)
             {
                 if (drive_bits & (1 << (drive - 'a')))
                 {
                     const std::array<char, 4> drive_root{drive, ':', '\\', '\0'};
-                    this->mount(windows_path{drive, {}}, std::make_unique<host_directory_provider>(drive_root.data()), root_mode);
+
+                    this->mount(
+                        windows_path{drive, {}}, std::make_unique<host_directory_provider>(drive_root.data()), root_mode
+                    );
                 }
             }
 #endif
+
             return;
         }
 
         const auto canonical_root = canonical(root);
 
         std::error_code ec{};
+
         for (const auto& entry : std::filesystem::directory_iterator(canonical_root, ec))
         {
             const auto filename = entry.path().filename().string();
+
             if (filename.size() != 1 || !entry.is_directory(ec))
             {
                 continue;
             }
 
             const windows_path drive{filename.front(), {}};
+
             if (this->mounts_.contains(drive))
             {
                 throw std::runtime_error("The emulation root holds drive " + filename + " twice");
@@ -123,7 +146,11 @@ namespace sogen
         }
     }
 
-    void file_system::mount(const windows_path& guest_path, std::unique_ptr<mount_provider> provider, const filesystem_mode mode)
+    void file_system::mount(
+        const windows_path& guest_path,
+        std::unique_ptr<mount_provider> provider,
+        const filesystem_mode mode
+    )
     {
         if (!guest_path.is_absolute())
         {
@@ -166,6 +193,7 @@ namespace sogen
     uint8_t file_system::drive_type(const char drive) const
     {
         const auto drives = this->list_drives();
+
         if (!drives.contains(utils::string::char_to_lower(drive)))
         {
             constexpr uint8_t no_root_directory = 1;
@@ -181,12 +209,14 @@ namespace sogen
 #endif
 
         constexpr uint8_t fixed_drive_type = 3;
+
         return fixed_drive_type;
     }
 
     std::optional<file_system::resolved_path> file_system::resolve(const windows_path& path) const
     {
         const auto normalized = path.lexically_normal();
+
         if (!this->owned_snapshot(normalized) && this->in_owned_namespace(normalized))
         {
             throw std::runtime_error("Missing declared owned filesystem input");
@@ -197,6 +227,7 @@ namespace sogen
         for (const auto& [mount_point, entry] : this->mounts_)
         {
             auto relative = normalized.relative_to(mount_point);
+
             if (relative && (!best || mount_point.depth() > best->mount_point.depth()))
             {
                 best = resolved_path{
@@ -225,13 +256,17 @@ namespace sogen
 
             size_t read(const std::span<std::byte> buffer) override
             {
-                const auto available = this->content_->size() - std::min<size_t>(this->position_, this->content_->size());
+                const auto available = this->content_->size()
+                    - std::min<size_t>(this->position_, this->content_->size());
+
                 const auto count = std::min(available, buffer.size());
+
                 if (count)
                 {
                     memcpy(buffer.data(), this->content_->data() + this->position_, count);
                     this->position_ += count;
                 }
+
                 return count;
             }
 
@@ -248,6 +283,7 @@ namespace sogen
             bool seek(const int64_t offset, const int origin) override
             {
                 int64_t base = 0;
+
                 if (origin == SEEK_CUR)
                 {
                     base = static_cast<int64_t>(this->position_);
@@ -256,11 +292,14 @@ namespace sogen
                 {
                     base = this->size();
                 }
+
                 if (base + offset < 0)
                 {
                     return false;
                 }
+
                 this->position_ = static_cast<size_t>(base + offset);
+
                 return true;
             }
 
@@ -286,7 +325,9 @@ namespace sogen
 
           private:
             std::shared_ptr<const std::vector<std::byte>> content_{};
+
             struct compat_stat stat_{};
+
             size_t position_{};
         };
 
@@ -294,7 +335,9 @@ namespace sogen
         {
             // A read-only file from the day the system's files are from, and a file number that is the path's.
             constexpr int64_t system_files_time = 1711929600;
+
             struct compat_stat file_stat{};
+
             file_stat.st_mode = S_IFREG | 0444;
             file_stat.st_nlink = 1;
             file_stat.st_size = static_cast<int64_t>(size);
@@ -302,6 +345,7 @@ namespace sogen
             file_stat.st_atimespec.tv_sec = system_files_time;
             file_stat.st_mtimespec.tv_sec = system_files_time;
             file_stat.st_ctimespec.tv_sec = system_files_time;
+
             return file_stat;
         }
     }
@@ -319,12 +363,14 @@ namespace sogen
         }
 
         const auto found = this->provided_.find(path.lexically_normal());
+
         if (found == this->provided_.end())
         {
             return nullptr;
         }
 
         const auto resolved = this->resolve(path);
+
         return resolved && resolved->provider->stat(resolved->relative) ? nullptr : &found->second;
     }
 
@@ -336,6 +382,7 @@ namespace sogen
         }
 
         const auto resolved = this->resolve(path);
+
         if (!resolved)
         {
             return std::nullopt;
@@ -347,12 +394,14 @@ namespace sogen
     std::optional<file_identity> file_system::get_file_identity(const windows_path& path, i_file& file) const
     {
         const auto resolved = this->resolve(path);
+
         if (!resolved)
         {
             return std::nullopt;
         }
 
         const auto number = resolved->provider->get_file_number(resolved->relative, file);
+
         if (!number)
         {
             return std::nullopt;
@@ -366,6 +415,7 @@ namespace sogen
         const auto drive_letter = utils::string::char_to_lower(drive);
 
         std::optional<windows_path> best{};
+
         for (const auto& [mount_point, entry] : this->mounts_)
         {
             if (mount_point.get_drive() != drive_letter)
@@ -374,6 +424,7 @@ namespace sogen
             }
 
             const auto relative = entry.provider->find_path_by_file_id(file_id);
+
             if (!relative)
             {
                 continue;
@@ -381,13 +432,14 @@ namespace sogen
 
             auto candidate = mount_point / *relative;
             const auto resolved = this->resolve(candidate);
+
             if (!resolved || resolved->provider != entry.provider.get())
             {
                 continue;
             }
 
-            if (!best || candidate.depth() < best->depth() ||
-                (candidate.depth() == best->depth() && candidate.u16string() < best->u16string()))
+            if (!best || candidate.depth() < best->depth()
+                || (candidate.depth() == best->depth() && candidate.u16string() < best->u16string()))
             {
                 best = std::move(candidate);
             }
@@ -415,6 +467,7 @@ namespace sogen
             }
 
             const auto mount_stat = entry.provider->stat({});
+
             if (!mount_stat)
             {
                 continue;
@@ -426,11 +479,13 @@ namespace sogen
                 return utils::string::to_lower(existing.name) == name; //
             });
 
-            entries.emplace_back(directory_entry{
-                .name = std::move(name),
-                .is_directory = is_directory(*mount_stat),
-                .stat = mount_stat,
-            });
+            entries.emplace_back(
+                directory_entry{
+                    .name = std::move(name),
+                    .is_directory = is_directory(*mount_stat),
+                    .stat = mount_stat,
+                }
+            );
         }
 
         // The supplied files of the directory, where it has no file of that name itself.
@@ -442,12 +497,16 @@ namespace sogen
             }
 
             const auto name = file_path.leaf();
+
             const auto listed = std::ranges::any_of(entries, [&](const directory_entry& existing) {
                 return utils::string::to_lower(existing.name) == name; //
             });
+
             if (!listed)
             {
-                entries.emplace_back(directory_entry{.name = name, .is_directory = false, .stat = provided_stat(file_path, file.size)});
+                entries.emplace_back(
+                    directory_entry{.name = name, .is_directory = false, .stat = provided_stat(file_path, file.size)}
+                );
             }
         }
 
@@ -457,12 +516,14 @@ namespace sogen
     std::vector<std::u16string> file_system::list_directory_names(const windows_path& path) const
     {
         std::vector<std::u16string> names{};
+
         if (const auto resolved = this->resolve(path))
         {
             names = resolved->provider->list_names(resolved->relative);
         }
 
         const auto normalized = path.lexically_normal();
+
         for (const auto& [mount_point, entry] : this->mounts_)
         {
             if (mount_point.depth() == 0 || mount_point.parent() != normalized || !entry.provider->stat({}))
@@ -471,9 +532,14 @@ namespace sogen
             }
 
             auto name = mount_point.leaf();
-            std::erase_if(names, [&](const std::u16string& existing) { return utils::string::to_lower(existing) == name; });
+
+            std::erase_if(names, [&](const std::u16string& existing) {
+                return utils::string::to_lower(existing) == name;
+            });
+
             names.push_back(std::move(name));
         }
+
         return names;
     }
 
@@ -485,6 +551,7 @@ namespace sogen
         }
 
         const auto resolved = this->resolve(path);
+
         return resolved && allows_writes(resolved->mode);
     }
 
@@ -496,6 +563,7 @@ namespace sogen
         }
 
         const auto resolved = this->resolve(path);
+
         if (!resolved)
         {
             return {.status = STATUS_OBJECT_PATH_NOT_FOUND};
@@ -517,12 +585,17 @@ namespace sogen
             {
                 provided->content = std::make_shared<const std::vector<std::byte>>(provided->generator());
             }
-            return {.file = std::make_unique<provided_content>(provided->content,
-                                                               provided_stat(path.lexically_normal(), provided->content->size())),
-                    .status = STATUS_SUCCESS};
+
+            return {
+                .file = std::make_unique<provided_content>(
+                    provided->content, provided_stat(path.lexically_normal(), provided->content->size())
+                ),
+                .status = STATUS_SUCCESS,
+            };
         }
 
         const auto resolved = this->resolve(path);
+
         if (!resolved)
         {
             return {.status = STATUS_OBJECT_PATH_NOT_FOUND};
@@ -534,6 +607,7 @@ namespace sogen
     NTSTATUS file_system::create_directory(const windows_path& path)
     {
         const auto resolved = this->resolve(path);
+
         if (!resolved)
         {
             return STATUS_OBJECT_PATH_NOT_FOUND;
@@ -556,14 +630,15 @@ namespace sogen
 
         const auto source = this->resolve(from);
         const auto destination = this->resolve(to);
+
         if (!source || !destination)
         {
             return STATUS_OBJECT_PATH_NOT_FOUND;
         }
 
-        if (is_protected_mount_root(*source->provider, source->relative) ||
-            is_protected_mount_root(*destination->provider, destination->relative) || !allows_writes(source->mode) ||
-            !allows_writes(destination->mode))
+        if (is_protected_mount_root(*source->provider, source->relative)
+            || is_protected_mount_root(*destination->provider, destination->relative) || !allows_writes(source->mode)
+            || !allows_writes(destination->mode))
         {
             return STATUS_ACCESS_DENIED;
         }
@@ -579,6 +654,7 @@ namespace sogen
         }
 
         const auto source_stat = source->provider->stat(source->relative);
+
         if (!source_stat)
         {
             return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -591,18 +667,21 @@ namespace sogen
 
         {
             const auto input = source->provider->open(source->relative, u"rb");
+
             if (!input.file)
             {
                 return input.status;
             }
 
             const auto output = destination->provider->open(destination->relative, u"wb");
+
             if (!output.file)
             {
                 return output.status;
             }
 
             const auto status = copy_file(*input.file, *output.file);
+
             if (status != STATUS_SUCCESS)
             {
                 return status;
@@ -620,6 +699,7 @@ namespace sogen
         }
 
         const auto resolved = this->resolve(path);
+
         if (!resolved)
         {
             return STATUS_OBJECT_PATH_NOT_FOUND;
@@ -638,6 +718,7 @@ namespace sogen
         auto& slot = this->open_files_[path.lexically_normal()];
 
         auto state = slot.lock();
+
         if (!state)
         {
             state = std::make_shared<file_state>();
@@ -653,9 +734,11 @@ namespace sogen
         for (auto current = path.lexically_normal();; current = current.parent())
         {
             const auto entry = this->open_files_.find(current);
+
             if (entry != this->open_files_.end())
             {
                 const auto state = entry->second.lock();
+
                 if (state && state->delete_pending)
                 {
                     return true;
@@ -669,7 +752,11 @@ namespace sogen
         }
     }
 
-    bool file_system::close_file_state(const windows_path& path, const std::shared_ptr<file_state>& state, const uint64_t posix_owner)
+    bool file_system::close_file_state(
+        const windows_path& path,
+        const std::shared_ptr<file_state>& state,
+        const uint64_t posix_owner
+    )
     {
         if (!state)
         {
@@ -677,7 +764,9 @@ namespace sogen
         }
 
         const auto last_handle = state.use_count() == 1;
-        const auto unlink = state->delete_pending && (last_handle || (posix_owner != 0 && state->posix_owner == posix_owner));
+
+        const auto unlink = state->delete_pending
+            && (last_handle || (posix_owner != 0 && state->posix_owner == posix_owner));
 
         if (unlink)
         {
@@ -687,6 +776,7 @@ namespace sogen
         if (last_handle || unlink)
         {
             const auto entry = this->open_files_.find(path);
+
             if (entry != this->open_files_.end() && (entry->second.expired() || entry->second.lock() == state))
             {
                 this->open_files_.erase(entry);
@@ -705,6 +795,7 @@ namespace sogen
     bool file_system::read_file(i_file& file, std::vector<std::byte>* data)
     {
         const auto size = file.size();
+
         if (size < 0 || !file.seek(0, SEEK_SET))
         {
             return false;
@@ -713,9 +804,11 @@ namespace sogen
         data->resize(static_cast<size_t>(size));
 
         size_t offset = 0;
+
         while (offset < data->size())
         {
             const auto read = file.read(std::span{*data}.subspan(offset));
+
             if (read == 0)
             {
                 return false;
@@ -730,6 +823,7 @@ namespace sogen
     std::vector<std::byte> file_system::read_file(const windows_path& path) const
     {
         std::vector<std::byte> data{};
+
         if (!this->read_file(path, &data))
         {
             return {};
@@ -746,6 +840,7 @@ namespace sogen
         }
 
         const auto resolved = this->resolve(path);
+
         return resolved ? resolved->provider->get_host_path(resolved->relative) : std::nullopt;
     }
 

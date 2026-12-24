@@ -1,4 +1,5 @@
 #pragma once
+
 #include "../io_device.hpp"
 #include "../windows_emulator.hpp"
 #include <utils/host_pipe.hpp>
@@ -56,7 +57,13 @@ namespace sogen
         }
 
         void work(windows_emulator& win_emu) override;
-        bool cancel_io(windows_emulator& win_emu, uint64_t io_status_block, std::optional<uint32_t> issuing_thread_id = {}) override;
+
+        bool cancel_io(
+            windows_emulator& win_emu,
+            uint64_t io_status_block,
+            std::optional<uint32_t> issuing_thread_id = {}
+        ) override;
+
         bool has_pending_io(uint32_t issuing_thread_id) const override;
         void release_references(process_context& process) override;
         void move_absolute_deadlines(std::chrono::steady_clock::duration system_time_ahead) override;
@@ -74,20 +81,24 @@ namespace sogen
             {
                 return this->start_listen(win_emu, c);
             }
+
             if (c.io_control_code == FSCTL_PIPE_PEEK)
             {
                 return this->peek(win_emu, c);
             }
+
             if (c.io_control_code == FSCTL_PIPE_WAIT)
             {
                 return this->start_wait(win_emu, c);
             }
+
             if (c.io_control_code == FSCTL_PIPE_DISCONNECT)
             {
                 return this->disconnect(win_emu);
             }
 
             win_emu.log.warn("Unsupported named pipe FSCTL: 0x%X\n", static_cast<uint32_t>(c.io_control_code));
+
             return STATUS_NOT_SUPPORTED;
         }
 
@@ -140,17 +151,31 @@ namespace sogen
         bool is_synchronous() const;
         NTSTATUS disconnect(windows_emulator& win_emu);
         void complete_pending_operations(windows_emulator& win_emu, NTSTATUS status);
-        NTSTATUS enqueue_operation(windows_emulator& win_emu, io_device_context context,
-                                   std::unique_ptr<utils::host_pipe_operation> operation, operation_kind kind, awaited_pipe awaited = {},
-                                   NTSTATUS decided_status = STATUS_PENDING);
+
+        NTSTATUS enqueue_operation(
+            windows_emulator& win_emu,
+            io_device_context context,
+            std::unique_ptr<utils::host_pipe_operation> operation,
+            operation_kind kind,
+            awaited_pipe awaited = {},
+            NTSTATUS decided_status = STATUS_PENDING
+        );
 
         operation_result poll(windows_emulator& win_emu, const pending_operation& operation) const;
-        void complete(windows_emulator& win_emu, const pending_operation& operation, operation_result result, bool was_pending);
+
+        void complete(
+            windows_emulator& win_emu,
+            const pending_operation& operation,
+            operation_result result,
+            bool was_pending
+        );
+
         static void release_operation(process_context& process, pending_operation& operation);
 
         NTSTATUS peek(windows_emulator& win_emu, const io_device_context& c) const
         {
             constexpr auto header_size = static_cast<ULONG>(sizeof(file_pipe_peek_buffer));
+
             if (!c.output_buffer || c.output_buffer_length < header_size)
             {
                 return STATUS_INVALID_PARAMETER;
@@ -160,13 +185,16 @@ namespace sogen
             {
                 return this->server_end ? STATUS_INVALID_PIPE_STATE : STATUS_INVALID_HANDLE;
             }
+
             uint32_t available{};
             std::string data;
             const auto result = this->endpoint->peek(data, c.output_buffer_length - header_size, available);
+
             if (result.status == utils::pipe_io_status::disconnected)
             {
                 return STATUS_PIPE_DISCONNECTED;
             }
+
             if (result.status != utils::pipe_io_status::success)
             {
                 return result.status == utils::pipe_io_status::broken ? STATUS_PIPE_BROKEN : STATUS_UNSUCCESSFUL;
@@ -180,6 +208,7 @@ namespace sogen
 
             auto& emu = win_emu.emu();
             emu.write_memory(c.output_buffer, &header, sizeof(header));
+
             if (!data.empty())
             {
                 emu.write_memory(c.output_buffer + header_size, data.data(), data.size());
@@ -187,8 +216,9 @@ namespace sogen
 
             if (c.io_status_block)
             {
-                c.io_status_block.access(
-                    [&](IO_STATUS_BLOCK<EmulatorTraits<Emu64>>& sb) { sb.Information = header_size + static_cast<uint32_t>(data.size()); });
+                c.io_status_block.access([&](IO_STATUS_BLOCK<EmulatorTraits<Emu64>>& sb) {
+                    sb.Information = header_size + static_cast<uint32_t>(data.size());
+                });
             }
 
             return available > data.size() ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
@@ -201,7 +231,12 @@ namespace sogen
         named_pipe* listening{};
     };
 
-    named_pipe_instances find_named_pipe_instances(process_context& process, std::u16string_view name, const named_pipe* ignored = nullptr);
+    named_pipe_instances find_named_pipe_instances(
+        process_context& process,
+        std::u16string_view name,
+        const named_pipe* ignored = nullptr
+    );
+
     void complete_named_pipe_waits(windows_emulator& win_emu, std::u16string_view name, NTSTATUS status);
 
 } // namespace sogen

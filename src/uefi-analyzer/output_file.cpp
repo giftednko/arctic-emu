@@ -10,6 +10,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+
 #include <Windows.h>
 #include <winioctl.h>
 #endif
@@ -22,8 +23,16 @@ namespace sogen
         void leave_out_zeros([[maybe_unused]] const std::filesystem::path& file)
         {
 #ifdef _WIN32
-            const auto handle = CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                            OPEN_EXISTING, 0, nullptr);
+            const auto handle = CreateFileW(
+                file.c_str(),
+                GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                OPEN_EXISTING,
+                0,
+                nullptr
+            );
+
             if (handle != INVALID_HANDLE_VALUE)
             {
                 DWORD returned{};
@@ -40,6 +49,7 @@ namespace sogen
     {
         this->unfinished_ += ".unfinished";
         this->stream_.open(this->unfinished_, std::ios::binary | std::ios::trunc);
+
         if (!this->stream_)
         {
             throw std::runtime_error("Cannot write to " + utf8_path_string(this->file_));
@@ -51,6 +61,7 @@ namespace sogen
         if (!this->finished_)
         {
             this->stream_.close();
+
             std::error_code error{};
             std::filesystem::remove(this->unfinished_, error);
         }
@@ -62,6 +73,7 @@ namespace sogen
         {
             this->stream_.seekp(static_cast<std::streamoff>(zeros), std::ios::cur);
         }
+
         this->stream_.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
     }
 
@@ -71,6 +83,7 @@ namespace sogen
         {
             leave_out_zeros(this->unfinished_);
         }
+
         this->open_zeros_ += count;
     }
 
@@ -81,14 +94,18 @@ namespace sogen
             --this->open_zeros_;
             this->write(std::array{std::byte{}});
         }
+
         this->stream_.close();
+
         if (!this->stream_)
         {
             return false;
         }
+
         std::error_code error{};
         std::filesystem::rename(this->unfinished_, this->file_, error);
         this->finished_ = !error;
+
         return this->finished_;
     }
 

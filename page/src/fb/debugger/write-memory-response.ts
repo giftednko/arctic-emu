@@ -12,6 +12,7 @@ export class WriteMemoryResponse implements flatbuffers.IUnpackableObject<WriteM
   __init(i:number, bb:flatbuffers.ByteBuffer):WriteMemoryResponse {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -37,6 +38,7 @@ mutate_address(value:bigint):boolean {
   }
 
   this.bb!.writeUint64(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -53,6 +55,7 @@ mutate_size(value:number):boolean {
   }
 
   this.bb!.writeUint32(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -69,6 +72,7 @@ mutate_success(value:boolean):boolean {
   }
 
   this.bb!.writeInt8(this.bb_pos + offset, +value);
+
   return true;
 }
 
@@ -98,6 +102,7 @@ static createWriteMemoryResponse(builder:flatbuffers.Builder, address:bigint, si
   WriteMemoryResponse.addAddress(builder, address);
   WriteMemoryResponse.addSize(builder, size);
   WriteMemoryResponse.addSuccess(builder, success);
+
   return WriteMemoryResponse.endWriteMemoryResponse(builder);
 }
 

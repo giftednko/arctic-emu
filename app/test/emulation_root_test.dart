@@ -17,6 +17,7 @@ void main() {
     Directory(p.join(dir.path, 'root', 'filesys')).createSync(recursive: true);
     Directory(p.join(dir.path, 'root', 'registry')).createSync(recursive: true);
     File(p.join(dir.path, 'root', 'marker')).writeAsStringSync(marker);
+
     return dir;
   }
 
@@ -108,11 +109,13 @@ void main() {
     MockClient publishing(String? version) => MockClient((request) async {
       requests++;
       expect(request.url.path, EmulationRoot.manifestUrl.path);
+
       return version == null ? http.Response('', 404) : http.Response(manifest(version), 200);
     });
 
     void install(String? version) {
       rootTree('emulation', 'installed');
+
       if (version != null) {
         File(p.join(base.path, 'root', 'manifest.json')).writeAsStringSync(manifest(version));
       }
@@ -149,6 +152,7 @@ void main() {
       install('abc');
 
       expect(await root.findUpdate(appCommit: 'def', client: publishing(null)), isNull);
+
       expect(
         await root.findUpdate(appCommit: 'def', client: MockClient((_) => throw http.ClientException('offline'))),
         isNull,

@@ -24,6 +24,7 @@ namespace sogen
 
       private:
         std::array<macos_syscall_entry, MACOS_UNIX_SYSCALL_NAMES.size()> unix_handlers_{};
+
         std::array<macos_syscall_entry, 128> mach_handlers_{};
         std::array<macos_syscall_entry, 8> machdep_handlers_{};
 

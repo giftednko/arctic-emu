@@ -20,6 +20,7 @@ class CdnEndpoint {
 
     final urlFormat = json['url_format'] ?? json['urlFormat'];
     final parameters = json['parameters'];
+
     if (urlFormat is! String || parameters is! Map<String, Object?>) {
       throw const GogException('GOG sent a download link Sogen does not understand.');
     }
@@ -35,15 +36,18 @@ class CdnEndpoint {
     final path =
         '${parameters['path'] ?? ''}/${compressedMd5.substring(0, 2)}/${compressedMd5.substring(2, 4)}/$compressedMd5';
     final format = urlFormat.contains('{path}') ? urlFormat : '$urlFormat{path}';
+
     final url = format.replaceAllMapped(
       RegExp(r'\{(\w+)\}'),
       (match) => match[1] == 'path' ? path : parameters[match[1]] ?? '',
     );
 
     final uri = Uri.parse(url);
+
     if (uri.scheme != 'https') {
       throw const GogException('GOG sent a download link Sogen does not understand.');
     }
+
     return uri;
   }
 
@@ -76,12 +80,14 @@ class GogContent {
   Future<Map<String, Dependency>> dependencies() async {
     final repository = await _json(Uri.https(_contentSystem, '/dependencies/repository', {'generation': '2'}));
     final link = Uri.tryParse(repository['repository_manifest'] as String? ?? '');
+
     if (link == null || link.scheme != 'https') {
       throw const GogException('GOG sent a dependency list Sogen does not understand.');
     }
 
     final manifest = await _manifest(link);
     final depots = manifest is Map<String, Object?> ? manifest['depots'] : null;
+
     if (depots is! List<Object?>) {
       throw const GogException('GOG sent a dependency list Sogen does not understand.');
     }
@@ -98,6 +104,7 @@ class GogContent {
     });
 
     final token = await _account.accessToken();
+
     try {
       return await _endpoints(uri, headers: {'Authorization': 'Bearer $token'});
     } on _Unauthorized {
@@ -105,6 +112,7 @@ class GogContent {
     }
 
     final fresh = await _account.accessToken();
+
     try {
       return await _endpoints(uri, headers: {'Authorization': 'Bearer $fresh'});
     } on _Unauthorized {
@@ -128,23 +136,28 @@ class GogContent {
       http.Request('GET', endpoints.first.chunkUrl(chunk.compressedMd5)),
       maxBytes: chunk.compressedSize,
     );
+
     if (status != 200) {
       throw GogException('A download from GOG failed with status $status.');
     }
+
     if (compressed.length != chunk.compressedSize || md5.convert(compressed).toString() != chunk.compressedMd5) {
       throw const GogException('A download from GOG was damaged.');
     }
 
     final data = inflateBounded(compressed, maxBytes: chunk.size);
+
     if (data.length != chunk.size || md5.convert(data).toString() != chunk.md5) {
       throw const GogException('A download from GOG was damaged.');
     }
+
     return data;
   }
 
   Future<List<CdnEndpoint>> _endpoints(Uri uri, {Map<String, String> headers = const {}}) async {
     final body = await _json(uri, headers: headers);
     final urls = body['urls'];
+
     if (urls is! List<Object?>) {
       throw const GogException('GOG sent a download link Sogen does not understand.');
     }
@@ -153,6 +166,7 @@ class GogContent {
       for (final url in urls)
         if (url is Map<String, Object?>) (url, CdnEndpoint.fromJson(url)),
     ]..sort((a, b) => ((b.$1['priority'] as num?) ?? 0).compareTo((a.$1['priority'] as num?) ?? 0));
+
     return endpoints.map((entry) => entry.$2).toList();
   }
 
@@ -166,12 +180,14 @@ class GogContent {
   /// Manifests are zlib-compressed JSON, though some small ones come uncompressed.
   Future<Object?> _manifest(Uri uri) async {
     final (status, body) = await sendBounded(_client, http.Request('GET', uri), maxBytes: _maxManifestBytes);
+
     if (status != 200) {
       throw GogException('GOG could not send the game manifest (status $status).');
     }
 
     final compressed = body.length >= 2 && body[0] == 0x78;
     final bytes = compressed ? inflateBounded(body, maxBytes: _maxManifestBytes) : body;
+
     try {
       return jsonDecode(utf8.decode(bytes));
     } on FormatException {

@@ -31,6 +31,7 @@ namespace sogen::debugger
         std::optional<Debugger::DebugEventT> receive_event()
         {
             const auto message = receive_message();
+
             if (message.empty())
             {
                 return std::nullopt;
@@ -39,6 +40,7 @@ namespace sogen::debugger
             const auto data = base64::from_base64(message);
 
             flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+
             if (!Debugger::VerifyDebugEventBuffer(verifier))
             {
                 return std::nullopt;
@@ -120,6 +122,7 @@ namespace sogen::debugger
             constexpr std::string_view digits = "0123456789abcdef";
 
             out += '"';
+
             for (const char ch : value)
             {
                 switch (ch)
@@ -127,20 +130,26 @@ namespace sogen::debugger
                 case '"':
                     out += R"(\")";
                     break;
+
                 case '\\':
                     out += R"(\\)";
                     break;
+
                 case '\n':
                     out += R"(\n)";
                     break;
+
                 case '\r':
                     out += R"(\r)";
                     break;
+
                 case '\t':
                     out += R"(\t)";
                     break;
+
                 default: {
                     const auto byte = static_cast<unsigned char>(ch);
+
                     if (byte < 0x20)
                     {
                         out += R"(\u00)";
@@ -151,20 +160,31 @@ namespace sogen::debugger
                     {
                         out += ch;
                     }
+
                     break;
                 }
                 }
             }
+
             out += '"';
         }
 
-        void append_region(std::string& out, bool& first, const uint64_t base, const uint64_t size, const std::string_view protection,
-                           const char* state, const char* kind, const std::string_view module)
+        void append_region(
+            std::string& out,
+            bool& first,
+            const uint64_t base,
+            const uint64_t size,
+            const std::string_view protection,
+            const char* state,
+            const char* kind,
+            const std::string_view module
+        )
         {
             if (!first)
             {
                 out += ',';
             }
+
             first = false;
 
             out += R"({"base":"0x)";
@@ -172,12 +192,15 @@ namespace sogen::debugger
             out += R"(","size":)";
             out += std::to_string(size);
             out += R"(,"protection":)";
+
             append_json_string(out, protection);
+
             out += R"(,"state":")";
             out += state;
             out += R"(","kind":")";
             out += kind;
             out += R"(","module":)";
+
             if (module.empty())
             {
                 out += "null";
@@ -186,6 +209,7 @@ namespace sogen::debugger
             {
                 append_json_string(out, module);
             }
+
             out += '}';
         }
 
@@ -210,22 +234,41 @@ namespace sogen::debugger
             for (const auto& [base, region] : reserved_regions)
             {
                 const auto* module_name = modules.find_name(base);
-                const std::string_view module =
-                    (!module_name || std::string_view(module_name) == "<N/A>") ? std::string_view{} : module_name;
 
-                append_region(json, first, base, region.length, get_permission_string(region.initial_permission), "reserve",
-                              region_kind_string(region.kind), module);
+                const std::string_view module = (!module_name || std::string_view(module_name) == "<N/A>")
+                    ? std::string_view{}
+                    : module_name;
+
+                append_region(
+                    json,
+                    first,
+                    base,
+                    region.length,
+                    get_permission_string(region.initial_permission),
+                    "reserve",
+                    region_kind_string(region.kind),
+                    module
+                );
 
                 for (const auto& [committed_base, committed] : region.committed_regions)
                 {
                     auto protection = get_permission_string(committed.permissions.common);
+
                     if (committed.permissions.is_guarded())
                     {
                         protection += 'g';
                     }
 
-                    append_region(json, first, committed_base, committed.length, protection, "commit", region_kind_string(region.kind),
-                                  module);
+                    append_region(
+                        json,
+                        first,
+                        committed_base,
+                        committed.length,
+                        protection,
+                        "commit",
+                        region_kind_string(region.kind),
+                        module
+                    );
                 }
             }
 
@@ -241,6 +284,7 @@ namespace sogen::debugger
         {
             std::vector<uint8_t> buffer{};
             buffer.resize(request.size);
+
             const auto res = c.win_emu.memory.try_read_memory(request.address, buffer.data(), buffer.size());
 
             Debugger::ReadMemoryResponseT response{};
@@ -279,6 +323,7 @@ namespace sogen::debugger
         void handle_read_register(const event_context& c, const Debugger::ReadRegisterRequestT& request)
         {
             std::array<uint8_t, 512> buffer{};
+
             // Register IDs use the guest architecture's numbering (x86_register or arm64_register).
             cpu_interface& cpu = c.win_emu.active_cpu();
             const auto res = cpu.read_raw_register(static_cast<int>(request.register_), buffer.data(), buffer.size());
@@ -300,7 +345,11 @@ namespace sogen::debugger
             try
             {
                 cpu_interface& cpu = c.win_emu.active_cpu();
-                size = cpu.write_raw_register(static_cast<int>(request.register_), request.data.data(), request.data.size());
+
+                size = cpu.write_raw_register(
+                    static_cast<int>(request.register_), request.data.data(), request.data.size()
+                );
+
                 success = true;
             }
             catch (...)
@@ -346,7 +395,9 @@ namespace sogen::debugger
             {
                 return false;
             }
+
             std::memcpy(&out, buf.data() + offset, sizeof(T));
+
             return true;
         }
 
@@ -373,12 +424,14 @@ namespace sogen::debugger
         debug_session& get_debug_session(windows_emulator& win_emu)
         {
             auto& holder = debug_session_storage();
+
             if (!holder.session || holder.bound != &win_emu)
             {
                 holder.session.reset();
                 holder.session.emplace(win_emu);
                 holder.bound = &win_emu;
             }
+
             return *holder.session;
         }
 
@@ -403,22 +456,27 @@ namespace sogen::debugger
         {
             std::string json = R"({"registers":[)";
             bool first = true;
+
             for (const auto& r : regs)
             {
                 if (!first)
                 {
                     json += ',';
                 }
+
                 first = false;
                 json += R"({"name":)";
                 append_json_string(json, r.name);
+
                 json += R"(,"value":"0x)";
                 json += utils::string::to_hex_number(r.value);
                 json += R"(","size":)";
                 json += std::to_string(r.size);
                 json += '}';
             }
+
             json += "]}";
+
             return json;
         }
 
@@ -426,21 +484,26 @@ namespace sogen::debugger
         {
             std::string json = R"({"instructions":[)";
             bool first = true;
+
             for (const auto& i : insns)
             {
                 if (!first)
                 {
                     json += ',';
                 }
+
                 first = false;
+
                 json += R"({"address":"0x)";
                 json += utils::string::to_hex_number(i.address);
                 json += R"(","mnemonic":)";
+
                 append_json_string(json, i.mnemonic);
                 json += R"(,"operands":)";
                 append_json_string(json, i.operands);
                 json += R"(,"symbol":)";
                 append_json_string(json, i.symbol);
+
                 json += R"(,"size":)";
                 json += std::to_string(i.bytes.size());
                 json += R"(,"isCall":)";
@@ -449,15 +512,19 @@ namespace sogen::debugger
                 json += i.is_jump ? "true" : "false";
                 json += R"(,"isReturn":)";
                 json += i.is_return ? "true" : "false";
+
                 if (i.branch)
                 {
                     json += R"(,"branch":"0x)";
                     json += utils::string::to_hex_number(*i.branch);
                     json += '"';
                 }
+
                 json += '}';
             }
+
             json += "]}";
+
             return json;
         }
 
@@ -465,15 +532,18 @@ namespace sogen::debugger
         {
             std::string json = R"({"modules":[)";
             bool first = true;
+
             for (const auto& m : mods)
             {
                 if (!first)
                 {
                     json += ',';
                 }
+
                 first = false;
                 json += R"({"name":)";
                 append_json_string(json, m.name);
+
                 json += R"(,"base":"0x)";
                 json += utils::string::to_hex_number(m.base);
                 json += R"(","size":)";
@@ -482,7 +552,9 @@ namespace sogen::debugger
                 json += utils::string::to_hex_number(m.entry_point);
                 json += R"("})";
             }
+
             json += "]}";
+
             return json;
         }
 
@@ -490,13 +562,16 @@ namespace sogen::debugger
         {
             std::string json = R"({"threads":[)";
             bool first = true;
+
             for (const auto& t : threads)
             {
                 if (!first)
                 {
                     json += ',';
                 }
+
                 first = false;
+
                 json += R"({"id":)";
                 json += std::to_string(t.id);
                 json += R"(,"ip":"0x)";
@@ -505,7 +580,9 @@ namespace sogen::debugger
                 json += t.active ? "true" : "false";
                 json += '}';
             }
+
             json += "]}";
+
             return json;
         }
 
@@ -513,22 +590,28 @@ namespace sogen::debugger
         {
             std::string json = R"({"frames":[)";
             bool first = true;
+
             for (const auto& f : frames)
             {
                 if (!first)
                 {
                     json += ',';
                 }
+
                 first = false;
+
                 json += R"({"ip":"0x)";
                 json += utils::string::to_hex_number(f.instruction_pointer);
                 json += R"(","sp":"0x)";
                 json += utils::string::to_hex_number(f.stack_pointer);
                 json += R"(","module":)";
+
                 append_json_string(json, f.module);
                 json += '}';
             }
+
             json += "]}";
+
             return json;
         }
 
@@ -536,13 +619,16 @@ namespace sogen::debugger
         {
             std::string json = R"({"breakpoints":[)";
             bool first = true;
+
             for (const auto& b : bps)
             {
                 if (!first)
                 {
                     json += ',';
                 }
+
                 first = false;
+
                 json += R"({"address":"0x)";
                 json += utils::string::to_hex_number(b.address);
                 json += R"(","type":)";
@@ -551,7 +637,9 @@ namespace sogen::debugger
                 json += b.enabled ? "true" : "false";
                 json += '}';
             }
+
             json += "]}";
+
             return json;
         }
 
@@ -568,6 +656,7 @@ namespace sogen::debugger
             {
                 auto& session = get_debug_session(c.win_emu);
                 const auto address = session.instruction_pointer();
+
                 ctrl.origin = address;
 
                 switch (request)
@@ -578,6 +667,7 @@ namespace sogen::debugger
 
                 case step_request::over: {
                     const auto insns = session.disassemble(address, 1);
+
                     if (!insns.empty() && insns[0].is_call)
                     {
                         ctrl.mode = 2;
@@ -587,11 +677,13 @@ namespace sogen::debugger
                     {
                         ctrl.mode = 1;
                     }
+
                     break;
                 }
 
                 case step_request::step_out: {
                     const auto frames = session.call_stack();
+
                     if (frames.size() >= 2)
                     {
                         ctrl.mode = 2;
@@ -601,6 +693,7 @@ namespace sogen::debugger
                     {
                         ctrl.mode = 1;
                     }
+
                     break;
                 }
 
@@ -641,11 +734,13 @@ namespace sogen::debugger
             case debug_command::disassemble: {
                 uint64_t address = 0;
                 uint32_t count = 0;
+
                 if (!read_le(in, 0, address) || !read_le(in, sizeof(uint64_t), count) || count == 0)
                 {
                     response.ok = false;
                     break;
                 }
+
                 json = build_disassembly_json(session.disassemble(address, count));
                 break;
             }
@@ -665,11 +760,13 @@ namespace sogen::debugger
             case debug_command::set_breakpoint: {
                 uint64_t address = 0;
                 uint8_t type = 0;
+
                 if (!read_le(in, 0, address))
                 {
                     response.ok = false;
                     break;
                 }
+
                 (void)read_le(in, sizeof(uint64_t), type);
                 response.ok = session.add_breakpoint(address, static_cast<breakpoint_type>(type));
                 json = build_breakpoints_json(session.list_breakpoints());
@@ -678,11 +775,13 @@ namespace sogen::debugger
 
             case debug_command::clear_breakpoint: {
                 uint64_t address = 0;
+
                 if (!read_le(in, 0, address))
                 {
                     response.ok = false;
                     break;
                 }
+
                 response.ok = session.remove_breakpoint(address);
                 json = build_breakpoints_json(session.list_breakpoints());
                 break;
@@ -701,6 +800,7 @@ namespace sogen::debugger
                 {
                     request_resume(step_request::into);
                 }
+
                 json = "{}";
                 break;
 
@@ -713,6 +813,7 @@ namespace sogen::debugger
                 {
                     request_resume(step_request::over);
                 }
+
                 json = "{}";
                 break;
 
@@ -725,16 +826,19 @@ namespace sogen::debugger
                 {
                     request_resume(step_request::step_out);
                 }
+
                 json = "{}";
                 break;
 
             case debug_command::run_to: {
                 uint64_t address = 0;
+
                 if (!read_le(in, 0, address))
                 {
                     response.ok = false;
                     break;
                 }
+
                 if (c.state == emulation_state::paused && !c.in_break_loop)
                 {
                     arm_resume_from_pause(c, step_request::cont, address);
@@ -743,6 +847,7 @@ namespace sogen::debugger
                 {
                     request_resume(step_request::cont, address);
                 }
+
                 json = "{}";
                 break;
             }
@@ -756,6 +861,7 @@ namespace sogen::debugger
                 {
                     request_resume(step_request::cont);
                 }
+
                 json = "{}";
                 break;
 
@@ -823,6 +929,7 @@ namespace sogen::debugger
             suspend_execution(0ms);
 
             const auto e = receive_event();
+
             if (!e.has_value())
             {
                 break;
@@ -858,6 +965,7 @@ namespace sogen::debugger
         status.committed_memory = memory_status.committed_memory;
         status.executed_instructions = win_emu.get_executed_instructions();
         status.active_threads = static_cast<uint32_t>(win_emu.process.get_live_thread_count());
+
         send_event(status);
     }
 
@@ -897,6 +1005,7 @@ namespace sogen::debugger
     bool step_should_break(const uint64_t address)
     {
         auto& ctrl = controller();
+
         if (ctrl.mode == 1) // single-step: stop on the next distinct instruction
         {
             if (address != ctrl.origin)
@@ -904,8 +1013,10 @@ namespace sogen::debugger
                 ctrl.mode = 0;
                 return true;
             }
+
             return false;
         }
+
         if (ctrl.mode == 2) // run-to-target
         {
             if (address == ctrl.target)
@@ -913,8 +1024,10 @@ namespace sogen::debugger
                 ctrl.mode = 0;
                 return true;
             }
+
             return false;
         }
+
         return false;
     }
 
@@ -927,25 +1040,31 @@ namespace sogen::debugger
             stopped.state = Debugger::State_Paused;
             send_event(stopped);
         }
+
         update_emulation_status(win_emu);
 
         auto& ctrl = controller();
         ctrl.resume = false;
 
         event_context lc{.win_emu = win_emu, .state = emulation_state::paused, .in_break_loop = true};
+
         while (!ctrl.resume)
         {
             handle_events_once(lc);
+
             if (ctrl.resume)
             {
                 break;
             }
+
             suspend_execution(2ms);
         }
+
         ctrl.resume = false;
 
         // Resolve the requested motion into the control-hook plan.
         auto& session = get_debug_session(win_emu);
+
         ctrl.mode = 0;
         ctrl.origin = address;
         ctrl.target = 0;
@@ -955,8 +1074,10 @@ namespace sogen::debugger
         case step_request::into:
             ctrl.mode = 1;
             break;
+
         case step_request::over: {
             const auto insns = session.disassemble(address, 1);
+
             if (!insns.empty() && insns[0].is_call)
             {
                 ctrl.mode = 2;
@@ -966,10 +1087,13 @@ namespace sogen::debugger
             {
                 ctrl.mode = 1;
             }
+
             break;
         }
+
         case step_request::step_out: {
             const auto frames = session.call_stack();
+
             if (frames.size() >= 2)
             {
                 ctrl.mode = 2;
@@ -979,15 +1103,19 @@ namespace sogen::debugger
             {
                 ctrl.mode = 1;
             }
+
             break;
         }
+
         case step_request::cont:
             if (ctrl.run_to_address != 0)
             {
                 ctrl.mode = 2;
                 ctrl.target = ctrl.run_to_address;
             }
+
             break;
+
         case step_request::none:
             break;
         }

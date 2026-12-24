@@ -60,8 +60,10 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
     if (method == _method) {
       return;
     }
+
     _poll?.cancel();
     _attempt++;
+
     setState(() {
       _method = method;
       _working = false;
@@ -69,6 +71,7 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
       _error = null;
       _scanned = false;
     });
+
     if (method == _Method.qr) {
       _beginQr();
     }
@@ -77,13 +80,16 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
   Future<void> _beginQr() async {
     _poll?.cancel();
     final attempt = ++_attempt;
+
     setState(() {
       _session = null;
       _error = null;
       _scanned = false;
     });
+
     try {
       final challenge = await widget.auth.beginQrSession('Sogen');
+
       if (mounted && attempt == _attempt) {
         _start(challenge);
       }
@@ -98,17 +104,22 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
   Future<void> _beginPassword() async {
     final account = _account.text.trim();
     final password = _password.text;
+
     if (account.isEmpty || password.isEmpty) {
       return;
     }
+
     final attempt = ++_attempt;
     _password.clear();
+
     setState(() {
       _working = true;
       _error = null;
     });
+
     try {
       final session = await widget.auth.beginCredentialsSession('Sogen', account, password);
+
       if (mounted && attempt == _attempt) {
         _start(session);
       }
@@ -125,17 +136,22 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
 
   Future<void> _submitCode(SteamCredentialsSession session) async {
     final code = _code.text.trim();
+
     if (code.isEmpty) {
       return;
     }
+
     final guard = session.guards.contains(SteamGuard.deviceCode) ? SteamGuard.deviceCode : SteamGuard.emailCode;
     final attempt = _attempt;
+
     setState(() {
       _working = true;
       _error = null;
     });
+
     try {
       await widget.auth.submitGuardCode(session, guard, code);
+
       if (mounted && attempt == _attempt) {
         unawaited(_check());
       }
@@ -146,6 +162,7 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
     } on SteamException catch (e) {
       if (mounted && attempt == _attempt) {
         _poll?.cancel();
+
         setState(() {
           _session = null;
           _error = e.message;
@@ -162,6 +179,7 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
     _poll?.cancel();
     setState(() => _session = session);
     _poll = Timer.periodic(session.interval, (_) => _check());
+
     if (session is SteamCredentialsSession && session.guards.isEmpty) {
       unawaited(_check());
     }
@@ -169,17 +187,22 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
 
   Future<void> _check() async {
     final session = _session;
+
     if (session == null || _polling) {
       return;
     }
+
     _polling = true;
     final attempt = _attempt;
     bool current() => mounted && attempt == _attempt && identical(session, _session);
+
     try {
       final poll = await widget.auth.poll(session);
+
       if (!mounted || attempt != _attempt || !identical(session, _session)) {
         return;
       }
+
       if (poll.approved) {
         _poll?.cancel();
         Navigator.of(context).pop(poll);
@@ -195,6 +218,7 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
           unawaited(_beginQr());
         } else {
           _poll?.cancel();
+
           setState(() {
             _session = null;
             _error = e.message;
@@ -261,6 +285,7 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
 
   Widget _qr(BuildContext context) {
     final error = _error;
+
     if (error != null) {
       return CenteredMessage(
         icon: LucideIcons.cloudOff,
@@ -268,6 +293,7 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
         action: PrimaryButton(label: 'Try again', icon: LucideIcons.refreshCw, onPressed: _beginQr),
       );
     }
+
     if (_scanned) {
       return const CenteredMessage(
         icon: LucideIcons.smartphone,
@@ -276,6 +302,7 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
     }
 
     final challenge = _session;
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -301,6 +328,7 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
 
   Widget _passwordForm(BuildContext context) {
     final session = _session;
+
     if (session is SteamCredentialsSession) {
       return _guard(context, session);
     }
@@ -344,6 +372,7 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
   Widget _guard(BuildContext context, SteamCredentialsSession session) {
     final approve = session.guards.contains(SteamGuard.deviceConfirmation);
     final emailLink = session.guards.contains(SteamGuard.emailConfirmation);
+
     final code = session.guards.contains(SteamGuard.deviceCode)
         ? 'the code from the Steam Guard authenticator'
         : session.guards.contains(SteamGuard.emailCode)
@@ -355,6 +384,7 @@ class _SteamSignInPageState extends State<SteamSignInPage> {
       if (emailLink) 'Open the link Steam sent you by email',
       if (code != null) 'enter $code',
     ];
+
     final text = instructions.isEmpty
         ? 'Signing in…'
         : '${instructions.join(', or ')}.'.replaceFirstMapped(RegExp('^.'), (m) => m[0]!.toUpperCase());

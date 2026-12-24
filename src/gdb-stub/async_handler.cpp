@@ -10,6 +10,7 @@ namespace sogen::gdb_stub
         : handler_(std::move(h))
     {
         this->stop_ = false;
+
         this->runner_ = std::thread([this] {
             this->work(); //
         });

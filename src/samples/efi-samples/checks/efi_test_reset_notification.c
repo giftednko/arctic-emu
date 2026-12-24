@@ -2,8 +2,8 @@
 
 #include <intrin.h>
 
-// Who hears of a reset, and in which order; and the counter of the timestamp protocol. With the load option "reset" the program
-// resets the machine at its end, and with "nested" the first function that hears of it does so in its turn.
+// Who hears of a reset, and in which order; and the counter of the timestamp protocol. With the load option "reset" the
+// program resets the machine at its end, and with "nested" the first function that hears of it does so in its turn.
 
 typedef VOID(EFIAPI* RESET_FUNCTION)(UINT32 type, EFI_STATUS status, UINTN size, VOID* data);
 
@@ -47,7 +47,10 @@ static BOOLEAN is_ours(UINT32 type, EFI_STATUS status, UINTN size, const VOID* d
 
 static VOID EFIAPI first(UINT32 type, EFI_STATUS status, UINTN size, VOID* data)
 {
-    check(is_ours(type, status, size, data) && g_heard++ == 0, L"the first function hears of the reset, and of its reason");
+    check(
+        is_ours(type, status, size, data) && g_heard++ == 0, L"the first function hears of the reset, and of its reason"
+    );
+
     if (g_nested)
     {
         g_system->RuntimeServices->ResetSystem(WARM, EFI_SUCCESS, 0, NULL);
@@ -68,43 +71,62 @@ static VOID EFIAPI withdrawn(UINT32 type, EFI_STATUS status, UINTN size, VOID* d
 static VOID check_timestamp(const TIMESTAMP* timestamp)
 {
     TIMESTAMP_PROPERTIES properties = {0};
-    check(timestamp->GetProperties(NULL) == EFI_INVALID_PARAMETER && timestamp->GetProperties(&properties) == EFI_SUCCESS &&
-              properties.Frequency != 0 && properties.EndValue == ~0ULL,
-          L"the timestamp says how fast and how far it counts");
+
+    check(
+        timestamp->GetProperties(NULL) == EFI_INVALID_PARAMETER && timestamp->GetProperties(&properties) == EFI_SUCCESS
+            && properties.Frequency != 0 && properties.EndValue == ~0ULL,
+        L"the timestamp says how fast and how far it counts"
+    );
 
     const UINT64 before = timestamp->GetTimestamp();
+
     g_system->BootServices->Stall(TEN_MILLISECONDS);
+
     const UINT64 passed = timestamp->GetTimestamp() - before;
     const UINT64 expected = properties.Frequency / 100;
+
     check(passed >= expected && passed < expected * 2, L"ten milliseconds are ten milliseconds of it");
 }
 
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 {
     (void)image;
+
     EFI_BOOT_SERVICES* boot = g_system->BootServices;
     RESET_NOTIFICATION* notification = NULL;
     TIMESTAMP* timestamp = NULL;
-    const BOOLEAN there = boot->LocateProtocol(&g_reset_notification, NULL, (VOID**)&notification) == EFI_SUCCESS &&
-                          boot->LocateProtocol(&g_timestamp, NULL, (VOID**)&timestamp) == EFI_SUCCESS;
+
+    const BOOLEAN there = boot->LocateProtocol(&g_reset_notification, NULL, (VOID**)&notification) == EFI_SUCCESS
+        && boot->LocateProtocol(&g_timestamp, NULL, (VOID**)&timestamp) == EFI_SUCCESS;
+
     check(there, L"the firmware has both protocols");
+
     if (!there)
     {
         return;
     }
+
     check_timestamp(timestamp);
-    check(notification->Register(notification, NULL) == EFI_INVALID_PARAMETER &&
-              notification->Register(notification, first) == EFI_SUCCESS &&
-              notification->Register(notification, first) == EFI_ALREADY_STARTED &&
-              notification->Register(notification, withdrawn) == EFI_SUCCESS && notification->Register(notification, second) == EFI_SUCCESS,
-          L"a function is registered once");
-    check(notification->Unregister(notification, withdrawn) == EFI_SUCCESS &&
-              notification->Unregister(notification, withdrawn) == EFI_INVALID_PARAMETER &&
-              notification->Unregister(notification, NULL) == EFI_INVALID_PARAMETER,
-          L"and withdrawn once");
+
+    check(
+        notification->Register(notification, NULL) == EFI_INVALID_PARAMETER
+            && notification->Register(notification, first) == EFI_SUCCESS
+            && notification->Register(notification, first) == EFI_ALREADY_STARTED
+            && notification->Register(notification, withdrawn) == EFI_SUCCESS
+            && notification->Register(notification, second) == EFI_SUCCESS,
+        L"a function is registered once"
+    );
+
+    check(
+        notification->Unregister(notification, withdrawn) == EFI_SUCCESS
+            && notification->Unregister(notification, withdrawn) == EFI_INVALID_PARAMETER
+            && notification->Unregister(notification, NULL) == EFI_INVALID_PARAMETER,
+        L"and withdrawn once"
+    );
 
     const CHAR16 how = loaded->LoadOptionsSize > 2 ? *(const CHAR16*)loaded->LoadOptions : L'\0';
     g_nested = how == L'n';
+
     if (how != L'\0')
     {
         g_system->RuntimeServices->ResetSystem(COLD, EFI_ABORTED, sizeof(g_reason), g_reason);

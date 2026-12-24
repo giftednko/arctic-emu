@@ -29,10 +29,12 @@ namespace sogen
         class buffer_deserializer;
 
         template <typename T>
-        concept Serializable = requires(T a, const T ac, buffer_serializer& serializer, buffer_deserializer& deserializer) {
-            { ac.serialize(serializer) } -> std::same_as<void>;
-            { a.deserialize(deserializer) } -> std::same_as<void>;
-        };
+        concept Serializable =
+            requires(T a, const T ac, buffer_serializer& serializer, buffer_deserializer& deserializer) {
+                { ac.serialize(serializer) } -> std::same_as<void>;
+
+                { a.deserialize(deserializer) } -> std::same_as<void>;
+            };
 
         template <typename T>
         struct is_optional : std::false_type
@@ -63,8 +65,11 @@ namespace sogen
 
             template <typename T>
             struct has_serialize_function<
-                T, std::void_t<decltype(serialize(std::declval<buffer_serializer&>(), std::declval<const std::remove_cvref_t<T>&>()))>>
-                : std::true_type
+                T,
+                std::void_t<decltype(serialize(
+                    std::declval<buffer_serializer&>(),
+                    std::declval<const std::remove_cvref_t<T>&>()
+                ))>> : std::true_type
             {
             };
 
@@ -75,8 +80,11 @@ namespace sogen
 
             template <typename T>
             struct has_deserialize_function<
-                T, std::void_t<decltype(deserialize(std::declval<buffer_deserializer&>(), std::declval<std::remove_cvref_t<T>&>()))>>
-                : std::true_type
+                T,
+                std::void_t<decltype(deserialize(
+                    std::declval<buffer_deserializer&>(),
+                    std::declval<std::remove_cvref_t<T>&>()
+                ))>> : std::true_type
             {
             };
 
@@ -86,9 +94,9 @@ namespace sogen
             };
 
             template <typename T>
-            constexpr bool is_plain_v = std::is_trivially_copyable_v<T> && std::is_default_constructible_v<T> && !Serializable<T> &&
-                                        !has_serialize_function<T>::value && !has_deserialize_function<T>::value &&
-                                        !has_deserializer_constructor<T>::value && !is_vector<T>::value && !is_optional<T>::value;
+            constexpr bool is_plain_v = std::is_trivially_copyable_v<T> && std::is_default_constructible_v<T>
+                && !Serializable<T> && !has_serialize_function<T>::value && !has_deserialize_function<T>::value
+                && !has_deserializer_constructor<T>::value && !is_vector<T>::value && !is_optional<T>::value;
         }
 
         class buffer_serializer
@@ -110,11 +118,15 @@ namespace sogen
                 this->append(static_cast<const std::byte*>(buffer), length);
             }
 
-            void write_chunked(const size_t length, const std::function<void(size_t offset, std::span<std::byte> chunk)>& read_chunk)
+            void write_chunked(
+                const size_t length,
+                const std::function<void(size_t offset, std::span<std::byte> chunk)>& read_chunk
+            )
             {
                 this->begin_entry(length);
 
                 std::vector<std::byte> chunk(std::min(length, chunk_size));
+
                 for (size_t offset = 0; offset < length; offset += chunk.size())
                 {
                     const auto piece = std::span(chunk).first(std::min(chunk.size(), length - offset));
@@ -179,6 +191,7 @@ namespace sogen
                 else
                 {
                     static_assert(is_trivially_copyable, "Key must be trivially copyable or implement serializable!");
+
                     std::abort();
                 }
             }
@@ -331,6 +344,7 @@ namespace sogen
             void print_diff(const buffer_serializer& other) const
             {
                 const auto diff = this->get_diff(other);
+
                 if (diff)
                 {
                     printf("Diff at %zd\n", *diff);
@@ -351,8 +365,13 @@ namespace sogen
                     this->write(uint64_t{0});
                     return;
                 }
-                const auto [entry, inserted] = this->shared_objects_.try_emplace(object.get(), this->shared_objects_.size() + 1);
+
+                const auto [entry, inserted] = this->shared_objects_.try_emplace(
+                    object.get(), this->shared_objects_.size() + 1
+                );
+
                 this->write(entry->second);
+
                 if (inserted)
                 {
                     serialize_object(*object);
@@ -373,8 +392,8 @@ namespace sogen
                 const auto old_size_remainder = static_cast<uint8_t>(length);
                 constexpr auto check_size = sizeof(old_size_remainder);
 
-                if (this->break_offset_ && this->size() <= *this->break_offset_ &&
-                    this->size() + length + check_size > *this->break_offset_)
+                if (this->break_offset_ && this->size() <= *this->break_offset_
+                    && this->size() + length + check_size > *this->break_offset_)
                 {
                     throw std::runtime_error("Break offset reached!");
                 }
@@ -394,10 +413,12 @@ namespace sogen
                     this->flush();
                     this->sink_(std::span(data, length));
                     this->flushed_ += length;
+
                     return;
                 }
 
                 this->buffer_.insert(this->buffer_.end(), data, data + length);
+
                 if (this->sink_ && this->buffer_.size() >= chunk_size)
                 {
                     this->flush();
@@ -442,13 +463,19 @@ namespace sogen
                 return this->take(length);
             }
 
-            void read_chunked(const size_t length, const std::function<void(size_t offset, std::span<const std::byte> chunk)>& consume)
+            void read_chunked(
+                const size_t length,
+                const std::function<void(size_t offset, std::span<const std::byte> chunk)>& consume
+            )
             {
                 this->begin_entry(length);
 
                 for (size_t offset = 0; offset < length;)
                 {
-                    const auto chunk = this->take(this->source_ ? std::min(length - offset, chunk_size) : length - offset);
+                    const auto chunk = this->take(
+                        this->source_ ? std::min(length - offset, chunk_size) : length - offset
+                    );
+
                     consume(offset, chunk);
                     offset += chunk.size();
                 }
@@ -457,6 +484,7 @@ namespace sogen
             void read(void* data, const size_t length)
             {
                 const auto span = this->read_data(length);
+
                 if (length > 0)
                 {
                     memcpy(data, span.data(), length);
@@ -495,6 +523,7 @@ namespace sogen
                 else
                 {
                     static_assert(!is_trivially_copyable, "Key must be trivially copyable or implement serializable!");
+
                     std::abort();
                 }
             }
@@ -504,6 +533,7 @@ namespace sogen
             {
                 auto object = this->construct_object<T>();
                 this->read(object);
+
                 return object;
             }
 
@@ -545,6 +575,7 @@ namespace sogen
             void read_vector(std::vector<T>& result)
             {
                 const auto size = this->read<uint64_t>();
+
                 result.clear();
 
                 if constexpr (detail::is_plain_v<T>)
@@ -571,6 +602,7 @@ namespace sogen
             void read_vector(std::vector<bool>& result)
             {
                 const auto bit_count = this->read<uint64_t>();
+
                 result.clear();
                 result.reserve(static_cast<size_t>(bit_count));
 
@@ -592,6 +624,7 @@ namespace sogen
             {
                 std::vector<T> result{};
                 this->read_vector(result);
+
                 return result;
             }
 
@@ -599,6 +632,7 @@ namespace sogen
             void read_list(std::list<T>& result)
             {
                 const auto size = this->read<uint64_t>();
+
                 result.clear();
 
                 for (uint64_t i = 0; i < size; ++i)
@@ -612,6 +646,7 @@ namespace sogen
             {
                 std::list<T> result{};
                 this->read_list(result);
+
                 return result;
             }
 
@@ -639,6 +674,7 @@ namespace sogen
             {
                 Map map{};
                 this->read_map(map);
+
                 return map;
             }
 
@@ -646,6 +682,7 @@ namespace sogen
             void read_string(std::basic_string<T>& result)
             {
                 const auto size = this->read<uint64_t>();
+
                 if (size > this->get_remaining_size() / sizeof(T))
                 {
                     throw std::runtime_error("Out of bounds read from byte buffer");
@@ -660,6 +697,7 @@ namespace sogen
             {
                 std::basic_string<T> result{};
                 this->read_string(result);
+
                 return result;
             }
 
@@ -682,7 +720,9 @@ namespace sogen
                 requires(std::is_invocable_r_v<T, F>)
             void register_factory(F factory)
             {
-                this->factories_[std::type_index(typeid(T))] = [f = std::move(factory)]() -> T* { return new T(f()); };
+                this->factories_[std::type_index(typeid(T))] = [f = std::move(factory)]() -> T* {
+                    return new T(f());
+                };
             }
 
             template <typename T>
@@ -695,29 +735,37 @@ namespace sogen
             void read_shared(std::shared_ptr<T>& object, F deserialize_object)
             {
                 const auto id = this->read<uint64_t>();
+
                 if (!id)
                 {
                     object.reset();
                     return;
                 }
+
                 const auto entry = this->shared_objects_.find(id);
+
                 if (entry != this->shared_objects_.end())
                 {
                     if (entry->second.first != std::type_index(typeid(T)))
                     {
                         throw std::runtime_error("Shared object type mismatch");
                     }
+
                     object = std::static_pointer_cast<T>(entry->second.second.lock());
+
                     if (!object)
                     {
                         throw std::runtime_error("Expired shared object reference");
                     }
+
                     return;
                 }
+
                 if (id != this->shared_objects_.size() + 1)
                 {
                     throw std::runtime_error("Invalid shared object reference");
                 }
+
                 object = std::make_shared<T>();
                 this->shared_objects_.emplace(id, std::pair{std::type_index(typeid(T)), std::weak_ptr<void>{object}});
                 deserialize_object(*object);
@@ -732,6 +780,7 @@ namespace sogen
             std::vector<std::byte> window_{};
             size_t offset_{0};
             std::span<const std::byte> buffer_{};
+
             std::unordered_map<std::type_index, std::function<void*()>> factories_{};
 
             void begin_entry(const size_t length)
@@ -763,7 +812,9 @@ namespace sogen
                 }
 
                 const std::span result(this->buffer_.data() + this->offset_, length);
+
                 this->offset_ += length;
+
                 return result;
             }
 
@@ -776,6 +827,7 @@ namespace sogen
                 {
                     std::memmove(this->window_.data(), this->window_.data() + this->offset_, kept);
                 }
+
                 this->consumed_ += this->offset_;
                 this->offset_ = 0;
 
@@ -800,9 +852,12 @@ namespace sogen
                 else
                 {
                     const auto factory = this->factories_.find(std::type_index(typeid(T)));
+
                     if (factory == this->factories_.end())
                     {
-                        throw std::runtime_error("Object construction failed. Missing factory for type: " + std::string(typeid(T).name()));
+                        throw std::runtime_error(
+                            "Object construction failed. Missing factory for type: " + std::string(typeid(T).name())
+                        );
                     }
 
                     auto* object = static_cast<T*>(factory->second());

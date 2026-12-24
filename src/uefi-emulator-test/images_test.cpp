@@ -10,8 +10,10 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
+
         const auto run = run_image("efi-test-images.efi");
         expect_all_passed(run, 13);
+
         // The images that are gone from the machine are still told of, in the order they were loaded in.
         ASSERT_EQ(run.images.size(), 12U);
         EXPECT_EQ(run.images[1].exit_status, uefi::status{0x51});

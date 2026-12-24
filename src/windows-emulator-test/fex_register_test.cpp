@@ -37,6 +37,7 @@ namespace sogen::test
     TEST(FexRegisterTest, ExtendedGprSubRegisterReadsAliasFullRegister)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -57,6 +58,7 @@ namespace sogen::test
     TEST(FexMemoryViolationTest, PlainGuestStoreToReadOnlyMemoryIsWrite)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -64,15 +66,18 @@ namespace sogen::test
 
         memory_manager memory{*emu};
         constexpr size_t page_size = 0x1000;
+
         const uint64_t code = memory.allocate_memory(page_size, memory_permission::read_write);
         const uint64_t target = memory.allocate_memory(page_size, memory_permission::read_write);
         const uint64_t gdt = memory.allocate_memory(page_size, memory_permission::read_write);
+
         ASSERT_NE(code, 0u);
         ASSERT_NE(target, 0u);
         ASSERT_NE(gdt, 0u);
 
         constexpr uint16_t long_mode_code_selector = 0x08;
         constexpr uint64_t long_mode_code_descriptor = 0x00AF9B000000FFFF;
+
         emu->write_memory<uint64_t>(gdt + long_mode_code_selector, long_mode_code_descriptor);
         emu->load_gdt(gdt, page_size);
         emu->reg<uint16_t>(x86_register::cs, long_mode_code_selector);
@@ -80,6 +85,7 @@ namespace sogen::test
         // mov [rax], rbx; hlt. The translated store is an ordinary guest store; the Android fault
         // classifier must not depend on the deliberately narrow STLR-family emulation decoder.
         constexpr std::array<uint8_t, 4> guest_code = {0x48, 0x89, 0x18, 0xF4};
+
         memory.write_memory(code, guest_code.data(), guest_code.size());
         ASSERT_TRUE(memory.protect_memory(code, page_size, memory_permission::read_exec));
         ASSERT_TRUE(memory.protect_memory(target, page_size, memory_permission::read));
@@ -88,6 +94,7 @@ namespace sogen::test
         uint64_t observed_address = 0;
         memory_operation observed_operation = memory_operation::read;
         memory_violation_type observed_type = memory_violation_type::unmapped;
+
         emu->hook_memory_violation(
             [&](cpu_interface& cpu, uint64_t address, size_t, memory_operation operation, memory_violation_type type) {
                 observed = true;
@@ -95,8 +102,10 @@ namespace sogen::test
                 observed_operation = operation;
                 observed_type = type;
                 cpu.stop();
+
                 return memory_violation_continuation::stop;
-            });
+            }
+        );
 
         emu->reg(x86_register::rip, code);
         emu->reg(x86_register::rax, target);
@@ -112,6 +121,7 @@ namespace sogen::test
     TEST(FexMemoryViolationTest, UnalignedLoadCrossingIntoUnmappedMemoryIsGuestViolation)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -119,9 +129,11 @@ namespace sogen::test
 
         memory_manager memory{*emu};
         constexpr size_t page_size = 0x1000;
+
         const uint64_t code = memory.allocate_memory(page_size, memory_permission::read_write);
         const uint64_t target = memory.allocate_memory(page_size * 2, memory_permission::read_write);
         const uint64_t gdt = memory.allocate_memory(page_size, memory_permission::read_write);
+
         ASSERT_NE(code, 0u);
         ASSERT_NE(target, 0u);
         ASSERT_NE(gdt, 0u);
@@ -129,11 +141,13 @@ namespace sogen::test
 
         constexpr uint16_t long_mode_code_selector = 0x08;
         constexpr uint64_t long_mode_code_descriptor = 0x00AF9B000000FFFF;
+
         emu->write_memory<uint64_t>(gdt + long_mode_code_selector, long_mode_code_descriptor);
         emu->load_gdt(gdt, page_size);
         emu->reg<uint16_t>(x86_register::cs, long_mode_code_selector);
 
         constexpr std::array<uint8_t, 4> guest_code = {0x48, 0x8B, 0x18, 0xF4};
+
         memory.write_memory(code, guest_code.data(), guest_code.size());
         ASSERT_TRUE(memory.protect_memory(code, page_size, memory_permission::read_exec));
 
@@ -142,16 +156,21 @@ namespace sogen::test
         size_t observed_size = 0;
         memory_operation observed_operation = memory_operation::write;
         memory_violation_type observed_type = memory_violation_type::protection;
-        emu->hook_memory_violation(
-            [&](cpu_interface& cpu, uint64_t address, size_t size, memory_operation operation, memory_violation_type type) {
-                observed = true;
-                observed_address = address;
-                observed_size = size;
-                observed_operation = operation;
-                observed_type = type;
-                cpu.stop();
-                return memory_violation_continuation::stop;
-            });
+
+        emu->hook_memory_violation([&](cpu_interface& cpu,
+                                       uint64_t address,
+                                       size_t size,
+                                       memory_operation operation,
+                                       memory_violation_type type) {
+            observed = true;
+            observed_address = address;
+            observed_size = size;
+            observed_operation = operation;
+            observed_type = type;
+            cpu.stop();
+
+            return memory_violation_continuation::stop;
+        });
 
         emu->reg(x86_register::rip, code);
         emu->reg(x86_register::rax, target + page_size - 5);
@@ -186,8 +205,10 @@ namespace sogen::test
             std::byte byte{};
             const iovec local{.iov_base = &byte, .iov_len = sizeof(byte)};
             const iovec remote{.iov_base = reinterpret_cast<void*>(address), .iov_len = sizeof(byte)};
+
             const auto transferred = write ? ::process_vm_writev(::getpid(), &local, 1, &remote, 1, 0)
                                            : ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
+
             return transferred == static_cast<ssize_t>(sizeof(byte));
         }
 
@@ -199,6 +220,7 @@ namespace sogen::test
                       while (!stop_)
                       {
                           probing_ = true;
+
                           if (process_access_succeeds(address, write))
                           {
                               ++permitted_accesses_;
@@ -227,6 +249,7 @@ namespace sogen::test
             size_t stop()
             {
                 stop_ = true;
+
                 if (thread_.joinable())
                 {
                     thread_.join();
@@ -246,12 +269,14 @@ namespace sogen::test
     TEST(FexMemoryTest, HostCopyLeavesGuestProtectionUntouched)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
         }
 
         const std::array<std::byte, 1> accessible{};
+
         if (!process_access_succeeds(reinterpret_cast<uint64_t>(accessible.data()), false))
         {
             GTEST_SKIP() << "process_vm_readv is not available";
@@ -271,8 +296,10 @@ namespace sogen::test
 
             const std::vector<std::byte> pattern(host_copy_region_size, std::byte{0xA5});
             std::vector<std::byte> read_back(host_copy_region_size);
+
             memory.write_memory(region, pattern.data(), pattern.size());
             memory.read_memory(region, read_back.data(), read_back.size());
+
             const auto permitted_accesses = prober.stop();
 
             EXPECT_EQ(permitted_accesses, 0u);
@@ -291,6 +318,7 @@ namespace sogen::test
         ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &original), 0);
 
         const rlimit limited{.rlim_cur = 1 << 20, .rlim_max = original.rlim_max};
+
         if (::setrlimit(RLIMIT_FSIZE, &limited) != 0)
         {
             GTEST_SKIP() << "RLIMIT_FSIZE cannot be lowered";
@@ -314,27 +342,36 @@ namespace sogen::test
     TEST(FexMemoryViolationTest, MisalignedAtomicOnHostAliasedMemoryIsEmulated)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
         }
 
         constexpr size_t host_page_size = 0x4000;
-        void* const host_buffer = ::mmap(nullptr, host_page_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+
+        void* const host_buffer = ::mmap(
+            nullptr, host_page_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0
+        );
+
         ASSERT_NE(host_buffer, MAP_FAILED);
 
         memory_manager memory{*emu};
         memory.reserve_host_memory_ranges();
+
         constexpr size_t page_size = 0x1000;
+
         const uint64_t code = memory.allocate_memory(page_size, memory_permission::read_write);
         const uint64_t gdt = memory.allocate_memory(page_size, memory_permission::read_write);
         const uint64_t target = memory.allocate_host_memory(host_page_size, host_buffer, memory_permission::read_write);
+
         ASSERT_NE(code, 0u);
         ASSERT_NE(gdt, 0u);
         ASSERT_NE(target, 0u);
 
         constexpr uint16_t long_mode_code_selector = 0x08;
         constexpr uint64_t long_mode_code_descriptor = 0x00AF9B000000FFFF;
+
         emu->write_memory<uint64_t>(gdt + long_mode_code_selector, long_mode_code_descriptor);
         emu->load_gdt(gdt, page_size);
         emu->reg<uint16_t>(x86_register::cs, long_mode_code_selector);
@@ -342,20 +379,26 @@ namespace sogen::test
         // lock xadd [rax], rbx; hlt. The 8-byte operand straddles a cache line, which the host can only
         // handle by emulating the atomic.
         constexpr std::array<uint8_t, 6> guest_code = {0xF0, 0x48, 0x0F, 0xC1, 0x18, 0xF4};
+
         memory.write_memory(code, guest_code.data(), guest_code.size());
         ASSERT_TRUE(memory.protect_memory(code, page_size, memory_permission::read_exec));
 
         constexpr uint64_t operand_offset = 0x3C;
+
         const auto operand = static_cast<uint8_t*>(host_buffer) + operand_offset;
         const uint64_t initial_value = 0x10;
+
         std::memcpy(operand, &initial_value, sizeof(initial_value));
 
         bool violation_observed = false;
+
         emu->hook_memory_violation([&](cpu_interface& cpu, uint64_t, size_t, memory_operation, memory_violation_type) {
             violation_observed = true;
             cpu.stop();
+
             return memory_violation_continuation::stop;
         });
+
         emu->hook_interrupt([](cpu_interface& cpu, int) { cpu.stop(); });
 
         emu->reg(x86_register::rip, code);
@@ -383,11 +426,14 @@ namespace sogen::test
             bool deletes_itself;
         };
 
-        constexpr std::array<hooked_instruction, 3> instructions{{
-            {.type = x86_hookable_instructions::cpuid, .code = {0x0F, 0xA2}, .deletes_itself = false},
-            {.type = x86_hookable_instructions::rdtsc, .code = {0x0F, 0x31}, .deletes_itself = true},
-            {.type = x86_hookable_instructions::invalid, .code = {0x0F, 0x0B}, .deletes_itself = true},
-        }};
+        constexpr std::array<hooked_instruction, 3> instructions{
+            {
+                {.type = x86_hookable_instructions::cpuid, .code = {0x0F, 0xA2}, .deletes_itself = false},
+                {.type = x86_hookable_instructions::rdtsc, .code = {0x0F, 0x31}, .deletes_itself = true},
+                {.type = x86_hookable_instructions::invalid, .code = {0x0F, 0x0B}, .deletes_itself = true},
+            },
+        };
+
         constexpr uint64_t hook_result = 0x1122334455667788;
         constexpr uint64_t idle_rax = 0xAAAA;
         constexpr uint64_t idle_rip = 0x1000;
@@ -398,46 +444,58 @@ namespace sogen::test
 
             memory_manager memory{*emu};
             memory.reserve_host_memory_ranges();
+
             constexpr size_t page_size = 0x1000;
+
             const uint64_t code = memory.allocate_memory(page_size, memory_permission::read_write);
             const uint64_t gdt = memory.allocate_memory(page_size, memory_permission::read_write);
+
             ASSERT_NE(code, 0u);
             ASSERT_NE(gdt, 0u);
 
             constexpr uint16_t long_mode_code_selector = 0x08;
             constexpr uint64_t long_mode_code_descriptor = 0x00AF9B000000FFFF;
+
             emu->write_memory<uint64_t>(gdt + long_mode_code_selector, long_mode_code_descriptor);
 
             auto& first = emu->get_cpu(0);
             auto& second = emu->get_cpu(1);
+
             second.load_gdt(gdt, page_size);
             second.reg<uint16_t>(x86_register::cs, long_mode_code_selector);
 
             std::optional<size_t> hooked_vcpu{};
             size_t hook_runs = 0;
             emulator_hook* hook = nullptr;
+
             hook = emu->hook_instruction(instruction.type, [&](cpu_interface& raw, uint64_t) {
                 auto& cpu = dynamic_cast<x86_64_cpu&>(raw);
                 hooked_vcpu = cpu.index();
                 cpu.reg(x86_register::rax, hook_result);
+
                 if (++hook_runs > 1)
                 {
                     second.stop();
                 }
+
                 if (instruction.deletes_itself)
                 {
                     emu->delete_hook(hook);
                 }
+
                 return instruction_hook_continuation::skip_instruction;
             });
+
             emu->hook_instruction(x86_hookable_instructions::syscall, [](cpu_interface& cpu, uint64_t) {
                 cpu.stop();
                 return instruction_hook_continuation::skip_instruction;
             });
+
             emu->hook_interrupt([](cpu_interface& cpu, int) { cpu.stop(); });
 
             const std::array<uint8_t, 4> guest_code = {instruction.code[0], instruction.code[1], 0x0F, 0x05};
             memory.write_memory(code, guest_code.data(), guest_code.size());
+
             ASSERT_TRUE(memory.protect_memory(code, page_size, memory_permission::read_exec));
 
             first.reg(x86_register::rip, idle_rip);
@@ -459,14 +517,18 @@ namespace sogen::test
 
         memory_manager memory{*emu};
         memory.reserve_host_memory_ranges();
+
         constexpr size_t page_size = 0x1000;
+
         const uint64_t code = memory.allocate_memory(page_size, memory_permission::read_write);
         const uint64_t gdt = memory.allocate_memory(page_size, memory_permission::read_write);
+
         ASSERT_NE(code, 0u);
         ASSERT_NE(gdt, 0u);
 
         constexpr uint16_t long_mode_code_selector = 0x08;
         constexpr uint64_t long_mode_code_descriptor = 0x00AF9B000000FFFF;
+
         emu->write_memory<uint64_t>(gdt + long_mode_code_selector, long_mode_code_descriptor);
 
         auto& second = emu->get_cpu(1);
@@ -476,18 +538,21 @@ namespace sogen::test
 
         // mov eax, imm32; hlt
         constexpr std::array<uint8_t, 6> guest_code = {0xB8, 0x01, 0x00, 0x00, 0x00, 0xF4};
+
         memory.write_memory(code, guest_code.data(), guest_code.size());
         ASSERT_TRUE(memory.protect_memory(code, page_size, memory_permission::read_exec));
 
         const auto run_second = [&] {
             second.reg(x86_register::rip, code);
             second.start(0);
+
             return second.reg<uint32_t>(x86_register::eax);
         };
 
         EXPECT_EQ(run_second(), 1u);
 
         constexpr uint32_t rewritten_immediate = 2;
+
         memory.write_memory(code + 1, &rewritten_immediate, sizeof(rewritten_immediate));
 
         EXPECT_EQ(run_second(), rewritten_immediate);
@@ -509,6 +574,7 @@ namespace sogen::test
 
         utils::buffer_deserializer deserializer{state};
         emu->deserialize_state(deserializer, false);
+
         EXPECT_EQ(emu->reg(x86_register::rax), 0x1234u);
         EXPECT_EQ(emu->reg(x86_register::rip), 0x5000u);
         EXPECT_EQ(second.reg(x86_register::rax), 0x4321u);
@@ -523,20 +589,25 @@ namespace sogen::test
         constexpr uint64_t thread_pointer = 0x7FF612340000;
 
         // mov eax, seed; movd xmm0, eax; syscall; add eax, 1; movd edx, xmm0; syscall
-        constexpr std::array<uint8_t, 24> guest_code = {0xB8, 0x44, 0x33, 0x22, 0x11, 0x66, 0x0F, 0x6E, 0xC0, 0x0F, 0x05, 0x83,
-                                                        0xC0, 0x01, 0x66, 0x0F, 0x7E, 0xC2, 0x0F, 0x05, 0x90, 0x90, 0x90, 0x90};
+        constexpr std::array<uint8_t, 24> guest_code = {0xB8, 0x44, 0x33, 0x22, 0x11, 0x66, 0x0F, 0x6E,
+                                                        0xC0, 0x0F, 0x05, 0x83, 0xC0, 0x01, 0x66, 0x0F,
+                                                        0x7E, 0xC2, 0x0F, 0x05, 0x90, 0x90, 0x90, 0x90};
+
         constexpr size_t first_stop_offset = 11;
         constexpr size_t second_stop_offset = 20;
 
         const auto prepare = [&](x86_64_emulator& emu, memory_manager& memory) {
             memory.reserve_host_memory_ranges();
+
             const uint64_t code = memory.allocate_memory(page_size, memory_permission::read_write);
             const uint64_t gdt = memory.allocate_memory(page_size, memory_permission::read_write);
+
             EXPECT_NE(code, 0u);
             EXPECT_NE(gdt, 0u);
 
             emu.write_memory<uint64_t>(gdt + long_mode_code_selector, long_mode_code_descriptor);
             memory.write_memory(code, guest_code.data(), guest_code.size());
+
             EXPECT_TRUE(memory.protect_memory(code, page_size, memory_permission::read_exec));
 
             for (size_t index = 0; index < emu.vcpu_count(); ++index)
@@ -560,14 +631,17 @@ namespace sogen::test
         {
             const auto emu = fex::create_x86_64_emulator(2);
             memory_manager memory{*emu};
+
             code = prepare(*emu, memory);
             ASSERT_NE(code, 0u);
 
             auto& first = emu->get_cpu(0);
             auto& second = emu->get_cpu(1);
+
             second.reg(x86_register::rip, code);
             second.reg(x86_register::fs_base, thread_pointer);
             second.start(0);
+
             ASSERT_EQ(second.reg(x86_register::rip), code + first_stop_offset);
             ASSERT_EQ(second.reg<uint32_t>(x86_register::eax), seed);
 
@@ -577,6 +651,7 @@ namespace sogen::test
 
         const auto emu = fex::create_x86_64_emulator(2);
         memory_manager memory{*emu};
+
         ASSERT_EQ(prepare(*emu, memory), code);
 
         utils::buffer_deserializer deserializer{state};
@@ -597,18 +672,22 @@ namespace sogen::test
     TEST(FexSelfModifyingCodeTest, GuestStoreIntoExecutedCodeIsSeenByTheNextCall)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
         }
 
         memory_manager memory{*emu};
+
         constexpr size_t page_size = 0x1000;
         constexpr size_t host_page_size = 0x4000;
+
         const uint64_t code = memory.allocate_memory(2 * host_page_size, memory_permission::all);
         const uint64_t data = memory.allocate_memory(page_size, memory_permission::read_write);
         const uint64_t stack = memory.allocate_memory(page_size, memory_permission::read_write);
         const uint64_t gdt = memory.allocate_memory(page_size, memory_permission::read_write);
+
         ASSERT_NE(code, 0u);
         ASSERT_EQ(code % host_page_size, 0u);
         ASSERT_NE(data, 0u);
@@ -617,6 +696,7 @@ namespace sogen::test
 
         constexpr uint16_t long_mode_code_selector = 0x08;
         constexpr uint64_t long_mode_code_descriptor = 0x00AF9B000000FFFF;
+
         emu->write_memory<uint64_t>(gdt + long_mode_code_selector, long_mode_code_descriptor);
         emu->load_gdt(gdt, page_size);
         emu->reg<uint16_t>(x86_register::cs, long_mode_code_selector);
@@ -627,11 +707,14 @@ namespace sogen::test
         // xor edx, edx; call f; mov byte [rdi], 2; call f; mov [rsi], rbx; mov [r8], rbx; call h; hlt
         constexpr std::string_view caller =
             "\x31\xD2\xE8\x39\x00\x00\x00\xC6\x07\x02\xE8\x31\x00\x00\x00\x48\x89\x1E\x49\x89\x18\xE8\x66\x00\x00\x00\xF4"sv;
+
         // f: mov eax, 1; add edx, eax; ret
         constexpr std::string_view callee = "\xB8\x01\x00\x00\x00\x01\xC2\xC3"sv;
+
         // h: xor ecx, ecx; call g; mov r9d, ecx; mov eax, 0xC302B190; xchg [r10], eax; call g; ret
         constexpr std::string_view exchanger =
             "\x31\xC9\xE8\x79\x3F\x00\x00\x41\x89\xC9\xB8\x90\xB1\x02\xC3\x41\x87\x02\xE8\x69\x3F\x00\x00\xC3"sv;
+
         // g, on the second host page: mov cl, 1; ret
         constexpr std::string_view second_page_callee = "\xB1\x01\xC3"sv;
         constexpr size_t callee_offset = 0x40;
@@ -646,16 +729,19 @@ namespace sogen::test
         std::ranges::copy(callee, guest_code.begin() + callee_offset);
         std::ranges::copy(exchanger, guest_code.begin() + exchanger_offset);
         std::ranges::copy(second_page_callee, guest_code.begin() + second_page_callee_offset);
+
         memory.write_memory(code, guest_code.data(), guest_code.size());
 
         constexpr uint64_t crossing_offset = second_page_callee_offset - 1;
         constexpr uint32_t original_crossing_dword = 0xC301B1CC;
         constexpr uint32_t exchanged_crossing_dword = 0xC302B190;
+
         emu->write_memory<uint32_t>(code + crossing_offset, original_crossing_dword);
 
         constexpr uint64_t stored_value = 0x1122334455667788ULL;
         constexpr uint64_t misaligned_offset = 0xC;
         constexpr uint64_t unused_code_offset = 0x100;
+
         emu->reg(x86_register::rip, code);
         emu->reg(x86_register::rsp, stack + page_size - 0x100);
         emu->reg(x86_register::rdi, code + immediate_offset);
@@ -691,7 +777,11 @@ namespace sogen::test
             recommit_case{.permission = memory_permission::read_write, .commit_whole_region = true},
         };
 
-        void expect_recommitted_page_is_zero_filled(memory_manager& memory, const uint64_t region, const recommit_case& test_case)
+        void expect_recommitted_page_is_zero_filled(
+            memory_manager& memory,
+            const uint64_t region,
+            const recommit_case& test_case
+        )
         {
             constexpr size_t page_size = 0x1000;
             constexpr uint8_t old_contents = 0xAB;
@@ -699,10 +789,12 @@ namespace sogen::test
             std::array<uint8_t, recommit_region_size> contents{};
             contents.fill(old_contents);
             memory.write_memory(region, contents.data(), contents.size());
+
             ASSERT_TRUE(memory.protect_memory(region, recommit_region_size, test_case.permission));
 
             const uint64_t page = region + page_size;
             ASSERT_TRUE(memory.decommit_memory(page, page_size));
+
             if (test_case.commit_whole_region)
             {
                 ASSERT_TRUE(memory.commit_memory(region, recommit_region_size, test_case.permission));
@@ -714,6 +806,7 @@ namespace sogen::test
 
             contents.fill(0);
             memory.read_memory(region, contents.data(), contents.size());
+
             const auto recommitted = std::span{contents}.subspan(page_size, page_size);
             EXPECT_EQ(std::ranges::count(recommitted, uint8_t{0}), std::ssize(recommitted));
             EXPECT_EQ(std::ranges::count(contents, old_contents), std::ssize(contents) - std::ssize(recommitted));
@@ -723,6 +816,7 @@ namespace sogen::test
     TEST(FexMemoryTest, PageRecommittedBesideCommittedPagesIsZeroFilled)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -735,6 +829,7 @@ namespace sogen::test
         {
             const uint64_t region = memory.allocate_memory(recommit_region_size, memory_permission::read_write);
             ASSERT_NE(region, 0u);
+
             expect_recommitted_page_is_zero_filled(memory, region, test_case);
         }
     }
@@ -742,6 +837,7 @@ namespace sogen::test
     TEST(FexWow64Test, PageRecommittedBesideCommittedPagesIsZeroFilled)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -753,9 +849,11 @@ namespace sogen::test
         memory.reserve_host_memory_ranges();
 
         uint64_t region = 0x10000;
+
         for (const auto& test_case : recommit_cases)
         {
             ASSERT_TRUE(memory.allocate_memory(region, recommit_region_size, memory_permission::read_write));
+
             expect_recommitted_page_is_zero_filled(memory, region, test_case);
             region += 0x10000;
         }
@@ -764,6 +862,7 @@ namespace sogen::test
     TEST(FexWow64Test, LowGuestMemoryIsBackedByTheHostWindow)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -777,6 +876,7 @@ namespace sogen::test
         constexpr size_t page_size = 0x1000;
         constexpr uint64_t aligned = 0x10000;
         constexpr uint64_t unaligned = 0x21000;
+
         ASSERT_TRUE(memory.allocate_memory(aligned, page_size, memory_permission::read_write));
         ASSERT_TRUE(memory.allocate_memory(unaligned, page_size, memory_permission::read_write));
 
@@ -784,6 +884,7 @@ namespace sogen::test
         {
             const uint64_t value = 0x1122334455667788ULL ^ address;
             memory.write_memory(address, value);
+
             EXPECT_EQ(memory.read_memory<uint64_t>(address), value);
 
             const uint64_t host_address = memory.host_placement_address(address);
@@ -792,6 +893,7 @@ namespace sogen::test
 
             uint64_t host_value{};
             std::memcpy(&host_value, reinterpret_cast<const void*>(host_address), sizeof(host_value));
+
             EXPECT_EQ(host_value, value);
         }
 
@@ -799,25 +901,34 @@ namespace sogen::test
         EXPECT_EQ(memory.read_memory<uint64_t>(unaligned), 0x1122334455667788ULL ^ unaligned);
 
         constexpr uint64_t loader_written = 0x8877665544332211ULL;
+
         memory.write_memory(unaligned, loader_written);
         EXPECT_EQ(memory.read_memory<uint64_t>(unaligned), loader_written);
 
         constexpr size_t host_page_size = 0x4000;
         void* const host_buffer = ::mmap(nullptr, host_page_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED, -1, 0);
+
         ASSERT_NE(host_buffer, MAP_FAILED);
 
-        const uint64_t alias = memory.allocate_host_memory(host_page_size, host_buffer, memory_permission::read_write, 0xFFFFFFFF);
+        const uint64_t alias = memory.allocate_host_memory(
+            host_page_size, host_buffer, memory_permission::read_write, 0xFFFFFFFF
+        );
+
         ASSERT_NE(alias, 0u);
         EXPECT_LT(alias, 0x100000000ULL);
 
         constexpr uint32_t host_written = 0xC0FFEE11;
+
         std::memcpy(host_buffer, &host_written, sizeof(host_written));
         EXPECT_EQ(memory.read_memory<uint32_t>(alias), host_written);
 
         constexpr uint32_t guest_written = 0x0DDBA11;
+
         memory.write_memory(alias + sizeof(uint32_t), guest_written);
+
         uint32_t seen_by_host{};
         std::memcpy(&seen_by_host, static_cast<const std::byte*>(host_buffer) + sizeof(uint32_t), sizeof(seen_by_host));
+
         EXPECT_EQ(seen_by_host, guest_written);
 
         ::munmap(host_buffer, host_page_size);
@@ -826,6 +937,7 @@ namespace sogen::test
     TEST(FexWow64Test, GuestStoreToReadOnlyLowMemoryReportsTheGuestAddress)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -840,18 +952,21 @@ namespace sogen::test
         constexpr uint64_t code = 0x10000;
         constexpr uint64_t target = 0x21000;
         constexpr uint64_t gdt = 0x30000;
+
         ASSERT_TRUE(memory.allocate_memory(code, page_size, memory_permission::read_write));
         ASSERT_TRUE(memory.allocate_memory(target, page_size, memory_permission::read_write));
         ASSERT_TRUE(memory.allocate_memory(gdt, page_size, memory_permission::read_write));
 
         constexpr uint16_t long_mode_code_selector = 0x08;
         constexpr uint64_t long_mode_code_descriptor = 0x00AF9B000000FFFF;
+
         emu->write_memory<uint64_t>(gdt + long_mode_code_selector, long_mode_code_descriptor);
         emu->load_gdt(gdt, page_size);
         emu->reg<uint16_t>(x86_register::cs, long_mode_code_selector);
 
         // mov [rax], rbx; hlt
         constexpr std::array<uint8_t, 4> guest_code = {0x48, 0x89, 0x18, 0xF4};
+
         memory.write_memory(code, guest_code.data(), guest_code.size());
         ASSERT_TRUE(memory.protect_memory(code, page_size, memory_permission::read_exec));
         ASSERT_TRUE(memory.protect_memory(target, page_size, memory_permission::read));
@@ -859,13 +974,18 @@ namespace sogen::test
         bool observed = false;
         uint64_t observed_address = 0;
         memory_violation_type observed_type = memory_violation_type::unmapped;
-        emu->hook_memory_violation([&](cpu_interface& cpu, uint64_t address, size_t, memory_operation, memory_violation_type type) {
-            observed = true;
-            observed_address = address;
-            observed_type = type;
-            cpu.stop();
-            return memory_violation_continuation::stop;
-        });
+
+        emu->hook_memory_violation(
+            [&](cpu_interface& cpu, uint64_t address, size_t, memory_operation, memory_violation_type type) {
+                observed = true;
+                observed_address = address;
+                observed_type = type;
+                cpu.stop();
+
+                return memory_violation_continuation::stop;
+            }
+        );
+
         emu->hook_interrupt([](cpu_interface& cpu, int) { cpu.stop(); });
 
         emu->reg(x86_register::rip, code);
@@ -886,28 +1006,40 @@ namespace sogen::test
         void map_shared_user_data(memory_manager& memory, const uint32_t& value)
         {
             ASSERT_TRUE(memory.allocate_mmio(
-                shared_user_data, 0x1000,
+                shared_user_data,
+                0x1000,
                 [&value](const uint64_t offset, void* data, const size_t size) {
                     std::memset(data, 0, size);
+
                     if (offset < sizeof(value))
                     {
-                        std::memcpy(data, reinterpret_cast<const std::byte*>(&value) + offset,
-                                    std::min(size, static_cast<size_t>(sizeof(value) - offset)));
+                        std::memcpy(
+                            data,
+                            reinterpret_cast<const std::byte*>(&value) + offset,
+                            std::min(size, static_cast<size_t>(sizeof(value) - offset))
+                        );
                     }
                 },
-                [](uint64_t, const void*, size_t) {}));
+                [](uint64_t, const void*, size_t) {}
+            ));
         }
 
-        void run_wow64_long_mode_code(x86_64_emulator& emu, memory_manager& memory, const std::span<const uint8_t> guest_code)
+        void run_wow64_long_mode_code(
+            x86_64_emulator& emu,
+            memory_manager& memory,
+            const std::span<const uint8_t> guest_code
+        )
         {
             constexpr size_t page_size = 0x1000;
             constexpr uint64_t code = 0x10000;
             constexpr uint64_t gdt = 0x30000;
+
             ASSERT_TRUE(memory.allocate_memory(code, page_size, memory_permission::read_write));
             ASSERT_TRUE(memory.allocate_memory(gdt, page_size, memory_permission::read_write));
 
             constexpr uint16_t long_mode_code_selector = 0x08;
             constexpr uint64_t long_mode_code_descriptor = 0x00AF9B000000FFFF;
+
             emu.write_memory<uint64_t>(gdt + long_mode_code_selector, long_mode_code_descriptor);
             emu.load_gdt(gdt, page_size);
             emu.reg<uint16_t>(x86_register::cs, long_mode_code_selector);
@@ -924,6 +1056,7 @@ namespace sogen::test
     TEST(FexWow64Test, SharedUserDataChangedDuringASyscallIsReadAfterIt)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -936,14 +1069,17 @@ namespace sogen::test
 
         uint32_t value = 0x11111111;
         map_shared_user_data(memory, value);
+
         emu->hook_instruction(x86_hookable_instructions::syscall, [&](cpu_interface&, uint64_t) {
             value = 0x22222222;
             return instruction_hook_continuation::skip_instruction;
         });
 
         // mov eax, [0x7ffe0000]; syscall; mov ebx, [0x7ffe0000]; hlt
-        constexpr std::array<uint8_t, 17> guest_code = {0x8B, 0x04, 0x25, 0x00, 0x00, 0xFE, 0x7F, 0x0F, 0x05,
-                                                        0x8B, 0x1C, 0x25, 0x00, 0x00, 0xFE, 0x7F, 0xF4};
+        constexpr std::array<uint8_t, 17> guest_code = {
+            0x8B, 0x04, 0x25, 0x00, 0x00, 0xFE, 0x7F, 0x0F, 0x05, 0x8B, 0x1C, 0x25, 0x00, 0x00, 0xFE, 0x7F, 0xF4
+        };
+
         run_wow64_long_mode_code(*emu, memory, guest_code);
 
         EXPECT_EQ(emu->reg<uint32_t>(x86_register::eax), 0x11111111U);
@@ -953,6 +1089,7 @@ namespace sogen::test
     TEST(FexWow64Test, GuestStoreToSharedUserDataIsAnAccessViolation)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -964,21 +1101,27 @@ namespace sogen::test
         memory.reserve_host_memory_ranges();
 
         constexpr uint32_t value = 0x11111111;
+
         map_shared_user_data(memory, value);
 
         bool observed = false;
         uint64_t observed_address = 0;
         memory_operation observed_operation = memory_operation::read;
-        emu->hook_memory_violation([&](cpu_interface& cpu, uint64_t address, size_t, memory_operation operation, memory_violation_type) {
-            observed = true;
-            observed_address = address;
-            observed_operation = operation;
-            cpu.stop();
-            return memory_violation_continuation::stop;
-        });
+
+        emu->hook_memory_violation(
+            [&](cpu_interface& cpu, uint64_t address, size_t, memory_operation operation, memory_violation_type) {
+                observed = true;
+                observed_address = address;
+                observed_operation = operation;
+                cpu.stop();
+
+                return memory_violation_continuation::stop;
+            }
+        );
 
         // mov [0x7ffe0000], ebx; hlt
         constexpr std::array<uint8_t, 8> guest_code = {0x89, 0x1C, 0x25, 0x00, 0x00, 0xFE, 0x7F, 0xF4};
+
         run_wow64_long_mode_code(*emu, memory, guest_code);
 
         EXPECT_TRUE(observed);
@@ -1003,42 +1146,58 @@ namespace sogen::test
             memory_violation_type type = memory_violation_type::unmapped;
         };
 
-        observed_violation run_against_protected_page(x86_64_emulator& emu, const guest_access& access,
-                                                      const memory_permission target_permission)
+        observed_violation run_against_protected_page(
+            x86_64_emulator& emu,
+            const guest_access& access,
+            const memory_permission target_permission
+        )
         {
             memory_manager memory{emu};
             memory.reserve_host_memory_ranges();
+
             constexpr size_t page_size = 0x1000;
+
             const uint64_t code = memory.allocate_memory(page_size, memory_permission::read_write);
             const uint64_t gdt = memory.allocate_memory(page_size, memory_permission::read_write);
             const uint64_t target = memory.allocate_memory(page_size, memory_permission::read_write);
+
             EXPECT_NE(code, 0u);
             EXPECT_NE(gdt, 0u);
             EXPECT_NE(target, 0u);
 
             constexpr uint16_t long_mode_code_selector = 0x08;
             constexpr uint64_t long_mode_code_descriptor = 0x00AF9B000000FFFF;
+
             emu.write_memory<uint64_t>(gdt + long_mode_code_selector, long_mode_code_descriptor);
             emu.load_gdt(gdt, page_size);
             emu.reg<uint16_t>(x86_register::cs, long_mode_code_selector);
 
             constexpr uint8_t hlt = 0xF4;
             std::vector<uint8_t> guest_code = access.code;
+
             guest_code.push_back(hlt);
             memory.write_memory(code, guest_code.data(), guest_code.size());
+
             EXPECT_TRUE(memory.protect_memory(code, page_size, memory_permission::read_exec));
             EXPECT_TRUE(memory.protect_memory(target, page_size, target_permission));
 
             observed_violation violation{.target = target};
-            emu.hook_memory_violation(
-                [&](cpu_interface& cpu, uint64_t address, size_t, memory_operation operation, memory_violation_type type) {
-                    violation.observed = true;
-                    violation.address = address;
-                    violation.operation = operation;
-                    violation.type = type;
-                    cpu.stop();
-                    return memory_violation_continuation::stop;
-                });
+
+            emu.hook_memory_violation([&](cpu_interface& cpu,
+                                          uint64_t address,
+                                          size_t,
+                                          memory_operation operation,
+                                          memory_violation_type type) {
+                violation.observed = true;
+                violation.address = address;
+                violation.operation = operation;
+                violation.type = type;
+
+                cpu.stop();
+
+                return memory_violation_continuation::stop;
+            });
+
             emu.hook_interrupt([](cpu_interface& cpu, int) { cpu.stop(); });
 
             emu.reg(x86_register::rip, code);
@@ -1065,6 +1224,7 @@ namespace sogen::test
     TEST_P(FexStoreToReadOnlyMemoryTest, IsReportedAsWrite)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -1078,25 +1238,32 @@ namespace sogen::test
         EXPECT_EQ(violation.type, memory_violation_type::protection);
     }
 
-    INSTANTIATE_TEST_SUITE_P(GuestStoreForms, FexStoreToReadOnlyMemoryTest,
-                             testing::Values(guest_access{.name = "Mov", .code = {0x48, 0x89, 0x1F}},
-                                             guest_access{.name = "Movnti", .code = {0x48, 0x0F, 0xC3, 0x1F}},
-                                             guest_access{.name = "Movdqu", .code = {0xF3, 0x0F, 0x7F, 0x07}},
-                                             guest_access{.name = "RepStosb", .code = {0xF3, 0xAA}},
-                                             guest_access{.name = "LockXadd", .code = {0xF0, 0x48, 0x0F, 0xC1, 0x1F}},
-                                             guest_access{.name = "LockCmpxchg16b", .code = {0xF0, 0x48, 0x0F, 0xC7, 0x0F}}),
-                             guest_access_name);
+    INSTANTIATE_TEST_SUITE_P(
+        GuestStoreForms,
+        FexStoreToReadOnlyMemoryTest,
+        testing::Values(
+            guest_access{.name = "Mov", .code = {0x48, 0x89, 0x1F}},
+            guest_access{.name = "Movnti", .code = {0x48, 0x0F, 0xC3, 0x1F}},
+            guest_access{.name = "Movdqu", .code = {0xF3, 0x0F, 0x7F, 0x07}},
+            guest_access{.name = "RepStosb", .code = {0xF3, 0xAA}},
+            guest_access{.name = "LockXadd", .code = {0xF0, 0x48, 0x0F, 0xC1, 0x1F}},
+            guest_access{.name = "LockCmpxchg16b", .code = {0xF0, 0x48, 0x0F, 0xC7, 0x0F}}
+        ),
+        guest_access_name
+    );
 
     TEST(FexMemoryViolationTest, VectorStoreToInaccessibleMemoryIsWrite)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
         }
 
-        const auto violation =
-            run_against_protected_page(*emu, {.name = "Movdqu", .code = {0xF3, 0x0F, 0x7F, 0x07}}, memory_permission::none);
+        const auto violation = run_against_protected_page(
+            *emu, {.name = "Movdqu", .code = {0xF3, 0x0F, 0x7F, 0x07}}, memory_permission::none
+        );
 
         EXPECT_TRUE(violation.observed);
         EXPECT_EQ(violation.address, violation.target);
@@ -1107,12 +1274,15 @@ namespace sogen::test
     TEST(FexMemoryViolationTest, ClflushOfInaccessibleMemoryIsRead)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
         }
 
-        const auto violation = run_against_protected_page(*emu, {.name = "Clflush", .code = {0x0F, 0xAE, 0x3F}}, memory_permission::none);
+        const auto violation = run_against_protected_page(
+            *emu, {.name = "Clflush", .code = {0x0F, 0xAE, 0x3F}}, memory_permission::none
+        );
 
         EXPECT_TRUE(violation.observed);
         EXPECT_EQ(violation.address, violation.target);
@@ -1124,6 +1294,7 @@ namespace sogen::test
     TEST(FexRegisterTest, ExtendedGprSubRegisterWrites)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -1144,6 +1315,7 @@ namespace sogen::test
     TEST(FexRegisterTest, MachineAndCpuZeroShareRegisterState)
     {
         const auto emu = try_create_fex_emulator();
+
         if (!emu)
         {
             GTEST_SKIP() << "FEX backend is not available";
@@ -1152,24 +1324,30 @@ namespace sogen::test
         auto& cpu = emu->get_cpu(0);
 
         constexpr uint64_t rax_value = 0x1122334455667788ULL;
+
         cpu.reg(x86_register::rax, rax_value);
         EXPECT_EQ(emu->reg(x86_register::rax), rax_value);
 
         constexpr uint64_t gs_base = 0x7FFE0000ULL;
+
         emu->set_segment_base(x86_register::gs, gs_base);
         EXPECT_EQ(cpu.get_segment_base(x86_register::gs), gs_base);
 
         constexpr uint64_t gdt_base = 0x10000;
         constexpr uint32_t gdt_limit = 0xFFF;
+
         cpu.load_gdt(gdt_base, gdt_limit);
+
         x86_64_cpu::descriptor_table_register gdtr{};
         ASSERT_TRUE(emu->read_descriptor_table(static_cast<int>(x86_register::gdtr), gdtr));
         EXPECT_EQ(gdtr.base, gdt_base);
         EXPECT_EQ(gdtr.limit, gdt_limit);
 
         const auto saved = emu->save_registers();
+
         cpu.reg(x86_register::rax, uint64_t{0});
         cpu.restore_registers(saved);
+
         EXPECT_EQ(emu->reg(x86_register::rax), rax_value);
     }
 } // namespace sogen::test

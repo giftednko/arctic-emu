@@ -21,7 +21,9 @@ namespace sogen::test
 #else
                 machine = create_x86_64_emulator(backend_type::unicorn);
                 memory = std::make_unique<memory_manager>(*machine);
+
                 ASSERT_TRUE(memory->allocate_memory(hook_address, 0x1000, memory_permission::all));
+
                 machine->write_memory(hook_address, std::array<uint8_t, 1>{0x90});
                 machine->write_memory(outgoing_address, std::array<uint8_t, 5>{0xB8, 1, 0, 0, 0});
                 machine->write_memory(restored_address, std::array<uint8_t, 5>{0xB8, 42, 0, 0, 0});
@@ -31,11 +33,14 @@ namespace sogen::test
 
             void pend_outgoing_restart()
             {
-                auto* hook = machine->hook_memory_execution(
-                    hook_address, [&](cpu_interface&, uint64_t) { machine->reg(x86_register::rip, outgoing_address); });
+                auto* hook = machine->hook_memory_execution(hook_address, [&](cpu_interface&, uint64_t) {
+                    machine->reg(x86_register::rip, outgoing_address);
+                });
+
                 machine->reg(x86_register::rip, hook_address);
                 machine->start(1);
                 machine->delete_hook(hook);
+
                 ASSERT_TRUE(machine->has_violation());
                 ASSERT_EQ(machine->read_instruction_pointer(), outgoing_address);
             }
@@ -52,7 +57,9 @@ namespace sogen::test
     TEST_F(UnicornRestartStateTest, RestoreRegistersDiscardsOutgoingRestart)
     {
         const auto registers = machine->save_registers();
+
         ASSERT_NO_FATAL_FAILURE(pend_outgoing_restart());
+
         machine->restore_registers(registers);
         expect_restored_path();
     }
@@ -61,7 +68,9 @@ namespace sogen::test
     {
         utils::buffer_serializer serializer{};
         machine->serialize_state(serializer, false);
+
         ASSERT_NO_FATAL_FAILURE(pend_outgoing_restart());
+
         utils::buffer_deserializer deserializer{serializer.get_buffer()};
         machine->deserialize_state(deserializer, false);
         expect_restored_path();

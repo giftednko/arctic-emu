@@ -31,6 +31,7 @@ export class DebugEvent implements flatbuffers.IUnpackableObject<DebugEventT> {
   __init(i:number, bb:flatbuffers.ByteBuffer):DebugEvent {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -82,6 +83,7 @@ static createDebugEvent(builder:flatbuffers.Builder, eventType:Event, eventOffse
   DebugEvent.startDebugEvent(builder);
   DebugEvent.addEventType(builder, eventType);
   DebugEvent.addEvent(builder, eventOffset);
+
   return DebugEvent.endDebugEvent(builder);
 }
 
@@ -90,7 +92,9 @@ unpack(): DebugEventT {
     this.eventType(),
     (() => {
       const temp = unionToEvent(this.eventType(), this.event.bind(this));
+
       if(temp === null) { return null; }
+
       return temp.unpack()
   })()
   );
@@ -101,7 +105,9 @@ unpackTo(_o: DebugEventT): void {
   _o.eventType = this.eventType();
   _o.event = (() => {
       const temp = unionToEvent(this.eventType(), this.event.bind(this));
+
       if(temp === null) { return null; }
+
       return temp.unpack()
   })();
 }

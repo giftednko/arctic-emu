@@ -4,8 +4,16 @@ namespace sogen::syscalls
 {
     NTSTATUS handle_NtGdiInit(const syscall_context& c);
     uint64_t handle_NtGdiCreateCompatibleDC(const syscall_context& c, hdc dc);
-    uint64_t handle_NtGdiCreateBitmap(const syscall_context& c, uint32_t width, uint32_t height, uint32_t planes, uint32_t bits_pixel,
-                                      emulator_pointer bits);
+
+    uint64_t handle_NtGdiCreateBitmap(
+        const syscall_context& c,
+        uint32_t width,
+        uint32_t height,
+        uint32_t planes,
+        uint32_t bits_pixel,
+        emulator_pointer bits
+    );
+
     uint64_t handle_NtGdiSelectBitmap(const syscall_context& c, hdc dc, handle bitmap);
     COLORREF handle_NtGdiSetPixel(const syscall_context& c, hdc dc, int x, int y, COLORREF color);
     COLORREF handle_NtGdiGetPixel(const syscall_context& c, hdc dc, int x, int y);
@@ -50,15 +58,23 @@ namespace sogen::test
                 syscalls::handle_NtGdiInit(this->context());
 
                 this->dc = static_cast<hdc>(syscalls::handle_NtGdiCreateCompatibleDC(this->context(), 0));
+
                 const auto bitmap = syscalls::handle_NtGdiCreateBitmap(this->context(), k_side, k_side, 1, 32, 0);
+
                 ASSERT_NE(0u, this->dc);
                 ASSERT_NE(0u, bitmap);
+
                 syscalls::handle_NtGdiSelectBitmap(this->context(), this->dc, make_handle(bitmap));
             }
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             void fill_background()
@@ -106,34 +122,56 @@ namespace sogen::test
             RECT painted{};
         };
 
-        const std::array<fill_case, 8> cases{{
-            {.name = "opaque", .options = k_eto_opaque, .rect = {2, 3, 8, 8}, .painted = {2, 3, 8, 8}},
-            {.name = "opaque and clipped", .options = k_eto_opaque | k_eto_clipped, .rect = {2, 3, 8, 8}, .painted = {2, 3, 8, 8}},
-            {.name = "empty rect", .options = k_eto_opaque, .rect = {4, 4, 4, 4}, .painted = {0, 0, 0, 0}},
-            {.name = "inverted rect", .options = k_eto_opaque, .rect = {8, 8, 4, 4}, .painted = {4, 4, 8, 8}},
-            {.name = "inverted in x only", .options = k_eto_opaque, .rect = {8, 3, 4, 8}, .painted = {4, 3, 8, 8}},
-            {.name = "inverted in y only", .options = k_eto_opaque, .rect = {3, 8, 8, 4}, .painted = {3, 4, 8, 8}},
-            {.name = "past the surface", .options = k_eto_opaque, .rect = {12, 12, 24, 24}, .painted = {12, 12, 16, 16}},
-            {.name = "viewport origin",
-             .options = k_eto_opaque,
-             .rect = {1, 1, 5, 5},
-             .viewport_org = {.x = 3, .y = 2},
-             .painted = {4, 3, 8, 7}},
-        }};
+        const std::array<fill_case, 8> cases{
+            {
+                {.name = "opaque", .options = k_eto_opaque, .rect = {2, 3, 8, 8}, .painted = {2, 3, 8, 8}},
+                {
+                    .name = "opaque and clipped",
+                    .options = k_eto_opaque | k_eto_clipped,
+                    .rect = {2, 3, 8, 8},
+                    .painted = {2, 3, 8, 8},
+                },
+                {.name = "empty rect", .options = k_eto_opaque, .rect = {4, 4, 4, 4}, .painted = {0, 0, 0, 0}},
+                {.name = "inverted rect", .options = k_eto_opaque, .rect = {8, 8, 4, 4}, .painted = {4, 4, 8, 8}},
+                {.name = "inverted in x only", .options = k_eto_opaque, .rect = {8, 3, 4, 8}, .painted = {4, 3, 8, 8}},
+                {.name = "inverted in y only", .options = k_eto_opaque, .rect = {3, 8, 8, 4}, .painted = {3, 4, 8, 8}},
+                {
+                    .name = "past the surface",
+                    .options = k_eto_opaque,
+                    .rect = {12, 12, 24, 24},
+                    .painted = {12, 12, 16, 16},
+                },
+                {
+                    .name = "viewport origin",
+                    .options = k_eto_opaque,
+                    .rect = {1, 1, 5, 5},
+                    .viewport_org = {.x = 3, .y = 2},
+                    .painted = {4, 3, 8, 7},
+                },
+            },
+        };
 
         for (const auto& fill : cases)
         {
             SCOPED_TRACE(fill.name);
             this->fill_background();
-            this->queue_and_flush(batch_text_out_rect{
-                .background = colorref_of(k_fill), .options = fill.options, .rect = fill.rect, .viewport_org = fill.viewport_org});
+
+            this->queue_and_flush(
+                batch_text_out_rect{
+                    .background = colorref_of(k_fill),
+                    .options = fill.options,
+                    .rect = fill.rect,
+                    .viewport_org = fill.viewport_org,
+                }
+            );
 
             for (int y = 0; y < k_side; ++y)
             {
                 for (int x = 0; x < k_side; ++x)
                 {
-                    const auto inside =
-                        x >= fill.painted.left && x < fill.painted.right && y >= fill.painted.top && y < fill.painted.bottom;
+                    const auto inside = x >= fill.painted.left && x < fill.painted.right && y >= fill.painted.top
+                        && y < fill.painted.bottom;
+
                     EXPECT_EQ(inside ? k_fill : k_background, this->pixel(x, y)) << "pixel " << x << "," << y;
                 }
             }

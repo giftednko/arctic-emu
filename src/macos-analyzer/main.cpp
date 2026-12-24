@@ -19,20 +19,24 @@ namespace sogen
 
         std::filesystem::path emulation_root{};
         bool verbose{false};
+
         app.add_option("--root", emulation_root, "Set emulation root directory");
         app.add_flag("--verbose", verbose, "Enable verbose logging");
 
         CLI11_PARSE(app, argc, argv);
 
         const auto application = app.remaining();
+
         if (application.empty())
         {
             fprintf(stderr, "Error: No executable specified\n");
             fputs(app.help().c_str(), stderr);
+
             return 1;
         }
 
         const std::filesystem::path executable = application.front();
+
         if (!std::filesystem::exists(executable))
         {
             fprintf(stderr, "Error: Executable not found: %s\n", executable.string().c_str());
@@ -42,7 +46,10 @@ namespace sogen
         try
         {
             const std::vector<std::string> guest_argv(application.begin(), application.end());
-            macos_emulator macos_emu([] { return create_x86_64_emulator_from_environment(); }, emulation_root, executable, guest_argv, {});
+
+            macos_emulator macos_emu(
+                [] { return create_x86_64_emulator_from_environment(); }, emulation_root, executable, guest_argv, {}
+            );
 
             if (!verbose)
             {

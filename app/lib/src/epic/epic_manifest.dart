@@ -99,25 +99,31 @@ class EpicManifest {
     }
 
     final header = _Reader(bytes);
+
     if (header.uint32() != _magic) {
       throw const _Malformed();
     }
+
     final headerSize = header.uint32();
     final uncompressedSize = header.uint32();
     final compressedSize = header.uint32();
     final sha = header.bytes(20);
     final storedAs = header.uint8();
     header.uint32();
+
     if (headerSize > bytes.length || storedAs & _storedEncrypted != 0) {
       throw const EpicException('Epic encrypts the download of this game, which Sogen does not support yet.');
     }
 
     final stored = Uint8List.sublistView(bytes, headerSize);
     final compressed = storedAs & _storedCompressed != 0;
+
     if (stored.length != (compressed ? compressedSize : uncompressedSize) || uncompressedSize > _maxBodyBytes) {
       throw const _Malformed();
     }
+
     final body = compressed ? inflateBounded(epicService, stored, maxBytes: uncompressedSize) : stored;
+
     if (body.length != uncompressedSize || !_equal(sha1.convert(body).bytes, sha)) {
       throw const _Malformed();
     }
@@ -150,6 +156,7 @@ class EpicManifest {
     final groups = List.generate(chunkCount, (_) => chunkList.uint8());
     final sizes = List.generate(chunkCount, (_) => chunkList.uint32());
     final fileSizes = List.generate(chunkCount, (_) => chunkList.int64());
+
     final chunks = [
       for (var i = 0; i < chunkCount; i++)
         EpicChunkInfo(
@@ -171,14 +178,17 @@ class EpicManifest {
     List.generate(fileCount, (_) => fileList.uint8());
     final tags = List.generate(fileCount, (_) => fileList.list(fileList.string));
     final parts = List.generate(fileCount, (_) => fileList.list(fileList.part));
+
     if (fileListVersion >= 1) {
       for (var i = 0; i < fileCount; i++) {
         if (fileList.uint32() != 0) {
           fileList.bytes(16);
         }
       }
+
       List.generate(fileCount, (_) => fileList.string());
     }
+
     final sha256s = fileListVersion >= 2 ? List.generate(fileCount, (_) => _hex(fileList.bytes(32))) : null;
 
     return EpicManifest(
@@ -208,9 +218,11 @@ class EpicManifest {
     final hash = chunk.hash.toRadixString(16).padLeft(16, '0').toUpperCase();
     final guid = chunk.guid.map((word) => word.toRadixString(16).padLeft(8, '0')).join().toUpperCase();
     final group = chunk.group.toString().padLeft(2, '0');
+
     if (featureLevel >= _secretFeatureLevel) {
       throw const EpicException('Epic encrypts the download of this game, which Sogen does not support yet.');
     }
+
     return '/${_chunkFolder()}/$group/${hash}_$guid.chunk';
   }
 
@@ -225,11 +237,13 @@ class EpicManifest {
     if (a.length != b.length) {
       return false;
     }
+
     for (var i = 0; i < a.length; i++) {
       if (a[i] != b[i]) {
         return false;
       }
     }
+
     return true;
   }
 
@@ -260,6 +274,7 @@ class _Reader {
     _need(4);
     final value = _data.getUint32(_position, Endian.little);
     _position += 4;
+
     return value;
   }
 
@@ -267,21 +282,25 @@ class _Reader {
     _need(4);
     final value = _data.getInt32(_position, Endian.little);
     _position += 4;
+
     return value;
   }
 
   int int64() {
     final low = uint32();
     final high = uint32();
+
     if (high >= 0x80000000) {
       throw const _Malformed();
     }
+
     return high * 0x100000000 + low;
   }
 
   BigInt uint64() {
     final low = uint32();
     final high = uint32();
+
     return (BigInt.from(high) << 32) | BigInt.from(low);
   }
 
@@ -289,6 +308,7 @@ class _Reader {
     _need(length);
     final value = Uint8List.sublistView(_bytes, _position, _position + length);
     _position += length;
+
     return value;
   }
 
@@ -296,9 +316,11 @@ class _Reader {
 
   int count() {
     final value = uint32();
+
     if (value > EpicManifest._maxItems) {
       throw const _Malformed();
     }
+
     return value;
   }
 
@@ -308,9 +330,11 @@ class _Reader {
   /// terminating zero.
   String string() {
     final length = int32();
+
     if (length == 0) {
       return '';
     }
+
     if (length > 0) {
       final value = bytes(length);
       return latin1.decode(Uint8List.sublistView(value, 0, length - 1));
@@ -318,6 +342,7 @@ class _Reader {
 
     final units = bytes(-length * 2);
     final view = ByteData.sublistView(units);
+
     return String.fromCharCodes([for (var i = 0; i < -length - 1; i++) view.getUint16(i * 2, Endian.little)]);
   }
 
@@ -329,6 +354,7 @@ class _Reader {
     final offset = uint32();
     final length = uint32();
     _skipTo(start, size);
+
     return EpicChunkPart(guid: guid, offset: offset, size: length);
   }
 
@@ -339,14 +365,17 @@ class _Reader {
     _need(size - 4);
     final section = _Reader(Uint8List.sublistView(_bytes, start + 4, start + size));
     _position = start + size;
+
     return section;
   }
 
   void _skipTo(int start, int size) {
     final end = start + size;
+
     if (end < _position || end > _bytes.length) {
       throw const _Malformed();
     }
+
     _position = end;
   }
 }

@@ -12,6 +12,7 @@ namespace sogen::test
         {
             uint32_t value{};
             std::memcpy(&value, data.data() + offset, sizeof(value));
+
             return value;
         }
 
@@ -28,11 +29,13 @@ namespace sogen::test
             append(result, static_cast<uint32_t>(name.size() + 1));
             append(result, 0);
             append(result, static_cast<uint32_t>(name.size() + 1));
+
             const auto offset = result.size();
             result.resize(offset + (name.size() + 1) * 2);
             std::memcpy(result.data() + offset, name.c_str(), (name.size() + 1) * 2);
             result.resize((result.size() + 3) & ~size_t(3));
             append(result, access);
+
             return result;
         }
 
@@ -45,15 +48,19 @@ namespace sogen::test
             fixture()
             {
                 emu.process.service_snapshot_enabled = true;
-                emu.process.service_snapshot = {{.name = u"Stopped", .present = true, .status = {0x10, 1, 0, 0, 0, 0, 0}},
-                                                {.name = u"Running", .present = true, .status = {0x20, 4, 5, 6, 7, 8, 9}},
-                                                {.name = u"Absent", .present = false, .status = {}}};
+
+                emu.process.service_snapshot = {
+                    {.name = u"Stopped", .present = true, .status = {0x10, 1, 0, 0, 0, 0, 0}},
+                    {.name = u"Running", .present = true, .status = {0x20, 4, 5, 6, 7, 8, 9}},
+                    {.name = u"Absent", .present = false, .status = {}},
+                };
+
                 validate_service_snapshot(emu.process.service_snapshot);
                 bind();
             }
 
-            static constexpr std::array<uint8_t, 16> svcctl_interface = {0x81, 0xbb, 0x7a, 0x36, 0x44, 0x98, 0xf1, 0x35,
-                                                                         0xad, 0x32, 0x98, 0xf0, 0x38, 0,    0x10, 3};
+            static constexpr std::array<uint8_t, 16> svcctl_interface =
+                {0x81, 0xbb, 0x7a, 0x36, 0x44, 0x98, 0xf1, 0x35, 0xad, 0x32, 0x98, 0xf0, 0x38, 0, 0x10, 3};
 
             void bind(const std::array<uint8_t, 16>& interface_id = svcctl_interface)
             {
@@ -66,13 +73,21 @@ namespace sogen::test
                 std::ranges::copy(interface_id, handshake.begin() + 12);
                 handshake[syntax_offset] = ndr_syntax;
                 emu.emu().write_memory(memory, handshake.data(), handshake.size());
-                EXPECT_EQ(endpoint
-                              ->handle_request(emu, {.send_buffer = memory,
-                                                     .send_buffer_length = handshake_size,
-                                                     .recv_buffer = memory + 0x1000,
-                                                     .recv_buffer_length = 0x1000})
-                              .status,
-                          STATUS_SUCCESS);
+
+                EXPECT_EQ(
+                    endpoint
+                        ->handle_request(
+                            emu,
+                            {
+                                .send_buffer = memory,
+                                .send_buffer_length = handshake_size,
+                                .recv_buffer = memory + 0x1000,
+                                .recv_buffer_length = 0x1000,
+                            }
+                        )
+                        .status,
+                    STATUS_SUCCESS
+                );
             }
 
             lpc_request_result issue(const uint32_t procedure, const bytes& args, const ULONG capacity = 0x1000)
@@ -81,20 +96,28 @@ namespace sogen::test
                 std::memcpy(request.data() + 20, &procedure, sizeof(procedure));
                 request.insert(request.end(), args.begin(), args.end());
                 emu.emu().write_memory(memory, request.data(), request.size());
-                return endpoint->handle_request(emu, {.send_buffer = memory,
-                                                      .send_buffer_length = static_cast<ULONG>(request.size()),
-                                                      .recv_buffer = memory + 0x1000,
-                                                      .recv_buffer_length = capacity});
+
+                return endpoint->handle_request(
+                    emu,
+                    {
+                        .send_buffer = memory,
+                        .send_buffer_length = static_cast<ULONG>(request.size()),
+                        .recv_buffer = memory + 0x1000,
+                        .recv_buffer_length = capacity,
+                    }
+                );
             }
 
             bytes reply(const uint32_t procedure, const bytes& args)
             {
                 auto result = issue(procedure, args);
                 EXPECT_EQ(result.status, STATUS_SUCCESS);
+
                 if (result.status != STATUS_SUCCESS || !result.payload || result.payload->size() < 24)
                 {
                     throw std::runtime_error("Missing service RPC reply");
                 }
+
                 return {result.payload->begin() + 24, result.payload->end()};
             }
 
@@ -102,8 +125,10 @@ namespace sogen::test
             {
                 bytes args(4);
                 append(args, access);
+
                 const auto value = reply(64, args);
                 EXPECT_EQ(word(value, 20), 0u);
+
                 return {value.begin(), value.begin() + 20};
             }
 
@@ -111,6 +136,7 @@ namespace sogen::test
             {
                 const auto value = reply(16, open_request(manager_handle, name, access));
                 EXPECT_EQ(word(value, 20), 0u);
+
                 return {value.begin(), value.begin() + 20};
             }
         };
@@ -123,11 +149,14 @@ namespace sogen::test
         const auto stopped = test.open(manager, u"sToPpEd");
         const auto running = test.open(manager, u"Running");
         const auto second = test.open(manager, u"Running");
+
         EXPECT_NE(stopped, running);
         EXPECT_NE(running, second);
         EXPECT_EQ(word(test.reply(6, stopped), 4), 1u);
+
         const auto status = test.reply(6, running);
         const auto& expected = test.emu.process.service_snapshot[1].status;
+
         EXPECT_EQ(status.size(), 32u);
         EXPECT_EQ(std::memcmp(status.data(), expected.data(), sizeof(expected)), 0);
         EXPECT_EQ(word(status, 28), 0u);
@@ -143,12 +172,15 @@ namespace sogen::test
     {
         fixture test;
         const auto manager = test.manager();
+
         EXPECT_EQ(word(test.reply(16, open_request(manager, u"Absent")), 20), 1060u);
         EXPECT_EQ(test.issue(16, open_request(manager, u"Uncaptured")).status, STATUS_NOT_SUPPORTED);
         EXPECT_EQ(word(test.reply(6, manager), 28), 6u);
+
         const auto denied = test.open(manager, u"Stopped", 0);
         EXPECT_EQ(word(test.reply(6, denied), 28), 5u);
         EXPECT_EQ(word(test.reply(16, open_request(denied, u"Stopped")), 20), 6u);
+
         const auto no_access = test.manager(0);
         EXPECT_EQ(word(test.reply(16, open_request(no_access, u"Stopped")), 20), 5u);
         EXPECT_EQ(test.issue(16, open_request(manager, u"Stopped", 0x20)).status, STATUS_NOT_SUPPORTED);
@@ -160,15 +192,20 @@ namespace sogen::test
         const auto manager = test.manager();
         auto args = open_request(manager, u"Stopped");
         const auto serial = test.emu.process.service_handle_serial;
+
         for (size_t length = 0; length < args.size(); ++length)
         {
             EXPECT_EQ(test.issue(16, bytes(args.begin(), args.begin() + length)).status, STATUS_INVALID_PARAMETER);
         }
+
         auto altered = args;
         altered[24] = 1; // Unsupported conformant-string offset.
+
         EXPECT_EQ(test.issue(16, altered).status, STATUS_INVALID_PARAMETER);
+
         altered = args;
         altered[32] = altered[33] = 0; // Embedded terminator.
+
         EXPECT_EQ(test.issue(16, altered).status, STATUS_INVALID_PARAMETER);
         EXPECT_EQ(test.emu.process.service_handle_serial, serial);
         EXPECT_EQ(test.issue(16, args, 47).status, STATUS_BUFFER_TOO_SMALL);
@@ -181,16 +218,21 @@ namespace sogen::test
     {
         fixture test;
         const auto first = test.manager();
+
         test.endpoint = create_service_control_port();
         test.bind();
+
         const auto second = test.manager();
         EXPECT_NE(first, second);
         EXPECT_EQ(word(test.reply(0, first), 20), 6u);
         EXPECT_EQ(test.issue(55, second).status, STATUS_NOT_SUPPORTED);
+
         test.emu.process.is_wow64_process = true;
         EXPECT_EQ(test.issue(6, second).status, STATUS_NOT_SUPPORTED);
+
         test.emu.process.is_wow64_process = false;
         test.bind({});
+
         EXPECT_EQ(test.issue(6, second).status, STATUS_NOT_SUPPORTED);
     }
 
@@ -200,17 +242,24 @@ namespace sogen::test
         const auto manager = test.manager();
         const auto service = test.open(manager, u"Running");
         utils::buffer_serializer state;
+
         test.emu.serialize(state);
+
         utils::buffer_serializer handles;
         test.endpoint->serialize_object(handles);
+
         EXPECT_EQ(word(test.reply(0, service), 20), 0u);
+
         utils::buffer_deserializer reader(state);
         test.emu.deserialize(reader);
         test.endpoint = create_service_control_port();
+
         utils::buffer_deserializer handle_reader(handles);
         test.endpoint->deserialize_object(handle_reader);
+
         EXPECT_EQ(word(test.reply(6, service), 4), 4u);
         EXPECT_NE(test.open(manager, u"Running"), service);
+
         test.emu.process.service_snapshot.clear();
         EXPECT_EQ(test.issue(6, service).status, STATUS_NOT_SUPPORTED);
         EXPECT_EQ(word(test.reply(0, service), 20), 0u);
@@ -220,16 +269,23 @@ namespace sogen::test
     {
         fixture test;
         auto entries = test.emu.process.service_snapshot;
+
         entries.push_back({.name = u"RUNNING", .present = true, .status = {0, 4}});
         EXPECT_THROW(validate_service_snapshot(entries), std::invalid_argument);
+
         entries.resize(1);
         entries[0].status[1] = 0;
+
         EXPECT_THROW(validate_service_snapshot(entries), std::invalid_argument);
+
         entries[0].status[1] = 1;
         entries[0].present = false;
+
         EXPECT_THROW(validate_service_snapshot(entries), std::invalid_argument);
+
         entries[0].status = {};
         EXPECT_NO_THROW(validate_service_snapshot(entries));
+
         entries[0].name.clear();
         EXPECT_THROW(validate_service_snapshot(entries), std::invalid_argument);
     }
@@ -238,12 +294,15 @@ namespace sogen::test
     {
         fixture test;
         const auto first = test.manager();
+
         for (size_t index = 1; index < 256; ++index)
         {
             test.manager();
         }
+
         bytes args(4);
         append(args, 1);
+
         EXPECT_EQ(test.issue(64, args).status, STATUS_INSUFFICIENT_RESOURCES);
         EXPECT_EQ(word(test.reply(0, first), 20), 0u);
         EXPECT_NE(test.manager(), first);
@@ -254,8 +313,11 @@ namespace sogen::test
     {
         fixture test;
         const auto manager = test.manager();
+
         EXPECT_EQ(test.issue(16, open_request(manager, u"Running", 0x15)).status, STATUS_NOT_SUPPORTED);
+
         test.emu.process.service_snapshot[1].allowed_access = 0x15;
+
         const auto service = test.open(manager, u"Running", 0x15);
         EXPECT_EQ(word(test.reply(6, service), 4), 4u);
         EXPECT_EQ(test.issue(17, service).status, STATUS_NOT_SUPPORTED); // QueryServiceConfigW

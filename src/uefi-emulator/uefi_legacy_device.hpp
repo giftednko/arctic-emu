@@ -12,18 +12,23 @@ namespace sogen
     {
         // The machine's time in nanoseconds.
         std::function<uint64_t()> now{};
+
         // The device holds one of the sixteen lines to the interrupt controllers, or lets go of it.
         std::function<void(uint32_t line, bool held)> hold_line{};
+
         // Whether any interrupt controller lets an interrupt of the line through.
         std::function<bool(uint32_t line)> line_is_heard{};
-        // Has the lines as they are now, for whoever is to look at them or to let them through: what happens on a line nobody hears is
-        // put off.
+
+        // Has the lines as they are now, for whoever is to look at them or to let them through: what happens on a line
+        // nobody hears is put off.
         std::function<void()> settle_lines{};
+
         // The device resets the processor; the text says how.
         std::function<void(std::string_view how)> reset{};
     };
 
-    // A device whose ports are a byte wide. The bus makes one access of each byte of a wider one, at the port of its own.
+    // A device whose ports are a byte wide. The bus makes one access of each byte of a wider one, at the port of its
+    // own.
     class uefi_legacy_device : public uefi_device
     {
       public:

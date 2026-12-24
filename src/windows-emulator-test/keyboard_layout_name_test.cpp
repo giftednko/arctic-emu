@@ -2,7 +2,10 @@
 
 namespace sogen::syscalls
 {
-    BOOL handle_NtUserGetKeyboardLayoutName(const syscall_context& c, emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> name);
+    BOOL handle_NtUserGetKeyboardLayoutName(
+        const syscall_context& c,
+        emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> name
+    );
 }
 
 namespace sogen::test
@@ -25,7 +28,12 @@ namespace sogen::test
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             // Lays the string out the way user32!GetKeyboardLayoutNameW does: empty, describing the caller's buffer.
@@ -41,13 +49,16 @@ namespace sogen::test
                 this->emu.memory.write_memory(this->string_address, string);
                 this->emu.memory.write_memory(this->string_address + sizeof(string), untouched_guard);
 
-                return syscalls::handle_NtUserGetKeyboardLayoutName(this->context(), {this->emu.memory, this->string_address});
+                return syscalls::handle_NtUserGetKeyboardLayoutName(
+                    this->context(), {this->emu.memory, this->string_address}
+                );
             }
 
             std::array<char16_t, name_capacity> buffer()
             {
                 std::array<char16_t, name_capacity> result{};
                 this->emu.memory.read_memory(this->buffer_address, result.data(), sizeof(result));
+
                 return result;
             }
 
@@ -58,7 +69,9 @@ namespace sogen::test
 
             uint64_t guard()
             {
-                return this->emu.memory.read_memory<uint64_t>(this->string_address + sizeof(UNICODE_STRING<EmulatorTraits<Emu64>>));
+                return this->emu.memory.read_memory<uint64_t>(
+                    this->string_address + sizeof(UNICODE_STRING<EmulatorTraits<Emu64>>)
+                );
             }
 
             windows_emulator emu = create_sample_emulator();
@@ -72,6 +85,7 @@ namespace sogen::test
 
             const auto name = this->buffer();
             EXPECT_EQ(name.back(), u'\0');
+
             for (size_t i = 0; i + 1 < name.size(); ++i)
             {
                 EXPECT_TRUE(std::iswxdigit(static_cast<wint_t>(name[i]))) << "at " << i;

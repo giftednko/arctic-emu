@@ -14,6 +14,7 @@ namespace sogen::test
         constexpr uint32_t k_size_of_headers = 0x1000;
         constexpr uint32_t k_section_rva = 0x1000;
         constexpr uint32_t k_section_size = 0x1000;
+
         // The image is a page larger than its only section, so [0x2000, 0x3000) is reserved but never
         // committed - the gap an in-bounds RVA can fall into.
         constexpr uint32_t k_size_of_image = 0x3000;
@@ -36,6 +37,7 @@ namespace sogen::test
             directory.AddressOfFunctions = k_functions_rva;
             directory.AddressOfNames = k_names_rva;
             directory.AddressOfNameOrdinals = k_ordinals_rva;
+
             return directory;
         }
 
@@ -60,6 +62,7 @@ namespace sogen::test
             std::vector<std::byte> image(k_size_of_image, std::byte{});
 
             constexpr uint32_t nt_offset = 0x80;
+
             using nt_headers_t = PENTHeaders_t<std::uint64_t>;
 
             nt_headers_t nt_headers{};
@@ -78,7 +81,11 @@ namespace sogen::test
             optional_header.SizeOfImage = k_size_of_image;
             optional_header.SizeOfHeaders = k_size_of_headers;
             optional_header.NumberOfRvaAndSizes = PEOptionalHeaderBasePart1_t<std::uint64_t>::k_NumberOfDataDirectors;
-            optional_header.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT] = {.VirtualAddress = k_export_dir_rva, .Size = 0x100};
+
+            optional_header.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT] = {
+                .VirtualAddress = k_export_dir_rva,
+                .Size = 0x100,
+            };
 
             PEDosHeader_t dos_header{};
             dos_header.e_magic = PEDosHeader_t::k_Magic;
@@ -86,14 +93,16 @@ namespace sogen::test
 
             IMAGE_SECTION_HEADER section{};
             std::memcpy(section.Name, ".text", 5);
+
             section.Misc.VirtualSize = k_section_size;
             section.VirtualAddress = k_section_rva;
             section.SizeOfRawData = k_section_size;
             section.PointerToRawData = k_section_rva;
             section.Characteristics = options.section_characteristics;
 
-            const auto optional_header_offset = static_cast<uint64_t>(reinterpret_cast<const std::byte*>(&optional_header) -
-                                                                      reinterpret_cast<const std::byte*>(&nt_headers));
+            const auto optional_header_offset = static_cast<uint64_t>(
+                reinterpret_cast<const std::byte*>(&optional_header) - reinterpret_cast<const std::byte*>(&nt_headers)
+            );
 
             poke(image, 0, dos_header);
             poke(image, nt_offset, nt_headers);
@@ -103,6 +112,7 @@ namespace sogen::test
             poke(image, k_functions_rva, std::array<uint32_t, 2>{k_section_rva, k_section_rva + 4});
             poke(image, k_names_rva, options.name_rvas);
             poke(image, k_ordinals_rva, options.ordinals);
+
             std::memcpy(image.data() + k_alpha_name_rva, "alpha", 6);
             std::memcpy(image.data() + k_beta_name_rva, "beta", 5);
             std::memset(image.data() + k_unterminated_name_rva, 'A', k_size_of_image - k_unterminated_name_rva);
@@ -120,18 +130,23 @@ namespace sogen::test
         {
             const auto base = memory.allocate_memory(k_image_base, k_size_of_image, memory_permission::read_write);
             EXPECT_TRUE(base);
+
             memory.write_memory(k_image_base, image.data(), image.size());
 
-            return map_module_from_memory<std::uint64_t>(memory, k_image_base, k_size_of_image, windows_path{"C:\\test.dll"});
+            return map_module_from_memory<std::uint64_t>(
+                memory, k_image_base, k_size_of_image, windows_path{"C:\\test.dll"}
+            );
         }
 
         std::vector<std::string> export_names(const mapped_module& binary)
         {
             std::vector<std::string> names{};
+
             for (const auto& symbol : binary.exports)
             {
                 names.push_back(symbol.name);
             }
+
             return names;
         }
     }
@@ -157,23 +172,30 @@ namespace sogen::test
             for (const bool shared : {false, true})
             {
                 SCOPED_TRACE(testing::Message() << "executable=" << executable << ",shared=" << shared);
+
                 image_options options{};
-                options.section_characteristics = IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE | (executable ? IMAGE_SCN_MEM_EXECUTE : 0) |
-                                                  (shared ? IMAGE_SCN_MEM_SHARED : 0);
+
+                options.section_characteristics = IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE
+                    | (executable ? IMAGE_SCN_MEM_EXECUTE : 0) | (shared ? IMAGE_SCN_MEM_SHARED : 0);
+
                 const auto image = build_image(options);
                 page_memory backend{};
                 memory_manager memory{backend};
                 const auto binary = map_from_file_image(memory, image);
                 const auto address = binary.image_base + k_section_rva;
                 const auto initial = memory.get_region_info(address).permissions;
+
                 EXPECT_EQ(initial.is_copy_on_write(), !shared);
                 EXPECT_EQ(initial.common, executable ? memory_permission::all : memory_permission::read_write);
                 EXPECT_EQ(memory.get_region_info(binary.image_base).permissions.common, memory_permission::read);
                 EXPECT_FALSE(memory.get_region_info(binary.image_base + 0x2000).is_committed);
+
                 const uint8_t changed = 0x5a;
                 memory.write_memory(address, &changed, sizeof(changed));
+
                 EXPECT_EQ(memory.read_memory<uint8_t>(address), changed);
                 EXPECT_FALSE(memory.get_region_info(address).permissions.is_copy_on_write());
+
                 if (!shared)
                 {
                     ASSERT_TRUE(memory.protect_image_memory(address, k_section_size, memory_permission::read));
@@ -184,8 +206,12 @@ namespace sogen::test
         }
     }
 
-    INSTANTIATE_TEST_SUITE_P(MappingPath, ModuleExportTest, testing::Values(false, true),
-                             [](const testing::TestParamInfo<bool>& info) { return info.param ? "FromData" : "FromMemory"; });
+    INSTANTIATE_TEST_SUITE_P(
+        MappingPath,
+        ModuleExportTest,
+        testing::Values(false, true),
+        [](const testing::TestParamInfo<bool>& info) { return info.param ? "FromData" : "FromMemory"; }
+    );
 
     TEST_P(ModuleExportTest, ResolvesWellFormedExports)
     {
@@ -219,8 +245,14 @@ namespace sogen::test
     {
         auto image = build_image({});
         auto nt_headers = PENTHeaders_t<std::uint64_t>{};
+
         std::memcpy(&nt_headers, image.data() + 0x80, sizeof(nt_headers));
-        nt_headers.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT] = {.VirtualAddress = k_size_of_image - 4, .Size = 0x100};
+
+        nt_headers.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT] = {
+            .VirtualAddress = k_size_of_image - 4,
+            .Size = 0x100,
+        };
+
         poke(image, 0x80, nt_headers);
 
         page_memory backend{};
@@ -300,24 +332,34 @@ namespace sogen::test
     {
         const auto file = build_image({});
         const auto image = read_pe64_image(std::span{file.data(), k_size_of_headers + k_section_size});
+
         ASSERT_EQ(image.bytes.size(), k_size_of_image);
         ASSERT_EQ(image.exports.size(), 2u);
         EXPECT_EQ(image.exports[0].name, "alpha");
         EXPECT_EQ(image.exports[1].name, "beta");
         EXPECT_EQ(image.exports[0].rva, k_section_rva);
-        EXPECT_TRUE(std::all_of(image.bytes.begin() + k_size_of_headers + k_section_size, image.bytes.end(),
-                                [](const std::byte value) { return value == std::byte{}; }));
+
+        EXPECT_TRUE(
+            std::all_of(
+                image.bytes.begin() + k_size_of_headers + k_section_size, image.bytes.end(), [](const std::byte value) {
+                    return value == std::byte{};
+                }
+            )
+        );
     }
 
     TEST(ProviderImageTest, RejectsTruncatedFileAndSectionOutsideImage)
     {
         auto file = build_image({});
         EXPECT_THROW(read_pe64_image(std::span{file.data(), size_t{0x100}}), std::exception);
+
         constexpr size_t section_offset = 0x80 + sizeof(PENTHeaders_t<uint64_t>);
         IMAGE_SECTION_HEADER section{};
+
         std::memcpy(&section, file.data() + section_offset, sizeof(section));
         section.VirtualAddress = k_size_of_image;
         poke(file, section_offset, section);
+
         EXPECT_THROW(read_pe64_image(file), std::exception);
     }
 
@@ -325,12 +367,16 @@ namespace sogen::test
     {
         auto file = build_image({});
         PENTHeaders_t<uint64_t> nt{};
+
         std::memcpy(&nt, file.data() + 0x80, sizeof(nt));
         nt.FileHeader.Machine = PEMachineType::I386;
         poke(file, 0x80, nt);
+
         EXPECT_THROW(read_pe64_image(file), std::exception);
+
         image_options options{};
         options.name_rvas[1] = k_size_of_image + 0x100;
+
         EXPECT_THROW(read_pe64_image(build_image(options)), std::exception);
     }
 } // namespace sogen::test

@@ -21,6 +21,7 @@ namespace sogen::code_signing
     struct element
     {
         uint8_t tag{};
+
         // The element with its header, and what it holds.
         bytes whole{};
         bytes value{};

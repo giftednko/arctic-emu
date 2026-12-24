@@ -36,6 +36,7 @@ class SteamTransferTest {
     private fun vzstd(data: ByteArray): ByteArray {
         val frame = Zstd.compress(data)
         val crc = CRC32().apply { update(data) }.value.toInt()
+
         return ByteBuffer.allocate(8 + frame.size + 15).order(ByteOrder.LITTLE_ENDIAN)
             .put("VSZa".toByteArray()).putInt(crc).put(frame).putInt(crc).putInt(data.size).putInt(0).put("zsv".toByteArray())
             .array()
@@ -46,9 +47,11 @@ class SteamTransferTest {
         val options = LZMA2Options()
         val stream = ByteArrayOutputStream()
         LZMAOutputStream(stream, options, false).use { it.write(data) }
+
         val properties = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN)
             .put(((options.pb * 5 + options.lp) * 9 + options.lc).toByte()).putInt(options.dictSize).array()
         val crc = CRC32().apply { update(data) }.value.toInt()
+
         return ByteBuffer.allocate(7 + 5 + stream.size() + 10).order(ByteOrder.LITTLE_ENDIAN)
             .put("VZa".toByteArray()).putInt(0).put(properties).put(stream.toByteArray()).putInt(crc).putInt(data.size)
             .put("zv".toByteArray()).array()
@@ -59,6 +62,7 @@ class SteamTransferTest {
         val secret = SecretKeySpec(depotKey, "AES")
         val iv = ByteArray(16) { (it * 13).toByte() }
         val encryptedIv = Cipher.getInstance("AES/ECB/NoPadding").apply { init(Cipher.ENCRYPT_MODE, secret) }.doFinal(iv)
+
         val payload = Cipher.getInstance("AES/CBC/PKCS5Padding")
             .apply { init(Cipher.ENCRYPT_MODE, secret, IvParameterSpec(iv)) }.doFinal(data)
         return encryptedIv + payload
@@ -68,6 +72,7 @@ class SteamTransferTest {
         val sha = sha1(data)
         val path = "/depot/$depot/chunk/$sha"
         cdn[path] = file
+
         return JSONObject().put("source", "steam").put("path", path).put("sha1", sha).put("size", data.size)
             .put("compressedSize", file.size).put("depot", depot)
     }
@@ -76,6 +81,7 @@ class SteamTransferTest {
     private fun plan(): TransferPlan {
         val zeros = 5000
         val expected = zstdData + ByteArray(zeros) + lzmaData
+
         val json = JSONObject()
             .put("format", TransferPlan.FORMAT)
             .put("productId", "480")

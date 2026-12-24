@@ -84,6 +84,7 @@ pub fn icicle_map_mmio(
         });
 
         let res = emulator.map_mmio(address, length, read_wrapper, write_wrapper);
+
         return to_cbool(res);
     }
 }
@@ -93,6 +94,7 @@ pub fn icicle_map_memory(ptr: *mut c_void, address: u64, length: u64, permission
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
         let res = emulator.map_memory(address, length, permissions);
+
         return to_cbool(res);
     }
 }
@@ -102,6 +104,7 @@ pub fn icicle_unmap_memory(ptr: *mut c_void, address: u64, length: u64) -> i32 {
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
         let res = emulator.unmap_memory(address, length);
+
         return to_cbool(res);
     }
 }
@@ -111,6 +114,7 @@ pub fn icicle_protect_memory(ptr: *mut c_void, address: u64, length: u64, permis
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
         let res = emulator.protect_memory(address, length, permissions);
+
         return to_cbool(res);
     }
 }
@@ -134,6 +138,7 @@ pub fn icicle_write_memory(
         let emulator = &mut *(ptr as *mut IcicleEmulator);
         let u8_slice = std::slice::from_raw_parts(data as *const u8, size);
         let res = emulator.write_memory(address, u8_slice);
+
         return to_cbool(res);
     }
 }
@@ -143,6 +148,7 @@ pub fn icicle_save_registers(ptr: *mut c_void, accessor: DataFunction, accessor_
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
         let registers = emulator.save_registers();
+
         accessor(
             accessor_data,
             registers.as_ptr() as *const c_void,
@@ -202,6 +208,7 @@ pub fn icicle_read_memory(ptr: *mut c_void, address: u64, data: *mut c_void, siz
         let emulator = &mut *(ptr as *mut IcicleEmulator);
         let u8_slice = std::slice::from_raw_parts_mut(data as *mut u8, size);
         let res = emulator.read_memory(address, u8_slice);
+
         return to_cbool(res);
     }
 }
@@ -226,9 +233,11 @@ pub fn icicle_add_violation_hook(
 ) -> u32 {
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
+
         return emulator.add_violation_hook(Box::new(
             move |address: u64, permission: u8, unmapped: bool| {
                 let result = callback(data, address, permission, to_cbool(unmapped));
+
                 if result == 0 {
                     return false;
                 }
@@ -249,6 +258,7 @@ pub fn icicle_add_read_hook(
 ) -> u32 {
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
+
         return emulator.add_read_hook(
             start,
             end,
@@ -269,6 +279,7 @@ pub fn icicle_add_write_hook(
 ) -> u32 {
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
+
         return emulator.add_write_hook(
             start,
             end,
@@ -296,6 +307,7 @@ pub extern "C" fn icicle_add_timestamp_counter_hook(
 ) -> u32 {
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
+
         return emulator
             .add_timestamp_counter_hook(rdtscp != 0, Box::new(move || callback(data) != 0));
     }
@@ -305,6 +317,7 @@ pub extern "C" fn icicle_add_timestamp_counter_hook(
 pub fn icicle_add_block_hook(ptr: *mut c_void, callback: BlockFunction, data: *mut c_void) -> u32 {
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
+
         return emulator.add_block_hook(Box::new(move |address: u64, instructions: u64| {
             callback(data, address, instructions)
         }));
@@ -346,6 +359,7 @@ pub fn icicle_add_ranged_execution_hook(
 ) -> u32 {
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
+
         return emulator.add_ranged_execution_hook(
             address,
             size,
@@ -388,6 +402,7 @@ pub fn icicle_read_register(
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
         let u8_slice = std::slice::from_raw_parts_mut(data as *mut u8, size);
+
         return emulator.read_register(reg, u8_slice);
     }
 }
@@ -410,6 +425,7 @@ pub fn icicle_write_register(
     unsafe {
         let emulator = &mut *(ptr as *mut IcicleEmulator);
         let u8_slice = std::slice::from_raw_parts(data as *const u8, size);
+
         return emulator.write_register(reg, u8_slice);
     }
 }

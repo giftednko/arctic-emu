@@ -3,9 +3,9 @@
 #include "uefi_motherboard.hpp"
 
 // The old bus of the machine: the devices on it, each in a file of its own, and the way of their interrupts to the
-// processor. A line of the old bus leads to the pair of old controllers and to the I/O APIC at the same time. What the pair
-// asks for reaches the processor through the first local interrupt of its APIC, as a firmware leaves that ("virtual
-// wire"), or through line 0 of the I/O APIC.
+// processor. A line of the old bus leads to the pair of old controllers and to the I/O APIC at the same time. What the
+// pair asks for reaches the processor through the first local interrupt of its APIC, as a firmware leaves that
+// ("virtual wire"), or through line 0 of the I/O APIC.
 
 namespace sogen
 {
@@ -26,11 +26,14 @@ namespace sogen
         std::optional<uint32_t> legacy_line_of(const uint32_t line)
         {
             namespace legacy = uefi::legacy;
+
             if (line == legacy::timer_line_of_io_apic)
             {
                 return legacy::timer_line;
             }
-            return line != legacy::controllers_line_of_io_apic && line < legacy::lines ? std::optional{line} : std::nullopt;
+
+            return line != legacy::controllers_line_of_io_apic && line < legacy::lines ? std::optional{line}
+                                                                                       : std::nullopt;
         }
 
         uint32_t io_apic_line_of(const uint32_t legacy_line)
@@ -48,20 +51,28 @@ namespace sogen
             .settle_lines = [this] { this->settle_unheard_lines(); },
             .reset =
                 [this](const std::string_view how) {
-                    this->reset_machine("The program reset the machine at " + this->describe_address(this->emu.read_instruction_pointer()) +
-                                        ": " + std::string{how});
+                    this->reset_machine(
+                        "The program reset the machine at "
+                        + this->describe_address(this->emu.read_instruction_pointer()) + ": " + std::string{how}
+                    );
                 },
         };
 
-        auto controllers = std::make_unique<uefi_interrupt_controllers>(bus, [this](const bool asks) { this->on_legacy_request(asks); });
+        auto controllers = std::make_unique<uefi_interrupt_controllers>(bus, [this](const bool asks) {
+            this->on_legacy_request(asks);
+        });
+
         this->legacy_controllers = controllers.get();
         this->add_device(std::move(controllers));
+
         auto timer = std::make_unique<uefi_interval_timer>(bus);
         this->interval_timer = timer.get();
         this->add_device(std::move(timer));
+
         auto clock_device = std::make_unique<uefi_clock>(bus, this->started, this->ram_top);
         this->real_time_clock = clock_device.get();
         this->add_device(std::move(clock_device));
+
         auto port = std::make_unique<uefi_serial_port>(bus, this->settings.serial);
         this->serial_port = port.get();
         this->add_device(std::move(port));
@@ -70,10 +81,13 @@ namespace sogen
 
     void uefi_emulator::impl::hold_legacy_line(const uint32_t line, const bool held)
     {
-        const auto replaced = (line == uefi::legacy::timer_line || line == uefi::legacy::clock_line) && this->event_timer_replaces_legacy();
+        const auto replaced = (line == uefi::legacy::timer_line || line == uefi::legacy::clock_line)
+            && this->event_timer_replaces_legacy();
+
         this->set_interrupt_level(io_apic_line_of(line), held && !replaced);
-        // The clock tells of a change of its line, so that this is its rise: one event, whatever becomes of the line behind it (ACPI
-        // 6.5, 4.8.3.1.1).
+
+        // The clock tells of a change of its line, so that this is its rise: one event, whatever becomes of the line
+        // behind it (ACPI 6.5, 4.8.3.1.1).
         if (line == uefi::legacy::clock_line && held)
         {
             this->power.status |= uefi::power::clock_event;
@@ -124,7 +138,9 @@ namespace sogen
     void uefi_emulator::impl::on_legacy_request(const bool asks)
     {
         this->set_interrupt_level(uefi::legacy::controllers_line_of_io_apic, asks);
+
         const auto entry = this->apic.lvt_lint0;
+
         if (asks && (entry & masked) == 0)
         {
             if (delivery_of(entry) == delivery_fixed)
@@ -136,6 +152,7 @@ namespace sogen
                 this->raise_non_maskable_interrupt();
             }
         }
+
         this->update_interrupt_line();
     }
 
@@ -143,6 +160,7 @@ namespace sogen
     {
         const auto entry = this->apic.lvt_lint0;
         const auto through_apic = (entry & masked) == 0 && delivery_of(entry) == delivery_external;
+
         return this->apic.external_requested || (through_apic && this->legacy_controllers->asks());
     }
 }

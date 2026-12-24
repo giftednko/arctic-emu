@@ -7,6 +7,7 @@
 #include <array>
 #include <algorithm>
 #include <fcntl.h>
+
 #if defined(_WIN32)
 #include <io.h>
 #include <windows.h>
@@ -41,6 +42,7 @@ namespace sogen
             constexpr int LINUX_O_NONBLOCK = 04000;
 
             const auto result = posix_create_pipe(c.proc.fds, flags & LINUX_O_NONBLOCK, (flags & LINUX_O_CLOEXEC) != 0);
+
             if (const auto* error = std::get_if<posix_errno>(&result))
             {
                 write_linux_syscall_result(c, -linux_errno_of(*error));
@@ -49,12 +51,14 @@ namespace sogen
 
             const auto& created = std::get<posix_pipe>(result);
             const std::array<int32_t, 2> descriptors{created.read_fd, created.write_fd};
-            if (!c.emu_ref.memory.is_writable_range(pipefd_addr, sizeof(descriptors)) ||
-                !c.emu_ref.memory.try_write_memory(pipefd_addr, descriptors.data(), sizeof(descriptors)))
+
+            if (!c.emu_ref.memory.is_writable_range(pipefd_addr, sizeof(descriptors))
+                || !c.emu_ref.memory.try_write_memory(pipefd_addr, descriptors.data(), sizeof(descriptors)))
             {
                 c.proc.fds.close(created.read_fd);
                 c.proc.fds.close(created.write_fd);
                 write_linux_syscall_result(c, -LINUX_EFAULT);
+
                 return;
             }
 
@@ -69,6 +73,7 @@ namespace sogen
             }
 
             const auto pos = ftell(handle);
+
             if (pos < 0)
             {
                 return true;
@@ -80,7 +85,9 @@ namespace sogen
             }
 
             const auto end = ftell(handle);
+
             (void)fseek(handle, pos, SEEK_SET);
+
             return end < 0 || pos < end;
         }
 
@@ -93,12 +100,14 @@ namespace sogen
 
 #if defined(_WIN32)
             auto* const os_handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(handle)));
+
             if (os_handle == INVALID_HANDLE_VALUE)
             {
                 return false;
             }
 
             DWORD available = 0;
+
             if (PeekNamedPipe(os_handle, nullptr, 0, nullptr, &available, nullptr) != 0)
             {
                 return available > 0;
@@ -107,6 +116,7 @@ namespace sogen
             return GetLastError() == ERROR_BROKEN_PIPE;
 #else
             const auto fd = fileno(handle);
+
             if (fd < 0 || fd >= FD_SETSIZE)
             {
                 return false;
@@ -115,15 +125,22 @@ namespace sogen
             fd_set read_fds{};
             FD_ZERO(&read_fds);
             FD_SET(fd, &read_fds);
+
             timeval timeout{};
             const auto result = ::select(fd + 1, &read_fds, nullptr, nullptr, &timeout);
+
             return result > 0 && FD_ISSET(fd, &read_fds);
 #endif
         }
 
         bool epoll_has_ready_entries(linux_process_context& proc, const posix_fd& epoll, std::vector<int>& epoll_stack);
 
-        bool fd_has_readable_data(linux_process_context& proc, const int fd, const posix_fd& fd_entry, std::vector<int>& epoll_stack)
+        bool fd_has_readable_data(
+            linux_process_context& proc,
+            const int fd,
+            const posix_fd& fd_entry,
+            std::vector<int>& epoll_stack
+        )
         {
             if (fd_entry.type == fd_type::memory_file)
             {
@@ -151,8 +168,11 @@ namespace sogen
             }
 
             epoll_stack.push_back(fd);
+
             const auto has_ready_entries = epoll_has_ready_entries(proc, fd_entry, epoll_stack);
+
             epoll_stack.pop_back();
+
             return has_ready_entries;
         }
 
@@ -161,15 +181,21 @@ namespace sogen
             return fd.type == fd_type::file || fd.type == fd_type::pipe_write || fd.type == fd_type::socket;
         }
 
-        uint32_t ready_events_for_entry(linux_process_context& proc, const posix_epoll_entry& entry, std::vector<int>& epoll_stack)
+        uint32_t ready_events_for_entry(
+            linux_process_context& proc,
+            const posix_epoll_entry& entry,
+            std::vector<int>& epoll_stack
+        )
         {
             auto* fd_entry = proc.fds.get(entry.fd);
+
             if (!fd_entry)
             {
                 return 0;
             }
 
             uint32_t ready_events = 0;
+
             if ((entry.events & EPOLLIN) && fd_has_readable_data(proc, entry.fd, *fd_entry, epoll_stack))
             {
                 ready_events |= EPOLLIN;
@@ -218,6 +244,7 @@ namespace sogen
     {
         // eventfd2(unsigned int initval, int flags) — simplified stub
         (void)get_linux_syscall_argument(c.emu, 0); // initval
+
         const auto flags = static_cast<int>(get_linux_syscall_argument(c.emu, 1));
 
         constexpr int LINUX_O_CLOEXEC = 02000000;
@@ -267,6 +294,7 @@ namespace sogen
         const auto event_addr = get_linux_syscall_argument(c.emu, 3);
 
         auto* epoll_fd = c.proc.fds.get(epfd);
+
         if (!epoll_fd || epoll_fd->type != fd_type::epoll)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -274,6 +302,7 @@ namespace sogen
         }
 
         linux_epoll_event ev{};
+
         if (event_addr != 0)
         {
             c.emu.read_memory(event_addr, &ev, sizeof(ev));
@@ -286,11 +315,13 @@ namespace sogen
             write_linux_syscall_result(c, 0);
             break;
         }
+
         case EPOLL_CTL_DEL: {
             std::erase_if(epoll_fd->epoll_entries, [fd](const posix_epoll_entry& e) { return e.fd == fd; });
             write_linux_syscall_result(c, 0);
             break;
         }
+
         case EPOLL_CTL_MOD: {
             for (auto& entry : epoll_fd->epoll_entries)
             {
@@ -301,9 +332,11 @@ namespace sogen
                     break;
                 }
             }
+
             write_linux_syscall_result(c, 0);
             break;
         }
+
         default:
             write_linux_syscall_result(c, -LINUX_EINVAL);
             break;
@@ -320,6 +353,7 @@ namespace sogen
         (void)timeout;
 
         auto* epoll_fd = c.proc.fds.get(epfd);
+
         if (!epoll_fd || epoll_fd->type != fd_type::epoll)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -328,6 +362,7 @@ namespace sogen
 
         int count = 0;
         std::vector<int> epoll_stack{epfd};
+
         for (const auto& entry : epoll_fd->epoll_entries)
         {
             if (count >= maxevents)
@@ -342,7 +377,11 @@ namespace sogen
                 linux_epoll_event out_ev{};
                 out_ev.events = ready_events;
                 out_ev.data = entry.data;
-                c.emu.write_memory(events_addr + static_cast<uint64_t>(count) * sizeof(linux_epoll_event), &out_ev, sizeof(out_ev));
+
+                c.emu.write_memory(
+                    events_addr + static_cast<uint64_t>(count) * sizeof(linux_epoll_event), &out_ev, sizeof(out_ev)
+                );
+
                 ++count;
             }
         }
@@ -386,6 +425,7 @@ namespace sogen
         {
             const auto entry_addr = fds_addr + static_cast<uint64_t>(i) * sizeof(linux_pollfd);
             linux_pollfd pfd{};
+
             c.emu.read_memory(entry_addr, &pfd, sizeof(pfd));
 
             pfd.revents = 0;
@@ -398,15 +438,18 @@ namespace sogen
             }
 
             auto* fd_entry = c.proc.fds.get(pfd.fd);
+
             if (!fd_entry)
             {
                 pfd.revents = POLLNVAL;
                 c.emu.write_memory(entry_addr, &pfd, sizeof(pfd));
                 ++ready_count;
+
                 continue;
             }
 
             std::vector<int> epoll_stack{};
+
             if ((pfd.events & POLLIN) && fd_has_readable_data(c.proc, pfd.fd, *fd_entry, epoll_stack))
             {
                 pfd.revents |= POLLIN;
@@ -441,6 +484,7 @@ namespace sogen
         const auto readfds_addr = get_linux_syscall_argument(c.emu, 1);
         const auto writefds_addr = get_linux_syscall_argument(c.emu, 2);
         const auto exceptfds_addr = get_linux_syscall_argument(c.emu, 3);
+
         // timeout is arg 4
 
         // fd_set is 128 bytes (1024 bits) on Linux
@@ -448,6 +492,7 @@ namespace sogen
 
         auto read_fd_set = [&](uint64_t addr, std::vector<uint8_t>& bits) {
             bits.resize(FD_SET_SIZE, 0);
+
             if (addr)
             {
                 c.emu.read_memory(addr, bits.data(), FD_SET_SIZE);
@@ -466,6 +511,7 @@ namespace sogen
             {
                 return false;
             }
+
             return (bits.at(static_cast<size_t>(fd / 8)) & (1 << (fd % 8))) != 0;
         };
 
@@ -479,6 +525,7 @@ namespace sogen
         std::vector<uint8_t> read_bits;
         std::vector<uint8_t> write_bits;
         std::vector<uint8_t> except_bits;
+
         read_fd_set(readfds_addr, read_bits);
         read_fd_set(writefds_addr, write_bits);
         read_fd_set(exceptfds_addr, except_bits);
@@ -502,6 +549,7 @@ namespace sogen
             }
 
             auto* fd_entry = c.proc.fds.get(fd);
+
             if (!fd_entry)
             {
                 continue;
@@ -512,7 +560,9 @@ namespace sogen
                 fd_set_bit(fd, out_write);
                 ++ready_count;
             }
+
             std::vector<int> epoll_stack{};
+
             if (want_read && fd_has_readable_data(c.proc, fd, *fd_entry, epoll_stack))
             {
                 fd_set_bit(fd, out_read);

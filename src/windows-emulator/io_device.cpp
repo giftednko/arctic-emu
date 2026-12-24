@@ -48,77 +48,106 @@ namespace sogen
                 {
                     throw std::runtime_error("PcwDrv WOW64 requests are not implemented");
                 }
+
                 if ((c.io_control_code | 0x3FFC) != 0x227FFF || ((c.io_control_code >> 2) & 0xFFF) >= 16)
                 {
                     return static_cast<NTSTATUS>(0xC0000010);
                 }
+
                 if (c.io_control_code != 0x224023)
                 {
                     throw std::runtime_error("PcwDrv request is not implemented");
                 }
+
                 if (c.input_buffer_length != 24 || c.output_buffer_length != 8)
                 {
                     return static_cast<NTSTATUS>(0xC0000206);
                 }
-                const auto accessible = [&](const uint64_t address, const size_t length, const memory_permission permission) {
-                    if (!address || address > MAX_ALLOCATION_ADDRESS || length > MAX_ALLOCATION_END_EXCL - address)
-                    {
-                        return false;
-                    }
-                    for (auto cursor = address; cursor < address + length;)
-                    {
-                        const auto region = win_emu.memory.get_region_info(cursor);
-                        if (!region.is_committed || region.start > cursor || region.length == 0 ||
-                            (region.permissions.common & permission) == memory_permission::none ||
-                            (region.permissions.extended & memory_permission_ext::guard) != memory_permission_ext::none)
+
+                const auto accessible =
+                    [&](const uint64_t address, const size_t length, const memory_permission permission) {
+                        if (!address || address > MAX_ALLOCATION_ADDRESS || length > MAX_ALLOCATION_END_EXCL - address)
                         {
                             return false;
                         }
-                        cursor = std::min<uint64_t>(address + length, region.start + region.length);
-                    }
-                    return true;
-                };
-                if (!accessible(c.output_buffer, 8, memory_permission::write) || !accessible(c.input_buffer, 24, memory_permission::read))
+
+                        for (auto cursor = address; cursor < address + length;)
+                        {
+                            const auto region = win_emu.memory.get_region_info(cursor);
+
+                            if (!region.is_committed || region.start > cursor || region.length == 0
+                                || (region.permissions.common & permission) == memory_permission::none
+                                || (region.permissions.extended & memory_permission_ext::guard)
+                                    != memory_permission_ext::none)
+                            {
+                                return false;
+                            }
+
+                            cursor = std::min<uint64_t>(address + length, region.start + region.length);
+                        }
+
+                        return true;
+                    };
+
+                if (!accessible(c.output_buffer, 8, memory_permission::write)
+                    || !accessible(c.input_buffer, 24, memory_permission::read))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 const auto length = win_emu.emu().read_memory<uint16_t>(c.input_buffer);
                 const auto name = win_emu.emu().read_memory<uint64_t>(c.input_buffer + 8);
                 const auto file = win_emu.emu().read_memory<handle>(c.input_buffer + 16);
+
                 c.io_status_block.access([](auto& block) { block.Information = 8; });
+
                 const auto* device = win_emu.process.devices.get(file);
+
                 if (!device)
                 {
                     if (win_emu.process.files.get(file))
                     {
                         return STATUS_INVALID_HANDLE;
                     }
+
                     auto* store = win_emu.process.get_handle_store(file);
+
                     return store && store->get_object(file) ? STATUS_OBJECT_TYPE_MISMATCH : STATUS_INVALID_HANDLE;
                 }
+
                 const auto& association = device->completion_association();
+
                 if (!association)
                 {
                     return STATUS_INVALID_HANDLE;
                 }
+
                 if (!length)
                 {
                     return static_cast<NTSTATUS>(0xC0000206);
                 }
+
                 if (!accessible(name, length, memory_permission::read))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 pcw_registration registration{};
                 registration.counter_name.resize(length);
                 win_emu.emu().read_memory(name, registration.counter_name.data(), length);
-                if (!io_completion_wait::retain_reference(win_emu.process, association->completion_port, registration.completion_port))
+
+                if (!io_completion_wait::retain_reference(
+                        win_emu.process, association->completion_port, registration.completion_port
+                    ))
                 {
                     return STATUS_INVALID_HANDLE;
                 }
+
                 registration.completion_key = association->key;
+
                 const auto handle = win_emu.process.pcw_registrations.store(std::move(registration));
                 win_emu.emu().write_memory(c.output_buffer, handle);
+
                 return STATUS_SUCCESS;
             }
         };
@@ -211,6 +240,7 @@ namespace sogen
             {hardware_profile::disk_partition_device_name, hardware_profile::create_disk_device},
             {u"HarddiskVolume3"sv, hardware_profile::create_volume_device},
         };
+
         return registry;
     }
 
@@ -223,38 +253,54 @@ namespace sogen
     {
         for (const auto& [name, factory] : get_device_registry())
         {
-            this->entries_.emplace(std::u16string(name), entry{.factory = factory,
-                                                               .dos_alias = name == u"Nsi" || name == u"MountPointManager" ||
-                                                                            name == u"SogenGpu" || name == u"SogenSteam"});
+            this->entries_.emplace(
+                std::u16string(name),
+                entry{
+                    .factory = factory,
+                    .dos_alias = name == u"Nsi" || name == u"MountPointManager" || name == u"SogenGpu"
+                        || name == u"SogenSteam",
+                }
+            );
         }
+
         for (auto& registration : registrations)
         {
             if (registration.name.empty() || !registration.factory || this->entries_.contains(registration.name))
             {
                 throw std::invalid_argument("Invalid or duplicate device registration");
             }
+
             if (registration.dos_alias)
             {
                 auto name = registration.name;
                 std::ranges::transform(name, name.begin(), ::towupper);
-                if (name == u"CON" || name == u"CONIN$" || name == u"CONOUT$" || name == u"NUL" || name == u"NAMEDPIPE" ||
-                    name.starts_with(u"NAMEDPIPE\\"))
+
+                if (name == u"CON" || name == u"CONIN$" || name == u"CONOUT$" || name == u"NUL" || name == u"NAMEDPIPE"
+                    || name.starts_with(u"NAMEDPIPE\\"))
                 {
                     throw std::invalid_argument("Reserved device alias");
                 }
             }
+
             auto name = std::move(registration.name);
-            this->entries_.emplace(std::move(name), entry{.factory = registration.factory,
-                                                          .dos_alias = registration.dos_alias,
-                                                          .validate_open = registration.validate_open,
-                                                          .lifetime = std::move(registration.lifetime),
-                                                          .external = true});
+
+            this->entries_.emplace(
+                std::move(name),
+                entry{
+                    .factory = registration.factory,
+                    .dos_alias = registration.dos_alias,
+                    .validate_open = registration.validate_open,
+                    .lifetime = std::move(registration.lifetime),
+                    .external = true,
+                }
+            );
         }
     }
 
     const device_registry::entry* device_registry::find(const std::u16string_view name) const
     {
         const auto it = this->entries_.find(name);
+
         if (it != this->entries_.end())
         {
             return &it->second;
@@ -262,6 +308,7 @@ namespace sogen
 
         // The volumes of the machine's disk are found by the pattern of their names.
         static const entry volume{.factory = hardware_profile::create_volume_device};
+
         return hardware_profile::is_volume_device(name) ? &volume : nullptr;
     }
 
@@ -271,12 +318,16 @@ namespace sogen
         return registration && registration->dos_alias;
     }
 
-    void io_device_container::file_state::create(const device_registry::entry& registration, device_creation_context context)
+    void io_device_container::file_state::create(
+        const device_registry::entry& registration,
+        device_creation_context context
+    )
     {
         this->provider = registration.lifetime;
         this->external = registration.external;
         context.provider = this->provider;
         this->device = registration.factory(context);
+
         if (!this->device)
         {
             throw std::runtime_error("Device factory returned no device");
@@ -285,16 +336,22 @@ namespace sogen
         this->does_work = this->device->does_work();
     }
 
-    io_device_container::io_device_container(std::u16string device, windows_emulator& win_emu, const io_device_creation_data& data)
+    io_device_container::io_device_container(
+        std::u16string device,
+        windows_emulator& win_emu,
+        const io_device_creation_data& data
+    )
         : is_32_bit_(needs_32_bit_devices(win_emu)),
           device_name_(std::move(device)),
           file_(std::make_shared<file_state>())
     {
         const auto* registration = win_emu.device_factories().find(this->device_name_);
+
         if (!registration)
         {
             throw std::runtime_error("Unsupported device: " + u16_to_u8(this->device_name_));
         }
+
         this->file_->create(*registration, {.is_32_bit = this->is_32_bit_, .device_name = this->device_name_});
         this->file_->device->create(win_emu, data);
     }
@@ -312,12 +369,14 @@ namespace sogen
     NTSTATUS io_device::execute_ioctl(windows_emulator& win_emu, const io_device_context& c)
     {
         auto request = this->prepare_io_context(c);
+
         if (request.io_status_block)
         {
             request.io_status_block.write({});
         }
 
         const auto result = this->io_control(win_emu, request);
+
         if (result == STATUS_PENDING)
         {
             write_io_status(request, result);
@@ -327,8 +386,12 @@ namespace sogen
         return complete_ioctl(win_emu, request, result);
     }
 
-    NTSTATUS io_device::complete_ioctl(windows_emulator& win_emu, const io_device_context& c, const NTSTATUS status,
-                                       const bool asynchronous)
+    NTSTATUS io_device::complete_ioctl(
+        windows_emulator& win_emu,
+        const io_device_context& c,
+        const NTSTATUS status,
+        const bool asynchronous
+    )
     {
         write_io_status(c, status);
 
@@ -344,7 +407,9 @@ namespace sogen
         }
 
         constexpr ULONG file_skip_completion_port_on_success = 0x1;
-        if (asynchronous || (NT_SUCCESS(status) && !(c.completion_notification_flags & file_skip_completion_port_on_success)))
+
+        if (asynchronous
+            || (NT_SUCCESS(status) && !(c.completion_notification_flags & file_skip_completion_port_on_success)))
         {
             queue_io_completion(win_emu, c);
         }
@@ -352,8 +417,11 @@ namespace sogen
         return status;
     }
 
-    void io_device::queue_io_completion(windows_emulator& win_emu, const io_device_context& context,
-                                        const std::optional<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status)
+    void io_device::queue_io_completion(
+        windows_emulator& win_emu,
+        const io_device_context& context,
+        const std::optional<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status
+    )
     {
         if (!context.completion_port || !context.io_status_block || context.suppresses_completion_packet())
         {
@@ -361,6 +429,7 @@ namespace sogen
         }
 
         auto* completion = win_emu.process.get_object_as<sogen::io_completion>(context.completion_port);
+
         if (!completion)
         {
             return;
@@ -370,16 +439,22 @@ namespace sogen
         message.key_context = context.completion_key;
         message.apc_context = context.apc_context;
         message.io_status_block = io_status ? *io_status : context.io_status_block.read();
+
         io_completion_wait::insert(win_emu, context.completion_port, *completion, message);
         win_emu.wake_idle_vcpu();
     }
 
     namespace
     {
-        NTSTATUS retain_completion_port(process_context& process, const emulator_thread* active_thread, const handle completion_port,
-                                        object_reference& retained_port)
+        NTSTATUS retain_completion_port(
+            process_context& process,
+            const emulator_thread* active_thread,
+            const handle completion_port,
+            object_reference& retained_port
+        )
         {
             const auto resolved_port = process.resolve_object_pseudo_handle(completion_port, active_thread);
+
             if (resolved_port.value.type != handle_types::io_completion || !process.io_completions.get(resolved_port))
             {
                 auto* store = process.get_handle_store(resolved_port);
@@ -395,9 +470,13 @@ namespace sogen
         }
     }
 
-    NTSTATUS associate_completion_port(process_context& process, const emulator_thread* active_thread,
-                                       std::optional<device_completion_association>& association, const handle completion_port,
-                                       const uint64_t key)
+    NTSTATUS associate_completion_port(
+        process_context& process,
+        const emulator_thread* active_thread,
+        std::optional<device_completion_association>& association,
+        const handle completion_port,
+        const uint64_t key
+    )
     {
         if (association)
         {
@@ -406,6 +485,7 @@ namespace sogen
 
         object_reference retained_port{};
         const auto status = retain_completion_port(process, active_thread, completion_port, retained_port);
+
         if (status == STATUS_SUCCESS)
         {
             association = device_completion_association{.completion_port = retained_port, .key = key};
@@ -414,9 +494,13 @@ namespace sogen
         return status;
     }
 
-    NTSTATUS replace_completion_port(process_context& process, const emulator_thread* active_thread,
-                                     std::optional<device_completion_association>& association, const handle completion_port,
-                                     const uint64_t key)
+    NTSTATUS replace_completion_port(
+        process_context& process,
+        const emulator_thread* active_thread,
+        std::optional<device_completion_association>& association,
+        const handle completion_port,
+        const uint64_t key
+    )
     {
         if (!association)
         {
@@ -431,6 +515,7 @@ namespace sogen
 
         object_reference retained_port{};
         const auto status = retain_completion_port(process, active_thread, completion_port, retained_port);
+
         if (status != STATUS_SUCCESS)
         {
             return status;
@@ -438,10 +523,14 @@ namespace sogen
 
         release_completion_association(process, association);
         association = device_completion_association{.completion_port = retained_port, .key = key};
+
         return STATUS_SUCCESS;
     }
 
-    void release_completion_association(process_context& process, std::optional<device_completion_association>& association)
+    void release_completion_association(
+        process_context& process,
+        std::optional<device_completion_association>& association
+    )
     {
         if (association)
         {
@@ -454,28 +543,36 @@ namespace sogen
     {
         this->assert_validity();
         win_emu.callbacks.on_ioctrl(*this->file_->device, this->device_name_, context.io_control_code);
+
         return this->file_->device->io_control(win_emu, context);
     }
 
     io_device_context io_device_container::prepare_io_context(const io_device_context& context) const
     {
         auto request = context;
+
         if (this->file_->completion_association)
         {
             request.completion_port = this->file_->completion_association->completion_port;
             request.completion_key = this->file_->completion_association->key;
         }
+
         request.completion_notification_flags = this->file_->completion_notification_flags;
         request.granted_access = this->granted_access;
+
         if (request.vcpu && request.vcpu->active_thread)
         {
             request.issuing_thread_id = request.thread().id;
         }
+
         return request;
     }
 
-    bool io_device_container::cancel_io(windows_emulator& win_emu, const uint64_t io_status_block,
-                                        const std::optional<uint32_t> issuing_thread_id)
+    bool io_device_container::cancel_io(
+        windows_emulator& win_emu,
+        const uint64_t io_status_block,
+        const std::optional<uint32_t> issuing_thread_id
+    )
     {
         this->assert_validity();
         return this->file_->device->cancel_io(win_emu, io_status_block, issuing_thread_id);
@@ -493,19 +590,31 @@ namespace sogen
         return this->file_->device->has_pending_io(issuing_thread_id);
     }
 
-    NTSTATUS io_device_container::set_completion_association(process_context& process, const emulator_thread* active_thread,
-                                                             const handle completion_port, const uint64_t key)
+    NTSTATUS io_device_container::set_completion_association(
+        process_context& process,
+        const emulator_thread* active_thread,
+        const handle completion_port,
+        const uint64_t key
+    )
     {
         this->assert_validity();
+
         auto& association = this->file_->completion_association;
+
         return associate_completion_port(process, active_thread, association, completion_port, key);
     }
 
-    NTSTATUS io_device_container::replace_completion_association(process_context& process, const emulator_thread* active_thread,
-                                                                 const handle completion_port, const uint64_t key)
+    NTSTATUS io_device_container::replace_completion_association(
+        process_context& process,
+        const emulator_thread* active_thread,
+        const handle completion_port,
+        const uint64_t key
+    )
     {
         this->assert_validity();
+
         auto& association = this->file_->completion_association;
+
         return replace_completion_port(process, active_thread, association, completion_port, key);
     }
 
@@ -518,10 +627,12 @@ namespace sogen
     void io_device_container::release_references(process_context& process)
     {
         this->assert_validity();
+
         if (!this->is_last_file_reference())
         {
             return;
         }
+
         this->file_->device->release_references(process);
         release_completion_association(process, this->file_->completion_association);
     }
@@ -565,6 +676,7 @@ namespace sogen
     void io_device_container::serialize_object(utils::buffer_serializer& buffer) const
     {
         this->assert_validity();
+
         if (this->file_->external)
         {
             throw std::runtime_error("External devices do not support snapshots");
@@ -573,6 +685,7 @@ namespace sogen
         buffer.write(this->is_32_bit_);
         buffer.write_string(this->device_name_);
         buffer.write(this->granted_access);
+
         buffer.write_shared(this->file_, [&](const file_state& file) {
             buffer.write_optional(file.completion_association);
             buffer.write(file.completion_notification_flags);
@@ -585,15 +698,19 @@ namespace sogen
         buffer.read(this->is_32_bit_);
         buffer.read_string(this->device_name_);
         buffer.read(this->granted_access);
+
         buffer.read_shared(this->file_, [&](file_state& file) {
             buffer.read_optional(file.completion_association);
             buffer.read(file.completion_notification_flags);
+
             const auto emulator = buffer.read<windows_emulator_wrapper>();
             const auto* registration = emulator.get().device_factories().find(this->device_name_);
+
             if (!registration || registration->external)
             {
                 throw std::runtime_error("Unsupported device in snapshot");
             }
+
             file.create(*registration, {.is_32_bit = this->is_32_bit_, .device_name = this->device_name_});
             file.device->deserialize(buffer);
         });
@@ -602,12 +719,14 @@ namespace sogen
     io_device_container io_device_container::duplicate(const ACCESS_MASK access, const bool inheritable) const
     {
         this->assert_validity();
+
         io_device_container result;
         result.is_32_bit_ = this->is_32_bit_;
         result.device_name_ = this->device_name_;
         result.file_ = this->file_;
         result.granted_access = access;
         result.inherit = inheritable;
+
         return result;
     }
 

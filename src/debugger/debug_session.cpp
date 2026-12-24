@@ -55,6 +55,7 @@ namespace sogen::debugger
                     {"rip", x86_register::rip},
                     {"rflags", x86_register::eflags},
                 });
+
                 static constexpr auto seg = std::to_array<std::pair<const char*, x86_register>>({
                     {"cs", x86_register::cs},
                     {"ss", x86_register::ss},
@@ -71,6 +72,7 @@ namespace sogen::debugger
                 {
                     result.push_back({.name = name, .value = cpu.reg<uint64_t>(reg), .size = sizeof(uint64_t)});
                 }
+
                 for (const auto& [name, reg] : seg)
                 {
                     result.push_back({.name = name, .value = cpu.reg<uint16_t>(reg), .size = sizeof(uint16_t)});
@@ -86,9 +88,11 @@ namespace sogen::debugger
                 case X86_INS_CALL:
                     out.is_call = true;
                     break;
+
                 case X86_INS_JMP:
                     out.is_jump = true;
                     break;
+
                 case X86_INS_RET:
                 case X86_INS_RETF:
                 case X86_INS_IRET:
@@ -96,6 +100,7 @@ namespace sogen::debugger
                 case X86_INS_IRETQ:
                     out.is_return = true;
                     break;
+
                 default:
                     // Conditional jumps (Jcc) all start with 'j'.
                     out.is_jump = (out.mnemonic.size() > 1 && out.mnemonic[0] == 'j');
@@ -105,6 +110,7 @@ namespace sogen::debugger
                 if ((out.is_call || out.is_jump) && insn.detail && insn.detail->x86.op_count > 0)
                 {
                     const auto& op = insn.detail->x86.operands[0];
+
                     if (op.type == X86_OP_IMM)
                     {
                         out.branch = static_cast<uint64_t>(op.imm);
@@ -126,16 +132,31 @@ namespace sogen::debugger
 
                 std::vector<register_value> result{};
                 result.reserve(34);
+
                 for (int i = 0; i < 29; ++i)
                 {
                     const auto reg = static_cast<arm64_register>(static_cast<int>(arm64_register::x0) + i);
-                    result.push_back({.name = "x" + std::to_string(i), .value = cpu.reg<uint64_t>(reg), .size = sizeof(uint64_t)});
+
+                    result.push_back(
+                        {.name = "x" + std::to_string(i), .value = cpu.reg<uint64_t>(reg), .size = sizeof(uint64_t)}
+                    );
                 }
-                result.push_back({.name = "fp", .value = cpu.reg<uint64_t>(arm64_register::x29), .size = sizeof(uint64_t)});
-                result.push_back({.name = "lr", .value = cpu.reg<uint64_t>(arm64_register::x30), .size = sizeof(uint64_t)});
+
+                result.push_back(
+                    {.name = "fp", .value = cpu.reg<uint64_t>(arm64_register::x29), .size = sizeof(uint64_t)}
+                );
+
+                result.push_back(
+                    {.name = "lr", .value = cpu.reg<uint64_t>(arm64_register::x30), .size = sizeof(uint64_t)}
+                );
+
                 result.push_back({.name = "sp", .value = cpu.read_stack_pointer(), .size = sizeof(uint64_t)});
                 result.push_back({.name = "pc", .value = cpu.read_instruction_pointer(), .size = sizeof(uint64_t)});
-                result.push_back({.name = "cpsr", .value = cpu.reg<uint32_t>(arm64_register::pstate), .size = sizeof(uint32_t)});
+
+                result.push_back(
+                    {.name = "cpsr", .value = cpu.reg<uint32_t>(arm64_register::pstate), .size = sizeof(uint32_t)}
+                );
+
                 return result;
             }
 
@@ -143,15 +164,19 @@ namespace sogen::debugger
             {
                 // Capstone also puts the exception-generating SVC, HVC and SMC in the call group; like x86-64's
                 // syscall, they are not calls. Returns are in the jump group as well.
-                const auto is_exception_call = insn.id == AARCH64_INS_SVC || insn.id == AARCH64_INS_HVC || insn.id == AARCH64_INS_SMC;
+                const auto is_exception_call = insn.id == AARCH64_INS_SVC || insn.id == AARCH64_INS_HVC
+                    || insn.id == AARCH64_INS_SMC;
+
                 out.is_return = cs_insn_group(handle, &insn, CS_GRP_RET);
                 out.is_call = cs_insn_group(handle, &insn, CS_GRP_CALL) && !is_exception_call;
                 out.is_jump = cs_insn_group(handle, &insn, CS_GRP_JUMP) && !out.is_return;
 
                 // A PC-relative branch carries its target as the last operand (CBZ and TBZ test a register first).
-                if (cs_insn_group(handle, &insn, CS_GRP_BRANCH_RELATIVE) && insn.detail && insn.detail->aarch64.op_count > 0)
+                if (cs_insn_group(handle, &insn, CS_GRP_BRANCH_RELATIVE) && insn.detail
+                    && insn.detail->aarch64.op_count > 0)
                 {
                     const auto& op = insn.detail->aarch64.operands[insn.detail->aarch64.op_count - 1];
+
                     if (op.type == AARCH64_OP_IMM)
                     {
                         out.branch = static_cast<uint64_t>(op.imm);
@@ -169,6 +194,7 @@ namespace sogen::debugger
         {
             static const x86_64_debug_architecture x86_64{};
             static const arm64_debug_architecture arm64{};
+
             switch (architecture)
             {
             case windows_guest_architecture::x86_64:
@@ -201,12 +227,15 @@ namespace sogen::debugger
         this->impl_->architecture = &debug_architecture_for(emu.abi().architecture());
 
         auto& machine = this->emu_->emu();
-        this->impl_->control_hook = scoped_hook(machine, machine.hook_memory_execution([this](cpu_interface&, const uint64_t address) {
-            if (this->should_break(address))
-            {
-                enter_breakpoint(*this->emu_, address);
-            }
-        }));
+
+        this->impl_->control_hook = scoped_hook(
+            machine, machine.hook_memory_execution([this](cpu_interface&, const uint64_t address) {
+                if (this->should_break(address))
+                {
+                    enter_breakpoint(*this->emu_, address);
+                }
+            })
+        );
     }
 
     debug_session::~debug_session() = default;
@@ -221,17 +250,25 @@ namespace sogen::debugger
     bool debug_session::add_breakpoint(const uint64_t address, const breakpoint_type type, const size_t size)
     {
         std::erase_if(this->impl_->breakpoints, [&](const breakpoint& b) { return b.address == address; });
-        this->impl_->breakpoints.push_back({.address = address, .size = size, .type = type, .enabled = true, .temporary = false});
+
+        this->impl_->breakpoints.push_back(
+            {.address = address, .size = size, .type = type, .enabled = true, .temporary = false}
+        );
+
         this->impl_->breakpoint_addrs.insert(address);
+
         return true;
     }
 
     bool debug_session::remove_breakpoint(const uint64_t address)
     {
         this->impl_->breakpoint_addrs.erase(address);
+
         auto& bps = this->impl_->breakpoints;
         const auto before = bps.size();
+
         std::erase_if(bps, [&](const breakpoint& b) { return b.address == address; });
+
         return bps.size() != before;
     }
 
@@ -256,9 +293,11 @@ namespace sogen::debugger
         case step_kind::into:
             request_resume(step_request::into);
             break;
+
         case step_kind::over:
             request_resume(step_request::over);
             break;
+
         case step_kind::out:
             request_resume(step_request::step_out);
             break;
@@ -285,6 +324,7 @@ namespace sogen::debugger
     std::vector<disassembled_instruction> debug_session::disassemble(const uint64_t address, const size_t count) const
     {
         std::vector<disassembled_instruction> result{};
+
         if (count == 0)
         {
             return result;
@@ -294,15 +334,18 @@ namespace sogen::debugger
         // untrusted debug command (scripting console), and an unbounded
         // `count * 16` resize is a trivial OOM / hang vector for the worker.
         static constexpr size_t max_instruction_count = 4096;
+
         const auto clamped_count = std::min(count, max_instruction_count);
 
         // Generous upper bound: x86 instructions are at most 15 bytes.
         std::vector<uint8_t> bytes{};
         bytes.resize(clamped_count * 16);
+
         if (!this->emu_->memory.try_read_memory(address, bytes.data(), bytes.size()))
         {
             // Shrink until a readable window is found (we may be near an edge).
             bytes.resize(16);
+
             if (!this->emu_->memory.try_read_memory(address, bytes.data(), bytes.size()))
             {
                 return result;
@@ -312,7 +355,10 @@ namespace sogen::debugger
         disassembler dis{};
         auto& cpu = this->emu_->active_cpu();
         const auto handle = dis.resolve_handle(cpu);
-        const auto insns = dis.disassemble(cpu, std::span<const uint8_t>(bytes.data(), bytes.size()), clamped_count, address);
+
+        const auto insns = dis.disassemble(
+            cpu, std::span<const uint8_t>(bytes.data(), bytes.size()), clamped_count, address
+        );
 
         for (const auto& insn : insns)
         {
@@ -322,7 +368,8 @@ namespace sogen::debugger
             out.mnemonic = insn.mnemonic;
             out.operands = insn.op_str;
 
-            if (const auto* name = this->emu_->mod_manager.find_name(insn.address); name && std::string_view(name) != "<N/A>")
+            if (const auto* name = this->emu_->mod_manager.find_name(insn.address);
+                name && std::string_view(name) != "<N/A>")
             {
                 out.symbol = name;
             }
@@ -337,10 +384,14 @@ namespace sogen::debugger
     std::vector<module_info> debug_session::modules() const
     {
         std::vector<module_info> result{};
+
         for (const auto& mod : this->emu_->mod_manager.modules() | std::views::values)
         {
-            result.push_back({.name = mod.name, .base = mod.image_base, .size = mod.size_of_image, .entry_point = mod.entry_point});
+            result.push_back(
+                {.name = mod.name, .base = mod.image_base, .size = mod.size_of_image, .entry_point = mod.entry_point}
+            );
         }
+
         return result;
     }
 
@@ -348,10 +399,12 @@ namespace sogen::debugger
     {
         std::vector<thread_info> result{};
         const auto* active = this->emu_->vcpu(0).active_thread;
+
         for (auto& thread : this->emu_->process.threads | std::views::values)
         {
             result.push_back({.id = thread.id, .instruction_pointer = thread.current_ip, .active = &thread == active});
         }
+
         return result;
     }
 
@@ -371,16 +424,21 @@ namespace sogen::debugger
 
         const auto rip = cpu.read_instruction_pointer();
         const auto rsp = cpu.read_stack_pointer();
-        frames.push_back({.instruction_pointer = rip, .stack_pointer = rsp, .symbol = name_of(rip), .module = name_of(rip)});
+
+        frames.push_back(
+            {.instruction_pointer = rip, .stack_pointer = rsp, .symbol = name_of(rip), .module = name_of(rip)}
+        );
 
         // RBP on x64 and X29 on ARM64 both address a {saved frame pointer, return address} record.
         auto frame_pointer = this->impl_->architecture->frame_pointer(cpu);
+
         for (size_t depth = 0; depth < 64 && frame_pointer != 0; ++depth)
         {
             uint64_t saved_rbp = 0;
             uint64_t return_address = 0;
-            if (!memory.try_read_memory(frame_pointer, &saved_rbp, sizeof(saved_rbp)) ||
-                !memory.try_read_memory(frame_pointer + sizeof(uint64_t), &return_address, sizeof(return_address)))
+
+            if (!memory.try_read_memory(frame_pointer, &saved_rbp, sizeof(saved_rbp))
+                || !memory.try_read_memory(frame_pointer + sizeof(uint64_t), &return_address, sizeof(return_address)))
             {
                 break;
             }
@@ -390,10 +448,13 @@ namespace sogen::debugger
                 break;
             }
 
-            frames.push_back({.instruction_pointer = return_address,
-                              .stack_pointer = frame_pointer,
-                              .symbol = name_of(return_address),
-                              .module = name_of(return_address)});
+            frames.push_back({
+                .instruction_pointer = return_address,
+                .stack_pointer = frame_pointer,
+                .symbol = name_of(return_address),
+                .module = name_of(return_address),
+            });
+
             frame_pointer = saved_rbp;
         }
 

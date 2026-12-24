@@ -36,13 +36,24 @@ namespace sogen::hvf
 #if !SOGEN_BUILD_STATIC
     HVF_ARM64_EMULATOR_DLL_STORAGE
 #endif
-    void share_host_memory(arm64_emulator& vm, uint64_t address, size_t size, std::optional<memory_permission> permissions);
+    void share_host_memory(
+        arm64_emulator& vm,
+        uint64_t address,
+        size_t size,
+        std::optional<memory_permission> permissions
+    );
 
     // The same for host memory at another address.
 #if !SOGEN_BUILD_STATIC
     HVF_ARM64_EMULATOR_DLL_STORAGE
 #endif
-    void share_host_memory(arm64_emulator& vm, uint64_t address, size_t size, void* host, std::optional<memory_permission> permissions);
+    void share_host_memory(
+        arm64_emulator& vm,
+        uint64_t address,
+        size_t size,
+        void* host,
+        std::optional<memory_permission> permissions
+    );
 
     // Shows a private copy of host memory at the same address, for constants in executable images.
 #if !SOGEN_BUILD_STATIC
@@ -54,7 +65,13 @@ namespace sogen::hvf
 #if !SOGEN_BUILD_STATIC
     HVF_ARM64_EMULATOR_DLL_STORAGE
 #endif
-    void map_mmio(arm64_emulator& vm, uint64_t address, size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb);
+    void map_mmio(
+        arm64_emulator& vm,
+        uint64_t address,
+        size_t size,
+        mmio_read_callback read_cb,
+        mmio_write_callback write_cb
+    );
 
 #if !SOGEN_BUILD_STATIC
     HVF_ARM64_EMULATOR_DLL_STORAGE

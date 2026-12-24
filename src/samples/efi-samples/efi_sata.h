@@ -2,8 +2,8 @@
 
 #include "efi.h"
 
-// A port of the SATA controller as a driver has it (Serial ATA AHCI 1.3.1), with memory of the program's own for its list of commands
-// and for what it receives.
+// A port of the SATA controller as a driver has it (Serial ATA AHCI 1.3.1), with memory of the program's own for its
+// list of commands and for what it receives.
 
 #define SATA_CONTROLLER (0x80000000U | (0x1F << 11) | (2 << 8))
 
@@ -54,9 +54,12 @@ typedef struct
     UINT16 features;
     UINT16 count;
     UINT64 address;
-    // The one region of memory for the data: its size, and in the highest bit whether it asks for an interrupt behind it.
+
+    // The one region of memory for the data: its size, and in the highest bit whether it asks for an interrupt behind
+    // it.
     VOID* data;
     UINT32 bytes;
+
     // The twelve bytes of a command for a drive that takes packets.
     const UINT8* packet;
 } SATA_COMMAND;
@@ -69,22 +72,28 @@ typedef struct
 } SATA_PORT;
 
 extern volatile UINT32* g_port;
+
 // The list of commands, at 0x400 what the port receives, and from 0x1000 on a table for each slot.
 extern UINT8* g_sata_memory;
 
 UINT32 sata_bus_command(void);
 VOID set_sata_bus_command(UINT32 value);
+
 // Takes the port over from the firmware, and gives it back as it was. The commands in between are for this one.
 BOOLEAN sata_open(SATA_PORT* port, UINTN number);
 VOID sata_close(const SATA_PORT* port);
 VOID sata_place(UINT32 slot, const SATA_COMMAND* given);
 VOID sata_issue(UINT32 slots, UINT32 queued);
+
 // Whether all that was issued has ended without an error.
 BOOLEAN sata_await(void);
+
 // Stops the engine for the commands, forgets what was reported, and starts it again.
 VOID sata_recover(void);
 VOID sata_reset_link(void);
+
 // Runs one command. Behind one that failed the port has to recover.
 BOOLEAN sata_run(SATA_COMMAND given);
+
 // How a command failed: by its error register, or 0 where it did not. The port is ready again then.
 UINT32 sata_error_of(BOOLEAN succeeded);

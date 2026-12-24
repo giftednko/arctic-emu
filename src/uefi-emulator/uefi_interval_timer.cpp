@@ -30,7 +30,9 @@ namespace sogen
 
         uint16_t to_decimal(const uint32_t value)
         {
-            return static_cast<uint16_t>(((value / 1000) << 12) | ((value / 100 % 10) << 8) | ((value / 10 % 10) << 4) | (value % 10));
+            return static_cast<uint16_t>(
+                ((value / 1000) << 12) | ((value / 100 % 10) << 8) | ((value / 10 % 10) << 4) | (value % 10)
+            );
         }
     }
 
@@ -80,20 +82,24 @@ namespace sogen
         const auto value = this->is_decimal() ? from_decimal(written) : uint32_t{written};
         this->count = value == 0 || value > this->modulus() ? this->modulus() : value;
         this->null_count = true;
+
         switch (this->mode())
         {
         case 0:
             this->output = false;
             this->loads = true;
             break;
+
         case 4:
             this->loads = true;
             break;
+
         case 2:
         case 3:
             // While it counts, the period goes to its end first.
             this->loads = this->loads || !this->counts;
             break;
+
         default:
             break;
         }
@@ -106,22 +112,27 @@ namespace sogen
         case reg::access_low:
             this->take_count(value);
             break;
+
         case reg::access_high:
             this->take_count(static_cast<uint16_t>(value << 8));
             break;
+
         default:
             if (std::exchange(this->writes_high, !this->writes_high))
             {
                 this->take_count(static_cast<uint16_t>(this->low_written | (value << 8)));
                 break;
             }
+
             this->low_written = value;
+
             if (this->mode() == 0)
             {
                 this->output = false;
                 this->loads = false;
                 this->counts = false;
             }
+
             break;
         }
     }
@@ -139,8 +150,12 @@ namespace sogen
 
     void uefi_interval_timer::counter::keep_status()
     {
-        this->kept_status = this->kept_status.value_or(static_cast<uint8_t>(this->control | (this->output ? reg::status_output : 0) |
-                                                                            (this->null_count ? reg::status_null_count : 0)));
+        this->kept_status = this->kept_status.value_or(
+            static_cast<uint8_t>(
+                this->control | (this->output ? reg::status_output : 0)
+                | (this->null_count ? reg::status_null_count : 0)
+            )
+        );
     }
 
     uint8_t uefi_interval_timer::counter::read()
@@ -151,12 +166,15 @@ namespace sogen
         }
 
         const auto value = this->kept_count.value_or(this->shown_count());
-        const auto high = this->access() == reg::access_high ||
-                          (this->access() == reg::access_both && std::exchange(this->reads_high, !this->reads_high));
+
+        const auto high = this->access() == reg::access_high
+            || (this->access() == reg::access_both && std::exchange(this->reads_high, !this->reads_high));
+
         if (high || this->access() == reg::access_low)
         {
             this->kept_count.reset();
         }
+
         return static_cast<uint8_t>(high ? value >> 8 : value);
     }
 
@@ -164,10 +182,12 @@ namespace sogen
     {
         const auto was_open = std::exchange(this->gate, open);
         const auto level_only = this->mode() == 0 || this->mode() == 4;
+
         if (was_open == open || level_only || this->count == 0)
         {
             return;
         }
+
         if (open)
         {
             this->loads = true;
@@ -184,10 +204,12 @@ namespace sogen
         this->null_count = false;
         this->loaded = this->count;
         this->element = this->mode() == 3 ? this->count & ~1U : this->count;
+
         // A period of one clock pulse is none the part can make.
         this->counts = !this->is_periodic() || this->count > 1;
         this->armed = !this->is_periodic();
         this->strobes = false;
+
         if (this->mode() != 0)
         {
             this->output = this->mode() != 1;
@@ -201,9 +223,11 @@ namespace sogen
         case 2:
             // The output is low for the last clock pulse of the period.
             return this->output ? this->element - 1 : 1;
+
         case 3:
             // The count goes down by two, and the half with the output high has the odd pulse.
             return this->element / 2 + (this->output ? this->loaded & 1 : 0);
+
         default:
             return this->strobes ? 1 : (this->element == 0 ? this->modulus() : this->element);
         }
@@ -212,16 +236,20 @@ namespace sogen
     uint64_t uefi_interval_timer::counter::advance(const uint64_t to)
     {
         uint64_t rises{};
+
         while (this->clock < to)
         {
             const auto was_high = this->output;
+
             if (this->loads)
             {
                 ++this->clock;
                 this->load();
                 rises += this->output && !was_high ? 1 : 0;
+
                 continue;
             }
+
             if (!this->runs())
             {
                 this->clock = to;
@@ -230,28 +258,36 @@ namespace sogen
 
             const auto left = to - this->clock;
             const auto periodic = this->is_periodic();
+
             if (periodic && !this->null_count && left >= this->loaded)
             {
                 this->clock += left / this->loaded * this->loaded;
                 rises += left / this->loaded;
+
                 continue;
             }
 
             const auto changes = periodic || this->armed || this->strobes;
             const uint32_t change = this->clocks_to_change();
+
             if (!changes || left < change)
             {
                 const auto step = this->mode() == 3 ? 2 : 1;
                 const auto passed = static_cast<uint32_t>(left * step % this->modulus());
-                this->element = this->element >= passed ? this->element - passed : this->element + this->modulus() - passed;
+
+                this->element = this->element >= passed ? this->element - passed
+                                                        : this->element + this->modulus() - passed;
+
                 this->clock = to;
                 break;
             }
 
             this->clock += change;
+
             if (periodic)
             {
                 const auto ends_period = this->mode() == 3 || !was_high;
+
                 if (ends_period)
                 {
                     this->load();
@@ -260,6 +296,7 @@ namespace sogen
                 {
                     this->element = 1;
                 }
+
                 this->output = !was_high;
             }
             else if (this->strobes)
@@ -275,8 +312,10 @@ namespace sogen
                 this->strobes = this->mode() >= 4;
                 this->output = !this->strobes;
             }
+
             rises += this->output && !was_high ? 1 : 0;
         }
+
         return rises;
     }
 
@@ -286,10 +325,12 @@ namespace sogen
         {
             return this->clock + 1;
         }
+
         if (!this->runs() || (!this->is_periodic() && !this->armed && !this->strobes))
         {
             return std::nullopt;
         }
+
         return this->clock + this->clocks_to_change();
     }
 
@@ -303,9 +344,11 @@ namespace sogen
         constexpr uint8_t square_wave = 3 << reg::mode_shift;
         constexpr uint8_t rate_generator = 2 << reg::mode_shift;
         constexpr uint8_t refresh_period = 18;
+
         const auto control_of = [](const size_t index, const uint8_t access, const uint8_t mode) {
             return static_cast<uint8_t>((index << reg::counter_shift) | (access << reg::access_shift) | mode);
         };
+
         this->counters[speaker].gate = false;
         this->command(control_of(tick, reg::access_both, square_wave));
         this->write_byte(reg::first_port + tick, 0);
@@ -328,17 +371,26 @@ namespace sogen
     uefi::aml::code uefi_interval_timer::namespace_entry() const
     {
         namespace aml = uefi::aml;
+
         const auto timer = aml::device(
             "TIMR",
             aml::join({
                 aml::named("_HID", aml::integer(aml::eisa_id("PNP0100"))),
-                aml::named("_CRS", aml::resources({aml::ports_at(reg::first_port, 4), aml::interrupt_line(uefi::legacy::timer_line)})),
-            }));
-        const auto speaker_device =
-            aml::device("SPKR", aml::join({
-                                    aml::named("_HID", aml::integer(aml::eisa_id("PNP0800"))),
-                                    aml::named("_CRS", aml::resources({aml::ports_at(reg::control_and_status_port, 1)})),
-                                }));
+                aml::named(
+                    "_CRS",
+                    aml::resources({aml::ports_at(reg::first_port, 4), aml::interrupt_line(uefi::legacy::timer_line)})
+                ),
+            })
+        );
+
+        const auto speaker_device = aml::device(
+            "SPKR",
+            aml::join({
+                aml::named("_HID", aml::integer(aml::eisa_id("PNP0800"))),
+                aml::named("_CRS", aml::resources({aml::ports_at(reg::control_and_status_port, 1)})),
+            })
+        );
+
         return aml::join({timer, speaker_device});
     }
 
@@ -366,12 +418,16 @@ namespace sogen
 
     void uefi_interval_timer::drive_line(const uint64_t rises)
     {
-        const auto hold = [this](const bool held) { this->bus.hold_line(uefi::legacy::timer_line, held); };
+        const auto hold = [this](const bool held) {
+            this->bus.hold_line(uefi::legacy::timer_line, held);
+        };
+
         if (rises != 0)
         {
             hold(false);
             hold(true);
         }
+
         hold(this->holds_line());
     }
 
@@ -379,6 +435,7 @@ namespace sogen
     {
         auto& unit = this->counters.at(index);
         const auto rises = unit.advance(clocks_at(now));
+
         if (index == tick)
         {
             this->drive_line(rises);
@@ -387,13 +444,16 @@ namespace sogen
         {
             this->refresh_toggle = this->refresh_toggle != ((rises & 1) != 0);
         }
+
         return unit;
     }
 
     std::optional<uint64_t> uefi_interval_timer::next_event() const
     {
         const auto change = this->counters[tick].next_change();
-        return change && this->bus.line_is_heard(uefi::legacy::timer_line) ? std::optional{time_of_clock(*change)} : std::nullopt;
+
+        return change && this->bus.line_is_heard(uefi::legacy::timer_line) ? std::optional{time_of_clock(*change)}
+                                                                           : std::nullopt;
     }
 
     void uefi_interval_timer::service(const uint64_t now)
@@ -405,6 +465,7 @@ namespace sogen
     {
         const auto now = this->bus.now();
         const auto index = static_cast<size_t>(value >> reg::counter_shift);
+
         if (index == reg::read_back)
         {
             for (size_t i = 0; i < this->counters.size(); ++i)
@@ -413,26 +474,33 @@ namespace sogen
                 {
                     continue;
                 }
+
                 auto& unit = this->bring_up(i, now);
+
                 if ((value & reg::keeps_count) == 0)
                 {
                     unit.keep_count();
                 }
+
                 if ((value & reg::keeps_status) == 0)
                 {
                     unit.keep_status();
                 }
             }
+
             return;
         }
 
         auto& unit = this->bring_up(index, now);
+
         if (((value >> reg::access_shift) & 3) == reg::access_latch)
         {
             unit.keep_count();
             return;
         }
+
         unit.program(value & 0x3F);
+
         if (index == tick)
         {
             this->drive_line(0);
@@ -442,17 +510,24 @@ namespace sogen
     uint8_t uefi_interval_timer::read_byte(const uint16_t port)
     {
         const auto now = this->bus.now();
+
         if (port == reg::control_and_status_port)
         {
             const auto& tone = this->bring_up(speaker, now);
+
             this->bring_up(refresh, now);
-            return static_cast<uint8_t>(this->control | (this->refresh_toggle ? reg::refresh_toggle : 0) |
-                                        (tone.output ? reg::speaker_output : 0));
+
+            return static_cast<uint8_t>(
+                this->control | (this->refresh_toggle ? reg::refresh_toggle : 0)
+                | (tone.output ? reg::speaker_output : 0)
+            );
         }
+
         if (port == reg::control_port)
         {
             return 0xFF;
         }
+
         return this->bring_up(port - reg::first_port, now).read();
     }
 
@@ -465,15 +540,18 @@ namespace sogen
         }
 
         const auto now = this->bus.now();
+
         if (port == reg::control_and_status_port)
         {
             this->control = value & reg::writable;
             this->bring_up(speaker, now).set_gate((value & reg::speaker_gate) != 0);
+
             return;
         }
 
         const size_t index = port - reg::first_port;
         this->bring_up(index, now).write(value);
+
         if (index == tick)
         {
             this->drive_line(0);

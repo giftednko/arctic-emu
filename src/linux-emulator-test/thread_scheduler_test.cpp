@@ -10,6 +10,7 @@ namespace sogen
         {
             auto emu_backend = create_x86_64_emulator();
             linux_emulator linux_emu(std::move(emu_backend), get_linux_emulation_root());
+
             linux_emu.log.disable_output(true);
 
             std::vector<uint32_t> created_threads{};
@@ -18,12 +19,15 @@ namespace sogen
 
             linux_emu.on_thread_create.add([&](linux_thread& thread) { created_threads.push_back(thread.tid); });
             linux_emu.on_thread_terminated.add([&](linux_thread& thread) { terminated_threads.push_back(thread.tid); });
-            linux_emu.on_thread_switch.add(
-                [&](const uint32_t old_tid, const uint32_t new_tid) { thread_switches.emplace_back(old_tid, new_tid); });
+
+            linux_emu.on_thread_switch.add([&](const uint32_t old_tid, const uint32_t new_tid) {
+                thread_switches.emplace_back(old_tid, new_tid);
+            });
 
             const auto parent_tid = linux_emu.process.create_thread(0x700000, 0x1000, 0x100000);
             ASSERT_TRUE(linux_emu.activate_thread(parent_tid));
             ASSERT_EQ(linux_emu.current_thread_id(), parent_tid);
+
             thread_switches.clear();
 
             linux_emu.emu().reg(x86_register::rip, 0x100000);
@@ -32,6 +36,7 @@ namespace sogen
 
             constexpr uint64_t linux_clone_thread_flag = 0x00010000;
             constexpr uint64_t child_stack = 0x800000;
+
             linux_emu.emu().reg(x86_register::rdi, linux_clone_thread_flag);
             linux_emu.emu().reg(x86_register::rsi, child_stack);
             linux_emu.emu().reg(x86_register::rdx, 0);
@@ -41,6 +46,7 @@ namespace sogen
             const auto* clone_entry = linux_emu.dispatcher.get_entry(linux_syscalls::LINUX_SYS_clone);
             ASSERT_NE(clone_entry, nullptr);
             ASSERT_NE(clone_entry->handler, nullptr);
+
             clone_entry->handler({.emu_ref = linux_emu, .emu = linux_emu.emu(), .proc = linux_emu.process});
 
             const auto child_tid = static_cast<uint32_t>(linux_emu.emu().reg(x86_register::rax));
@@ -60,6 +66,7 @@ namespace sogen
             const auto* exit_entry = linux_emu.dispatcher.get_entry(linux_syscalls::LINUX_SYS_exit);
             ASSERT_NE(exit_entry, nullptr);
             ASSERT_NE(exit_entry->handler, nullptr);
+
             linux_emu.emu().reg(x86_register::rdi, 7);
             exit_entry->handler({.emu_ref = linux_emu, .emu = linux_emu.emu(), .proc = linux_emu.process});
 

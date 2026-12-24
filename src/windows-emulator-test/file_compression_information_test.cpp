@@ -2,9 +2,14 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtQueryInformationFile(const syscall_context& c, handle file_handle,
-                                           emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status_block,
-                                           uint64_t file_information, uint32_t length, uint32_t info_class);
+    NTSTATUS handle_NtQueryInformationFile(
+        const syscall_context& c,
+        handle file_handle,
+        emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status_block,
+        uint64_t file_information,
+        uint32_t length,
+        uint32_t info_class
+    );
 }
 
 namespace sogen::test
@@ -20,6 +25,7 @@ namespace sogen::test
             void SetUp() override
             {
                 ASSERT_TRUE(std::filesystem::create_directory(this->directory));
+
                 std::ofstream{this->directory / "data.bin", std::ios::binary} << std::string(5000, 'x');
                 std::ofstream{this->directory / "empty.bin", std::ios::binary}.flush();
 
@@ -37,8 +43,10 @@ namespace sogen::test
             {
                 const auto path = windows_path{'x', {name}};
                 file f{};
+
                 f.handle = guest_file{this->emu.file_sys, path, u"rb", this->emu.file_sys.open(path, u"rb").file};
                 EXPECT_TRUE(f.handle);
+
                 return this->emu.process.files.store(std::move(f));
             }
 
@@ -46,6 +54,7 @@ namespace sogen::test
             {
                 file f{};
                 f.handle = guest_file{this->emu.file_sys, windows_path{'x', {}}};
+
                 return this->emu.process.files.store(std::move(f));
             }
 
@@ -63,10 +72,17 @@ namespace sogen::test
             {
                 const std::vector filler(0x200, untouched);
                 this->emu.memory.write_memory(this->storage, filler.data(), filler.size());
+
                 const syscall_context context{
-                    .win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
-                return syscalls::handle_NtQueryInformationFile(context, file_handle, this->status_block(), this->buffer(), length,
-                                                               FileCompressionInformation);
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
+
+                return syscalls::handle_NtQueryInformationFile(
+                    context, file_handle, this->status_block(), this->buffer(), length, FileCompressionInformation
+                );
             }
 
             bool is_untouched(const uint64_t address, const size_t size) const
@@ -78,6 +94,7 @@ namespace sogen::test
             void expect_size(const handle file_handle, const int64_t expected_size)
             {
                 ASSERT_EQ(STATUS_SUCCESS, this->query(file_handle, information_size));
+
                 const auto block = this->status_block().read();
                 EXPECT_EQ(STATUS_SUCCESS, block.Status);
                 EXPECT_EQ(information_size, block.Information);
@@ -93,8 +110,9 @@ namespace sogen::test
                 EXPECT_EQ(0, information.Reserved[2]);
             }
 
-            std::filesystem::path directory =
-                std::filesystem::temp_directory_path() / ("sogen-file-compression-test-" + std::to_string(std::random_device{}()));
+            std::filesystem::path directory = std::filesystem::temp_directory_path()
+                / ("sogen-file-compression-test-" + std::to_string(std::random_device{}()));
+
             windows_emulator emu = create_empty_emulator();
             uint64_t storage{};
         };
@@ -118,6 +136,7 @@ namespace sogen::test
     TEST_F(FileCompressionInformationTest, WritesOnlySixteenBytesForLargerBuffers)
     {
         const auto file_handle = this->open_file(u"data.bin");
+
         for (const uint32_t length : {17u, 32u})
         {
             SCOPED_TRACE(length);
@@ -131,6 +150,7 @@ namespace sogen::test
     TEST_F(FileCompressionInformationTest, ShortBufferLeavesStatusBlockAndBufferUntouched)
     {
         const auto file_handle = this->open_file(u"data.bin");
+
         for (const uint32_t length : {0u, 1u, 8u, 15u})
         {
             SCOPED_TRACE(length);

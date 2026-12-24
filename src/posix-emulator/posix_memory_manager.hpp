@@ -78,8 +78,12 @@ namespace sogen
         bool allocate_host_memory(uint64_t address, size_t size, void* host_pointer, memory_permission permissions);
 
         // The registers of a device, at an address nothing else is at: every read and write of them is a call.
-        void allocate_mmio(uint64_t address, size_t size, std::function<void(uint64_t, void*, size_t)> read_cb,
-                           std::function<void(uint64_t, const void*, size_t)> write_cb)
+        void allocate_mmio(
+            uint64_t address,
+            size_t size,
+            std::function<void(uint64_t, void*, size_t)> read_cb,
+            std::function<void(uint64_t, const void*, size_t)> write_cb
+        )
         {
             this->map_mmio(address, size, std::move(read_cb), std::move(write_cb));
         }
@@ -126,8 +130,12 @@ namespace sogen
         size_t writable_prefix_size(uint64_t address, size_t size) const;
         posix_memory_stats compute_memory_stats() const;
 
-        using memory_allocate_callback = std::function<void(uint64_t address, size_t size, memory_permission permissions, bool committed)>;
-        using memory_protect_callback = std::function<void(uint64_t address, size_t size, memory_permission permissions)>;
+        using memory_allocate_callback =
+            std::function<void(uint64_t address, size_t size, memory_permission permissions, bool committed)>;
+
+        using memory_protect_callback =
+            std::function<void(uint64_t address, size_t size, memory_permission permissions)>;
+
         using memory_release_callback = std::function<void(uint64_t address, size_t size)>;
 
         uint64_t add_memory_allocate_callback(memory_allocate_callback callback);
@@ -163,6 +171,7 @@ namespace sogen
         reserved_range_map reserved_ranges_{};
         uint64_t mmap_base_{};
         uint64_t next_memory_callback_id_{1};
+
         std::vector<std::pair<uint64_t, memory_allocate_callback>> memory_allocate_callbacks_{};
         std::vector<std::pair<uint64_t, memory_protect_callback>> memory_protect_callbacks_{};
         std::vector<std::pair<uint64_t, memory_release_callback>> memory_release_callbacks_{};
@@ -177,8 +186,13 @@ namespace sogen
         void map_memory(uint64_t address, size_t size, memory_permission permissions) override;
         void unmap_memory(uint64_t address, size_t size) override;
         void apply_memory_protection(uint64_t address, size_t size, memory_permission permissions) override;
-        void map_mmio(uint64_t address, size_t size, std::function<void(uint64_t, void*, size_t)> read_cb,
-                      std::function<void(uint64_t, const void*, size_t)> write_cb) override;
+
+        void map_mmio(
+            uint64_t address,
+            size_t size,
+            std::function<void(uint64_t, void*, size_t)> read_cb,
+            std::function<void(uint64_t, const void*, size_t)> write_cb
+        ) override;
     };
 
 } // namespace sogen

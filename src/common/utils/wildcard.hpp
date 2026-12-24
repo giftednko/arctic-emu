@@ -1,4 +1,5 @@
 #pragma once
+
 #include <string>
 
 namespace sogen
@@ -37,6 +38,7 @@ namespace sogen
                     char16_t name_char = name[name_pos];
 
                     bool char_matches = false;
+
                     if (mask_char == u'?' || mask_char == u'>')
                     {
                         char_matches = true;
@@ -55,6 +57,7 @@ namespace sogen
                     {
                         name_pos++;
                         mask_pos++;
+
                         continue;
                     }
 
@@ -62,6 +65,7 @@ namespace sogen
                     if (mask[mask_pos] == u'*' || mask[mask_pos] == u'<')
                     {
                         mask_pos++;
+
                         while (mask_pos < mask.size() && (mask[mask_pos] == u'*' || mask[mask_pos] == u'<'))
                         {
                             mask_pos++;
@@ -75,6 +79,7 @@ namespace sogen
 
                         star_mask_pos = mask_pos;
                         star_name_pos = name_pos;
+
                         continue;
                     }
                 }
@@ -85,6 +90,7 @@ namespace sogen
                 {
                     mask_pos = star_mask_pos;
                     name_pos = ++star_name_pos;
+
                     continue;
                 }
 

@@ -79,17 +79,21 @@ def parse_member(member_el):
 def parse_structs(xml_path):
     root = ET.parse(xml_path).getroot()
     structs = {}
+
     for type_el in root.iter("type"):
         if type_el.get("category") != "struct":
             continue
+
         name = type_el.get("name")
         members = [parse_member(m) for m in type_el.findall("member")]
         structs[name] = members
+
     return structs
 
 
 def emit_encode(name, members):
     lines = [f"    inline void encode(writer& w, const {name}& value)", "    {"]
+
     for m in members:
         if m.is_pnext:
             lines.append("        encode_pnext(w, value.pNext);")
@@ -109,12 +113,15 @@ def emit_encode(name, members):
             lines.append("        }")
         else:
             lines.append(f"        w.scalar(value.{m.name});")
+
     lines.append("    }")
+
     return "\n".join(lines)
 
 
 def emit_decode(name, members):
     lines = [f"    inline bool decode(reader& r, arena& a, {name}& value)", "    {", "        value = {};"]
+
     for m in members:
         if m.is_pnext:
             lines.append("        value.pNext = nullptr;")
@@ -137,8 +144,10 @@ def emit_decode(name, members):
             lines.append("        }")
         else:
             lines.append(f"        if (!r.scalar(value.{m.name})) {{ return false; }}")
+
     lines.append("        return true;")
     lines.append("    }")
+
     return "\n".join(lines)
 
 
@@ -151,16 +160,19 @@ def main():
     structs = parse_structs(args.vk_xml)
 
     missing = [name for name in STRUCT_ALLOWLIST if name not in structs]
+
     if missing:
         sys.exit(f"structs not found in vk.xml: {', '.join(missing)}")
 
     # Forward declarations let encode/decode reference each other regardless of allowlist order.
     forward = []
+
     for name in STRUCT_ALLOWLIST:
         forward.append(f"    inline void encode(writer& w, const {name}& value);")
         forward.append(f"    inline bool decode(reader& r, arena& a, {name}& value);")
 
     bodies = []
+
     for name in STRUCT_ALLOWLIST:
         bodies.append(emit_encode(name, structs[name]))
         bodies.append(emit_decode(name, structs[name]))

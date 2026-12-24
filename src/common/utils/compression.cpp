@@ -41,6 +41,7 @@ namespace sogen
             std::vector<std::byte> decompress(const std::span<const std::byte> data, const size_t decompressed_size)
             {
                 const std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> context{ZSTD_createDCtx(), &ZSTD_freeDCtx};
+
                 if (!context)
                 {
                     return {};
@@ -49,6 +50,7 @@ namespace sogen
                 // The size comes from a file, so a corrupt one must fail like corrupt data instead of escaping as an
                 // allocation error.
                 std::vector<std::byte> buffer{};
+
                 try
                 {
                     buffer.resize(decompressed_size);
@@ -65,9 +67,11 @@ namespace sogen
                 ZSTD_inBuffer input{.src = data.data(), .size = data.size(), .pos = 0};
                 ZSTD_outBuffer output{.dst = buffer.data(), .size = buffer.size(), .pos = 0};
                 size_t result = 1;
+
                 while (result != 0 && output.pos < output.size && input.pos < input.size)
                 {
                     result = ZSTD_decompressStream(context.get(), &output, &input);
+
                     if (ZSTD_isError(result))
                     {
                         return {};
@@ -76,10 +80,12 @@ namespace sogen
 
                 // A streamed frame can still end with an empty block once all of its data has been produced.
                 std::byte extra{};
+
                 while (result != 0 && input.pos < input.size)
                 {
                     ZSTD_outBuffer scratch{.dst = &extra, .size = sizeof(extra), .pos = 0};
                     result = ZSTD_decompressStream(context.get(), &scratch, &input);
+
                     if (ZSTD_isError(result) || scratch.pos != 0)
                     {
                         return {};
@@ -105,7 +111,9 @@ namespace sogen
                   out_buffer_(ZSTD_CStreamOutSize())
             {
                 auto* context = static_cast<ZSTD_CCtx*>(this->context_.get());
-                if (!context || ZSTD_isError(ZSTD_CCtx_setParameter(context, ZSTD_c_compressionLevel, compression_level)))
+
+                if (!context
+                    || ZSTD_isError(ZSTD_CCtx_setParameter(context, ZSTD_c_compressionLevel, compression_level)))
                 {
                     throw std::runtime_error("Failed to create a zstd stream");
                 }
@@ -136,9 +144,12 @@ namespace sogen
                 {
                     ZSTD_outBuffer output{.dst = this->out_buffer_.data(), .size = this->out_buffer_.size(), .pos = 0};
                     const auto remaining = ZSTD_compressStream2(context, &output, &input, directive);
+
                     if (ZSTD_isError(remaining))
                     {
-                        throw std::runtime_error(std::string{"zstd compression failed: "} + ZSTD_getErrorName(remaining));
+                        throw std::runtime_error(
+                            std::string{"zstd compression failed: "} + ZSTD_getErrorName(remaining)
+                        );
                     }
 
                     if (output.pos > 0)
@@ -174,6 +185,7 @@ namespace sogen
             void stream_decompressor::read(const std::span<std::byte> data)
             {
                 ZSTD_outBuffer output{.dst = data.data(), .size = data.size(), .pos = 0};
+
                 while (output.pos < output.size)
                 {
                     if (this->frame_complete_)
@@ -188,10 +200,12 @@ namespace sogen
             void stream_decompressor::finish()
             {
                 std::byte extra{};
+
                 while (!this->frame_complete_)
                 {
                     ZSTD_outBuffer output{.dst = &extra, .size = sizeof(extra), .pos = 0};
                     this->decompress(output);
+
                     if (output.pos != 0)
                     {
                         throw std::runtime_error("The compressed data holds more than expected");
@@ -223,8 +237,13 @@ namespace sogen
                 }
 
                 ZSTD_inBuffer input{.src = this->in_buffer_.data(), .size = this->in_size_, .pos = this->in_position_};
-                const auto result = ZSTD_decompressStream(static_cast<ZSTD_DCtx*>(this->context_.get()), &output, &input);
+
+                const auto result = ZSTD_decompressStream(
+                    static_cast<ZSTD_DCtx*>(this->context_.get()), &output, &input
+                );
+
                 this->in_position_ = input.pos;
+
                 if (ZSTD_isError(result))
                 {
                     throw std::runtime_error(std::string{"zstd decompression failed: "} + ZSTD_getErrorName(result));
@@ -239,21 +258,29 @@ namespace sogen
                 std::vector<std::byte> result(max_size);
 
                 const std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> context{ZSTD_createCCtx(), &ZSTD_freeCCtx};
-                if (!context || ZSTD_isError(ZSTD_CCtx_setParameter(context.get(), ZSTD_c_compressionLevel, compression_level)))
+
+                if (!context
+                    || ZSTD_isError(ZSTD_CCtx_setParameter(context.get(), ZSTD_c_compressionLevel, compression_level)))
                 {
                     return {};
                 }
 
                 // Builds without multithreading reject workers and compress on the calling thread instead.
-                (void)ZSTD_CCtx_setParameter(context.get(), ZSTD_c_nbWorkers, static_cast<int>(std::thread::hardware_concurrency()));
+                (void)ZSTD_CCtx_setParameter(
+                    context.get(), ZSTD_c_nbWorkers, static_cast<int>(std::thread::hardware_concurrency())
+                );
 
-                const auto compressed_size = ZSTD_compress2(context.get(), result.data(), max_size, data.data(), data.size());
+                const auto compressed_size = ZSTD_compress2(
+                    context.get(), result.data(), max_size, data.data(), data.size()
+                );
+
                 if (ZSTD_isError(compressed_size))
                 {
                     return {};
                 }
 
                 result.resize(compressed_size);
+
                 return result;
             }
         }

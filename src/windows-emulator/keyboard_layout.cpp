@@ -7,6 +7,7 @@ namespace sogen
     {
         const bool right_shift = ((key_lparam >> 16) & 0xFF) == 0x36;
         const bool extended = (key_lparam & (1ull << 24)) != 0;
+
         for (const auto& [generic, left, right] : modifier_sides)
         {
             if (virtual_key == generic)
@@ -15,6 +16,7 @@ namespace sogen
                 return is_right ? right : left;
             }
         }
+
         return static_cast<uint8_t>(virtual_key);
     }
 
@@ -37,7 +39,9 @@ namespace sogen
             return static_cast<char16_t>(u'0' + (virtual_key - VK_NUMPAD0));
         }
 
-        const auto pick = [shift](const char16_t normal, const char16_t shifted) { return shift ? shifted : normal; };
+        const auto pick = [shift](const char16_t normal, const char16_t shifted) {
+            return shift ? shifted : normal;
+        };
 
         switch (virtual_key)
         {
@@ -96,14 +100,17 @@ namespace sogen
             {
                 return static_cast<char16_t>(virtual_key - 'A' + 1);
             }
+
             if (virtual_key == VK_BACK)
             {
                 return 0x7F;
             }
+
             if (virtual_key == VK_RETURN)
             {
                 return u'\n';
             }
+
             return 0;
         }
 
@@ -117,13 +124,17 @@ namespace sogen
 
     char16_t key_character(const uint32_t virtual_key, const std::array<uint8_t, 256>& keys)
     {
-        const auto down = [&keys](const uint32_t key) { return (keys[key] & 0x80) != 0; };
+        const auto down = [&keys](const uint32_t key) {
+            return (keys[key] & 0x80) != 0;
+        };
+
         const key_modifiers modifiers{
             .shift = down(VK_SHIFT),
             .control = down(VK_CONTROL),
             .alt = down(VK_MENU),
             .caps_lock = (keys[VK_CAPITAL] & 0x01) != 0,
         };
+
         return key_character(virtual_key, modifiers);
     }
 }

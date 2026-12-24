@@ -1,4 +1,5 @@
 #pragma once
+
 #include "interface.hpp"
 
 #include <array>
@@ -77,7 +78,12 @@ namespace sogen
       private:
         // An empty write callback asks for a read-only range, where a write is a protection violation. A backend
         // that cannot do that says so, and gets a callback that drops the write.
-        virtual void map_mmio(uint64_t address, size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb) = 0;
+        virtual void map_mmio(
+            uint64_t address,
+            size_t size,
+            mmio_read_callback read_cb,
+            mmio_write_callback write_cb
+        ) = 0;
 
         virtual bool supports_read_only_mmio() const
         {
@@ -88,7 +94,12 @@ namespace sogen
         virtual void unmap_memory(uint64_t address, size_t size) = 0;
 
         // Returns false if this backend cannot alias that particular host memory into the guest.
-        virtual bool map_host_memory(uint64_t /*address*/, size_t /*size*/, void* /*host_pointer*/, memory_permission /*permissions*/)
+        virtual bool map_host_memory(
+            uint64_t /*address*/,
+            size_t /*size*/,
+            void* /*host_pointer*/,
+            memory_permission /*permissions*/
+        )
         {
             throw std::runtime_error("Host memory mapping is not supported by this backend");
         }
@@ -128,7 +139,11 @@ namespace sogen
             return false;
         }
 
-        virtual void apply_page_protection(const uint64_t address, const size_t size, const memory_permission permissions)
+        virtual void apply_page_protection(
+            const uint64_t address,
+            const size_t size,
+            const memory_permission permissions
+        )
         {
             this->apply_memory_protection(address, size, permissions);
         }
@@ -197,22 +212,25 @@ namespace sogen
         {
         }
 
-        // For backends that can notice accesses by protecting memory: tracks [address, address + size) until it is unmapped,
-        // for take_written_ranges and invalidate_cache_on_access. Returns false if this backend cannot.
+        // For backends that can notice accesses by protecting memory: tracks [address, address + size) until it is
+        // unmapped, for take_written_ranges and invalidate_cache_on_access. Returns false if this backend cannot.
         virtual bool track_access(uint64_t /*address*/, size_t /*size*/)
         {
             return false;
         }
 
-        // Calls f for each part of tracked memory in [address, address + size) written since tracking began or since the
-        // last call, and tracks writes to those parts again.
-        virtual void take_written_ranges(uint64_t /*address*/, size_t /*size*/,
-                                         const std::function<void(uint64_t written_address, size_t written_size)>& /*f*/)
+        // Calls f for each part of tracked memory in [address, address + size) written since tracking began or since
+        // the last call, and tracks writes to those parts again.
+        virtual void take_written_ranges(
+            uint64_t /*address*/,
+            size_t /*size*/,
+            const std::function<void(uint64_t written_address, size_t written_size)>& /*f*/
+        )
         {
         }
 
-        // For tracked memory whose CPU cache lines may be stale, e.g. after a non-coherent device wrote it: the next access
-        // to each part of [address, address + size) first cleans and invalidates its cache lines.
+        // For tracked memory whose CPU cache lines may be stale, e.g. after a non-coherent device wrote it: the next
+        // access to each part of [address, address + size) first cleans and invalidates its cache lines.
         virtual void invalidate_cache_on_access(uint64_t /*address*/, size_t /*size*/)
         {
         }
@@ -263,8 +281,9 @@ namespace sogen
         {
         }
 
-        // A placed host mapping over a range reserved with reserve_guest_address_range is gone, and the guest no longer maps
-        // the range: release what its driver left there (VK_MEMORY_UNMAP_RESERVE_BIT_EXT keeps the range reserved).
+        // A placed host mapping over a range reserved with reserve_guest_address_range is gone, and the guest no longer
+        // maps the range: release what its driver left there (VK_MEMORY_UNMAP_RESERVE_BIT_EXT keeps the range
+        // reserved).
         virtual void release_placed_host_range(uint64_t /*address*/, uint64_t /*size*/)
         {
         }
@@ -273,9 +292,11 @@ namespace sogen
         T read_memory(const uint64_t address) const
         {
             static_assert(std::is_trivially_copyable_v<T>, "Type must be trivially copyable!");
+
             // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization)
             T value{};
             this->read_memory(address, &value, sizeof(value));
+
             return value;
         }
 
@@ -283,8 +304,10 @@ namespace sogen
         T read_memory(const uint64_t address, const size_t size) const
         {
             static_assert(std::is_trivially_copyable_v<T>, "Type must be trivially copyable!");
+
             T value{};
             this->read_memory(address, &value, std::min(size, sizeof(T)));
+
             return value;
         }
 
@@ -314,6 +337,7 @@ namespace sogen
         void write_memory(const uint64_t address, const T& value)
         {
             static_assert(std::is_trivially_copyable_v<T>, "Type must be trivially copyable!");
+
             this->write_memory(address, &value, sizeof(value));
         }
 
@@ -321,6 +345,7 @@ namespace sogen
         void write_memory(void* address, const T& value)
         {
             static_assert(std::is_trivially_copyable_v<T>, "Type must be trivially copyable!");
+
             this->write_memory(reinterpret_cast<uint64_t>(address), &value, sizeof(value));
         }
 

@@ -22,17 +22,30 @@ namespace sogen::network
 
         [[maybe_unused]] bool send(const void* data, size_t size) const;
         [[maybe_unused]] bool send(std::string_view data) const;
-        bool send(std::string_view data, std::chrono::steady_clock::time_point deadline, const std::atomic_bool* stopping = nullptr) const;
+
+        bool send(
+            std::string_view data,
+            std::chrono::steady_clock::time_point deadline,
+            const std::atomic_bool* stopping = nullptr
+        ) const;
+
         std::optional<std::string> receive(std::optional<size_t> max_size = std::nullopt);
 
         std::optional<address> get_target() const;
 
         bool connect(const address& target);
-        bool connect(const address& target, std::chrono::steady_clock::time_point deadline, const std::atomic_bool* stopping = nullptr);
+
+        bool connect(
+            const address& target,
+            std::chrono::steady_clock::time_point deadline,
+            const std::atomic_bool* stopping = nullptr
+        );
+
         void close() override;
 
       private:
         friend tcp_server_socket;
+
         tcp_client_socket(SOCKET s, const address& target);
     };
 }

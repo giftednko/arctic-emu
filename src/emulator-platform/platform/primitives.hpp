@@ -18,6 +18,7 @@
 #define ANYSIZE_ARRAY 1
 
 #define DWORD         std::uint32_t
+
 namespace sogen
 {
 
@@ -27,11 +28,13 @@ namespace sogen
     using ULONG64 = std::uint64_t;
     using ULONGLONG = DWORD64;
     using LONGLONG = std::int64_t;
+
     using UINT = std::uint32_t;
     using UINT8 = std::uint8_t;
     using UINT16 = std::uint16_t;
     using UINT32 = std::uint32_t;
     using UINT64 = std::uint64_t;
+
     using INT32 = std::int32_t;
     using BOOL = std::int32_t;
 
@@ -58,6 +61,7 @@ namespace sogen
     } LARGE_INTEGER;
 
     using BYTE = std::uint8_t;
+
 #define CHAR          BYTE
 
     typedef struct _RECT
@@ -78,6 +82,7 @@ namespace sogen
 #endif
 
 using WORD = std::uint16_t;
+
 #define WCHAR   WORD
 
 #define UCHAR   uint8_t

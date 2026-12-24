@@ -24,9 +24,11 @@ class GogCatalog implements StoreCatalog {
   Future<(PlannedInstall, String)?> plan(StoreGame game, LanguageChooser chooseLanguage) async {
     final release = await _planner.release(game.productId);
     final language = await chooseLanguage(release.languages);
+
     if (language == null) {
       return null;
     }
+
     return (await _planner.plan(release, language), language);
   }
 }

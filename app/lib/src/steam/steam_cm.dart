@@ -74,6 +74,7 @@ class SteamConnection {
   static Future<SteamConnection> connect({http.Client? client}) async {
     final endpoints = await _endpoints(client ?? http.Client());
     StoreException? failure;
+
     for (final endpoint in endpoints.take(5)) {
       try {
         final socket = await WebSocket.connect('wss://$endpoint/cmsocket/').timeout(_timeout);
@@ -86,6 +87,7 @@ class SteamConnection {
         failure = const SteamException('Could not reach Steam. Check your connection.');
       }
     }
+
     throw failure ?? const SteamException('Steam lists no server to connect to.');
   }
 
@@ -106,6 +108,7 @@ class SteamConnection {
 
     final response = body['response'];
     final servers = response is Map<String, Object?> ? response['serverlist'] : null;
+
     if (servers is! List<Object?>) {
       throw const SteamException('Steam sent an answer Sogen does not understand.');
     }
@@ -118,17 +121,20 @@ class SteamConnection {
             (server as Map<String, Object?>)['wtd_load'] is num ? (server['wtd_load'] as num).toDouble() : 1e9,
           ),
     ]..sort((a, b) => a.$2.compareTo(b.$2));
+
     return [for (final (endpoint, _) in candidates) endpoint];
   }
 
   /// Logs on with the refresh token of a Steam client sign-in. Completes with the licenses of the account.
   Future<ProtoMessage> logOn({required String refreshToken, required int steamId}) async {
     _steamId = steamId;
+
     final logon = _logonBody()
       ..boolean(8, true)
       ..string(96, 'Sogen')
       ..string(108, refreshToken);
     await _logOn(logon);
+
     return ProtoMessage.parse((await _licenses.future.timeout(_timeout)).body);
   }
 
@@ -150,9 +156,11 @@ class SteamConnection {
     final message = await response;
     final logon = ProtoMessage.parse(message.body);
     final eresult = logon.integerOr(1, EResult.fail);
+
     if (eresult == EResult.accessDenied || eresult == EResult.invalidPassword || eresult == EResult.expired) {
       throw const SteamSignedOutException();
     }
+
     if (eresult != EResult.ok) {
       throw SteamException('Steam refused the logon (result $eresult).');
     }
@@ -160,6 +168,7 @@ class SteamConnection {
     _sessionId = message.header.integerOr(2, 0);
     _steamId = message.header.integerOr(1, _steamId);
     final seconds = logon.integerOr(3, 9);
+
     _heartbeat = Timer.periodic(Duration(seconds: seconds.clamp(5, 60)), (_) {
       _send(EMsg.clientHeartBeat, ProtoWriter());
     });
@@ -180,6 +189,7 @@ class SteamConnection {
     final job = _Job(isLast);
     _jobs[id] = job;
     _send(emsg, body, sourceJob: id, serviceMethod: serviceMethod);
+
     return job.done.future.timeout(
       _timeout,
       onTimeout: () {
@@ -192,15 +202,18 @@ class SteamConnection {
   /// Calls a unified service method, such as `ContentServerDirectory.GetManifestRequestCode#1`.
   Future<ProtoMessage> callService(String method, ProtoWriter body) async {
     final answer = await request(EMsg.serviceMethodCallFromClient, body, serviceMethod: method);
+
     if (answer.eresult != EResult.ok) {
       throw SteamException('Steam refused the request (result ${answer.eresult}).');
     }
+
     return ProtoMessage.parse(answer.body);
   }
 
   Future<CmMessage> _waitFor(int emsg) {
     final waiter = Completer<CmMessage>();
     _waiters.putIfAbsent(emsg, () => []).add(waiter);
+
     return waiter.future.timeout(
       _timeout,
       onTimeout: () => throw const SteamException('Steam did not answer in time.'),
@@ -220,6 +233,7 @@ class SteamConnection {
     if (serviceMethod != null) {
       header.string(12, serviceMethod);
     }
+
     final headerBytes = header.toBytes();
     final bodyBytes = body.toBytes();
 
@@ -236,6 +250,7 @@ class SteamConnection {
     if (frame is! List<int>) {
       return;
     }
+
     try {
       _handle(Uint8List.fromList(frame));
     } on FormatException {
@@ -249,16 +264,21 @@ class SteamConnection {
     if (data.length < 8) {
       throw const FormatException('Short message');
     }
+
     final view = ByteData.sublistView(data);
     final raw = view.getUint32(0, Endian.little);
+
     if (raw & _protoMask == 0) {
       return;
     }
+
     final emsg = raw & ~_protoMask;
     final headerLength = view.getUint32(4, Endian.little);
+
     if (8 + headerLength > data.length) {
       throw const FormatException('Short header');
     }
+
     final header = ProtoMessage.parse(Uint8List.sublistView(data, 8, 8 + headerLength));
     final message = CmMessage(emsg, header, Uint8List.sublistView(data, 8 + headerLength));
 
@@ -266,9 +286,11 @@ class SteamConnection {
       _unpackMulti(ProtoMessage.parse(message.body));
       return;
     }
+
     if (emsg == EMsg.clientLicenseList && !_licenses.isCompleted) {
       _licenses.complete(message);
     }
+
     if (emsg == EMsg.clientLoggedOff) {
       _onClosed();
       return;
@@ -276,15 +298,20 @@ class SteamConnection {
 
     final id = message.targetJob;
     final job = id == null ? null : _jobs[id];
+
     if (job != null) {
       job.answers.add(message);
+
       if (job.isLast(message)) {
         _jobs.remove(id);
         job.done.complete(job.answers);
       }
+
       return;
     }
+
     final waiters = _waiters.remove(emsg);
+
     for (final waiter in waiters ?? const <Completer<CmMessage>>[]) {
       waiter.complete(message);
     }
@@ -294,11 +321,14 @@ class SteamConnection {
   void _unpackMulti(ProtoMessage multi) {
     var payload = multi.bytes(2) ?? Uint8List(0);
     final unzipped = multi.integerOr(1, 0);
+
     if (unzipped > 0) {
       if (unzipped > _maxMultiBytes) {
         throw const FormatException('Multi message too large');
       }
+
       payload = decodeBounded(steamService, GZipCodec(), payload, maxBytes: unzipped);
+
       if (payload.length != unzipped) {
         throw const FormatException('Multi message size mismatch');
       }
@@ -309,9 +339,11 @@ class SteamConnection {
     while (position + 4 <= payload.length) {
       final size = view.getUint32(position, Endian.little);
       position += 4;
+
       if (position + size > payload.length) {
         throw const FormatException('Short multi message');
       }
+
       _handle(Uint8List.sublistView(payload, position, position + size));
       position += size;
     }
@@ -321,17 +353,23 @@ class SteamConnection {
     if (_closed) {
       return;
     }
+
     _closed = true;
     _heartbeat?.cancel();
     const lost = SteamException('The connection to Steam was lost.');
+
     for (final job in _jobs.values) {
       job.done.completeError(lost);
     }
+
     _jobs.clear();
+
     for (final waiter in _waiters.values.expand((waiters) => waiters)) {
       waiter.completeError(lost);
     }
+
     _waiters.clear();
+
     if (!_licenses.isCompleted) {
       _licenses.completeError(lost);
       _licenses.future.ignore();

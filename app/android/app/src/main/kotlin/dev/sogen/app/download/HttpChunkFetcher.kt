@@ -14,13 +14,16 @@ data class CdnEndpoint(val urlFormat: String, val parameters: Map<String, String
         val format = if ("{path}" in urlFormat) urlFormat else "$urlFormat{path}"
         val url = urlParameter.replace(format) { match ->
             val name = match.groupValues[1]
+
             if (name == "path") path else parameters[name].orEmpty()
         }
 
         val parsed = URL(url)
+
         if (parsed.protocol != "https") {
             throw InvalidPlanException("Insecure download link")
         }
+
         return parsed
     }
 
@@ -35,6 +38,7 @@ data class CdnEndpoint(val urlFormat: String, val parameters: Map<String, String
                 (0 until endpoints.length()).map { index ->
                     val endpoint = endpoints.getJSONObject(index)
                     val parameters = endpoint.getJSONObject("parameters")
+
                     CdnEndpoint(
                         urlFormat = endpoint.getString("urlFormat"),
                         parameters = parameters.keys().asSequence().associateWith { parameters.getString(it) },
@@ -50,9 +54,11 @@ data class CdnEndpoint(val urlFormat: String, val parameters: Map<String, String
             val keys = JSONObject(file.readText()).optJSONObject("steamDepotKeys") ?: JSONObject()
             keys.keys().asSequence().associate { depot ->
                 val hex = keys.getString(depot)
+
                 if (!depotKey.matches(hex)) {
                     throw InvalidPlanException("Bad depot key")
                 }
+
                 depot.toInt() to ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
             }
         } catch (e: JSONException) {
@@ -77,15 +83,18 @@ class HttpChunkFetcher(
 ) : ChunkFetcher {
     override fun fetch(source: ChunkSource, path: String, size: Long): ByteArray {
         val candidates = endpoints[source].orEmpty()
+
         if (candidates.isEmpty()) {
             throw LinkExpiredException()
         }
 
         var failure: IOException? = null
         var expired = 0
+
         for (attempt in 0 until ATTEMPTS) {
             val endpoint = candidates[attempt % candidates.size]
             beforeAttempt()
+
             try {
                 return transport(endpoint.chunkUrl(path), size)
             } catch (e: LinkExpiredException) {
@@ -96,6 +105,7 @@ class HttpChunkFetcher(
                 failure = e
             }
         }
+
         throw failure ?: LinkExpiredException()
     }
 }
@@ -104,6 +114,7 @@ private fun download(url: URL, size: Long): ByteArray {
     val connection = url.openConnection() as HttpURLConnection
     connection.connectTimeout = TIMEOUT_MILLISECONDS
     connection.readTimeout = TIMEOUT_MILLISECONDS
+
     try {
         when (connection.responseCode) {
             HttpURLConnection.HTTP_OK -> {}
@@ -116,19 +127,24 @@ private fun download(url: URL, size: Long): ByteArray {
         connection.inputStream.use { stream ->
             while (length < body.size) {
                 val read = stream.read(body, length, body.size - length)
+
                 if (read < 0) {
                     throw DamagedDownloadException("A download was cut short")
                 }
+
                 length += read
             }
+
             if (stream.read() >= 0) {
                 throw DamagedDownloadException("A download was damaged")
             }
         }
+
         return body
     } catch (e: IOException) {
         // A failed exchange may leave the connection unusable, so it is not offered for reuse.
         connection.disconnect()
+
         throw e
     }
 }

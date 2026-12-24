@@ -10,7 +10,11 @@ namespace sogen::smbios
         class structure_table
         {
           public:
-            void add(const uint8_t type, const std::vector<uint8_t>& formatted_fields, const std::vector<std::string_view>& strings)
+            void add(
+                const uint8_t type,
+                const std::vector<uint8_t>& formatted_fields,
+                const std::vector<std::string_view>& strings
+            )
             {
                 const auto length = static_cast<uint8_t>(4 + formatted_fields.size());
                 this->data_.insert(this->data_.end(), {type, length});
@@ -22,10 +26,12 @@ namespace sogen::smbios
                     this->data_.insert(this->data_.end(), string.begin(), string.end());
                     this->data_.push_back(0);
                 }
+
                 if (strings.empty())
                 {
                     this->data_.push_back(0);
                 }
+
                 this->data_.push_back(0);
             }
 
@@ -53,60 +59,69 @@ namespace sogen::smbios
 
             // Type 0, BIOS: vendor, version, starting segment, release date, ROM size, characteristics (not
             // supported), extension bytes, BIOS and firmware revisions, extended ROM size.
-            table.add(0,
-                      {
-                          1,    2,    0x00, 0xE8, 3, 0x00,       //
-                          0x08, 0,    0,    0,    0, 0,    0, 0, //
-                          0x00, 0x00,                            //
-                          1,    0,    0xFF, 0xFF,                //
-                          0x00, 0x00,                            //
-                      },
-                      {"Sogen", "1.0", "01/01/2024"});
+            table.add(
+                0,
+                {
+                    1,    2,    0x00, 0xE8, 3, 0x00,       //
+                    0x08, 0,    0,    0,    0, 0,    0, 0, //
+                    0x00, 0x00,                            //
+                    1,    0,    0xFF, 0xFF,                //
+                    0x00, 0x00,                            //
+                },
+                {"Sogen", "1.0", "01/01/2024"}
+            );
 
             // Type 1, System: manufacturer, product, version, serial, UUID, wake-up type (power switch), SKU, family.
-            table.add(1,
-                      {
-                          1,    2,    3,    4,                                                                            //
-                          0x53, 0x4F, 0x47, 0x45, 0x4E, 0x00, 0x4D, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, //
-                          0x06, 5,    6,                                                                                  //
-                      },
-                      {"Sogen", "Sogen Virtual Machine", "1.0", "0", "Sogen", "Virtual Machine"});
+            table.add(
+                1,
+                {
+                    1,    2,    3,    4,                                                                            //
+                    0x53, 0x4F, 0x47, 0x45, 0x4E, 0x00, 0x4D, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, //
+                    0x06, 5,    6,                                                                                  //
+                },
+                {"Sogen", "Sogen Virtual Machine", "1.0", "0", "Sogen", "Virtual Machine"}
+            );
 
             // Type 2, Baseboard: manufacturer, product, version, serial, asset tag, feature flags (hosting board),
             // location, chassis handle, board type (motherboard), no contained objects.
-            table.add(2,
-                      {
-                          1,
-                          2,
-                          3,
-                          4,
-                          5, //
-                          0x01,
-                          6, //
-                          0x03,
-                          0x00, //
-                          0x0A,
-                          0, //
-                      },
-                      {"Sogen", "Sogen Virtual Machine", "1.0", "0", "None", "Default"});
+            table.add(
+                2,
+                {
+                    1,
+                    2,
+                    3,
+                    4,
+                    5, //
+                    0x01,
+                    6, //
+                    0x03,
+                    0x00, //
+                    0x0A,
+                    0, //
+                },
+                {"Sogen", "Sogen Virtual Machine", "1.0", "0", "None", "Default"}
+            );
 
             // Type 3, Chassis: manufacturer, type (desktop), version, serial, asset tag, boot-up, power supply,
             // thermal and security states (safe, safe, safe, none).
-            table.add(3,
-                      {
-                          1,
-                          0x03,
-                          2,
-                          3,
-                          4, //
-                          0x03,
-                          0x03,
-                          0x03,
-                          0x03,
-                      },
-                      {"Sogen", "1.0", "0", "None"});
+            table.add(
+                3,
+                {
+                    1,
+                    0x03,
+                    2,
+                    3,
+                    4, //
+                    0x03,
+                    0x03,
+                    0x03,
+                    0x03,
+                },
+                {"Sogen", "1.0", "0", "None"}
+            );
 
             table.add(127, {}, {});
+
             return table.take();
         }
 
@@ -115,9 +130,19 @@ namespace sogen::smbios
             const auto table = build_structure_table();
             std::vector<uint8_t> raw{0, smbios_major_version, smbios_minor_version, 0};
             const auto length = static_cast<uint32_t>(table.size());
-            raw.insert(raw.end(), {static_cast<uint8_t>(length), static_cast<uint8_t>(length >> 8), static_cast<uint8_t>(length >> 16),
-                                   static_cast<uint8_t>(length >> 24)});
+
+            raw.insert(
+                raw.end(),
+                {
+                    static_cast<uint8_t>(length),
+                    static_cast<uint8_t>(length >> 8),
+                    static_cast<uint8_t>(length >> 16),
+                    static_cast<uint8_t>(length >> 24),
+                }
+            );
+
             raw.insert(raw.end(), table.begin(), table.end());
+
             return raw;
         }
     }

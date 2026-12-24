@@ -2,10 +2,26 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtGetContextThread(const syscall_context& c, handle thread_handle, emulator_object<CONTEXT64> thread_context);
-    NTSTATUS handle_NtSetContextThread(const syscall_context& c, handle thread_handle, emulator_object<CONTEXT64> thread_context);
-    NTSTATUS handle_NtSetInformationThread(const syscall_context& c, handle thread_handle, THREADINFOCLASS info_class,
-                                           uint64_t thread_information, uint32_t thread_information_length);
+    NTSTATUS handle_NtGetContextThread(
+        const syscall_context& c,
+        handle thread_handle,
+        emulator_object<CONTEXT64> thread_context
+    );
+
+    NTSTATUS handle_NtSetContextThread(
+        const syscall_context& c,
+        handle thread_handle,
+        emulator_object<CONTEXT64> thread_context
+    );
+
+    NTSTATUS handle_NtSetInformationThread(
+        const syscall_context& c,
+        handle thread_handle,
+        THREADINFOCLASS info_class,
+        uint64_t thread_information,
+        uint32_t thread_information_length
+    );
+
     NTSTATUS handle_NtTerminateThread(const syscall_context& c, handle thread_handle, NTSTATUS exit_status);
     NTSTATUS handle_NtClose(const syscall_context& c, handle h);
 }
@@ -48,6 +64,7 @@ namespace sogen::test
             {
                 std::memset(value, 0, size);
                 std::memcpy(value, this->slot(reg).data(), std::min(size, slot_size));
+
                 return size;
             }
 
@@ -56,6 +73,7 @@ namespace sogen::test
                 auto slot = this->slot(reg);
                 std::ranges::fill(slot, std::byte{});
                 std::memcpy(slot.data(), value, std::min(size, slot_size));
+
                 return size;
             }
 
@@ -110,7 +128,10 @@ namespace sogen::test
 
           private:
             static constexpr size_t slot_size = 64;
-            std::vector<std::byte> registers_ = std::vector<std::byte>(static_cast<size_t>(x86_register::end) * slot_size);
+
+            std::vector<std::byte> registers_ = std::vector<std::byte>(
+                static_cast<size_t>(x86_register::end) * slot_size
+            );
 
             static x86_register segment_base_register(const x86_register base)
             {
@@ -241,6 +262,7 @@ namespace sogen::test
             bool try_read_memory(const uint64_t address, void* data, const size_t size) const override
             {
                 const auto* source = locate(this->regions_, address, size);
+
                 if (source)
                 {
                     std::memcpy(data, source, size);
@@ -260,6 +282,7 @@ namespace sogen::test
             bool try_write_memory(const uint64_t address, const void* data, const size_t size) override
             {
                 auto* target = locate(this->regions_, address, size);
+
                 if (target)
                 {
                     std::memcpy(target, data, size);
@@ -273,23 +296,32 @@ namespace sogen::test
                 return nullptr;
             }
 
-            emulator_hook* hook_memory_execution(uint64_t /*address*/, memory_execution_hook_callback /*callback*/) override
+            emulator_hook*
+            hook_memory_execution(uint64_t /*address*/, memory_execution_hook_callback /*callback*/) override
             {
                 return nullptr;
             }
 
-            emulator_hook* hook_memory_range_execution(uint64_t /*address*/, uint64_t /*size*/,
-                                                       memory_execution_hook_callback /*callback*/) override
+            emulator_hook* hook_memory_range_execution(
+                uint64_t /*address*/,
+                uint64_t /*size*/,
+                memory_execution_hook_callback /*callback*/
+            ) override
             {
                 return nullptr;
             }
 
-            emulator_hook* hook_memory_read(uint64_t /*address*/, uint64_t /*size*/, memory_access_hook_callback /*callback*/) override
+            emulator_hook*
+            hook_memory_read(uint64_t /*address*/, uint64_t /*size*/, memory_access_hook_callback /*callback*/) override
             {
                 return nullptr;
             }
 
-            emulator_hook* hook_memory_write(uint64_t /*address*/, uint64_t /*size*/, memory_access_hook_callback /*callback*/) override
+            emulator_hook* hook_memory_write(
+                uint64_t /*address*/,
+                uint64_t /*size*/,
+                memory_access_hook_callback /*callback*/
+            ) override
             {
                 return nullptr;
             }
@@ -318,16 +350,20 @@ namespace sogen::test
             std::map<uint64_t, std::vector<std::byte>> regions_{};
 
             template <typename Regions>
-            static auto locate(Regions& regions, const uint64_t address, const size_t size) -> decltype(regions.begin()->second.data())
+            static auto locate(Regions& regions, const uint64_t address, const size_t size)
+                -> decltype(regions.begin()->second.data())
             {
                 auto region = regions.upper_bound(address);
+
                 if (region == regions.begin())
                 {
                     return nullptr;
                 }
 
                 --region;
+
                 const auto offset = address - region->first;
+
                 if (offset + size > region->second.size())
                 {
                     return nullptr;
@@ -341,8 +377,12 @@ namespace sogen::test
                 return nullptr;
             }
 
-            void map_mmio(const uint64_t address, const size_t size, mmio_read_callback /*read_cb*/,
-                          mmio_write_callback /*write_cb*/) override
+            void map_mmio(
+                const uint64_t address,
+                const size_t size,
+                mmio_read_callback /*read_cb*/,
+                mmio_write_callback /*write_cb*/
+            ) override
             {
                 this->map_memory(address, size, memory_permission::read_write);
             }
@@ -357,7 +397,8 @@ namespace sogen::test
                 this->regions_.erase(address);
             }
 
-            void apply_memory_protection(uint64_t /*address*/, size_t /*size*/, memory_permission /*permissions*/) override
+            void
+            apply_memory_protection(uint64_t /*address*/, size_t /*size*/, memory_permission /*permissions*/) override
             {
             }
         };
@@ -369,7 +410,10 @@ namespace sogen::test
             explicit watchdog(windows_emulator& emu)
                 : thread_([this, &emu] {
                       std::unique_lock lock{this->mutex_};
-                      if (!this->finished_cv_.wait_for(lock, std::chrono::seconds(10), [this] { return this->finished_; }))
+
+                      if (!this->finished_cv_.wait_for(lock, std::chrono::seconds(10), [this] {
+                              return this->finished_;
+                          }))
                       {
                           this->expired_ = true;
                           emu.stop();
@@ -382,11 +426,13 @@ namespace sogen::test
             {
                 {
                     const std::scoped_lock lock{this->mutex_};
+
                     this->finished_ = true;
                 }
 
                 this->finished_cv_.notify_one();
                 this->thread_.join();
+
                 EXPECT_FALSE(this->expired_) << "The test did not finish within 10 seconds";
             }
 
@@ -411,16 +457,26 @@ namespace sogen::test
 #if defined(OS_EMSCRIPTEN) && !defined(__EMSCRIPTEN_PTHREADS__)
                 GTEST_SKIP() << "Requires host threads";
 #endif
+
                 auto cpu = std::make_unique<two_vcpu_machine>();
                 this->machine = cpu.get();
+
                 emulator_interfaces interfaces{};
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
                 interfaces.ui = std::make_unique<null_ui_backend>();
+
                 this->emu = std::make_unique<windows_emulator>(
                     std::move(cpu),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    emulator_callbacks{}, std::move(interfaces));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
+
                 this->emu->process.default_register_set = this->machine->save_registers();
                 this->first = this->run_thread(this->emu->vcpu(0), 8, first_rax);
                 this->second = this->run_thread(this->emu->vcpu(1), 12, second_rax);
@@ -435,15 +491,19 @@ namespace sogen::test
 
             handle create_thread(const uint32_t id)
             {
-                const auto thread_handle =
-                    this->emu->process.threads.store(emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, id, true});
+                const auto thread_handle = this->emu->process.threads.store(
+                    emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, id, true}
+                );
+
                 this->thread_ids_by_handle[static_cast<uint32_t>(thread_handle.bits)] = id;
+
                 return thread_handle;
             }
 
             bool thread_object_exists(const handle thread_handle)
             {
                 const auto id = this->thread_ids_by_handle.find(static_cast<uint32_t>(thread_handle.bits));
+
                 if (id == this->thread_ids_by_handle.end())
                 {
                     return false;
@@ -464,27 +524,42 @@ namespace sogen::test
             {
                 const auto thread_handle = this->create_thread(id);
                 auto* thread = this->emu->process.threads.get(thread_handle);
+
                 thread->setup_if_necessary(vcpu.cpu, this->emu->process);
                 vcpu.x64_cpu().reg(x86_register::rip, thread_ip);
                 vcpu.x64_cpu().reg(x86_register::rax, stale_rax);
                 thread->save(vcpu.cpu);
+
                 EXPECT_TRUE(this->emu->activate_thread(vcpu, id));
+
                 vcpu.x64_cpu().reg(x86_register::rax, live_rax);
+
                 return thread_handle;
             }
 
             syscall_context context(const size_t vcpu)
             {
-                return {.win_emu = *this->emu, .emu = this->emu->vcpu(vcpu).cpu, .vcpu = this->emu->vcpu(vcpu), .proc = this->emu->process};
+                return {
+                    .win_emu = *this->emu,
+                    .emu = this->emu->vcpu(vcpu).cpu,
+                    .vcpu = this->emu->vcpu(vcpu),
+                    .proc = this->emu->process,
+                };
             }
 
-            emulator_object<CONTEXT64> context_buffer(const uint64_t offset, const uint32_t flags, const uint64_t rax = 0)
+            emulator_object<CONTEXT64> context_buffer(
+                const uint64_t offset,
+                const uint32_t flags,
+                const uint64_t rax = 0
+            )
             {
                 const emulator_object<CONTEXT64> buffer{this->emu->memory, this->storage + offset};
                 CONTEXT64 value{};
+
                 value.ContextFlags = flags;
                 value.Rax = rax;
                 buffer.write(value);
+
                 return buffer;
             }
 
@@ -503,6 +578,7 @@ namespace sogen::test
             {
                 return std::async(std::launch::async, [this, &caller_returned] {
                     auto& vcpu = this->emu->vcpu(1);
+
                     while (!caller_returned)
                     {
                         if (vcpu.switch_thread)
@@ -525,6 +601,7 @@ namespace sogen::test
                 }
 
                 const auto id = this->thread_ids_by_handle.at(static_cast<uint32_t>(thread_handle.bits));
+
                 for (auto& thread : this->emu->process.threads | std::views::values)
                 {
                     if (thread.id == id)
@@ -544,6 +621,7 @@ namespace sogen::test
             bool wait_for_deletion(const handle thread_handle)
             {
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+
                 while (this->thread_exists(thread_handle))
                 {
                     if (std::chrono::steady_clock::now() > deadline)
@@ -569,10 +647,18 @@ namespace sogen::test
             // Issues a syscall from vCPU 0 through the dispatcher's forwarding, which writes the status and rewinds a
             // retriggered syscall.
             template <typename... Args>
-            std::future<void> syscall_from_first_vcpu(NTSTATUS (*handler)(const syscall_context&, Args...),
-                                                      const std::array<uint64_t, sizeof...(Args)> arguments)
+            std::future<void> syscall_from_first_vcpu(
+                NTSTATUS (*handler)(const syscall_context&, Args...),
+                const std::array<uint64_t, sizeof...(Args)> arguments
+            )
             {
-                constexpr std::array argument_registers{x86_register::r10, x86_register::rdx, x86_register::r8, x86_register::r9};
+                constexpr std::array argument_registers{
+                    x86_register::r10,
+                    x86_register::rdx,
+                    x86_register::r8,
+                    x86_register::r9,
+                };
+
                 for (size_t i = 0; i < arguments.size(); ++i)
                 {
                     this->emu->vcpu(0).x64_cpu().reg(argument_registers.at(i), arguments.at(i));
@@ -594,12 +680,16 @@ namespace sogen::test
             }
 
             // Issues NtGetContextThread from vCPU 0 through the dispatcher, as the syscall hook does.
-            std::future<void> dispatch_get_context_from_first_vcpu(const handle thread_handle, const emulator_object<CONTEXT64> buffer)
+            std::future<void> dispatch_get_context_from_first_vcpu(
+                const handle thread_handle,
+                const emulator_object<CONTEXT64> buffer
+            )
             {
                 auto& cpu = this->emu->vcpu(0).x64_cpu();
                 cpu.reg(x86_register::eax, get_context_syscall_id);
                 cpu.reg(x86_register::r10, thread_handle.bits);
                 cpu.reg(x86_register::rdx, buffer.value());
+
                 return std::async(std::launch::async, [this] {
                     this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [this] {
                         this->emu->dispatcher.dispatch(*this->emu, this->emu->vcpu(0)); //
@@ -621,21 +711,28 @@ namespace sogen::test
             {
                 auto& cpu = this->emu->vcpu(0).x64_cpu();
                 const auto live = cpu.save_registers();
+
                 this->thread(thread_handle).load_registers(cpu);
+
                 const auto value = cpu.reg(reg);
+
                 cpu.restore_registers(live);
+
                 return value;
             }
 
             emulator_object<WOW64_CPURESERVED> give_wow64_context(const handle thread_handle)
             {
                 this->emu->process.is_wow64_process = true;
+
                 const auto address = this->emu->memory.allocate_memory(0x1000, memory_permission::read_write);
                 const emulator_object<WOW64_CPURESERVED> reserved{this->emu->memory, address};
                 WOW64_CPURESERVED value{};
+
                 value.Context.Eax = reserved_eax;
                 reserved.write(value);
                 this->thread(thread_handle).wow64_cpu_reserved = reserved;
+
                 return reserved;
             }
 
@@ -643,15 +740,21 @@ namespace sogen::test
             {
                 const emulator_object<WOW64_CONTEXT> buffer{this->emu->memory, this->storage + 0x800};
                 WOW64_CONTEXT value{};
+
                 value.ContextFlags = CONTEXT_DEBUG_REGISTERS_32 | CONTEXT_INTEGER_32;
                 value.Dr7 = written_dr7;
                 value.Eax = written_eax;
+
                 buffer.write(value);
+
                 return buffer;
             }
 
             // A syscall on vCPU 1 in a host call that runs with the kernel lock released until released is set.
-            std::future<void> unlocked_host_wait_on_second_vcpu(std::atomic_bool& entered, const std::atomic_bool& released)
+            std::future<void> unlocked_host_wait_on_second_vcpu(
+                std::atomic_bool& entered,
+                const std::atomic_bool& released
+            )
             {
                 return std::async(std::launch::async, [this, &entered, &released] {
                     this->emu->dispatch_on_cpu(this->emu->vcpu(1).cpu, [&] {
@@ -664,16 +767,21 @@ namespace sogen::test
             }
 
             // The same host call made by a syscall handler on vCPU 1, which writes the status and rewinds a moved IP.
-            std::future<void> unlocked_syscall_on_second_vcpu(std::atomic_bool& entered, const std::atomic_bool& released)
+            std::future<void> unlocked_syscall_on_second_vcpu(
+                std::atomic_bool& entered,
+                const std::atomic_bool& released
+            )
             {
                 return std::async(std::launch::async, [this, &entered, &released] {
                     this->emu->dispatch_on_cpu(this->emu->vcpu(1).cpu, [&] {
                         const auto c = this->context(1);
                         const auto ip = c.emu.read_instruction_pointer();
+
                         this->emu->run_without_kernel_lock([&] {
                             entered = true;
                             this->wait_until(released);
                         });
+
                         write_syscall_result(c, STATUS_SUCCESS, ip);
                     });
                 });
@@ -688,8 +796,11 @@ namespace sogen::test
             }
 
             template <typename Handler>
-            std::future<NTSTATUS> access_from_first_vcpu(Handler handler, const handle thread_handle,
-                                                         const emulator_object<CONTEXT64> buffer)
+            std::future<NTSTATUS> access_from_first_vcpu(
+                Handler handler,
+                const handle thread_handle,
+                const emulator_object<CONTEXT64> buffer
+            )
             {
                 return std::async(std::launch::async, [this, handler, thread_handle, buffer] {
                     return this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [&] {
@@ -717,6 +828,7 @@ namespace sogen::test
         const auto status = this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [&] {
             return syscalls::handle_NtGetContextThread(this->context(0), this->second, buffer); //
         });
+
         caller_returned = true;
 
         EXPECT_EQ(STATUS_SUCCESS, status);
@@ -738,6 +850,7 @@ namespace sogen::test
         const auto status = this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [&] {
             return syscalls::handle_NtSetContextThread(this->context(0), this->second, buffer); //
         });
+
         caller_returned = true;
 
         EXPECT_EQ(STATUS_SUCCESS, status);
@@ -755,6 +868,7 @@ namespace sogen::test
 
         auto second_vcpu = std::async(std::launch::async, [&] {
             auto& vcpu = this->emu->vcpu(1);
+
             while (!vcpu.switch_thread && !first_returned)
             {
                 std::this_thread::yield();
@@ -763,6 +877,7 @@ namespace sogen::test
             const auto status = this->emu->dispatch_on_cpu(vcpu.cpu, [&] {
                 return syscalls::handle_NtGetContextThread(this->context(1), this->first, second_buffer); //
             });
+
             return status == STATUS_SUCCESS && this->emu->perform_thread_switch(vcpu);
         });
 
@@ -770,7 +885,9 @@ namespace sogen::test
             const auto status = this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [&] {
                 return syscalls::handle_NtGetContextThread(this->context(0), this->second, first_buffer); //
             });
+
             first_returned = true;
+
             return status;
         });
 
@@ -788,6 +905,7 @@ namespace sogen::test
         const auto buffer = this->context_buffer(0, CONTEXT64_ALL);
         const auto exists_during_access = std::make_shared<std::optional<bool>>();
         const auto idle_thread = this->create_thread(9);
+
         this->thread(idle_thread).await_host_condition = [exists_during_access, this, target = this->second] {
             if (!*exists_during_access)
             {
@@ -799,14 +917,18 @@ namespace sogen::test
 
         auto caller = this->access_from_first_vcpu(syscalls::handle_NtGetContextThread, this->second, buffer);
         auto& vcpu = this->emu->vcpu(1);
+
         this->wait_for_kick(vcpu, caller);
+
         const auto termination_handle = this->emu->process.threads.duplicate(this->second);
         ASSERT_TRUE(termination_handle);
+
         this->emu->dispatch_on_cpu(vcpu.cpu, [&] {
             syscalls::handle_NtClose(this->context(1), this->second);
             syscalls::handle_NtTerminateThread(this->context(1), *termination_handle, STATUS_SUCCESS);
             syscalls::handle_NtClose(this->context(1), *termination_handle);
         });
+
         auto second_vcpu = std::async(std::launch::async, [&] { return this->emu->perform_thread_switch(vcpu); });
         const auto _ = utils::finally([&] { this->emu->stop(); });
 
@@ -821,13 +943,16 @@ namespace sogen::test
         const auto buffer = this->context_buffer(0, CONTEXT64_ALL);
         auto caller = this->access_from_first_vcpu(syscalls::handle_NtGetContextThread, this->second, buffer);
         auto& vcpu = this->emu->vcpu(1);
+
         this->wait_for_kick(vcpu, caller);
 
         const auto exists_during_access = this->emu->dispatch_on_cpu(vcpu.cpu, [&] {
             syscalls::handle_NtTerminateThread(this->context(1), this->second, STATUS_SUCCESS);
             syscalls::handle_NtClose(this->context(1), this->second);
+
             return this->thread_object_exists(this->second);
         });
+
         auto second_vcpu = std::async(std::launch::async, [&] { return this->emu->perform_thread_switch(vcpu); });
         const auto _ = utils::finally([&] { this->emu->stop(); });
 
@@ -840,7 +965,11 @@ namespace sogen::test
     TEST_F(RunningThreadContextTest, GetInterruptedByAStopIsRetriedWithoutReturningRegisters)
     {
         const auto buffer = this->context_buffer(0, CONTEXT64_ALL, untouched_rax);
-        auto caller = this->syscall_from_first_vcpu(syscalls::handle_NtGetContextThread, {this->second.bits, buffer.value()});
+
+        auto caller = this->syscall_from_first_vcpu(
+            syscalls::handle_NtGetContextThread, {this->second.bits, buffer.value()}
+        );
+
         this->wait_for_kick(this->emu->vcpu(1), caller);
         this->emu->stop();
         caller.get();
@@ -857,7 +986,11 @@ namespace sogen::test
     TEST_F(RunningThreadContextTest, SetInterruptedByAStopIsRetriedWithoutWritingRegisters)
     {
         const auto buffer = this->context_buffer(0, CONTEXT_INTEGER_64, written_rax);
-        auto caller = this->syscall_from_first_vcpu(syscalls::handle_NtSetContextThread, {this->second.bits, buffer.value()});
+
+        auto caller = this->syscall_from_first_vcpu(
+            syscalls::handle_NtSetContextThread, {this->second.bits, buffer.value()}
+        );
+
         this->wait_for_kick(this->emu->vcpu(1), caller);
         this->emu->stop();
         caller.get();
@@ -878,9 +1011,11 @@ namespace sogen::test
         auto second_vcpu = this->run_second_vcpu_worker(caller_returned);
 
         const auto status = this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [&] {
-            return syscalls::handle_NtSetInformationThread(this->context(0), this->second, ThreadWow64Context, buffer.value(),
-                                                           sizeof(WOW64_CONTEXT));
+            return syscalls::handle_NtSetInformationThread(
+                this->context(0), this->second, ThreadWow64Context, buffer.value(), sizeof(WOW64_CONTEXT)
+            );
         });
+
         caller_returned = true;
 
         EXPECT_EQ(STATUS_SUCCESS, status);
@@ -896,8 +1031,12 @@ namespace sogen::test
     {
         const auto reserved = this->give_wow64_context(this->second);
         const auto buffer = this->wow64_debug_register_write();
-        auto caller = this->syscall_from_first_vcpu(syscalls::handle_NtSetInformationThread,
-                                                    {this->second.bits, ThreadWow64Context, buffer.value(), sizeof(WOW64_CONTEXT)});
+
+        auto caller = this->syscall_from_first_vcpu(
+            syscalls::handle_NtSetInformationThread,
+            {this->second.bits, ThreadWow64Context, buffer.value(), sizeof(WOW64_CONTEXT)}
+        );
+
         this->wait_for_kick(this->emu->vcpu(1), caller);
         this->emu->stop();
         caller.get();
@@ -915,8 +1054,10 @@ namespace sogen::test
         const auto exists_after_close = this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [&] {
             syscalls::handle_NtTerminateThread(this->context(0), this->second, STATUS_SUCCESS);
             syscalls::handle_NtClose(this->context(0), this->second);
+
             return this->thread_object_exists(this->second);
         });
+
         ASSERT_TRUE(exists_after_close);
 
         auto& vcpu = this->emu->vcpu(1);
@@ -929,9 +1070,14 @@ namespace sogen::test
 
     TEST_F(RunningThreadContextTest, ExitedThreadKeptByItsHandleThroughAPassIsDeletedOnceClosedAndUnloaded)
     {
-        this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu,
-                                   [&] { syscalls::handle_NtTerminateThread(this->context(0), this->second, STATUS_SUCCESS); });
-        auto first_vcpu = std::async(std::launch::async, [&] { return this->emu->perform_thread_switch(this->emu->vcpu(0)); });
+        this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [&] {
+            syscalls::handle_NtTerminateThread(this->context(0), this->second, STATUS_SUCCESS);
+        });
+
+        auto first_vcpu = std::async(std::launch::async, [&] {
+            return this->emu->perform_thread_switch(this->emu->vcpu(0));
+        });
+
         ASSERT_EQ(std::future_status::ready, first_vcpu.wait_for(std::chrono::seconds(10)));
         ASSERT_TRUE(first_vcpu.get());
         ASSERT_TRUE(this->thread_exists(this->second));
@@ -940,6 +1086,7 @@ namespace sogen::test
             syscalls::handle_NtClose(this->context(0), this->second);
             return this->thread_object_exists(this->second);
         });
+
         ASSERT_TRUE(exists_after_close);
 
         auto& vcpu = this->emu->vcpu(1);
@@ -955,13 +1102,16 @@ namespace sogen::test
         const auto buffer = this->context_buffer(0, CONTEXT64_ALL);
         auto caller = this->access_from_first_vcpu(syscalls::handle_NtGetContextThread, this->second, buffer);
         auto& vcpu = this->emu->vcpu(1);
+
         this->wait_for_kick(vcpu, caller);
 
         const auto exists_after_close = this->emu->dispatch_on_cpu(vcpu.cpu, [&] {
             syscalls::handle_NtTerminateThread(this->context(1), this->first, STATUS_SUCCESS);
             syscalls::handle_NtClose(this->context(1), this->first);
+
             return this->thread_object_exists(this->first);
         });
+
         EXPECT_TRUE(exists_after_close);
 
         std::future<bool> first_vcpu{};
@@ -972,23 +1122,33 @@ namespace sogen::test
         EXPECT_EQ(second_rax, this->emu->synchronize([&] { return buffer.read().Rax; }));
         EXPECT_TRUE(this->thread_exists(this->first));
 
-        first_vcpu = std::async(std::launch::async, [&] { return this->emu->perform_thread_switch(this->emu->vcpu(0)); });
+        first_vcpu = std::async(std::launch::async, [&] {
+            return this->emu->perform_thread_switch(this->emu->vcpu(0));
+        });
+
         EXPECT_TRUE(this->wait_for_deletion(this->first));
     }
 
     TEST_F(RunningThreadContextTest, ThreadInTransitIsDeletedOnlyAfterTheTransfer)
     {
         const auto transferred = this->create_thread(16);
+
         const auto exists_after_close = this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [&] {
             this->thread(transferred).registers_in_transit = true;
             syscalls::handle_NtTerminateThread(this->context(0), transferred, STATUS_SUCCESS);
             syscalls::handle_NtClose(this->context(0), transferred);
+
             return this->thread_object_exists(transferred);
         });
+
         ASSERT_TRUE(exists_after_close);
 
         this->emu->synchronize([&] { this->thread(transferred).registers_in_transit = false; });
-        auto second_vcpu = std::async(std::launch::async, [&] { return this->emu->perform_thread_switch(this->emu->vcpu(1)); });
+
+        auto second_vcpu = std::async(std::launch::async, [&] {
+            return this->emu->perform_thread_switch(this->emu->vcpu(1));
+        });
+
         const auto _ = utils::finally([&] { this->emu->stop(); });
 
         EXPECT_TRUE(this->wait_for_deletion(transferred));
@@ -998,19 +1158,25 @@ namespace sogen::test
     {
         auto& vcpu = this->emu->vcpu(1);
         auto& dropped = this->thread(this->second);
+
         this->emu->synchronize([&] { dropped.waiting_for_alert = true; });
+
         std::atomic_bool saving{false};
         std::atomic_bool released{false};
+
         this->machine->second().on_save = [&] {
             saving = true;
             this->wait_until(released);
         };
 
         auto second_vcpu = std::async(std::launch::async, [&] { return this->emu->perform_thread_switch(vcpu); });
+
         this->wait_until(saving);
+
         auto observed = std::async(std::launch::async, [&] {
             return this->emu->synchronize([&] { return dropped.registers_in_transit && !vcpu.active_thread; });
         });
+
         const auto _ = utils::finally([&] {
             released = true;
             this->emu->stop();
@@ -1021,12 +1187,14 @@ namespace sogen::test
         EXPECT_FALSE(this->emu->activate_thread(this->emu->vcpu(0), 12));
 
         released = true;
+
         while (this->emu->synchronize([&] { return dropped.registers_in_transit; }))
         {
             std::this_thread::yield();
         }
 
         EXPECT_EQ(second_rax, this->saved_register(this->second, x86_register::rax));
+
         this->emu->stop();
         EXPECT_FALSE(second_vcpu.get());
     }
@@ -1035,26 +1203,33 @@ namespace sogen::test
     {
         auto& vcpu = this->emu->vcpu(1);
         auto& dropped = this->thread(this->second);
+
         this->emu->synchronize([&] {
             dropped.waiting_for_alert = true;
             vcpu.x64_cpu().reg(x86_register::rbx, live_rbx);
         });
+
         std::atomic_bool saving{false};
         std::atomic_bool released{false};
+
         this->machine->second().on_save = [&] {
             saving = true;
             this->wait_until(released);
         };
 
         auto second_vcpu = std::async(std::launch::async, [&] { return this->emu->perform_thread_switch(vcpu); });
+
         this->wait_until(saving);
+
         auto alert = std::async(std::launch::async, [&] { this->emu->synchronize([&] { dropped.alerted = true; }); });
+
         const auto _ = utils::finally([&] {
             released = true;
             this->emu->stop();
         });
 
         ASSERT_EQ(std::future_status::ready, alert.wait_for(std::chrono::seconds(2)));
+
         released = true;
 
         ASSERT_EQ(std::future_status::ready, second_vcpu.wait_for(std::chrono::seconds(2)));
@@ -1068,6 +1243,7 @@ namespace sogen::test
     {
         auto& vcpu = this->emu->vcpu(1);
         auto& waiter = this->thread(this->second);
+
         this->emu->synchronize([&] {
             waiter.save(vcpu.cpu);
             vcpu.active_thread = nullptr;
@@ -1078,13 +1254,22 @@ namespace sogen::test
         // Each check takes the kernel lock on a host thread. They are kept to the end, as one may only finish once
         // the caller released the lock.
         std::vector<std::future<void>> lock_takers{};
+
         const auto lock_is_free = [&] {
-            auto& taker = lock_takers.emplace_back(std::async(std::launch::async, [this] { this->emu->synchronize([] {}); }));
+            auto& taker = lock_takers.emplace_back(std::async(std::launch::async, [this] {
+                this->emu->synchronize([] {});
+            }));
+
             return taker.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
         };
+
         bool gdt_reloaded_unlocked{};
         bool status_written_unlocked{};
-        this->machine->second().on_load_gdt = [&] { gdt_reloaded_unlocked = lock_is_free(); };
+
+        this->machine->second().on_load_gdt = [&] {
+            gdt_reloaded_unlocked = lock_is_free();
+        };
+
         this->machine->second().on_write_register = [&](const int reg) {
             if (reg == static_cast<int>(x86_register::rax))
             {
@@ -1106,9 +1291,12 @@ namespace sogen::test
         std::atomic_bool released{false};
         auto host_wait = this->unlocked_host_wait_on_second_vcpu(entered, released);
         const auto release = utils::finally([&] { released = true; });
+
         this->wait_until(entered);
 
-        const auto status = this->access_from_first_vcpu(syscalls::handle_NtGetContextThread, this->second, buffer).get();
+        const auto status =
+            this->access_from_first_vcpu(syscalls::handle_NtGetContextThread, this->second, buffer).get();
+
         released = true;
         host_wait.get();
 
@@ -1128,9 +1316,12 @@ namespace sogen::test
         std::atomic_bool released{false};
         auto host_wait = this->unlocked_host_wait_on_second_vcpu(entered, released);
         const auto release = utils::finally([&] { released = true; });
+
         this->wait_until(entered);
 
-        const auto status = this->access_from_first_vcpu(syscalls::handle_NtSetContextThread, this->second, buffer).get();
+        const auto status =
+            this->access_from_first_vcpu(syscalls::handle_NtSetContextThread, this->second, buffer).get();
+
         released = true;
         host_wait.get();
 
@@ -1143,20 +1334,26 @@ namespace sogen::test
     TEST_F(RunningThreadContextTest, ThreadInTransitIsNotKicked)
     {
         const auto buffer = this->context_buffer(0, CONTEXT64_ALL);
+
         this->emu->synchronize([&] { this->thread(this->second).registers_in_transit = true; });
+
         auto caller = this->access_from_first_vcpu(syscalls::handle_NtGetContextThread, this->second, buffer);
+
         while (this->emu->synchronize([&] { return this->thread(this->second).pending_register_accesses == 0; }))
         {
             std::this_thread::yield();
         }
 
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
         const auto stops_in_transit = this->machine->second().stops.load();
+
         this->emu->synchronize([&] { this->thread(this->second).registers_in_transit = false; });
 
         std::atomic_bool caller_returned{false};
         auto second_vcpu = this->run_second_vcpu_worker(caller_returned);
         const auto status = caller.get();
+
         caller_returned = true;
 
         EXPECT_EQ(0u, stops_in_transit);
@@ -1169,13 +1366,16 @@ namespace sogen::test
     {
         const auto buffer = this->context_buffer(0, CONTEXT64_ALL);
         const auto ready = this->create_thread(20);
+
         this->thread(ready).setup_if_necessary(this->emu->vcpu(1).cpu, this->emu->process);
+
         std::atomic_bool caller_returned{false};
         auto second_vcpu = this->run_second_vcpu_worker(caller_returned);
 
         const auto status = this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [&] {
             return syscalls::handle_NtGetContextThread(this->context(0), this->second, buffer); //
         });
+
         caller_returned = true;
 
         EXPECT_EQ(STATUS_SUCCESS, status);
@@ -1189,13 +1389,16 @@ namespace sogen::test
     {
         const auto buffer = this->context_buffer(0, CONTEXT64_ALL);
         auto caller = this->access_from_first_vcpu(syscalls::handle_NtGetContextThread, this->second, buffer);
+
         this->wait_for_kick(this->emu->vcpu(1), caller);
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
         const auto kicks = this->machine->second().stops.load();
 
         std::atomic_bool caller_returned{false};
         auto second_vcpu = this->run_second_vcpu_worker(caller_returned);
         const auto status = caller.get();
+
         caller_returned = true;
 
         EXPECT_LT(kicks, 500u);
@@ -1210,10 +1413,15 @@ namespace sogen::test
         std::atomic_bool released{false};
         auto host_call = this->unlocked_syscall_on_second_vcpu(entered, released);
         const auto release = utils::finally([&] { released = true; });
+
         this->wait_until(entered);
 
-        const auto get_status = this->access_from_first_vcpu(syscalls::handle_NtGetContextThread, this->second, buffer).get();
-        const auto set_status = this->access_from_first_vcpu(syscalls::handle_NtSetContextThread, this->second, buffer).get();
+        const auto get_status =
+            this->access_from_first_vcpu(syscalls::handle_NtGetContextThread, this->second, buffer).get();
+
+        const auto set_status =
+            this->access_from_first_vcpu(syscalls::handle_NtSetContextThread, this->second, buffer).get();
+
         released = true;
         host_call.get();
 
@@ -1228,14 +1436,22 @@ namespace sogen::test
     TEST_F(RunningThreadContextTest, WaitingCallerShowsTheInstructionAfterItsSyscallAndIsStillRetried)
     {
         const auto buffer = this->context_buffer(0, CONTEXT64_ALL, untouched_rax);
-        auto caller = this->syscall_from_first_vcpu(syscalls::handle_NtGetContextThread, {this->second.bits, buffer.value()});
+
+        auto caller = this->syscall_from_first_vcpu(
+            syscalls::handle_NtGetContextThread, {this->second.bits, buffer.value()}
+        );
+
         this->wait_for_kick(this->emu->vcpu(1), caller);
 
         const auto caller_context = this->context_buffer(0x800, CONTEXT_CONTROL_64 | CONTEXT_INTEGER_64);
+
         const auto [get_status, set_status] = this->emu->dispatch_on_cpu(this->emu->vcpu(1).cpu, [&] {
-            return std::pair{syscalls::handle_NtGetContextThread(this->context(1), this->first, caller_context),
-                             syscalls::handle_NtSetContextThread(this->context(1), this->first, caller_context)};
+            return std::pair{
+                syscalls::handle_NtGetContextThread(this->context(1), this->first, caller_context),
+                syscalls::handle_NtSetContextThread(this->context(1), this->first, caller_context),
+            };
         });
+
         this->emu->stop();
         caller.get();
 
@@ -1251,7 +1467,9 @@ namespace sogen::test
     {
         this->register_get_context_syscall();
         this->emu->process.instrumentation_callback = instrumentation_callback;
+
         size_t reported{0};
+
         this->emu->callbacks.on_syscall = [&](uint32_t, std::string_view) {
             ++reported;
             return instruction_hook_continuation::run_instruction;
@@ -1259,9 +1477,11 @@ namespace sogen::test
 
         const auto buffer = this->context_buffer(0, CONTEXT64_ALL);
         auto interrupted = this->dispatch_get_context_from_first_vcpu(this->second, buffer);
+
         this->wait_for_kick(this->emu->vcpu(1), interrupted);
         this->emu->stop();
         interrupted.get();
+
         const auto interrupted_ip = this->rip(0);
         const auto interrupted_r10 = this->emu->vcpu(0).x64_cpu().reg(x86_register::r10);
         const auto reported_when_interrupted = reported;
@@ -1270,8 +1490,13 @@ namespace sogen::test
         std::atomic_bool released{false};
         auto host_call = this->unlocked_host_wait_on_second_vcpu(entered, released);
         const auto release = utils::finally([&] { released = true; });
+
         this->wait_until(entered);
-        this->emu->vcpu(0).x64_cpu().reg(x86_register::rip, interrupted_ip + this->emu->abi().syscall_abi().syscall_instruction_size());
+
+        this->emu->vcpu(0).x64_cpu().reg(
+            x86_register::rip, interrupted_ip + this->emu->abi().syscall_abi().syscall_instruction_size()
+        );
+
         this->dispatch_get_context_from_first_vcpu(this->second, buffer).get();
         released = true;
         host_call.get();
@@ -1289,10 +1514,12 @@ namespace sogen::test
     TEST_F(RunningThreadContextTest, DeserializedThreadIsDeletedOnlyAfterItsVcpuUnloadsIt)
     {
         utils::buffer_serializer state{};
+
         this->emu->synchronize([&] {
             this->emu->vcpu(1).active_thread = nullptr;
             this->emu->serialize(state);
         });
+
         utils::buffer_deserializer deserializer{state};
         this->emu->synchronize([&] { this->emu->deserialize(deserializer); });
 
@@ -1304,31 +1531,37 @@ namespace sogen::test
         const auto exists_after_close = this->emu->dispatch_on_cpu(this->emu->vcpu(1).cpu, [&] {
             syscalls::handle_NtTerminateThread(this->context(1), this->first, STATUS_SUCCESS);
             syscalls::handle_NtClose(this->context(1), this->first);
+
             return this->thread_object_exists(this->first);
         });
+
         EXPECT_TRUE(exists_after_close);
 
         auto first_vcpu = std::async(std::launch::async, [&] { return this->emu->perform_thread_switch(vcpu); });
         const auto _ = utils::finally([&] { this->emu->stop(); });
+
         EXPECT_TRUE(this->wait_for_deletion(this->first));
     }
 
-    // A snapshot keeps one running thread, vCPU 0's. Taking it puts the thread vCPU 1 runs back into its thread object with
-    // its live registers; restored, vCPU 1 starts idle and picks that thread up where it was.
+    // A snapshot keeps one running thread, vCPU 0's. Taking it puts the thread vCPU 1 runs back into its thread object
+    // with its live registers; restored, vCPU 1 starts idle and picks that thread up where it was.
     TEST_F(RunningThreadContextTest, SnapshotKeepsTheLiveRegistersOfTheThreadOnEveryVcpu)
     {
         utils::buffer_serializer refused{};
         EXPECT_THROW(this->emu->serialize(refused), std::runtime_error);
 
         utils::buffer_serializer state{};
+
         this->emu->synchronize([&] {
             this->emu->prepare_serialization();
             this->emu->serialize(state);
         });
+
         EXPECT_EQ(nullptr, this->emu->vcpu(1).active_thread);
 
         utils::buffer_deserializer deserializer{state};
         this->emu->synchronize([&] { this->emu->deserialize(deserializer); });
+
         EXPECT_EQ(&this->thread(this->first), this->emu->vcpu(0).active_thread);
         EXPECT_EQ(first_rax, this->rax(0));
         EXPECT_EQ(nullptr, this->emu->vcpu(1).active_thread);
@@ -1343,6 +1576,7 @@ namespace sogen::test
     TEST_F(RunningThreadContextTest, SnapshotOfAnIdleFirstVcpuKeepsTheThreadAnotherVcpuRan)
     {
         utils::buffer_serializer state{};
+
         this->emu->synchronize([&] {
             auto& vcpu = this->emu->vcpu(0);
             vcpu.active_thread->save(vcpu.cpu); // what a vCPU does when it drops its thread for lack of work
@@ -1352,12 +1586,14 @@ namespace sogen::test
             this->emu->prepare_serialization();
             this->emu->serialize(state);
         });
+
         EXPECT_EQ(&this->thread(this->second), this->emu->vcpu(0).active_thread);
         EXPECT_EQ(second_rax, this->rax(0));
         EXPECT_EQ(nullptr, this->emu->vcpu(1).active_thread);
 
         utils::buffer_deserializer deserializer{state};
         this->emu->synchronize([&] { this->emu->deserialize(deserializer); });
+
         EXPECT_EQ(&this->thread(this->second), this->emu->vcpu(0).active_thread);
         EXPECT_EQ(second_rax, this->rax(0));
         EXPECT_EQ(thread_ip, this->rip(0));
@@ -1371,6 +1607,7 @@ namespace sogen::test
     TEST_F(RunningThreadContextTest, SnapshotOfIdleVcpusKeepsTheFirstLiveThread)
     {
         utils::buffer_serializer state{};
+
         this->emu->synchronize([&] {
             for (const size_t index : {size_t{0}, size_t{1}})
             {
@@ -1383,12 +1620,14 @@ namespace sogen::test
             this->emu->serialize(state);
             this->emu->prepare_serialization();
         });
+
         EXPECT_EQ(&this->thread(this->first), this->emu->vcpu(0).active_thread);
         EXPECT_EQ(first_rax, this->rax(0));
         EXPECT_EQ(nullptr, this->emu->vcpu(1).active_thread);
 
         utils::buffer_deserializer deserializer{state};
         this->emu->synchronize([&] { this->emu->deserialize(deserializer); });
+
         EXPECT_EQ(&this->thread(this->first), this->emu->vcpu(0).active_thread);
         EXPECT_EQ(first_rax, this->rax(0));
     }
@@ -1397,6 +1636,7 @@ namespace sogen::test
     {
         std::atomic_bool entered{false};
         std::atomic_bool released{false};
+
         auto host_call = std::async(std::launch::async, [&] {
             return this->emu->dispatch_on_cpu(this->emu->vcpu(1).cpu, [&] {
                 try
@@ -1405,6 +1645,7 @@ namespace sogen::test
                         entered = true;
                         this->wait_until(released);
                     });
+
                     return false;
                 }
                 catch (const std::exception&)
@@ -1413,7 +1654,9 @@ namespace sogen::test
                 }
             });
         });
+
         const auto release = utils::finally([&] { released = true; });
+
         this->wait_until(entered);
         this->emu->synchronize([&] { this->thread(this->second).last_registers.clear(); });
         released = true;
@@ -1426,6 +1669,7 @@ namespace sogen::test
     TEST_F(RunningThreadContextTest, HostCallThatThrowsLeavesItsThreadLoaded)
     {
         const std::atomic_bool fails{true};
+
         const auto thrown = this->emu->dispatch_on_cpu(this->emu->vcpu(1).cpu, [&] {
             try
             {
@@ -1435,6 +1679,7 @@ namespace sogen::test
                         throw std::runtime_error("Host call failed");
                     }
                 });
+
                 return false;
             }
             catch (const std::runtime_error&)
@@ -1454,18 +1699,25 @@ namespace sogen::test
         const auto buffer = this->context_buffer(0, CONTEXT64_ALL);
         auto caller = this->access_from_first_vcpu(syscalls::handle_NtGetContextThread, this->second, buffer);
         auto& vcpu = this->emu->vcpu(1);
-        const auto kicks_under_lock = [this] { return this->emu->synchronize([this] { return this->machine->second().stops.load(); }); };
+
+        const auto kicks_under_lock = [this] {
+            return this->emu->synchronize([this] { return this->machine->second().stops.load(); });
+        };
+
         this->wait_for_kick(vcpu, caller);
+
         const auto first_kicks = kicks_under_lock();
 
         this->emu->synchronize([&] { vcpu.switch_thread = false; });
         this->wait_for_kick(vcpu, caller);
+
         const auto kicked_again = vcpu.switch_thread.load();
         const auto kicks = kicks_under_lock();
 
         std::atomic_bool caller_returned{false};
         auto second_vcpu = this->run_second_vcpu_worker(caller_returned);
         const auto status = caller.get();
+
         caller_returned = true;
 
         EXPECT_TRUE(kicked_again);
@@ -1480,9 +1732,11 @@ namespace sogen::test
         const auto buffer = this->context_buffer(0, CONTEXT64_ALL);
         auto caller = this->access_from_first_vcpu(syscalls::handle_NtGetContextThread, this->second, buffer);
         auto& vcpu = this->emu->vcpu(1);
+
         this->wait_for_kick(vcpu, caller);
 
         const auto caller_context = this->context_buffer(0x800, CONTEXT_INTEGER_64, written_rax);
+
         const auto set_status = this->emu->dispatch_on_cpu(vcpu.cpu, [&] {
             return syscalls::handle_NtSetContextThread(this->context(1), this->first, caller_context); //
         });
@@ -1490,6 +1744,7 @@ namespace sogen::test
         std::atomic_bool caller_returned{false};
         auto second_vcpu = this->run_second_vcpu_worker(caller_returned);
         const auto status = caller.get();
+
         caller_returned = true;
 
         EXPECT_EQ(STATUS_SUCCESS, set_status);
@@ -1503,17 +1758,23 @@ namespace sogen::test
     TEST_F(RunningThreadContextTest, ThreadInAnUnlockedHostCallContinuesAtAnIpSetMeanwhile)
     {
         constexpr uint64_t new_ip = 0x30000;
+
         const auto buffer = this->context_buffer(0, CONTEXT_CONTROL_64);
         auto value = buffer.read();
+
         value.Rip = new_ip;
         buffer.write(value);
+
         std::atomic_bool entered{false};
         std::atomic_bool released{false};
         auto host_call = this->unlocked_syscall_on_second_vcpu(entered, released);
         const auto release = utils::finally([&] { released = true; });
+
         this->wait_until(entered);
 
-        const auto status = this->access_from_first_vcpu(syscalls::handle_NtSetContextThread, this->second, buffer).get();
+        const auto status =
+            this->access_from_first_vcpu(syscalls::handle_NtSetContextThread, this->second, buffer).get();
+
         released = true;
         host_call.get();
 
@@ -1530,12 +1791,15 @@ namespace sogen::test
         std::atomic_bool released{false};
         auto host_call = this->unlocked_host_wait_on_second_vcpu(entered, released);
         const auto release = utils::finally([&] { released = true; });
+
         this->wait_until(entered);
 
         const auto status = this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [&] {
-            return syscalls::handle_NtSetInformationThread(this->context(0), this->second, ThreadWow64Context, buffer.value(),
-                                                           sizeof(WOW64_CONTEXT));
+            return syscalls::handle_NtSetInformationThread(
+                this->context(0), this->second, ThreadWow64Context, buffer.value(), sizeof(WOW64_CONTEXT)
+            );
         });
+
         released = true;
         host_call.get();
 
@@ -1551,12 +1815,16 @@ namespace sogen::test
     {
         std::atomic_bool caller_returned{false};
         auto second_vcpu = this->run_second_vcpu_worker(caller_returned);
+
         const auto [available, still_saved] = this->emu->dispatch_on_cpu(this->emu->vcpu(0).cpu, [&] {
             auto& vcpu = this->emu->vcpu(0);
             vcpu.active_thread_saved = true;
+
             const auto result = this->emu->wait_for_thread_registers(vcpu, this->thread(this->second));
+
             return std::pair{result, std::exchange(vcpu.active_thread_saved, false)};
         });
+
         caller_returned = true;
 
         EXPECT_TRUE(available);

@@ -16,8 +16,8 @@ namespace sogen
 
     namespace
     {
-        // The writer is not woken per line: waking it costs the logging thread a host call, and verbose runs log tens of
-        // thousands of lines a second while holding the kernel lock.
+        // The writer is not woken per line: waking it costs the logging thread a host call, and verbose runs log tens
+        // of thousands of lines a second while holding the kernel lock.
         constexpr auto write_interval = std::chrono::milliseconds(50);
         constexpr size_t max_queued_bytes = 64ULL * 1024 * 1024;
 
@@ -27,12 +27,14 @@ namespace sogen
         void* disk_file_of(FILE* stream)
         {
             const auto descriptor = _fileno(stream);
+
             if (descriptor < 0)
             {
                 return nullptr;
             }
 
             auto* const handle = reinterpret_cast<HANDLE>(_get_osfhandle(descriptor));
+
             return handle != INVALID_HANDLE_VALUE && GetFileType(handle) == FILE_TYPE_DISK ? handle : nullptr;
         }
 
@@ -40,12 +42,14 @@ namespace sogen
         {
             const auto descriptor = _fileno(stream);
             const auto mode = _setmode(descriptor, _O_BINARY);
+
             if (mode == -1)
             {
                 return false;
             }
 
             (void)_setmode(descriptor, mode);
+
             return mode == _O_TEXT;
         }
 
@@ -56,8 +60,10 @@ namespace sogen
                 OVERLAPPED at_end{};
                 at_end.Offset = write_at_end_of_file;
                 at_end.OffsetHigh = write_at_end_of_file;
+
                 const auto size = static_cast<DWORD>(std::min<size_t>(data.size(), std::numeric_limits<DWORD>::max()));
                 DWORD written{};
+
                 if (!WriteFile(file, data.data(), size, &written, &at_end) || written == 0)
                 {
                     return;
@@ -83,6 +89,7 @@ namespace sogen
     {
         {
             const std::scoped_lock lock{this->mutex_};
+
             this->stopping_ = true;
         }
 
@@ -95,7 +102,10 @@ namespace sogen
         if (this->queue_.size() + this->records_.size() >= max_queued_bytes)
         {
             this->request_write();
-            this->written_.wait(lock, [this] { return this->queue_.size() + this->records_.size() < max_queued_bytes; });
+
+            this->written_.wait(lock, [this] {
+                return this->queue_.size() + this->records_.size() < max_queued_bytes;
+            });
         }
     }
 
@@ -124,7 +134,10 @@ namespace sogen
         std::unique_lock lock{this->mutex_};
         this->wait_for_room(lock);
 
-        this->deferred_.push_back({.text_offset = this->queue_.size(), .format = format, .record_offset = this->records_.size()});
+        this->deferred_.push_back(
+            {.text_offset = this->queue_.size(), .format = format, .record_offset = this->records_.size()}
+        );
+
         this->records_.append(static_cast<const char*>(record), size);
         ++this->queued_bytes_;
     }
@@ -138,6 +151,7 @@ namespace sogen
     void queued_file_writer::wait_for_writer(std::unique_lock<std::mutex>& lock)
     {
         const auto end = this->queued_bytes_;
+
         if (this->written_bytes_ < end)
         {
             this->request_write();
@@ -153,6 +167,7 @@ namespace sogen
         if (this->disk_file_)
         {
             (void)fflush(this->stream_);
+
             if (!this->text_mode_)
             {
                 append_to_file(this->disk_file_, text);
@@ -161,18 +176,23 @@ namespace sogen
 
             std::string crlf_text{};
             crlf_text.reserve(text.size() + (text.size() / 16));
+
             for (const auto c : text)
             {
                 if (c == '\n')
                 {
                     crlf_text += '\r';
                 }
+
                 crlf_text += c;
             }
+
             append_to_file(this->disk_file_, crlf_text);
+
             return;
         }
 #endif
+
         (void)fwrite(text.data(), 1, text.size(), this->stream_);
         (void)fflush(this->stream_);
     }
@@ -187,7 +207,10 @@ namespace sogen
 
         while (!this->stopping_ || !this->queue_.empty() || !this->deferred_.empty())
         {
-            this->wake_writer_.wait_for(lock, write_interval, [this] { return this->write_requested_ || this->stopping_; });
+            this->wake_writer_.wait_for(lock, write_interval, [this] {
+                return this->write_requested_ || this->stopping_;
+            });
+
             this->write_requested_ = false;
 
             if (this->queue_.empty() && this->deferred_.empty())
@@ -198,13 +221,17 @@ namespace sogen
             batch.swap(this->queue_);
             deferred.swap(this->deferred_);
             records.swap(this->records_);
+
             const auto end = this->queued_bytes_;
+
             lock.unlock();
 
             const auto* text = &batch;
+
             if (!deferred.empty())
             {
                 size_t written_text = 0;
+
                 for (const auto& line : deferred)
                 {
                     output.append(batch, written_text, line.text_offset - written_text);

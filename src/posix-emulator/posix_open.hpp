@@ -36,5 +36,9 @@ namespace sogen
         int guest_flags{};
     };
 
-    posix_result posix_open(posix_fd_table& fds, const posix_file_system& file_system, const posix_open_request& request);
+    posix_result posix_open(
+        posix_fd_table& fds,
+        const posix_file_system& file_system,
+        const posix_open_request& request
+    );
 }

@@ -15,6 +15,7 @@ int main(int argc, char** argv)
     {
         std::ifstream file(argv[i], std::ios::binary);
         const std::vector<uint8_t> buffer((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+
         sogen::fuzz::run(buffer);
     }
 

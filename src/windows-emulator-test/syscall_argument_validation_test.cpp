@@ -2,21 +2,64 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtCreateEvent(const syscall_context& c, emulator_object<handle> event_handle, ACCESS_MASK desired_access,
-                                  emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes, EVENT_TYPE event_type,
-                                  BOOLEAN initial_state);
-    NTSTATUS handle_NtGetNextThread(const syscall_context& c, handle process_handle, handle thread_handle, ACCESS_MASK desired_access,
-                                    ULONG handle_attributes, ULONG flags, emulator_object<handle> new_thread_handle);
-    NTSTATUS handle_NtCreateThreadEx(const syscall_context& c, emulator_object<handle> thread_handle, ACCESS_MASK desired_access,
-                                     emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes, handle process_handle,
-                                     uint64_t start_routine, uint64_t argument, ULONG create_flags, EmulatorTraits<Emu64>::SIZE_T zero_bits,
-                                     EmulatorTraits<Emu64>::SIZE_T stack_size, EmulatorTraits<Emu64>::SIZE_T maximum_stack_size,
-                                     emulator_object<PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>> attribute_list);
-    NTSTATUS handle_NtQueueApcThreadEx2(const syscall_context& c, handle thread_handle, handle reserve_handle, uint32_t apc_flags,
-                                        uint64_t apc_routine, uint64_t apc_argument1, uint64_t apc_argument2, uint64_t apc_argument3);
-    NTSTATUS handle_NtUnmapViewOfSectionEx(const syscall_context& c, handle process_handle, uint64_t base_address, ULONG flags);
-    NTSTATUS handle_NtSetSecurityObject(const syscall_context& c, handle h, SECURITY_INFORMATION security_information,
-                                        emulator_pointer security_descriptor);
+    NTSTATUS handle_NtCreateEvent(
+        const syscall_context& c,
+        emulator_object<handle> event_handle,
+        ACCESS_MASK desired_access,
+        emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+        EVENT_TYPE event_type,
+        BOOLEAN initial_state
+    );
+
+    NTSTATUS handle_NtGetNextThread(
+        const syscall_context& c,
+        handle process_handle,
+        handle thread_handle,
+        ACCESS_MASK desired_access,
+        ULONG handle_attributes,
+        ULONG flags,
+        emulator_object<handle> new_thread_handle
+    );
+
+    NTSTATUS handle_NtCreateThreadEx(
+        const syscall_context& c,
+        emulator_object<handle> thread_handle,
+        ACCESS_MASK desired_access,
+        emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+        handle process_handle,
+        uint64_t start_routine,
+        uint64_t argument,
+        ULONG create_flags,
+        EmulatorTraits<Emu64>::SIZE_T zero_bits,
+        EmulatorTraits<Emu64>::SIZE_T stack_size,
+        EmulatorTraits<Emu64>::SIZE_T maximum_stack_size,
+        emulator_object<PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>> attribute_list
+    );
+
+    NTSTATUS handle_NtQueueApcThreadEx2(
+        const syscall_context& c,
+        handle thread_handle,
+        handle reserve_handle,
+        uint32_t apc_flags,
+        uint64_t apc_routine,
+        uint64_t apc_argument1,
+        uint64_t apc_argument2,
+        uint64_t apc_argument3
+    );
+
+    NTSTATUS handle_NtUnmapViewOfSectionEx(
+        const syscall_context& c,
+        handle process_handle,
+        uint64_t base_address,
+        ULONG flags
+    );
+
+    NTSTATUS handle_NtSetSecurityObject(
+        const syscall_context& c,
+        handle h,
+        SECURITY_INFORMATION security_information,
+        emulator_pointer security_descriptor
+    );
 }
 
 namespace sogen::test
@@ -35,18 +78,33 @@ namespace sogen::test
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
                 interfaces.ui = std::make_unique<null_ui_backend>();
+
                 this->emu = std::make_unique<windows_emulator>(
                     create_x86_64_emulator_from_environment(),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    emulator_callbacks{}, std::move(interfaces));
-                this->emu->vcpu(0).active_thread = this->emu->process.threads.get(
-                    this->emu->process.threads.store(emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 8, true}));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
+
+                this->emu->vcpu(0).active_thread = this->emu->process.threads.get(this->emu->process.threads.store(
+                    emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 8, true}
+                ));
+
                 this->storage = this->emu->memory.allocate_memory(0x1000, memory_permission::read_write);
             }
 
             syscall_context context()
             {
-                return {.win_emu = *this->emu, .emu = this->emu->vcpu(0).cpu, .vcpu = this->emu->vcpu(0), .proc = this->emu->process};
+                return {
+                    .win_emu = *this->emu,
+                    .emu = this->emu->vcpu(0).cpu,
+                    .vcpu = this->emu->vcpu(0),
+                    .proc = this->emu->process,
+                };
             }
 
             emulator_object<handle> handle_slot()
@@ -56,8 +114,13 @@ namespace sogen::test
 
             handle create_event()
             {
-                EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtCreateEvent(this->context(), this->handle_slot(), 0, {this->emu->memory},
-                                                                         NotificationEvent, FALSE));
+                EXPECT_EQ(
+                    STATUS_SUCCESS,
+                    syscalls::handle_NtCreateEvent(
+                        this->context(), this->handle_slot(), 0, {this->emu->memory}, NotificationEvent, FALSE
+                    )
+                );
+
                 return this->handle_slot().read();
             }
 
@@ -65,8 +128,13 @@ namespace sogen::test
             {
                 const auto slot = this->handle_slot();
                 slot.write(untouched);
-                const auto status = syscalls::handle_NtGetNextThread(this->context(), process, thread, 0, 0, flags, slot);
+
+                const auto status = syscalls::handle_NtGetNextThread(
+                    this->context(), process, thread, 0, 0, flags, slot
+                );
+
                 next = slot.read();
+
                 return status;
             }
 
@@ -74,15 +142,21 @@ namespace sogen::test
             {
                 const auto slot = this->handle_slot();
                 slot.write(untouched);
-                const auto status = syscalls::handle_NtCreateThreadEx(this->context(), slot, 0, {this->emu->memory}, process, 0, 0, flags,
-                                                                      0, 0, 0, {this->emu->memory});
+
+                const auto status = syscalls::handle_NtCreateThreadEx(
+                    this->context(), slot, 0, {this->emu->memory}, process, 0, 0, flags, 0, 0, 0, {this->emu->memory}
+                );
+
                 thread = slot.read();
+
                 return status;
             }
 
             NTSTATUS queue_apc(const handle thread, const uint32_t flags)
             {
-                return syscalls::handle_NtQueueApcThreadEx2(this->context(), thread, NULL_HANDLE, flags, 0x1000, 0, 0, 0);
+                return syscalls::handle_NtQueueApcThreadEx2(
+                    this->context(), thread, NULL_HANDLE, flags, 0x1000, 0, 0, 0
+                );
             }
 
             size_t pending_apc_count() const
@@ -115,12 +189,16 @@ namespace sogen::test
 
         for (const ULONG flags : {0x0u, 0x1u})
         {
-            EXPECT_EQ(STATUS_ACCESS_VIOLATION,
-                      syscalls::handle_NtGetNextThread(this->context(), CURRENT_PROCESS, NULL_HANDLE, 0, 0, flags, no_output))
-                << flags;
+            EXPECT_EQ(
+                STATUS_ACCESS_VIOLATION,
+                syscalls::handle_NtGetNextThread(this->context(), CURRENT_PROCESS, NULL_HANDLE, 0, 0, flags, no_output)
+            ) << flags;
         }
 
-        EXPECT_EQ(STATUS_ACCESS_VIOLATION, syscalls::handle_NtGetNextThread(this->context(), NULL_HANDLE, NULL_HANDLE, 0, 0, 0, no_output));
+        EXPECT_EQ(
+            STATUS_ACCESS_VIOLATION,
+            syscalls::handle_NtGetNextThread(this->context(), NULL_HANDLE, NULL_HANDLE, 0, 0, 0, no_output)
+        );
     }
 
     TEST_F(SyscallArgumentValidationTest, GetNextThreadTellsWrongTypesFromInvalidHandles)
@@ -166,20 +244,24 @@ namespace sogen::test
 
     TEST_F(SyscallArgumentValidationTest, QueueApcRejectsFlagsOutsideTheSpecialAndCallbackDataBits)
     {
-        for (const uint32_t flags : {0x2u, 0x4u, 0x8u, 0x100u, 0x8000u, 0x20000u, 0x40000000u, 0x80000000u, 0xFFFEFFFEu, 0xFFFFFFFFu})
+        for (const uint32_t flags :
+             {0x2u, 0x4u, 0x8u, 0x100u, 0x8000u, 0x20000u, 0x40000000u, 0x80000000u, 0xFFFEFFFEu, 0xFFFFFFFFu})
         {
             EXPECT_EQ(STATUS_INVALID_PARAMETER, this->queue_apc(CURRENT_THREAD, flags)) << flags;
         }
+
         EXPECT_EQ(0u, this->pending_apc_count());
 
         EXPECT_EQ(STATUS_INVALID_PARAMETER, this->queue_apc(NULL_HANDLE, 0x2));
 
         EXPECT_EQ(STATUS_SUCCESS, this->queue_apc(CURRENT_THREAD, 0x0));
+
         // Special and callback-data APCs are refused instead of being queued as ordinary APCs.
         for (const uint32_t flags : {0x1u, 0x10000u, 0x10001u})
         {
             EXPECT_EQ(STATUS_NOT_SUPPORTED, this->queue_apc(CURRENT_THREAD, flags)) << flags;
         }
+
         EXPECT_EQ(1u, this->pending_apc_count());
     }
 
@@ -195,14 +277,25 @@ namespace sogen::test
 
         for (const ULONG flags : {0x4u, 0x8u, 0x10u, 0x100u, 0x80000000u, 0xFFFFFFFCu, 0xFFFFFFFFu})
         {
-            EXPECT_EQ(STATUS_INVALID_PARAMETER_3,
-                      syscalls::handle_NtUnmapViewOfSectionEx(this->context(), CURRENT_PROCESS, private_memory, flags))
-                << flags;
+            EXPECT_EQ(
+                STATUS_INVALID_PARAMETER_3,
+                syscalls::handle_NtUnmapViewOfSectionEx(this->context(), CURRENT_PROCESS, private_memory, flags)
+            ) << flags;
         }
 
-        EXPECT_EQ(STATUS_INVALID_PARAMETER_3, syscalls::handle_NtUnmapViewOfSectionEx(this->context(), NULL_HANDLE, 0, 0x4));
-        EXPECT_EQ(STATUS_NOT_MAPPED_VIEW, syscalls::handle_NtUnmapViewOfSectionEx(this->context(), CURRENT_PROCESS, private_memory, 0));
-        EXPECT_EQ(STATUS_NOT_MAPPED_VIEW, syscalls::handle_NtUnmapViewOfSectionEx(this->context(), CURRENT_PROCESS, private_memory, 1));
+        EXPECT_EQ(
+            STATUS_INVALID_PARAMETER_3, syscalls::handle_NtUnmapViewOfSectionEx(this->context(), NULL_HANDLE, 0, 0x4)
+        );
+
+        EXPECT_EQ(
+            STATUS_NOT_MAPPED_VIEW,
+            syscalls::handle_NtUnmapViewOfSectionEx(this->context(), CURRENT_PROCESS, private_memory, 0)
+        );
+
+        EXPECT_EQ(
+            STATUS_NOT_MAPPED_VIEW,
+            syscalls::handle_NtUnmapViewOfSectionEx(this->context(), CURRENT_PROCESS, private_memory, 1)
+        );
     }
 
     TEST_F(SyscallArgumentValidationTest, SetSecurityObjectChecksTheDescriptorPointerBeforeTheHandle)
@@ -213,8 +306,10 @@ namespace sogen::test
         {
             for (const SECURITY_INFORMATION information : {dacl_security_information, SECURITY_INFORMATION{0}})
             {
-                EXPECT_EQ(STATUS_ACCESS_VIOLATION, syscalls::handle_NtSetSecurityObject(this->context(), h, information, 0))
-                    << h.bits << " " << information;
+                EXPECT_EQ(
+                    STATUS_ACCESS_VIOLATION, syscalls::handle_NtSetSecurityObject(this->context(), h, information, 0)
+                ) << h.bits
+                  << " " << information;
             }
         }
     }
@@ -223,9 +318,12 @@ namespace sogen::test
     {
         for (const auto h : {NULL_HANDLE, make_handle(0x1234)})
         {
-            EXPECT_EQ(STATUS_INVALID_HANDLE,
-                      syscalls::handle_NtSetSecurityObject(this->context(), h, dacl_security_information, this->storage + 0x400))
-                << h.bits;
+            EXPECT_EQ(
+                STATUS_INVALID_HANDLE,
+                syscalls::handle_NtSetSecurityObject(
+                    this->context(), h, dacl_security_information, this->storage + 0x400
+                )
+            ) << h.bits;
         }
     }
 }

@@ -118,6 +118,7 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
     final accounts = StoreAccounts._(file, providers, random ?? Random.secure());
     await accounts._read();
     await Future.wait([for (final account in accounts._accounts) account.connection.restore()]);
+
     return accounts;
   }
 
@@ -134,9 +135,11 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
   /// none and belong to the store's account of then.
   KnownAccount? ownerOf(GameSource source) {
     final accountId = source.accountId;
+
     if (accountId != null) {
       return byId(accountId);
     }
+
     return _accounts.where((account) => account.provider.store == source.store && account.legacy).firstOrNull;
   }
 
@@ -151,36 +154,46 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
     final secretName = '${provider.store}_${_newId()}';
     final connection = provider.open(secretName);
     final bool signedIn;
+
     try {
       signedIn = await connection.signIn.signIn();
     } catch (_) {
       await _discard(connection);
       rethrow;
     }
+
     if (!signedIn) {
       await connection.close();
       return null;
     }
 
     final userId = connection.signIn.userId;
+
     if (userId == null) {
       final error = connection.signIn.service.error(
         '${provider.name} did not say which account you signed in to. Please try again.',
       );
+
       await _discard(connection);
+
       throw error;
     }
 
     final known = _accounts.where((account) => account.provider == provider).toList();
+
     if (!await _identifyLegacy(known)) {
       final error = connection.signIn.service.error(
         'Sogen could not check whether you are already signed in to this ${provider.name} account. Please try again.',
       );
+
       await _discard(connection);
+
       throw error;
     }
+
     final existing =
         known.where((account) => account.userId == userId).firstOrNull ??
+
         // The session kept from before Sogen knew several accounts may not have named its user; a store had only one
         // account then, so the first sign-in after it ended takes its place.
         known.where((account) => account.legacy && account.userId == null && !account.isSignedIn).firstOrNull;
@@ -199,6 +212,7 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
   /// happen before a new sign-in can tell whether it is the same user. Returns whether every one of them is known.
   Future<bool> _identifyLegacy(List<KnownAccount> known) async {
     var identified = true;
+
     for (final account in known) {
       if (account.legacy && account.userId == null && account.isSignedIn) {
         try {
@@ -206,9 +220,11 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
         } on StoreException catch (e) {
           debugPrint('Could not tell who the earlier ${account.provider.name} session belongs to: ${e.message}');
         }
+
         identified &= account.connection.signIn.userId != null || !account.isSignedIn;
       }
     }
+
     return identified;
   }
 
@@ -221,15 +237,20 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
       userId: connection.signIn.userId,
       displayName: connection.signIn.displayName,
     );
+
     _accounts.add(account);
+
     try {
       await _save();
     } catch (_) {
       _accounts.remove(account);
       notifyListeners();
+
       rethrow;
     }
+
     connection.signIn.addListener(_onChanged);
+
     return account;
   }
 
@@ -239,6 +260,7 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
     final previous = (connection: account._connection, secretName: account._secretName);
     final identity = (userId: account.userId, displayName: account.displayName);
     previous.connection.signIn.removeListener(_onChanged);
+
     account
       .._connection = connection
       .._secretName = secretName
@@ -254,8 +276,10 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
         ..displayName = identity.displayName;
       previous.connection.signIn.addListener(_onChanged);
       notifyListeners();
+
       rethrow;
     }
+
     connection.signIn.addListener(_onChanged);
 
     if (previous.connection.signIn.isSignedIn) {
@@ -265,7 +289,9 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
         debugPrint('Could not delete the replaced ${account.provider.name} session: $e');
       }
     }
+
     await previous.connection.close();
+
     return account;
   }
 
@@ -276,6 +302,7 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
     } on Exception catch (e) {
       debugPrint('Could not delete an unused session: $e');
     }
+
     await connection.close();
   }
 
@@ -284,10 +311,12 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
   /// GOG and Epic name the user of a session restored from before Sogen knew several accounts once it is refreshed.
   void _onChanged() {
     var learned = false;
+
     for (final account in _accounts) {
       final signIn = account.connection.signIn;
       final userId = signIn.userId ?? account.userId;
       final displayName = signIn.displayName ?? account.displayName;
+
       if (userId != account.userId || displayName != account.displayName) {
         account
           ..userId = userId
@@ -295,6 +324,7 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
         learned = true;
       }
     }
+
     if (learned) {
       _save().catchError((Object error) => debugPrint('Could not store the accounts: $error'));
     } else {
@@ -307,17 +337,22 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
       for (final provider in _providers) {
         _add(KnownAccount._(_newId(), provider, provider.store, provider.open(provider.store), legacy: true));
       }
+
       await _save();
+
       return;
     }
 
     final entries = jsonDecode(await _file.readAsString());
+
     for (final entry in entries is List<Object?> ? entries : const <Object?>[]) {
       if (entry case {'id': final String id, 'store': final String store, 'secret': final String secretName}
           when _validName.hasMatch(id) && _validName.hasMatch(secretName)) {
         final provider = _providers.where((provider) => provider.store == store).firstOrNull;
+
         if (provider != null) {
           final map = entry as Map<String, Object?>;
+
           _add(
             KnownAccount._(
               id,
@@ -343,6 +378,7 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
   Future<void> _save() {
     final contents = jsonEncode([for (final account in _accounts) account._toJson()]);
     notifyListeners();
+
     return _writes = _writes.catchError((Object _) {}).then((_) async {
       await _file.parent.create(recursive: true);
       final temporary = File('${_file.path}.tmp');
@@ -362,6 +398,7 @@ class StoreAccounts extends ChangeNotifier implements DownloadAccounts {
       account.connection.signIn.removeListener(_onChanged);
       unawaited(account.connection.close());
     }
+
     super.dispose();
   }
 }

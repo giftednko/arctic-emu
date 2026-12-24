@@ -40,6 +40,7 @@ class EpicSignInActivity : StoreSignInActivity() {
         /** The script result is the page text as a JSON string; an empty code tells the Dart side the page was wrong. */
         fun authorizationCode(scriptResult: String?): String = try {
             val page = JSONObject(JSONArray("[${scriptResult.orEmpty()}]").getString(0))
+
             if (page.isNull("authorizationCode")) "" else page.getString("authorizationCode")
         } catch (e: JSONException) {
             ""

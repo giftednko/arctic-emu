@@ -14,23 +14,27 @@
 
 namespace sogen
 {
-    // What a device on the PCI bus has of the machine. The memory is there for it as long as its function may master the bus,
-    // and what it asks for beyond the machine's memory fails.
+    // What a device on the PCI bus has of the machine. The memory is there for it as long as its function may master
+    // the bus, and what it asks for beyond the machine's memory fails.
     struct pci_connection
     {
         std::function<bool()> masters_bus{};
         std::function<bool(uint64_t address, std::span<uint8_t> data)> read_memory{};
         std::function<bool(uint64_t address, std::span<const uint8_t> data)> write_memory{};
-        // What the device has to report, a bit for each: its function holds its interrupt pin for as long as there is something, or
-        // sends a message for what is new, and where the device says so for what it has sent one for before.
+
+        // What the device has to report, a bit for each: its function holds its interrupt pin for as long as there is
+        // something, or sends a message for what is new, and where the device says so for what it has sent one for
+        // before.
         std::function<void(uint32_t reasons, uint32_t again)> set_interrupt{};
+
         // The machine's time in nanoseconds.
         std::function<uint64_t()> now{};
         std::function<void(const std::string& text)> log{};
     };
 
-    // A device of the machine that keeps to a file of its own: the ports it answers at, what it does as time passes, and
-    // what the firmware's tables say of it. One that answers in memory or on the PCI bus arranges that when it is made.
+    // A device of the machine that keeps to a file of its own: the ports it answers at, what it does as time passes,
+    // and what the firmware's tables say of it. One that answers in memory or on the PCI bus arranges that when it is
+    // made.
     class uefi_device
     {
       public:
@@ -44,12 +48,16 @@ namespace sogen
         struct pci_window
         {
             size_t base_register{};
+
             // A power of two.
             uint32_t size{};
             bool of_ports{};
+
             // Where the firmware puts them.
             uint32_t address{};
-            // The host's memory behind the window, which the processor then reaches without the device, or nothing for registers.
+
+            // The host's memory behind the window, which the processor then reaches without the device, or nothing for
+            // registers.
             uint8_t* memory{};
         };
 
@@ -65,13 +73,16 @@ namespace sogen
             uint8_t interface{};
             uint16_t subsystem_vendor{};
             uint16_t subsystem{};
+
             // The line of the I/O APIC the board leads the function's interrupt pin A to.
             uint8_t interrupt_line{};
             std::vector<pci_window> windows{};
+
             // One of several functions of the same device.
             bool has_siblings{};
-            // Where in its configuration space the function has the capabilities to be turned off and to send its interrupts as
-            // messages, or 0.
+
+            // Where in its configuration space the function has the capabilities to be turned off and to send its
+            // interrupts as messages, or 0.
             uint8_t power_management{};
             uint8_t messages{};
         };
@@ -100,8 +111,8 @@ namespace sogen
         {
         }
 
-        // What the device is on the PCI bus, if it is there: the machine keeps its configuration space, has its windows answer
-        // where a program puts them, and leads its interrupt pin (pci_connection).
+        // What the device is on the PCI bus, if it is there: the machine keeps its configuration space, has its windows
+        // answer where a program puts them, and leads its interrupt pin (pci_connection).
         virtual std::optional<pci_identity> pci() const
         {
             return std::nullopt;

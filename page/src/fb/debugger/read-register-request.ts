@@ -12,6 +12,7 @@ export class ReadRegisterRequest implements flatbuffers.IUnpackableObject<ReadRe
   __init(i:number, bb:flatbuffers.ByteBuffer):ReadRegisterRequest {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -37,6 +38,7 @@ mutate_register(value:number):boolean {
   }
 
   this.bb!.writeUint32(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -56,6 +58,7 @@ static endReadRegisterRequest(builder:flatbuffers.Builder):flatbuffers.Offset {
 static createReadRegisterRequest(builder:flatbuffers.Builder, register:number):flatbuffers.Offset {
   ReadRegisterRequest.startReadRegisterRequest(builder);
   ReadRegisterRequest.addRegister(builder, register);
+
   return ReadRegisterRequest.endReadRegisterRequest(builder);
 }
 

@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <limits>
 #include <sys/stat.h>
+
 #if defined(_WIN32)
 #include <windows.h>
 #include <io.h>
@@ -34,8 +35,23 @@ namespace sogen
     void cleanup_linux_socket_state(int fd);
     bool linux_socket_has_host_socket(const posix_fd& fd_entry);
     void linux_socket_apply_fd_flags(int fd, const posix_fd& fd_entry);
-    int64_t linux_socket_send_guest_buffer(const linux_syscall_context& c, int fd, uint64_t buf_addr, size_t count, int flags);
-    int64_t linux_socket_recv_guest_buffer(const linux_syscall_context& c, int fd, uint64_t buf_addr, size_t count, int flags);
+
+    int64_t linux_socket_send_guest_buffer(
+        const linux_syscall_context& c,
+        int fd,
+        uint64_t buf_addr,
+        size_t count,
+        int flags
+    );
+
+    int64_t linux_socket_recv_guest_buffer(
+        const linux_syscall_context& c,
+        int fd,
+        uint64_t buf_addr,
+        size_t count,
+        int flags
+    );
+
     int64_t linux_socket_writev_from_guest(const linux_syscall_context& c, int fd, uint64_t iov_addr, int iovcnt);
     int64_t linux_socket_readv_to_guest(const linux_syscall_context& c, int fd, uint64_t iov_addr, int iovcnt);
 
@@ -74,26 +90,35 @@ namespace sogen
         };
 
         template <typename Transfer>
-        posix_result transfer_io_vector(const linux_syscall_context& c, const uint64_t iov_addr, const int iovcnt, const Transfer& transfer)
+        posix_result transfer_io_vector(
+            const linux_syscall_context& c,
+            const uint64_t iov_addr,
+            const int iovcnt,
+            const Transfer& transfer
+        )
         {
             constexpr int LINUX_UIO_MAXIOV = 1024;
+
             if (iovcnt < 0 || iovcnt > LINUX_UIO_MAXIOV)
             {
                 return posix_errno::einval;
             }
 
             uint64_t transferred = 0;
+
             for (int i = 0; i < iovcnt; ++i)
             {
                 linux_iovec vector{};
                 const auto vector_addr = iov_addr + (static_cast<uint64_t>(i) * sizeof(vector));
-                if (!c.emu_ref.memory.is_readable_range(vector_addr, sizeof(vector)) ||
-                    !c.emu_ref.memory.try_read_memory(vector_addr, &vector, sizeof(vector)))
+
+                if (!c.emu_ref.memory.is_readable_range(vector_addr, sizeof(vector))
+                    || !c.emu_ref.memory.try_read_memory(vector_addr, &vector, sizeof(vector)))
                 {
                     return posix_partial_transfer(transferred, posix_errno::efault);
                 }
 
                 const auto result = transfer(vector.base, vector.length);
+
                 if (const auto* error = std::get_if<posix_errno>(&result))
                 {
                     return posix_partial_transfer(transferred, *error);
@@ -101,6 +126,7 @@ namespace sogen
 
                 const auto count = std::get<uint64_t>(result);
                 transferred += count;
+
                 if (count < vector.length)
                 {
                     break;
@@ -119,12 +145,14 @@ namespace sogen
             fd.memory_file = std::make_shared<posix_memory_fd>();
             fd.memory_file->content = std::move(content);
             fd.flags = flags;
+
             return fd;
         }
 
         size_t read_memory_file_at(const posix_fd& fd, uint8_t* buffer, const size_t count, const size_t offset)
         {
             const auto& content = fd.memory_file->content;
+
             if (count == 0)
             {
                 return 0;
@@ -136,7 +164,11 @@ namespace sogen
             }
 
             const auto bytes_read = std::min(count, content.size() - offset);
-            std::ranges::copy_n(content.begin() + static_cast<std::ptrdiff_t>(offset), static_cast<std::ptrdiff_t>(bytes_read), buffer);
+
+            std::ranges::copy_n(
+                content.begin() + static_cast<std::ptrdiff_t>(offset), static_cast<std::ptrdiff_t>(bytes_read), buffer
+            );
+
             return bytes_read;
         }
 
@@ -156,14 +188,23 @@ namespace sogen
             return fd.type != fd_type::file || (fd.flags & 3) != LINUX_O_WRONLY;
         }
 
-        std::optional<std::string> resolve_guest_path_name_at(const linux_syscall_context& c, const int dirfd,
-                                                              const std::string& guest_path, int64_t& linux_error)
+        std::optional<std::string> resolve_guest_path_name_at(
+            const linux_syscall_context& c,
+            const int dirfd,
+            const std::string& guest_path,
+            int64_t& linux_error
+        )
         {
             const auto directory_fd = dirfd == LINUX_AT_FDCWD ? std::nullopt : std::optional{dirfd};
 
             posix_path_error error{};
-            auto resolved = posix_resolve_guest_path_at(c.proc.fds, c.proc.current_working_directory, directory_fd, guest_path, error);
+
+            auto resolved = posix_resolve_guest_path_at(
+                c.proc.fds, c.proc.current_working_directory, directory_fd, guest_path, error
+            );
+
             linux_error = error == posix_path_error::not_a_directory ? LINUX_ENOTDIR : LINUX_EBADF;
+
             return resolved;
         }
 
@@ -171,37 +212,49 @@ namespace sogen
         {
             int64_t resolve_error{};
             const auto resolved_guest = resolve_guest_path_name_at(c, dirfd, guest_path, resolve_error);
+
             return resolved_guest.has_value() && c.emu_ref.file_sys.is_read_only_guest_path(*resolved_guest);
         }
 
-        std::optional<std::filesystem::path> resolve_guest_path_at(const linux_syscall_context& c, const int dirfd,
-                                                                   const std::string& guest_path, int64_t& linux_error)
+        std::optional<std::filesystem::path> resolve_guest_path_at(
+            const linux_syscall_context& c,
+            const int dirfd,
+            const std::string& guest_path,
+            int64_t& linux_error
+        )
         {
             linux_error = LINUX_EBADF;
 
             if (guest_path.starts_with('/') || guest_path.starts_with('\\'))
             {
                 const auto normalized_guest = posix_file_system::normalize_guest_path_string(guest_path);
+
                 if (procfs::is_procfs_path(normalized_guest) || procfs::is_procfs_symlink(normalized_guest))
                 {
                     linux_error = LINUX_ENOENT;
                     return std::nullopt;
                 }
+
                 return c.emu_ref.file_sys.translate(normalized_guest);
             }
 
             if (dirfd == LINUX_AT_FDCWD)
             {
-                const auto normalized_guest = posix_file_system::resolve_guest_path_string(c.proc.current_working_directory, guest_path);
+                const auto normalized_guest = posix_file_system::resolve_guest_path_string(
+                    c.proc.current_working_directory, guest_path
+                );
+
                 if (procfs::is_procfs_path(normalized_guest) || procfs::is_procfs_symlink(normalized_guest))
                 {
                     linux_error = LINUX_ENOENT;
                     return std::nullopt;
                 }
+
                 return c.emu_ref.file_sys.translate(normalized_guest);
             }
 
             auto* fd_entry = c.proc.fds.get(dirfd);
+
             if (!fd_entry)
             {
                 return std::nullopt;
@@ -220,28 +273,39 @@ namespace sogen
 
             if (!fd_entry->guest_path.empty())
             {
-                const auto normalized_guest = posix_file_system::resolve_guest_path_string(fd_entry->guest_path, guest_path);
+                const auto normalized_guest = posix_file_system::resolve_guest_path_string(
+                    fd_entry->guest_path, guest_path
+                );
+
                 if (procfs::is_procfs_path(normalized_guest) || procfs::is_procfs_symlink(normalized_guest))
                 {
                     linux_error = LINUX_ENOENT;
                     return std::nullopt;
                 }
+
                 return c.emu_ref.file_sys.translate(normalized_guest);
             }
 
             return c.emu_ref.file_sys.translate_relative_to(fd_entry->host_path, guest_path);
         }
 
-        std::variant<std::string, posix_errno> resolve_path_argument(const linux_syscall_context& c, const int dirfd,
-                                                                     const uint64_t path_addr)
+        std::variant<std::string, posix_errno> resolve_path_argument(
+            const linux_syscall_context& c,
+            const int dirfd,
+            const uint64_t path_addr
+        )
         {
             const auto directory_fd = dirfd == LINUX_AT_FDCWD ? std::nullopt : std::optional{dirfd};
-            return posix_resolve_path_at(c.proc.fds, c.proc.current_working_directory, directory_fd, read_string<char>(c.emu, path_addr));
+
+            return posix_resolve_path_at(
+                c.proc.fds, c.proc.current_working_directory, directory_fd, read_string<char>(c.emu, path_addr)
+            );
         }
 
         void access_at(const linux_syscall_context& c, const int dirfd, const uint64_t path_addr, const uint64_t mode)
         {
             const auto resolved = resolve_path_argument(c, dirfd, path_addr);
+
             if (const auto* error = std::get_if<posix_errno>(&resolved))
             {
                 write_linux_syscall_result(c, *error);
@@ -249,6 +313,7 @@ namespace sogen
             }
 
             const auto& guest_path = std::get<std::string>(resolved);
+
             if (procfs::is_procfs_path(guest_path) || procfs::is_procfs_symlink(guest_path))
             {
                 write_linux_syscall_result(c, 0);
@@ -258,9 +323,16 @@ namespace sogen
             write_linux_syscall_result(c, posix_access(c.emu_ref.file_sys, guest_path, mode));
         }
 
-        void open_at(const linux_syscall_context& c, const int dirfd, const uint64_t path_addr, const int flags, const uint32_t mode)
+        void open_at(
+            const linux_syscall_context& c,
+            const int dirfd,
+            const uint64_t path_addr,
+            const int flags,
+            const uint32_t mode
+        )
         {
             const auto guest_path = read_string<char>(c.emu, path_addr);
+
             if (guest_path.empty())
             {
                 write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -269,6 +341,7 @@ namespace sogen
 
             int64_t resolve_error{};
             auto resolved_guest = resolve_guest_path_name_at(c, dirfd, guest_path, resolve_error);
+
             if (!resolved_guest.has_value())
             {
                 write_linux_syscall_result(c, -resolve_error);
@@ -286,6 +359,7 @@ namespace sogen
                 }
 
                 auto content = procfs::generate_content(c.emu_ref, *resolved_guest);
+
                 if (!content)
                 {
                     write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -296,10 +370,12 @@ namespace sogen
 
                 const auto fd_num = c.proc.fds.allocate(std::move(new_fd), (flags & LINUX_O_CLOEXEC) != 0);
                 write_linux_syscall_result(c, fd_num);
+
                 return;
             }
 
             const auto access = posix_access_mode_from_flags(flags);
+
             if (!access)
             {
                 write_linux_syscall_result(c, -LINUX_EINVAL);
@@ -347,6 +423,7 @@ namespace sogen
             std::vector<std::byte> record(record_length);
             memcpy(record.data(), &header, sizeof(header));
             memcpy(record.data() + sizeof(header), entry.name.data(), entry.name.size());
+
             return record;
         }
 
@@ -369,6 +446,7 @@ namespace sogen
             ls.st_mtime_nsecs = static_cast<uint64_t>(status.modification_time.nanoseconds);
             ls.st_ctime_sec = static_cast<uint64_t>(status.change_time.seconds);
             ls.st_ctime_nsecs = static_cast<uint64_t>(status.change_time.nanoseconds);
+
             return ls;
         }
 
@@ -402,6 +480,7 @@ namespace sogen
             }
 
             const auto content_size = fd.memory_file->content.size();
+
             if (!procfs::stat_procfs(c.emu_ref, fd.host_path, ls))
             {
                 ls.st_mode = 0100444;
@@ -414,12 +493,14 @@ namespace sogen
             ls.st_size = static_cast<int64_t>(content_size);
             ls.st_blksize = 1024;
             ls.st_blocks = static_cast<int64_t>((content_size + 511) / 512);
+
             return true;
         }
 
         void fstat_descriptor(const linux_syscall_context& c, const int fd, const uint64_t buf_addr)
         {
             const auto* fd_entry = c.proc.fds.get(fd);
+
             if (!fd_entry)
             {
                 write_linux_syscall_result(c, -LINUX_EBADF);
@@ -427,6 +508,7 @@ namespace sogen
             }
 
             linux_stat ls{};
+
             if (fill_memory_file_stat(c, *fd_entry, ls))
             {
                 write_linux_stat(c, ls, buf_addr);
@@ -436,10 +518,16 @@ namespace sogen
             write_stat_result(c, posix_stat_descriptor(*fd_entry), buf_addr);
         }
 
-        void stat_at(const linux_syscall_context& c, const int dirfd, const uint64_t path_addr, const uint64_t buf_addr,
-                     const bool follow_symlinks)
+        void stat_at(
+            const linux_syscall_context& c,
+            const int dirfd,
+            const uint64_t path_addr,
+            const uint64_t buf_addr,
+            const bool follow_symlinks
+        )
         {
             const auto resolved = resolve_path_argument(c, dirfd, path_addr);
+
             if (const auto* error = std::get_if<posix_errno>(&resolved))
             {
                 write_linux_syscall_result(c, *error);
@@ -447,9 +535,11 @@ namespace sogen
             }
 
             const auto& guest_path = std::get<std::string>(resolved);
+
             if (procfs::is_procfs_path(guest_path) || (!follow_symlinks && procfs::is_procfs_symlink(guest_path)))
             {
                 linux_stat ls{};
+
                 if (!procfs::stat_procfs(c.emu_ref, guest_path, ls))
                 {
                     write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -457,6 +547,7 @@ namespace sogen
                 }
 
                 write_linux_stat(c, ls, buf_addr);
+
                 return;
             }
 
@@ -471,9 +562,13 @@ namespace sogen
         const auto count = get_linux_syscall_argument(c.emu, 2);
 
         const auto* fd_entry = c.proc.fds.get(fd);
+
         if (fd_entry && fd_entry->type == fd_type::socket && linux_socket_has_host_socket(*fd_entry))
         {
-            write_linux_syscall_result(c, linux_socket_recv_guest_buffer(c, fd, buf_addr, static_cast<size_t>(count), 0));
+            write_linux_syscall_result(
+                c, linux_socket_recv_guest_buffer(c, fd, buf_addr, static_cast<size_t>(count), 0)
+            );
+
             return;
         }
 
@@ -487,9 +582,13 @@ namespace sogen
         const auto count = get_linux_syscall_argument(c.emu, 2);
 
         const auto* fd_entry = c.proc.fds.get(fd);
+
         if (fd_entry && fd_entry->type == fd_type::socket && linux_socket_has_host_socket(*fd_entry))
         {
-            write_linux_syscall_result(c, linux_socket_send_guest_buffer(c, fd, buf_addr, static_cast<size_t>(count), 0));
+            write_linux_syscall_result(
+                c, linux_socket_send_guest_buffer(c, fd, buf_addr, static_cast<size_t>(count), 0)
+            );
+
             return;
         }
 
@@ -498,14 +597,20 @@ namespace sogen
 
     void sys_open(const linux_syscall_context& c)
     {
-        open_at(c, LINUX_AT_FDCWD, get_linux_syscall_argument(c.emu, 0), static_cast<int>(get_linux_syscall_argument(c.emu, 1)),
-                static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 2)));
+        open_at(
+            c,
+            LINUX_AT_FDCWD,
+            get_linux_syscall_argument(c.emu, 0),
+            static_cast<int>(get_linux_syscall_argument(c.emu, 1)),
+            static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 2))
+        );
     }
 
     void sys_close(const linux_syscall_context& c)
     {
         const auto fd = static_cast<int>(get_linux_syscall_argument(c.emu, 0));
         const auto result = posix_close(c.proc.fds, fd);
+
         if (std::holds_alternative<uint64_t>(result))
         {
             cleanup_linux_socket_state(fd);
@@ -516,7 +621,9 @@ namespace sogen
 
     void sys_fstat(const linux_syscall_context& c)
     {
-        fstat_descriptor(c, static_cast<int>(get_linux_syscall_argument(c.emu, 0)), get_linux_syscall_argument(c.emu, 1));
+        fstat_descriptor(
+            c, static_cast<int>(get_linux_syscall_argument(c.emu, 0)), get_linux_syscall_argument(c.emu, 1)
+        );
     }
 
     void sys_lseek(const linux_syscall_context& c)
@@ -524,6 +631,7 @@ namespace sogen
         const auto fd = static_cast<int>(get_linux_syscall_argument(c.emu, 0));
         const auto offset = static_cast<int64_t>(get_linux_syscall_argument(c.emu, 1));
         const auto whence = static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 2));
+
         write_linux_syscall_result(c, posix_lseek(c.proc.fds, fd, offset, whence));
     }
 
@@ -534,8 +642,13 @@ namespace sogen
 
     void sys_openat(const linux_syscall_context& c)
     {
-        open_at(c, static_cast<int>(get_linux_syscall_argument(c.emu, 0)), get_linux_syscall_argument(c.emu, 1),
-                static_cast<int>(get_linux_syscall_argument(c.emu, 2)), static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 3)));
+        open_at(
+            c,
+            static_cast<int>(get_linux_syscall_argument(c.emu, 0)),
+            get_linux_syscall_argument(c.emu, 1),
+            static_cast<int>(get_linux_syscall_argument(c.emu, 2)),
+            static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 3))
+        );
     }
 
     void sys_stat(const linux_syscall_context& c)
@@ -556,6 +669,7 @@ namespace sogen
         const auto offset = static_cast<int64_t>(get_linux_syscall_argument(c.emu, 3));
 
         auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -581,6 +695,7 @@ namespace sogen
                 write_linux_syscall_result(c, -LINUX_EBADF);
                 return;
             }
+
             if (offset < 0)
             {
                 write_linux_syscall_result(c, -LINUX_EINVAL);
@@ -589,12 +704,14 @@ namespace sogen
 
             std::vector<uint8_t> buffer(count);
             const auto bytes_read = read_memory_file_at(*fd_entry, buffer.data(), count, static_cast<size_t>(offset));
+
             if (bytes_read > 0)
             {
                 c.emu.write_memory(buf_addr, buffer.data(), bytes_read);
             }
 
             write_linux_syscall_result(c, static_cast<int64_t>(bytes_read));
+
             return;
         }
 
@@ -605,6 +722,7 @@ namespace sogen
         }
 
         const auto saved_pos = ftell(fd_entry->handle);
+
         fseek(fd_entry->handle, static_cast<long>(offset), SEEK_SET); // NOLINT(google-runtime-int)
 
         std::vector<uint8_t> buffer(count);
@@ -627,6 +745,7 @@ namespace sogen
         const auto iovcnt = static_cast<int>(get_linux_syscall_argument(c.emu, 2));
 
         const auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -639,9 +758,11 @@ namespace sogen
             return;
         }
 
-        write_linux_syscall_result(c, transfer_io_vector(c, iov_addr, iovcnt, [&c, fd](const uint64_t base, const uint64_t length) {
-                                       return posix_write(io_context(c), fd, base, length);
-                                   }));
+        write_linux_syscall_result(
+            c, transfer_io_vector(c, iov_addr, iovcnt, [&c, fd](const uint64_t base, const uint64_t length) {
+                return posix_write(io_context(c), fd, base, length);
+            })
+        );
     }
 
     void sys_dup(const linux_syscall_context& c)
@@ -654,6 +775,7 @@ namespace sogen
     {
         const auto oldfd = static_cast<int>(get_linux_syscall_argument(c.emu, 0));
         const auto newfd = static_cast<int>(get_linux_syscall_argument(c.emu, 1));
+
         write_linux_syscall_result(c, posix_dup2(c.proc.fds, oldfd, newfd, LINUX_DESCRIPTOR_LIMIT));
     }
 
@@ -670,6 +792,7 @@ namespace sogen
         }
 
         const auto result = posix_dup2(c.proc.fds, oldfd, newfd, LINUX_DESCRIPTOR_LIMIT);
+
         if (std::holds_alternative<uint64_t>(result))
         {
             c.proc.fds.set_close_on_exec(newfd, (flags & LINUX_O_CLOEXEC) != 0);
@@ -692,6 +815,7 @@ namespace sogen
         const auto arg = get_linux_syscall_argument(c.emu, 2);
 
         auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -703,22 +827,32 @@ namespace sogen
         case LINUX_F_DUPFD:
         case LINUX_F_DUPFD_CLOEXEC:
             write_linux_syscall_result(
-                c, posix_dup(c.proc.fds, fd, static_cast<int64_t>(arg), cmd == LINUX_F_DUPFD_CLOEXEC, LINUX_DESCRIPTOR_LIMIT));
+                c,
+                posix_dup(
+                    c.proc.fds, fd, static_cast<int64_t>(arg), cmd == LINUX_F_DUPFD_CLOEXEC, LINUX_DESCRIPTOR_LIMIT
+                )
+            );
+
             break;
+
         case LINUX_F_GETFD:
             write_linux_syscall_result(c, posix_get_descriptor_flags(c.proc.fds, fd));
             break;
+
         case LINUX_F_SETFD:
             write_linux_syscall_result(c, posix_set_descriptor_flags(c.proc.fds, fd, arg));
             break;
+
         case LINUX_F_GETFL:
             write_linux_syscall_result(c, posix_get_status_flags(c.proc.fds, fd));
             break;
+
         case LINUX_F_SETFL:
             fd_entry->flags = static_cast<int>(arg);
             linux_socket_apply_fd_flags(fd, *fd_entry);
             write_linux_syscall_result(c, 0);
             break;
+
         default:
             write_linux_syscall_result(c, -LINUX_EINVAL);
             break;
@@ -746,6 +880,7 @@ namespace sogen
     void sys_chdir(const linux_syscall_context& c)
     {
         auto resolved = resolve_path_argument(c, LINUX_AT_FDCWD, get_linux_syscall_argument(c.emu, 0));
+
         if (const auto* error = std::get_if<posix_errno>(&resolved))
         {
             write_linux_syscall_result(c, *error);
@@ -753,14 +888,17 @@ namespace sogen
         }
 
         auto& guest_path = std::get<std::string>(resolved);
+
         if (procfs::is_procfs_path(guest_path))
         {
             linux_stat ls{};
+
             if (!procfs::stat_procfs(c.emu_ref, guest_path, ls))
             {
                 write_linux_syscall_result(c, -LINUX_ENOENT);
                 return;
             }
+
             if ((ls.st_mode & 0170000) != 040000)
             {
                 write_linux_syscall_result(c, -LINUX_ENOTDIR);
@@ -769,10 +907,13 @@ namespace sogen
 
             c.proc.current_working_directory = std::move(guest_path);
             write_linux_syscall_result(c, 0);
+
             return;
         }
 
-        write_linux_syscall_result(c, posix_chdir(c.emu_ref.file_sys, c.proc.current_working_directory, std::move(guest_path)));
+        write_linux_syscall_result(
+            c, posix_chdir(c.emu_ref.file_sys, c.proc.current_working_directory, std::move(guest_path))
+        );
     }
 
     void sys_fchdir(const linux_syscall_context& c)
@@ -796,18 +937,22 @@ namespace sogen
         if (resolved_guest.has_value() && procfs::is_procfs_symlink(*resolved_guest))
         {
             auto target = procfs::resolve_symlink(c.emu_ref, *resolved_guest);
+
             if (!target)
             {
                 write_linux_syscall_result(c, -LINUX_ENOENT);
                 return;
             }
+
             const auto write_len = std::min(bufsiz, target->size());
             c.emu.write_memory(buf_addr, target->data(), write_len);
             write_linux_syscall_result(c, static_cast<int64_t>(write_len));
+
             return;
         }
 
         auto resolved = resolve_guest_path_at(c, LINUX_AT_FDCWD, guest_path, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
@@ -816,6 +961,7 @@ namespace sogen
 
         std::error_code ec{};
         const auto target = std::filesystem::read_symlink(*resolved, ec);
+
         if (ec)
         {
             write_linux_syscall_result(c, -LINUX_EINVAL);
@@ -824,6 +970,7 @@ namespace sogen
 
         const auto target_str = target.string();
         const auto write_len = std::min(bufsiz, target_str.size());
+
         c.emu.write_memory(buf_addr, target_str.data(), write_len);
         write_linux_syscall_result(c, static_cast<int64_t>(write_len));
     }
@@ -844,18 +991,22 @@ namespace sogen
         if (resolved_guest.has_value() && procfs::is_procfs_symlink(*resolved_guest))
         {
             auto target = procfs::resolve_symlink(c.emu_ref, *resolved_guest);
+
             if (!target)
             {
                 write_linux_syscall_result(c, -LINUX_ENOENT);
                 return;
             }
+
             const auto write_len = std::min(bufsiz, target->size());
             c.emu.write_memory(buf_addr, target->data(), write_len);
             write_linux_syscall_result(c, static_cast<int64_t>(write_len));
+
             return;
         }
 
         auto resolved = resolve_guest_path_at(c, dirfd, guest_path, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
@@ -864,6 +1015,7 @@ namespace sogen
 
         std::error_code ec{};
         const auto target = std::filesystem::read_symlink(*resolved, ec);
+
         if (ec)
         {
             write_linux_syscall_result(c, -LINUX_EINVAL);
@@ -872,6 +1024,7 @@ namespace sogen
 
         const auto target_str = target.string();
         const auto write_len = std::min(bufsiz, target_str.size());
+
         c.emu.write_memory(buf_addr, target_str.data(), write_len);
         write_linux_syscall_result(c, static_cast<int64_t>(write_len));
     }
@@ -883,6 +1036,7 @@ namespace sogen
         const auto count = get_linux_syscall_argument(c.emu, 2);
 
         auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -896,6 +1050,7 @@ namespace sogen
         }
 
         const auto result = posix_read_directory(*fd_entry, count, pack_linux_dirent64);
+
         if (const auto* error = std::get_if<posix_errno>(&result))
         {
             write_linux_syscall_result(c, *error);
@@ -903,6 +1058,7 @@ namespace sogen
         }
 
         const auto& records = std::get<posix_directory_records>(result);
+
         if (!c.emu.try_write_memory(dirp_addr, records.data.data(), records.data.size()))
         {
             write_linux_syscall_result(c, -LINUX_EFAULT);
@@ -918,6 +1074,7 @@ namespace sogen
         const auto fd = static_cast<int>(get_linux_syscall_argument(c.emu, 0));
 
         auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -952,11 +1109,15 @@ namespace sogen
         {
             if (dirfd == LINUX_AT_FDCWD)
             {
-                write_stat_result(c, posix_stat_path(c.emu_ref.file_sys, c.proc.current_working_directory, true), buf_addr);
+                write_stat_result(
+                    c, posix_stat_path(c.emu_ref.file_sys, c.proc.current_working_directory, true), buf_addr
+                );
+
                 return;
             }
 
             fstat_descriptor(c, dirfd, buf_addr);
+
             return;
         }
 
@@ -971,7 +1132,8 @@ namespace sogen
         const auto old_guest = read_string<char>(c.emu, oldpath_addr);
         const auto new_guest = read_string<char>(c.emu, newpath_addr);
 
-        if (is_read_only_guest_path_at(c, LINUX_AT_FDCWD, old_guest) || is_read_only_guest_path_at(c, LINUX_AT_FDCWD, new_guest))
+        if (is_read_only_guest_path_at(c, LINUX_AT_FDCWD, old_guest)
+            || is_read_only_guest_path_at(c, LINUX_AT_FDCWD, new_guest))
         {
             write_linux_syscall_result(c, -LINUX_EACCES);
             return;
@@ -979,6 +1141,7 @@ namespace sogen
 
         int64_t old_resolve_error{};
         auto old_resolved = resolve_guest_path_at(c, LINUX_AT_FDCWD, old_guest, old_resolve_error);
+
         if (!old_resolved.has_value())
         {
             write_linux_syscall_result(c, -old_resolve_error);
@@ -987,6 +1150,7 @@ namespace sogen
 
         int64_t new_resolve_error{};
         auto new_resolved = resolve_guest_path_at(c, LINUX_AT_FDCWD, new_guest, new_resolve_error);
+
         if (!new_resolved.has_value())
         {
             write_linux_syscall_result(c, -new_resolve_error);
@@ -998,6 +1162,7 @@ namespace sogen
 
         std::error_code ec{};
         std::filesystem::rename(old_host, new_host, ec);
+
         if (ec)
         {
             write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -1013,6 +1178,7 @@ namespace sogen
         const auto oldpath_addr = get_linux_syscall_argument(c.emu, 1);
         const auto newdirfd = static_cast<int>(get_linux_syscall_argument(c.emu, 2));
         const auto newpath_addr = get_linux_syscall_argument(c.emu, 3);
+
         (void)get_linux_syscall_argument(c.emu, 4);
 
         const auto old_guest = read_string<char>(c.emu, oldpath_addr);
@@ -1026,6 +1192,7 @@ namespace sogen
 
         int64_t old_resolve_error{};
         auto old_resolved = resolve_guest_path_at(c, olddirfd, old_guest, old_resolve_error);
+
         if (!old_resolved.has_value())
         {
             write_linux_syscall_result(c, -old_resolve_error);
@@ -1034,6 +1201,7 @@ namespace sogen
 
         int64_t new_resolve_error{};
         auto new_resolved = resolve_guest_path_at(c, newdirfd, new_guest, new_resolve_error);
+
         if (!new_resolved.has_value())
         {
             write_linux_syscall_result(c, -new_resolve_error);
@@ -1045,6 +1213,7 @@ namespace sogen
 
         std::error_code ec{};
         std::filesystem::rename(old_host, new_host, ec);
+
         if (ec)
         {
             write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -1059,21 +1228,26 @@ namespace sogen
         const auto path_addr = get_linux_syscall_argument(c.emu, 0);
 
         const auto guest_path = read_string<char>(c.emu, path_addr);
+
         if (is_read_only_guest_path_at(c, LINUX_AT_FDCWD, guest_path))
         {
             write_linux_syscall_result(c, -LINUX_EACCES);
             return;
         }
+
         int64_t resolve_error{};
         auto resolved = resolve_guest_path_at(c, LINUX_AT_FDCWD, guest_path, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
             return;
         }
+
         const auto& host_path = *resolved;
 
         std::error_code ec{};
+
         if (!std::filesystem::remove(host_path, ec))
         {
             write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -1094,6 +1268,7 @@ namespace sogen
 
         int64_t resolve_error{};
         auto resolved = resolve_guest_path_at(c, dirfd, guest_path, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
@@ -1101,6 +1276,7 @@ namespace sogen
         }
 
         const auto& host_path = *resolved;
+
         if (is_read_only_guest_path_at(c, dirfd, guest_path))
         {
             write_linux_syscall_result(c, -LINUX_EACCES);
@@ -1110,6 +1286,7 @@ namespace sogen
         constexpr int LINUX_AT_REMOVEDIR = 0x200;
 
         std::error_code ec{};
+
         if (flags & LINUX_AT_REMOVEDIR)
         {
             if (!std::filesystem::exists(host_path))
@@ -1142,24 +1319,30 @@ namespace sogen
     void sys_mkdir(const linux_syscall_context& c)
     {
         const auto path_addr = get_linux_syscall_argument(c.emu, 0);
+
         // mode is arg 1
 
         const auto guest_path = read_string<char>(c.emu, path_addr);
+
         if (is_read_only_guest_path_at(c, LINUX_AT_FDCWD, guest_path))
         {
             write_linux_syscall_result(c, -LINUX_EACCES);
             return;
         }
+
         int64_t resolve_error{};
         auto resolved = resolve_guest_path_at(c, LINUX_AT_FDCWD, guest_path, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
             return;
         }
+
         const auto& host_path = *resolved;
 
         std::error_code ec{};
+
         if (!std::filesystem::create_directory(host_path, ec))
         {
             if (ec)
@@ -1167,8 +1350,10 @@ namespace sogen
                 write_linux_syscall_result(c, -LINUX_ENOENT);
                 return;
             }
+
             // Directory already exists
             write_linux_syscall_result(c, -LINUX_EEXIST);
+
             return;
         }
 
@@ -1183,6 +1368,7 @@ namespace sogen
         const auto guest_path = read_string<char>(c.emu, path_addr);
         int64_t resolve_error{};
         auto resolved = resolve_guest_path_at(c, dirfd, guest_path, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
@@ -1190,6 +1376,7 @@ namespace sogen
         }
 
         const auto& host_path = *resolved;
+
         if (is_read_only_guest_path_at(c, dirfd, guest_path))
         {
             write_linux_syscall_result(c, -LINUX_EACCES);
@@ -1197,6 +1384,7 @@ namespace sogen
         }
 
         std::error_code ec{};
+
         if (!std::filesystem::create_directory(host_path, ec))
         {
             if (ec)
@@ -1204,7 +1392,9 @@ namespace sogen
                 write_linux_syscall_result(c, -LINUX_ENOENT);
                 return;
             }
+
             write_linux_syscall_result(c, -LINUX_EEXIST);
+
             return;
         }
 
@@ -1216,21 +1406,26 @@ namespace sogen
         const auto path_addr = get_linux_syscall_argument(c.emu, 0);
 
         const auto guest_path = read_string<char>(c.emu, path_addr);
+
         if (is_read_only_guest_path_at(c, LINUX_AT_FDCWD, guest_path))
         {
             write_linux_syscall_result(c, -LINUX_EACCES);
             return;
         }
+
         int64_t resolve_error{};
         auto resolved = resolve_guest_path_at(c, LINUX_AT_FDCWD, guest_path, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
             return;
         }
+
         const auto& host_path = *resolved;
 
         std::error_code ec{};
+
         if (!std::filesystem::remove(host_path, ec))
         {
             write_linux_syscall_result(c, ec ? -LINUX_ENOENT : -LINUX_ENOTEMPTY);
@@ -1249,6 +1444,7 @@ namespace sogen
         const auto linkpath_guest = read_string<char>(c.emu, linkpath_addr);
         int64_t resolve_error{};
         auto resolved_link_guest = resolve_guest_path_name_at(c, LINUX_AT_FDCWD, linkpath_guest, resolve_error);
+
         if (!resolved_link_guest.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
@@ -1260,17 +1456,21 @@ namespace sogen
             write_linux_syscall_result(c, -LINUX_EACCES);
             return;
         }
+
         auto resolved = resolve_guest_path_at(c, LINUX_AT_FDCWD, linkpath_guest, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
             return;
         }
+
         const auto& linkpath_host = *resolved;
         const auto host_target = c.emu_ref.file_sys.translate_symlink_target(target, *resolved_link_guest);
 
         std::error_code ec{};
         std::filesystem::create_symlink(host_target, linkpath_host, ec);
+
         if (ec)
         {
             write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -1290,6 +1490,7 @@ namespace sogen
         const auto linkpath_guest = read_string<char>(c.emu, linkpath_addr);
         int64_t resolve_error{};
         auto resolved_link_guest = resolve_guest_path_name_at(c, newdirfd, linkpath_guest, resolve_error);
+
         if (!resolved_link_guest.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
@@ -1297,6 +1498,7 @@ namespace sogen
         }
 
         auto resolved = resolve_guest_path_at(c, newdirfd, linkpath_guest, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
@@ -1304,15 +1506,18 @@ namespace sogen
         }
 
         const auto& linkpath_host = *resolved;
+
         if (c.emu_ref.file_sys.is_read_only_guest_path(*resolved_link_guest))
         {
             write_linux_syscall_result(c, -LINUX_EACCES);
             return;
         }
+
         const auto host_target = c.emu_ref.file_sys.translate_symlink_target(target, *resolved_link_guest);
 
         std::error_code ec{};
         std::filesystem::create_symlink(host_target, linkpath_host, ec);
+
         if (ec)
         {
             write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -1328,22 +1533,30 @@ namespace sogen
         const auto mode = static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 1));
 
         const auto guest_path = read_string<char>(c.emu, path_addr);
+
         if (is_read_only_guest_path_at(c, LINUX_AT_FDCWD, guest_path))
         {
             write_linux_syscall_result(c, -LINUX_EACCES);
             return;
         }
+
         int64_t resolve_error{};
         auto resolved = resolve_guest_path_at(c, LINUX_AT_FDCWD, guest_path, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
             return;
         }
+
         const auto& host_path = *resolved;
 
         std::error_code ec{};
-        std::filesystem::permissions(host_path, static_cast<std::filesystem::perms>(mode), std::filesystem::perm_options::replace, ec);
+
+        std::filesystem::permissions(
+            host_path, static_cast<std::filesystem::perms>(mode), std::filesystem::perm_options::replace, ec
+        );
+
         if (ec)
         {
             write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -1359,6 +1572,7 @@ namespace sogen
         const auto mode = static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 1));
 
         auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -1379,8 +1593,11 @@ namespace sogen
         }
 
         std::error_code ec{};
-        std::filesystem::permissions(fd_entry->host_path, static_cast<std::filesystem::perms>(mode), std::filesystem::perm_options::replace,
-                                     ec);
+
+        std::filesystem::permissions(
+            fd_entry->host_path, static_cast<std::filesystem::perms>(mode), std::filesystem::perm_options::replace, ec
+        );
+
         if (ec)
         {
             write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -1395,11 +1612,13 @@ namespace sogen
         const auto dirfd = static_cast<int>(get_linux_syscall_argument(c.emu, 0));
         const auto path_addr = get_linux_syscall_argument(c.emu, 1);
         const auto mode = static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 2));
+
         (void)get_linux_syscall_argument(c.emu, 3);
 
         const auto guest_path = read_string<char>(c.emu, path_addr);
         int64_t resolve_error{};
         auto resolved = resolve_guest_path_at(c, dirfd, guest_path, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
@@ -1407,6 +1626,7 @@ namespace sogen
         }
 
         const auto& host_path = *resolved;
+
         if (is_read_only_guest_path_at(c, dirfd, guest_path))
         {
             write_linux_syscall_result(c, -LINUX_EACCES);
@@ -1414,7 +1634,11 @@ namespace sogen
         }
 
         std::error_code ec{};
-        std::filesystem::permissions(host_path, static_cast<std::filesystem::perms>(mode), std::filesystem::perm_options::replace, ec);
+
+        std::filesystem::permissions(
+            host_path, static_cast<std::filesystem::perms>(mode), std::filesystem::perm_options::replace, ec
+        );
+
         if (ec)
         {
             write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -1458,22 +1682,27 @@ namespace sogen
         const auto length = static_cast<int64_t>(get_linux_syscall_argument(c.emu, 1));
 
         const auto guest_path = read_string<char>(c.emu, path_addr);
+
         if (is_read_only_guest_path_at(c, LINUX_AT_FDCWD, guest_path))
         {
             write_linux_syscall_result(c, -LINUX_EACCES);
             return;
         }
+
         int64_t resolve_error{};
         auto resolved = resolve_guest_path_at(c, LINUX_AT_FDCWD, guest_path, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
             return;
         }
+
         const auto& host_path = *resolved;
 
         std::error_code ec{};
         std::filesystem::resize_file(host_path, static_cast<uintmax_t>(length), ec);
+
         if (ec)
         {
             write_linux_syscall_result(c, -LINUX_ENOENT);
@@ -1489,6 +1718,7 @@ namespace sogen
         const auto length = static_cast<int64_t>(get_linux_syscall_argument(c.emu, 1));
 
         auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry || !fd_entry->handle)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -1509,6 +1739,7 @@ namespace sogen
 
         std::error_code ec{};
         std::filesystem::resize_file(fd_entry->host_path, static_cast<uintmax_t>(length), ec);
+
         if (ec)
         {
             write_linux_syscall_result(c, -LINUX_EINVAL);
@@ -1526,6 +1757,7 @@ namespace sogen
         const auto offset = static_cast<int64_t>(get_linux_syscall_argument(c.emu, 3));
 
         auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -1551,10 +1783,12 @@ namespace sogen
         }
 
         const auto saved_pos = ftell(fd_entry->handle);
+
         fseek(fd_entry->handle, static_cast<long>(offset), SEEK_SET); // NOLINT(google-runtime-int)
 
         std::vector<uint8_t> buffer(count);
         c.emu.read_memory(buf_addr, buffer.data(), count);
+
         const auto bytes_written = fwrite(buffer.data(), 1, count, fd_entry->handle);
 
         fseek(fd_entry->handle, saved_pos, SEEK_SET);
@@ -1569,6 +1803,7 @@ namespace sogen
         const auto iovcnt = static_cast<int>(get_linux_syscall_argument(c.emu, 2));
 
         const auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -1581,15 +1816,21 @@ namespace sogen
             return;
         }
 
-        write_linux_syscall_result(c, transfer_io_vector(c, iov_addr, iovcnt, [&c, fd](const uint64_t base, const uint64_t length) {
-                                       return posix_read(io_context(c), fd, base, length);
-                                   }));
+        write_linux_syscall_result(
+            c, transfer_io_vector(c, iov_addr, iovcnt, [&c, fd](const uint64_t base, const uint64_t length) {
+                return posix_read(io_context(c), fd, base, length);
+            })
+        );
     }
 
     void sys_faccessat(const linux_syscall_context& c)
     {
-        access_at(c, static_cast<int>(get_linux_syscall_argument(c.emu, 0)), get_linux_syscall_argument(c.emu, 1),
-                  get_linux_syscall_argument(c.emu, 2));
+        access_at(
+            c,
+            static_cast<int>(get_linux_syscall_argument(c.emu, 0)),
+            get_linux_syscall_argument(c.emu, 1),
+            get_linux_syscall_argument(c.emu, 2)
+        );
     }
 
     void sys_statfs(const linux_syscall_context& c)
@@ -1600,11 +1841,13 @@ namespace sogen
         const auto guest_path = read_string<char>(c.emu, path_addr);
         int64_t resolve_error{};
         auto resolved = resolve_guest_path_at(c, LINUX_AT_FDCWD, guest_path, resolve_error);
+
         if (!resolved.has_value())
         {
             write_linux_syscall_result(c, -resolve_error);
             return;
         }
+
         const auto& host_path = *resolved;
 
         if (!std::filesystem::exists(host_path))
@@ -1634,6 +1877,7 @@ namespace sogen
         };
 
 #pragma pack(pop)
+
         // NOLINTEND(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
 
         linux_statfs sfs{};
@@ -1682,6 +1926,7 @@ namespace sogen
         };
 
 #pragma pack(pop)
+
         // NOLINTEND(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
 
         linux_statfs sfs{};
@@ -1737,9 +1982,11 @@ namespace sogen
             case posix_file_ioctl::clear_close_on_exec:
             case posix_file_ioctl::set_nonblocking:
                 return true;
+
             case posix_file_ioctl::set_async:
-                return file.type == fd_type::pipe_read || file.type == fd_type::pipe_write || file.type == fd_type::socket ||
-                       file.is_standard_stream();
+                return file.type == fd_type::pipe_read || file.type == fd_type::pipe_write
+                    || file.type == fd_type::socket || file.is_standard_stream();
+
             case posix_file_ioctl::read_queued_bytes:
                 return posix_has_file_ioctls(file);
             }
@@ -1763,6 +2010,7 @@ namespace sogen
         constexpr uint64_t FIONREAD = 0x541B;
 
         auto* fd_entry = c.proc.fds.get(fd);
+
         if (!fd_entry)
         {
             write_linux_syscall_result(c, -LINUX_EBADF);
@@ -1770,15 +2018,18 @@ namespace sogen
         }
 
         const auto file_request = file_ioctl(request);
+
         if (file_request && takes_file_ioctl(*fd_entry, *file_request))
         {
             const auto result = posix_ioctl(io_context(c), fd, *file_request, get_linux_syscall_argument(c.emu, 2));
+
             if (*file_request == posix_file_ioctl::set_nonblocking && std::holds_alternative<uint64_t>(result))
             {
                 linux_socket_apply_fd_flags(fd, *fd_entry);
             }
 
             write_linux_syscall_result(c, result);
+
             return;
         }
 
@@ -1795,6 +2046,7 @@ namespace sogen
 
         case TIOCGWINSZ: {
             const auto arg_addr = get_linux_syscall_argument(c.emu, 2);
+
 #pragma pack(push, 1)
 
             struct winsize
@@ -1806,6 +2058,7 @@ namespace sogen
             };
 
 #pragma pack(pop)
+
             winsize ws{};
             ws.ws_row = 25;
             ws.ws_col = 80;
@@ -1821,6 +2074,7 @@ namespace sogen
         case FIONREAD: {
             const auto arg_addr = get_linux_syscall_argument(c.emu, 2);
             int32_t count = 0;
+
             c.emu.write_memory(arg_addr, &count, sizeof(count));
             write_linux_syscall_result(c, 0);
             break;

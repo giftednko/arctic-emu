@@ -25,45 +25,77 @@ namespace sogen
         {
             constexpr uint64_t printed_sites = 20;
 
-            log.force_print(color::cyan, "--- memory watch summary (events in full per accessing instruction: %" PRIu64 ") ---\n",
-                            event.event_limit);
+            log.force_print(
+                color::cyan,
+                "--- memory watch summary (events in full per accessing instruction: %" PRIu64 ") ---\n",
+                event.event_limit
+            );
 
             for (const auto& range : event.ranges)
             {
-                log.force_print(color::cyan,
-                                "  %s [0x%" PRIx64 "-0x%" PRIx64 "]: %" PRIu64 " reads (%" PRIu64 " in full, %" PRIu64 " omitted), %" PRIu64
-                                " writes (%" PRIu64 " in full, %" PRIu64 " omitted)\n",
-                                range.range_name.c_str(), range.base, range.base + range.size - 1, range.reads, range.reported_reads,
-                                range.omitted_reads, range.writes, range.reported_writes, range.omitted_writes);
+                log.force_print(
+                    color::cyan,
+                    "  %s [0x%" PRIx64 "-0x%" PRIx64 "]: %" PRIu64 " reads (%" PRIu64 " in full, %" PRIu64
+                    " omitted), %" PRIu64 " writes (%" PRIu64 " in full, %" PRIu64 " omitted)\n",
+                    range.range_name.c_str(),
+                    range.base,
+                    range.base + range.size - 1,
+                    range.reads,
+                    range.reported_reads,
+                    range.omitted_reads,
+                    range.writes,
+                    range.reported_writes,
+                    range.omitted_writes
+                );
 
                 if (range.pages_capped)
                 {
-                    log.force_print(color::yellow, "    the page limit was reached: the counts above are exact, the page column is not\n");
+                    log.force_print(
+                        color::yellow,
+                        "    the page limit was reached: the counts above are exact, the page column is not\n"
+                    );
                 }
 
                 if (range.untracked_read_events > 0 || range.untracked_write_events > 0)
                 {
-                    log.force_print(color::yellow,
-                                    "    beyond the site limit: %" PRIu64 " reads and %" PRIu64
-                                    " writes are counted above but have no site line\n",
-                                    range.untracked_read_events, range.untracked_write_events);
+                    log.force_print(
+                        color::yellow,
+                        "    beyond the site limit: %" PRIu64 " reads and %" PRIu64
+                        " writes are counted above but have no site line\n",
+                        range.untracked_read_events,
+                        range.untracked_write_events
+                    );
                 }
 
                 uint64_t printed = 0;
+
                 for (const auto& site : range.sites)
                 {
                     if (printed >= printed_sites)
                     {
-                        log.force_print(color::cyan, "    ... and %" PRIu64 " more sites, all of them in the report file\n",
-                                        static_cast<uint64_t>(range.sites.size()) - printed_sites);
+                        log.force_print(
+                            color::cyan,
+                            "    ... and %" PRIu64 " more sites, all of them in the report file\n",
+                            static_cast<uint64_t>(range.sites.size()) - printed_sites
+                        );
+
                         break;
                     }
 
                     ++printed;
-                    log.force_print(color::cyan,
-                                    "    %-5s via 0x%" PRIx64 " (%s): %" PRIu64 " times, 0x%" PRIx64 "-0x%" PRIx64 ", %" PRIu64 " pages\n",
-                                    site.write ? "write" : "read", site.rip, site.rip_module.c_str(), site.count, site.min_address,
-                                    site.max_address, site.distinct_pages);
+
+                    log.force_print(
+                        color::cyan,
+                        "    %-5s via 0x%" PRIx64 " (%s): %" PRIu64 " times, 0x%" PRIx64 "-0x%" PRIx64 ", %" PRIu64
+                        " pages\n",
+                        site.write ? "write" : "read",
+                        site.rip,
+                        site.rip_module.c_str(),
+                        site.count,
+                        site.min_address,
+                        site.max_address,
+                        site.distinct_pages
+                    );
                 }
             }
         }
@@ -101,10 +133,21 @@ namespace sogen
             }
 
             std::array<char, 0x200> buffer{};
+
             const auto size = std::snprintf(
-                buffer.data(), buffer.size(),
-                "Executing syscall: %s (0x%X) at 0x%" PRIx64 " via 0x%" PRIx64 " (%s) (tid: %" PRIu32 ", vCPU: %" PRIu32 ")\n",
-                line.syscall_name.data(), line.syscall_id, line.rip, line.caller_rip, line.caller_module.data(), line.thread_id, line.vcpu);
+                buffer.data(),
+                buffer.size(),
+                "Executing syscall: %s (0x%X) at 0x%" PRIx64 " via 0x%" PRIx64 " (%s) (tid: %" PRIu32 ", vCPU: %" PRIu32
+                ")\n",
+                line.syscall_name.data(),
+                line.syscall_id,
+                line.rip,
+                line.caller_rip,
+                line.caller_module.data(),
+                line.thread_id,
+                line.vcpu
+            );
+
             out.append(buffer.data(), std::min(static_cast<size_t>(std::max(size, 0)), buffer.size() - 1));
         }
 
@@ -132,23 +175,26 @@ namespace sogen
             // The guest's output goes to stdout directly, so the lines the logger queued before it are flushed first.
             void report_silent(const analysis_event& event) const
             {
-                std::visit(make_overloaded(
-                               [&](const run_finished_event&) {
-                                   this->log_.flush();
-                                   fflush(stdout); //
-                               },
-                               [&](const stdout_chunk_event& e) {
-                                   this->log_.flush();
-                                   (void)fwrite(e.data.data(), 1, e.data.size(), stdout); //
-                                   fflush(stdout);
-                               },
-                               [&](const watch_summary_event& e) {
-                                   print_watch_summary(this->log_, e); //
-                               },
-                               [&](const auto&) {
-                                   // Ignore all other events in silent mode.
-                               }),
-                           event);
+                std::visit(
+                    make_overloaded(
+                        [&](const run_finished_event&) {
+                            this->log_.flush();
+                            fflush(stdout); //
+                        },
+                        [&](const stdout_chunk_event& e) {
+                            this->log_.flush();
+                            (void)fwrite(e.data.data(), 1, e.data.size(), stdout); //
+                            fflush(stdout);
+                        },
+                        [&](const watch_summary_event& e) {
+                            print_watch_summary(this->log_, e); //
+                        },
+                        [&](const auto&) {
+                            // Ignore all other events in silent mode.
+                        }
+                    ),
+                    event
+                );
             }
 
             std::string make_call_prefix(const uint64_t call_count) const
@@ -161,8 +207,11 @@ namespace sogen
                 return "[" + std::to_string(call_count) + "] ";
             }
 
-            static std::string format_symbol_location(const std::optional<std::string>& function, const std::string& module,
-                                                      const std::optional<uint64_t> raw_address = std::nullopt)
+            static std::string format_symbol_location(
+                const std::optional<std::string>& function,
+                const std::string& module,
+                const std::optional<uint64_t> raw_address = std::nullopt
+            )
             {
                 if (!function || function->empty())
                 {
@@ -175,10 +224,12 @@ namespace sogen
                 }
 
                 std::string formatted = *function + " (" + module + ")";
+
                 if (raw_address)
                 {
                     formatted += " (0x" + utils::string::to_hex_number(*raw_address) + ")";
                 }
+
                 return formatted;
             }
 
@@ -186,20 +237,37 @@ namespace sogen
             {
                 using namespace symbols; // NOLINT(google-build-using-namespace)
 
-                auto log = [this](color level, const char* format, auto... args) { this->log_.print(level, format, args...); };
+                auto log = [this](color level, const char* format, auto... args) {
+                    this->log_.print(level, format, args...);
+                };
+
                 std::visit(
                     make_overloaded(
                         [&](const map_load_event& e) {
                             switch (e.status)
                             {
                             case map_load_status::started:
-                                log(color::cyan, "Loading MSVC MAP symbols for %s from %s\n", e.module.c_str(), e.path.string().c_str());
+                                log(color::cyan,
+                                    "Loading MSVC MAP symbols for %s from %s\n",
+                                    e.module.c_str(),
+                                    e.path.string().c_str());
+
                                 break;
+
                             case map_load_status::loaded:
-                                log(color::cyan, "Loaded MSVC MAP symbols for %s from %s\n", e.module.c_str(), e.path.string().c_str());
+                                log(color::cyan,
+                                    "Loaded MSVC MAP symbols for %s from %s\n",
+                                    e.module.c_str(),
+                                    e.path.string().c_str());
+
                                 break;
+
                             case map_load_status::failed:
-                                log(color::yellow, "Failed to load MAP symbols for %s: %s\n", e.module.c_str(), e.error.c_str());
+                                log(color::yellow,
+                                    "Failed to load MAP symbols for %s: %s\n",
+                                    e.module.c_str(),
+                                    e.error.c_str());
+
                                 break;
                             }
                         },
@@ -208,29 +276,50 @@ namespace sogen
                             {
                             case pdb_lookup_result::candidate_validation_failed: {
                                 const auto& name = e.module;
-                                log(color::yellow, "Failed to validate sibling PDB for %s at %s: %s\n", name.c_str(),
-                                    e.path.string().c_str(), e.error.c_str());
+
+                                log(color::yellow,
+                                    "Failed to validate sibling PDB for %s at %s: %s\n",
+                                    name.c_str(),
+                                    e.path.string().c_str(),
+                                    e.error.c_str());
+
                                 break;
                             }
+
                             case pdb_lookup_result::not_found: {
                                 const auto& name = e.module;
-                                log(color::yellow, "No usable PDB found for %s in symbol caches or symbol servers\n", name.c_str());
+
+                                log(color::yellow,
+                                    "No usable PDB found for %s in symbol caches or symbol servers\n",
+                                    name.c_str());
+
                                 break;
                             }
+
                             case pdb_lookup_result::no_reference: {
                                 const auto& name = e.module;
-                                log(color::cyan, "Skipping automatic PDB lookup for %s: no RSDS reference\n", name.c_str());
+
+                                log(color::cyan,
+                                    "Skipping automatic PDB lookup for %s: no RSDS reference\n",
+                                    name.c_str());
+
                                 break;
                             }
+
                             case pdb_lookup_result::no_candidates:
                                 log(color::cyan, "No PDB candidates for %s\n", e.module.c_str());
                                 break;
+
                             case pdb_lookup_result::found:
                                 break;
+
                             case pdb_lookup_result::invalid_filename: {
                                 const auto& name = e.module;
-                                log(color::yellow, "Skipping symbol server lookup for %s: invalid PDB filename in debug signature\n",
+
+                                log(color::yellow,
+                                    "Skipping symbol server lookup for %s: invalid PDB filename in debug signature\n",
                                     name.c_str());
+
                                 break;
                             }
                             }
@@ -240,39 +329,69 @@ namespace sogen
                             {
                             case pdb_load_status::started: {
                                 const char* source = "PDB";
+
                                 switch (e.origin)
                                 {
                                 case pdb_origin::explicit_path:
                                     source = "disk explicit PDB";
                                     break;
+
                                 case pdb_origin::sibling_path:
                                     source = "disk sibling PDB";
                                     break;
+
                                 case pdb_origin::cache:
                                     source = "disk symbol cache";
                                     break;
+
                                 case pdb_origin::symbol_store:
                                     source = "disk symbol store";
                                     break;
+
                                 case pdb_origin::download:
                                     source = "downloaded PDB";
                                     break;
                                 }
-                                log(color::cyan, "Loading PDB symbols for %s from %s: %s\n", e.module.c_str(), source,
+
+                                log(color::cyan,
+                                    "Loading PDB symbols for %s from %s: %s\n",
+                                    e.module.c_str(),
+                                    source,
                                     e.path.string().c_str());
+
                                 break;
                             }
+
                             case pdb_load_status::loaded:
-                                log(color::cyan, "Loaded PDB symbols for %s from %s\n", e.module.c_str(), e.path.string().c_str());
+                                log(color::cyan,
+                                    "Loaded PDB symbols for %s from %s\n",
+                                    e.module.c_str(),
+                                    e.path.string().c_str());
+
                                 break;
+
                             case pdb_load_status::parse_failed:
-                                log(color::yellow, "Failed to parse PDB %s: %s\n", e.path.string().c_str(), e.error.c_str());
+                                log(color::yellow,
+                                    "Failed to parse PDB %s: %s\n",
+                                    e.path.string().c_str(),
+                                    e.error.c_str());
+
                                 break;
+
                             case pdb_load_status::mismatch:
-                                log(color::cyan, "Skipping PDB %s for %s: signature mismatch\n", e.path.string().c_str(), e.module.c_str());
+                                log(color::cyan,
+                                    "Skipping PDB %s for %s: signature mismatch\n",
+                                    e.path.string().c_str(),
+                                    e.module.c_str());
+
                                 break;
+
                             case pdb_load_status::source_failed:
-                                log(color::yellow, "Failed to load PDB symbols for %s: %s\n", e.module.c_str(), e.error.c_str());
+                                log(color::yellow,
+                                    "Failed to load PDB symbols for %s: %s\n",
+                                    e.module.c_str(),
+                                    e.error.c_str());
+
                                 break;
                             }
                         },
@@ -280,7 +399,11 @@ namespace sogen
                             const auto& name = e.module;
                             const auto file = e.path.string();
                             const auto& reason = e.error;
-                            log(color::yellow, "Failed to validate cached PDB for %s at %s: %s\n", name.c_str(), file.c_str(),
+
+                            log(color::yellow,
+                                "Failed to validate cached PDB for %s at %s: %s\n",
+                                name.c_str(),
+                                file.c_str(),
                                 reason.c_str());
                         },
                         [&](const cache_maintenance_event& e) {
@@ -291,18 +414,30 @@ namespace sogen
                                 log(color::yellow, "PDB cache cleanup encountered an error: %s\n", reason.c_str());
                                 break;
                             }
+
                             case cache_status::removing: {
                                 const auto& name = e.module;
                                 const auto file = e.path.string();
-                                log(color::yellow, "Removing unusable cached PDB for %s: %s\n", name.c_str(), file.c_str());
+
+                                log(color::yellow,
+                                    "Removing unusable cached PDB for %s: %s\n",
+                                    name.c_str(),
+                                    file.c_str());
+
                                 break;
                             }
+
                             case cache_status::removal_failed: {
                                 const auto& name = e.module;
                                 const auto file = e.path.string();
                                 const auto& reason = e.error;
-                                log(color::yellow, "Failed to remove unusable cached PDB for %s at %s: %s\n", name.c_str(), file.c_str(),
+
+                                log(color::yellow,
+                                    "Failed to remove unusable cached PDB for %s at %s: %s\n",
+                                    name.c_str(),
+                                    file.c_str(),
                                     reason.c_str());
+
                                 break;
                             }
                             }
@@ -313,21 +448,36 @@ namespace sogen
                             case download_status::started: {
                                 const auto& name = e.module;
                                 const auto& host = e.server;
-                                log(color::cyan, "Downloading PDB symbols for %s from %s\n", name.c_str(), host.c_str());
+
+                                log(
+                                    color::cyan, "Downloading PDB symbols for %s from %s\n", name.c_str(), host.c_str()
+                                );
+
                                 break;
                             }
+
                             case download_status::not_found: {
                                 const auto& name = e.module;
                                 const auto& host = e.server;
-                                log(color::cyan, "PDB symbols for %s were not found on %s\n", name.c_str(), host.c_str());
+
+                                log(
+                                    color::cyan, "PDB symbols for %s were not found on %s\n", name.c_str(), host.c_str()
+                                );
+
                                 break;
                             }
+
                             case download_status::failed: {
                                 const auto& name = e.module;
                                 const auto& host = e.server;
                                 const auto& reason = e.error;
-                                log(color::yellow, "Failed to download PDB symbols for %s from %s: %s\n", name.c_str(), host.c_str(),
+
+                                log(color::yellow,
+                                    "Failed to download PDB symbols for %s from %s: %s\n",
+                                    name.c_str(),
+                                    host.c_str(),
                                     reason.c_str());
+
                                 break;
                             }
                             }
@@ -338,52 +488,88 @@ namespace sogen
                             case artifact_error::mismatch: {
                                 const auto& name = e.module;
                                 const auto& host = e.server;
-                                log(color::yellow, "Downloaded PDB for %s from %s did not match expected GUID and age\n", name.c_str(),
+
+                                log(color::yellow,
+                                    "Downloaded PDB for %s from %s did not match expected GUID and age\n",
+                                    name.c_str(),
                                     host.c_str());
+
                                 break;
                             }
+
                             case artifact_error::invalid: {
                                 const auto& name = e.module;
                                 const auto& host = e.server;
                                 const auto& reason = e.error;
-                                log(color::yellow, "Downloaded symbol artifact for %s from %s was not a usable PDB: %s\n", name.c_str(),
-                                    host.c_str(), reason.c_str());
+
+                                log(color::yellow,
+                                    "Downloaded symbol artifact for %s from %s was not a usable PDB: %s\n",
+                                    name.c_str(),
+                                    host.c_str(),
+                                    reason.c_str());
+
                                 break;
                             }
+
                             case artifact_error::cache_failed: {
                                 const auto& name = e.module;
                                 const auto& host = e.server;
                                 const auto& reason = e.error;
-                                log(color::yellow, "Failed to cache downloaded PDB for %s from %s: %s\n", name.c_str(), host.c_str(),
+
+                                log(color::yellow,
+                                    "Failed to cache downloaded PDB for %s from %s: %s\n",
+                                    name.c_str(),
+                                    host.c_str(),
                                     reason.c_str());
+
                                 break;
                             }
+
                             case artifact_error::create_file_failed: {
                                 const auto& name = e.module;
                                 const auto& reason = e.error;
-                                log(color::yellow, "Failed to create a PDB download file for %s: %s\n", name.c_str(), reason.c_str());
+
+                                log(color::yellow,
+                                    "Failed to create a PDB download file for %s: %s\n",
+                                    name.c_str(),
+                                    reason.c_str());
+
                                 break;
                             }
+
                             case artifact_error::decompression_failed: {
                                 const auto& name = e.module;
                                 const auto& host = e.server;
                                 const auto& reason = e.error;
+
                                 log(color::yellow,
-                                    "Failed to decompress PDB for %s from %s, falling back to the uncompressed artifact: %s\n",
-                                    name.c_str(), host.c_str(), reason.c_str());
+                                    "Failed to decompress PDB for %s from %s, falling back to the uncompressed "
+                                    "artifact: %s\n",
+                                    name.c_str(),
+                                    host.c_str(),
+                                    reason.c_str());
+
                                 break;
                             }
+
                             case artifact_error::store_validation_failed: {
                                 const auto& name = e.module;
                                 const auto& host = e.server;
                                 const auto& reason = e.error;
-                                log(color::yellow, "Failed to validate PDB for %s in symbol store %s: %s\n", name.c_str(), host.c_str(),
+
+                                log(color::yellow,
+                                    "Failed to validate PDB for %s in symbol store %s: %s\n",
+                                    name.c_str(),
+                                    host.c_str(),
                                     reason.c_str());
+
                                 break;
                             }
                             }
-                        }),
-                    event);
+                        }
+                    ),
+                    event
+                );
             }
 
             void report_regular(const analysis_event& event)
@@ -396,8 +582,11 @@ namespace sogen
                         [&](const run_finished_event& e) {
                             if (e.exit_status.has_value())
                             {
-                                this->log_.print(e.success ? color::green : color::red, "Emulation terminated with status: %X\n",
-                                                 *e.exit_status);
+                                this->log_.print(
+                                    e.success ? color::green : color::red,
+                                    "Emulation terminated with status: %X\n",
+                                    *e.exit_status
+                                );
                             }
                         },
                         [&](const run_failed_event& e) {
@@ -405,51 +594,95 @@ namespace sogen
                         },
                         [&](const instruction_summary_event& e) {
                             this->log_.print(color::white, "Instruction summary:\n");
+
                             for (const auto& entry : e.entries)
                             {
-                                this->log_.print(color::white, "%s: %" PRIu64 "\n", entry.mnemonic.c_str(), entry.count);
+                                this->log_.print(
+                                    color::white, "%s: %" PRIu64 "\n", entry.mnemonic.c_str(), entry.count
+                                );
                             }
                         },
                         [&](const buffered_stdout_event& e) {
                             if (this->settings_.buffer_stdout && !e.data.empty())
                             {
-                                this->log_.info("%.*s%s", static_cast<int>(e.data.size()), e.data.data(),
-                                                e.data.ends_with("\n") ? "" : "\n");
+                                this->log_.info(
+                                    "%.*s%s",
+                                    static_cast<int>(e.data.size()),
+                                    e.data.data(),
+                                    e.data.ends_with("\n") ? "" : "\n"
+                                );
                             }
                         },
                         [&](const stdout_chunk_event& e) {
                             if (!this->settings_.buffer_stdout)
                             {
-                                this->log_.info("%.*s%s", static_cast<int>(e.data.size()), e.data.data(),
-                                                e.data.ends_with("\n") ? "" : "\n");
+                                this->log_.info(
+                                    "%.*s%s",
+                                    static_cast<int>(e.data.size()),
+                                    e.data.data(),
+                                    e.data.ends_with("\n") ? "" : "\n"
+                                );
                             }
                         },
                         [&](const suspicious_activity_event& e) {
-                            const auto addition = e.decoded_instruction.empty() ? std::string{} : " ("s + e.decoded_instruction + ")";
-                            this->log_.print(color::pink, "Suspicious: %s%s at 0x%" PRIx64 " via 0x%" PRIx64 " (%s)\n", e.details.c_str(),
-                                             addition.c_str(), e.execution.rip, e.execution.previous_ip.value_or(0),
-                                             e.execution.previous_ip_module.value_or("<N/A>").c_str());
+                            const auto addition = e.decoded_instruction.empty() ? std::string{}
+                                                                                : " ("s + e.decoded_instruction + ")";
+
+                            this->log_.print(
+                                color::pink,
+                                "Suspicious: %s%s at 0x%" PRIx64 " via 0x%" PRIx64 " (%s)\n",
+                                e.details.c_str(),
+                                addition.c_str(),
+                                e.execution.rip,
+                                e.execution.previous_ip.value_or(0),
+                                e.execution.previous_ip_module.value_or("<N/A>").c_str()
+                            );
                         },
-                        [&](const debug_string_event& e) { this->log_.info("--> Debug string: %s\n", e.details.c_str()); },
-                        [&](const generic_activity_event& e) { this->log_.print(color::dark_gray, "%s\n", e.details.c_str()); },
+                        [&](const debug_string_event& e) {
+                            this->log_.info("--> Debug string: %s\n", e.details.c_str());
+                        },
+                        [&](const generic_activity_event& e) {
+                            this->log_.print(color::dark_gray, "%s\n", e.details.c_str());
+                        },
                         [&](const generic_access_event& e) {
                             this->log_.print(color::dark_gray, "--> %s: %s\n", e.type.c_str(), e.name.c_str());
                         },
                         [&](const memory_allocate_event& e) {
-                            this->log_.print(e.permissions.find('x') != std::string::npos ? color::gray : color::dark_gray,
-                                             "--> %s 0x%" PRIx64 " - 0x%" PRIx64 " (%s)\n", e.commit ? "Committed" : "Allocating",
-                                             e.address, e.address + e.length, e.permissions.c_str());
+                            this->log_.print(
+                                e.permissions.find('x') != std::string::npos ? color::gray : color::dark_gray,
+                                "--> %s 0x%" PRIx64 " - 0x%" PRIx64 " (%s)\n",
+                                e.commit ? "Committed" : "Allocating",
+                                e.address,
+                                e.address + e.length,
+                                e.permissions.c_str()
+                            );
                         },
                         [&](const memory_protect_event& e) {
-                            this->log_.print(color::dark_gray, "--> Changing protection at 0x%" PRIx64 "-0x%" PRIx64 " to %s\n", e.address,
-                                             e.address + e.length, e.permissions.c_str());
+                            this->log_.print(
+                                color::dark_gray,
+                                "--> Changing protection at 0x%" PRIx64 "-0x%" PRIx64 " to %s\n",
+                                e.address,
+                                e.address + e.length,
+                                e.permissions.c_str()
+                            );
                         },
                         [&](const memory_violation_event& e) {
-                            const auto* label = e.violation_type == "protection" ? "Protection violation" : "Mapping violation";
-                            const auto fault_location =
-                                format_symbol_location(e.execution.rip_function, e.execution.rip_module, e.execution.rip);
-                            this->log_.print(color::gray, "%s: 0x%" PRIx64 " (%" PRIx64 ") - %s at %s\n", label, e.address, e.size,
-                                             e.operation.c_str(), fault_location.c_str());
+                            const auto* label = e.violation_type == "protection" ? "Protection violation"
+                                                                                 : "Mapping violation";
+
+                            const auto fault_location = format_symbol_location(
+                                e.execution.rip_function, e.execution.rip_module, e.execution.rip
+                            );
+
+                            this->log_.print(
+                                color::gray,
+                                "%s: 0x%" PRIx64 " (%" PRIx64 ") - %s at %s\n",
+                                label,
+                                e.address,
+                                e.size,
+                                e.operation.c_str(),
+                                fault_location.c_str()
+                            );
                         },
                         [&](const io_control_event& e) {
                             this->log_.print(color::dark_gray, "--> %s: 0x%X\n", e.device_name.c_str(), e.code);
@@ -459,59 +692,107 @@ namespace sogen
                         },
                         [&](const thread_create_event& e) {
                             std::string flags{};
+
                             for (const auto& flag : e.flags)
                             {
                                 flags += ", ";
                                 flags += flag;
                             }
 
-                            this->log_.print(color::gray, "Thread created: tid %u, start address 0x%" PRIx64 " (param 0x%" PRIx64 ")%s\n",
-                                             e.created_thread_id, e.start_address, e.argument, flags.c_str());
+                            this->log_.print(
+                                color::gray,
+                                "Thread created: tid %u, start address 0x%" PRIx64 " (param 0x%" PRIx64 ")%s\n",
+                                e.created_thread_id,
+                                e.start_address,
+                                e.argument,
+                                flags.c_str()
+                            );
                         },
                         [&](const thread_terminated_event& e) {
                             this->log_.print(color::gray, "Thread terminated: tid %u\n", e.terminated_thread_id);
                         },
                         [&](const thread_set_name_event& e) {
-                            this->log_.print(color::blue, "Setting thread (%u) name: %s\n", e.renamed_thread_id, e.name.c_str());
+                            this->log_.print(
+                                color::blue, "Setting thread (%u) name: %s\n", e.renamed_thread_id, e.name.c_str()
+                            );
                         },
                         [&](const thread_switch_event&) {
-                            // this->log_.print(color::dark_gray, "Performing thread switch: %X -> %X\n", e.previous_thread_id,
+                            // this->log_.print(color::dark_gray, "Performing thread switch: %X -> %X\n",
+                            // e.previous_thread_id,
                             //                  e.next_thread_id);
                         },
-                        [&](const module_load_event& e) { this->log_.log("Mapped %s at 0x%" PRIx64 "\n", e.path.c_str(), e.image_base); },
+                        [&](const module_load_event& e) {
+                            this->log_.log("Mapped %s at 0x%" PRIx64 "\n", e.path.c_str(), e.image_base);
+                        },
                         [&](const module_unload_event& e) {
                             this->log_.log("Unmapping %s (0x%" PRIx64 ")\n", e.path.c_str(), e.image_base);
                         },
                         [&](const import_read_event& e) {
-                            this->log_.print(color::green, "Import read access: %s (%s) at 0x%" PRIx64 " (%s)\n", e.import_name.c_str(),
-                                             e.import_module.c_str(), e.execution.rip, e.execution.rip_module.c_str());
+                            this->log_.print(
+                                color::green,
+                                "Import read access: %s (%s) at 0x%" PRIx64 " (%s)\n",
+                                e.import_name.c_str(),
+                                e.import_module.c_str(),
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const import_write_event& e) {
-                            this->log_.print(color::blue,
-                                             "Import write access: %zd bytes with value 0x%" PRIX64 " to %s (%s) at 0x%" PRIx64 " (%s)\n",
-                                             e.size, e.value, e.import_name.c_str(), e.import_module.c_str(), e.execution.rip,
-                                             e.execution.rip_module.c_str());
+                            this->log_.print(
+                                color::blue,
+                                "Import write access: %zd bytes with value 0x%" PRIX64 " to %s (%s) at 0x%" PRIx64
+                                " (%s)\n",
+                                e.size,
+                                e.value,
+                                e.import_name.c_str(),
+                                e.import_module.c_str(),
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const object_access_event& e) {
-                            this->log_.print(e.main_access ? color::green : color::dark_gray,
-                                             "Object access: %s - 0x%" PRIx64 " 0x%" PRIx64 " (%s) at 0x%" PRIx64 " (%s)\n",
-                                             e.type_name.c_str(), e.offset, e.size, e.member_name.value_or("<N/A>").c_str(),
-                                             e.execution.rip, e.execution.rip_module.c_str());
+                            this->log_.print(
+                                e.main_access ? color::green : color::dark_gray,
+                                "Object access: %s - 0x%" PRIx64 " 0x%" PRIx64 " (%s) at 0x%" PRIx64 " (%s)\n",
+                                e.type_name.c_str(),
+                                e.offset,
+                                e.size,
+                                e.member_name.value_or("<N/A>").c_str(),
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const environment_access_event& e) {
-                            this->log_.print(e.main_access ? color::green : color::dark_gray,
-                                             "Environment access: 0x%" PRIx64 " (0x%zX) at 0x%" PRIx64 " (%s)\n", e.offset,
-                                             static_cast<size_t>(e.size), e.execution.rip, e.execution.rip_module.c_str());
+                            this->log_.print(
+                                e.main_access ? color::green : color::dark_gray,
+                                "Environment access: 0x%" PRIx64 " (0x%zX) at 0x%" PRIx64 " (%s)\n",
+                                e.offset,
+                                static_cast<size_t>(e.size),
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const function_execution_event& e) {
                             const auto prefix = this->make_call_prefix(e.call_count);
-                            const auto current_function =
-                                format_symbol_location(std::optional{e.function_name}, e.execution.rip_module, e.execution.rip);
-                            const auto parent_function =
-                                format_symbol_location(e.execution.previous_ip_function, e.execution.previous_ip_module.value_or("<N/A>"),
-                                                       e.execution.previous_ip);
-                            this->log_.print(e.interesting ? color::yellow : color::dark_gray, "%sExecuting function: %s via %s\n",
-                                             prefix.c_str(), current_function.c_str(), parent_function.c_str());
+
+                            const auto current_function = format_symbol_location(
+                                std::optional{e.function_name}, e.execution.rip_module, e.execution.rip
+                            );
+
+                            const auto parent_function = format_symbol_location(
+                                e.execution.previous_ip_function,
+                                e.execution.previous_ip_module.value_or("<N/A>"),
+                                e.execution.previous_ip
+                            );
+
+                            this->log_.print(
+                                e.interesting ? color::yellow : color::dark_gray,
+                                "%sExecuting function: %s via %s\n",
+                                prefix.c_str(),
+                                current_function.c_str(),
+                                parent_function.c_str()
+                            );
+
                             for (const auto& detail : e.details)
                             {
                                 if (detail.label.empty())
@@ -520,116 +801,220 @@ namespace sogen
                                 }
                                 else
                                 {
-                                    this->log_.print(color::dark_gray, "--> %s: %s\n", detail.label.c_str(), detail.value.c_str());
+                                    this->log_.print(
+                                        color::dark_gray, "--> %s: %s\n", detail.label.c_str(), detail.value.c_str()
+                                    );
                                 }
                             }
                         },
                         [&](const entry_point_execution_event& e) {
-                            this->log_.print(e.interesting ? color::yellow : color::gray, "Executing entry point: %s (0x%" PRIx64 ")\n",
-                                             e.execution.rip_module.c_str(), e.execution.rip);
+                            this->log_.print(
+                                e.interesting ? color::yellow : color::gray,
+                                "Executing entry point: %s (0x%" PRIx64 ")\n",
+                                e.execution.rip_module.c_str(),
+                                e.execution.rip
+                            );
                         },
                         [&](const foreign_code_transition_event& e) {
-                            const auto parent_function =
-                                format_symbol_location(e.execution.previous_ip_function, e.execution.previous_ip_module.value_or("<N/A>"),
-                                                       e.execution.previous_ip);
-                            this->log_.print(e.interesting ? color::yellow : color::dark_gray,
-                                             "Transition to foreign code: %s+0x%" PRIx64 " (%s) (0x%" PRIx64 ") via %s\n",
-                                             e.function_name.c_str(), e.function_offset, e.execution.rip_module.c_str(), e.execution.rip,
-                                             parent_function.c_str());
+                            const auto parent_function = format_symbol_location(
+                                e.execution.previous_ip_function,
+                                e.execution.previous_ip_module.value_or("<N/A>"),
+                                e.execution.previous_ip
+                            );
+
+                            this->log_.print(
+                                e.interesting ? color::yellow : color::dark_gray,
+                                "Transition to foreign code: %s+0x%" PRIx64 " (%s) (0x%" PRIx64 ") via %s\n",
+                                e.function_name.c_str(),
+                                e.function_offset,
+                                e.execution.rip_module.c_str(),
+                                e.execution.rip,
+                                parent_function.c_str()
+                            );
                         },
                         [&](const section_first_execute_event& e) {
                             this->log_.print(
-                                color::green, "Section %s (%s) first execute at 0x%" PRIx64 " 0x%" PRIx64 " (tid: %" PRIu32 ")\n",
-                                e.module_name.c_str(), e.section_name.c_str(), e.execution.rip, e.file_address, e.execution.thread_id);
+                                color::green,
+                                "Section %s (%s) first execute at 0x%" PRIx64 " 0x%" PRIx64 " (tid: %" PRIu32 ")\n",
+                                e.module_name.c_str(),
+                                e.section_name.c_str(),
+                                e.execution.rip,
+                                e.file_address,
+                                e.execution.thread_id
+                            );
                         },
                         [&](const rdtsc_event& e) {
-                            this->log_.print(color::blue, "Executing RDTSC instruction at 0x%" PRIx64 " (%s)\n", e.execution.rip,
-                                             e.execution.rip_module.c_str());
+                            this->log_.print(
+                                color::blue,
+                                "Executing RDTSC instruction at 0x%" PRIx64 " (%s)\n",
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const rdtscp_event& e) {
-                            this->log_.print(color::blue, "Executing RDTSCP instruction at 0x%" PRIx64 " (%s)\n", e.execution.rip,
-                                             e.execution.rip_module.c_str());
+                            this->log_.print(
+                                color::blue,
+                                "Executing RDTSCP instruction at 0x%" PRIx64 " (%s)\n",
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const cpuid_event& e) {
-                            this->log_.print(color::blue, "Executing CPUID instruction with leaf 0x%X at 0x%" PRIx64 " (%s)\n", e.leaf,
-                                             e.execution.rip, e.execution.rip_module.c_str());
+                            this->log_.print(
+                                color::blue,
+                                "Executing CPUID instruction with leaf 0x%X at 0x%" PRIx64 " (%s)\n",
+                                e.leaf,
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const syscall_event& e) {
                             const auto prefix = this->make_call_prefix(e.call_count);
+
                             switch (e.classification)
                             {
                             case syscall_classification::inline_syscall:
-                                this->log_.print(color::blue,
-                                                 "%sExecuting inline syscall: %s (0x%X) at 0x%" PRIx64 " (%s) (tid: %" PRIu32
-                                                 ", vCPU: %" PRIu32 ")\n",
-                                                 prefix.c_str(), e.syscall_name.c_str(), e.syscall_id, e.execution.rip,
-                                                 e.execution.rip_module.c_str(), e.execution.thread_id, e.execution.vcpu);
+                                this->log_.print(
+                                    color::blue,
+                                    "%sExecuting inline syscall: %s (0x%X) at 0x%" PRIx64 " (%s) (tid: %" PRIu32
+                                    ", vCPU: %" PRIu32 ")\n",
+                                    prefix.c_str(),
+                                    e.syscall_name.c_str(),
+                                    e.syscall_id,
+                                    e.execution.rip,
+                                    e.execution.rip_module.c_str(),
+                                    e.execution.thread_id,
+                                    e.execution.vcpu
+                                );
+
                                 break;
+
                             case syscall_classification::crafted_out_of_line: {
-                                const auto caller =
-                                    format_symbol_location(e.caller_function, e.caller_module.value_or("<N/A>"), e.caller_rip);
-                                this->log_.print(color::blue,
-                                                 "%sCrafted out-of-line syscall: %s (0x%X) at 0x%" PRIx64 " (%s) via %s (tid: %" PRIu32
-                                                 ", vCPU: %" PRIu32 ")\n",
-                                                 prefix.c_str(), e.syscall_name.c_str(), e.syscall_id, e.execution.rip,
-                                                 e.execution.rip_module.c_str(), caller.c_str(), e.execution.thread_id, e.execution.vcpu);
+                                const auto caller = format_symbol_location(
+                                    e.caller_function, e.caller_module.value_or("<N/A>"), e.caller_rip
+                                );
+
+                                this->log_.print(
+                                    color::blue,
+                                    "%sCrafted out-of-line syscall: %s (0x%X) at 0x%" PRIx64
+                                    " (%s) via %s (tid: %" PRIu32 ", vCPU: %" PRIu32 ")\n",
+                                    prefix.c_str(),
+                                    e.syscall_name.c_str(),
+                                    e.syscall_id,
+                                    e.execution.rip,
+                                    e.execution.rip_module.c_str(),
+                                    caller.c_str(),
+                                    e.execution.thread_id,
+                                    e.execution.vcpu
+                                );
+
                                 break;
                             }
+
                             case syscall_classification::regular:
                             default: {
                                 if (e.caller_function && !e.caller_function->empty())
                                 {
-                                    const auto caller =
-                                        format_symbol_location(e.caller_function, e.caller_module.value_or("<N/A>"), e.caller_rip);
-                                    this->log_.print(color::dark_gray,
-                                                     "%sExecuting syscall: %s (0x%X) at 0x%" PRIx64 " via %s (tid: %" PRIu32
-                                                     ", vCPU: %" PRIu32 ")\n",
-                                                     prefix.c_str(), e.syscall_name.c_str(), e.syscall_id, e.execution.rip, caller.c_str(),
-                                                     e.execution.thread_id, e.execution.vcpu);
+                                    const auto caller = format_symbol_location(
+                                        e.caller_function, e.caller_module.value_or("<N/A>"), e.caller_rip
+                                    );
+
+                                    this->log_.print(
+                                        color::dark_gray,
+                                        "%sExecuting syscall: %s (0x%X) at 0x%" PRIx64 " via %s (tid: %" PRIu32
+                                        ", vCPU: %" PRIu32 ")\n",
+                                        prefix.c_str(),
+                                        e.syscall_name.c_str(),
+                                        e.syscall_id,
+                                        e.execution.rip,
+                                        caller.c_str(),
+                                        e.execution.thread_id,
+                                        e.execution.vcpu
+                                    );
                                 }
                                 else
                                 {
-                                    syscall_line line{.has_call_count = this->settings_.prepend_call_count,
-                                                      .call_count = e.call_count,
-                                                      .syscall_id = e.syscall_id,
-                                                      .thread_id = e.execution.thread_id,
-                                                      .vcpu = e.execution.vcpu,
-                                                      .rip = e.execution.rip,
-                                                      .caller_rip = e.caller_rip.value_or(0)};
+                                    syscall_line line{
+                                        .has_call_count = this->settings_.prepend_call_count,
+                                        .call_count = e.call_count,
+                                        .syscall_id = e.syscall_id,
+                                        .thread_id = e.execution.thread_id,
+                                        .vcpu = e.execution.vcpu,
+                                        .rip = e.execution.rip,
+                                        .caller_rip = e.caller_rip.value_or(0),
+                                    };
+
                                     copy_truncated(line.syscall_name, e.syscall_name);
                                     copy_truncated(line.caller_module, e.caller_module.value_or("<N/A>"));
                                     this->log_.print_deferred<format_syscall_line>(color::dark_gray, line);
                                 }
+
                                 break;
                             }
                             }
                         },
                         [&](const foreign_module_read_event& e) {
-                            this->log_.print(color::pink, "Reading %zd bytes from module %s at 0x%" PRIx64 " (%s) via 0x%" PRIx64 " (%s)\n",
-                                             e.size, e.module_name.c_str(), e.address, e.region_name.c_str(), e.execution.rip,
-                                             e.execution.rip_module.c_str());
+                            this->log_.print(
+                                color::pink,
+                                "Reading %zd bytes from module %s at 0x%" PRIx64 " (%s) via 0x%" PRIx64 " (%s)\n",
+                                e.size,
+                                e.module_name.c_str(),
+                                e.address,
+                                e.region_name.c_str(),
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const executable_read_event& e) {
-                            this->log_.print(color::green,
-                                             "Reading %zd bytes from executable section %s at 0x%" PRIx64 " via 0x%" PRIx64 " (%s)\n",
-                                             e.size, e.section_name.c_str(), e.address, e.execution.rip, e.execution.rip_module.c_str());
+                            this->log_.print(
+                                color::green,
+                                "Reading %zd bytes from executable section %s at 0x%" PRIx64 " via 0x%" PRIx64
+                                " (%s)\n",
+                                e.size,
+                                e.section_name.c_str(),
+                                e.address,
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const executable_write_event& e) {
-                            this->log_.print(color::blue,
-                                             "Writing %zd bytes with value 0x%" PRIX64 " to executable section %s at 0x%" PRIx64
-                                             " via 0x%" PRIx64 " (%s)\n",
-                                             e.size, e.value, e.section_name.c_str(), e.address, e.execution.rip,
-                                             e.execution.rip_module.c_str());
+                            this->log_.print(
+                                color::blue,
+                                "Writing %zd bytes with value 0x%" PRIX64 " to executable section %s at 0x%" PRIx64
+                                " via 0x%" PRIx64 " (%s)\n",
+                                e.size,
+                                e.value,
+                                e.section_name.c_str(),
+                                e.address,
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const watch_read_event& e) {
                             this->log_.print(
-                                color::pink, "Watch %s: read %zd bytes at 0x%" PRIx64 " (value 0x%" PRIx64 ") via 0x%" PRIx64 " (%s)\n",
-                                e.range_name.c_str(), e.size, e.address, e.value, e.execution.rip, e.execution.rip_module.c_str());
+                                color::pink,
+                                "Watch %s: read %zd bytes at 0x%" PRIx64 " (value 0x%" PRIx64 ") via 0x%" PRIx64
+                                " (%s)\n",
+                                e.range_name.c_str(),
+                                e.size,
+                                e.address,
+                                e.value,
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const watch_write_event& e) {
                             this->log_.print(
-                                color::pink, "Watch %s: wrote %zd bytes at 0x%" PRIx64 " (value 0x%" PRIx64 ") via 0x%" PRIx64 " (%s)\n",
-                                e.range_name.c_str(), e.size, e.address, e.value, e.execution.rip, e.execution.rip_module.c_str());
+                                color::pink,
+                                "Watch %s: wrote %zd bytes at 0x%" PRIx64 " (value 0x%" PRIx64 ") via 0x%" PRIx64
+                                " (%s)\n",
+                                e.range_name.c_str(),
+                                e.size,
+                                e.address,
+                                e.value,
+                                e.execution.rip,
+                                e.execution.rip_module.c_str()
+                            );
                         },
                         [&](const watch_summary_event& e) {
                             print_watch_summary(this->log_, e); //
@@ -637,8 +1022,10 @@ namespace sogen
                         [&](const symbols::symbol_event& e) { this->report_symbol(e); },
                         [&](const fast_fail_event& e) {
                             this->log_.print(color::red, "Process requested fast fail with code %d\n", e.fail_code);
-                        }),
-                    event);
+                        }
+                    ),
+                    event
+                );
             }
 
           private:

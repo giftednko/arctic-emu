@@ -17,6 +17,7 @@ namespace sogen::steam_bridge
 
     // A host-side interface pointer id. Opaque to the guest; 0 means "no such interface".
     using interface_handle = uint64_t;
+
     inline constexpr interface_handle null_interface = 0;
 
     // Windows IOCTL encoding: CTL_CODE(DeviceType, Function, Method, Access). Mirrors the GPU bridge:
@@ -45,7 +46,10 @@ namespace sogen::steam_bridge
     inline constexpr uint32_t ioctl_release_interface = make_ioctl(static_cast<uint32_t>(command::release_interface));
     inline constexpr uint32_t ioctl_invoke_method = make_ioctl(static_cast<uint32_t>(command::invoke_method));
     inline constexpr uint32_t ioctl_run_callbacks = make_ioctl(static_cast<uint32_t>(command::run_callbacks));
-    inline constexpr uint32_t ioctl_get_api_call_result = make_ioctl(static_cast<uint32_t>(command::get_api_call_result));
+
+    inline constexpr uint32_t ioctl_get_api_call_result = make_ioctl(
+        static_cast<uint32_t>(command::get_api_call_result)
+    );
 
     // Longest Steamworks version string ("SteamNetworkingUtils004" and friends) is well under this.
     inline constexpr uint32_t max_interface_name = 64;

@@ -26,12 +26,17 @@ namespace sogen::test
         auto emu = create_empty_emulator();
         auto& registry = emu.registry;
         const auto control = registry.get_key({u"\\Registry\\Machine\\System\\CurrentControlSet\\Control"});
+
         ASSERT_TRUE(control.has_value());
+
         const auto count = registry.get_sub_key_count(*control);
         ASSERT_GT(count, 0u);
         EXPECT_FALSE(has_sub_key(registry, *control, "SogenKeyProbe"));
 
-        ASSERT_TRUE(registry.create_key(u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\SogenKeyProbe").has_value());
+        ASSERT_TRUE(
+            registry.create_key(u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\SogenKeyProbe").has_value()
+        );
+
         EXPECT_EQ(count + 1, registry.get_sub_key_count(*control));
         EXPECT_TRUE(has_sub_key(registry, *control, "SogenKeyProbe"));
     }
@@ -40,7 +45,11 @@ namespace sogen::test
     {
         auto emu = create_empty_emulator();
         auto& registry = emu.registry;
-        const auto probe = registry.create_key(u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\SogenKeyProbe");
+
+        const auto probe = registry.create_key(
+            u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\SogenKeyProbe"
+        );
+
         ASSERT_TRUE(probe.has_value());
         ASSERT_TRUE(registry.key_exists(*probe));
 
@@ -57,7 +66,10 @@ namespace sogen::test
         auto emu = create_empty_emulator();
         auto& registry = emu.registry;
 
-        const auto created = registry.create_key(u"\\Registry\\Machine\\Software\\WOW6432Node\\Policies\\SogenWow64Probe\\Nested");
+        const auto created = registry.create_key(
+            u"\\Registry\\Machine\\Software\\WOW6432Node\\Policies\\SogenWow64Probe\\Nested"
+        );
+
         ASSERT_TRUE(created.has_value());
         EXPECT_TRUE(registry.key_exists(*created));
 
@@ -69,14 +81,17 @@ namespace sogen::test
         ASSERT_TRUE(policies.has_value());
 
         bool found_exact_case = false;
+
         for (size_t index = 0; index < registry.get_sub_key_count(*policies); ++index)
         {
-            if (const auto sub_key = registry.get_sub_key_name(*policies, index); sub_key && *sub_key == "SogenWow64Probe")
+            if (const auto sub_key = registry.get_sub_key_name(*policies, index);
+                sub_key && *sub_key == "SogenWow64Probe")
             {
                 found_exact_case = true;
                 break;
             }
         }
+
         EXPECT_TRUE(found_exact_case);
     }
 }

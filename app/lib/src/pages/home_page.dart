@@ -73,10 +73,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   /// A root built for other emulator code can break games, so a newer published one replaces it right away.
   Future<void> _updateOutdatedRoot() async {
     final published = await widget.root.findUpdate();
+
     if (!mounted) {
       return;
     }
+
     setState(() => _checkingRoot = false);
+
     if (published != null && !_installing && _saving.isEmpty) {
       await _installRoot(update: published);
     }
@@ -85,9 +88,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   @override
   void dispose() {
     _tabs.dispose();
+
     for (final session in _saving.values) {
       session.dispose();
     }
+
     super.dispose();
   }
 
@@ -101,6 +106,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
     try {
       void onProgress(double? progress) => setState(() => _progress = progress);
+
       await (update == null
           ? widget.root.install(onProgress: onProgress)
           : widget.root.update(update, onProgress: onProgress));
@@ -115,9 +121,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   Future<void> _addGame() async {
     final game = await Navigator.of(context).push<Game>(MaterialPageRoute(builder: (_) => const GameEditorPage()));
+
     if (game != null) {
       await widget.library.add(game);
     }
+
     await widget.library.releaseUnusedFolders();
   }
 
@@ -143,6 +151,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         ),
       ),
     );
+
     if (provider == null) {
       return;
     }
@@ -178,6 +187,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   Future<void> _play(Game game, {GameSession? session}) async {
     final owner = game.source == null ? null : widget.accounts.ownerOf(game.source!);
     final steamOwner = owner != null && owner.provider.store == 'steam' && owner.isSignedIn ? owner : null;
+
     final suspended = await Navigator.of(context).push<GameSession>(
       MaterialPageRoute(
         builder: (_) => GamePage(
@@ -191,11 +201,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         ),
       ),
     );
+
     if (suspended == null || !mounted) {
       return;
     }
 
     setState(() => _saving[game.id] = suspended);
+
     void onChanged() {
       if (suspended.state != SessionState.exited && suspended.saveError == null) {
         return;
@@ -203,6 +215,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
       suspended.removeListener(onChanged);
       setState(() => _saving.remove(game.id));
+
       if (suspended.saveError != null && suspended.state != SessionState.exited) {
         _play(widget.library.games.firstWhere((entry) => entry.id == game.id, orElse: () => game), session: suspended);
       } else {
@@ -220,6 +233,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     if (edited != null) {
       await widget.library.update(edited);
     }
+
     await widget.library.releaseUnusedFolders();
   }
 
@@ -340,6 +354,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     final theme = Theme.of(context);
     final icon = widget.library.iconOf(game);
     final saving = _saving.containsKey(game.id);
+
     return GameRow(
       art: GameArt(source: icon == null ? null : LocalArt(icon), color: placeholderColor(index)),
       title: game.name,
@@ -374,6 +389,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     if (source == null) {
       return null;
     }
+
     return widget.accounts.ownerOf(source)?.label ??
         widget.accounts.providers.where((provider) => provider.store == source.store).firstOrNull?.name;
   }
@@ -452,6 +468,7 @@ class _RootCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+
     final status = switch (progress) {
       _ when !installing => null,
       null => 'Extracting…',
@@ -654,6 +671,7 @@ class _TabIcon {
 
   Widget build(double active) {
     final icon = this.icon;
+
     if (icon != null) {
       return Icon(icon, size: 22, color: Color.lerp(_inactive, activeColor, active));
     }
@@ -687,6 +705,7 @@ class _TopLinePainter extends BoxPainter {
   void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
     final size = configuration.size!;
     final line = Rect.fromLTWH(offset.dx + size.width * 0.3, offset.dy, size.width * 0.4, 3);
+
     canvas.drawRRect(
       RRect.fromRectAndCorners(line, bottomLeft: const Radius.circular(3), bottomRight: const Radius.circular(3)),
       Paint()..color = SogenColors.neutral100,

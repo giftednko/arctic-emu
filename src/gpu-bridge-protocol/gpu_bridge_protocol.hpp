@@ -169,8 +169,9 @@ namespace sogen::gpu_bridge
         invalidate_mapped_memory_direct = 0x883,
         cmd_copy_image = 0x884,
         get_physical_device_memory_budget = 0x885,
-        // The shim's coalesced descriptor work: a sequence of descriptor_batch_record-led records (vkUpdateDescriptorSets
-        // blobs and the vkAllocateDescriptorSets calls the shim answered itself), applied in issue order.
+        // The shim's coalesced descriptor work: a sequence of descriptor_batch_record-led records
+        // (vkUpdateDescriptorSets blobs and the vkAllocateDescriptorSets calls the shim answered itself), applied in
+        // issue order.
         update_descriptor_sets_batch = 0x886,
         cmd_blit_image = 0x887,
         reset_descriptor_pool = 0x888,
@@ -208,20 +209,21 @@ namespace sogen::gpu_bridge
         cmd_push_descriptor_set = 0x8A8,
         get_render_area_granularity = 0x8A9,
         cmd_dispatch_base = 0x8AA,
-        // The pending coalesced descriptor records, then a vkAllocateDescriptorSets request, applied in that order in one
-        // round trip: descriptor_updates_prefix, updates_bytes of descriptor_batch_record-led records (as in
+        // The pending coalesced descriptor records, then a vkAllocateDescriptorSets request, applied in that order in
+        // one round trip: descriptor_updates_prefix, updates_bytes of descriptor_batch_record-led records (as in
         // update_descriptor_sets_batch), then the allocate_descriptor_sets_request with its arrays. Answers as
         // allocate_descriptor_sets does.
         allocate_descriptor_sets_with_updates = 0x8AB,
         // vkGetDeviceImageMemoryRequirements: what get_image_memory_requirements would answer for the image a
-        // create_image_request makes, without making it. Takes a create_image_request, answers a memory_requirements_response.
+        // create_image_request makes, without making it. Takes a create_image_request, answers a
+        // memory_requirements_response.
         get_device_image_memory_requirements = 0x8AC,
         // destroy_image for an image the guest destroyed earlier, then create_image, in one round trip: a
         // create_image_after_destroy_request. Answers as create_image does.
         create_image_after_destroy = 0x8AD,
         // Maps this handle's command ring (command_ring_header) into the guest, once. No input; answers a
-        // create_command_ring_response, with VK_ERROR_FEATURE_NOT_PRESENT where the backend cannot map host memory into the
-        // guest, and the shim then keeps making every call.
+        // create_command_ring_response, with VK_ERROR_FEATURE_NOT_PRESENT where the backend cannot map host memory into
+        // the guest, and the shim then keeps making every call.
         create_command_ring = 0x8AE,
         // Runs the command ring to its head, as every other call does before itself; the shim sends it when the ring is
         // full. No input; answers a result_response with the ring's first_error.
@@ -267,116 +269,273 @@ namespace sogen::gpu_bridge
     inline constexpr uint32_t ioctl_get_version = make_ioctl(static_cast<uint32_t>(command::get_version));
     inline constexpr uint32_t ioctl_create_instance = make_ioctl(static_cast<uint32_t>(command::create_instance));
     inline constexpr uint32_t ioctl_destroy_instance = make_ioctl(static_cast<uint32_t>(command::destroy_instance));
-    inline constexpr uint32_t ioctl_enumerate_physical_devices = make_ioctl(static_cast<uint32_t>(command::enumerate_physical_devices));
-    inline constexpr uint32_t ioctl_get_physical_device_properties =
-        make_ioctl(static_cast<uint32_t>(command::get_physical_device_properties));
-    inline constexpr uint32_t ioctl_get_queue_family_properties = make_ioctl(static_cast<uint32_t>(command::get_queue_family_properties));
+
+    inline constexpr uint32_t ioctl_enumerate_physical_devices = make_ioctl(
+        static_cast<uint32_t>(command::enumerate_physical_devices)
+    );
+
+    inline constexpr uint32_t ioctl_get_physical_device_properties = make_ioctl(
+        static_cast<uint32_t>(command::get_physical_device_properties)
+    );
+
+    inline constexpr uint32_t ioctl_get_queue_family_properties = make_ioctl(
+        static_cast<uint32_t>(command::get_queue_family_properties)
+    );
+
     inline constexpr uint32_t ioctl_create_device = make_ioctl(static_cast<uint32_t>(command::create_device));
     inline constexpr uint32_t ioctl_get_device_queue = make_ioctl(static_cast<uint32_t>(command::get_device_queue));
     inline constexpr uint32_t ioctl_destroy_device = make_ioctl(static_cast<uint32_t>(command::destroy_device));
-    inline constexpr uint32_t ioctl_create_command_pool = make_ioctl(static_cast<uint32_t>(command::create_command_pool));
-    inline constexpr uint32_t ioctl_destroy_command_pool = make_ioctl(static_cast<uint32_t>(command::destroy_command_pool));
-    inline constexpr uint32_t ioctl_allocate_command_buffer = make_ioctl(static_cast<uint32_t>(command::allocate_command_buffer));
-    inline constexpr uint32_t ioctl_free_command_buffer = make_ioctl(static_cast<uint32_t>(command::free_command_buffer));
+
+    inline constexpr uint32_t ioctl_create_command_pool = make_ioctl(
+        static_cast<uint32_t>(command::create_command_pool)
+    );
+
+    inline constexpr uint32_t ioctl_destroy_command_pool = make_ioctl(
+        static_cast<uint32_t>(command::destroy_command_pool)
+    );
+
+    inline constexpr uint32_t ioctl_allocate_command_buffer = make_ioctl(
+        static_cast<uint32_t>(command::allocate_command_buffer)
+    );
+
+    inline constexpr uint32_t ioctl_free_command_buffer = make_ioctl(
+        static_cast<uint32_t>(command::free_command_buffer)
+    );
+
     inline constexpr uint32_t ioctl_create_fence = make_ioctl(static_cast<uint32_t>(command::create_fence));
     inline constexpr uint32_t ioctl_destroy_fence = make_ioctl(static_cast<uint32_t>(command::destroy_fence));
     inline constexpr uint32_t ioctl_reset_fence = make_ioctl(static_cast<uint32_t>(command::reset_fence));
     inline constexpr uint32_t ioctl_get_fence_status = make_ioctl(static_cast<uint32_t>(command::get_fence_status));
     inline constexpr uint32_t ioctl_queue_submit = make_ioctl(static_cast<uint32_t>(command::queue_submit));
-    inline constexpr uint32_t ioctl_get_physical_device_memory_properties =
-        make_ioctl(static_cast<uint32_t>(command::get_physical_device_memory_properties));
+
+    inline constexpr uint32_t ioctl_get_physical_device_memory_properties = make_ioctl(
+        static_cast<uint32_t>(command::get_physical_device_memory_properties)
+    );
+
     inline constexpr uint32_t ioctl_allocate_memory = make_ioctl(static_cast<uint32_t>(command::allocate_memory));
     inline constexpr uint32_t ioctl_free_memory = make_ioctl(static_cast<uint32_t>(command::free_memory));
     inline constexpr uint32_t ioctl_create_buffer = make_ioctl(static_cast<uint32_t>(command::create_buffer));
     inline constexpr uint32_t ioctl_destroy_buffer = make_ioctl(static_cast<uint32_t>(command::destroy_buffer));
-    inline constexpr uint32_t ioctl_get_buffer_memory_requirements =
-        make_ioctl(static_cast<uint32_t>(command::get_buffer_memory_requirements));
+
+    inline constexpr uint32_t ioctl_get_buffer_memory_requirements = make_ioctl(
+        static_cast<uint32_t>(command::get_buffer_memory_requirements)
+    );
+
     inline constexpr uint32_t ioctl_bind_buffer_memory = make_ioctl(static_cast<uint32_t>(command::bind_buffer_memory));
     inline constexpr uint32_t ioctl_download_memory = make_ioctl(static_cast<uint32_t>(command::download_memory));
     inline constexpr uint32_t ioctl_upload_memory = make_ioctl(static_cast<uint32_t>(command::upload_memory));
     inline constexpr uint32_t ioctl_create_image = make_ioctl(static_cast<uint32_t>(command::create_image));
     inline constexpr uint32_t ioctl_destroy_image = make_ioctl(static_cast<uint32_t>(command::destroy_image));
-    inline constexpr uint32_t ioctl_get_image_memory_requirements =
-        make_ioctl(static_cast<uint32_t>(command::get_image_memory_requirements));
-    inline constexpr uint32_t ioctl_get_image_subresource_layout = make_ioctl(static_cast<uint32_t>(command::get_image_subresource_layout));
-    inline constexpr uint32_t ioctl_get_render_area_granularity = make_ioctl(static_cast<uint32_t>(command::get_render_area_granularity));
+
+    inline constexpr uint32_t ioctl_get_image_memory_requirements = make_ioctl(
+        static_cast<uint32_t>(command::get_image_memory_requirements)
+    );
+
+    inline constexpr uint32_t ioctl_get_image_subresource_layout = make_ioctl(
+        static_cast<uint32_t>(command::get_image_subresource_layout)
+    );
+
+    inline constexpr uint32_t ioctl_get_render_area_granularity = make_ioctl(
+        static_cast<uint32_t>(command::get_render_area_granularity)
+    );
+
     inline constexpr uint32_t ioctl_bind_image_memory = make_ioctl(static_cast<uint32_t>(command::bind_image_memory));
     inline constexpr uint32_t ioctl_create_surface = make_ioctl(static_cast<uint32_t>(command::create_surface));
     inline constexpr uint32_t ioctl_destroy_surface = make_ioctl(static_cast<uint32_t>(command::destroy_surface));
     inline constexpr uint32_t ioctl_create_swapchain = make_ioctl(static_cast<uint32_t>(command::create_swapchain));
     inline constexpr uint32_t ioctl_destroy_swapchain = make_ioctl(static_cast<uint32_t>(command::destroy_swapchain));
-    inline constexpr uint32_t ioctl_get_swapchain_images = make_ioctl(static_cast<uint32_t>(command::get_swapchain_images));
+
+    inline constexpr uint32_t ioctl_get_swapchain_images = make_ioctl(
+        static_cast<uint32_t>(command::get_swapchain_images)
+    );
+
     inline constexpr uint32_t ioctl_acquire_next_image = make_ioctl(static_cast<uint32_t>(command::acquire_next_image));
     inline constexpr uint32_t ioctl_queue_present = make_ioctl(static_cast<uint32_t>(command::queue_present));
-    inline constexpr uint32_t ioctl_create_shader_module = make_ioctl(static_cast<uint32_t>(command::create_shader_module));
-    inline constexpr uint32_t ioctl_destroy_shader_module = make_ioctl(static_cast<uint32_t>(command::destroy_shader_module));
-    inline constexpr uint32_t ioctl_get_shader_module_identifier = make_ioctl(static_cast<uint32_t>(command::get_shader_module_identifier));
-    inline constexpr uint32_t ioctl_get_shader_module_create_info_identifier =
-        make_ioctl(static_cast<uint32_t>(command::get_shader_module_create_info_identifier));
+
+    inline constexpr uint32_t ioctl_create_shader_module = make_ioctl(
+        static_cast<uint32_t>(command::create_shader_module)
+    );
+
+    inline constexpr uint32_t ioctl_destroy_shader_module = make_ioctl(
+        static_cast<uint32_t>(command::destroy_shader_module)
+    );
+
+    inline constexpr uint32_t ioctl_get_shader_module_identifier = make_ioctl(
+        static_cast<uint32_t>(command::get_shader_module_identifier)
+    );
+
+    inline constexpr uint32_t ioctl_get_shader_module_create_info_identifier = make_ioctl(
+        static_cast<uint32_t>(command::get_shader_module_create_info_identifier)
+    );
+
     inline constexpr uint32_t ioctl_create_image_view = make_ioctl(static_cast<uint32_t>(command::create_image_view));
     inline constexpr uint32_t ioctl_destroy_image_view = make_ioctl(static_cast<uint32_t>(command::destroy_image_view));
     inline constexpr uint32_t ioctl_create_buffer_view = make_ioctl(static_cast<uint32_t>(command::create_buffer_view));
-    inline constexpr uint32_t ioctl_destroy_buffer_view = make_ioctl(static_cast<uint32_t>(command::destroy_buffer_view));
+
+    inline constexpr uint32_t ioctl_destroy_buffer_view = make_ioctl(
+        static_cast<uint32_t>(command::destroy_buffer_view)
+    );
+
     inline constexpr uint32_t ioctl_create_query_pool = make_ioctl(static_cast<uint32_t>(command::create_query_pool));
     inline constexpr uint32_t ioctl_destroy_query_pool = make_ioctl(static_cast<uint32_t>(command::destroy_query_pool));
-    inline constexpr uint32_t ioctl_get_query_pool_results = make_ioctl(static_cast<uint32_t>(command::get_query_pool_results));
+
+    inline constexpr uint32_t ioctl_get_query_pool_results = make_ioctl(
+        static_cast<uint32_t>(command::get_query_pool_results)
+    );
+
     inline constexpr uint32_t ioctl_reset_query_pool = make_ioctl(static_cast<uint32_t>(command::reset_query_pool));
     inline constexpr uint32_t ioctl_create_render_pass = make_ioctl(static_cast<uint32_t>(command::create_render_pass));
-    inline constexpr uint32_t ioctl_destroy_render_pass = make_ioctl(static_cast<uint32_t>(command::destroy_render_pass));
+
+    inline constexpr uint32_t ioctl_destroy_render_pass = make_ioctl(
+        static_cast<uint32_t>(command::destroy_render_pass)
+    );
+
     inline constexpr uint32_t ioctl_create_framebuffer = make_ioctl(static_cast<uint32_t>(command::create_framebuffer));
-    inline constexpr uint32_t ioctl_destroy_framebuffer = make_ioctl(static_cast<uint32_t>(command::destroy_framebuffer));
-    inline constexpr uint32_t ioctl_create_pipeline_layout = make_ioctl(static_cast<uint32_t>(command::create_pipeline_layout));
-    inline constexpr uint32_t ioctl_destroy_pipeline_layout = make_ioctl(static_cast<uint32_t>(command::destroy_pipeline_layout));
-    inline constexpr uint32_t ioctl_create_graphics_pipeline = make_ioctl(static_cast<uint32_t>(command::create_graphics_pipeline));
+
+    inline constexpr uint32_t ioctl_destroy_framebuffer = make_ioctl(
+        static_cast<uint32_t>(command::destroy_framebuffer)
+    );
+
+    inline constexpr uint32_t ioctl_create_pipeline_layout = make_ioctl(
+        static_cast<uint32_t>(command::create_pipeline_layout)
+    );
+
+    inline constexpr uint32_t ioctl_destroy_pipeline_layout = make_ioctl(
+        static_cast<uint32_t>(command::destroy_pipeline_layout)
+    );
+
+    inline constexpr uint32_t ioctl_create_graphics_pipeline = make_ioctl(
+        static_cast<uint32_t>(command::create_graphics_pipeline)
+    );
+
     inline constexpr uint32_t ioctl_destroy_pipeline = make_ioctl(static_cast<uint32_t>(command::destroy_pipeline));
-    inline constexpr uint32_t ioctl_get_surface_capabilities = make_ioctl(static_cast<uint32_t>(command::get_surface_capabilities));
-    inline constexpr uint32_t ioctl_get_surface_support = make_ioctl(static_cast<uint32_t>(command::get_surface_support));
-    inline constexpr uint32_t ioctl_get_surface_formats = make_ioctl(static_cast<uint32_t>(command::get_surface_formats));
-    inline constexpr uint32_t ioctl_get_surface_present_modes = make_ioctl(static_cast<uint32_t>(command::get_surface_present_modes));
+
+    inline constexpr uint32_t ioctl_get_surface_capabilities = make_ioctl(
+        static_cast<uint32_t>(command::get_surface_capabilities)
+    );
+
+    inline constexpr uint32_t ioctl_get_surface_support = make_ioctl(
+        static_cast<uint32_t>(command::get_surface_support)
+    );
+
+    inline constexpr uint32_t ioctl_get_surface_formats = make_ioctl(
+        static_cast<uint32_t>(command::get_surface_formats)
+    );
+
+    inline constexpr uint32_t ioctl_get_surface_present_modes = make_ioctl(
+        static_cast<uint32_t>(command::get_surface_present_modes)
+    );
+
     inline constexpr uint32_t ioctl_record_commands = make_ioctl(static_cast<uint32_t>(command::record_commands));
-    inline constexpr uint32_t ioctl_create_descriptor_set_layout = make_ioctl(static_cast<uint32_t>(command::create_descriptor_set_layout));
-    inline constexpr uint32_t ioctl_get_descriptor_set_layout_support =
-        make_ioctl(static_cast<uint32_t>(command::get_descriptor_set_layout_support));
-    inline constexpr uint32_t ioctl_destroy_descriptor_set_layout =
-        make_ioctl(static_cast<uint32_t>(command::destroy_descriptor_set_layout));
-    inline constexpr uint32_t ioctl_create_descriptor_pool = make_ioctl(static_cast<uint32_t>(command::create_descriptor_pool));
-    inline constexpr uint32_t ioctl_destroy_descriptor_pool = make_ioctl(static_cast<uint32_t>(command::destroy_descriptor_pool));
-    inline constexpr uint32_t ioctl_reset_descriptor_pool = make_ioctl(static_cast<uint32_t>(command::reset_descriptor_pool));
-    inline constexpr uint32_t ioctl_allocate_descriptor_sets = make_ioctl(static_cast<uint32_t>(command::allocate_descriptor_sets));
-    inline constexpr uint32_t ioctl_free_descriptor_sets = make_ioctl(static_cast<uint32_t>(command::free_descriptor_sets));
-    inline constexpr uint32_t ioctl_update_descriptor_sets = make_ioctl(static_cast<uint32_t>(command::update_descriptor_sets));
-    inline constexpr uint32_t ioctl_update_descriptor_sets_batch = make_ioctl(static_cast<uint32_t>(command::update_descriptor_sets_batch));
-    inline constexpr uint32_t ioctl_allocate_descriptor_sets_with_updates =
-        make_ioctl(static_cast<uint32_t>(command::allocate_descriptor_sets_with_updates));
-    inline constexpr uint32_t ioctl_get_device_image_memory_requirements =
-        make_ioctl(static_cast<uint32_t>(command::get_device_image_memory_requirements));
-    inline constexpr uint32_t ioctl_create_image_after_destroy = make_ioctl(static_cast<uint32_t>(command::create_image_after_destroy));
-    inline constexpr uint32_t ioctl_create_command_ring = make_ioctl(static_cast<uint32_t>(command::create_command_ring));
+
+    inline constexpr uint32_t ioctl_create_descriptor_set_layout = make_ioctl(
+        static_cast<uint32_t>(command::create_descriptor_set_layout)
+    );
+
+    inline constexpr uint32_t ioctl_get_descriptor_set_layout_support = make_ioctl(
+        static_cast<uint32_t>(command::get_descriptor_set_layout_support)
+    );
+
+    inline constexpr uint32_t ioctl_destroy_descriptor_set_layout = make_ioctl(
+        static_cast<uint32_t>(command::destroy_descriptor_set_layout)
+    );
+
+    inline constexpr uint32_t ioctl_create_descriptor_pool = make_ioctl(
+        static_cast<uint32_t>(command::create_descriptor_pool)
+    );
+
+    inline constexpr uint32_t ioctl_destroy_descriptor_pool = make_ioctl(
+        static_cast<uint32_t>(command::destroy_descriptor_pool)
+    );
+
+    inline constexpr uint32_t ioctl_reset_descriptor_pool = make_ioctl(
+        static_cast<uint32_t>(command::reset_descriptor_pool)
+    );
+
+    inline constexpr uint32_t ioctl_allocate_descriptor_sets = make_ioctl(
+        static_cast<uint32_t>(command::allocate_descriptor_sets)
+    );
+
+    inline constexpr uint32_t ioctl_free_descriptor_sets = make_ioctl(
+        static_cast<uint32_t>(command::free_descriptor_sets)
+    );
+
+    inline constexpr uint32_t ioctl_update_descriptor_sets = make_ioctl(
+        static_cast<uint32_t>(command::update_descriptor_sets)
+    );
+
+    inline constexpr uint32_t ioctl_update_descriptor_sets_batch = make_ioctl(
+        static_cast<uint32_t>(command::update_descriptor_sets_batch)
+    );
+
+    inline constexpr uint32_t ioctl_allocate_descriptor_sets_with_updates = make_ioctl(
+        static_cast<uint32_t>(command::allocate_descriptor_sets_with_updates)
+    );
+
+    inline constexpr uint32_t ioctl_get_device_image_memory_requirements = make_ioctl(
+        static_cast<uint32_t>(command::get_device_image_memory_requirements)
+    );
+
+    inline constexpr uint32_t ioctl_create_image_after_destroy = make_ioctl(
+        static_cast<uint32_t>(command::create_image_after_destroy)
+    );
+
+    inline constexpr uint32_t ioctl_create_command_ring = make_ioctl(
+        static_cast<uint32_t>(command::create_command_ring)
+    );
+
     inline constexpr uint32_t ioctl_drain_command_ring = make_ioctl(static_cast<uint32_t>(command::drain_command_ring));
     inline constexpr uint32_t ioctl_create_sampler = make_ioctl(static_cast<uint32_t>(command::create_sampler));
     inline constexpr uint32_t ioctl_destroy_sampler = make_ioctl(static_cast<uint32_t>(command::destroy_sampler));
-    inline constexpr uint32_t ioctl_enumerate_device_extension_properties =
-        make_ioctl(static_cast<uint32_t>(command::enumerate_device_extension_properties));
-    inline constexpr uint32_t ioctl_get_physical_device_features2 =
-        make_ioctl(static_cast<uint32_t>(command::get_physical_device_features2));
+
+    inline constexpr uint32_t ioctl_enumerate_device_extension_properties = make_ioctl(
+        static_cast<uint32_t>(command::enumerate_device_extension_properties)
+    );
+
+    inline constexpr uint32_t ioctl_get_physical_device_features2 = make_ioctl(
+        static_cast<uint32_t>(command::get_physical_device_features2)
+    );
+
     inline constexpr uint32_t ioctl_create_semaphore = make_ioctl(static_cast<uint32_t>(command::create_semaphore));
     inline constexpr uint32_t ioctl_destroy_semaphore = make_ioctl(static_cast<uint32_t>(command::destroy_semaphore));
-    inline constexpr uint32_t ioctl_create_compute_pipeline = make_ioctl(static_cast<uint32_t>(command::create_compute_pipeline));
-    inline constexpr uint32_t ioctl_get_physical_device_properties2 =
-        make_ioctl(static_cast<uint32_t>(command::get_physical_device_properties2));
-    inline constexpr uint32_t ioctl_get_semaphore_counter_value = make_ioctl(static_cast<uint32_t>(command::get_semaphore_counter_value));
+
+    inline constexpr uint32_t ioctl_create_compute_pipeline = make_ioctl(
+        static_cast<uint32_t>(command::create_compute_pipeline)
+    );
+
+    inline constexpr uint32_t ioctl_get_physical_device_properties2 = make_ioctl(
+        static_cast<uint32_t>(command::get_physical_device_properties2)
+    );
+
+    inline constexpr uint32_t ioctl_get_semaphore_counter_value = make_ioctl(
+        static_cast<uint32_t>(command::get_semaphore_counter_value)
+    );
+
     inline constexpr uint32_t ioctl_signal_semaphore = make_ioctl(static_cast<uint32_t>(command::signal_semaphore));
     inline constexpr uint32_t ioctl_wait_semaphores = make_ioctl(static_cast<uint32_t>(command::wait_semaphores));
-    inline constexpr uint32_t ioctl_get_buffer_device_address = make_ioctl(static_cast<uint32_t>(command::get_buffer_device_address));
+
+    inline constexpr uint32_t ioctl_get_buffer_device_address = make_ioctl(
+        static_cast<uint32_t>(command::get_buffer_device_address)
+    );
+
     inline constexpr uint32_t ioctl_queue_submit2 = make_ioctl(static_cast<uint32_t>(command::queue_submit2));
-    inline constexpr uint32_t ioctl_get_physical_device_format_properties =
-        make_ioctl(static_cast<uint32_t>(command::get_physical_device_format_properties));
+
+    inline constexpr uint32_t ioctl_get_physical_device_format_properties = make_ioctl(
+        static_cast<uint32_t>(command::get_physical_device_format_properties)
+    );
+
     inline constexpr uint32_t ioctl_queue_wait_idle = make_ioctl(static_cast<uint32_t>(command::queue_wait_idle));
     inline constexpr uint32_t ioctl_device_wait_idle = make_ioctl(static_cast<uint32_t>(command::device_wait_idle));
     inline constexpr uint32_t ioctl_reset_command_pool = make_ioctl(static_cast<uint32_t>(command::reset_command_pool));
-    inline constexpr uint32_t ioctl_reset_command_buffer = make_ioctl(static_cast<uint32_t>(command::reset_command_buffer));
-    inline constexpr uint32_t ioctl_get_physical_device_image_format_properties =
-        make_ioctl(static_cast<uint32_t>(command::get_physical_device_image_format_properties));
+
+    inline constexpr uint32_t ioctl_reset_command_buffer = make_ioctl(
+        static_cast<uint32_t>(command::reset_command_buffer)
+    );
+
+    inline constexpr uint32_t ioctl_get_physical_device_image_format_properties = make_ioctl(
+        static_cast<uint32_t>(command::get_physical_device_image_format_properties)
+    );
+
     inline constexpr uint32_t ioctl_create_event = make_ioctl(static_cast<uint32_t>(command::create_event));
     inline constexpr uint32_t ioctl_destroy_event = make_ioctl(static_cast<uint32_t>(command::destroy_event));
     inline constexpr uint32_t ioctl_get_event_status = make_ioctl(static_cast<uint32_t>(command::get_event_status));
@@ -386,24 +545,58 @@ namespace sogen::gpu_bridge
     inline constexpr uint32_t ioctl_cmd_copy_image = make_ioctl(static_cast<uint32_t>(command::cmd_copy_image));
     inline constexpr uint32_t ioctl_cmd_update_buffer = make_ioctl(static_cast<uint32_t>(command::cmd_update_buffer));
     inline constexpr uint32_t ioctl_map_memory_direct = make_ioctl(static_cast<uint32_t>(command::map_memory_direct));
-    inline constexpr uint32_t ioctl_unmap_memory_direct = make_ioctl(static_cast<uint32_t>(command::unmap_memory_direct));
-    inline constexpr uint32_t ioctl_flush_mapped_memory_direct = make_ioctl(static_cast<uint32_t>(command::flush_mapped_memory_direct));
-    inline constexpr uint32_t ioctl_invalidate_mapped_memory_direct =
-        make_ioctl(static_cast<uint32_t>(command::invalidate_mapped_memory_direct));
-    inline constexpr uint32_t ioctl_get_physical_device_memory_budget =
-        make_ioctl(static_cast<uint32_t>(command::get_physical_device_memory_budget));
-    inline constexpr uint32_t ioctl_get_physical_device_cooperative_matrix_properties =
-        make_ioctl(static_cast<uint32_t>(command::get_physical_device_cooperative_matrix_properties));
-    inline constexpr uint32_t ioctl_get_physical_device_fragment_shading_rates =
-        make_ioctl(static_cast<uint32_t>(command::get_physical_device_fragment_shading_rates));
-    inline constexpr uint32_t ioctl_get_physical_device_calibrateable_time_domains =
-        make_ioctl(static_cast<uint32_t>(command::get_physical_device_calibrateable_time_domains));
-    inline constexpr uint32_t ioctl_get_device_memory_commitment = make_ioctl(static_cast<uint32_t>(command::get_device_memory_commitment));
-    inline constexpr uint32_t ioctl_get_calibrated_timestamps = make_ioctl(static_cast<uint32_t>(command::get_calibrated_timestamps));
-    inline constexpr uint32_t ioctl_create_pipeline_cache = make_ioctl(static_cast<uint32_t>(command::create_pipeline_cache));
-    inline constexpr uint32_t ioctl_destroy_pipeline_cache = make_ioctl(static_cast<uint32_t>(command::destroy_pipeline_cache));
-    inline constexpr uint32_t ioctl_get_pipeline_cache_data = make_ioctl(static_cast<uint32_t>(command::get_pipeline_cache_data));
-    inline constexpr uint32_t ioctl_merge_pipeline_caches = make_ioctl(static_cast<uint32_t>(command::merge_pipeline_caches));
+
+    inline constexpr uint32_t ioctl_unmap_memory_direct = make_ioctl(
+        static_cast<uint32_t>(command::unmap_memory_direct)
+    );
+
+    inline constexpr uint32_t ioctl_flush_mapped_memory_direct = make_ioctl(
+        static_cast<uint32_t>(command::flush_mapped_memory_direct)
+    );
+
+    inline constexpr uint32_t ioctl_invalidate_mapped_memory_direct = make_ioctl(
+        static_cast<uint32_t>(command::invalidate_mapped_memory_direct)
+    );
+
+    inline constexpr uint32_t ioctl_get_physical_device_memory_budget = make_ioctl(
+        static_cast<uint32_t>(command::get_physical_device_memory_budget)
+    );
+
+    inline constexpr uint32_t ioctl_get_physical_device_cooperative_matrix_properties = make_ioctl(
+        static_cast<uint32_t>(command::get_physical_device_cooperative_matrix_properties)
+    );
+
+    inline constexpr uint32_t ioctl_get_physical_device_fragment_shading_rates = make_ioctl(
+        static_cast<uint32_t>(command::get_physical_device_fragment_shading_rates)
+    );
+
+    inline constexpr uint32_t ioctl_get_physical_device_calibrateable_time_domains = make_ioctl(
+        static_cast<uint32_t>(command::get_physical_device_calibrateable_time_domains)
+    );
+
+    inline constexpr uint32_t ioctl_get_device_memory_commitment = make_ioctl(
+        static_cast<uint32_t>(command::get_device_memory_commitment)
+    );
+
+    inline constexpr uint32_t ioctl_get_calibrated_timestamps = make_ioctl(
+        static_cast<uint32_t>(command::get_calibrated_timestamps)
+    );
+
+    inline constexpr uint32_t ioctl_create_pipeline_cache = make_ioctl(
+        static_cast<uint32_t>(command::create_pipeline_cache)
+    );
+
+    inline constexpr uint32_t ioctl_destroy_pipeline_cache = make_ioctl(
+        static_cast<uint32_t>(command::destroy_pipeline_cache)
+    );
+
+    inline constexpr uint32_t ioctl_get_pipeline_cache_data = make_ioctl(
+        static_cast<uint32_t>(command::get_pipeline_cache_data)
+    );
+
+    inline constexpr uint32_t ioctl_merge_pipeline_caches = make_ioctl(
+        static_cast<uint32_t>(command::merge_pipeline_caches)
+    );
 
     // Opaque identifier handed to the guest in place of a host Vulkan handle. The host keeps the
     // real VkInstance / VkPhysicalDevice / ... in a table and the guest only ever sees this id, so
@@ -446,6 +639,7 @@ namespace sogen::gpu_bridge
     {
         int32_t vk_result;
         uint32_t count; // number of physical devices reported by the host
+
         // object_id devices[count];
     };
 
@@ -672,12 +866,14 @@ namespace sogen::gpu_bridge
         object_id command_buffer;
         uint32_t flags;
         uint32_t is_secondary;
+
         uint32_t inherit_view_mask;
         uint32_t inherit_color_count;
         uint32_t inherit_depth_format;          // VkFormat
         uint32_t inherit_stencil_format;        // VkFormat
         uint32_t inherit_rasterization_samples; // VkSampleCountFlagBits
         uint32_t inherit_rendering_flags;       // VkRenderingFlags
+
         // uint32_t inherit_color_formats[inherit_color_count];
     };
 
@@ -915,9 +1111,11 @@ namespace sogen::gpu_bridge
         uint32_t max_mip_levels;
         uint32_t max_array_layers;
         uint32_t sample_counts; // VkSampleCountFlags
+
         uint32_t max_extent_width;
         uint32_t max_extent_height;
         uint32_t max_extent_depth;
+
         uint32_t reserved;
         uint64_t max_resource_size; // VkDeviceSize
     };
@@ -1050,6 +1248,7 @@ namespace sogen::gpu_bridge
         object_id memory;
         uint64_t offset; // VkDeviceSize
         uint64_t size;   // VkDeviceSize
+
         // uint8_t bytes[size];
     };
 
@@ -1226,7 +1425,8 @@ namespace sogen::gpu_bridge
         dependency_info_header dependency;
     };
 
-    // vkCmdSetEvent carries legacy_stage_mask; vkCmdSetEvent2 is followed by one dependency_info_header with its barriers.
+    // vkCmdSetEvent carries legacy_stage_mask; vkCmdSetEvent2 is followed by one dependency_info_header with its
+    // barriers.
     struct cmd_set_event_request
     {
         object_id command_buffer;
@@ -1263,6 +1463,7 @@ namespace sogen::gpu_bridge
         image_subresource_range subresource;
         uint32_t image_layout; // VkImageLayout (current layout of the image)
         uint32_t reserved;
+
         float color_r; // RGBA float clear color (kept as named scalars to stay <cstdint>-only)
         float color_g;
         float color_b;
@@ -1290,9 +1491,11 @@ namespace sogen::gpu_bridge
         uint32_t image_layout;        // VkImageLayout (current layout of the image)
         uint32_t buffer_row_length;   // 0 = tightly packed
         uint32_t buffer_image_height; // 0 = tightly packed
+
         int32_t image_offset_x;
         int32_t image_offset_y;
         int32_t image_offset_z;
+
         uint32_t width;
         uint32_t height;
         uint32_t depth;
@@ -1313,9 +1516,11 @@ namespace sogen::gpu_bridge
         uint32_t image_layout;        // VkImageLayout (current dst layout, e.g. TRANSFER_DST_OPTIMAL)
         uint32_t buffer_row_length;   // 0 = tightly packed
         uint32_t buffer_image_height; // 0 = tightly packed
+
         int32_t image_offset_x;
         int32_t image_offset_y;
         int32_t image_offset_z;
+
         uint32_t width;
         uint32_t height;
         uint32_t depth;
@@ -1334,6 +1539,7 @@ namespace sogen::gpu_bridge
         object_id dst_image;
         uint32_t src_layout; // VkImageLayout
         uint32_t dst_layout; // VkImageLayout
+
         uint32_t src_aspect_mask;
         uint32_t src_mip_level;
         uint32_t src_base_array_layer;
@@ -1341,6 +1547,7 @@ namespace sogen::gpu_bridge
         int32_t src_offset_x;
         int32_t src_offset_y;
         int32_t src_offset_z;
+
         uint32_t dst_aspect_mask;
         uint32_t dst_mip_level;
         uint32_t dst_base_array_layer;
@@ -1348,6 +1555,7 @@ namespace sogen::gpu_bridge
         int32_t dst_offset_x;
         int32_t dst_offset_y;
         int32_t dst_offset_z;
+
         uint32_t width;
         uint32_t height;
         uint32_t depth;
@@ -1362,6 +1570,7 @@ namespace sogen::gpu_bridge
         object_id dst_image;
         uint32_t src_layout; // VkImageLayout (current src layout)
         uint32_t dst_layout; // VkImageLayout (current dst layout)
+
         uint32_t src_aspect_mask;
         uint32_t src_mip_level;
         uint32_t src_base_array_layer;
@@ -1369,6 +1578,7 @@ namespace sogen::gpu_bridge
         int32_t src_offset_x;
         int32_t src_offset_y;
         int32_t src_offset_z;
+
         uint32_t dst_aspect_mask;
         uint32_t dst_mip_level;
         uint32_t dst_base_array_layer;
@@ -1376,6 +1586,7 @@ namespace sogen::gpu_bridge
         int32_t dst_offset_x;
         int32_t dst_offset_y;
         int32_t dst_offset_z;
+
         uint32_t width;
         uint32_t height;
         uint32_t depth;
@@ -1391,6 +1602,7 @@ namespace sogen::gpu_bridge
         object_id dst_image;
         uint32_t src_layout; // VkImageLayout
         uint32_t dst_layout; // VkImageLayout
+
         uint32_t src_aspect_mask;
         uint32_t src_mip_level;
         uint32_t src_base_array_layer;
@@ -1401,6 +1613,7 @@ namespace sogen::gpu_bridge
         int32_t src_offset_x1;
         int32_t src_offset_y1;
         int32_t src_offset_z1;
+
         uint32_t dst_aspect_mask;
         uint32_t dst_mip_level;
         uint32_t dst_base_array_layer;
@@ -1411,6 +1624,7 @@ namespace sogen::gpu_bridge
         int32_t dst_offset_x1;
         int32_t dst_offset_y1;
         int32_t dst_offset_z1;
+
         uint32_t filter; // VkFilter
         uint32_t reserved;
     };
@@ -1430,11 +1644,13 @@ namespace sogen::gpu_bridge
     struct create_sampler_request
     {
         object_id device;
-        uint32_t mag_filter;     // VkFilter
-        uint32_t min_filter;     // VkFilter
+        uint32_t mag_filter; // VkFilter
+        uint32_t min_filter; // VkFilter
+
         uint32_t address_mode_u; // VkSamplerAddressMode
         uint32_t address_mode_v;
         uint32_t address_mode_w;
+
         uint32_t mipmap_mode;       // VkSamplerMipmapMode
         uint32_t compare_enable;    // VkBool32 (depth-compare / shadow-map PCF sampler)
         uint32_t compare_op;        // VkCompareOp
@@ -1490,6 +1706,7 @@ namespace sogen::gpu_bridge
         uint32_t composite_alpha;
         uint32_t present_mode;
         uint32_t clipped;
+
         // uint32_t queue_family_indices[queue_family_index_count];
     };
 
@@ -1518,6 +1735,7 @@ namespace sogen::gpu_bridge
     {
         int32_t vk_result;
         uint32_t count;
+
         // object_id images[count];
     };
 
@@ -1567,6 +1785,7 @@ namespace sogen::gpu_bridge
         object_id device;
         uint32_t code_size; // bytes (multiple of 4)
         uint32_t flags;     // VkShaderModuleCreateFlags
+
         // uint8_t code[code_size];
     };
 
@@ -1584,6 +1803,7 @@ namespace sogen::gpu_bridge
         object_id device;
         uint32_t flags;             // VkPipelineCacheCreateFlags
         uint32_t initial_data_size; // bytes immediately following this header
+
         // uint8_t initial_data[initial_data_size];
     };
 
@@ -1601,6 +1821,7 @@ namespace sogen::gpu_bridge
         int32_t vk_result;
         uint32_t reserved;
         uint64_t data_size; // bytes written, or total required for a count-only query
+
         // uint8_t data[data_size];
     };
 
@@ -1610,6 +1831,7 @@ namespace sogen::gpu_bridge
         object_id destination_cache;
         uint32_t source_count;
         uint32_t reserved;
+
         // object_id source_caches[source_count];
     };
 
@@ -1624,7 +1846,8 @@ namespace sogen::gpu_bridge
         uint32_t level_count; // 0 => 1
         uint32_t base_array_layer;
         uint32_t layer_count; // 0 => 1
-        uint32_t swizzle_r;   // VkComponentSwizzle (DXVK uses these to emulate D3D9 formats)
+
+        uint32_t swizzle_r; // VkComponentSwizzle (DXVK uses these to emulate D3D9 formats)
         uint32_t swizzle_g;
         uint32_t swizzle_b;
         uint32_t swizzle_a;
@@ -1650,7 +1873,8 @@ namespace sogen::gpu_bridge
         uint64_t size;       // VkDeviceSize
     };
 
-    // record payload (command::cmd_copy_buffer): header immediately followed by `region_count` buffer_copy_region entries.
+    // record payload (command::cmd_copy_buffer): header immediately followed by `region_count` buffer_copy_region
+    // entries.
     struct cmd_copy_buffer_request
     {
         object_id command_buffer;
@@ -1687,6 +1911,7 @@ namespace sogen::gpu_bridge
     {
         int32_t vk_result;
         uint32_t data_size; // bytes actually written
+
         // uint8_t data[data_size];
     };
 
@@ -1891,9 +2116,11 @@ namespace sogen::gpu_bridge
         uint32_t view_mask;
         uint32_t input_count;
         uint32_t color_count;
+
         uint32_t has_color_resolve;
         uint32_t has_depth_stencil;
         uint32_t has_depth_stencil_resolve;
+
         uint32_t depth_resolve_mode;
         uint32_t stencil_resolve_mode;
         uint32_t preserve_count;
@@ -1930,6 +2157,7 @@ namespace sogen::gpu_bridge
         uint32_t preserve_count;
         uint32_t correlated_view_mask_count;
         uint32_t reserved;
+
         // render_pass_attachment attachments[attachment_count];
         // render_pass_subpass subpasses[subpass_count];
         // render_pass_reference references[reference_count];
@@ -1962,6 +2190,7 @@ namespace sogen::gpu_bridge
         uint32_t height;
         uint32_t layers;
         uint32_t reserved;
+
         // object_id views[attachment_count]; or, when imageless:
         // framebuffer_attachment_image images[attachment_count];
         // uint32_t view_formats[]; // each image's view_format_count formats, in image order
@@ -1976,6 +2205,7 @@ namespace sogen::gpu_bridge
         uint32_t push_constant_size;   // bytes, from offset 0
         uint32_t set_layout_count;     // number of object_id set-layout ids that follow
         uint32_t flags;                // VkPipelineLayoutCreateFlags
+
         // object_id set_layouts[set_layout_count]; null_object where an independent-sets layout leaves a set out
     };
 
@@ -2042,6 +2272,7 @@ namespace sogen::gpu_bridge
         object_id device;
         uint32_t timestamp_count;
         uint32_t reserved;
+
         // uint32_t time_domains[timestamp_count];
     };
 
@@ -2050,6 +2281,7 @@ namespace sogen::gpu_bridge
         int32_t vk_result;
         uint32_t reserved;
         uint64_t max_deviation;
+
         // uint64_t timestamps[timestamp_count];
     };
 
@@ -2077,10 +2309,12 @@ namespace sogen::gpu_bridge
     {
         uint32_t present;
         uint32_t flags; // VkPipelineDepthStencilStateCreateFlags
+
         uint32_t depth_test_enable;
         uint32_t depth_write_enable;
         uint32_t depth_compare_op; // VkCompareOp
         uint32_t depth_bounds_test_enable;
+
         uint32_t stencil_test_enable;
         pipeline_stencil_op_state front;
         pipeline_stencil_op_state back;
@@ -2113,30 +2347,38 @@ namespace sogen::gpu_bridge
     {
         object_id device;
         object_id pipeline_cache; // null_object => VK_NULL_HANDLE
-        object_id render_pass;    // 0 => dynamic rendering: use the attachment formats below, and viewport/scissor are dynamic
+
+        object_id
+            render_pass; // 0 => dynamic rendering: use the attachment formats below, and viewport/scissor are dynamic
+
         object_id pipeline_layout;
         uint32_t stage_count; // number of pipeline_shader_stage entries that follow the dynamic states
         uint32_t reserved_stage_count;
         pipeline_tessellation_state tessellation;
-        uint32_t library_parts; // VkGraphicsPipelineLibraryFlagsEXT this call defines; all of them for a complete pipeline
+
+        uint32_t
+            library_parts; // VkGraphicsPipelineLibraryFlagsEXT this call defines; all of them for a complete pipeline
+
         uint32_t width;
         uint32_t height;
         pipeline_depth_stencil_state depth_stencil;
+
         // Dynamic-rendering attachment formats (used when render_pass == 0). DXVK 2.x builds pipelines with
         // VK_KHR_dynamic_rendering (renderPass = VK_NULL_HANDLE + VkPipelineRenderingCreateInfo) instead of a
         // render-pass object, so the host rebuilds that info from these formats.
-        uint32_t color_attachment_count;                             // number of valid entries in color_formats
-        uint32_t depth_format;                                       // VkFormat for depth (VK_FORMAT_UNDEFINED => none)
-        uint32_t stencil_format;                                     // VkFormat for stencil (VK_FORMAT_UNDEFINED => none)
+        uint32_t color_attachment_count; // number of valid entries in color_formats
+        uint32_t depth_format;           // VkFormat for depth (VK_FORMAT_UNDEFINED => none)
+        uint32_t stencil_format;         // VkFormat for stencil (VK_FORMAT_UNDEFINED => none)
         std::array<uint32_t, max_color_attachments> color_formats{}; // VkFormat per color attachment
-        uint32_t binding_count;                                      // number of vertex_input_binding entries that follow
-        uint32_t attribute_count;                                    // number of vertex_input_attribute entries that follow the bindings
-        uint32_t rasterization_samples;                              // VkSampleCountFlagBits the pipeline rasterizes at (1 = no MSAA)
-        uint32_t dynamic_state_count;                                // number of uint32 VkDynamicState values that follow the attributes
+        uint32_t binding_count;         // number of vertex_input_binding entries that follow
+        uint32_t attribute_count;       // number of vertex_input_attribute entries that follow the bindings
+        uint32_t rasterization_samples; // VkSampleCountFlagBits the pipeline rasterizes at (1 = no MSAA)
+        uint32_t dynamic_state_count;   // number of uint32 VkDynamicState values that follow the attributes
         uint32_t primitive_topology;
         uint32_t primitive_restart_enable;
         uint32_t rasterization_stream;
         uint32_t rasterization_stream_flags;
+
         // Per-color-attachment blend state (DXVK bakes D3D9 alpha blending statically). blend_attachment_count
         // entries are valid; the rest are zero. When blend_attachment_count == 0 the host disables blending.
         uint32_t blend_attachment_count;
@@ -2147,13 +2389,14 @@ namespace sogen::gpu_bridge
         uint64_t flags;         // VkPipelineCreateFlags2
         uint32_t library_count; // number of object_id pipeline libraries that trail the specialization data
         uint32_t reserved_library_count;
+
         // vertex_input_binding bindings[binding_count];
         // vertex_input_attribute attributes[attribute_count];
         // vertex_input_divisor divisors[divisor_count];
         // uint32_t dynamic_states[dynamic_state_count]; // VkDynamicState values DXVK declared on the pipeline
         // pipeline_shader_stage stages[stage_count];
-        // per stage, in order: specialization_map_entry spec_entries[spec_entry_count]; uint8_t spec_data[spec_data_size];
-        // object_id libraries[library_count];
+        // per stage, in order: specialization_map_entry spec_entries[spec_entry_count]; uint8_t
+        // spec_data[spec_data_size]; object_id libraries[library_count];
     };
 
     struct create_compute_pipeline_request
@@ -2186,6 +2429,7 @@ namespace sogen::gpu_bridge
         uint32_t clear_value_count;
         uint32_t attachment_count; // views of an imageless framebuffer
         uint32_t reserved;
+
         // VkClearValue clear_values[clear_value_count]; (16 bytes each)
         // object_id attachments[attachment_count];
     };
@@ -2261,6 +2505,7 @@ namespace sogen::gpu_bridge
         object_id command_buffer;
         uint32_t first_binding;
         uint32_t binding_count;
+
         // vertex_buffer_binding bindings[binding_count];
     };
 
@@ -2295,7 +2540,9 @@ namespace sogen::gpu_bridge
         uint32_t load_op;      // VkAttachmentLoadOp
         uint32_t store_op;     // VkAttachmentStoreOp
         uint32_t reserved;
-        std::array<uint32_t, 4> clear_value{}; // VkClearValue (16 bytes; color float/int/uint, or {depth(float bits), stencil})
+
+        std::array<uint32_t, 4>
+            clear_value{}; // VkClearValue (16 bytes; color float/int/uint, or {depth(float bits), stencil})
     };
 
     // record payload (command::cmd_begin_rendering): header followed by `color_attachment_count` color
@@ -2303,16 +2550,19 @@ namespace sogen::gpu_bridge
     struct cmd_begin_rendering_request
     {
         object_id command_buffer;
+
         int32_t render_area_x;
         int32_t render_area_y;
         uint32_t render_area_width;
         uint32_t render_area_height;
+
         uint32_t layer_count;
         uint32_t view_mask;
         uint32_t color_attachment_count;
         uint32_t has_depth;
         uint32_t has_stencil;
         uint32_t flags; // VkRenderingFlags
+
         // rendering_attachment color[color_attachment_count]; [depth]; [stencil];
     };
 
@@ -2472,7 +2722,8 @@ namespace sogen::gpu_bridge
         object_id command_buffer;
     };
 
-    // record payload (command::cmd_push_constants) for ioctl_record_commands: in header immediately followed by `size` bytes of data;
+    // record payload (command::cmd_push_constants) for ioctl_record_commands: in header immediately followed by `size`
+    // bytes of data;
     struct cmd_push_constants_request
     {
         object_id command_buffer;
@@ -2481,6 +2732,7 @@ namespace sogen::gpu_bridge
         uint32_t offset;
         uint32_t size;
         uint32_t reserved;
+
         // uint8_t values[size];
     };
 
@@ -2500,6 +2752,7 @@ namespace sogen::gpu_bridge
     {
         uint32_t list_count;
         uint32_t type_count;
+
         // uint32_t type_counts[list_count];
         // uint32_t types[type_count];
     };
@@ -2512,6 +2765,7 @@ namespace sogen::gpu_bridge
         uint32_t binding_count;
         uint32_t flags; // VkDescriptorSetLayoutCreateFlags
         mutable_descriptor_type_lists mutable_types;
+
         // descriptor_set_layout_binding bindings[binding_count];
     };
 
@@ -2521,6 +2775,7 @@ namespace sogen::gpu_bridge
         uint32_t binding_count;
         uint32_t flags; // VkDescriptorSetLayoutCreateFlags
         mutable_descriptor_type_lists mutable_types;
+
         // descriptor_set_layout_binding bindings[binding_count];
     };
 
@@ -2548,6 +2803,7 @@ namespace sogen::gpu_bridge
         uint32_t flags; // VkDescriptorPoolCreateFlags
         uint32_t max_inline_uniform_block_bindings;
         mutable_descriptor_type_lists mutable_types;
+
         // descriptor_pool_size pool_sizes[pool_size_count];
     };
 
@@ -2569,6 +2825,7 @@ namespace sogen::gpu_bridge
         object_id descriptor_pool;
         uint32_t set_count;
         uint32_t variable_descriptor_count_count;
+
         // object_id set_layouts[set_count];
         // uint32_t variable_descriptor_counts[variable_descriptor_count_count];
     };
@@ -2577,6 +2834,7 @@ namespace sogen::gpu_bridge
     {
         int32_t vk_result;
         uint32_t count;
+
         // object_id sets[count];
     };
 
@@ -2595,6 +2853,7 @@ namespace sogen::gpu_bridge
         object_id dst_set;
         uint32_t dst_binding;
         uint32_t dst_array_element;
+
         uint32_t descriptor_type; // VkDescriptorType
         uint32_t inline_uniform_data_offset;
         object_id buffer_or_view;
@@ -2626,9 +2885,9 @@ namespace sogen::gpu_bridge
     // this bit.
     inline constexpr object_id guest_chosen_object_id = object_id{1} << 63;
 
-    // A vkAllocateDescriptorSets the shim answered itself: the pool cannot free single sets and had room by its maxSets,
-    // so the call succeeded with ids the shim chose (guest_chosen_object_id set). The host allocates the sets when it
-    // applies the batch, before any later command can use them, and keeps them under those ids. Followed by
+    // A vkAllocateDescriptorSets the shim answered itself: the pool cannot free single sets and had room by its
+    // maxSets, so the call succeeded with ids the shim chose (guest_chosen_object_id set). The host allocates the sets
+    // when it applies the batch, before any later command can use them, and keeps them under those ids. Followed by
     // `set_count` object_id set layouts, then `set_count` object_id set ids.
     struct allocate_descriptor_sets_deferred
     {
@@ -2636,6 +2895,7 @@ namespace sogen::gpu_bridge
         object_id descriptor_pool;
         uint32_t set_count;
         uint32_t thread_id; // the guest thread that allocated
+
         // object_id set_layouts[set_count];
         // object_id sets[set_count];
     };
@@ -2649,21 +2909,22 @@ namespace sogen::gpu_bridge
 
     static_assert(sizeof(descriptor_updates_prefix) == 8);
 
-    // The command ring (create_command_ring): host memory the bridge maps into the guest, a header page and then data_size
-    // bytes of records. It carries the calls whose answer nobody waits for (update_descriptor_sets_batch, record_commands,
-    // reset_query_pool, reset_command_pool, reset_descriptor_pool, destroy_image_view, destroy_buffer_view), each with the
-    // input its IOCTL would take. The guest writes records and moves head; the host runs them in order without the kernel
-    // lock and moves tail, and every other call on the handle runs the ring to head before itself. head and tail are byte
-    // counters that wrap at 2^32; data_size is a power of two.
+    // The command ring (create_command_ring): host memory the bridge maps into the guest, a header page and then
+    // data_size bytes of records. It carries the calls whose answer nobody waits for (update_descriptor_sets_batch,
+    // record_commands, reset_query_pool, reset_command_pool, reset_descriptor_pool, destroy_image_view,
+    // destroy_buffer_view), each with the input its IOCTL would take. The guest writes records and moves head; the host
+    // runs them in order without the kernel lock and moves tail, and every other call on the handle runs the ring to
+    // head before itself. head and tail are byte counters that wrap at 2^32; data_size is a power of two.
     struct command_ring_header
     {
         uint32_t head; // written by the guest (release) once the records before it are complete
         std::array<uint32_t, 15> reserved0;
         uint32_t tail; // written by the host (release) once the records before it have run
         std::array<uint32_t, 15> reserved1;
-        // The first failure the app is told of at its next vkQueueSubmit/vkQueueSubmit2: of a record whose call returns a
-        // result (record_commands, reset_command_pool, reset_descriptor_pool), or of the ring itself; 0 until then. The
-        // shim sets it back to 0 when it reports it, and the host sets it only while it is 0.
+
+        // The first failure the app is told of at its next vkQueueSubmit/vkQueueSubmit2: of a record whose call returns
+        // a result (record_commands, reset_command_pool, reset_descriptor_pool), or of the ring itself; 0 until then.
+        // The shim sets it back to 0 when it reports it, and the host sets it only while it is 0.
         int32_t first_error;
         uint32_t failed_records; // how many records failed, of any kind
         std::array<uint32_t, 14> reserved2;
@@ -2688,8 +2949,8 @@ namespace sogen::gpu_bridge
 
     constexpr uint32_t command_ring_record_bytes(const uint32_t payload_size)
     {
-        return (static_cast<uint32_t>(sizeof(command_ring_record)) + payload_size + command_ring_alignment - 1) &
-               ~(command_ring_alignment - 1);
+        return (static_cast<uint32_t>(sizeof(command_ring_record)) + payload_size + command_ring_alignment - 1)
+            & ~(command_ring_alignment - 1);
     }
 
     struct create_command_ring_response
@@ -2699,7 +2960,8 @@ namespace sogen::gpu_bridge
         uint64_t guest_address; // the header page
     };
 
-    // ioctl_update_descriptor_sets: header, descriptor_write[write_count], descriptor_copy[copy_count], then inline data.
+    // ioctl_update_descriptor_sets: header, descriptor_write[write_count], descriptor_copy[copy_count], then inline
+    // data.
     struct update_descriptor_sets_request
     {
         object_id device;
@@ -2713,15 +2975,17 @@ namespace sogen::gpu_bridge
         object_id src_set;
         uint32_t src_binding;
         uint32_t src_array_element;
+
         object_id dst_set;
         uint32_t dst_binding;
         uint32_t dst_array_element;
+
         uint32_t descriptor_count;
         uint32_t reserved;
     };
 
-    // vkCmdPushDescriptorSetKHR, recorded into the command buffer: followed by descriptor_write[write_count] (their dst_set
-    // is ignored) and then inline_uniform_data_size bytes of inline-uniform data.
+    // vkCmdPushDescriptorSetKHR, recorded into the command buffer: followed by descriptor_write[write_count] (their
+    // dst_set is ignored) and then inline_uniform_data_size bytes of inline-uniform data.
     struct cmd_push_descriptor_set_request
     {
         object_id command_buffer;
@@ -2741,6 +3005,7 @@ namespace sogen::gpu_bridge
         uint32_t set_count;
         uint32_t bind_point;           // VkPipelineBindPoint (0 = graphics, 1 = compute)
         uint32_t dynamic_offset_count; // dynamic offsets for UNIFORM/STORAGE_BUFFER_DYNAMIC descriptors
+
         // object_id sets[set_count];
         // uint32_t dynamic_offsets[dynamic_offset_count];
     };
@@ -2756,6 +3021,7 @@ namespace sogen::gpu_bridge
     {
         int32_t vk_result;
         uint32_t reserved;
+
         // raw VkSurfaceCapabilitiesKHR bytes follow
     };
 
@@ -2791,6 +3057,7 @@ namespace sogen::gpu_bridge
     {
         int32_t vk_result;
         uint32_t count;
+
         // surface_format formats[count];
     };
 
@@ -2806,6 +3073,7 @@ namespace sogen::gpu_bridge
     {
         int32_t vk_result;
         uint32_t count;
+
         // uint32_t modes[count];
     };
 

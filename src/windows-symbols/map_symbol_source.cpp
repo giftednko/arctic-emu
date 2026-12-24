@@ -17,6 +17,7 @@ namespace sogen::symbols
             constexpr std::string_view whitespace = " \t\r\n\f\v";
 
             const auto address_end = line.find_first_of(whitespace);
+
             if (address_end == std::string_view::npos)
             {
                 return std::nullopt;
@@ -25,13 +26,16 @@ namespace sogen::symbols
             const auto address = line.substr(0, address_end);
 
             line.remove_prefix(address_end);
+
             const auto name_begin = line.find_first_not_of(whitespace);
+
             if (name_begin == std::string_view::npos)
             {
                 return std::nullopt;
             }
 
             line.remove_prefix(name_begin);
+
             const auto name = line.substr(0, line.find_first_of(whitespace));
 
             return std::pair{address, name};
@@ -40,6 +44,7 @@ namespace sogen::symbols
         std::optional<std::pair<uint32_t, uint32_t>> parse_section_offset(const std::string_view value)
         {
             const auto colon = value.find(':');
+
             if (colon == std::string_view::npos)
             {
                 return std::nullopt;
@@ -51,12 +56,14 @@ namespace sogen::symbols
             const auto offset_text = value.substr(colon + 1);
 
             auto result = std::from_chars(section_text.data(), section_text.data() + section_text.size(), section, 16);
+
             if (result.ec != std::errc{} || result.ptr != section_text.data() + section_text.size())
             {
                 return std::nullopt;
             }
 
             result = std::from_chars(offset_text.data(), offset_text.data() + offset_text.size(), offset, 16);
+
             if (result.ec != std::errc{} || result.ptr != offset_text.data() + offset_text.size())
             {
                 return std::nullopt;
@@ -68,6 +75,7 @@ namespace sogen::symbols
         section_symbol_mapping parse_map(const std::filesystem::path& path)
         {
             std::ifstream stream{path};
+
             if (!stream)
             {
                 throw std::runtime_error("Failed to open MSVC MAP file: " + path.string());
@@ -76,9 +84,11 @@ namespace sogen::symbols
             section_symbol_mapping symbols{};
             bool parsing_symbols = false;
             std::string line{};
+
             while (std::getline(stream, line))
             {
                 const auto trimmed = utils::string::trim(line);
+
                 if (trimmed.starts_with("Address") && trimmed.find("Publics by Value") != std::string::npos)
                 {
                     parsing_symbols = true;
@@ -91,12 +101,14 @@ namespace sogen::symbols
                 }
 
                 const auto fields = parse_symbol_fields(trimmed);
+
                 if (!fields)
                 {
                     continue;
                 }
 
                 const auto section_offset = parse_section_offset(fields->first);
+
                 if (!section_offset || section_offset->first == 0)
                 {
                     continue;
@@ -120,8 +132,9 @@ namespace sogen::symbols
                 return win_emu.mod_manager.executable == &mod;
             }
 
-            return utils::string::equals_ignore_case(*input.module, mod.name) ||
-                   (!mod.path.empty() && utils::string::equals_ignore_case(*input.module, mod.path.filename().string()));
+            return utils::string::equals_ignore_case(*input.module, mod.name)
+                || (!mod.path.empty()
+                    && utils::string::equals_ignore_case(*input.module, mod.path.filename().string()));
         }
     }
 
@@ -134,6 +147,7 @@ namespace sogen::symbols
     loaded_symbols map_symbol_source::load(const mapped_module& mod) const
     {
         loaded_symbols result{};
+
         for (const auto& input : this->inputs_)
         {
             if (!targets_module(input, *this->win_emu_, mod))
@@ -143,15 +157,18 @@ namespace sogen::symbols
 
             try
             {
-                this->on_event(map_load_event{
-                    .status = map_load_status::started,
-                    .module = mod.name,
-                    .path = input.path,
-                    .error = {},
-                });
+                this->on_event(
+                    map_load_event{
+                        .status = map_load_status::started,
+                        .module = mod.name,
+                        .path = input.path,
+                        .error = {},
+                    }
+                );
 
                 const auto symbols = parse_map(input.path);
                 size_t merged_symbols = 0;
+
                 for (const auto& [address, name] : symbols)
                 {
                     if (const auto rva = symbol_address_to_rva(mod, address.first, address.second))
@@ -163,24 +180,30 @@ namespace sogen::symbols
 
                 if (merged_symbols == 0)
                 {
-                    throw std::runtime_error("MSVC MAP file contains no symbols that map into " + mod.name + ": " + input.path.string());
+                    throw std::runtime_error(
+                        "MSVC MAP file contains no symbols that map into " + mod.name + ": " + input.path.string()
+                    );
                 }
 
-                this->on_event(map_load_event{
-                    .status = map_load_status::loaded,
-                    .module = mod.name,
-                    .path = input.path,
-                    .error = {},
-                });
+                this->on_event(
+                    map_load_event{
+                        .status = map_load_status::loaded,
+                        .module = mod.name,
+                        .path = input.path,
+                        .error = {},
+                    }
+                );
             }
             catch (const std::exception& e)
             {
-                this->on_event(map_load_event{
-                    .status = map_load_status::failed,
-                    .module = mod.name,
-                    .path = input.path,
-                    .error = std::string{e.what()},
-                });
+                this->on_event(
+                    map_load_event{
+                        .status = map_load_status::failed,
+                        .module = mod.name,
+                        .path = input.path,
+                        .error = std::string{e.what()},
+                    }
+                );
             }
         }
 

@@ -3,8 +3,8 @@
 #include <array>
 #include <cstdint>
 
-// The structures of the System Management BIOS reference specification (DSP0134, version 3.3) that describe this machine. A
-// member that is a text has the number of one of the texts behind its structure, from one on, or none.
+// The structures of the System Management BIOS reference specification (DSP0134, version 3.3) that describe this
+// machine. A member that is a text has the number of one of the texts behind its structure, from one on, or none.
 namespace sogen::uefi::smbios
 {
     using text = uint8_t;
@@ -17,8 +17,9 @@ namespace sogen::uefi::smbios
 #pragma pack(push, 1)
 
     // The machine's own number, by which a server knows it again.
-    constexpr std::array<uint8_t, 16> machine_identifier{0x43, 0x0E, 0x5A, 0x9D, 0x71, 0x2C, 0x5B, 0x4F,
-                                                         0xA6, 0x18, 0x3E, 0xC7, 0x92, 0x0D, 0x64, 0xF1};
+    constexpr std::array<uint8_t, 16> machine_identifier{
+        0x43, 0x0E, 0x5A, 0x9D, 0x71, 0x2C, 0x5B, 0x4F, 0xA6, 0x18, 0x3E, 0xC7, 0x92, 0x0D, 0x64, 0xF1,
+    };
 
     struct entry_point_64
     {
@@ -44,6 +45,7 @@ namespace sogen::uefi::smbios
         uint16_t greatest_structure_size{};
         uint8_t entry_point_revision{};
         std::array<uint8_t, 5> formatted_area{};
+
         // The checksum of the rest begins here.
         std::array<char, 5> intermediate_anchor{'_', 'D', 'M', 'I', '_'};
         uint8_t intermediate_checksum{};
@@ -74,6 +76,7 @@ namespace sogen::uefi::smbios
         text version{};
         uint16_t starting_segment{};
         text release_date{};
+
         // In units of 64 KiB, less one.
         uint8_t rom_size{};
         uint64_t characteristics{};
@@ -161,6 +164,7 @@ namespace sogen::uefi::smbios
         uint8_t processor_type{};
         uint8_t family{};
         text manufacturer{};
+
         // EAX and EDX of CPUID's leaf 1.
         std::array<uint32_t, 2> identifier{};
         text version{};
@@ -189,15 +193,18 @@ namespace sogen::uefi::smbios
         static constexpr uint8_t type = 7;
         static constexpr uint16_t is_enabled = 1 << 7;
         static constexpr uint16_t writes_back = 1 << 8;
+
         static constexpr uint16_t unknown_memory = 1 << 1;
         static constexpr uint8_t unknown_correction = 2;
         static constexpr uint8_t unknown_associativity = 2;
+
         static constexpr uint8_t fully_associative = 6;
         static constexpr uint8_t unified = 5;
 
         header head{};
         text socket{};
         uint16_t configuration{};
+
         // In KiB, both twice.
         uint16_t greatest_size{};
         uint16_t size{};
@@ -277,6 +284,7 @@ namespace sogen::uefi::smbios
 
         header head{};
         std::array<uint8_t, 6> reserved{};
+
         // Zero for a start without an error.
         uint8_t status{};
     };
@@ -291,7 +299,11 @@ namespace sogen::uefi::smbios
 #pragma pack(pop)
 
     static_assert(sizeof(entry_point_64) == 0x18 && sizeof(entry_point_32) == 0x1F);
-    static_assert(sizeof(firmware_information) == 0x1A && sizeof(system_information) == 0x1B && sizeof(baseboard) == 0x0F);
+
+    static_assert(
+        sizeof(firmware_information) == 0x1A && sizeof(system_information) == 0x1B && sizeof(baseboard) == 0x0F
+    );
+
     static_assert(sizeof(enclosure) == 0x16 && sizeof(processor) == 0x30 && sizeof(cache) == 0x1B);
     static_assert(sizeof(memory_array) == 0x17 && sizeof(memory_device) == 0x28 && sizeof(mapped_memory_array) == 0x1F);
     static_assert(sizeof(boot_information) == 0x0B && sizeof(end_of_table) == 4);

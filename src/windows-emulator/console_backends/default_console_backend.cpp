@@ -10,6 +10,7 @@ namespace sogen
         {
             return console;
         }
+
         return create_stream_console_backend();
 #elif defined(OS_EMSCRIPTEN)
         return std::make_unique<null_console_backend>();

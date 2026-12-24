@@ -39,6 +39,7 @@ class _TouchLayoutEditorState extends State<TouchLayoutEditor> {
       isScrollControlled: true,
       builder: (context) => _AddControlSheet(center: Offset(screen.width / 2, screen.height / 2), screen: screen),
     );
+
     if (control != null && mounted) {
       setState(() {
         _controls.add(control.fitting(screen));
@@ -55,6 +56,7 @@ class _TouchLayoutEditorState extends State<TouchLayoutEditor> {
   Future<void> _paste() async {
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
     final TouchLayout layout;
+
     try {
       layout = TouchLayout.fromJson(jsonDecode(text ?? ''));
     } on FormatException {

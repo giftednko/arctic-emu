@@ -39,12 +39,14 @@ namespace sogen
                 }
 
                 const auto* sys_info = dump_file->get_system_info();
+
                 if (!sys_info)
                 {
                     return "Unknown";
                 }
 
                 const auto arch = static_cast<minidump::processor_architecture>(sys_info->processor_architecture);
+
                 switch (arch)
                 {
                 case minidump::processor_architecture::amd64:
@@ -58,9 +60,12 @@ namespace sogen
                 }
             }
 
-            bool parse_minidump_file(windows_emulator& win_emu, const std::filesystem::path& minidump_path,
-                                     std::unique_ptr<minidump::minidump_file>& dump_file,
-                                     std::unique_ptr<minidump::minidump_reader>& dump_reader)
+            bool parse_minidump_file(
+                windows_emulator& win_emu,
+                const std::filesystem::path& minidump_path,
+                std::unique_ptr<minidump::minidump_file>& dump_file,
+                std::unique_ptr<minidump::minidump_reader>& dump_reader
+            )
             {
                 win_emu.log.info("Parsing minidump file\n");
 
@@ -74,6 +79,7 @@ namespace sogen
                 win_emu.log.info("File size: %ju bytes\n", file_size);
 
                 auto parsed_file = minidump::minidump_file::parse(minidump_path.string());
+
                 if (!parsed_file)
                 {
                     win_emu.log.error("Failed to parse minidump file\n");
@@ -83,6 +89,7 @@ namespace sogen
                 win_emu.log.info("Minidump header parsed successfully\n");
 
                 auto reader = parsed_file->get_reader();
+
                 if (!reader)
                 {
                     win_emu.log.error("Failed to create minidump reader\n");
@@ -93,6 +100,7 @@ namespace sogen
                 dump_reader = std::move(reader);
 
                 win_emu.log.info("Minidump reader created successfully\n");
+
                 return true;
             }
 
@@ -120,12 +128,16 @@ namespace sogen
                 win_emu.log.info("Flags: 0x%016" PRIx64 "\n", header.flags);
 
                 const auto* sys_info = dump_file->get_system_info();
+
                 if (sys_info)
                 {
                     const auto arch = static_cast<minidump::processor_architecture>(sys_info->processor_architecture);
                     const auto guest = win_emu.process.native_architecture;
-                    const bool matches = (arch == minidump::processor_architecture::amd64 && guest == windows_guest_architecture::x86_64) ||
-                                         (arch == minidump::processor_architecture::arm64 && guest == windows_guest_architecture::arm64);
+
+                    const bool matches = (arch == minidump::processor_architecture::amd64
+                                          && guest == windows_guest_architecture::x86_64)
+                        || (arch == minidump::processor_architecture::arm64
+                            && guest == windows_guest_architecture::arm64);
 
                     win_emu.log.info("Processor architecture: %s\n", get_architecture_string(dump_file).c_str());
 
@@ -135,7 +147,9 @@ namespace sogen
                         return false;
                     }
 
-                    win_emu.log.info("Architecture compatibility: OK (%s)\n", get_architecture_string(dump_file).c_str());
+                    win_emu.log.info(
+                        "Architecture compatibility: OK (%s)\n", get_architecture_string(dump_file).c_str()
+                    );
                 }
                 else
                 {
@@ -145,7 +159,11 @@ namespace sogen
                 return true;
             }
 
-            void log_dump_summary(windows_emulator& win_emu, const minidump::minidump_file* dump_file, dump_statistics& stats)
+            void log_dump_summary(
+                windows_emulator& win_emu,
+                const minidump::minidump_file* dump_file,
+                dump_statistics& stats
+            )
             {
                 win_emu.log.info("Generating dump summary\n");
 
@@ -170,10 +188,17 @@ namespace sogen
                     stats.total_memory_size += segment.size;
                 }
 
-                win_emu.log.info("Summary: %s, %zu threads, %zu modules, %zu regions, %zu segments, %zu handles, %" PRIu64
-                                 " bytes memory\n",
-                                 get_architecture_string(dump_file).c_str(), stats.thread_count, stats.module_count,
-                                 stats.memory_region_count, stats.memory_segment_count, stats.handle_count, stats.total_memory_size);
+                win_emu.log.info(
+                    "Summary: %s, %zu threads, %zu modules, %zu regions, %zu segments, %zu handles, %" PRIu64
+                    " bytes memory\n",
+                    get_architecture_string(dump_file).c_str(),
+                    stats.thread_count,
+                    stats.module_count,
+                    stats.memory_region_count,
+                    stats.memory_segment_count,
+                    stats.handle_count,
+                    stats.total_memory_size
+                );
             }
 
             void process_streams(windows_emulator& win_emu, const minidump::minidump_file* dump_file)
@@ -185,11 +210,18 @@ namespace sogen
 
                 // Process system info
                 const auto* sys_info = dump_file->get_system_info();
+
                 if (sys_info)
                 {
-                    win_emu.log.info("System: OS %u.%u.%u, %u processors, type %u, platform %u\n", sys_info->major_version,
-                                     sys_info->minor_version, sys_info->build_number, sys_info->number_of_processors,
-                                     sys_info->product_type, sys_info->platform_id);
+                    win_emu.log.info(
+                        "System: OS %u.%u.%u, %u processors, type %u, platform %u\n",
+                        sys_info->major_version,
+                        sys_info->minor_version,
+                        sys_info->build_number,
+                        sys_info->number_of_processors,
+                        sys_info->product_type,
+                        sys_info->platform_id
+                    );
                 }
 
                 // Process memory info
@@ -197,62 +229,94 @@ namespace sogen
                 uint64_t total_reserved = 0;
                 uint64_t total_committed = 0;
                 size_t guard_pages = 0;
+
                 for (const auto& region : memory_regions)
                 {
                     total_reserved += region.region_size;
+
                     if (region.state & MEM_COMMIT)
                     {
                         total_committed += region.region_size;
                     }
+
                     if (region.protect & PAGE_GUARD)
                     {
                         guard_pages++;
                     }
                 }
-                win_emu.log.info("Memory: %zu regions, %" PRIu64 " bytes reserved, %" PRIu64 " bytes committed, %zu guard pages\n",
-                                 memory_regions.size(), total_reserved, total_committed, guard_pages);
+
+                win_emu.log.info(
+                    "Memory: %zu regions, %" PRIu64 " bytes reserved, %" PRIu64 " bytes committed, %zu guard pages\n",
+                    memory_regions.size(),
+                    total_reserved,
+                    total_committed,
+                    guard_pages
+                );
 
                 // Process memory content
                 const auto& memory_segments = dump_file->memory_segments();
                 uint64_t min_addr = UINT64_MAX;
                 uint64_t max_addr = 0;
+
                 for (const auto& segment : memory_segments)
                 {
                     min_addr = std::min(min_addr, segment.start_virtual_address);
                     max_addr = std::max(max_addr, segment.end_virtual_address());
                 }
+
                 if (!memory_segments.empty())
                 {
-                    win_emu.log.info("Content: %zu segments, range 0x%" PRIx64 "-0x%" PRIx64 " (%" PRIu64 " bytes span)\n",
-                                     memory_segments.size(), min_addr, max_addr, max_addr - min_addr);
+                    win_emu.log.info(
+                        "Content: %zu segments, range 0x%" PRIx64 "-0x%" PRIx64 " (%" PRIu64 " bytes span)\n",
+                        memory_segments.size(),
+                        min_addr,
+                        max_addr,
+                        max_addr - min_addr
+                    );
                 }
 
                 // Process modules
                 const auto& modules = dump_file->modules();
+
                 for (const auto& mod : modules)
                 {
-                    win_emu.log.info("Module: %s at 0x%" PRIx64 " (%u bytes)\n", mod.module_name.c_str(), mod.base_of_image,
-                                     mod.size_of_image);
+                    win_emu.log.info(
+                        "Module: %s at 0x%" PRIx64 " (%u bytes)\n",
+                        mod.module_name.c_str(),
+                        mod.base_of_image,
+                        mod.size_of_image
+                    );
                 }
 
                 // Process threads
                 const auto& threads = dump_file->threads();
+
                 for (const auto& thread : threads)
                 {
-                    win_emu.log.info("Thread %u: TEB 0x%" PRIx64 ", stack 0x%" PRIx64 " (%u bytes), context %u bytes\n", thread.thread_id,
-                                     thread.teb, thread.stack_start_of_memory_range, thread.stack_data_size, thread.context_data_size);
+                    win_emu.log.info(
+                        "Thread %u: TEB 0x%" PRIx64 ", stack 0x%" PRIx64 " (%u bytes), context %u bytes\n",
+                        thread.thread_id,
+                        thread.teb,
+                        thread.stack_start_of_memory_range,
+                        thread.stack_data_size,
+                        thread.context_data_size
+                    );
                 }
 
                 // Process handles
                 const auto& handles = dump_file->handles();
+
                 if (!handles.empty())
                 {
                     std::map<std::string, size_t> handle_type_counts;
+
                     for (const auto& handle : handles)
                     {
                         handle_type_counts[handle.type_name]++;
                     }
+
                     win_emu.log.info("Handles: %zu total\n", handles.size());
+
                     for (const auto& [type, count] : handle_type_counts)
                     {
                         win_emu.log.info("  %s: %zu\n", type.c_str(), count);
@@ -261,15 +325,23 @@ namespace sogen
 
                 // Process exception info
                 const auto* exception = dump_file->get_exception_info();
+
                 if (exception)
                 {
-                    win_emu.log.info("Exception: thread %u, code 0x%08X at 0x%" PRIx64 "\n", exception->thread_id,
-                                     exception->exception_record.exception_code, exception->exception_record.exception_address);
+                    win_emu.log.info(
+                        "Exception: thread %u, code 0x%08X at 0x%" PRIx64 "\n",
+                        exception->thread_id,
+                        exception->exception_record.exception_code,
+                        exception->exception_record.exception_address
+                    );
                 }
             }
 
-            void reconstruct_memory_state(windows_emulator& win_emu, const minidump::minidump_file* dump_file,
-                                          minidump::minidump_reader* dump_reader)
+            void reconstruct_memory_state(
+                windows_emulator& win_emu,
+                const minidump::minidump_file* dump_file,
+                minidump::minidump_reader* dump_reader
+            )
             {
                 if (!dump_file || !dump_reader)
                 {
@@ -280,7 +352,12 @@ namespace sogen
                 const auto& memory_regions = dump_file->memory_regions();
                 const auto& memory_segments = dump_file->memory_segments();
 
-                win_emu.log.info("Reconstructing memory: %zu regions, %zu data segments\n", memory_regions.size(), memory_segments.size());
+                win_emu.log.info(
+                    "Reconstructing memory: %zu regions, %zu data segments\n",
+                    memory_regions.size(),
+                    memory_segments.size()
+                );
+
                 size_t reserved_count = 0;
                 size_t committed_count = 0;
                 size_t failed_count = 0;
@@ -288,8 +365,13 @@ namespace sogen
                 for (const auto& region : memory_regions)
                 {
                     // Log the memory region details
-                    win_emu.log.info("Region: 0x%" PRIx64 ", size=%" PRIu64 ", state=0x%08X, protect=0x%08X\n", region.base_address,
-                                     region.region_size, region.state, region.protect);
+                    win_emu.log.info(
+                        "Region: 0x%" PRIx64 ", size=%" PRIu64 ", state=0x%08X, protect=0x%08X\n",
+                        region.base_address,
+                        region.region_size,
+                        region.state,
+                        region.protect
+                    );
 
                     const bool is_reserved = (region.state & MEM_RESERVE) != 0;
                     const bool is_committed = (region.state & MEM_COMMIT) != 0;
@@ -301,10 +383,14 @@ namespace sogen
                     }
 
                     auto protect_value = region.protect;
+
                     if (protect_value == 0)
                     {
                         protect_value = PAGE_READONLY;
-                        win_emu.log.warn("  Region 0x%" PRIx64 " has zero protection, using PAGE_READONLY\n", region.base_address);
+
+                        win_emu.log.warn(
+                            "  Region 0x%" PRIx64 " has zero protection, using PAGE_READONLY\n", region.base_address
+                        );
                     }
 
                     memory_permission perms = map_nt_to_emulator_protection(protect_value);
@@ -313,32 +399,57 @@ namespace sogen
                     {
                         if (is_committed)
                         {
-                            if (win_emu.memory.allocate_memory(region.base_address, static_cast<size_t>(region.region_size), perms, false))
+                            if (win_emu.memory.allocate_memory(
+                                    region.base_address, static_cast<size_t>(region.region_size), perms, false
+                                ))
                             {
                                 committed_count++;
-                                win_emu.log.info("  Allocated committed 0x%" PRIx64 ": size=%" PRIu64 ", state=0x%08X, protect=0x%08X\n",
-                                                 region.base_address, region.region_size, region.state, region.protect);
+
+                                win_emu.log.info(
+                                    "  Allocated committed 0x%" PRIx64 ": size=%" PRIu64
+                                    ", state=0x%08X, protect=0x%08X\n",
+                                    region.base_address,
+                                    region.region_size,
+                                    region.state,
+                                    region.protect
+                                );
                             }
                             else
                             {
                                 failed_count++;
-                                win_emu.log.warn("  Failed to allocate committed 0x%" PRIx64 ": size=%" PRIu64 "\n", region.base_address,
-                                                 region.region_size);
+
+                                win_emu.log.warn(
+                                    "  Failed to allocate committed 0x%" PRIx64 ": size=%" PRIu64 "\n",
+                                    region.base_address,
+                                    region.region_size
+                                );
                             }
                         }
                         else if (is_reserved)
                         {
-                            if (win_emu.memory.allocate_memory(region.base_address, static_cast<size_t>(region.region_size), perms, true))
+                            if (win_emu.memory.allocate_memory(
+                                    region.base_address, static_cast<size_t>(region.region_size), perms, true
+                                ))
                             {
                                 reserved_count++;
-                                win_emu.log.info("  Reserved 0x%" PRIx64 ": size=%" PRIu64 ", state=0x%08X, protect=0x%08X\n",
-                                                 region.base_address, region.region_size, region.state, region.protect);
+
+                                win_emu.log.info(
+                                    "  Reserved 0x%" PRIx64 ": size=%" PRIu64 ", state=0x%08X, protect=0x%08X\n",
+                                    region.base_address,
+                                    region.region_size,
+                                    region.state,
+                                    region.protect
+                                );
                             }
                             else
                             {
                                 failed_count++;
-                                win_emu.log.warn("  Failed to reserve 0x%" PRIx64 ": size=%" PRIu64 "\n", region.base_address,
-                                                 region.region_size);
+
+                                win_emu.log.warn(
+                                    "  Failed to reserve 0x%" PRIx64 ": size=%" PRIu64 "\n",
+                                    region.base_address,
+                                    region.region_size
+                                );
                             }
                         }
                     }
@@ -349,7 +460,10 @@ namespace sogen
                     }
                 }
 
-                win_emu.log.info("Regions: %zu reserved, %zu committed, %zu failed\n", reserved_count, committed_count, failed_count);
+                win_emu.log.info(
+                    "Regions: %zu reserved, %zu committed, %zu failed\n", reserved_count, committed_count, failed_count
+                );
+
                 size_t written_count = 0;
                 size_t write_failed_count = 0;
                 uint64_t total_bytes_written = 0;
@@ -358,34 +472,55 @@ namespace sogen
                 {
                     try
                     {
-                        auto memory_data = dump_reader->read_memory(segment.start_virtual_address, static_cast<size_t>(segment.size));
-                        win_emu.memory.write_memory(segment.start_virtual_address, memory_data.data(),
-                                                    static_cast<size_t>(memory_data.size()));
+                        auto memory_data = dump_reader->read_memory(
+                            segment.start_virtual_address, static_cast<size_t>(segment.size)
+                        );
+
+                        win_emu.memory.write_memory(
+                            segment.start_virtual_address, memory_data.data(), static_cast<size_t>(memory_data.size())
+                        );
+
                         written_count++;
                         total_bytes_written += memory_data.size();
-                        win_emu.log.info("  Written segment 0x%" PRIx64 ": %zu bytes\n", segment.start_virtual_address, memory_data.size());
+
+                        win_emu.log.info(
+                            "  Written segment 0x%" PRIx64 ": %zu bytes\n",
+                            segment.start_virtual_address,
+                            memory_data.size()
+                        );
                     }
                     catch (const std::exception& e)
                     {
                         write_failed_count++;
-                        win_emu.log.error("  Failed to write segment 0x%" PRIx64 ": %s\n", segment.start_virtual_address, e.what());
+
+                        win_emu.log.error(
+                            "  Failed to write segment 0x%" PRIx64 ": %s\n", segment.start_virtual_address, e.what()
+                        );
                     }
                 }
 
-                win_emu.log.info("Content: %zu segments written (%" PRIu64 " bytes), %zu failed\n", written_count, total_bytes_written,
-                                 write_failed_count);
+                win_emu.log.info(
+                    "Content: %zu segments written (%" PRIu64 " bytes), %zu failed\n",
+                    written_count,
+                    total_bytes_written,
+                    write_failed_count
+                );
             }
 
             // Dumps record full module paths in any case (C:\\Windows\\System32\\PING.EXE).
             std::string module_file_name(const minidump::module_info& mod)
             {
                 auto name = mod.module_name;
+
                 if (const auto separator = name.find_last_of("\\/"); separator != std::string::npos)
                 {
                     name.erase(0, separator + 1);
                 }
-                std::ranges::transform(name, name.begin(),
-                                       [](const char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+
+                std::ranges::transform(name, name.begin(), [](const char c) {
+                    return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                });
+
                 return name;
             }
 
@@ -423,15 +558,22 @@ namespace sogen
                 {
                     try
                     {
-                        auto* mapped_module =
-                            win_emu.mod_manager.map_memory_module(mod.base_of_image, mod.size_of_image, mod.module_name, win_emu.log);
+                        auto* mapped_module = win_emu.mod_manager.map_memory_module(
+                            mod.base_of_image, mod.size_of_image, mod.module_name, win_emu.log
+                        );
 
                         if (mapped_module)
                         {
                             mapped_count++;
-                            win_emu.log.info("  Mapped %s at 0x%" PRIx64 " (%u bytes, %zu sections, %zu exports)\n",
-                                             mod.module_name.c_str(), mod.base_of_image, mod.size_of_image, mapped_module->sections.size(),
-                                             mapped_module->exports.size());
+
+                            win_emu.log.info(
+                                "  Mapped %s at 0x%" PRIx64 " (%u bytes, %zu sections, %zu exports)\n",
+                                mod.module_name.c_str(),
+                                mod.base_of_image,
+                                mod.size_of_image,
+                                mapped_module->sections.size(),
+                                mapped_module->exports.size()
+                            );
 
                             if (is_main_executable(mod))
                             {
@@ -455,7 +597,10 @@ namespace sogen
                         else
                         {
                             failed_count++;
-                            win_emu.log.warn("  Failed to map %s at 0x%" PRIx64 "\n", mod.module_name.c_str(), mod.base_of_image);
+
+                            win_emu.log.warn(
+                                "  Failed to map %s at 0x%" PRIx64 "\n", mod.module_name.c_str(), mod.base_of_image
+                            );
                         }
                     }
                     catch (const std::exception& e)
@@ -465,13 +610,18 @@ namespace sogen
                     }
                 }
 
-                win_emu.log.info("Module reconstruction: %zu mapped, %zu failed, %zu system modules identified\n", mapped_count,
-                                 failed_count, identified_count);
+                win_emu.log.info(
+                    "Module reconstruction: %zu mapped, %zu failed, %zu system modules identified\n",
+                    mapped_count,
+                    failed_count,
+                    identified_count
+                );
             }
 
             void setup_kusd_from_dump(windows_emulator& win_emu, const minidump::minidump_file* dump_file)
             {
                 const auto* sys_info = dump_file->get_system_info();
+
                 if (!sys_info)
                 {
                     win_emu.log.warn("No system info available - using default KUSD\n");
@@ -481,12 +631,17 @@ namespace sogen
                 win_emu.log.info("Setting up KUSER_SHARED_DATA from dump system info\n");
 
                 auto* arm64 = dynamic_cast<arm64_cpu*>(&win_emu.emu().get_guest_cpu(0));
+
                 win_emu.process.kusd.access([&](KUSER_SHARED_DATA64& kusd) {
                     if (arm64)
                     {
-                        apply_arm64_processor(kusd, arm64->reg(arm64_register::id_aa64isar0_el1),
-                                              arm64->reg(arm64_register::id_aa64isar1_el1));
+                        apply_arm64_processor(
+                            kusd,
+                            arm64->reg(arm64_register::id_aa64isar0_el1),
+                            arm64->reg(arm64_register::id_aa64isar1_el1)
+                        );
                     }
+
                     kusd.NtMajorVersion = sys_info->major_version;
                     kusd.NtMinorVersion = sys_info->minor_version;
                     kusd.NtBuildNumber = sys_info->build_number;
@@ -497,12 +652,21 @@ namespace sogen
                     kusd.ProductTypeIsValid = 1;
                 });
 
-                win_emu.log.info("KUSD updated: Windows %u.%u.%u, %u processors, product type %u\n", sys_info->major_version,
-                                 sys_info->minor_version, sys_info->build_number, sys_info->number_of_processors, sys_info->product_type);
+                win_emu.log.info(
+                    "KUSD updated: Windows %u.%u.%u, %u processors, product type %u\n",
+                    sys_info->major_version,
+                    sys_info->minor_version,
+                    sys_info->build_number,
+                    sys_info->number_of_processors,
+                    sys_info->product_type
+                );
             }
 
-            bool load_thread_context(const std::filesystem::path& minidump_path, const minidump::thread_info& thread_info,
-                                     std::vector<std::byte>& context_buffer)
+            bool load_thread_context(
+                const std::filesystem::path& minidump_path,
+                const minidump::thread_info& thread_info,
+                std::vector<std::byte>& context_buffer
+            )
             {
                 if (thread_info.context_data_size == 0)
                 {
@@ -510,6 +674,7 @@ namespace sogen
                 }
 
                 std::ifstream context_file(minidump_path, std::ios::binary);
+
                 if (!context_file.is_open())
                 {
                     return false;
@@ -527,6 +692,7 @@ namespace sogen
             bool convert_arm64_thread_context(windows_emulator& win_emu, emulator_thread& thread)
             {
                 auto* arm64 = dynamic_cast<arm64_cpu*>(&win_emu.emu().get_guest_cpu(0));
+
                 if (!arm64)
                 {
                     return true;
@@ -540,21 +706,28 @@ namespace sogen
 
                 arm64_context context{};
                 std::memcpy(&context, thread.last_registers.data(), sizeof(context));
+
                 // Debug slots beyond the virtual processor's breakpoints cannot be restored.
                 context.ContextFlags &= ~(arm64_context_debug_registers & ~arm64_context_architecture);
 
                 const auto saved = arm64->save_registers();
                 const auto _ = utils::finally([&] { arm64->restore_registers(saved); });
+
                 cpu_context::restore(*arm64, context);
                 thread.last_registers = arm64->save_registers();
                 thread.setup_done = true;
+
                 return true;
             }
 
-            void reconstruct_threads(windows_emulator& win_emu, const minidump::minidump_file* dump_file,
-                                     const std::filesystem::path& minidump_path)
+            void reconstruct_threads(
+                windows_emulator& win_emu,
+                const minidump::minidump_file* dump_file,
+                const std::filesystem::path& minidump_path
+            )
             {
                 const auto& threads = dump_file->threads();
+
                 if (threads.empty())
                 {
                     win_emu.log.warn("No threads found in minidump\n");
@@ -577,10 +750,12 @@ namespace sogen
 
                         // Load CPU context if available
                         bool context_loaded = load_thread_context(minidump_path, thread_info, thread.last_registers);
+
                         if (context_loaded)
                         {
                             context_loaded = convert_arm64_thread_context(win_emu, thread);
                         }
+
                         if (context_loaded)
                         {
                             context_loaded_count++;
@@ -593,9 +768,14 @@ namespace sogen
                             thread.teb64->set_address(thread_info.teb);
                         }
 
-                        win_emu.log.info("  Thread %u: TEB=0x%" PRIx64 ", stack=0x%" PRIx64 " (%u bytes), context=%s\n",
-                                         thread_info.thread_id, thread_info.teb, thread.stack_base, thread_info.stack_data_size,
-                                         context_loaded ? "loaded" : "unavailable");
+                        win_emu.log.info(
+                            "  Thread %u: TEB=0x%" PRIx64 ", stack=0x%" PRIx64 " (%u bytes), context=%s\n",
+                            thread_info.thread_id,
+                            thread_info.teb,
+                            thread.stack_base,
+                            thread_info.stack_data_size,
+                            context_loaded ? "loaded" : "unavailable"
+                        );
 
                         win_emu.process.threads.store(std::move(thread));
                         success_count++;
@@ -613,13 +793,18 @@ namespace sogen
                     win_emu.vcpu(0).set_active_thread(&first_thread);
                 }
 
-                win_emu.log.info("Thread reconstruction: %zu/%zu threads created, %zu with context\n", success_count, threads.size(),
-                                 context_loaded_count);
+                win_emu.log.info(
+                    "Thread reconstruction: %zu/%zu threads created, %zu with context\n",
+                    success_count,
+                    threads.size(),
+                    context_loaded_count
+                );
             }
 
             void setup_peb_from_teb(windows_emulator& win_emu, const minidump::minidump_file* dump_file)
             {
                 const auto& threads = dump_file->threads();
+
                 if (threads.empty())
                 {
                     win_emu.log.warn("No threads available for PEB setup\n");
@@ -627,6 +812,7 @@ namespace sogen
                 }
 
                 const auto& first_thread = threads[0];
+
                 if (first_thread.teb == 0)
                 {
                     win_emu.log.warn("Thread %u has null TEB address\n", first_thread.thread_id);
@@ -647,7 +833,10 @@ namespace sogen
                     }
 
                     win_emu.process.peb64.set_address(peb_address);
-                    win_emu.log.info("PEB address: 0x%" PRIx64 " (from TEB 0x%" PRIx64 ")\n", peb_address, first_thread.teb);
+
+                    win_emu.log.info(
+                        "PEB address: 0x%" PRIx64 " (from TEB 0x%" PRIx64 ")\n", peb_address, first_thread.teb
+                    );
                 }
                 catch (const std::exception& e)
                 {
@@ -658,6 +847,7 @@ namespace sogen
             void reconstruct_handle_table(windows_emulator& win_emu, const minidump::minidump_file* dump_file)
             {
                 const auto& handles = dump_file->handles();
+
                 if (handles.empty())
                 {
                     return;
@@ -695,12 +885,17 @@ namespace sogen
                             win_emu.process.mutants.store(std::move(m));
                             created_count++;
                         }
+
                         // Other handle types can be added here as needed
                     }
                     catch (const std::exception& e)
                     {
-                        win_emu.log.error("  Failed to create %s handle '%s': %s\n", handle_info.type_name.c_str(),
-                                          handle_info.object_name.c_str(), e.what());
+                        win_emu.log.error(
+                            "  Failed to create %s handle '%s': %s\n",
+                            handle_info.type_name.c_str(),
+                            handle_info.object_name.c_str(),
+                            e.what()
+                        );
                     }
                 }
 
@@ -716,14 +911,18 @@ namespace sogen
             void setup_exception_context(windows_emulator& win_emu, const minidump::minidump_file* dump_file)
             {
                 const auto* exception_info = dump_file->get_exception_info();
+
                 if (!exception_info)
                 {
                     return;
                 }
 
-                win_emu.log.info("Exception context: address=0x%" PRIx64 ", code=0x%08X, thread=%u\n",
-                                 exception_info->exception_record.exception_address, exception_info->exception_record.exception_code,
-                                 exception_info->thread_id);
+                win_emu.log.info(
+                    "Exception context: address=0x%" PRIx64 ", code=0x%08X, thread=%u\n",
+                    exception_info->exception_record.exception_address,
+                    exception_info->exception_record.exception_code,
+                    exception_info->thread_id
+                );
             }
         }
 
@@ -731,6 +930,7 @@ namespace sogen
         {
             const auto dump_file = minidump::minidump_file::parse(minidump_path.string());
             const auto* sys_info = dump_file ? dump_file->get_system_info() : nullptr;
+
             if (!sys_info)
             {
                 throw std::runtime_error("The minidump has no system info stream: " + minidump_path.string());
@@ -740,11 +940,14 @@ namespace sogen
             {
             case minidump::processor_architecture::amd64:
                 return PEMachineType::AMD64;
+
             case minidump::processor_architecture::arm64:
                 return PEMachineType::ARM64;
+
             default:
-                throw std::runtime_error("Unsupported minidump processor architecture: " +
-                                         std::to_string(sys_info->processor_architecture));
+                throw std::runtime_error(
+                    "Unsupported minidump processor architecture: " + std::to_string(sys_info->processor_architecture)
+                );
             }
         }
 

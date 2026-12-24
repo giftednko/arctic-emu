@@ -39,7 +39,12 @@ namespace sogen::test
             {
             }
 
-            void set_window_relationship(const hwnd window, const hwnd parent, const hwnd owner, const bool top_level) override
+            void set_window_relationship(
+                const hwnd window,
+                const hwnd parent,
+                const hwnd owner,
+                const bool top_level
+            ) override
             {
                 this->relationships_.push_back({window, parent, owner, top_level});
             }
@@ -52,6 +57,7 @@ namespace sogen::test
         {
             emulator_interfaces interfaces{};
             interfaces.ui = std::make_unique<recording_ui_backend>(relationships);
+
             return create_sample_emulator(emulator_settings{.use_relative_time = true}, {}, {}, std::move(interfaces));
         }
 
@@ -62,12 +68,20 @@ namespace sogen::test
             {
                 this->emu.setup_process_if_necessary();
                 this->desktop = this->emu.process.default_desktop_window_handle.bits;
-                this->top_level = this->create_window(0, WS_POPUP | WS_VISIBLE, {.left = 0, .top = 0, .right = 40, .bottom = 30});
+
+                this->top_level = this->create_window(
+                    0, WS_POPUP | WS_VISIBLE, {.left = 0, .top = 0, .right = 40, .bottom = 30}
+                );
             }
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             hwnd create_window(const hwnd parent, const uint32_t style, const RECT& rect)
@@ -83,6 +97,7 @@ namespace sogen::test
                 win.height = rect.bottom - rect.top;
                 win.host_surface_window = true;
                 win.guest.access([&](USER_WINDOW& guest) { guest.hWnd = handle.bits; });
+
                 return win.handle;
             }
 
@@ -93,12 +108,18 @@ namespace sogen::test
 
             std::optional<std::tuple<LONG, LONG, LONG, LONG>> update_rect(const hwnd window)
             {
-                const emulator_object<RECT> rect{this->emu.memory, this->emu.memory.allocate_memory(0x1000, memory_permission::read_write)};
+                const emulator_object<RECT> rect{
+                    this->emu.memory,
+                    this->emu.memory.allocate_memory(0x1000, memory_permission::read_write),
+                };
+
                 if (syscalls::handle_NtUserGetUpdateRect(this->context(), window, rect, FALSE) == FALSE)
                 {
                     return std::nullopt;
                 }
+
                 const auto value = rect.read();
+
                 return std::tuple{value.left, value.top, value.right, value.bottom};
             }
 
@@ -130,24 +151,35 @@ namespace sogen::test
 
     TEST_F(WindowRelationshipTest, DcOriginIsTheClientOriginInScreenCoordinates)
     {
-        const auto parent = this->create_window(0, WS_POPUP | WS_BORDER, {.left = 100, .top = 200, .right = 200, .bottom = 300});
-        const auto child = this->create_window(parent, WS_CHILD | WS_BORDER, {.left = 10, .top = 20, .right = 50, .bottom = 60});
+        const auto parent = this->create_window(
+            0, WS_POPUP | WS_BORDER, {.left = 100, .top = 200, .right = 200, .bottom = 300}
+        );
+
+        const auto child = this->create_window(
+            parent, WS_CHILD | WS_BORDER, {.left = 10, .top = 20, .right = 50, .bottom = 60}
+        );
+
         const auto dc = syscalls::handle_NtUserGetDC(this->context(), child);
         const auto address = this->emu.memory.allocate_memory(0x1000, memory_permission::read_write);
+
         for (const auto index : {0x20u, 0x60u})
         {
             ASSERT_EQ(TRUE, syscalls::handle_NtGdiGetDCPoint(this->context(), dc, index, address));
+
             const auto point = this->emu.memory.read_memory<POINT>(address);
             EXPECT_EQ(112, point.x);
             EXPECT_EQ(222, point.y);
         }
+
         EXPECT_EQ(FALSE, syscalls::handle_NtGdiGetDCPoint(this->context(), 0, 0x60, address));
         EXPECT_EQ(FALSE, syscalls::handle_NtGdiGetDCPoint(this->context(), dc, 0x60, 0));
     }
 
     TEST_F(WindowRelationshipTest, AChildMovedUnderTheDesktopGetsAHostAndItsOldParentRepaintsWhereItWas)
     {
-        const auto child = this->create_window(this->top_level, WS_CHILD | WS_VISIBLE, {.left = 10, .top = 10, .right = 20, .bottom = 25});
+        const auto child = this->create_window(
+            this->top_level, WS_CHILD | WS_VISIBLE, {.left = 10, .top = 10, .right = 20, .bottom = 25}
+        );
 
         EXPECT_EQ(this->top_level, syscalls::handle_NtUserSetParent(this->context(), child, 0));
 
@@ -159,9 +191,13 @@ namespace sogen::test
 
     TEST_F(WindowRelationshipTest, AWindowMovedUnderAParentLosesItsOwnSurface)
     {
-        const auto window = this->create_window(0, WS_CHILD | WS_VISIBLE, {.left = 0, .top = 0, .right = 10, .bottom = 10});
+        const auto window = this->create_window(
+            0, WS_CHILD | WS_VISIBLE, {.left = 0, .top = 0, .right = 10, .bottom = 10}
+        );
+
         const auto dc = syscalls::handle_NtUserGetDC(this->context(), window);
         syscalls::handle_NtGdiSetPixel(this->context(), dc, 1, 1, 0x0000FF);
+
         ASSERT_TRUE(this->has_surface(window));
 
         syscalls::handle_NtUserSetParent(this->context(), window, this->top_level);

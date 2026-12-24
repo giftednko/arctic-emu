@@ -22,7 +22,13 @@ namespace sogen
 
     namespace syscalls
     {
-        void dispatch_clipboard_message(const syscall_context& c, callback_id id, clipboard_message_state state, const window& win,
-                                        uint32_t message, uint64_t w_param);
+        void dispatch_clipboard_message(
+            const syscall_context& c,
+            callback_id id,
+            clipboard_message_state state,
+            const window& win,
+            uint32_t message,
+            uint64_t w_param
+        );
     }
 }

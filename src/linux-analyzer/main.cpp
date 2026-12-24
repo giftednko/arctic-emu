@@ -44,7 +44,8 @@ namespace sogen
         // On Windows this resolves the UTF-8 arguments from the wide command line; elsewhere it is a no-op.
         argv = app.ensure_utf8(argv);
 
-        // Stop parsing at the first positional (the executable) and forward everything after it to the emulated program.
+        // Stop parsing at the first positional (the executable) and forward everything after it to the emulated
+        // program.
         app.prefix_command();
 
         cli_options opts{};
@@ -58,10 +59,12 @@ namespace sogen
         CLI11_PARSE(app, argc, argv);
 
         const auto application = app.remaining();
+
         if (application.empty())
         {
             fprintf(stderr, "Error: No executable specified\n");
             fputs(app.help().c_str(), stderr);
+
             return 1;
         }
 
@@ -91,7 +94,9 @@ namespace sogen
 
             linux_debugger::event_context ec{.linux_emu = linux_emu};
 
-            linux_emu.on_periodic_event = [&ec] { linux_debugger::handle_events(ec); };
+            linux_emu.on_periodic_event = [&ec] {
+                linux_debugger::handle_events(ec);
+            };
 #endif
 
             if (opts.use_gdb)
@@ -111,6 +116,7 @@ namespace sogen
                     linux_debugger::pause_before_start(pause_ec);
                 }
 #endif
+
                 linux_emu.start();
             }
 

@@ -1,4 +1,5 @@
 #define KVM_EMULATOR_IMPL
+
 #include "kvm_x86_64_emulator.hpp"
 #include "kvm_x86_64_common.hpp"
 #include "kvm_exception_context.hpp"
@@ -6,6 +7,7 @@
 #include <fcntl.h>
 #include <linux/kvm.h>
 #include <pthread.h>
+
 // NOLINTNEXTLINE(hicpp-deprecated-headers,modernize-deprecated-headers): POSIX sigaction/SIGRTMIN are not in <csignal>
 #include <signal.h>
 #include <sys/ioctl.h>
@@ -98,6 +100,7 @@ namespace sogen::kvm
             unsigned int ebx{};
             unsigned int ecx{};
             unsigned int edx{};
+
             return __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) && (ebx & bit_CLFLUSHOPT) != 0;
         }
 
@@ -113,6 +116,7 @@ namespace sogen::kvm
             const auto last = reinterpret_cast<uintptr_t>(base) + size;
 
             static const bool has_clflushopt = supports_clflushopt();
+
             if (has_clflushopt)
             {
                 flush_cache_lines_clflushopt(first, last);
@@ -148,6 +152,7 @@ namespace sogen::kvm
             case 17: // #AC
             case 21: // #CP
                 return true;
+
             default:
                 return false;
             }
@@ -157,6 +162,7 @@ namespace sogen::kvm
         {
             std::ostringstream stream;
             stream << action << " failed: " << std::strerror(errno);
+
             throw std::runtime_error(stream.str());
         }
 
@@ -233,6 +239,7 @@ namespace sogen::kvm
             const int signal_number = SIGRTMIN;
 
             struct sigaction action{};
+
             action.sa_handler = vcpu_kick_handler;
             sigemptyset(&action.sa_mask);
             action.sa_flags = 0;
@@ -276,6 +283,7 @@ namespace sogen::kvm
                     this->reset();
                     this->fd_ = std::exchange(other.fd_, -1);
                 }
+
                 return *this;
             }
 
@@ -323,13 +331,17 @@ namespace sogen::kvm
 
         std::shared_ptr<uint8_t> allocate_backing_memory(const size_t size)
         {
-            auto* raw_memory = static_cast<uint8_t*>(::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+            auto* raw_memory = static_cast<uint8_t*>(
+                ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+            );
+
             if (raw_memory == MAP_FAILED)
             {
                 throw_errno("mmap");
             }
 
             std::memset(raw_memory, 0, size);
+
             return std::shared_ptr<uint8_t>(raw_memory, mapped_run_deleter{size});
         }
 
@@ -451,10 +463,14 @@ namespace sogen::kvm
                 }
 
                 const auto sregs = this->get_sregs();
-                const auto& value =
-                    get_table_register(sregs, reg == static_cast<int>(x86_register::gdtr) ? register_name::gdtr : register_name::idtr);
+
+                const auto& value = get_table_register(
+                    sregs, reg == static_cast<int>(x86_register::gdtr) ? register_name::gdtr : register_name::idtr
+                );
+
                 table.base = value.base;
                 table.limit = value.limit;
+
                 return true;
             }
 
@@ -462,7 +478,9 @@ namespace sogen::kvm
             {
                 if (count > 1)
                 {
-                    throw std::runtime_error("KVM backend does not support exact instruction counts greater than one yet");
+                    throw std::runtime_error(
+                        "KVM backend does not support exact instruction counts greater than one yet"
+                    );
                 }
 
                 const bool single_step = count == 1;
@@ -470,20 +488,24 @@ namespace sogen::kvm
 
                 this->stop_requested_ = false;
                 this->vcpu_thread_.store(pthread_self(), std::memory_order_release);
+
                 auto immediate_exit = std::atomic_ref(this->run_->immediate_exit);
                 immediate_exit.store(0);
 
                 // The access of a KVM_EXIT_MMIO is only carried out by the next KVM_RUN, on whatever register state the
-                // vCPU holds then. Returning before that would hand the access to the next thread scheduled on this vCPU,
-                // so a stop waits for one more KVM_RUN: stop sets immediate_exit, and KVM completes pending MMIO before it
-                // honours immediate_exit.
+                // vCPU holds then. Returning before that would hand the access to the next thread scheduled on this
+                // vCPU, so a stop waits for one more KVM_RUN: stop sets immediate_exit, and KVM completes pending MMIO
+                // before it honours immediate_exit.
                 bool mmio_completion_pending = false;
+
                 for (;;)
                 {
                     const auto step_rip = this->read_instruction_pointer();
                     const bool stopping = this->stop_requested_;
-                    const bool finish_exception =
-                        stopping && step_rip >= this->exception_stub_page_ && step_rip - this->exception_stub_page_ < page_size;
+
+                    const bool finish_exception = stopping && step_rip >= this->exception_stub_page_
+                        && step_rip - this->exception_stub_page_ < page_size;
+
                     if (stopping && !mmio_completion_pending && !finish_exception)
                     {
                         return;
@@ -492,6 +514,7 @@ namespace sogen::kvm
                     if (!finish_exception && this->handle_pre_run_instruction())
                     {
                         this->run_memory_execution_hooks(step_rip);
+
                         if (single_step)
                         {
                             return;
@@ -508,13 +531,16 @@ namespace sogen::kvm
                     // KVM's host single-step exit lets us finish IRETQ without executing the next guest instruction.
                     const bool step_exception = finish_exception && step_rip >= this->iretq_trampoline_;
                     const scoped_guest_debug exception_debug(this->vcpu_fd_.get(), step_exception && !single_step);
+
                     if (finish_exception)
                     {
                         immediate_exit.store(0);
                     }
 
                     this->run_active_ = true;
+
                     const auto rc = ::ioctl(this->vcpu_fd_.get(), KVM_RUN, 0);
+
                     this->run_active_ = false;
                     mmio_completion_pending = false;
                     this->invalidate_register_cache();
@@ -533,6 +559,7 @@ namespace sogen::kvm
                     {
                     case KVM_EXIT_HLT: {
                         const auto rip = this->read_instruction_pointer();
+
                         if (this->syscall_hook_ && rip == (this->syscall_hook_page_ + 1))
                         {
                             if (const auto executed_rip = this->handle_syscall_halt())
@@ -549,7 +576,9 @@ namespace sogen::kvm
                             return;
                         }
 
-                        const auto stub_end = this->exception_stub_page_ + exception_vector_count * exception_stub_stride;
+                        const auto stub_end = this->exception_stub_page_
+                            + exception_vector_count * exception_stub_stride;
+
                         if (rip > this->exception_stub_page_ && rip <= stub_end)
                         {
                             if (this->handle_exception_trap(rip))
@@ -561,6 +590,7 @@ namespace sogen::kvm
 
                         return;
                     }
+
                     case KVM_EXIT_MMIO:
                         if (this->handle_mmio_exit())
                         {
@@ -569,6 +599,7 @@ namespace sogen::kvm
                         }
 
                         return;
+
                     case KVM_EXIT_EXCEPTION:
                         if (this->handle_exception(this->run_->ex.exception, this->run_->ex.error_code))
                         {
@@ -577,11 +608,13 @@ namespace sogen::kvm
                         }
 
                         return;
+
                     case KVM_EXIT_DEBUG:
                         if (step_exception)
                         {
                             continue;
                         }
+
                         if (single_step)
                         {
                             this->run_memory_execution_hooks(step_rip);
@@ -594,17 +627,25 @@ namespace sogen::kvm
                         }
 
                         return;
+
                     case KVM_EXIT_INTR:
                         continue;
+
                     case KVM_EXIT_SHUTDOWN:
-                        throw std::runtime_error("KVM guest triple-faulted (SHUTDOWN) at " +
-                                                 std::to_string(this->read_instruction_pointer()));
+                        throw std::runtime_error(
+                            "KVM guest triple-faulted (SHUTDOWN) at " + std::to_string(this->read_instruction_pointer())
+                        );
+
                     case KVM_EXIT_FAIL_ENTRY:
                         throw std::runtime_error("KVM vCPU failed to enter guest mode");
+
                     case KVM_EXIT_INTERNAL_ERROR:
                         throw std::runtime_error("KVM reported an internal error");
+
                     default:
-                        throw std::runtime_error("Unhandled KVM exit reason: " + std::to_string(this->run_->exit_reason));
+                        throw std::runtime_error(
+                            "Unhandled KVM exit reason: " + std::to_string(this->run_->exit_reason)
+                        );
                     }
                 }
             }
@@ -636,69 +677,89 @@ namespace sogen::kvm
                 switch (mapping.kind)
                 {
                 case register_kind::reg64: {
-                    if (mapping.name == register_name::efer || mapping.name == register_name::cr0 || mapping.name == register_name::cr2 ||
-                        mapping.name == register_name::cr3 || mapping.name == register_name::cr4)
+                    if (mapping.name == register_name::efer || mapping.name == register_name::cr0
+                        || mapping.name == register_name::cr2 || mapping.name == register_name::cr3
+                        || mapping.name == register_name::cr4)
                     {
                         const auto sregs = this->get_sregs();
                         const void* source = nullptr;
+
                         switch (mapping.name)
                         {
                         case register_name::efer:
                             source = &sregs.efer;
                             break;
+
                         case register_name::cr0:
                             source = &sregs.cr0;
                             break;
+
                         case register_name::cr2:
                             source = &sregs.cr2;
                             break;
+
                         case register_name::cr3:
                             source = &sregs.cr3;
                             break;
+
                         case register_name::cr4:
                             source = &sregs.cr4;
                             break;
+
                         default:
                             break;
                         }
+
                         std::memcpy(value, source, (std::min)(size, sizeof(uint64_t)));
+
                         return size;
                     }
 
-                    if (mapping.name == register_name::dr0 || mapping.name == register_name::dr1 || mapping.name == register_name::dr2 ||
-                        mapping.name == register_name::dr3 || mapping.name == register_name::dr6 || mapping.name == register_name::dr7)
+                    if (mapping.name == register_name::dr0 || mapping.name == register_name::dr1
+                        || mapping.name == register_name::dr2 || mapping.name == register_name::dr3
+                        || mapping.name == register_name::dr6 || mapping.name == register_name::dr7)
                     {
                         const auto debugregs = this->get_debugregs();
                         const void* source = nullptr;
+
                         switch (mapping.name)
                         {
                         case register_name::dr0:
                             source = &debugregs.db[0];
                             break;
+
                         case register_name::dr1:
                             source = &debugregs.db[1];
                             break;
+
                         case register_name::dr2:
                             source = &debugregs.db[2];
                             break;
+
                         case register_name::dr3:
                             source = &debugregs.db[3];
                             break;
+
                         case register_name::dr6:
                             source = &debugregs.dr6;
                             break;
+
                         case register_name::dr7:
                             source = &debugregs.dr7;
                             break;
+
                         default:
                             break;
                         }
+
                         std::memcpy(value, source, (std::min)(size, sizeof(uint64_t)));
+
                         return size;
                     }
 
                     const auto regs = this->get_regs();
                     const auto* reg_ptr = get_gp_register_pointer(regs, mapping.name);
+
                     if (const auto access = classify_gp_register_access(xreg))
                     {
                         const auto narrowed = *reg_ptr >> (access->offset * 8);
@@ -708,11 +769,14 @@ namespace sogen::kvm
                     {
                         std::memcpy(value, reg_ptr, (std::min)(size, sizeof(*reg_ptr)));
                     }
+
                     return size;
                 }
+
                 case register_kind::segment: {
                     const auto sregs = this->get_sregs();
                     const auto& segment = get_segment_register(sregs, mapping.name);
+
                     if (xreg == x86_register::fs_base || xreg == x86_register::gs_base)
                     {
                         std::memcpy(value, &segment.base, (std::min)(size, sizeof(segment.base)));
@@ -721,22 +785,31 @@ namespace sogen::kvm
                     {
                         std::memcpy(value, &segment.selector, (std::min)(size, sizeof(segment.selector)));
                     }
+
                     return size;
                 }
+
                 case register_kind::table: {
                     const auto sregs = this->get_sregs();
                     const auto& table = get_table_register(sregs, mapping.name);
+
                     std::memcpy(value, &table, (std::min)(size, sizeof(table)));
+
                     return size;
                 }
+
                 case register_kind::fp: {
                     const auto fpu = this->get_fpu();
                     const auto* fp = get_fp_register_pointer(fpu, mapping.name);
+
                     std::memcpy(value, fp, (std::min)(size, size_t{16}));
+
                     return size;
                 }
+
                 case register_kind::fp_control: {
                     const auto fpu = this->get_fpu();
+
                     if (xreg == x86_register::fpcw)
                     {
                         std::memcpy(value, &fpu.fcw, (std::min)(size, sizeof(fpu.fcw)));
@@ -750,17 +823,23 @@ namespace sogen::kvm
                         const auto fp_tag = static_cast<uint16_t>(fpu.ftwx);
                         std::memcpy(value, &fp_tag, (std::min)(size, sizeof(fp_tag)));
                     }
+
                     return size;
                 }
+
                 case register_kind::xmm_control: {
                     const auto fpu = this->get_fpu();
                     std::memcpy(value, &fpu.mxcsr, (std::min)(size, sizeof(fpu.mxcsr)));
+
                     return size;
                 }
+
                 case register_kind::reg128: {
                     const auto fpu = this->get_fpu();
                     const auto* xmm = get_xmm_register_pointer(fpu, mapping.name);
+
                     std::memcpy(value, xmm, (std::min)(size, size_t{16}));
+
                     return size;
                 }
                 }
@@ -776,71 +855,91 @@ namespace sogen::kvm
                 switch (mapping.kind)
                 {
                 case register_kind::reg64: {
-                    if (mapping.name == register_name::efer || mapping.name == register_name::cr0 || mapping.name == register_name::cr2 ||
-                        mapping.name == register_name::cr3 || mapping.name == register_name::cr4)
+                    if (mapping.name == register_name::efer || mapping.name == register_name::cr0
+                        || mapping.name == register_name::cr2 || mapping.name == register_name::cr3
+                        || mapping.name == register_name::cr4)
                     {
                         auto sregs = this->get_sregs();
                         void* target = nullptr;
+
                         switch (mapping.name)
                         {
                         case register_name::efer:
                             target = &sregs.efer;
                             break;
+
                         case register_name::cr0:
                             target = &sregs.cr0;
                             break;
+
                         case register_name::cr2:
                             target = &sregs.cr2;
                             break;
+
                         case register_name::cr3:
                             target = &sregs.cr3;
                             break;
+
                         case register_name::cr4:
                             target = &sregs.cr4;
                             break;
+
                         default:
                             break;
                         }
+
                         std::memcpy(target, value, (std::min)(size, sizeof(uint64_t)));
                         this->set_sregs(sregs);
+
                         return size;
                     }
 
-                    if (mapping.name == register_name::dr0 || mapping.name == register_name::dr1 || mapping.name == register_name::dr2 ||
-                        mapping.name == register_name::dr3 || mapping.name == register_name::dr6 || mapping.name == register_name::dr7)
+                    if (mapping.name == register_name::dr0 || mapping.name == register_name::dr1
+                        || mapping.name == register_name::dr2 || mapping.name == register_name::dr3
+                        || mapping.name == register_name::dr6 || mapping.name == register_name::dr7)
                     {
                         auto debugregs = this->get_debugregs();
                         void* target = nullptr;
+
                         switch (mapping.name)
                         {
                         case register_name::dr0:
                             target = &debugregs.db[0];
                             break;
+
                         case register_name::dr1:
                             target = &debugregs.db[1];
                             break;
+
                         case register_name::dr2:
                             target = &debugregs.db[2];
                             break;
+
                         case register_name::dr3:
                             target = &debugregs.db[3];
                             break;
+
                         case register_name::dr6:
                             target = &debugregs.dr6;
                             break;
+
                         case register_name::dr7:
                             target = &debugregs.dr7;
                             break;
+
                         default:
                             break;
                         }
+
                         std::memcpy(target, value, (std::min)(size, sizeof(uint64_t)));
                         this->set_debugregs(debugregs);
+
                         return size;
                     }
 
                     auto regs = this->get_regs();
                     auto* reg_ptr = get_gp_register_pointer(regs, mapping.name);
+
                     if (const auto access = classify_gp_register_access(xreg))
                     {
                         uint64_t incoming = 0;
@@ -866,11 +965,14 @@ namespace sogen::kvm
                     }
 
                     this->set_regs(regs);
+
                     return size;
                 }
+
                 case register_kind::segment: {
                     auto sregs = this->get_sregs();
                     auto& segment = get_segment_register(sregs, mapping.name);
+
                     if (xreg == x86_register::fs_base || xreg == x86_register::gs_base)
                     {
                         std::memcpy(&segment.base, value, (std::min)(size, sizeof(segment.base)));
@@ -879,25 +981,35 @@ namespace sogen::kvm
                     {
                         std::memcpy(&segment.selector, value, (std::min)(size, sizeof(segment.selector)));
                     }
+
                     this->set_sregs(sregs);
+
                     return size;
                 }
+
                 case register_kind::table: {
                     auto sregs = this->get_sregs();
                     auto& table = get_table_register(sregs, mapping.name);
+
                     std::memcpy(&table, value, (std::min)(size, sizeof(table)));
                     this->set_sregs(sregs);
+
                     return size;
                 }
+
                 case register_kind::fp: {
                     auto fpu = this->get_fpu();
                     auto* fp = get_fp_register_pointer(fpu, mapping.name);
+
                     std::memcpy(fp, value, (std::min)(size, size_t{16}));
                     this->set_fpu(fpu);
+
                     return size;
                 }
+
                 case register_kind::fp_control: {
                     auto fpu = this->get_fpu();
+
                     if (xreg == x86_register::fpcw)
                     {
                         std::memcpy(&fpu.fcw, value, (std::min)(size, sizeof(fpu.fcw)));
@@ -912,20 +1024,27 @@ namespace sogen::kvm
                         std::memcpy(&fp_tag, value, (std::min)(size, sizeof(fp_tag)));
                         fpu.ftwx = static_cast<uint8_t>(fp_tag);
                     }
+
                     this->set_fpu(fpu);
+
                     return size;
                 }
+
                 case register_kind::xmm_control: {
                     auto fpu = this->get_fpu();
                     std::memcpy(&fpu.mxcsr, value, (std::min)(size, sizeof(fpu.mxcsr)));
                     this->set_fpu(fpu);
+
                     return size;
                 }
+
                 case register_kind::reg128: {
                     auto fpu = this->get_fpu();
                     auto* xmm = get_xmm_register_pointer(fpu, mapping.name);
+
                     std::memcpy(xmm, value, (std::min)(size, size_t{16}));
                     this->set_fpu(fpu);
+
                     return size;
                 }
                 }
@@ -945,6 +1064,7 @@ namespace sogen::kvm
 
                 std::vector<std::byte> bytes(sizeof(snapshot));
                 std::memcpy(bytes.data(), &snapshot, sizeof(snapshot));
+
                 return bytes;
             }
 
@@ -960,6 +1080,7 @@ namespace sogen::kvm
                 this->set_regs(snapshot.regs);
                 this->set_sregs(snapshot.sregs);
                 this->set_xsave(snapshot.xsave);
+
                 this->set_msr(MSR_STAR, snapshot.star);
                 this->set_msr(MSR_LSTAR, snapshot.lstar);
                 this->set_msr(MSR_SYSCALL_MASK, snapshot.sfmask);
@@ -996,6 +1117,7 @@ namespace sogen::kvm
             {
                 auto sregs = this->get_sregs();
                 auto& segment = get_segment_register(sregs, map_register(base).name);
+
                 segment.base = value;
                 this->set_sregs(sregs);
             }
@@ -1048,39 +1170,77 @@ namespace sogen::kvm
             emulator_hook* hook_memory_execution(memory_execution_hook_callback callback) override
             {
                 auto* hook = this->make_hook();
-                this->memory_execution_hooks_[hook] =
-                    execution_hook_entry{.address = std::nullopt, .size = 0, .callback = std::move(callback)};
+
+                this->memory_execution_hooks_[hook] = execution_hook_entry{
+                    .address = std::nullopt,
+                    .size = 0,
+                    .callback = std::move(callback),
+                };
+
                 return hook;
             }
 
             emulator_hook* hook_memory_execution(uint64_t address, memory_execution_hook_callback callback) override
             {
                 auto* hook = this->make_hook();
-                this->memory_execution_hooks_[hook] = execution_hook_entry{.address = address, .size = 1, .callback = std::move(callback)};
+
+                this->memory_execution_hooks_[hook] = execution_hook_entry{
+                    .address = address,
+                    .size = 1,
+                    .callback = std::move(callback),
+                };
+
                 return hook;
             }
 
-            emulator_hook* hook_memory_range_execution(uint64_t address, uint64_t size, memory_execution_hook_callback callback) override
+            emulator_hook* hook_memory_range_execution(
+                uint64_t address,
+                uint64_t size,
+                memory_execution_hook_callback callback
+            ) override
             {
                 auto* hook = this->make_hook();
-                this->memory_execution_hooks_[hook] =
-                    execution_hook_entry{.address = address, .size = size, .callback = std::move(callback)};
+
+                this->memory_execution_hooks_[hook] = execution_hook_entry{
+                    .address = address,
+                    .size = size,
+                    .callback = std::move(callback),
+                };
+
                 return hook;
             }
 
-            emulator_hook* hook_memory_read(uint64_t address, uint64_t size, memory_access_hook_callback callback) override
+            emulator_hook* hook_memory_read(
+                uint64_t address,
+                uint64_t size,
+                memory_access_hook_callback callback
+            ) override
             {
                 auto* hook = this->make_hook();
-                this->memory_read_hooks_[hook] =
-                    memory_access_hook_entry{.address = address, .size = size, .callback = std::move(callback)};
+
+                this->memory_read_hooks_[hook] = memory_access_hook_entry{
+                    .address = address,
+                    .size = size,
+                    .callback = std::move(callback),
+                };
+
                 return hook;
             }
 
-            emulator_hook* hook_memory_write(uint64_t address, uint64_t size, memory_access_hook_callback callback) override
+            emulator_hook* hook_memory_write(
+                uint64_t address,
+                uint64_t size,
+                memory_access_hook_callback callback
+            ) override
             {
                 auto* hook = this->make_hook();
-                this->memory_write_hooks_[hook] =
-                    memory_access_hook_entry{.address = address, .size = size, .callback = std::move(callback)};
+
+                this->memory_write_hooks_[hook] = memory_access_hook_entry{
+                    .address = address,
+                    .size = size,
+                    .callback = std::move(callback),
+                };
+
                 return hook;
             }
 
@@ -1088,12 +1248,15 @@ namespace sogen::kvm
             {
                 auto* hook = this->make_hook();
                 auto& entry = this->instruction_hooks_[hook];
+
                 entry.type = static_cast<x86_hookable_instructions>(instruction_type);
                 entry.callback = std::move(callback);
+
                 if (entry.type == x86_hookable_instructions::syscall)
                 {
                     this->syscall_hook_ = &entry;
                 }
+
                 return hook;
             }
 
@@ -1101,6 +1264,7 @@ namespace sogen::kvm
             {
                 auto* hook = this->make_hook();
                 this->interrupt_hooks_[hook] = std::move(callback);
+
                 return hook;
             }
 
@@ -1108,6 +1272,7 @@ namespace sogen::kvm
             {
                 auto* hook = this->make_hook();
                 this->memory_violation_hooks_[hook] = std::move(callback);
+
                 return hook;
             }
 
@@ -1115,12 +1280,14 @@ namespace sogen::kvm
             {
                 auto* hook = this->make_hook();
                 this->basic_block_hooks_[hook] = std::move(callback);
+
                 return hook;
             }
 
             void delete_hook(emulator_hook* hook) override
             {
                 const auto instruction_it = this->instruction_hooks_.find(hook);
+
                 if (instruction_it != this->instruction_hooks_.end() && &instruction_it->second == this->syscall_hook_)
                 {
                     this->syscall_hook_ = nullptr;
@@ -1148,9 +1315,11 @@ namespace sogen::kvm
             void run_memory_execution_hooks(const uint64_t address)
             {
                 std::vector<memory_execution_hook_callback> callbacks{};
+
                 for (const auto& [_, hook] : this->memory_execution_hooks_)
                 {
-                    if (!hook.address || (hook.size != 0 && address >= *hook.address && address - *hook.address < hook.size))
+                    if (!hook.address
+                        || (hook.size != 0 && address >= *hook.address && address - *hook.address < hook.size))
                     {
                         callbacks.push_back(hook.callback);
                     }
@@ -1163,14 +1332,24 @@ namespace sogen::kvm
             }
 
           private:
-            void map_mmio(uint64_t address, size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb) override
+            void map_mmio(
+                uint64_t address,
+                size_t size,
+                mmio_read_callback read_cb,
+                mmio_write_callback write_cb
+            ) override
             {
                 if (!is_page_aligned(address) || !is_page_aligned(size))
                 {
                     throw std::runtime_error("KVM MMIO mappings must be page aligned");
                 }
 
-                mmio_region region{.address = address, .size = size, .read_cb = std::move(read_cb), .write_cb = std::move(write_cb)};
+                mmio_region region{
+                    .address = address,
+                    .size = size,
+                    .read_cb = std::move(read_cb),
+                    .write_cb = std::move(write_cb),
+                };
 
                 // Back MMIO with a read-only guest mapping rather than relying on KVM_EXIT_MMIO. KVM
                 // services unmapped accesses by emulating the faulting instruction, but its emulator does
@@ -1181,6 +1360,7 @@ namespace sogen::kvm
                 {
                     const auto guest_address = address + offset;
                     auto& page = this->mapped_pages_[guest_address];
+
                     if (!page)
                     {
                         page = std::make_unique<mapped_page>();
@@ -1194,6 +1374,7 @@ namespace sogen::kvm
                     }
 
                     page->permissions = memory_permission::read;
+
                     const auto chunk = (std::min)(static_cast<size_t>(page_size), size - offset);
                     region.read_cb(offset, page->host_page, chunk);
                     this->ensure_virtual_mapping(guest_address, this->ensure_guest_physical_page(*page));
@@ -1211,10 +1392,12 @@ namespace sogen::kvm
                 }
 
                 bool can_batch_map = true;
+
                 for (size_t offset = 0; offset < size; offset += page_size)
                 {
                     const auto guest_address = address + offset;
                     const auto entry = this->mapped_pages_.find(guest_address);
+
                     if (entry != this->mapped_pages_.end() && entry->second && entry->second->host_page != nullptr)
                     {
                         can_batch_map = false;
@@ -1226,10 +1409,12 @@ namespace sogen::kvm
                 {
                     auto backing = allocate_backing_memory(size);
                     auto* backing_base = backing.get();
+
                     for (size_t offset = 0; offset < size; offset += page_size)
                     {
                         const auto guest_address = address + offset;
                         auto& page = this->mapped_pages_[guest_address];
+
                         if (!page)
                         {
                             page = std::make_unique<mapped_page>();
@@ -1238,10 +1423,12 @@ namespace sogen::kvm
                         page->owned_page = backing;
                         page->host_page = backing_base + offset;
                         page->permissions = permissions;
+
                         this->ensure_virtual_mapping(guest_address, this->ensure_guest_physical_page(*page));
                     }
 
                     this->rebuild_mappings();
+
                     return;
                 }
 
@@ -1249,6 +1436,7 @@ namespace sogen::kvm
                 {
                     const auto guest_address = address + offset;
                     auto& page = this->mapped_pages_[guest_address];
+
                     if (!page)
                     {
                         page = std::make_unique<mapped_page>();
@@ -1273,12 +1461,18 @@ namespace sogen::kvm
                 return true;
             }
 
-            bool map_host_memory(uint64_t address, size_t size, void* host_pointer, memory_permission permissions) override
+            bool map_host_memory(
+                uint64_t address,
+                size_t size,
+                void* host_pointer,
+                memory_permission permissions
+            ) override
             {
                 if (!is_page_aligned(address) || !is_page_aligned(size))
                 {
                     throw std::runtime_error("KVM host memory mappings must be page aligned");
                 }
+
                 if ((reinterpret_cast<uintptr_t>(host_pointer) % page_size) != 0)
                 {
                     throw std::runtime_error("KVM host memory mappings require a page-aligned host pointer");
@@ -1288,10 +1482,12 @@ namespace sogen::kvm
                 // owned_page stays null so unmap never frees it; the KVM memslot maps the guest physical
                 // page straight onto the host page, so guest and host see it coherently.
                 auto* host_base = static_cast<uint8_t*>(host_pointer);
+
                 for (size_t offset = 0; offset < size; offset += page_size)
                 {
                     const auto guest_address = address + offset;
                     auto& page = this->mapped_pages_[guest_address];
+
                     if (!page)
                     {
                         page = std::make_unique<mapped_page>();
@@ -1300,10 +1496,12 @@ namespace sogen::kvm
                     page->owned_page = nullptr;
                     page->host_page = host_base + offset;
                     page->permissions = permissions;
+
                     this->ensure_virtual_mapping(guest_address, this->ensure_guest_physical_page(*page));
                 }
 
                 this->rebuild_mappings();
+
                 return true;
             }
 
@@ -1330,14 +1528,17 @@ namespace sogen::kvm
                 for (size_t offset = 0; offset < size; offset += page_size)
                 {
                     const auto entry = this->mapped_pages_.find(address + offset);
+
                     if (entry == this->mapped_pages_.end())
                     {
                         continue;
                     }
+
                     if (entry->second && entry->second->physical_page)
                     {
                         this->gpa_pages_.erase(*entry->second->physical_page);
                     }
+
                     this->mapped_pages_.erase(entry);
                 }
 
@@ -1373,9 +1574,11 @@ namespace sogen::kvm
                 // rebuild unless a page's memslot contribution actually changes.
                 constexpr uint32_t absent = ~0u;
                 bool memslot_change = false;
+
                 for (size_t offset = 0; offset < size; offset += page_size)
                 {
                     const auto it = this->mapped_pages_.find(address + offset);
+
                     if (it == this->mapped_pages_.end() || !it->second)
                     {
                         continue;
@@ -1383,9 +1586,15 @@ namespace sogen::kvm
 
                     auto& page = *it->second;
                     const bool present = page.host_page != nullptr;
-                    const auto old_key =
-                        (present && page.permissions != memory_permission::none) ? this->to_kvm_map_flags(page.permissions) : absent;
-                    const auto new_key = (present && permissions != memory_permission::none) ? this->to_kvm_map_flags(permissions) : absent;
+
+                    const auto old_key = (present && page.permissions != memory_permission::none)
+                        ? this->to_kvm_map_flags(page.permissions)
+                        : absent;
+
+                    const auto new_key = (present && permissions != memory_permission::none)
+                        ? this->to_kvm_map_flags(permissions)
+                        : absent;
+
                     if (old_key != new_key)
                     {
                         memslot_change = true;
@@ -1403,6 +1612,7 @@ namespace sogen::kvm
             void ensure_platform_support()
             {
                 this->kvm_fd_.reset(::open("/dev/kvm", O_RDWR | O_CLOEXEC));
+
                 if (!this->kvm_fd_)
                 {
                     throw_errno("open(/dev/kvm)");
@@ -1410,23 +1620,32 @@ namespace sogen::kvm
 
                 const auto api_version = ::ioctl(this->kvm_fd_.get(), KVM_GET_API_VERSION, 0);
                 check_ioctl_result(api_version, "KVM_GET_API_VERSION");
+
                 if (api_version != KVM_API_VERSION)
                 {
                     throw std::runtime_error("Unexpected KVM API version");
                 }
 
                 this->max_memslots_ = ::ioctl(this->kvm_fd_.get(), KVM_CHECK_EXTENSION, KVM_CAP_NR_MEMSLOTS);
+
                 if (this->max_memslots_ <= 0)
                 {
                     this->max_memslots_ = 32;
                 }
 
-                this->readonly_mem_supported_ = ::ioctl(this->kvm_fd_.get(), KVM_CHECK_EXTENSION, KVM_CAP_READONLY_MEM) > 0;
+                this->readonly_mem_supported_ = ::ioctl(this->kvm_fd_.get(), KVM_CHECK_EXTENSION, KVM_CAP_READONLY_MEM)
+                    > 0;
+
                 static std::atomic_bool readonly_mem_warning_emitted{false};
-                if (!this->readonly_mem_supported_ && !readonly_mem_warning_emitted.exchange(true, std::memory_order_relaxed))
+
+                if (!this->readonly_mem_supported_
+                    && !readonly_mem_warning_emitted.exchange(true, std::memory_order_relaxed))
                 {
-                    std::fputs("[WARN] KVM_CAP_READONLY_MEM is unavailable; MMIO writes and read-only memory protections may not trap.\n",
-                               stderr);
+                    std::fputs(
+                        "[WARN] KVM_CAP_READONLY_MEM is unavailable; MMIO writes and read-only memory protections may "
+                        "not trap.\n",
+                        stderr
+                    );
                 }
 
                 // The thread-switch register snapshot relies on KVM_GET_XSAVE/KVM_SET_XSAVE.
@@ -1436,6 +1655,7 @@ namespace sogen::kvm
                 }
 
                 this->vcpu_mmap_size_ = static_cast<size_t>(::ioctl(this->kvm_fd_.get(), KVM_GET_VCPU_MMAP_SIZE, 0));
+
                 if (this->vcpu_mmap_size_ < sizeof(kvm_run))
                 {
                     throw std::runtime_error("KVM vCPU mmap size is invalid");
@@ -1455,7 +1675,9 @@ namespace sogen::kvm
                 check_ioctl_result(this->vcpu_fd_.get(), "KVM_CREATE_VCPU");
 
                 this->run_ = static_cast<kvm_run*>(
-                    ::mmap(nullptr, this->vcpu_mmap_size_, PROT_READ | PROT_WRITE, MAP_SHARED, this->vcpu_fd_.get(), 0));
+                    ::mmap(nullptr, this->vcpu_mmap_size_, PROT_READ | PROT_WRITE, MAP_SHARED, this->vcpu_fd_.get(), 0)
+                );
+
                 if (this->run_ == MAP_FAILED)
                 {
                     this->run_ = nullptr;
@@ -1468,14 +1690,22 @@ namespace sogen::kvm
             void initialize_cpuid()
             {
                 constexpr uint32_t cpuid_entries = 256;
+
                 std::vector<std::byte> buffer(sizeof(kvm_cpuid2) + cpuid_entries * sizeof(kvm_cpuid_entry2));
                 auto* cpuid = reinterpret_cast<kvm_cpuid2*>(buffer.data());
+
                 cpuid->nent = cpuid_entries;
-                check_ioctl_result(::ioctl(this->kvm_fd_.get(), KVM_GET_SUPPORTED_CPUID, cpuid), "KVM_GET_SUPPORTED_CPUID");
+
+                check_ioctl_result(
+                    ::ioctl(this->kvm_fd_.get(), KVM_GET_SUPPORTED_CPUID, cpuid), "KVM_GET_SUPPORTED_CPUID"
+                );
+
                 check_ioctl_result(::ioctl(this->vcpu_fd_.get(), KVM_SET_CPUID2, cpuid), "KVM_SET_CPUID2");
+
                 for (uint32_t i = 0; i < cpuid->nent; ++i)
                 {
                     const auto& entry = cpuid->entries[i];
+
                     if (entry.function == 0xD && entry.index == 0 && (entry.eax & 3) == 3)
                     {
                         // Keep enabled components within the fixed-size register snapshot's x87/SSE/AVX layout.
@@ -1483,16 +1713,19 @@ namespace sogen::kvm
                         break;
                     }
                 }
+
                 if (this->xcr0_mask_)
                 {
                     if (::ioctl(this->kvm_fd_.get(), KVM_CHECK_EXTENSION, KVM_CAP_XCRS) <= 0)
                     {
                         throw std::runtime_error("KVM does not support the required KVM_CAP_XCRS extension");
                     }
+
                     kvm_xcrs xcrs{};
                     xcrs.nr_xcrs = 1;
                     xcrs.xcrs[0].xcr = 0;
                     xcrs.xcrs[0].value = this->xcr0_mask_;
+
                     check_ioctl_result(::ioctl(this->vcpu_fd_.get(), KVM_SET_XCRS, &xcrs), "KVM_SET_XCRS");
                 }
             }
@@ -1510,6 +1743,7 @@ namespace sogen::kvm
                 sregs.cr4 = 0x620ull | (this->xcr0_mask_ ? (1ull << 18) : 0); // PAE | OSFXSR | OSXMMEXCPT | OSXSAVE
                 sregs.cr3 = this->pml4_gpa_;
                 sregs.efer = (1ull << 0) | (1ull << 8) | (1ull << 10); // SCE | LME | LMA
+
                 this->set_sregs(sregs);
 
                 auto regs = this->get_regs();
@@ -1521,6 +1755,7 @@ namespace sogen::kvm
                 fpu.fsw = 0;
                 fpu.ftwx = 0x0;
                 fpu.mxcsr = 0x1F80u;
+
                 this->set_fpu(fpu);
 
                 this->set_msr(MSR_STAR, (0x23ull << 48) | (0x08ull << 32));
@@ -1530,6 +1765,7 @@ namespace sogen::kvm
             void initialize_syscall_intercept_page()
             {
                 this->syscall_hook_page_ = this->allocate_internal_page(true);
+
                 auto* code = static_cast<uint8_t*>(this->mapped_pages_.at(this->syscall_hook_page_)->host_page);
                 code[0] = 0xF4;
                 this->set_msr(MSR_LSTAR, this->syscall_hook_page_);
@@ -1544,6 +1780,7 @@ namespace sogen::kvm
 
                 // One HLT per vector; the faulting vector is derived from the trapping RIP.
                 auto* stubs = static_cast<uint8_t*>(this->mapped_pages_.at(this->exception_stub_page_)->host_page);
+
                 for (uint32_t vector = 0; vector < exception_vector_count; ++vector)
                 {
                     stubs[vector * exception_stub_stride] = 0xF4;
@@ -1558,20 +1795,27 @@ namespace sogen::kvm
                 // GDT here so the flat 4 GB descriptor persists across the IRETQ. Runs at CPL0; RAX is preserved.
                 //   push rax; mov eax,0x2B; mov ds,ax; mov es,ax; pop rax; iretq
                 constexpr uint32_t iretq_stub_offset = exception_vector_count * exception_stub_stride;
-                static constexpr std::array<uint8_t, 13> iretq_trampoline_code = {0x50, 0xB8, 0x2B, 0x00, 0x00, 0x00, 0x8E,
-                                                                                  0xD8, 0x8E, 0xC0, 0x58, 0x48, 0xCF};
+
+                static constexpr std::array<uint8_t, 13> iretq_trampoline_code = {
+                    0x50, 0xB8, 0x2B, 0x00, 0x00, 0x00, 0x8E, 0xD8, 0x8E, 0xC0, 0x58, 0x48, 0xCF
+                };
+
                 std::memcpy(stubs + iretq_stub_offset, iretq_trampoline_code.data(), iretq_trampoline_code.size());
                 this->iretq_trampoline_ = this->exception_stub_page_ + iretq_stub_offset;
 
                 // 64-bit interrupt gates (DPL 3 so software int instructions are also trapped) using IST1.
                 auto* idt = static_cast<uint8_t*>(this->mapped_pages_.at(this->exception_idt_page_)->host_page);
+
                 for (uint32_t vector = 0; vector < exception_vector_count; ++vector)
                 {
                     const auto handler = this->exception_stub_page_ + vector * exception_stub_stride;
-                    const uint64_t low = (handler & 0xFFFF) | (static_cast<uint64_t>(kernel_code_selector) << 16) |
-                                         (static_cast<uint64_t>(exception_ist_index & 0x7) << 32) | (static_cast<uint64_t>(0xEE) << 40) |
-                                         (((handler >> 16) & 0xFFFF) << 48);
+
+                    const uint64_t low = (handler & 0xFFFF) | (static_cast<uint64_t>(kernel_code_selector) << 16)
+                        | (static_cast<uint64_t>(exception_ist_index & 0x7) << 32) | (static_cast<uint64_t>(0xEE) << 40)
+                        | (((handler >> 16) & 0xFFFF) << 48);
+
                     const uint64_t high = (handler >> 32) & 0xFFFFFFFF;
+
                     std::memcpy(idt + vector * 16, &low, sizeof(low));
                     std::memcpy(idt + vector * 16 + 8, &high, sizeof(high));
                 }
@@ -1579,8 +1823,10 @@ namespace sogen::kvm
                 // 64-bit TSS providing the stack the CPU switches to on a privilege-changing exception.
                 const auto stack_top = this->exception_stack_page_ + page_size;
                 auto* tss = static_cast<uint8_t*>(this->mapped_pages_.at(this->exception_tss_page_)->host_page);
+
                 std::memcpy(tss + 0x04, &stack_top, sizeof(stack_top)); // RSP0
                 std::memcpy(tss + 0x24, &stack_top, sizeof(stack_top)); // IST1
+
                 const uint16_t io_map_base = 0x68;
                 std::memcpy(tss + 0x66, &io_map_base, sizeof(io_map_base));
 
@@ -1599,6 +1845,7 @@ namespace sogen::kvm
                 sregs.tr.g = 0;
                 sregs.tr.avl = 0;
                 sregs.tr.unusable = 0;
+
                 this->set_sregs(sregs);
             }
 
@@ -1613,26 +1860,38 @@ namespace sogen::kvm
                 const auto gdt_base = sregs.gdt.base;
                 const auto gdt_limit = static_cast<uint64_t>(sregs.gdt.limit);
                 const auto tss_offset = static_cast<uint64_t>(task_state_selector);
+
                 if (gdt_base == 0 || gdt_limit < tss_offset + sizeof(uint64_t) * 2 - 1)
                 {
                     return;
                 }
 
                 uint64_t code_descriptor = 0x00AF9B000000FFFFull;
-                if (!detail::access_memory(this->mapped_pages_, gdt_base + kernel_code_selector, &code_descriptor, sizeof(code_descriptor),
-                                           true))
+
+                if (!detail::access_memory(
+                        this->mapped_pages_,
+                        gdt_base + kernel_code_selector,
+                        &code_descriptor,
+                        sizeof(code_descriptor),
+                        true
+                    ))
                 {
                     throw std::runtime_error("Failed to install KVM exception code descriptor");
                 }
 
                 const auto base = this->exception_tss_page_;
                 const uint32_t limit = tss_descriptor_limit;
-                uint64_t tss_low = (limit & 0xFFFFull) | ((base & 0xFFFFFFull) << 16) | (0x8Bull << 40) |
-                                   (((static_cast<uint64_t>(limit) >> 16) & 0xFull) << 48) | (((base >> 24) & 0xFFull) << 56);
+
+                uint64_t tss_low = (limit & 0xFFFFull) | ((base & 0xFFFFFFull) << 16) | (0x8Bull << 40)
+                    | (((static_cast<uint64_t>(limit) >> 16) & 0xFull) << 48) | (((base >> 24) & 0xFFull) << 56);
+
                 uint64_t tss_high = base >> 32;
                 const auto descriptor_address = gdt_base + task_state_selector;
-                if (!detail::access_memory(this->mapped_pages_, descriptor_address, &tss_low, sizeof(tss_low), true) ||
-                    !detail::access_memory(this->mapped_pages_, descriptor_address + sizeof(tss_low), &tss_high, sizeof(tss_high), true))
+
+                if (!detail::access_memory(this->mapped_pages_, descriptor_address, &tss_low, sizeof(tss_low), true)
+                    || !detail::access_memory(
+                        this->mapped_pages_, descriptor_address + sizeof(tss_low), &tss_high, sizeof(tss_high), true
+                    ))
                 {
                     throw std::runtime_error("Failed to install KVM exception TSS descriptor");
                 }
@@ -1649,6 +1908,7 @@ namespace sogen::kvm
                 auto* raw_page = backing.get();
 
                 const auto page_gpa = this->next_internal_gpa_;
+
                 this->next_internal_gpa_ += page_size;
 
                 auto page = std::make_unique<mapped_page>();
@@ -1660,6 +1920,7 @@ namespace sogen::kvm
 
                 uint64_t result = page_gpa;
                 mapped_page* stored_page = nullptr;
+
                 if (map_into_guest)
                 {
                     result = this->next_internal_virtual_address_;
@@ -1685,18 +1946,21 @@ namespace sogen::kvm
                 }
 
                 this->rebuild_mappings();
+
                 return result;
             }
 
             uint64_t allocate_guest_physical_page()
             {
                 const auto page_gpa = this->next_guest_physical_page_;
+
                 if (page_gpa >= internal_page_table_base || internal_page_table_base - page_gpa < page_size)
                 {
                     throw std::runtime_error("Exhausted KVM guest physical page range");
                 }
 
                 this->next_guest_physical_page_ += page_size;
+
                 return page_gpa;
             }
 
@@ -1705,6 +1969,7 @@ namespace sogen::kvm
                 if (!page.physical_page)
                 {
                     page.physical_page = this->allocate_guest_physical_page();
+
                     if (!this->gpa_pages_.emplace(*page.physical_page, &page).second)
                     {
                         throw std::logic_error("Duplicate KVM guest physical page");
@@ -1717,11 +1982,15 @@ namespace sogen::kvm
             void ensure_virtual_mapping(uint64_t guest_address, uint64_t physical_page, bool user_accessible = true)
             {
                 detail::ensure_virtual_mapping(
-                    this->page_table_views_, this->pml4_gpa_,
+                    this->page_table_views_,
+                    this->pml4_gpa_,
                     [this](const bool executable, const bool map_into_guest) {
                         return this->allocate_internal_page(executable, map_into_guest);
                     },
-                    guest_address, physical_page, user_accessible);
+                    guest_address,
+                    physical_page,
+                    user_accessible
+                );
             }
 
             // Defer the (O(total mappings)) memslot reconciliation. A single high-level memory operation can
@@ -1765,6 +2034,7 @@ namespace sogen::kvm
                 // hundreds of thousands of mapped pages.
                 std::vector<desired_page> pages{};
                 pages.reserve(this->gpa_pages_.size());
+
                 for (const auto& [gpa, page] : this->gpa_pages_)
                 {
                     if (!page || page->host_page == nullptr || page->permissions == memory_permission::none)
@@ -1772,11 +2042,17 @@ namespace sogen::kvm
                         continue;
                     }
 
-                    pages.push_back(desired_page{
-                        .gpa = gpa, .host = static_cast<uint8_t*>(page->host_page), .flags = this->to_kvm_map_flags(page->permissions)});
+                    pages.push_back(
+                        desired_page{
+                            .gpa = gpa,
+                            .host = static_cast<uint8_t*>(page->host_page),
+                            .flags = this->to_kvm_map_flags(page->permissions),
+                        }
+                    );
                 }
 
                 std::map<uint64_t, installed_memslot> desired{};
+
                 for (size_t i = 0; i < pages.size();)
                 {
                     const auto run_gpa = pages[i].gpa;
@@ -1785,8 +2061,9 @@ namespace sogen::kvm
 
                     size_t run_size = page_size;
                     size_t j = i + 1;
-                    while (j < pages.size() && pages[j].gpa == run_gpa + run_size && pages[j].host == run_host_base + run_size &&
-                           pages[j].flags == run_flags)
+
+                    while (j < pages.size() && pages[j].gpa == run_gpa + run_size
+                           && pages[j].host == run_host_base + run_size && pages[j].flags == run_flags)
                     {
                         run_size += page_size;
                         ++j;
@@ -1799,8 +2076,9 @@ namespace sogen::kvm
                 for (auto it = this->current_slots_.begin(); it != this->current_slots_.end();)
                 {
                     const auto entry = desired.find(it->first);
-                    if (entry != desired.end() && entry->second.size == it->second.size && entry->second.host == it->second.host &&
-                        entry->second.flags == it->second.flags)
+
+                    if (entry != desired.end() && entry->second.size == it->second.size
+                        && entry->second.host == it->second.host && entry->second.flags == it->second.flags)
                     {
                         desired.erase(entry);
                         ++it;
@@ -1816,7 +2094,13 @@ namespace sogen::kvm
                 {
                     const auto slot = this->allocate_slot_id();
                     this->set_memslot(slot, run_gpa, run.size, run.host, run.flags);
-                    this->current_slots_[run_gpa] = installed_memslot{.id = slot, .size = run.size, .host = run.host, .flags = run.flags};
+
+                    this->current_slots_[run_gpa] = installed_memslot{
+                        .id = slot,
+                        .size = run.size,
+                        .host = run.host,
+                        .flags = run.flags,
+                    };
                 }
             }
 
@@ -1825,7 +2109,9 @@ namespace sogen::kvm
                 if (!this->free_slot_ids_.empty())
                 {
                     const auto slot = this->free_slot_ids_.back();
+
                     this->free_slot_ids_.pop_back();
+
                     return slot;
                 }
 
@@ -1845,12 +2131,16 @@ namespace sogen::kvm
                 region.guest_phys_addr = guest_address;
                 region.memory_size = size;
                 region.userspace_addr = reinterpret_cast<uint64_t>(host_base);
+
                 if (::ioctl(this->vm_fd_.get(), KVM_SET_USER_MEMORY_REGION, &region) < 0)
                 {
                     std::ostringstream stream;
-                    stream << "KVM_SET_USER_MEMORY_REGION failed for slot " << slot << " gpa 0x" << std::hex << guest_address << " size 0x"
-                           << size << " host 0x" << reinterpret_cast<uintptr_t>(host_base) << " flags 0x" << flags << ": "
+
+                    stream << "KVM_SET_USER_MEMORY_REGION failed for slot " << slot << " gpa 0x" << std::hex
+                           << guest_address << " size 0x" << size << " host 0x"
+                           << reinterpret_cast<uintptr_t>(host_base) << " flags 0x" << flags << ": "
                            << std::strerror(errno);
+
                     throw std::runtime_error(stream.str());
                 }
             }
@@ -1860,7 +2150,11 @@ namespace sogen::kvm
                 kvm_userspace_memory_region region{};
                 region.slot = static_cast<uint32_t>(slot);
                 region.memory_size = 0;
-                check_ioctl_result(::ioctl(this->vm_fd_.get(), KVM_SET_USER_MEMORY_REGION, &region), "KVM_SET_USER_MEMORY_REGION");
+
+                check_ioctl_result(
+                    ::ioctl(this->vm_fd_.get(), KVM_SET_USER_MEMORY_REGION, &region), "KVM_SET_USER_MEMORY_REGION"
+                );
+
                 this->free_slot_ids_.push_back(slot);
             }
 
@@ -1872,7 +2166,9 @@ namespace sogen::kvm
                 }
 
                 uint32_t flags = 0;
-                if (this->readonly_mem_supported_ && (permissions & memory_permission::write) == memory_permission::none)
+
+                if (this->readonly_mem_supported_
+                    && (permissions & memory_permission::write) == memory_permission::none)
                 {
                     flags |= KVM_MEM_READONLY;
                 }
@@ -1887,6 +2183,7 @@ namespace sogen::kvm
                     for (size_t offset = 0; offset < region.size; offset += page_size)
                     {
                         const auto it = this->mapped_pages_.find(base + offset);
+
                         if (it != this->mapped_pages_.end() && it->second && it->second->host_page != nullptr)
                         {
                             const auto chunk = (std::min)(static_cast<size_t>(page_size), region.size - offset);
@@ -1900,6 +2197,7 @@ namespace sogen::kvm
             {
                 std::array<std::byte, 3> opcode{};
                 const auto rip = this->read_instruction_pointer();
+
                 if (!detail::access_memory(this->mapped_pages_, rip, opcode.data(), opcode.size(), false))
                 {
                     return false;
@@ -1938,6 +2236,7 @@ namespace sogen::kvm
                 const auto rip = this->read_instruction_pointer();
                 bool handled = false;
                 bool rip_changed = false;
+
                 for (auto& [_, hook] : this->interrupt_hooks_)
                 {
                     hook(*this, static_cast<int>(breakpoint_interrupt));
@@ -1961,6 +2260,7 @@ namespace sogen::kvm
 
                 bool handled = false;
                 bool skip = false;
+
                 for (auto& [_, hook] : this->instruction_hooks_)
                 {
                     if (hook.type != type)
@@ -1969,6 +2269,7 @@ namespace sogen::kvm
                     }
 
                     handled = true;
+
                     if (hook.callback(*this, 0) == instruction_hook_continuation::skip_instruction)
                     {
                         skip = true;
@@ -1992,6 +2293,7 @@ namespace sogen::kvm
             {
                 bool consumed = false;
                 const auto rip = this->read_instruction_pointer();
+
                 for (auto& [_, hook] : this->instruction_hooks_)
                 {
                     if (hook.type != x86_hookable_instructions::invalid)
@@ -2013,19 +2315,23 @@ namespace sogen::kvm
                 return consumed;
             }
 
-            std::optional<std::pair<mmio_region*, uint64_t>> find_mmio_region_for_physical_address(uint64_t physical_address)
+            std::optional<std::pair<mmio_region*, uint64_t>> find_mmio_region_for_physical_address(
+                uint64_t physical_address
+            )
             {
                 for (auto& [base, region] : this->mmio_regions_)
                 {
                     for (size_t offset = 0; offset < region.size; offset += page_size)
                     {
                         const auto it = this->mapped_pages_.find(base + offset);
+
                         if (it == this->mapped_pages_.end() || !it->second || !it->second->physical_page)
                         {
                             continue;
                         }
 
                         const auto page_gpa = *it->second->physical_page;
+
                         if (physical_address >= page_gpa && physical_address < page_gpa + page_size)
                         {
                             return std::make_pair(&region, offset + (physical_address - page_gpa));
@@ -2046,6 +2352,7 @@ namespace sogen::kvm
                     }
 
                     const auto page_gpa = *page->physical_page;
+
                     if (physical_address >= page_gpa && physical_address < page_gpa + page_size)
                     {
                         return guest_page + (physical_address - page_gpa);
@@ -2058,12 +2365,15 @@ namespace sogen::kvm
             bool maps_page_for(const uint64_t address, const memory_operation operation) const
             {
                 const auto entry = this->mapped_pages_.find(detail::align_down_to_page(address));
+
                 if (entry == this->mapped_pages_.end() || !entry->second || entry->second->host_page == nullptr)
                 {
                     return false;
                 }
 
-                const auto required = operation == memory_operation::write ? memory_permission::write : memory_permission::read;
+                const auto required = operation == memory_operation::write ? memory_permission::write
+                                                                           : memory_permission::read;
+
                 return (entry->second->permissions & required) == required;
             }
 
@@ -2074,6 +2384,7 @@ namespace sogen::kvm
             void complete_mmio_from_guest_memory(const uint64_t address)
             {
                 auto& mmio = this->run_->mmio;
+
                 if (mmio.is_write)
                 {
                     this->write_memory(address, mmio.data, mmio.len);
@@ -2087,10 +2398,12 @@ namespace sogen::kvm
             bool handle_mmio_exit()
             {
                 const auto& mmio = this->run_->mmio;
+
                 if (const auto mapping = this->find_mmio_region_for_physical_address(mmio.phys_addr))
                 {
                     auto* const region = mapping->first;
                     const auto offset = mapping->second;
+
                     if (mmio.is_write)
                     {
                         region->write_cb(offset, mmio.data, mmio.len);
@@ -2105,9 +2418,15 @@ namespace sogen::kvm
 
                 const auto translated_guest_address = this->translate_guest_physical_address(mmio.phys_addr);
                 const auto violation_address = translated_guest_address.value_or(mmio.phys_addr);
-                const auto violation_type = translated_guest_address ? memory_violation_type::protection : memory_violation_type::unmapped;
+
+                const auto violation_type = translated_guest_address ? memory_violation_type::protection
+                                                                     : memory_violation_type::unmapped;
+
                 const auto operation = mmio.is_write ? memory_operation::write : memory_operation::read;
-                const auto is_accessible = [&] { return translated_guest_address && this->maps_page_for(violation_address, operation); };
+
+                const auto is_accessible = [&] {
+                    return translated_guest_address && this->maps_page_for(violation_address, operation);
+                };
 
                 if (is_accessible())
                 {
@@ -2118,13 +2437,15 @@ namespace sogen::kvm
                 for (auto& [_, hook] : this->memory_violation_hooks_)
                 {
                     const auto result = hook(*this, violation_address, mmio.len, operation, violation_type);
+
                     if (result == memory_violation_continuation::restart && is_accessible())
                     {
                         this->complete_mmio_from_guest_memory(violation_address);
                         return true;
                     }
 
-                    if (result == memory_violation_continuation::resume || result == memory_violation_continuation::restart)
+                    if (result == memory_violation_continuation::resume
+                        || result == memory_violation_continuation::restart)
                     {
                         return true;
                     }
@@ -2144,11 +2465,16 @@ namespace sogen::kvm
                 {
                     const auto fault_address = this->reg<uint64_t>(x86_register::cr2);
                     const auto operation = (error_code & 0x2) ? memory_operation::write : memory_operation::read;
-                    const auto type = (error_code & 0x1) ? memory_violation_type::protection : memory_violation_type::unmapped;
+
+                    const auto type = (error_code & 0x1) ? memory_violation_type::protection
+                                                         : memory_violation_type::unmapped;
+
                     for (auto& [_, hook] : this->memory_violation_hooks_)
                     {
                         const auto result = hook(*this, fault_address, 1, operation, type);
-                        if (result == memory_violation_continuation::resume || result == memory_violation_continuation::restart)
+
+                        if (result == memory_violation_continuation::resume
+                            || result == memory_violation_continuation::restart)
                         {
                             return true;
                         }
@@ -2156,6 +2482,7 @@ namespace sogen::kvm
                 }
 
                 bool handled = false;
+
                 for (auto& [_, hook] : this->interrupt_hooks_)
                 {
                     hook(*this, static_cast<int>(exception));
@@ -2167,13 +2494,16 @@ namespace sogen::kvm
 
             bool handle_exception_trap(uint64_t stub_rip)
             {
-                const auto vector = static_cast<uint32_t>((stub_rip - 1 - this->exception_stub_page_) / exception_stub_stride);
+                const auto vector = static_cast<uint32_t>(
+                    (stub_rip - 1 - this->exception_stub_page_) / exception_stub_stride
+                );
 
                 // The CPU pushed the exception frame onto the IST stack; RSP now points at its base.
                 auto regs = this->get_regs();
                 auto frame_address = regs.rsp;
 
                 uint64_t error_code = 0;
+
                 if (exception_has_error_code(vector))
                 {
                     this->read_memory(frame_address, &error_code, sizeof(error_code));
@@ -2185,14 +2515,19 @@ namespace sogen::kvm
 
                 this->set_regs(regs);
                 this->set_sregs(this->get_sregs());
+
                 // Compatibility selectors are exposed only through the cache while callbacks run.
-                const auto result =
-                    detail::dispatch_exception_context(this->regs_cache_, this->sregs_cache_, frame, vector, frame_address,
-                                                       this->iretq_trampoline_, [&] { return this->handle_exception(vector, error_code); });
+                const auto result = detail::dispatch_exception_context(
+                    this->regs_cache_, this->sregs_cache_, frame, vector, frame_address, this->iretq_trampoline_, [&] {
+                        return this->handle_exception(vector, error_code);
+                    }
+                );
+
                 if (result.return_frame)
                 {
                     this->write_memory(frame_address, &*result.return_frame, sizeof(*result.return_frame));
                 }
+
                 return result.handled;
             }
 
@@ -2204,6 +2539,7 @@ namespace sogen::kvm
                 // Intel (VMX) happens to tolerate it. Drop the pending event explicitly. Mirrors the WHP
                 // backend fix for AMD hosts (PR #808).
                 kvm_vcpu_events events{};
+
                 if (::ioctl(this->vcpu_fd_.get(), KVM_GET_VCPU_EVENTS, &events) < 0)
                 {
                     return;
@@ -2228,17 +2564,22 @@ namespace sogen::kvm
                 const auto rip = this->read_instruction_pointer();
                 auto vector = 1;
                 std::byte opcode{};
-                if (detail::access_memory(this->mapped_pages_, rip, &opcode, sizeof(opcode), false) && opcode == int3_opcode)
+
+                if (detail::access_memory(this->mapped_pages_, rip, &opcode, sizeof(opcode), false)
+                    && opcode == int3_opcode)
                 {
                     vector = static_cast<int>(breakpoint_interrupt);
                 }
-                else if (rip > 0 && detail::access_memory(this->mapped_pages_, rip - 1, &opcode, sizeof(opcode), false) &&
-                         opcode == int3_opcode)
+                else if (
+                    rip > 0 && detail::access_memory(this->mapped_pages_, rip - 1, &opcode, sizeof(opcode), false)
+                    && opcode == int3_opcode
+                )
                 {
                     vector = static_cast<int>(breakpoint_interrupt);
                 }
 
                 bool handled = false;
+
                 for (auto& [_, hook] : this->interrupt_hooks_)
                 {
                     hook(*this, vector);
@@ -2266,6 +2607,7 @@ namespace sogen::kvm
                 regs.rip = pre_syscall_rip;
                 regs.rcx = post_syscall_r10;
                 regs.rflags = saved_rflags;
+
                 sregs.cs = make_segment(0x33, true, true);
                 sregs.ss = make_segment(0x2B, false, true);
                 this->set_regs(regs);
@@ -2274,6 +2616,7 @@ namespace sogen::kvm
                 const auto continuation = this->syscall_hook_->callback(*this, 0);
 
                 regs = this->get_regs();
+
                 if (continuation != instruction_hook_continuation::finalized_instruction_pointer)
                 {
                     if (continuation == instruction_hook_continuation::skip_instruction && regs.rip == pre_syscall_rip)
@@ -2289,8 +2632,10 @@ namespace sogen::kvm
                 sregs = this->get_sregs();
                 sregs.cs = make_segment(0x33, true, true);
                 sregs.ss = make_segment(0x2B, false, true);
+
                 this->set_regs(regs);
                 this->set_sregs(sregs);
+
                 return pre_syscall_rip;
             }
 
@@ -2311,10 +2656,12 @@ namespace sogen::kvm
                 alignas(kvm_msrs) std::array<std::byte, sizeof(kvm_msrs) + sizeof(kvm_msr_entry)> storage{};
                 auto* msrs = reinterpret_cast<kvm_msrs*>(storage.data());
                 auto* entry = reinterpret_cast<kvm_msr_entry*>(storage.data() + offsetof(kvm_msrs, entries));
+
                 msrs->nmsrs = 1;
                 entry->index = msr;
 
                 const auto rc = ::ioctl(this->vcpu_fd_.get(), KVM_GET_MSRS, msrs);
+
                 if (rc != 1)
                 {
                     throw std::runtime_error("KVM_GET_MSRS failed");
@@ -2328,11 +2675,13 @@ namespace sogen::kvm
                 alignas(kvm_msrs) std::array<std::byte, sizeof(kvm_msrs) + sizeof(kvm_msr_entry)> storage{};
                 auto* msrs = reinterpret_cast<kvm_msrs*>(storage.data());
                 auto* entry = reinterpret_cast<kvm_msr_entry*>(storage.data() + offsetof(kvm_msrs, entries));
+
                 msrs->nmsrs = 1;
                 entry->index = msr;
                 entry->data = value;
 
                 const auto rc = ::ioctl(this->vcpu_fd_.get(), KVM_SET_MSRS, msrs);
+
                 if (rc != 1)
                 {
                     throw std::runtime_error("KVM_SET_MSRS failed");
@@ -2352,6 +2701,7 @@ namespace sogen::kvm
                     check_ioctl_result(::ioctl(this->vcpu_fd_.get(), KVM_GET_REGS, &this->regs_cache_), "KVM_GET_REGS");
                     this->regs_cache_valid_ = true;
                 }
+
                 return this->regs_cache_;
             }
 
@@ -2366,9 +2716,13 @@ namespace sogen::kvm
             {
                 if (!this->sregs_cache_valid_)
                 {
-                    check_ioctl_result(::ioctl(this->vcpu_fd_.get(), KVM_GET_SREGS, &this->sregs_cache_), "KVM_GET_SREGS");
+                    check_ioctl_result(
+                        ::ioctl(this->vcpu_fd_.get(), KVM_GET_SREGS, &this->sregs_cache_), "KVM_GET_SREGS"
+                    );
+
                     this->sregs_cache_valid_ = true;
                 }
+
                 return this->sregs_cache_;
             }
 
@@ -2386,9 +2740,13 @@ namespace sogen::kvm
                     check_ioctl_result(::ioctl(this->vcpu_fd_.get(), KVM_SET_REGS, &this->regs_cache_), "KVM_SET_REGS");
                     this->regs_cache_dirty_ = false;
                 }
+
                 if (this->sregs_cache_dirty_)
                 {
-                    check_ioctl_result(::ioctl(this->vcpu_fd_.get(), KVM_SET_SREGS, &this->sregs_cache_), "KVM_SET_SREGS");
+                    check_ioctl_result(
+                        ::ioctl(this->vcpu_fd_.get(), KVM_SET_SREGS, &this->sregs_cache_), "KVM_SET_SREGS"
+                    );
+
                     this->sregs_cache_dirty_ = false;
                 }
             }
@@ -2403,6 +2761,7 @@ namespace sogen::kvm
             {
                 kvm_fpu fpu{};
                 check_ioctl_result(::ioctl(this->vcpu_fd_.get(), KVM_GET_FPU, &fpu), "KVM_GET_FPU");
+
                 return fpu;
             }
 
@@ -2419,6 +2778,7 @@ namespace sogen::kvm
                 // mid-AVX keeps its complete vector state across a context switch.
                 xsave_area xsave{};
                 check_ioctl_result(::ioctl(this->vcpu_fd_.get(), KVM_GET_XSAVE, xsave.data()), "KVM_GET_XSAVE");
+
                 return xsave;
             }
 
@@ -2432,13 +2792,17 @@ namespace sogen::kvm
             {
                 kvm_debugregs debugregs{};
                 check_ioctl_result(::ioctl(this->vcpu_fd_.get(), KVM_GET_DEBUGREGS, &debugregs), "KVM_GET_DEBUGREGS");
+
                 return debugregs;
             }
 
             void set_debugregs(const kvm_debugregs& debugregs)
             {
                 auto mutable_debugregs = debugregs;
-                check_ioctl_result(::ioctl(this->vcpu_fd_.get(), KVM_SET_DEBUGREGS, &mutable_debugregs), "KVM_SET_DEBUGREGS");
+
+                check_ioctl_result(
+                    ::ioctl(this->vcpu_fd_.get(), KVM_SET_DEBUGREGS, &mutable_debugregs), "KVM_SET_DEBUGREGS"
+                );
             }
 
             static __u64* get_gp_register_pointer(kvm_regs& regs, register_name name)
@@ -2538,6 +2902,7 @@ namespace sogen::kvm
             static uint8_t* get_fp_register_pointer(kvm_fpu& fpu, register_name name)
             {
                 const auto index = static_cast<int>(name) - static_cast<int>(register_name::fp0);
+
                 if (index < 0 || index >= 8)
                 {
                     throw std::runtime_error("Unsupported KVM FP register");
@@ -2554,6 +2919,7 @@ namespace sogen::kvm
             static uint8_t* get_xmm_register_pointer(kvm_fpu& fpu, register_name name)
             {
                 const auto index = static_cast<int>(name) - static_cast<int>(register_name::xmm0);
+
                 if (index < 0 || index >= 16)
                 {
                     throw std::runtime_error("Unsupported KVM XMM register");
@@ -2597,14 +2963,17 @@ namespace sogen::kvm
             std::vector<int> free_slot_ids_{};
             std::map<uint64_t, std::unique_ptr<mapped_page>> mapped_pages_{};
             std::map<uint64_t, std::unique_ptr<mapped_page>> internal_pages_{};
+
             // GPA-sorted view of mapped_pages_ (guest physical address -> page), kept in sync so
             // synchronize_memslots can project in memslot order without re-sorting every flush.
             std::map<uint64_t, mapped_page*> gpa_pages_{};
             std::unordered_map<uint64_t, uint64_t*> page_table_views_{};
             uint64_t pml4_gpa_ = 0;
+
             uint64_t next_guest_physical_page_ = guest_physical_page_base;
             uint64_t next_internal_gpa_ = internal_page_table_base;
             uint64_t next_internal_virtual_address_ = internal_virtual_memory_base;
+
             std::atomic_bool stop_requested_ = false;
             std::atomic_bool run_active_ = false;
             std::atomic<pthread_t> vcpu_thread_{};
@@ -2612,18 +2981,22 @@ namespace sogen::kvm
             uint64_t syscall_hook_page_ = 0;
             uint64_t exception_stub_page_ = 0;
             uint64_t iretq_trampoline_ = 0;
+
             uint64_t exception_idt_page_ = 0;
             uint64_t exception_tss_page_ = 0;
             uint64_t exception_stack_page_ = 0;
+
             size_t next_hook_id_ = 1;
 
             std::unordered_map<emulator_hook*, instruction_hook_entry> instruction_hooks_{};
             std::unordered_map<emulator_hook*, basic_block_hook_callback> basic_block_hooks_{};
             std::unordered_map<emulator_hook*, interrupt_hook_callback> interrupt_hooks_{};
+
             std::unordered_map<emulator_hook*, memory_violation_hook_callback> memory_violation_hooks_{};
             std::unordered_map<emulator_hook*, execution_hook_entry> memory_execution_hooks_{};
             std::unordered_map<emulator_hook*, memory_access_hook_entry> memory_read_hooks_{};
             std::unordered_map<emulator_hook*, memory_access_hook_entry> memory_write_hooks_{};
+
             std::map<uint64_t, mmio_region> mmio_regions_{};
             instruction_hook_entry* syscall_hook_ = nullptr;
         };
@@ -2638,156 +3011,211 @@ namespace sogen::kvm
             case x86_register::eax:
             case x86_register::rax:
                 return {.name = register_name::rax, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::bl:
             case x86_register::bh:
             case x86_register::bx:
             case x86_register::ebx:
             case x86_register::rbx:
                 return {.name = register_name::rbx, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::cl:
             case x86_register::ch:
             case x86_register::cx:
             case x86_register::ecx:
             case x86_register::rcx:
                 return {.name = register_name::rcx, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::dl:
             case x86_register::dh:
             case x86_register::dx:
             case x86_register::edx:
             case x86_register::rdx:
                 return {.name = register_name::rdx, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::si:
             case x86_register::sil:
             case x86_register::esi:
             case x86_register::rsi:
                 return {.name = register_name::rsi, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::di:
             case x86_register::dil:
             case x86_register::edi:
             case x86_register::rdi:
                 return {.name = register_name::rdi, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::bp:
             case x86_register::bpl:
             case x86_register::ebp:
             case x86_register::rbp:
                 return {.name = register_name::rbp, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::sp:
             case x86_register::spl:
             case x86_register::esp:
             case x86_register::rsp:
                 return {.name = register_name::rsp, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::ip:
             case x86_register::eip:
             case x86_register::rip:
                 return {.name = register_name::rip, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::r8:
             case x86_register::r8d:
             case x86_register::r8w:
             case x86_register::r8b:
                 return {.name = register_name::r8, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::r9:
             case x86_register::r9d:
             case x86_register::r9w:
             case x86_register::r9b:
                 return {.name = register_name::r9, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::r10:
             case x86_register::r10d:
             case x86_register::r10w:
             case x86_register::r10b:
                 return {.name = register_name::r10, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::r11:
             case x86_register::r11d:
             case x86_register::r11w:
             case x86_register::r11b:
                 return {.name = register_name::r11, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::r12:
             case x86_register::r12d:
             case x86_register::r12w:
             case x86_register::r12b:
                 return {.name = register_name::r12, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::r13:
             case x86_register::r13d:
             case x86_register::r13w:
             case x86_register::r13b:
                 return {.name = register_name::r13, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::r14:
             case x86_register::r14d:
             case x86_register::r14w:
             case x86_register::r14b:
                 return {.name = register_name::r14, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::r15:
             case x86_register::r15d:
             case x86_register::r15w:
             case x86_register::r15b:
                 return {.name = register_name::r15, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::flags:
             case x86_register::eflags:
             case x86_register::rflags:
                 return {.name = register_name::rflags, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::cs:
                 return {.name = register_name::cs, .kind = register_kind::segment, .logical_size = sizeof(uint16_t)};
+
             case x86_register::ss:
                 return {.name = register_name::ss, .kind = register_kind::segment, .logical_size = sizeof(uint16_t)};
+
             case x86_register::ds:
                 return {.name = register_name::ds, .kind = register_kind::segment, .logical_size = sizeof(uint16_t)};
+
             case x86_register::es:
                 return {.name = register_name::es, .kind = register_kind::segment, .logical_size = sizeof(uint16_t)};
+
             case x86_register::fs:
             case x86_register::fs_base:
                 return {.name = register_name::fs, .kind = register_kind::segment, .logical_size = sizeof(uint16_t)};
+
             case x86_register::gs:
             case x86_register::gs_base:
                 return {.name = register_name::gs, .kind = register_kind::segment, .logical_size = sizeof(uint16_t)};
+
             case x86_register::gdtr:
                 return {.name = register_name::gdtr, .kind = register_kind::table, .logical_size = sizeof(kvm_dtable)};
+
             case x86_register::idtr:
                 return {.name = register_name::idtr, .kind = register_kind::table, .logical_size = sizeof(kvm_dtable)};
+
             case x86_register::cr0:
                 return {.name = register_name::cr0, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::cr2:
                 return {.name = register_name::cr2, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::cr3:
                 return {.name = register_name::cr3, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::cr4:
                 return {.name = register_name::cr4, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::dr0:
                 return {.name = register_name::dr0, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::dr1:
                 return {.name = register_name::dr1, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::dr2:
                 return {.name = register_name::dr2, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::dr3:
                 return {.name = register_name::dr3, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::dr6:
                 return {.name = register_name::dr6, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::dr7:
                 return {.name = register_name::dr7, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             case x86_register::fpcw:
             case x86_register::fpsw:
             case x86_register::fptag:
-                return {.name = register_name::fp_control_status, .kind = register_kind::fp_control, .logical_size = sizeof(uint16_t)};
+                return {
+                    .name = register_name::fp_control_status,
+                    .kind = register_kind::fp_control,
+                    .logical_size = sizeof(uint16_t),
+                };
+
             case x86_register::mxcsr:
-                return {.name = register_name::xmm_control_status, .kind = register_kind::xmm_control, .logical_size = sizeof(uint32_t)};
+                return {
+                    .name = register_name::xmm_control_status,
+                    .kind = register_kind::xmm_control,
+                    .logical_size = sizeof(uint32_t),
+                };
+
             case x86_register::msr:
                 return {.name = register_name::efer, .kind = register_kind::reg64, .logical_size = sizeof(uint64_t)};
+
             default:
                 break;
             }
 
             if (reg >= x86_register::xmm0 && reg <= x86_register::xmm15)
             {
-                return {.name = static_cast<register_name>(static_cast<int>(register_name::xmm0) +
-                                                           (static_cast<int>(reg) - static_cast<int>(x86_register::xmm0))),
-                        .kind = register_kind::reg128,
-                        .logical_size = 16};
+                return {
+                    .name = static_cast<register_name>(
+                        static_cast<int>(register_name::xmm0)
+                        + (static_cast<int>(reg) - static_cast<int>(x86_register::xmm0))
+                    ),
+                    .kind = register_kind::reg128,
+                    .logical_size = 16,
+                };
             }
 
             if (reg >= x86_register::st0 && reg <= x86_register::st7)
             {
-                return {.name = static_cast<register_name>(static_cast<int>(register_name::fp0) +
-                                                           (static_cast<int>(reg) - static_cast<int>(x86_register::st0))),
-                        .kind = register_kind::fp,
-                        .logical_size = 16};
+                return {
+                    .name = static_cast<register_name>(
+                        static_cast<int>(register_name::fp0)
+                        + (static_cast<int>(reg) - static_cast<int>(x86_register::st0))
+                    ),
+                    .kind = register_kind::fp,
+                    .logical_size = 16,
+                };
             }
 
             throw std::runtime_error("Unsupported KVM register");

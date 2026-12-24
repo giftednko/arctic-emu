@@ -10,8 +10,22 @@ namespace sogen::uefi::pxe
 {
     constexpr uint64_t revision_value = 0x00010000;
     constexpr uint64_t first_service = 0x08;
-    constexpr std::array<std::string_view, 12> names{"Start",   "Stop",        "Dhcp", "Discover",      "Mtftp",        "UdpWrite",
-                                                     "UdpRead", "SetIpFilter", "Arp",  "SetParameters", "SetStationIp", "SetPackets"};
+
+    constexpr std::array<std::string_view, 12> names{
+        "Start",
+        "Stop",
+        "Dhcp",
+        "Discover",
+        "Mtftp",
+        "UdpWrite",
+        "UdpRead",
+        "SetIpFilter",
+        "Arp",
+        "SetParameters",
+        "SetStationIp",
+        "SetPackets",
+    };
+
     constexpr uint64_t mode = 0x68;
     constexpr uint64_t size = 0x70;
 
@@ -74,9 +88,11 @@ namespace sogen::uefi::pxe
         uint8_t discover_valid{};
         uint8_t ack_received{};
         uint8_t proxy_offer_received{};
+
         uint8_t pxe_discover_valid{};
         uint8_t pxe_reply_received{};
         uint8_t pxe_bis_reply_received{};
+
         uint8_t icmp_error_received{};
         uint8_t tftp_error_received{};
         uint8_t make_callbacks{};
@@ -85,6 +101,7 @@ namespace sogen::uefi::pxe
         uint8_t padding{};
         address station{};
         address mask{};
+
         // The discover, the ack, the proxy's offer, the discover and the reply of PXE, and the reply with credentials.
         std::array<packet, 6> packets{};
         ip_filter filter{};
@@ -96,9 +113,11 @@ namespace sogen::uefi::pxe
         tftp_error tftp{};
     };
 
-    static_assert(offsetof(mode_data, station) == 20 && offsetof(mode_data, packets) == 52 && offsetof(mode_data, filter) == 8884 &&
-                  offsetof(mode_data, neighbour_count) == 9016 && offsetof(mode_data, route_count) == 9404 &&
-                  offsetof(mode_data, icmp) == 9792 && offsetof(mode_data, tftp) == 10296 && sizeof(mode_data) == 10424);
+    static_assert(
+        offsetof(mode_data, station) == 20 && offsetof(mode_data, packets) == 52 && offsetof(mode_data, filter) == 8884
+        && offsetof(mode_data, neighbour_count) == 9016 && offsetof(mode_data, route_count) == 9404
+        && offsetof(mode_data, icmp) == 9792 && offsetof(mode_data, tftp) == 10296 && sizeof(mode_data) == 10424
+    );
 
     constexpr uint64_t validity_flags = offsetof(mode_data, discover_valid);
 

@@ -9,8 +9,15 @@ namespace sogen::syscalls
     BOOL completion_NtUserSetForegroundWindow(const syscall_context& c);
     BOOL handle_NtUserClipCursor(const syscall_context& c, emulator_pointer rect_ptr);
     BOOL handle_NtUserGetClipCursor(const syscall_context& c, emulator_pointer rect_ptr);
-    BOOL handle_NtUserPeekMessage(const syscall_context& c, emulator_object<msg> message, hwnd hwnd, UINT msg_filter_min,
-                                  UINT msg_filter_max, UINT remove_message);
+
+    BOOL handle_NtUserPeekMessage(
+        const syscall_context& c,
+        emulator_object<msg> message,
+        hwnd hwnd,
+        UINT msg_filter_min,
+        UINT msg_filter_max,
+        UINT remove_message
+    );
 }
 
 namespace sogen::test
@@ -32,7 +39,11 @@ namespace sogen::test
             {
             }
 
-            void set_cursor_clip(const hwnd /*window*/, const std::optional<ui_rect>& screen_rect, const bool /*relative*/) override
+            void set_cursor_clip(
+                const hwnd /*window*/,
+                const std::optional<ui_rect>& screen_rect,
+                const bool /*relative*/
+            ) override
             {
                 this->clip = screen_rect;
             }
@@ -50,19 +61,27 @@ namespace sogen::test
           protected:
             void SetUp() override
             {
-                // NtUserCallHwndLock routine numbers are pinned to Windows 10 19041-19045, whatever the emulation root is.
+                // NtUserCallHwndLock routine numbers are pinned to Windows 10 19041-19045, whatever the emulation root
+                // is.
                 this->emu.version.set_windows_build_number(19045);
 
                 this->emu.process.user_handles.setup(false);
-                const auto thread =
-                    this->emu.process.threads.store(emulator_thread{this->emu.memory, this->emu.process, 0, 0, 0, 0, 8, true});
+
+                const auto thread = this->emu.process.threads.store(
+                    emulator_thread{this->emu.memory, this->emu.process, 0, 0, 0, 0, 8, true}
+                );
+
                 this->emu.vcpu(0).active_thread = this->emu.process.threads.get(thread);
+
                 const auto stack = this->emu.memory.allocate_memory(0x10000, memory_permission::read_write);
                 this->context.x64_cpu().reg(x86_register::rsp, stack + 0x10000);
+
                 const auto code = this->emu.memory.allocate_memory(0x1000, memory_permission::read_exec);
                 this->context.x64_cpu().reg(x86_register::rip, code);
-                this->rect_buffer =
-                    this->emu.memory.allocate_memory(static_cast<size_t>(page_align_up(sizeof(RECT))), memory_permission::read_write);
+
+                this->rect_buffer = this->emu.memory.allocate_memory(
+                    static_cast<size_t>(page_align_up(sizeof(RECT))), memory_permission::read_write
+                );
             }
 
             hwnd create_window(const uint32_t style = 0)
@@ -71,24 +90,35 @@ namespace sogen::test
                 window.handle = handle.bits;
                 window.thread_id = this->context.thread().id;
                 window.style = style;
+
                 return handle.bits;
             }
 
             hwnd create_window_of_another_thread()
             {
-                this->emu.process.threads.store(emulator_thread{this->emu.memory, this->emu.process, 0, 0, 0, 0, other_thread_id, true});
+                this->emu.process.threads.store(
+                    emulator_thread{this->emu.memory, this->emu.process, 0, 0, 0, 0, other_thread_id, true}
+                );
+
                 const auto window = this->create_window(WS_VISIBLE);
                 this->emu.process.windows.get(window)->thread_id = other_thread_id;
+
                 return window;
             }
 
             BOOL set_foreground_window(const hwnd window, const bool via_call_hwnd_lock = false)
             {
                 auto call = this->context;
-                const auto result =
-                    via_call_hwnd_lock ? static_cast<BOOL>(syscalls::handle_NtUserCallHwndLock(call, window, set_foreground_window_routine))
-                                       : syscalls::handle_NtUserSetForegroundWindow(call, window);
-                return complete_callbacks(call, result, syscalls::completion_NtUserSetForegroundWindow, [] { return TRUE; });
+
+                const auto result = via_call_hwnd_lock
+                    ? static_cast<BOOL>(
+                          syscalls::handle_NtUserCallHwndLock(call, window, set_foreground_window_routine)
+                      )
+                    : syscalls::handle_NtUserSetForegroundWindow(call, window);
+
+                return complete_callbacks(call, result, syscalls::completion_NtUserSetForegroundWindow, [] {
+                    return TRUE;
+                });
             }
 
             void clip_cursor(const RECT& rect)
@@ -107,8 +137,12 @@ namespace sogen::test
             {
                 auto& active_thread = this->emu.vcpu(0).active_thread;
                 auto* const caller = std::exchange(active_thread, &reader);
-                const emulator_object<msg> message{this->emu.memory,
-                                                   this->emu.memory.allocate_memory(0x1000, memory_permission::read_write)};
+
+                const emulator_object<msg> message{
+                    this->emu.memory,
+                    this->emu.memory.allocate_memory(0x1000, memory_permission::read_write),
+                };
+
                 (void)syscalls::handle_NtUserPeekMessage(this->context, message, 0, 0, 0, PM_REMOVE);
                 active_thread = caller;
             }
@@ -117,15 +151,23 @@ namespace sogen::test
             {
                 auto backend = std::make_unique<cursor_clip_ui>();
                 this->ui = backend.get();
+
                 emulator_interfaces interfaces{};
                 interfaces.ui = std::move(backend);
+
                 return interfaces;
             }
 
             cursor_clip_ui* ui{};
             windows_emulator emu = create_empty_emulator(this->recording_ui());
+
             syscall_context context{
-                .win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                .win_emu = this->emu,
+                .emu = this->emu.vcpu(0).cpu,
+                .vcpu = this->emu.vcpu(0),
+                .proc = this->emu.process,
+            };
+
             uint64_t rect_buffer{};
         };
     }
@@ -142,6 +184,7 @@ namespace sogen::test
     TEST_F(SetForegroundWindowTest, DedicatedSyscallSwitchesForegroundAndFocus)
     {
         this->emu.version.set_windows_build_number(26100);
+
         const auto first = this->create_window(WS_VISIBLE);
         const auto second = this->create_window();
 
@@ -157,8 +200,10 @@ namespace sogen::test
     TEST_F(SetForegroundWindowTest, RejectedTargetsKeepThePreviousForeground)
     {
         this->emu.version.set_windows_build_number(26100);
+
         const auto window = this->create_window();
         const auto child = this->create_window(WS_CHILD | WS_VISIBLE);
+
         ASSERT_EQ(TRUE, this->set_foreground_window(window));
 
         set_guest_last_error(this->context, 0x5a5a);
@@ -171,6 +216,7 @@ namespace sogen::test
             EXPECT_EQ(FALSE, this->set_foreground_window(bad));
             EXPECT_EQ(1400u, this->context.thread().teb64->read().LastErrorValue);
         }
+
         EXPECT_EQ(window, this->emu.process.user_handles.get_server_info().read().foregroundWindow);
         EXPECT_EQ(window, this->context.thread().focus_window);
     }
@@ -180,7 +226,9 @@ namespace sogen::test
         const auto unclipped = this->get_clip_cursor();
         const auto window = this->create_window(WS_VISIBLE);
         const auto other_window = this->create_window_of_another_thread();
+
         ASSERT_EQ(TRUE, this->set_foreground_window(window));
+
         this->clip_cursor(cursor_clip);
         ASSERT_TRUE(this->ui->clip.has_value());
 
@@ -194,7 +242,9 @@ namespace sogen::test
     {
         const auto first = this->create_window(WS_VISIBLE);
         const auto second = this->create_window(WS_VISIBLE);
+
         ASSERT_EQ(TRUE, this->set_foreground_window(first));
+
         this->clip_cursor(cursor_clip);
 
         ASSERT_EQ(TRUE, this->set_foreground_window(second));
@@ -207,13 +257,16 @@ namespace sogen::test
     {
         const auto unclipped = this->get_clip_cursor();
         const auto window = this->create_window(WS_VISIBLE);
+
         ASSERT_EQ(TRUE, this->set_foreground_window(window));
+
         this->clip_cursor(cursor_clip);
 
         ui_event deactivation{};
         deactivation.window = window;
         deactivation.message = WM_ACTIVATE;
         deactivation.wParam = WA_INACTIVE;
+
         this->emu.handle_ui_event(deactivation);
 
         EXPECT_EQ(corners(unclipped), corners(this->get_clip_cursor()));
@@ -224,10 +277,13 @@ namespace sogen::test
     {
         const auto window = this->create_window(WS_VISIBLE);
         const auto other_window = this->create_window_of_another_thread();
+
         ASSERT_EQ(TRUE, this->set_foreground_window(window));
+
         this->emu.handle_ui_event({.window = other_window, .message = WM_ACTIVATE, .wParam = WA_ACTIVE});
 
         ASSERT_EQ(TRUE, this->set_foreground_window(window));
+
         auto& other_thread = *this->emu.process.find_thread_by_id(other_thread_id);
         this->read_message(other_thread);
 
@@ -235,14 +291,20 @@ namespace sogen::test
         EXPECT_NE(other_window, other_thread.active_window);
     }
 
-    TEST_F(SetForegroundWindowTest, TheHostActivatingTheForegroundWindowAgainCancelsAHostActivationAnotherThreadHasNotRead)
+    TEST_F(
+        SetForegroundWindowTest,
+        TheHostActivatingTheForegroundWindowAgainCancelsAHostActivationAnotherThreadHasNotRead
+    )
     {
         const auto window = this->create_window(WS_VISIBLE);
         const auto other_window = this->create_window_of_another_thread();
+
         ASSERT_EQ(TRUE, this->set_foreground_window(window));
+
         this->emu.handle_ui_event({.window = other_window, .message = WM_ACTIVATE, .wParam = WA_ACTIVE});
 
         this->emu.handle_ui_event({.window = window, .message = WM_ACTIVATE, .wParam = WA_ACTIVE});
+
         auto& other_thread = *this->emu.process.find_thread_by_id(other_thread_id);
         this->read_message(other_thread);
         this->read_message(this->context.thread());

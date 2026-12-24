@@ -23,7 +23,12 @@ namespace sogen::test
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             window& create_window(const hwnd parent, const uint32_t style, const RECT& rect)
@@ -37,7 +42,9 @@ namespace sogen::test
                 win.width = rect.right - rect.left;
                 win.height = rect.bottom - rect.top;
                 win.guest.access([&](USER_WINDOW& guest) { guest.hWnd = handle.bits; });
+
                 this->emu.process.sync_guest_window_rects(win);
+
                 return win;
             }
 
@@ -63,29 +70,48 @@ namespace sogen::test
     TEST_F(WindowScreenRectTest, GuestRectsOfChildWindowsAreInScreenCoordinates)
     {
         auto& parent = this->create_window(0, k_framed, {.left = 100, .top = 50, .right = 400, .bottom = 250});
-        auto& child =
-            this->create_window(parent.handle, WS_CHILD | WS_VISIBLE | WS_BORDER, {.left = 10, .top = 20, .right = 60, .bottom = 60});
+
+        auto& child = this->create_window(
+            parent.handle, WS_CHILD | WS_VISIBLE | WS_BORDER, {.left = 10, .top = 20, .right = 60, .bottom = 60}
+        );
 
         EXPECT_TRUE((RECT{.left = 100, .top = 50, .right = 400, .bottom = 250}) == guest_window_rect(parent));
-        EXPECT_TRUE((RECT{.left = 100 + k_frame, .top = 50 + k_frame, .right = 400 - k_frame, .bottom = 250 - k_frame}) ==
-                    guest_client_rect(parent));
+
+        EXPECT_TRUE(
+            (RECT{.left = 100 + k_frame, .top = 50 + k_frame, .right = 400 - k_frame, .bottom = 250 - k_frame})
+            == guest_client_rect(parent)
+        );
 
         constexpr int child_left = 100 + k_frame + 10;
         constexpr int child_top = 50 + k_frame + 20;
-        EXPECT_TRUE((RECT{.left = child_left, .top = child_top, .right = child_left + 50, .bottom = child_top + 40}) ==
-                    guest_window_rect(child));
-        EXPECT_TRUE((RECT{.left = child_left + k_border,
-                          .top = child_top + k_border,
-                          .right = child_left + 50 - k_border,
-                          .bottom = child_top + 40 - k_border}) == guest_client_rect(child));
+
+        EXPECT_TRUE(
+            (RECT{.left = child_left, .top = child_top, .right = child_left + 50, .bottom = child_top + 40})
+            == guest_window_rect(child)
+        );
+
+        EXPECT_TRUE(
+            (RECT{
+                .left = child_left + k_border,
+                .top = child_top + k_border,
+                .right = child_left + 50 - k_border,
+                .bottom = child_top + 40 - k_border,
+            })
+            == guest_client_rect(child)
+        );
     }
 
     TEST_F(WindowScreenRectTest, DescendantGuestRectsFollowTheirAncestors)
     {
         auto& root = this->create_window(0, k_framed, {.left = 100, .top = 50, .right = 400, .bottom = 250});
-        auto& child =
-            this->create_window(root.handle, WS_CHILD | WS_VISIBLE | WS_BORDER, {.left = 10, .top = 20, .right = 60, .bottom = 60});
-        auto& grandchild = this->create_window(child.handle, WS_CHILD | WS_VISIBLE, {.left = 5, .top = 6, .right = 15, .bottom = 16});
+
+        auto& child = this->create_window(
+            root.handle, WS_CHILD | WS_VISIBLE | WS_BORDER, {.left = 10, .top = 20, .right = 60, .bottom = 60}
+        );
+
+        auto& grandchild = this->create_window(
+            child.handle, WS_CHILD | WS_VISIBLE, {.left = 5, .top = 6, .right = 15, .bottom = 16}
+        );
 
         const auto expect_positions = [&](const int root_client_left, const int root_client_top) {
             EXPECT_EQ(10, child.x);

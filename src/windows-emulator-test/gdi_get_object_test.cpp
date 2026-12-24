@@ -5,7 +5,13 @@ namespace sogen::syscalls
     NTSTATUS handle_NtGdiInit(const syscall_context& c);
     uint64_t handle_NtGdiCreateSolidBrush(const syscall_context& c, uint32_t color, uint64_t unused);
     uint64_t handle_NtGdiCreatePen(const syscall_context& c, uint32_t style, uint32_t width, uint32_t color);
-    uint32_t handle_NtGdiExtGetObjectW(const syscall_context& c, uint32_t handle_value, uint32_t size, emulator_pointer buffer);
+
+    uint32_t handle_NtGdiExtGetObjectW(
+        const syscall_context& c,
+        uint32_t handle_value,
+        uint32_t size,
+        emulator_pointer buffer
+    );
 }
 
 namespace sogen::test
@@ -62,28 +68,39 @@ namespace sogen::test
             void SetUp() override
             {
                 this->emu.setup_process_if_necessary();
+
                 if (this->init_gdi)
                 {
                     syscalls::handle_NtGdiInit(this->context());
                 }
+
                 this->buffer = this->emu.memory.allocate_memory(0x1000, memory_permission::read_write);
             }
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             uint32_t stock_object(const uint32_t index)
             {
                 const auto table = this->emu.process.peb64.read().GdiSharedHandleTable;
-                return static_cast<uint32_t>(this->emu.memory.read_memory<uint64_t>(table + offsetof(GDI_SHARED_MEMORY64, StockObjects) +
-                                                                                    (index * sizeof(uint64_t))));
+
+                return static_cast<uint32_t>(this->emu.memory.read_memory<uint64_t>(
+                    table + offsetof(GDI_SHARED_MEMORY64, StockObjects) + (index * sizeof(uint64_t))
+                ));
             }
 
             void reset_error()
             {
-                this->emu.vcpu(0).active_thread->teb64->field<ULONG>(offsetof(TEB64, LastErrorValue)).write(k_untouched_error);
+                this->emu.vcpu(0)
+                    .active_thread->teb64->field<ULONG>(offsetof(TEB64, LastErrorValue))
+                    .write(k_untouched_error);
             }
 
             ULONG last_error()
@@ -101,22 +118,30 @@ namespace sogen::test
                 return static_cast<uint32_t>(syscalls::handle_NtGdiCreatePen(this->context(), style, width, color));
             }
 
-            std::vector<uint8_t> get_object(const uint32_t object, const uint32_t size, uint32_t& returned, const uint64_t offset = 0)
+            std::vector<uint8_t> get_object(
+                const uint32_t object,
+                const uint32_t size,
+                uint32_t& returned,
+                const uint64_t offset = 0
+            )
             {
                 std::vector<uint8_t> filled(0x40, k_untouched);
                 this->emu.memory.write_memory(this->buffer, filled.data(), filled.size());
                 returned = syscalls::handle_NtGdiExtGetObjectW(this->context(), object, size, this->buffer + offset);
                 this->emu.memory.read_memory(this->buffer, filled.data(), filled.size());
+
                 return filled;
             }
 
             static size_t written(const std::vector<uint8_t>& bytes)
             {
                 size_t count = 0;
+
                 while (count < bytes.size() && bytes[count] != k_untouched)
                 {
                     ++count;
                 }
+
                 return count;
             }
 
@@ -124,9 +149,12 @@ namespace sogen::test
             {
                 uint32_t returned = 0;
                 const auto bytes = this->get_object(object, 16, returned);
+
                 EXPECT_EQ(16u, returned);
+
                 logbrush brush{};
                 std::memcpy(&brush, bytes.data(), sizeof(brush));
+
                 return brush;
             }
 
@@ -134,9 +162,12 @@ namespace sogen::test
             {
                 uint32_t returned = 0;
                 const auto bytes = this->get_object(object, 16, returned);
+
                 EXPECT_EQ(16u, returned);
+
                 logpen pen{};
                 std::memcpy(&pen, bytes.data(), sizeof(pen));
+
                 return pen;
             }
 
@@ -179,30 +210,50 @@ namespace sogen::test
             EXPECT_EQ((logbrush{.style = 0, .color = color, .hatch = 0}), this->brush_of(this->create_brush(color)));
         }
 
-        EXPECT_EQ((logpen{.style = k_ps_solid, .width_x = 0, .width_y = 0, .color = 0x00FFFFFF}),
-                  this->pen_of(this->stock_object(k_stock_white_pen)));
-        EXPECT_EQ((logpen{.style = k_ps_solid, .width_x = 0, .width_y = 0, .color = 0}),
-                  this->pen_of(this->stock_object(k_stock_black_pen)));
-        EXPECT_EQ((logpen{.style = k_ps_null, .width_x = 1, .width_y = 0, .color = 0}), this->pen_of(this->stock_object(k_stock_null_pen)));
-        EXPECT_EQ((logpen{.style = k_ps_solid, .width_x = 0, .width_y = 0, .color = 0}), this->pen_of(this->stock_object(k_stock_dc_pen)));
+        EXPECT_EQ(
+            (logpen{.style = k_ps_solid, .width_x = 0, .width_y = 0, .color = 0x00FFFFFF}),
+            this->pen_of(this->stock_object(k_stock_white_pen))
+        );
+
+        EXPECT_EQ(
+            (logpen{.style = k_ps_solid, .width_x = 0, .width_y = 0, .color = 0}),
+            this->pen_of(this->stock_object(k_stock_black_pen))
+        );
+
+        EXPECT_EQ(
+            (logpen{.style = k_ps_null, .width_x = 1, .width_y = 0, .color = 0}),
+            this->pen_of(this->stock_object(k_stock_null_pen))
+        );
+
+        EXPECT_EQ(
+            (logpen{.style = k_ps_solid, .width_x = 0, .width_y = 0, .color = 0}),
+            this->pen_of(this->stock_object(k_stock_dc_pen))
+        );
 
         constexpr uint32_t color = 0x00332211;
+
         for (const uint32_t style : {k_ps_solid, k_ps_dash, k_ps_dot, k_ps_dashdot, k_ps_dashdotdot, k_ps_insideframe})
         {
             for (const uint32_t width : {0u, 1u, 5u})
             {
                 SCOPED_TRACE(style * 100 + width);
-                EXPECT_EQ((logpen{.style = style, .width_x = static_cast<int32_t>(width), .width_y = 0, .color = color}),
-                          this->pen_of(this->create_pen(style, width, color)));
+
+                EXPECT_EQ(
+                    (logpen{.style = style, .width_x = static_cast<int32_t>(width), .width_y = 0, .color = color}),
+                    this->pen_of(this->create_pen(style, width, color))
+                );
             }
         }
 
-        EXPECT_EQ((logpen{.style = k_ps_solid, .width_x = 3, .width_y = 0, .color = color}),
-                  this->pen_of(this->create_pen(k_ps_solid, static_cast<uint32_t>(-3), color)));
+        EXPECT_EQ(
+            (logpen{.style = k_ps_solid, .width_x = 3, .width_y = 0, .color = color}),
+            this->pen_of(this->create_pen(k_ps_solid, static_cast<uint32_t>(-3), color))
+        );
 
         for (const uint32_t width : {0u, 1u, 5u, 7u})
         {
             SCOPED_TRACE(width);
+
             const auto null_pen = this->create_pen(k_ps_null, width, 0x000000FF);
             EXPECT_EQ(this->stock_object(k_stock_null_pen), null_pen);
             EXPECT_EQ((logpen{.style = k_ps_null, .width_x = 1, .width_y = 0, .color = 0}), this->pen_of(null_pen));
@@ -226,7 +277,9 @@ namespace sogen::test
         EXPECT_EQ(16u, syscalls::handle_NtGdiExtGetObjectW(this->context(), brush, 0, 0));
 
         this->reset_error();
+
         const auto empty = this->get_object(brush, 0, returned);
+
         EXPECT_EQ(0u, returned);
         EXPECT_EQ(0u, written(empty));
         EXPECT_EQ(k_untouched_error, this->last_error());
@@ -234,7 +287,9 @@ namespace sogen::test
         for (const uint32_t size : {1u, 15u})
         {
             SCOPED_TRACE(size);
+
             const auto bytes = this->get_object(brush, size, returned);
+
             EXPECT_EQ(16u, returned);
             EXPECT_EQ(size, written(bytes));
         }
@@ -242,12 +297,15 @@ namespace sogen::test
         for (const uint32_t size : {16u, 24u})
         {
             SCOPED_TRACE(size);
+
             const auto bytes = this->get_object(brush, size, returned);
+
             EXPECT_EQ(16u, returned);
             EXPECT_EQ(16u, written(bytes));
         }
 
         const auto odd = this->get_object(brush, 16, returned, 1);
+
         EXPECT_EQ(0u, returned);
         EXPECT_TRUE(std::all_of(odd.begin(), odd.end(), [](const uint8_t byte) { return byte == k_untouched; }));
     }
@@ -263,7 +321,9 @@ namespace sogen::test
         {
             SCOPED_TRACE(size);
             this->reset_error();
+
             const auto bytes = this->get_object(pen, size, returned);
+
             EXPECT_EQ(0u, returned);
             EXPECT_EQ(0u, written(bytes));
             EXPECT_EQ(k_untouched_error, this->last_error());
@@ -272,28 +332,38 @@ namespace sogen::test
         for (const uint32_t size : {16u, 24u, 32u})
         {
             SCOPED_TRACE(size);
+
             const auto bytes = this->get_object(pen, size, returned);
+
             EXPECT_EQ(16u, returned);
             EXPECT_EQ(16u, written(bytes));
         }
 
         const auto odd = this->get_object(pen, 16, returned, 1);
+
         EXPECT_EQ(0u, returned);
         EXPECT_TRUE(std::all_of(odd.begin(), odd.end(), [](const uint8_t byte) { return byte == k_untouched; }));
 
         const auto null_pen = this->stock_object(k_stock_null_pen);
+
         for (const uint32_t size : {16u, 24u, 31u, 33u, 40u})
         {
             SCOPED_TRACE(size);
+
             const auto logpen_bytes = this->get_object(null_pen, size, returned);
+
             EXPECT_EQ(16u, returned);
             EXPECT_EQ(16u, written(logpen_bytes));
         }
 
         const auto extended = this->get_object(null_pen, 32, returned);
+
         EXPECT_EQ(32u, returned);
         EXPECT_EQ(k_ps_null, static_cast<uint32_t>(extended[0]));
         EXPECT_EQ(32u, written(extended));
-        EXPECT_TRUE(std::all_of(extended.begin() + 1, extended.begin() + 32, [](const uint8_t byte) { return byte == 0; }));
+
+        EXPECT_TRUE(std::all_of(extended.begin() + 1, extended.begin() + 32, [](const uint8_t byte) {
+            return byte == 0;
+        }));
     }
 }

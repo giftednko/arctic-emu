@@ -81,6 +81,7 @@ void main() {
       final settings = GameSettings.fromJson({
         'layout': [key(keyCodes: const [])],
       });
+
       expect(settings.layout.toJson(), TouchLayout.standard.toJson());
     });
   });
@@ -95,6 +96,7 @@ void main() {
       dy: 0,
       size: 128,
     );
+
     expect(dpad.fitting(const Size(320, 640)).extent, lessThanOrEqualTo(320));
   });
 }

@@ -36,8 +36,10 @@ namespace sogen
         std::u16string name{};
         std::array<uint8_t, extended_limit_information_size> extended_limits{};
         uint32_t ui_restrictions{};
+
         // Managed child processes assigned to the job.
         std::vector<member> processes{};
+
         // The completion port job notifications are posted to, once one is associated. The job keeps it alive.
         object_reference completion_port{};
         uint64_t completion_key{};
@@ -47,6 +49,7 @@ namespace sogen
         {
             uint32_t flags{};
             memcpy(&flags, this->extended_limits.data() + limit_flags_offset, sizeof(flags));
+
             return flags;
         }
 
@@ -99,6 +102,7 @@ namespace sogen
         bool synchronization{};
         bool signaled{};
         std::optional<std::chrono::steady_clock::time_point> due_time{};
+
         // The due time was an absolute system time; a periodic timer's later expirations are intervals.
         bool absolute{};
         int64_t period_nanoseconds{};
@@ -113,21 +117,25 @@ namespace sogen
             if (this->due_time && *this->due_time <= now)
             {
                 this->signaled = true;
+
                 if (this->period_nanoseconds > 0)
                 {
                     this->absolute = false;
+
                     const auto period = std::chrono::nanoseconds(this->period_nanoseconds);
                     const auto elapsed = now - *this->due_time;
                     const auto remaining = period - elapsed % period;
+
                     *this->due_time = remaining > std::chrono::steady_clock::time_point::max() - now
-                                          ? std::chrono::steady_clock::time_point::max()
-                                          : now + remaining;
+                        ? std::chrono::steady_clock::time_point::max()
+                        : now + remaining;
                 }
                 else
                 {
                     this->due_time.reset();
                 }
             }
+
             return this->signaled;
         }
 
@@ -215,6 +223,7 @@ namespace sogen
     {
         EVENT_TYPE type{};
         std::u16string name{};
+
         // Set once a handle to the event is passed to another process.
         std::optional<shared_sync_state> shared{};
 
@@ -224,6 +233,7 @@ namespace sogen
             {
                 return this->shared->access([](const shared_sync_state::fields& state) { return state.signaled != 0; });
             }
+
             return this->signaled_;
         }
 
@@ -231,9 +241,11 @@ namespace sogen
         {
             if (this->shared)
             {
-                return this->shared->access(
-                    [&](shared_sync_state::fields& state) { return std::exchange(state.signaled, signaled ? 1u : 0u) != 0; });
+                return this->shared->access([&](shared_sync_state::fields& state) {
+                    return std::exchange(state.signaled, signaled ? 1u : 0u) != 0;
+                });
             }
+
             return std::exchange(this->signaled_, signaled);
         }
 
@@ -241,23 +253,28 @@ namespace sogen
         bool try_acquire()
         {
             const auto auto_reset = this->type == SynchronizationEvent;
+
             if (this->shared)
             {
                 return this->shared->access([&](shared_sync_state::fields& state) {
                     const auto signaled = state.signaled != 0;
+
                     if (signaled && auto_reset)
                     {
                         state.signaled = 0;
                     }
+
                     return signaled;
                 });
             }
 
             const auto signaled = this->signaled_;
+
             if (signaled && auto_reset)
             {
                 this->signaled_ = false;
             }
+
             return signaled;
         }
 
@@ -266,8 +283,12 @@ namespace sogen
             if (!this->shared)
             {
                 this->shared = shared_sync_state::create();
-                this->shared->access([&](shared_sync_state::fields& state) { state.signaled = this->signaled_ ? 1 : 0; });
+
+                this->shared->access([&](shared_sync_state::fields& state) {
+                    state.signaled = this->signaled_ ? 1 : 0;
+                });
             }
+
             return this->shared->name();
         }
 
@@ -279,6 +300,7 @@ namespace sogen
             buffer.write(this->is_signaled());
             buffer.write(this->type);
             buffer.write(this->name);
+
             this->waiters.serialize(buffer);
         }
 
@@ -287,6 +309,7 @@ namespace sogen
             buffer.read(this->signaled_);
             buffer.read(this->type);
             buffer.read(this->name);
+
             this->waiters.deserialize(buffer);
             this->shared.reset();
         }
@@ -369,6 +392,7 @@ namespace sogen
     struct user_object : ref_counted_object
     {
         using guest_type = GuestType;
+
         emulator_object<GuestType> guest;
 
         user_object(memory_interface& memory)
@@ -432,6 +456,7 @@ namespace sogen
         void serialize_object(utils::buffer_serializer& buffer) const override
         {
             user_object::serialize_object(buffer);
+
             buffer.write(this->module_name);
             buffer.write(this->resource_name);
             buffer.write(this->resource_id);
@@ -449,6 +474,7 @@ namespace sogen
         void deserialize_object(utils::buffer_deserializer& buffer) override
         {
             user_object::deserialize_object(buffer);
+
             buffer.read(this->module_name);
             buffer.read(this->resource_name);
             buffer.read(this->resource_id);
@@ -477,26 +503,32 @@ namespace sogen
         {
             return u"Button";
         }
+
         if (class_name == u"#2" || class_name == u"EDIT" || class_name == u"Edit")
         {
             return u"Edit";
         }
+
         if (class_name == u"#3" || class_name == u"STATIC" || class_name == u"Static")
         {
             return u"Static";
         }
+
         if (class_name == u"#4" || class_name == u"LISTBOX" || class_name == u"ListBox")
         {
             return u"ListBox";
         }
+
         if (class_name == u"#5" || class_name == u"SCROLLBAR" || class_name == u"ScrollBar")
         {
             return u"ScrollBar";
         }
+
         if (class_name == u"#6" || class_name == u"COMBOBOX" || class_name == u"ComboBox")
         {
             return u"ComboBox";
         }
+
         return class_name;
     }
 
@@ -525,6 +557,7 @@ namespace sogen
         emulator_pointer wnd_proc{};
         hmenu system_menu_handle{};
         bool host_surface_window{};
+
         // What the last NtUserUpdateLayeredWindow asked for, so presenting the window again keeps its alpha.
         bool layered_blend{};
         bool layered_premultiplied_alpha{};
@@ -547,6 +580,7 @@ namespace sogen
             int32_t border = 0;
 
             const bool caption = (this->style & WS_CAPTION) == WS_CAPTION;
+
             if ((this->style & WS_THICKFRAME) != 0)
             {
                 border = caption ? 3 : 2;
@@ -600,6 +634,7 @@ namespace sogen
             const auto insets = this->nonclient_insets();
             const auto client_left = std::min<int>(outer_width, insets.left);
             const auto client_right = std::max<int>(client_left, outer_width - insets.right);
+
             return client_right - client_left;
         }
 
@@ -609,19 +644,24 @@ namespace sogen
             const auto insets = this->nonclient_insets();
             const auto client_top = std::min<int>(outer_height, insets.top);
             const auto client_bottom = std::max<int>(client_top, outer_height - insets.bottom);
+
             return client_bottom - client_top;
         }
 
-        // The guest's WND.rcWindow and rcClient are in screen coordinates, while x and y are relative to the parent's client
-        // area, so the caller supplies where the window's top-left corner is on the screen.
+        // The guest's WND.rcWindow and rcClient are in screen coordinates, while x and y are relative to the parent's
+        // client area, so the caller supplies where the window's top-left corner is on the screen.
         void sync_guest_rects(const POINT screen_origin)
         {
-            const RECT window_rect{.left = screen_origin.x,
-                                   .top = screen_origin.y,
-                                   .right = screen_origin.x + this->width,
-                                   .bottom = screen_origin.y + this->height};
+            const RECT window_rect{
+                .left = screen_origin.x,
+                .top = screen_origin.y,
+                .right = screen_origin.x + this->width,
+                .bottom = screen_origin.y + this->height,
+            };
+
             const auto client_left = screen_origin.x + this->client_x_offset();
             const auto client_top = screen_origin.y + this->client_y_offset();
+
             const RECT client_rect{
                 .left = client_left,
                 .top = client_top,
@@ -638,6 +678,7 @@ namespace sogen
         void serialize_object(utils::buffer_serializer& buffer) const override
         {
             user_object::serialize_object(buffer);
+
             buffer.write(this->thread_id);
             buffer.write(this->handle);
             buffer.write(this->parent_handle);
@@ -671,6 +712,7 @@ namespace sogen
         void deserialize_object(utils::buffer_deserializer& buffer) override
         {
             user_object::deserialize_object(buffer);
+
             buffer.read(this->thread_id);
             buffer.read(this->handle);
             buffer.read(this->parent_handle);
@@ -710,9 +752,11 @@ namespace sogen
         uint32_t type{};
         uint32_t state{};
         uint64_t data{};
+
         hbitmap hbmp_checked{};
         hbitmap hbmp_unchecked{};
         hbitmap hbmp_item{};
+
         std::u16string text{};
 
         void serialize(utils::buffer_serializer& buffer) const
@@ -775,23 +819,31 @@ namespace sogen
             this->item_count = static_cast<uint32_t>(this->items.size());
 
             const auto text_bytes = this->text_storage_size();
+
             if (text_bytes != 0)
             {
-                this->text_storage = memory.allocate_memory(static_cast<size_t>(page_align_up(text_bytes)), memory_permission::read);
+                this->text_storage = memory.allocate_memory(
+                    static_cast<size_t>(page_align_up(text_bytes)), memory_permission::read
+                );
             }
 
             if (!this->items.empty())
             {
                 const auto item_bytes = sizeof(USER_MENU_ITEM) * this->items.size();
-                this->item_storage = memory.allocate_memory(static_cast<size_t>(page_align_up(item_bytes)), memory_permission::read);
+
+                this->item_storage = memory.allocate_memory(
+                    static_cast<size_t>(page_align_up(item_bytes)), memory_permission::read
+                );
             }
 
             auto next_text = this->text_storage;
+
             for (size_t i = 0; i < this->items.size(); ++i)
             {
                 const auto& item = this->items.at(i);
                 const auto text_ptr = !item.text.empty() ? next_text : 0;
                 const auto guest_item = make_guest_item(item, text_ptr);
+
                 write_guest_item_text(memory, item, text_ptr);
 
                 if (text_ptr != 0)
@@ -811,7 +863,8 @@ namespace sogen
         void sync_guest_item(memory_manager& memory, const size_t index)
         {
             // TODO: This method is very naive and smartly reserving memory could avoid lots of reallocations.
-            if (this->item_storage == 0 || static_cast<size_t>(this->item_count) != this->items.size() || index >= this->items.size())
+            if (this->item_storage == 0 || static_cast<size_t>(this->item_count) != this->items.size()
+                || index >= this->items.size())
             {
                 this->sync_guest_items(memory);
                 return;
@@ -820,6 +873,7 @@ namespace sogen
             const auto& item = this->items.at(index);
             const auto text_ptr = this->get_guest_text_ptr(index);
             const auto guest_item = make_guest_item(item, text_ptr);
+
             write_guest_item_text(memory, item, text_ptr);
 
             memory.write_memory(this->item_storage + index * sizeof(USER_MENU_ITEM), &guest_item, sizeof(guest_item));
@@ -833,6 +887,7 @@ namespace sogen
         void serialize_object(utils::buffer_serializer& buffer) const override
         {
             user_object::serialize_object(buffer);
+
             buffer.write(this->handle);
             buffer.write(this->item_count);
             buffer.write(this->popup);
@@ -844,6 +899,7 @@ namespace sogen
         void deserialize_object(utils::buffer_deserializer& buffer) override
         {
             user_object::deserialize_object(buffer);
+
             buffer.read(this->handle);
             buffer.read(this->item_count);
             buffer.read(this->popup);
@@ -869,7 +925,11 @@ namespace sogen
             };
         }
 
-        static void write_guest_item_text(memory_manager& memory, const menu_item& item, const emulator_pointer text_ptr)
+        static void write_guest_item_text(
+            memory_manager& memory,
+            const menu_item& item,
+            const emulator_pointer text_ptr
+        )
         {
             if (!item.text.empty() && text_ptr != 0)
             {
@@ -877,6 +937,7 @@ namespace sogen
                 memory.write_memory(text_ptr, item.text.data(), bytes);
 
                 constexpr char16_t terminator = 0;
+
                 memory.write_memory(text_ptr + bytes, &terminator, sizeof(terminator));
             }
         }
@@ -904,9 +965,11 @@ namespace sogen
             }
 
             auto text_ptr = this->text_storage;
+
             for (size_t i = 0; i < index; ++i)
             {
                 const auto& item = this->items.at(i);
+
                 if (!item.text.empty())
                 {
                     text_ptr += (item.text.size() + 1) * sizeof(char16_t);
@@ -919,6 +982,7 @@ namespace sogen
         size_t text_storage_size() const
         {
             size_t bytes = 0;
+
             for (const auto& item : this->items)
             {
                 if (!item.text.empty())
@@ -935,12 +999,14 @@ namespace sogen
     {
         std::u16string name{};
         uint64_t mapped_object{};
-        // Desktop names are scoped to a window station, so the same name in two stations is two desktops. Keyed by object
-        // identity: two handle values for one station (a duplicate or a second open) scope the same desktops.
+
+        // Desktop names are scoped to a window station, so the same name in two stations is two desktops. Keyed by
+        // object identity: two handle values for one station (a duplicate or a second open) scope the same desktops.
         object_reference window_station{};
-        // Set on a further handle to an existing desktop, such as the one NtUserOpenInputDesktop returns. Windows gives each
-        // its own handle value and inherit flag, while the desktop and its state stay shared. By identity, so closing the
-        // original handle does not detach the opened desktop from it.
+
+        // Set on a further handle to an existing desktop, such as the one NtUserOpenInputDesktop returns. Windows gives
+        // each its own handle value and inherit flag, while the desktop and its state stay shared. By identity, so
+        // closing the original handle does not detach the opened desktop from it.
         object_reference opened_desktop{};
 
         void serialize_object(utils::buffer_serializer& buffer) const override
@@ -986,19 +1052,27 @@ namespace sogen
     inline std::vector<token_privilege> default_token_privileges(const bool elevated)
     {
         constexpr std::array<uint32_t, 5> standard_privileges{19, 23, 25, 33, 34};
+
         constexpr std::array<uint32_t, 24> elevated_privileges{5,  8,  9,  10, 11, 12, 13, 14, 15, 17, 18, 19,
                                                                20, 22, 23, 24, 25, 28, 29, 30, 33, 34, 35, 36};
+
         constexpr std::array<uint32_t, 3> enabled_by_default{23, 29, 30};
         constexpr uint32_t enabled = 0x3;
 
-        const auto luids = elevated ? std::span<const uint32_t>{elevated_privileges} : std::span<const uint32_t>{standard_privileges};
+        const auto luids = elevated ? std::span<const uint32_t>{elevated_privileges}
+                                    : std::span<const uint32_t>{standard_privileges};
+
         std::vector<token_privilege> privileges{};
         privileges.reserve(luids.size());
+
         for (const auto luid : luids)
         {
-            privileges.push_back(
-                {.luid = luid, .attributes = std::ranges::find(enabled_by_default, luid) != enabled_by_default.end() ? enabled : 0});
+            privileges.push_back({
+                .luid = luid,
+                .attributes = std::ranges::find(enabled_by_default, luid) != enabled_by_default.end() ? enabled : 0,
+            });
         }
+
         return privileges;
     }
 
@@ -1006,6 +1080,7 @@ namespace sogen
     struct token_object : ref_counted_object
     {
         handle identity{};
+
         // Unset for handles to the process token, whose privileges belong to the process. A token created from another
         // one has its own.
         std::optional<std::vector<token_privilege>> privileges{};
@@ -1014,6 +1089,7 @@ namespace sogen
         {
             buffer.write(this->identity);
             buffer.write(this->privileges.has_value());
+
             if (this->privileges)
             {
                 buffer.write_vector(*this->privileges);
@@ -1024,6 +1100,7 @@ namespace sogen
         {
             buffer.read(this->identity);
             this->privileges.reset();
+
             if (buffer.read<bool>())
             {
                 buffer.read_vector(this->privileges.emplace());
@@ -1035,6 +1112,7 @@ namespace sogen
     {
       private:
         using state = shared_sync_state::fields;
+
         state local_{};
 
         static void abandon(state& current)
@@ -1060,6 +1138,7 @@ namespace sogen
             {
                 return this->shared->access(std::forward<Function>(function));
             }
+
             return function(this->local_);
         }
 
@@ -1070,13 +1149,16 @@ namespace sogen
             {
                 return this->shared->access(std::forward<Function>(function));
             }
+
             return function(this->local_);
         }
 
       public:
         std::u16string name{};
+
         // Set once a handle to the mutant is passed to another process.
         std::optional<shared_sync_state> shared{};
+
         // A shared mutant keeps no waiters: another process can release it.
         object_wait_list waiters{};
 
@@ -1113,14 +1195,19 @@ namespace sogen
         lock_info lock_state() const
         {
             return this->access([](const state& current) {
-                return lock_info{.locked_count = current.locked_count, .owner = current.owner, .abandoned = current.abandoned != 0};
+                return lock_info{
+                    .locked_count = current.locked_count,
+                    .owner = current.owner,
+                    .abandoned = current.abandoned != 0,
+                };
             });
         }
 
         bool is_signaled(const uint64_t owner) const
         {
-            return this->access(
-                [&](const state& current) { return current.abandoned != 0 || current.locked_count == 0 || current.owner == owner; });
+            return this->access([&](const state& current) {
+                return current.abandoned != 0 || current.locked_count == 0 || current.owner == owner;
+            });
         }
 
         // Returns whether the mutant was abandoned, or nothing if another thread owns it.
@@ -1135,6 +1222,7 @@ namespace sogen
                     current.owner_host_process = utils::current_host_process_id();
                     ++current.owner_generation;
                     current.locked_count = 1;
+
                     return std::exchange(current.abandoned, 0) != 0;
                 }
 
@@ -1144,6 +1232,7 @@ namespace sogen
                 }
 
                 ++current.locked_count;
+
                 return false;
             });
         }
@@ -1152,12 +1241,14 @@ namespace sogen
         {
             return this->access([&](state& current) -> std::pair<uint32_t, bool> {
                 const auto old_count = current.locked_count;
+
                 if (current.locked_count == 0 || current.owner != owner)
                 {
                     return {old_count, false};
                 }
 
                 --current.locked_count;
+
                 if (current.locked_count == 0)
                 {
                     current.owner = 0;
@@ -1189,6 +1280,7 @@ namespace sogen
                 }
 
                 --current.locked_count;
+
                 if (current.locked_count == 0)
                 {
                     current.owner = 0;
@@ -1224,6 +1316,7 @@ namespace sogen
                 {
                     current.owner_host_process = utils::current_host_process_id();
                     ++current.owner_generation;
+
                     return;
                 }
 
@@ -1246,9 +1339,11 @@ namespace sogen
             if (!this->shared)
             {
                 const auto local = this->local_;
+
                 this->shared = shared_sync_state::create();
                 this->shared->access([&](state& current) { current = local; });
             }
+
             return this->shared->name();
         }
 
@@ -1259,6 +1354,7 @@ namespace sogen
             buffer.write(current.owner);
             buffer.write(current.abandoned);
             buffer.write(this->name);
+
             this->waiters.serialize(buffer);
         }
 
@@ -1268,6 +1364,7 @@ namespace sogen
             buffer.read(this->local_.owner);
             buffer.read(this->local_.abandoned);
             buffer.read(this->name);
+
             this->waiters.deserialize(buffer);
             this->shared.reset();
             this->local_.owner_host_process = 0;
@@ -1328,8 +1425,9 @@ namespace sogen
     struct directory_change_watch
     {
         uint32_t thread_id{};
-        // Retained so the watch still signals the event after the guest closes the handle it was armed with, or signals it
-        // through a duplicate. Released when the watch completes, is cancelled, or its directory closes.
+
+        // Retained so the watch still signals the event after the guest closes the handle it was armed with, or signals
+        // it through a duplicate. Released when the watch completes, is cancelled, or its directory closes.
         object_reference event{};
         uint64_t io_status_block{};
 
@@ -1355,6 +1453,7 @@ namespace sogen
         std::optional<file_enumeration_state> enumeration_state{};
         ACCESS_MASK access_mask{};
         uint32_t file_mode{}; // FileModeInformation
+
         // How the file was opened, which its FILE_OBJECT tells drivers: the sharing, the options and the attributes of
         // the name.
         uint32_t share_access{};
@@ -1364,6 +1463,7 @@ namespace sogen
         std::vector<directory_change_watch> change_watches{};
         std::optional<device_completion_association> completion_association{};
         ULONG completion_notification_flags{};
+
         // Whether NtLockFile was ever called for the open (FILE_OBJECT.LockOperation).
         bool lock_operation{};
 
@@ -1371,30 +1471,40 @@ namespace sogen
         {
             const auto position = this->handle.tell();
             const auto size = this->handle.size();
+
             if (position < 0 || size < 0)
             {
                 throw std::runtime_error("Cannot read section backing file");
             }
+
             std::vector<std::byte> bytes(static_cast<size_t>(size));
+
             if (!this->handle.seek_to(0))
             {
                 throw std::runtime_error("Cannot seek section backing file");
             }
+
             size_t count = 0;
+
             while (count < bytes.size())
             {
                 const auto read = this->handle.read(std::span{bytes}.subspan(count));
+
                 if (read == 0)
                 {
                     break;
                 }
+
                 count += read;
             }
+
             const auto restored = this->handle.seek_to(position);
+
             if (count != bytes.size() || !restored)
             {
                 throw std::runtime_error("Incomplete section backing file read");
             }
+
             return bytes;
         }
 
@@ -1458,11 +1568,14 @@ namespace sogen
             constexpr ACCESS_MASK generic_write = 0x40000000;
             constexpr ACCESS_MASK generic_execute = 0x20000000;
             constexpr ACCESS_MASK generic_all = 0x10000000;
+
             constexpr ACCESS_MASK maximum_allowed = 0x02000000;
+
             constexpr ACCESS_MASK section_query = 0x1;
             constexpr ACCESS_MASK section_map_write = 0x2;
             constexpr ACCESS_MASK section_map_read = 0x4;
             constexpr ACCESS_MASK section_map_execute = 0x8;
+
             constexpr ACCESS_MASK read_control = 0x20000;
             constexpr ACCESS_MASK synchronize_and_standard = 0x000F0000;
 
@@ -1470,14 +1583,17 @@ namespace sogen
             {
                 access |= all_access;
             }
+
             if (access & generic_read)
             {
                 access |= section_query | section_map_read | read_control;
             }
+
             if (access & generic_write)
             {
                 access |= section_map_write | read_control;
             }
+
             if (access & generic_execute)
             {
                 access |= section_map_execute | read_control;
@@ -1487,18 +1603,22 @@ namespace sogen
         }
 
         std::u16string name{};
-        // The access the section was created with. A handle with less, such as a duplicate, records its own in the store.
+
+        // The access the section was created with. A handle with less, such as a duplicate, records its own in the
+        // store.
         ACCESS_MASK granted_access{all_access};
         std::u16string file_name{};
         std::shared_ptr<file> backing_file{};
         uint64_t maximum_size{};
         uint32_t section_page_protection{};
         uint32_t allocation_attributes{};
+
         // Shared backing for a pagefile-backed section: allocated once (lazily, on first map) and reused by
         // every view, so all views of the section see the same memory and section offsets resolve correctly.
         // 0 until allocated. Freed once the last section handle is closed and no mapped view remains.
         uint64_t backing_address{};
         uint32_t mapped_view_count{};
+
         // Set instead of backing_address for a section whose views each get their own guest range (see section_views).
         uint64_t view_storage_id{};
         std::optional<winpe::pe_image_basic_info> cached_image_info{};
@@ -1514,14 +1634,19 @@ namespace sogen
 
             // Read the PE magic to determine if it's 32-bit or 64-bit
             bool parsed = false;
+
             if (file_data.size() >= sizeof(PEDosHeader_t))
             {
                 const auto* dos_header = reinterpret_cast<const PEDosHeader_t*>(file_data.data());
-                if (dos_header->e_magic == PEDosHeader_t::k_Magic &&
-                    file_data.size() >= dos_header->e_lfanew + sizeof(uint32_t) + sizeof(PEFileHeader_t) + sizeof(uint16_t))
+
+                if (dos_header->e_magic == PEDosHeader_t::k_Magic
+                    && file_data.size()
+                        >= dos_header->e_lfanew + sizeof(uint32_t) + sizeof(PEFileHeader_t) + sizeof(uint16_t))
                 {
-                    const auto* magic_ptr = reinterpret_cast<const uint16_t*>(file_data.data() + dos_header->e_lfanew + sizeof(uint32_t) +
-                                                                              sizeof(PEFileHeader_t));
+                    const auto* magic_ptr = reinterpret_cast<const uint16_t*>(
+                        file_data.data() + dos_header->e_lfanew + sizeof(uint32_t) + sizeof(PEFileHeader_t)
+                    );
+
                     const uint16_t magic = *magic_ptr;
 
                     // Parse based on the actual PE type
@@ -1610,6 +1735,7 @@ namespace sogen
             buffer.write(this->name);
             buffer.write(this->current_count);
             buffer.write(this->max_count);
+
             this->waiters.serialize(buffer);
         }
 
@@ -1618,6 +1744,7 @@ namespace sogen
             buffer.read(this->name);
             buffer.read(this->current_count);
             buffer.read(this->max_count);
+
             this->waiters.deserialize(buffer);
         }
     };
@@ -1629,12 +1756,15 @@ namespace sogen
         IO_STATUS_BLOCK<EmulatorTraits<Emu64>> io_status_block{};
         object_reference wait_packet_reference{};
 
-        // The factory this release packet is for, by object identity so it still resolves after the guest closes the handle it
-        // was released through (a duplicate keeps the factory alive). Not retained: the factory owns this port, so a retained
-        // reference here would cycle port -> packet -> factory -> port and keep all three alive after the last handle closes.
+        // The factory this release packet is for, by object identity so it still resolves after the guest closes the
+        // handle it was released through (a duplicate keeps the factory alive). Not retained: the factory owns this
+        // port, so a retained reference here would cycle port -> packet -> factory -> port and keep all three alive
+        // after the last handle closes.
         object_reference worker_factory{};
         bool worker_factory_release{};
-        // The packet a shut down factory posts for its waiting workers; whoever removes it, it is posted again while workers wait.
+
+        // The packet a shut down factory posts for its waiting workers; whoever removes it, it is posted again while
+        // workers wait.
         bool worker_factory_shutdown{};
 
         void serialize(utils::buffer_serializer& buffer) const
@@ -1665,8 +1795,10 @@ namespace sogen
         std::u16string name{};
         uint32_t number_of_concurrent_threads{};
         std::vector<io_completion_message> queue{};
-        // Ids of the threads waiting for a packet, the latest last. KeRemoveQueueEx puts a new waiter at the head of the
-        // queue's wait list and KeInsertQueue gives a packet to the head, so the latest waiter gets the next packet.
+
+        // Ids of the threads waiting for a packet, the latest last. KeRemoveQueueEx puts a new waiter at the head of
+        // the queue's wait list and KeInsertQueue gives a packet to the head, so the latest waiter gets the next
+        // packet.
         std::vector<uint32_t> waiters{};
 
         void enqueue(const io_completion_message& message)
@@ -1683,6 +1815,7 @@ namespace sogen
 
             out_message = this->queue.front();
             this->queue.erase(this->queue.begin());
+
             return true;
         }
 
@@ -1698,7 +1831,9 @@ namespace sogen
             }
 
             const auto message = *entry;
+
             this->queue.erase(entry);
+
             return message;
         }
 
@@ -1745,6 +1880,7 @@ namespace sogen
         std::u16string name{};
         object_reference io_completion{};
         object_reference target_object_reference{};
+
         // The target's object as last looked up, valid while its store's generation is still target_generation. Not
         // serialized; a restored packet looks it up again.
         ref_counted_object* target_object{};
@@ -1796,9 +1932,11 @@ namespace sogen
 
         int64_t idle_timeout{};
         uint32_t binding_count{};
+
         uint32_t thread_minimum{};
         uint32_t thread_maximum{};
         uint32_t thread_base_priority{};
+
         uint32_t timeout_waiters{};
         uint32_t flags{};
         uint32_t thread_soft_maximum{};
@@ -1806,6 +1944,7 @@ namespace sogen
         uint32_t last_info_class{};
         uint32_t last_info_length{};
         uint64_t last_info_value{};
+
         uint32_t pending_release_count{};
         bool release_pending{};
         std::vector<handle> worker_threads{};
@@ -1814,8 +1953,10 @@ namespace sogen
         uint32_t removed_worker_count{};
         std::vector<handle> removed_workers{};
         std::vector<handle> starting_workers{};
-        // ExpTryEnterWorkerFactoryAwayMode: a factory with bindings and no worker waiting on its port is away, and while
-        // the port has nothing queued it waits for the port's next packet to start a worker (the queue notification).
+
+        // ExpTryEnterWorkerFactoryAwayMode: a factory with bindings and no worker waiting on its port is away, and
+        // while the port has nothing queued it waits for the port's next packet to start a worker (the queue
+        // notification).
         bool away_mode{};
         bool away_notification{};
         bool worker_created{};

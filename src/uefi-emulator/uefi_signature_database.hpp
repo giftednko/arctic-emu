@@ -7,8 +7,8 @@
 #include <optional>
 #include <vector>
 
-// The signature databases of secure boot (UEFI 2.10, 32.4.1): lists of certificates and digests, which the variables PK,
-// KEK, db, dbx, dbt and dbr hold one behind the other.
+// The signature databases of secure boot (UEFI 2.10, 32.4.1): lists of certificates and digests, which the variables
+// PK, KEK, db, dbx, dbt and dbr hold one behind the other.
 namespace sogen::uefi
 {
     using code_signing::bytes;
@@ -17,6 +17,7 @@ namespace sogen::uefi
     struct signature
     {
         guid type{};
+
         // EFI_SIGNATURE_DATA: who put the signature into the database, and the signature itself.
         bytes whole{};
         bytes data{};

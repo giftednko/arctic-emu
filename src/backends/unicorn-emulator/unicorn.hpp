@@ -13,6 +13,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+
 #include <unicorn/unicorn.h>
 
 #ifdef __clang__

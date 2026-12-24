@@ -22,8 +22,9 @@ namespace sogen
         constexpr uint32_t ATTR_CMN_RETURNED_ATTRS = 0x80000000;
         constexpr uint32_t ATTR_FILE_LINKCOUNT = 0x1;
 
-        constexpr uint32_t SUPPORTED_COMMON_ATTRIBUTES =
-            ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID | ATTR_CMN_RETURNED_ATTRS;
+        constexpr uint32_t SUPPORTED_COMMON_ATTRIBUTES = ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE
+            | ATTR_CMN_FILEID | ATTR_CMN_RETURNED_ATTRS;
+
         constexpr uint32_t SUPPORTED_FILE_ATTRIBUTES = ATTR_FILE_LINKCOUNT;
 
         constexpr uint16_t ATTR_BIT_MAP_COUNT = 5;
@@ -84,16 +85,29 @@ namespace sogen
 
         uint64_t file_id(macos_emulator& emu, const posix_fd& directory, const posix_directory_entry& entry)
         {
-            return emu.file_ids.id_for(posix_file_system::resolve_guest_path_string(directory.guest_path, entry.name)).object_id;
+            return emu.file_ids.id_for(posix_file_system::resolve_guest_path_string(directory.guest_path, entry.name))
+                .object_id;
         }
 
-        directory_entry to_directory_entry(macos_emulator& emu, const posix_fd& directory, const posix_directory_entry& entry)
+        directory_entry to_directory_entry(
+            macos_emulator& emu,
+            const posix_fd& directory,
+            const posix_directory_entry& entry
+        )
         {
-            return {.name = entry.name, .file_id = file_id(emu, directory, entry), .vnode_type = vnode_type(entry.type)};
+            return {
+                .name = entry.name,
+                .file_id = file_id(emu, directory, entry),
+                .vnode_type = vnode_type(entry.type),
+            };
         }
 
         // struct direntry (sys/dirent.h with 64-bit inodes), cut after the name as XNU's DIRENT64_LEN does.
-        std::vector<std::byte> pack_dirent(const uint64_t file_id, const posix_directory_entry& entry, const uint64_t next_position)
+        std::vector<std::byte> pack_dirent(
+            const uint64_t file_id,
+            const posix_directory_entry& entry,
+            const uint64_t next_position
+        )
         {
             constexpr size_t name_offset = 21;
 
@@ -107,6 +121,7 @@ namespace sogen
             std::memcpy(record.data() + 18, &name_length, sizeof(name_length));
             std::memcpy(record.data() + 20, &entry.type, sizeof(entry.type));
             std::memcpy(record.data() + name_offset, entry.name.data(), entry.name.size());
+
             return record;
         }
 
@@ -150,8 +165,12 @@ namespace sogen
                 if (this->name_reference_)
                 {
                     const auto reference_position = sizeof(uint32_t) + *this->name_reference_;
-                    const std::array<uint32_t, 2> reference{static_cast<uint32_t>(fixed_size - reference_position),
-                                                            static_cast<uint32_t>(name_size)};
+
+                    const std::array<uint32_t, 2> reference{
+                        static_cast<uint32_t>(fixed_size - reference_position),
+                        static_cast<uint32_t>(name_size),
+                    };
+
                     std::memcpy(entry.data() + reference_position, reference.data(), sizeof(reference));
                     std::memcpy(entry.data() + fixed_size, this->name_.data(), this->name_.size());
                 }
@@ -167,15 +186,28 @@ namespace sogen
 
         // File attributes do not apply to directories: they are left out of the returned set and, when the caller
         // asks for invalid attributes to be packed, take up their slot as zero.
-        std::vector<std::byte> pack_bulk_entry(const directory_entry& entry, const attribute_set& requested, const bool pack_invalid)
+        std::vector<std::byte> pack_bulk_entry(
+            const directory_entry& entry,
+            const attribute_set& requested,
+            const bool pack_invalid
+        )
         {
             const auto is_directory = entry.vnode_type == VDIR;
             const auto file_attributes = is_directory ? 0 : requested.file;
 
             bulk_entry_builder builder{};
+
             if (requested.common & ATTR_CMN_RETURNED_ATTRS)
             {
-                builder.append(attribute_set{.common = requested.common, .volume = 0, .directory = 0, .file = file_attributes, .fork = 0});
+                builder.append(
+                    attribute_set{
+                        .common = requested.common,
+                        .volume = 0,
+                        .directory = 0,
+                        .file = file_attributes,
+                        .fork = 0,
+                    }
+                );
             }
 
             if (requested.common & ATTR_CMN_NAME)
@@ -210,14 +242,16 @@ namespace sogen
         bool is_valid_request(const attribute_list& request)
         {
             constexpr uint32_t required_common_attributes = ATTR_CMN_NAME | ATTR_CMN_RETURNED_ATTRS;
-            return request.bitmap_count == ATTR_BIT_MAP_COUNT &&
-                   (request.attributes.common & required_common_attributes) == required_common_attributes;
+
+            return request.bitmap_count == ATTR_BIT_MAP_COUNT
+                && (request.attributes.common & required_common_attributes) == required_common_attributes;
         }
 
         bool is_supported_request(const attribute_set& requested)
         {
-            return (requested.common & ~SUPPORTED_COMMON_ATTRIBUTES) == 0 && requested.volume == 0 && requested.directory == 0 &&
-                   (requested.file & ~SUPPORTED_FILE_ATTRIBUTES) == 0 && requested.fork == 0;
+            return (requested.common & ~SUPPORTED_COMMON_ATTRIBUTES) == 0 && requested.volume == 0
+                && requested.directory == 0 && (requested.file & ~SUPPORTED_FILE_ATTRIBUTES) == 0
+                && requested.fork == 0;
         }
     }
 
@@ -230,6 +264,7 @@ namespace sogen
     void sys_chdir(const macos_syscall_context& c)
     {
         auto guest_path = read_guest_path_argument(c, 0);
+
         if (const auto* error = std::get_if<posix_errno>(&guest_path))
         {
             write_macos_syscall_result(c, *error);
@@ -237,7 +272,10 @@ namespace sogen
         }
 
         auto& emu = c.emu_ref;
-        write_macos_syscall_result(c, posix_chdir(emu.file_system, emu.working_directory, std::get<std::string>(std::move(guest_path))));
+
+        write_macos_syscall_result(
+            c, posix_chdir(emu.file_system, emu.working_directory, std::get<std::string>(std::move(guest_path)))
+        );
     }
 
     void sys_getattrlistbulk(const macos_syscall_context& c)
@@ -248,6 +286,7 @@ namespace sogen
         const auto options = get_macos_syscall_argument(c.emu, 4);
 
         attribute_list request{};
+
         if (!c.emu.try_read_memory(get_macos_syscall_argument(c.emu, 1), &request, sizeof(request)))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
@@ -255,6 +294,7 @@ namespace sogen
         }
 
         auto* directory = c.emu_ref.fds.get(fd);
+
         if (directory == nullptr)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EBADF);
@@ -274,11 +314,18 @@ namespace sogen
         }
 
         const auto& requested = request.attributes;
+
         if (!is_supported_request(requested))
         {
-            c.emu_ref.log.error("Unhandled getattrlistbulk(common 0x%x, dir 0x%x, file 0x%x)\n", requested.common, requested.directory,
-                                requested.file);
+            c.emu_ref.log.error(
+                "Unhandled getattrlistbulk(common 0x%x, dir 0x%x, file 0x%x)\n",
+                requested.common,
+                requested.directory,
+                requested.file
+            );
+
             c.emu_ref.stop();
+
             return;
         }
 
@@ -288,15 +335,20 @@ namespace sogen
         std::vector<std::byte> packed{};
         uint64_t returned = 0;
         auto position = directory->directory_position;
+
         for (; position < entries.size(); ++position)
         {
             const auto& entry = entries.at(static_cast<size_t>(position));
+
             if (is_dot_entry(entry))
             {
                 continue;
             }
 
-            const auto record = pack_bulk_entry(to_directory_entry(c.emu_ref, *directory, entry), requested, pack_invalid);
+            const auto record = pack_bulk_entry(
+                to_directory_entry(c.emu_ref, *directory, entry), requested, pack_invalid
+            );
+
             if (packed.size() + record.size() > buffer_size)
             {
                 break;
@@ -318,8 +370,13 @@ namespace sogen
             return;
         }
 
-        c.emu_ref.log.log("getattrlistbulk(%d, %s) -> %llu entries\n", fd, directory->guest_path.c_str(),
-                          static_cast<unsigned long long>(returned));
+        c.emu_ref.log.log(
+            "getattrlistbulk(%d, %s) -> %llu entries\n",
+            fd,
+            directory->guest_path.c_str(),
+            static_cast<unsigned long long>(returned)
+        );
+
         directory->directory_position = position;
         write_macos_syscall_success(c, returned);
     }
@@ -337,6 +394,7 @@ namespace sogen
         const auto position_pointer = get_macos_syscall_argument(c.emu, 3);
 
         auto* directory = c.emu_ref.fds.get(fd);
+
         if (directory == nullptr)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EBADF);
@@ -351,11 +409,13 @@ namespace sogen
 
         const auto is_extended = buffer_size >= extended_buffer_size;
         const auto entries_size = is_extended ? buffer_size - sizeof(end_of_directory) : buffer_size;
+
         const auto pack = [&](const posix_directory_entry& entry, const uint64_t next_position) {
             return pack_dirent(file_id(c.emu_ref, *directory, entry), entry, next_position);
         };
 
         const auto result = posix_read_directory(*directory, entries_size, pack);
+
         if (const auto* error = std::get_if<posix_errno>(&result))
         {
             write_macos_syscall_result(c, *error);
@@ -365,16 +425,22 @@ namespace sogen
         const auto& records = std::get<posix_directory_records>(result);
         const auto start_position = directory->directory_position;
         const auto flags = records.reached_end ? end_of_directory : 0;
-        if (!c.emu.try_write_memory(buffer, records.data.data(), records.data.size()) ||
-            !c.emu.try_write_memory(position_pointer, &start_position, sizeof(start_position)) ||
-            (is_extended && !c.emu.try_write_memory(buffer + buffer_size - sizeof(flags), &flags, sizeof(flags))))
+
+        if (!c.emu.try_write_memory(buffer, records.data.data(), records.data.size())
+            || !c.emu.try_write_memory(position_pointer, &start_position, sizeof(start_position))
+            || (is_extended && !c.emu.try_write_memory(buffer + buffer_size - sizeof(flags), &flags, sizeof(flags))))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
             return;
         }
 
-        c.emu_ref.log.log("getdirentries64(%d, %s) -> %llu entries\n", fd, directory->guest_path.c_str(),
-                          static_cast<unsigned long long>(records.end_position - start_position));
+        c.emu_ref.log.log(
+            "getdirentries64(%d, %s) -> %llu entries\n",
+            fd,
+            directory->guest_path.c_str(),
+            static_cast<unsigned long long>(records.end_position - start_position)
+        );
+
         directory->directory_position = records.end_position;
         write_macos_syscall_success(c, records.data.size());
     }

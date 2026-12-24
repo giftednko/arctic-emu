@@ -1,4 +1,5 @@
 #define ICICLE_EMULATOR_IMPL
+
 #include "icicle_x86_64_emulator.hpp"
 
 #include <cstdio>
@@ -32,8 +33,17 @@ extern "C"
     icicle_emulator* icicle_create_emulator();
     int32_t icicle_protect_memory(icicle_emulator*, uint64_t address, uint64_t length, uint8_t permissions);
     int32_t icicle_map_memory(icicle_emulator*, uint64_t address, uint64_t length, uint8_t permissions);
-    int32_t icicle_map_mmio(icicle_emulator*, uint64_t address, uint64_t length, icicle_mmio_read_func* read_callback, void* read_data,
-                            icicle_mmio_write_func* write_callback, void* write_data);
+
+    int32_t icicle_map_mmio(
+        icicle_emulator*,
+        uint64_t address,
+        uint64_t length,
+        icicle_mmio_read_func* read_callback,
+        void* read_data,
+        icicle_mmio_write_func* write_callback,
+        void* write_data
+    );
+
     int32_t icicle_unmap_memory(icicle_emulator*, uint64_t address, uint64_t length);
     int32_t icicle_read_memory(icicle_emulator*, uint64_t address, void* data, size_t length);
     int32_t icicle_write_memory(icicle_emulator*, uint64_t address, const void* data, size_t length);
@@ -43,11 +53,26 @@ extern "C"
     uint32_t icicle_create_snapshot(icicle_emulator*);
     void icicle_restore_snapshot(icicle_emulator*, uint32_t id);
     uint32_t icicle_add_syscall_hook(icicle_emulator*, raw_func* callback, void* data);
-    uint32_t icicle_add_timestamp_counter_hook(icicle_emulator*, int32_t rdtscp, timestamp_counter_func* callback, void* data);
+
+    uint32_t icicle_add_timestamp_counter_hook(
+        icicle_emulator*,
+        int32_t rdtscp,
+        timestamp_counter_func* callback,
+        void* data
+    );
+
     uint32_t icicle_add_interrupt_hook(icicle_emulator*, interrupt_func* callback, void* data);
     uint32_t icicle_add_block_hook(icicle_emulator*, block_func* callback, void* data);
     uint32_t icicle_add_execution_hook(icicle_emulator*, uint64_t address, ptr_func* callback, void* data);
-    uint32_t icicle_add_ranged_execution_hook(icicle_emulator*, uint64_t address, uint64_t size, ptr_func* callback, void* data);
+
+    uint32_t icicle_add_ranged_execution_hook(
+        icicle_emulator*,
+        uint64_t address,
+        uint64_t size,
+        ptr_func* callback,
+        void* data
+    );
+
     uint32_t icicle_add_generic_execution_hook(icicle_emulator*, ptr_func* callback, void* data);
     uint32_t icicle_add_violation_hook(icicle_emulator*, violation_func* callback, void* data);
     uint32_t icicle_add_read_hook(icicle_emulator*, uint64_t start, uint64_t end, memory_access_func* cb, void* data);
@@ -90,6 +115,7 @@ namespace sogen::icicle
             auto operator()(Args&&... args) const
             {
                 bool old_state{};
+
                 if (this->hook_state)
                 {
                     old_state = *this->hook_state;
@@ -183,6 +209,7 @@ namespace sogen::icicle
             };
 
             const gdtr entry{.limit = limit, .address = address};
+
             static_assert(sizeof(gdtr) - offsetof(gdtr, limit) == 12);
 
             this->write_register(x86_register::gdtr, &entry.limit, 12);
@@ -196,10 +223,12 @@ namespace sogen::icicle
             case x86_register::fs_base:
                 this->reg(x86_register::fs_base, value);
                 break;
+
             case x86_register::gs:
             case x86_register::gs_base:
                 this->reg(x86_register::gs_base, value);
                 break;
+
             default:
                 break;
             }
@@ -212,9 +241,11 @@ namespace sogen::icicle
             case x86_register::fs:
             case x86_register::fs_base:
                 return this->reg(x86_register::fs_base);
+
             case x86_register::gs:
             case x86_register::gs_base:
                 return this->reg(x86_register::gs_base);
+
             default:
                 return 0;
             }
@@ -245,15 +276,23 @@ namespace sogen::icicle
             };
 
             gdtr entry{};
+
             static_assert(sizeof(gdtr) - offsetof(gdtr, limit) == 12);
+
             this->read_register(x86_register::gdtr, &entry.limit, 12);
 
             table.base = entry.address;
             table.limit = entry.limit;
+
             return true;
         }
 
-        void map_mmio(const uint64_t address, const size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb) override
+        void map_mmio(
+            const uint64_t address,
+            const size_t size,
+            mmio_read_callback read_cb,
+            mmio_write_callback write_cb
+        ) override
         {
             struct mmio_wrapper : utils::object
             {
@@ -268,6 +307,7 @@ namespace sogen::icicle
             wrapper->write_cb = std::move(write_cb);
 
             auto* ptr = wrapper.get();
+
             this->storage_.push_back(std::move(wrapper));
 
             auto* read_wrapper = +[](void* user, const uint64_t addr, void* data, const size_t length) {
@@ -328,15 +368,20 @@ namespace sogen::icicle
         template <typename Ret, typename... Args>
         std::function<Ret(Args...)> bind_cpu(std::function<Ret(cpu_interface&, Args...)> callback)
         {
-            return [this, c = std::move(callback)](Args... args) { return c(*this, std::forward<Args>(args)...); };
+            return [this, c = std::move(callback)](Args... args) {
+                return c(*this, std::forward<Args>(args)...);
+            };
         }
 
         emulator_hook* hook_instruction(int instruction_type, instruction_hook_callback callback) override
         {
             const auto instruction = static_cast<x86_hookable_instructions>(instruction_type);
+
             if (instruction == x86_hookable_instructions::rdtsc || instruction == x86_hookable_instructions::rdtscp)
             {
-                return this->hook_timestamp_counter(instruction == x86_hookable_instructions::rdtscp, std::move(callback));
+                return this->hook_timestamp_counter(
+                    instruction == x86_hookable_instructions::rdtscp, std::move(callback)
+                );
             }
 
             if (instruction != x86_hookable_instructions::syscall)
@@ -379,6 +424,7 @@ namespace sogen::icicle
         {
             auto object = make_function_object(this->bind_cpu(std::move(callback)), this->is_in_hook_);
             auto* ptr = object.get();
+
             auto* wrapper = +[](void* user, const uint64_t addr, const uint64_t instructions) {
                 basic_block block{};
                 block.address = addr;
@@ -398,6 +444,7 @@ namespace sogen::icicle
         {
             auto obj = make_function_object(this->bind_cpu(std::move(callback)), this->is_in_hook_);
             auto* ptr = obj.get();
+
             auto* wrapper = +[](void* user, const int32_t code) {
                 const auto& func = *static_cast<decltype(ptr)>(user);
                 func(code);
@@ -413,15 +460,19 @@ namespace sogen::icicle
         {
             auto obj = make_function_object(this->bind_cpu(std::move(callback)), this->is_in_hook_);
             auto* ptr = obj.get();
-            auto* wrapper = +[](void* user, const uint64_t address, const uint8_t operation, const int32_t unmapped) -> int32_t {
+
+            auto* wrapper = +[](
+                                 void* user, const uint64_t address, const uint8_t operation, const int32_t unmapped
+                             ) -> int32_t {
                 const auto violation_type = unmapped //
-                                                ? memory_violation_type::unmapped
-                                                : memory_violation_type::protection;
+                    ? memory_violation_type::unmapped
+                    : memory_violation_type::protection;
 
                 const auto& func = *static_cast<decltype(ptr)>(user);
                 const auto res = func(address, 1, static_cast<memory_operation>(operation), violation_type);
                 const auto restart = res == memory_violation_continuation::restart;
                 const auto resume = res == memory_violation_continuation::resume || restart;
+
                 return resume ? 1 : 0;
             };
 
@@ -435,6 +486,7 @@ namespace sogen::icicle
         {
             auto object = make_function_object(this->bind_cpu(std::move(callback)), this->is_in_hook_);
             auto* ptr = object.get();
+
             auto* wrapper = +[](void* user, const uint64_t addr) {
                 const auto& func = *static_cast<decltype(ptr)>(user);
                 (func)(addr);
@@ -446,8 +498,11 @@ namespace sogen::icicle
             return wrap_hook(id);
         }
 
-        emulator_hook* hook_memory_range_execution(const uint64_t address, const uint64_t size,
-                                                   memory_execution_hook_callback callback) override
+        emulator_hook* hook_memory_range_execution(
+            const uint64_t address,
+            const uint64_t size,
+            memory_execution_hook_callback callback
+        ) override
         {
             if (size == 1)
             {
@@ -456,6 +511,7 @@ namespace sogen::icicle
 
             auto object = make_function_object(this->bind_cpu(std::move(callback)), this->is_in_hook_);
             auto* ptr = object.get();
+
             auto* wrapper = +[](void* user, const uint64_t addr) {
                 const auto& func = *static_cast<decltype(ptr)>(user);
                 (func)(addr);
@@ -471,6 +527,7 @@ namespace sogen::icicle
         {
             auto object = make_function_object(this->bind_cpu(std::move(callback)), this->is_in_hook_);
             auto* ptr = object.get();
+
             auto* wrapper = +[](void* user, const uint64_t addr) {
                 const auto& func = *static_cast<decltype(ptr)>(user);
                 (func)(addr);
@@ -482,24 +539,36 @@ namespace sogen::icicle
             return wrap_hook(id);
         }
 
-        emulator_hook* hook_memory_read(const uint64_t address, const uint64_t size, memory_access_hook_callback callback) override
+        emulator_hook* hook_memory_read(
+            const uint64_t address,
+            const uint64_t size,
+            memory_access_hook_callback callback
+        ) override
         {
-            return this->try_install_memory_access_hook(memory_access_hook{
-                .address = address,
-                .size = size,
-                .callback = this->bind_cpu(std::move(callback)),
-                .is_read = true,
-            });
+            return this->try_install_memory_access_hook(
+                memory_access_hook{
+                    .address = address,
+                    .size = size,
+                    .callback = this->bind_cpu(std::move(callback)),
+                    .is_read = true,
+                }
+            );
         }
 
-        emulator_hook* hook_memory_write(const uint64_t address, const uint64_t size, memory_access_hook_callback callback) override
+        emulator_hook* hook_memory_write(
+            const uint64_t address,
+            const uint64_t size,
+            memory_access_hook_callback callback
+        ) override
         {
-            return this->try_install_memory_access_hook(memory_access_hook{
-                .address = address,
-                .size = size,
-                .callback = this->bind_cpu(std::move(callback)),
-                .is_read = false,
-            });
+            return this->try_install_memory_access_hook(
+                memory_access_hook{
+                    .address = address,
+                    .size = size,
+                    .callback = this->bind_cpu(std::move(callback)),
+                    .is_read = false,
+                }
+            );
         }
 
         void delete_hook(emulator_hook* hook) override
@@ -537,6 +606,7 @@ namespace sogen::icicle
             else
             {
                 icicle_reset_volatile_state(this->emu_);
+
                 const auto data = buffer.read_vector<std::byte>();
                 this->restore_registers(data);
             }
@@ -545,6 +615,7 @@ namespace sogen::icicle
         std::vector<std::byte> save_registers() const override
         {
             std::vector<std::byte> data{};
+
             auto* accessor = +[](void* user, const void* data, const size_t length) {
                 auto& vec = *static_cast<std::vector<std::byte>*>(user);
                 vec.resize(length);
@@ -613,22 +684,33 @@ namespace sogen::icicle
             ice(icicle_get_stop_info(this->emu_, &info) != 0, "Failed to read icicle stop info");
 
             const auto kind = static_cast<icicle_stop_kind>(info.kind);
+
             if (kind == icicle_stop_kind::none || kind == icicle_stop_kind::instruction_limit)
             {
                 return;
             }
 
             std::array<char, 160> message{};
+
             if (kind == icicle_stop_kind::unhandled_exception)
             {
-                std::snprintf(message.data(), message.size(), "Icicle stopped on unhandled exception: code=0x%X value=0x%llX rip=0x%llX",
-                              info.code, static_cast<unsigned long long>(info.value),
-                              static_cast<unsigned long long>(this->read_instruction_pointer()));
+                std::snprintf(
+                    message.data(),
+                    message.size(),
+                    "Icicle stopped on unhandled exception: code=0x%X value=0x%llX rip=0x%llX",
+                    info.code,
+                    static_cast<unsigned long long>(info.value),
+                    static_cast<unsigned long long>(this->read_instruction_pointer())
+                );
             }
             else
             {
-                std::snprintf(message.data(), message.size(), "Icicle stopped on unhandled VM exit at rip=0x%llX",
-                              static_cast<unsigned long long>(this->read_instruction_pointer()));
+                std::snprintf(
+                    message.data(),
+                    message.size(),
+                    "Icicle stopped on unhandled VM exit at rip=0x%llX",
+                    static_cast<unsigned long long>(this->read_instruction_pointer())
+                );
             }
 
             throw std::runtime_error(message.data());
@@ -638,6 +720,7 @@ namespace sogen::icicle
         {
             auto obj = make_function_object(std::move(hook.callback), this->is_in_hook_);
             auto* ptr = obj.get();
+
             auto* wrapper = +[](void* user, const uint64_t address, const void* data, size_t length) {
                 const auto& func = *static_cast<decltype(ptr)>(user);
                 func(address, data, length);
@@ -645,6 +728,7 @@ namespace sogen::icicle
 
             auto* installer = hook.is_read ? &icicle_add_read_hook : &icicle_add_write_hook;
             const auto id = installer(this->emu_, hook.address, hook.address + hook.size, wrapper, ptr);
+
             this->hooks_[id] = std::move(obj);
 
             if (hook_id)
@@ -659,6 +743,7 @@ namespace sogen::icicle
         void delete_hook_internal(emulator_hook* hook)
         {
             auto hook_id = this->id_mapping_.find(hook);
+
             if (hook_id == this->id_mapping_.end())
             {
                 return;
@@ -671,16 +756,20 @@ namespace sogen::icicle
             }
 
             const auto id = *hook_id->second;
+
             this->id_mapping_.erase(hook_id);
 
             const auto entry = this->hooks_.find(id);
+
             if (entry == this->hooks_.end())
             {
                 return;
             }
 
             icicle_remove_hook(this->emu_, id);
+
             const auto obj = std::move(entry->second);
+
             this->hooks_.erase(entry);
             (void)obj;
         }
@@ -701,6 +790,7 @@ namespace sogen::icicle
         void perform_pending_hook_installs()
         {
             auto hooks_to_install = std::move(this->hooks_to_install_);
+
             this->hooks_to_install_ = {};
 
             for (auto& hook : hooks_to_install)
@@ -734,6 +824,7 @@ namespace sogen::icicle
         void run_on_next_instruction(std::function<void()> func) const
         {
             auto* heap_func = new std::function(std::move(func));
+
             auto* callback = +[](void* data) {
                 auto* cb = static_cast<std::function<void()>*>(data);
 

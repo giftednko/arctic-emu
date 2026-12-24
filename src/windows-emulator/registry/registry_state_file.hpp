@@ -23,6 +23,7 @@ namespace sogen
 
       private:
         struct implementation;
+
         std::unique_ptr<implementation> implementation_;
     };
 }

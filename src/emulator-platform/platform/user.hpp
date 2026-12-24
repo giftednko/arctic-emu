@@ -48,9 +48,11 @@ namespace sogen
         DWORD dwSRVIFlags;
         uint64_t cHandleEntries;
         uint8_t pad_10[0x178];
+
         uint64_t apfnClientA[FNID_ARRAY_SIZE];
         uint64_t apfnClientW[FNID_ARRAY_SIZE];
         uint64_t apfnClientWorker[CLIENT_WORKER_PFN_COUNT];
+
         uint32_t cbHandleTable;
         uint16_t atomSysClass[ICLS_MAX];
         uint8_t pad_396[0x1CE];
@@ -70,10 +72,12 @@ namespace sogen
         uint32_t dpi96DialogBaseUnitWidth;
         uint32_t dpi96DialogBaseUnitHeight;
         uint8_t pad_1410[0x738];
+
         // user32's GetKeyState answers keys below 0x20 from the thread's CLIENTINFO cache while the cache carries
         // this generation. win32k stamps the cache in NtUserGetKeyState and advances this on every key change.
         uint32_t keyStateGeneration;
         uint32_t asyncKeyStateGeneration;
+
         // user32's GetCapture only asks win32k for the capture window while this is nonzero.
         uint32_t captureCount;
         uint8_t pad_1b54[0x2];
@@ -104,7 +108,9 @@ namespace sogen
     struct USER_DISPINFO
     {
         DWORD dwMonitorCount;
+
         EMULATOR_CAST(uint64_t, USER_MONITOR*) pPrimaryMonitor;
+
         uint8_t pad_10[0x8];
         RECT rcScreen;
         uint8_t unknown[0xFF];
@@ -117,7 +123,9 @@ namespace sogen
         uint64_t pHead;
         uint64_t pOwner;
         uint64_t unknown;
+
         EMULATOR_CAST(uint8_t, USER_HANDLETYPE) bType;
+
         uint8_t bFlags;
         uint16_t wUniq;
     };
@@ -139,9 +147,12 @@ namespace sogen
     {
         EMULATOR_CAST(uint64_t, USER_SERVERINFO*) psi;
         EMULATOR_CAST(uint64_t, USER_HANDLEENTRY*) aheList;
+
         uint32_t HeEntrySize;
         uint32_t pad_014;
+
         EMULATOR_CAST(uint64_t, USER_DISPINFO*) pDispInfo;
+
         uint8_t pad_020[0x78];
         USER_WNDMSG awmControl[FNID_ARRAY_SIZE];
         USER_WNDMSG DefWindowMsgs;
@@ -270,6 +281,7 @@ namespace sogen
     struct USER_MONITOR
     {
         EMULATOR_CAST(uint64_t, HMONITOR) hmon;
+
         uint8_t unknown1[0x14];
         RECT rcMonitor;
         RECT rcWork;
@@ -357,11 +369,13 @@ namespace sogen
         uint8_t pad_028[2];
         uint16_t fnid;
         uint8_t pad_02C[4];
+
         uint64_t spwndParent;
         uint64_t spwndChild;
         uint64_t spwndOwner;
         uint64_t spwndNext;
         uint64_t spwndPrev;
+
         RECT rcWindow;
         RECT rcClient;
         uint64_t lpfnWndProc;

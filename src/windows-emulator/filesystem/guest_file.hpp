@@ -13,13 +13,21 @@ namespace sogen
     {
       public:
         guest_file() = default;
-        guest_file(file_system& file_sys, const windows_path& path, std::u16string mode = {}, std::unique_ptr<i_file> io = {});
+
+        guest_file(
+            file_system& file_sys,
+            const windows_path& path,
+            std::u16string mode = {},
+            std::unique_ptr<i_file> io = {}
+        );
+
         ~guest_file();
 
         guest_file(const guest_file&) = delete;
         guest_file& operator=(const guest_file&) = delete;
 
         guest_file(guest_file&& obj) noexcept;
+
         guest_file& operator=(guest_file&& obj) noexcept;
 
         [[nodiscard]] explicit operator bool() const
@@ -62,13 +70,16 @@ namespace sogen
         windows_path path_{};
         std::u16string mode_{};
         std::unique_ptr<i_file> io_{};
+
         // Taken at open, as a file object takes its file's section pointers: a provider can number the file differently
         // once its name is deleted or replaced, while the handle stays on the same file.
         std::optional<file_identity> identity_{};
         std::optional<windows_path> rename_target_{};
         bool delete_on_close_{false};
         std::shared_ptr<file_state> state_{};
+
         std::optional<struct compat_stat> opened_stat_{};
+
         uint64_t posix_owner_{0};
 
         [[nodiscard]] bool owns_posix_unlink() const;

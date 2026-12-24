@@ -39,9 +39,11 @@ abstract class StoreSignInActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         val start = intent.getStringExtra(EXTRA_URL)?.let(Uri::parse)
+
         if (start == null || start.scheme != "https" || !isLoginPage(start)) {
             setResult(RESULT_CANCELED)
             finish()
+
             return
         }
 
@@ -65,6 +67,7 @@ abstract class StoreSignInActivity : Activity() {
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
         }
+
         webViewClient = navigationGuard
         webChromeClient = popups
     }
@@ -76,6 +79,7 @@ abstract class StoreSignInActivity : Activity() {
             }
 
             val url = request.url
+
             if (endsSignIn(view, url)) {
                 return true
             }
@@ -105,6 +109,7 @@ abstract class StoreSignInActivity : Activity() {
             (webView.parent as FrameLayout).addView(window)
             (resultMsg.obj as WebView.WebViewTransport).webView = window
             resultMsg.sendToTarget()
+
             return true
         }
 
@@ -134,10 +139,12 @@ abstract class StoreSignInActivity : Activity() {
 
     override fun onDestroy() {
         closePopup()
+
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.destroy()
         }
+
         super.onDestroy()
     }
 
@@ -149,11 +156,13 @@ abstract class StoreSignInActivity : Activity() {
 
         finished = true
         webView.stopLoading()
+
         if (result == null) {
             setResult(RESULT_CANCELED)
         } else {
             setResult(RESULT_OK, Intent().putExtra(EXTRA_RESULT, result))
         }
+
         finish()
     }
 
@@ -167,14 +176,18 @@ abstract class StoreSignInActivity : Activity() {
          */
         fun forgetLogin(origins: List<String>, cookieDomain: String) {
             val cookies = CookieManager.getInstance()
+
             for (origin in origins) {
                 val names = cookies.getCookie(origin)?.split(";")?.map { it.substringBefore('=').trim() }.orEmpty()
+
                 for (name in names.filter(String::isNotEmpty)) {
                     cookies.setCookie(origin, "$name=; Max-Age=0; Path=/")
                     cookies.setCookie(origin, "$name=; Max-Age=0; Path=/; Domain=$cookieDomain")
                 }
+
                 WebStorage.getInstance().deleteOrigin(origin)
             }
+
             cookies.flush()
         }
     }

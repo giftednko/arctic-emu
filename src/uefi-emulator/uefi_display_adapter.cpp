@@ -17,8 +17,13 @@ namespace sogen
         constexpr size_t memory_unit = 0x10000;
     }
 
-    display_adapter::display_adapter(pci_connection machine, const std::span<uint8_t> memory, const uint32_t memory_address,
-                                     const uint32_t registers_address, const std::array<uint8_t, 128>& description)
+    display_adapter::display_adapter(
+        pci_connection machine,
+        const std::span<uint8_t> memory,
+        const uint32_t memory_address,
+        const uint32_t registers_address,
+        const std::array<uint8_t, 128>& description
+    )
         : machine_(std::move(machine)),
           memory_(memory),
           memory_address_(memory_address),
@@ -44,16 +49,23 @@ namespace sogen
     std::optional<display_adapter::picture> display_adapter::shown() const
     {
         const auto& values = this->registers_;
+
         const picture result{
             .width = values[index::width],
             .height = values[index::height],
             .pixels_per_line = std::max(values[index::line_width], values[index::width]),
-            .first_pixel = uint64_t{values[index::top]} * std::max(values[index::line_width], values[index::width]) + values[index::left],
+            .first_pixel = uint64_t{values[index::top]} * std::max(values[index::line_width], values[index::width])
+                + values[index::left],
         };
+
         const auto pixels = result.first_pixel + uint64_t{result.pixels_per_line} * result.height;
-        const auto is_there = result.width != 0 && result.height != 0 && pixels * sizeof(uint32_t) <= this->memory_.size();
-        return (values[index::enable] & is_enabled) != 0 && values[index::depth] == only_depth && is_there ? std::optional{result}
-                                                                                                           : std::nullopt;
+
+        const auto is_there = result.width != 0 && result.height != 0
+            && pixels * sizeof(uint32_t) <= this->memory_.size();
+
+        return (values[index::enable] & is_enabled) != 0 && values[index::depth] == only_depth && is_there
+            ? std::optional{result}
+            : std::nullopt;
     }
 
     std::span<uint8_t> display_adapter::memory() const
@@ -80,16 +92,15 @@ namespace sogen
             .interface = 0x00,
             .subsystem_vendor = bochs,
             .subsystem = bochs_display,
-            .windows =
+            .windows = {
                 {
-                    {
-                        .base_register = 0,
-                        .size = static_cast<uint32_t>(this->memory_.size()),
-                        .address = this->memory_address_,
-                        .memory = this->memory_.data(),
-                    },
-                    {.base_register = 2, .size = registers_size, .address = this->registers_address_},
+                    .base_register = 0,
+                    .size = static_cast<uint32_t>(this->memory_.size()),
+                    .address = this->memory_address_,
+                    .memory = this->memory_.data(),
                 },
+                {.base_register = 2, .size = registers_size, .address = this->registers_address_},
+            },
         };
     }
 
@@ -99,38 +110,49 @@ namespace sogen
         {
             return this->description_[offset];
         }
+
         const auto number = (offset - first_register) / sizeof(uint16_t);
+
         return offset >= first_register && number < this->registers_.size()
-                   ? static_cast<uint8_t>(this->registers_[number] >> (8 * (offset & 1)))
-                   : uint8_t{0};
+            ? static_cast<uint8_t>(this->registers_[number] >> (8 * (offset & 1)))
+            : uint8_t{0};
     }
 
     uint32_t display_adapter::read_window(size_t, const uint32_t offset, const size_t size)
     {
         uint32_t value{};
+
         for (uint32_t i = 0; i < size; ++i)
         {
             value |= uint32_t{this->read_byte(offset + i)} << (8 * i);
         }
+
         return value;
     }
 
     void display_adapter::write_window(size_t, const uint32_t offset, const size_t size, const uint32_t value)
     {
         const auto before = this->shown();
+
         for (uint32_t i = 0; i + 1 < size; i += sizeof(uint16_t))
         {
             const auto number = (offset + i - first_register) / sizeof(uint16_t);
-            if (offset + i >= first_register && number > index::identity && number < index::memory_size && (offset & 1) == 0)
+
+            if (offset + i >= first_register && number > index::identity && number < index::memory_size
+                && (offset & 1) == 0)
             {
                 this->registers_[number] = static_cast<uint16_t>(value >> (8 * i));
             }
         }
+
         const auto now = this->shown();
+
         if (now && (!before || before->width != now->width || before->height != now->height))
         {
-            this->machine_.log("the display adapter shows " + std::to_string(now->width) + " by " + std::to_string(now->height) +
-                               " pixels");
+            this->machine_.log(
+                "the display adapter shows " + std::to_string(now->width) + " by " + std::to_string(now->height)
+                + " pixels"
+            );
         }
     }
 

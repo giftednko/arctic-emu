@@ -21,12 +21,14 @@ namespace sogen
             }
 
             result = lhs + rhs;
+
             return true;
         }
 
         uint64_t checked_add_u64_or_throw(const uint64_t lhs, const uint64_t rhs, const std::string& message)
         {
             uint64_t result = 0;
+
             if (!checked_add_u64(lhs, rhs, result))
             {
                 throw std::runtime_error(message);
@@ -54,12 +56,14 @@ namespace sogen
         const Elf64_Phdr* get_checked_program_headers(const std::span<const std::byte> data)
         {
             const auto* ehdr = get_header(data);
+
             if (!ehdr || !ehdr->e_phoff || !ehdr->e_phnum || ehdr->e_phentsize != sizeof(Elf64_Phdr))
             {
                 return nullptr;
             }
 
             const auto phdr_size = static_cast<uint64_t>(ehdr->e_phnum) * sizeof(Elf64_Phdr);
+
             if (!range_within_data(data, ehdr->e_phoff, phdr_size))
             {
                 return nullptr;
@@ -71,12 +75,14 @@ namespace sogen
         const Elf64_Shdr* get_checked_section_headers(const std::span<const std::byte> data)
         {
             const auto* ehdr = get_header(data);
+
             if (!ehdr || !ehdr->e_shoff || !ehdr->e_shnum || ehdr->e_shentsize != sizeof(Elf64_Shdr))
             {
                 return nullptr;
             }
 
             const auto shdr_size = static_cast<uint64_t>(ehdr->e_shnum) * sizeof(Elf64_Shdr);
+
             if (!range_within_data(data, ehdr->e_shoff, shdr_size))
             {
                 return nullptr;
@@ -85,9 +91,14 @@ namespace sogen
             return reinterpret_cast<const Elf64_Shdr*>(data.data() + static_cast<size_t>(ehdr->e_shoff));
         }
 
-        std::string read_strtab_entry(const std::span<const std::byte> data, uint64_t strtab_offset, uint32_t name_index)
+        std::string read_strtab_entry(
+            const std::span<const std::byte> data,
+            uint64_t strtab_offset,
+            uint32_t name_index
+        )
         {
             uint64_t offset = 0;
+
             if (!checked_add_u64(strtab_offset, name_index, offset) || offset >= data.size())
             {
                 return {};
@@ -97,6 +108,7 @@ namespace sogen
             const auto max_len = static_cast<size_t>(data.size() - offset);
 
             size_t len = 0;
+
             while (len < max_len && str[len] != '\0')
             {
                 ++len;
@@ -105,8 +117,12 @@ namespace sogen
             return std::string{str, len};
         }
 
-        void parse_dynamic_section(const std::span<const std::byte> data, const Elf64_Phdr& dyn_phdr, linux_mapped_module& mod,
-                                   uint64_t /*base_delta*/)
+        void parse_dynamic_section(
+            const std::span<const std::byte> data,
+            const Elf64_Phdr& dyn_phdr,
+            linux_mapped_module& mod,
+            uint64_t /*base_delta*/
+        )
         {
             if (!range_within_data(data, dyn_phdr.p_offset, dyn_phdr.p_filesz))
             {
@@ -118,6 +134,7 @@ namespace sogen
 
             // First pass: find DT_STRTAB
             uint64_t strtab_vaddr = 0;
+
             for (size_t i = 0; i < count; ++i)
             {
                 if (dyn[i].d_tag == DT_STRTAB)
@@ -136,10 +153,12 @@ namespace sogen
             // For ET_EXEC, strtab_vaddr is an absolute VA
             // For ET_DYN, strtab_vaddr is relative to load base
             uint64_t strtab_file_offset = 0;
+
             if (strtab_vaddr != 0)
             {
                 const auto* ehdr = get_header(data);
                 const auto* phdrs = get_checked_program_headers(data);
+
                 if (!ehdr || !phdrs)
                 {
                     throw std::runtime_error("Invalid program header table in ELF");
@@ -148,6 +167,7 @@ namespace sogen
                 for (uint16_t i = 0; i < ehdr->e_phnum; ++i)
                 {
                     const auto& ph = phdrs[i];
+
                     if (ph.p_type != PT_LOAD)
                     {
                         continue;
@@ -155,6 +175,7 @@ namespace sogen
 
                     const auto seg_vaddr = ph.p_vaddr;
                     uint64_t seg_file_vaddr_end = 0;
+
                     if (!checked_add_u64(seg_vaddr, ph.p_filesz, seg_file_vaddr_end))
                     {
                         continue;
@@ -163,10 +184,13 @@ namespace sogen
                     if (strtab_vaddr >= seg_vaddr && strtab_vaddr < seg_file_vaddr_end)
                     {
                         const auto offset_within_segment = strtab_vaddr - seg_vaddr;
-                        if (!checked_add_u64(ph.p_offset, offset_within_segment, strtab_file_offset) || strtab_file_offset >= data.size())
+
+                        if (!checked_add_u64(ph.p_offset, offset_within_segment, strtab_file_offset)
+                            || strtab_file_offset >= data.size())
                         {
                             strtab_file_offset = 0;
                         }
+
                         break;
                     }
                 }
@@ -188,6 +212,7 @@ namespace sogen
                 if (dyn[i].d_tag == DT_NEEDED)
                 {
                     auto name = read_strtab_entry(data, strtab_file_offset, static_cast<uint32_t>(dyn[i].d_un.d_val));
+
                     if (!name.empty())
                     {
                         mod.needed_libraries.push_back(std::move(name));
@@ -204,7 +229,11 @@ namespace sogen
             }
         }
 
-        void validate_load_segment(const std::span<const std::byte> data, const Elf64_Phdr& ph, const std::filesystem::path& path)
+        void validate_load_segment(
+            const std::span<const std::byte> data,
+            const Elf64_Phdr& ph,
+            const std::filesystem::path& path
+        )
         {
             if (ph.p_filesz > ph.p_memsz)
             {
@@ -228,6 +257,7 @@ namespace sogen
         {
             const auto* ehdr = get_header(data);
             const auto* shdrs = get_checked_section_headers(data);
+
             if (!shdrs)
             {
                 return;
@@ -254,6 +284,7 @@ namespace sogen
                 }
 
                 const auto& strtab_sh = shdrs[sh.sh_link];
+
                 if (!range_within_data(data, strtab_sh.sh_offset, strtab_sh.sh_size))
                 {
                     continue;
@@ -285,6 +316,7 @@ namespace sogen
                     }
 
                     auto name = read_strtab_entry(data, strtab_sh.sh_offset, sym.st_name);
+
                     if (name.empty())
                     {
                         continue;
@@ -310,12 +342,14 @@ namespace sogen
         {
             const auto* ehdr = get_header(data);
             const auto* shdrs = get_checked_section_headers(data);
+
             if (!shdrs || ehdr->e_shstrndx == 0 || ehdr->e_shstrndx >= ehdr->e_shnum)
             {
                 return;
             }
 
             const auto& shstrtab = shdrs[ehdr->e_shstrndx];
+
             if (!range_within_data(data, shstrtab.sh_offset, shstrtab.sh_size))
             {
                 return;
@@ -334,16 +368,21 @@ namespace sogen
                 sec.name = read_strtab_entry(data, shstrtab.sh_offset, sh.sh_name);
                 sec.start = base + sh.sh_addr;
                 sec.length = static_cast<size_t>(sh.sh_size);
-                sec.permissions =
-                    elf_segment_to_permission((sh.sh_flags & SHF_EXECINSTR ? PF_X : 0) | (sh.sh_flags & SHF_WRITE ? PF_W : 0) | PF_R);
+
+                sec.permissions = elf_segment_to_permission(
+                    (sh.sh_flags & SHF_EXECINSTR ? PF_X : 0) | (sh.sh_flags & SHF_WRITE ? PF_W : 0) | PF_R
+                );
 
                 mod.sections.push_back(std::move(sec));
             }
         }
     }
 
-    linux_mapped_module read_elf_module_metadata(const std::span<const std::byte> data, const std::filesystem::path& path,
-                                                 const uint64_t image_base)
+    linux_mapped_module read_elf_module_metadata(
+        const std::span<const std::byte> data,
+        const std::filesystem::path& path,
+        const uint64_t image_base
+    )
     {
         if (!is_valid_elf(data) || !is_elf64(data) || !is_little_endian(data))
         {
@@ -360,10 +399,13 @@ namespace sogen
 
         if (ehdr->e_type != ET_EXEC && ehdr->e_type != ET_DYN)
         {
-            throw std::runtime_error("Unsupported ELF type (expected ET_EXEC or ET_DYN): " + std::to_string(ehdr->e_type));
+            throw std::runtime_error(
+                "Unsupported ELF type (expected ET_EXEC or ET_DYN): " + std::to_string(ehdr->e_type)
+            );
         }
 
         const auto* phdrs = get_checked_program_headers(data);
+
         if (!phdrs)
         {
             throw std::runtime_error("No program headers in ELF: " + path.string());
@@ -375,16 +417,22 @@ namespace sogen
         for (uint16_t i = 0; i < ehdr->e_phnum; ++i)
         {
             const auto& ph = phdrs[i];
+
             if (ph.p_type != PT_LOAD)
             {
                 continue;
             }
+
             validate_load_segment(data, ph, path);
 
             const auto seg_start = page_align_down(ph.p_vaddr);
+
             const auto seg_end = checked_page_align_up_or_throw(
-                checked_add_u64_or_throw(ph.p_vaddr, ph.p_memsz, "Invalid PT_LOAD memory range in ELF: " + path.string()),
-                "Invalid PT_LOAD memory range in ELF: " + path.string());
+                checked_add_u64_or_throw(
+                    ph.p_vaddr, ph.p_memsz, "Invalid PT_LOAD memory range in ELF: " + path.string()
+                ),
+                "Invalid PT_LOAD memory range in ELF: " + path.string()
+            );
 
             vaddr_min = std::min(vaddr_min, seg_start);
             vaddr_max = std::max(vaddr_max, seg_end);
@@ -452,8 +500,12 @@ namespace sogen
         return mod;
     }
 
-    linux_mapped_module map_elf_from_data(posix_memory_manager& memory, const std::span<const std::byte> data,
-                                          const std::filesystem::path& path, const uint64_t forced_base)
+    linux_mapped_module map_elf_from_data(
+        posix_memory_manager& memory,
+        const std::span<const std::byte> data,
+        const std::filesystem::path& path,
+        const uint64_t forced_base
+    )
     {
         if (!is_valid_elf(data) || !is_elf64(data) || !is_little_endian(data))
         {
@@ -470,10 +522,13 @@ namespace sogen
 
         if (ehdr->e_type != ET_EXEC && ehdr->e_type != ET_DYN)
         {
-            throw std::runtime_error("Unsupported ELF type (expected ET_EXEC or ET_DYN): " + std::to_string(ehdr->e_type));
+            throw std::runtime_error(
+                "Unsupported ELF type (expected ET_EXEC or ET_DYN): " + std::to_string(ehdr->e_type)
+            );
         }
 
         const auto* phdrs = get_checked_program_headers(data);
+
         if (!phdrs)
         {
             throw std::runtime_error("No program headers in ELF: " + path.string());
@@ -486,16 +541,22 @@ namespace sogen
         for (uint16_t i = 0; i < ehdr->e_phnum; ++i)
         {
             const auto& ph = phdrs[i];
+
             if (ph.p_type != PT_LOAD)
             {
                 continue;
             }
+
             validate_load_segment(data, ph, path);
 
             const auto seg_start = page_align_down(ph.p_vaddr);
+
             const auto seg_end = checked_page_align_up_or_throw(
-                checked_add_u64_or_throw(ph.p_vaddr, ph.p_memsz, "Invalid PT_LOAD memory range in ELF: " + path.string()),
-                "Invalid PT_LOAD memory range in ELF: " + path.string());
+                checked_add_u64_or_throw(
+                    ph.p_vaddr, ph.p_memsz, "Invalid PT_LOAD memory range in ELF: " + path.string()
+                ),
+                "Invalid PT_LOAD memory range in ELF: " + path.string()
+            );
 
             vaddr_min = std::min(vaddr_min, seg_start);
             vaddr_max = std::max(vaddr_max, seg_end);
@@ -510,6 +571,7 @@ namespace sogen
 
         // For ET_DYN (PIE/shared objects), we need to choose a base address
         uint64_t base = 0;
+
         if (ehdr->e_type == ET_DYN)
         {
             if (forced_base != 0)
@@ -519,6 +581,7 @@ namespace sogen
             else
             {
                 base = memory.find_free_allocation_base(total_size);
+
                 if (!base)
                 {
                     throw std::runtime_error("Failed to find free memory for ELF: " + path.string());
@@ -542,18 +605,26 @@ namespace sogen
         for (uint16_t i = 0; i < ehdr->e_phnum; ++i)
         {
             const auto& ph = phdrs[i];
+
             if (ph.p_type != PT_LOAD)
             {
                 continue;
             }
 
-            auto seg_vaddr = page_align_down(checked_add_u64_or_throw(ph.p_vaddr, static_cast<uint64_t>(base_delta),
-                                                                      "Invalid PT_LOAD memory range in ELF: " + path.string()));
+            auto seg_vaddr = page_align_down(checked_add_u64_or_throw(
+                ph.p_vaddr, static_cast<uint64_t>(base_delta), "Invalid PT_LOAD memory range in ELF: " + path.string()
+            ));
+
             const auto seg_end = checked_page_align_up_or_throw(
                 checked_add_u64_or_throw(
-                    checked_add_u64_or_throw(ph.p_vaddr, ph.p_memsz, "Invalid PT_LOAD memory range in ELF: " + path.string()),
-                    static_cast<uint64_t>(base_delta), "Invalid PT_LOAD memory range in ELF: " + path.string()),
-                "Invalid PT_LOAD memory range in ELF: " + path.string());
+                    checked_add_u64_or_throw(
+                        ph.p_vaddr, ph.p_memsz, "Invalid PT_LOAD memory range in ELF: " + path.string()
+                    ),
+                    static_cast<uint64_t>(base_delta),
+                    "Invalid PT_LOAD memory range in ELF: " + path.string()
+                ),
+                "Invalid PT_LOAD memory range in ELF: " + path.string()
+            );
 
             // If this segment's page-aligned start overlaps the previous segment's
             // page-aligned end, skip the already-mapped region
@@ -567,7 +638,9 @@ namespace sogen
                 // Allocate with read-write initially so we can copy data, then set correct permissions
                 if (!memory.allocate_memory(seg_vaddr, seg_size, memory_permission::read_write))
                 {
-                    throw std::runtime_error("Failed to allocate memory for PT_LOAD segment at 0x" + std::to_string(seg_vaddr));
+                    throw std::runtime_error(
+                        "Failed to allocate memory for PT_LOAD segment at 0x" + std::to_string(seg_vaddr)
+                    );
                 }
 
                 // Set correct permissions (deferred until after data copy for shared pages)
@@ -585,29 +658,47 @@ namespace sogen
                     throw std::runtime_error("Invalid PT_LOAD file range in ELF: " + path.string());
                 }
 
-                const auto dest_addr = checked_add_u64_or_throw(ph.p_vaddr, static_cast<uint64_t>(base_delta),
-                                                                "Invalid PT_LOAD memory range in ELF: " + path.string());
+                const auto dest_addr = checked_add_u64_or_throw(
+                    ph.p_vaddr,
+                    static_cast<uint64_t>(base_delta),
+                    "Invalid PT_LOAD memory range in ELF: " + path.string()
+                );
 
                 // The shared page between segments may have been mapped read-only by the
                 // previous segment. Temporarily make the target range writable for the copy.
                 const auto copy_page_start = page_align_down(dest_addr);
+
                 const auto copy_page_end = checked_page_align_up_or_throw(
-                    checked_add_u64_or_throw(dest_addr, ph.p_filesz, "Invalid PT_LOAD memory range in ELF: " + path.string()),
-                    "Invalid PT_LOAD memory range in ELF: " + path.string());
-                if (!memory.protect_memory(copy_page_start, static_cast<size_t>(copy_page_end - copy_page_start),
-                                           memory_permission::read_write))
+                    checked_add_u64_or_throw(
+                        dest_addr, ph.p_filesz, "Invalid PT_LOAD memory range in ELF: " + path.string()
+                    ),
+                    "Invalid PT_LOAD memory range in ELF: " + path.string()
+                );
+
+                if (!memory.protect_memory(
+                        copy_page_start,
+                        static_cast<size_t>(copy_page_end - copy_page_start),
+                        memory_permission::read_write
+                    ))
                 {
-                    throw std::runtime_error("Failed to make PT_LOAD segment writable at 0x" + std::to_string(copy_page_start));
+                    throw std::runtime_error(
+                        "Failed to make PT_LOAD segment writable at 0x" + std::to_string(copy_page_start)
+                    );
                 }
 
-                memory.write_memory(dest_addr, data.data() + static_cast<size_t>(ph.p_offset), static_cast<size_t>(ph.p_filesz));
+                memory.write_memory(
+                    dest_addr, data.data() + static_cast<size_t>(ph.p_offset), static_cast<size_t>(ph.p_filesz)
+                );
 
                 // Restore correct permissions for the pages we own (the new allocation region)
                 const auto perm = elf_segment_to_permission(ph.p_flags);
-                if (seg_vaddr < seg_end && perm != memory_permission::read_write &&
-                    !memory.protect_memory(seg_vaddr, static_cast<size_t>(seg_end - seg_vaddr), perm))
+
+                if (seg_vaddr < seg_end && perm != memory_permission::read_write
+                    && !memory.protect_memory(seg_vaddr, static_cast<size_t>(seg_end - seg_vaddr), perm))
                 {
-                    throw std::runtime_error("Failed to restore PT_LOAD segment permissions at 0x" + std::to_string(seg_vaddr));
+                    throw std::runtime_error(
+                        "Failed to restore PT_LOAD segment permissions at 0x" + std::to_string(seg_vaddr)
+                    );
                 }
             }
 
@@ -621,12 +712,16 @@ namespace sogen
         return mod;
     }
 
-    std::vector<elf_irelative_entry> collect_irelative_relocations(const std::span<const std::byte> data, const int64_t base_delta)
+    std::vector<elf_irelative_entry> collect_irelative_relocations(
+        const std::span<const std::byte> data,
+        const int64_t base_delta
+    )
     {
         std::vector<elf_irelative_entry> result{};
 
         const auto* ehdr = get_header(data);
         const auto* shdrs = get_checked_section_headers(data);
+
         if (!shdrs)
         {
             return result;
@@ -635,6 +730,7 @@ namespace sogen
         for (uint16_t i = 0; i < ehdr->e_shnum; ++i)
         {
             const auto& sh = shdrs[i];
+
             if (sh.sh_type != SHT_RELA)
             {
                 continue;
@@ -666,11 +762,16 @@ namespace sogen
         return result;
     }
 
-    void apply_elf_relocations(posix_memory_manager& memory, linux_mapped_module& /*mod*/, const std::span<const std::byte> data,
-                               const int64_t base_delta)
+    void apply_elf_relocations(
+        posix_memory_manager& memory,
+        linux_mapped_module& /*mod*/,
+        const std::span<const std::byte> data,
+        const int64_t base_delta
+    )
     {
         const auto* ehdr = get_header(data);
         const auto* shdrs = get_checked_section_headers(data);
+
         if (!shdrs)
         {
             return;
@@ -679,6 +780,7 @@ namespace sogen
         for (uint16_t i = 0; i < ehdr->e_shnum; ++i)
         {
             const auto& sh = shdrs[i];
+
             if (sh.sh_type != SHT_RELA)
             {
                 continue;
@@ -699,6 +801,7 @@ namespace sogen
             if (sh.sh_link < ehdr->e_shnum)
             {
                 const auto& symsh = shdrs[sh.sh_link];
+
                 if (range_within_data(data, symsh.sh_offset, symsh.sh_size))
                 {
                     symtab = reinterpret_cast<const Elf64_Sym*>(data.data() + static_cast<size_t>(symsh.sh_offset));
@@ -722,16 +825,20 @@ namespace sogen
                     memory.write_memory(target_addr, &value, sizeof(value));
                     break;
                 }
+
                 case R_X86_64_64: {
                     // S + A
                     if (symtab && sym_idx < symcount)
                     {
                         const auto sym_value = symtab[sym_idx].st_value + static_cast<uint64_t>(base_delta);
                         const auto value = sym_value + static_cast<uint64_t>(rela.r_addend);
+
                         memory.write_memory(target_addr, &value, sizeof(value));
                     }
+
                     break;
                 }
+
                 case R_X86_64_GLOB_DAT:
                 case R_X86_64_JUMP_SLOT: {
                     // S
@@ -740,8 +847,10 @@ namespace sogen
                         const auto value = symtab[sym_idx].st_value + static_cast<uint64_t>(base_delta);
                         memory.write_memory(target_addr, &value, sizeof(value));
                     }
+
                     break;
                 }
+
                 case R_X86_64_COPY:
                 case R_X86_64_NONE:
                     // COPY is handled during dynamic linking (not for static binaries)

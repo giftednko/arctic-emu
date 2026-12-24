@@ -24,7 +24,9 @@ onmessage = async (event) => {
         payload.wasm64,
         payload.cacheBuster,
       );
+
       break;
+
     case "event":
       msgQueue.push(payload);
       break;
@@ -106,11 +108,13 @@ function runEmulation(
     locateFile: (path, scriptDirectory) => {
       const bitness = wasm64 ? "64" : "32";
       const busterParams = cacheBuster ? `?${cacheBuster}` : "";
+
       return `${scriptDirectory}${bitness}/${path}${busterParams}`;
     },
     onRuntimeInitialized: function () {
       ensureDirectory(runtimeRoot);
       FS.mount(IDBFS, {}, runtimeRoot);
+
       FS.syncfs(true, function (_) {
         setTimeout(() => {
           Module.callMain(mainArguments);

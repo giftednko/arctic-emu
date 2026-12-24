@@ -50,12 +50,14 @@ open class SogenService : Service() {
                     callback.onProcessStarted(Process.myPid())
                 } catch (e: UnsatisfiedLinkError) {
                     Log.e(TAG, "Could not load the emulator library", e)
+
                     try {
                         callback.onOutput("Could not load the emulator library: ${e.message}", LOGGER_COLOR_RED)
                         callback.onExit(1)
                     } catch (_: RemoteException) {
                         // The launcher is gone and has nothing left to show the error in.
                     }
+
                     return
                 }
             }
@@ -147,6 +149,7 @@ open class SogenService : Service() {
         override fun setStatsInterval(milliseconds: Int) {
             synchronized(statsSampler) {
                 statsReports?.cancel(false)
+
                 statsReports = if (milliseconds > 0 && !statsSampler.isShutdown) {
                     // A fixed delay, so that sampling runs never overlap when one is slow.
                     statsSampler.scheduleWithFixedDelay(::reportStats, 0, milliseconds.toLong(), TimeUnit.MILLISECONDS)
@@ -159,6 +162,7 @@ open class SogenService : Service() {
 
     private fun reportStats() {
         val statistics = native?.frameStatistics() ?: return
+
         try {
             callback?.onStats(statistics[0], statistics[1], residentBytes())
         } catch (_: RemoteException) {
@@ -173,6 +177,7 @@ open class SogenService : Service() {
         } catch (_: java.io.IOException) {
             null
         }
+
         return (pages ?: 0) * Os.sysconf(OsConstants._SC_PAGESIZE)
     }
 
@@ -180,6 +185,7 @@ open class SogenService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+
         // The launcher unbinds once it has the exit code, or when it goes away. Either way the session is over,
         // and native emulator state must not leak into the next game.
         Process.killProcess(Process.myPid())
@@ -188,18 +194,22 @@ open class SogenService : Service() {
     private fun runSession(config: RunConfig, callback: ISogenCallback) {
         val session = native ?: return
         val sandbox = File(applicationInfo.nativeLibraryDir, SANDBOX_LIBRARY)
+
         val shims = try {
             GuestShims.prepare(File(filesDir, "guest-shims")) { assets.open("guest-shims/$it") }
         } catch (e: Exception) {
             Log.e(TAG, "Could not load bundled guest shims", e)
             reportFailure(callback, "Could not load bundled guest shims: ${e.message}")
+
             return
         }
+
         val mounts = try {
             resolveMounts(config)
         } catch (e: Exception) {
             Log.e(TAG, "Could not list the game folder", e)
             reportFailure(callback, "Could not read the game folder: ${e.message}")
+
             return
         }
 
@@ -211,6 +221,7 @@ open class SogenService : Service() {
             prepareVulkanDriver(),
             shims,
         )
+
         synchronized(statsSampler) {
             statsSampler.shutdownNow()
         }
@@ -226,6 +237,7 @@ open class SogenService : Service() {
     private fun resolveMounts(config: RunConfig): Pair<List<DirectoryMount>, List<DocumentTree>> {
         val mountCount = config.documentMounts.size + config.directoryMounts.size
         require(mountCount == 0 || config.layerDirectory.isNotEmpty()) { "Mounts need a layer directory" }
+
         require(config.documentMounts.keys.none { guest -> config.directoryMounts.keys.any { it.equals(guest, ignoreCase = true) } }) {
             "A guest path is mounted twice"
         }
@@ -233,11 +245,13 @@ open class SogenService : Service() {
         val documentTrees = config.documentMounts.entries.mapIndexed { index, (guest, uri) ->
             DocumentTree.list(contentResolver, guest, uri, File(config.layerDirectory, index.toString()))
         }
+
         val gamesDirectory = File(filesDir, GAMES_DIRECTORY)
         val directoryMounts = config.directoryMounts.entries.mapIndexed { index, (guest, directory) ->
             val slot = config.documentMounts.size + index
             DirectoryMount.resolve(guest, directory, gamesDirectory, File(config.layerDirectory, slot.toString()))
         }
+
         return directoryMounts to documentTrees
     }
 
@@ -269,6 +283,7 @@ open class SogenService : Service() {
 
         val directory = File(filesDir, "turnip")
         val driver = File(directory, TURNIP_LIBRARY)
+
         try {
             bundled.use { descriptor ->
                 // A driver from an older install can have the same size, so the copy is renewed with every APK.
@@ -281,6 +296,7 @@ open class SogenService : Service() {
 
                     val partial = File(directory, "$TURNIP_LIBRARY.partial")
                     descriptor.createInputStream().use { input -> partial.outputStream().use { input.copyTo(it) } }
+
                     if (!partial.renameTo(driver)) {
                         throw java.io.IOException("Cannot replace $driver")
                     }

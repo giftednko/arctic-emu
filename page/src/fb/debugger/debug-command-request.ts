@@ -12,6 +12,7 @@ export class DebugCommandRequest implements flatbuffers.IUnpackableObject<DebugC
   __init(i:number, bb:flatbuffers.ByteBuffer):DebugCommandRequest {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -37,6 +38,7 @@ mutate_id(value:number):boolean {
   }
 
   this.bb!.writeUint32(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -53,6 +55,7 @@ mutate_kind(value:number):boolean {
   }
 
   this.bb!.writeUint32(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -89,9 +92,11 @@ static addPayload(builder:flatbuffers.Builder, payloadOffset:flatbuffers.Offset)
 
 static createPayloadVector(builder:flatbuffers.Builder, data:number[]|Uint8Array):flatbuffers.Offset {
   builder.startVector(1, data.length, 1);
+
   for (let i = data.length - 1; i >= 0; i--) {
     builder.addInt8(data[i]!);
   }
+
   return builder.endVector();
 }
 
@@ -109,6 +114,7 @@ static createDebugCommandRequest(builder:flatbuffers.Builder, id:number, kind:nu
   DebugCommandRequest.addId(builder, id);
   DebugCommandRequest.addKind(builder, kind);
   DebugCommandRequest.addPayload(builder, payloadOffset);
+
   return DebugCommandRequest.endDebugCommandRequest(builder);
 }
 

@@ -11,7 +11,8 @@ namespace sogen::py
     {
         std::shared_ptr<nb::object> capture_callback(nb::object callback)
         {
-            // Backends copy hook callbacks while they run without the GIL, so a copy must not touch the reference count.
+            // Backends copy hook callbacks while they run without the GIL, so a copy must not touch the reference
+            // count.
             return std::shared_ptr<nb::object>{
                 new nb::object(std::move(callback)),
                 [](nb::object* value) {
@@ -37,76 +38,107 @@ namespace sogen::py
 
         auto exposed = stored;
         exposed.owner = nb::cast(this, nb::rv_policy::reference_internal);
+
         return exposed;
     }
 
     hook_handle hook_registry::memory_execution(nb::object callback)
     {
-        auto* hook = this->emu->emu().hook_memory_execution([cb = capture_callback(std::move(callback))](cpu_interface&, uint64_t address) {
-            nb::gil_scoped_acquire gil{};
-            (*cb)(address);
-        });
+        auto* hook = this->emu->emu().hook_memory_execution(
+            [cb = capture_callback(std::move(callback))](cpu_interface&, uint64_t address) {
+                nb::gil_scoped_acquire gil{};
+
+                (*cb)(address);
+            }
+        );
+
         return make_hook(hook);
     }
 
     hook_handle hook_registry::memory_execution_at(uint64_t address, nb::object callback)
     {
-        auto* hook =
-            this->emu->emu().hook_memory_execution(address, [cb = capture_callback(std::move(callback))](cpu_interface&, uint64_t addr) {
+        auto* hook = this->emu->emu().hook_memory_execution(
+            address, [cb = capture_callback(std::move(callback))](cpu_interface&, uint64_t addr) {
                 nb::gil_scoped_acquire gil{};
+
                 (*cb)(addr);
-            });
+            }
+        );
+
         return make_hook(hook);
     }
 
     hook_handle hook_registry::memory_read(uint64_t address, uint64_t size, nb::object callback)
     {
         auto* hook = this->emu->emu().hook_memory_read(
-            address, size, [cb = capture_callback(std::move(callback))](cpu_interface&, uint64_t addr, const void* data, size_t length) {
+            address,
+            size,
+            [cb = capture_callback(std::move(callback))](
+                cpu_interface&, uint64_t addr, const void* data, size_t length
+            ) {
                 nb::gil_scoped_acquire gil{};
+
                 (*cb)(addr, nb::bytes(static_cast<const char*>(data), static_cast<nb::ssize_t>(length)));
-            });
+            }
+        );
+
         return make_hook(hook);
     }
 
     hook_handle hook_registry::memory_write(uint64_t address, uint64_t size, nb::object callback)
     {
         auto* hook = this->emu->emu().hook_memory_write(
-            address, size, [cb = capture_callback(std::move(callback))](cpu_interface&, uint64_t addr, const void* data, size_t length) {
+            address,
+            size,
+            [cb = capture_callback(std::move(callback))](
+                cpu_interface&, uint64_t addr, const void* data, size_t length
+            ) {
                 nb::gil_scoped_acquire gil{};
+
                 (*cb)(addr, nb::bytes(static_cast<const char*>(data), static_cast<nb::ssize_t>(length)));
-            });
+            }
+        );
+
         return make_hook(hook);
     }
 
     hook_handle hook_registry::instruction(x86_hookable_instructions instruction_type, nb::object callback)
     {
-        auto* hook = this->emu->x64_emu().hook_instruction(instruction_type,
-                                                           [cb = capture_callback(std::move(callback))](cpu_interface&, uint64_t data) {
-                                                               nb::gil_scoped_acquire gil{};
-                                                               return coerce_instruction_continuation((*cb)(data));
-                                                           });
+        auto* hook = this->emu->x64_emu().hook_instruction(
+            instruction_type, [cb = capture_callback(std::move(callback))](cpu_interface&, uint64_t data) {
+                nb::gil_scoped_acquire gil{};
+                return coerce_instruction_continuation((*cb)(data));
+            }
+        );
+
         return make_hook(hook);
     }
 
     hook_handle hook_registry::interrupt(nb::object callback)
     {
-        auto* hook = this->emu->emu().hook_interrupt([cb = capture_callback(std::move(callback))](cpu_interface&, const int interrupt) {
-            nb::gil_scoped_acquire gil{};
-            const auto vector = interrupt & interrupt_vector_mask;
-            (*cb)(vector);
-        });
+        auto* hook = this->emu->emu().hook_interrupt(
+            [cb = capture_callback(std::move(callback))](cpu_interface&, const int interrupt) {
+                nb::gil_scoped_acquire gil{};
+                const auto vector = interrupt & interrupt_vector_mask;
+
+                (*cb)(vector);
+            }
+        );
+
         return make_hook(hook);
     }
 
     hook_handle hook_registry::memory_violation(nb::object callback)
     {
         auto* hook = this->emu->emu().hook_memory_violation(
-            [cb = capture_callback(std::move(callback))](cpu_interface&, uint64_t address, size_t size, memory_operation operation,
-                                                         memory_violation_type type) {
+            [cb = capture_callback(std::move(callback))](
+                cpu_interface&, uint64_t address, size_t size, memory_operation operation, memory_violation_type type
+            ) {
                 nb::gil_scoped_acquire gil{};
                 return coerce_memory_violation_continuation((*cb)(address, size, operation, type));
-            });
+            }
+        );
+
         return make_hook(hook);
     }
 
@@ -115,15 +147,21 @@ namespace sogen::py
         auto* hook = this->emu->emu().hook_basic_block(
             [cb = capture_callback(std::move(callback))](cpu_interface&, const sogen::basic_block& block) {
                 nb::gil_scoped_acquire gil{};
+
                 (*cb)(block);
-            });
+            }
+        );
+
         return make_hook(hook);
     }
 
     // ----- sogen_process_context -----
 
-    sogen_process_context::sogen_process_context(windows_emulator& win_emu, std::shared_ptr<callback_registry> callback_registry,
-                                                 nb::object owner)
+    sogen_process_context::sogen_process_context(
+        windows_emulator& win_emu,
+        std::shared_ptr<callback_registry> callback_registry,
+        nb::object owner
+    )
         : emu(&win_emu),
           ctx(&win_emu.process),
           callbacks(std::move(callback_registry)),
@@ -273,13 +311,16 @@ namespace sogen::py
         // keeps each access in bounds and gives one behaviour everywhere: short values are zero-extended, and
         // bytes past the register's width read as zero.
         constexpr size_t max_register_size = 64;
+
         using register_buffer = std::array<std::byte, max_register_size>;
 
         void validate_register_size(const size_t size)
         {
             if (size > max_register_size)
             {
-                throw std::invalid_argument("Registers are at most " + std::to_string(max_register_size) + " bytes wide");
+                throw std::invalid_argument(
+                    "Registers are at most " + std::to_string(max_register_size) + " bytes wide"
+                );
             }
         }
 
@@ -287,8 +328,10 @@ namespace sogen::py
         nb::bytes read_padded_register(Cpu& cpu, const Register reg, const size_t size)
         {
             validate_register_size(size);
+
             register_buffer buffer{};
             cpu.read_register(reg, buffer.data(), buffer.size());
+
             return nb::bytes(reinterpret_cast<const char*>(buffer.data()), size);
         }
 
@@ -296,6 +339,7 @@ namespace sogen::py
         void write_padded_register(Cpu& cpu, const Register reg, const nb::bytes& value)
         {
             validate_register_size(value.size());
+
             register_buffer buffer{};
             std::memcpy(buffer.data(), value.c_str(), value.size());
             cpu.write_register(reg, buffer.data(), buffer.size());
@@ -317,10 +361,12 @@ namespace sogen::py
         arm64_cpu& active_arm64_cpu(const windows_emulator& emu)
         {
             auto* cpu = dynamic_cast<arm64_cpu*>(&emu.active_cpu());
+
             if (!cpu)
             {
                 throw std::invalid_argument("ARM64 registers require an ARM64 guest");
             }
+
             return *cpu;
         }
     }
@@ -368,6 +414,7 @@ namespace sogen::py
     std::optional<uint32_t> sogen_windows_emulator::current_thread_id() const
     {
         const auto* active_thread = this->emu->vcpu(0).active_thread;
+
         if (!active_thread)
         {
             return std::nullopt;

@@ -1,4 +1,5 @@
 #pragma once
+
 #include "x64_gdb_stub_handler.hpp"
 
 #include <linux_emulator.hpp>
@@ -92,6 +93,7 @@ namespace sogen
             auto& emu = this->linux_emu_->emu();
 
             const auto it = proc.threads.find(thread_id);
+
             if (it == proc.threads.end() || it->second.terminated)
             {
                 return false;
@@ -129,6 +131,7 @@ namespace sogen
         {
             std::vector<gdb_stub::library_info> libs{};
             const auto& modules = this->linux_emu_->mod_manager.get_modules();
+
             libs.reserve(modules.size());
 
             for (const auto& [base_addr, mod] : modules)
@@ -148,16 +151,22 @@ namespace sogen
         {
             gdb_stub::debugging_handler& handler = *this;
             command_interface& commands = *this;
+
             commands_ = std::make_unique<shared_commands>(handler, commands, parser);
-            return {this, [](void* p) { //
-                        static_cast<linux_x64_gdb_stub_handler*>(p)->commands_.reset();
-                    }};
+
+            return {
+                this,
+                [](void* p) { //
+                    static_cast<linux_x64_gdb_stub_handler*>(p)->commands_.reset();
+                },
+            };
         }
 
         std::vector<std::byte> create_snapshot() const override
         {
             utils::buffer_serializer buffer{};
             this->linux_emu_->serialize(buffer, false);
+
             return buffer.get_buffer();
         }
 
@@ -169,7 +178,9 @@ namespace sogen
 
       private:
         linux_emulator* linux_emu_{};
+
         utils::optional_function<bool()> should_stop_{};
+
         std::unique_ptr<shared_commands> commands_{};
     };
 

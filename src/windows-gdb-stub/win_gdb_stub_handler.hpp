@@ -1,4 +1,5 @@
 #pragma once
+
 #include "cpu_gdb_stub_handler.hpp"
 #include "windows_filesystem.hpp"
 #include "snapshot.hpp"
@@ -23,8 +24,11 @@ namespace sogen
     class win_gdb_stub_handler : public cpu_gdb_stub_handler, public command_interface
     {
       public:
-        win_gdb_stub_handler(windows_emulator& win_emu, utils::optional_function<bool()> should_stop = {},
-                             const gdb_target_architecture target_architecture = gdb_target_architecture::bits_64)
+        win_gdb_stub_handler(
+            windows_emulator& win_emu,
+            utils::optional_function<bool()> should_stop = {},
+            const gdb_target_architecture target_architecture = gdb_target_architecture::bits_64
+        )
             : cpu_gdb_stub_handler(win_emu.emu()),
               win_emu_(&win_emu),
               should_stop_(std::move(should_stop)),
@@ -44,6 +48,7 @@ namespace sogen
 
             mod_load_id = win_emu_->callbacks.on_module_load.add(hook);
             mod_unload_id = win_emu_->callbacks.on_module_unload.add(hook);
+
             dbg_msg_id = win_emu_->callbacks.on_debug_string.add([this](std::string_view message) {
                 debug_message.assign(message);
                 action = gdb_stub::action::output;
@@ -145,6 +150,7 @@ namespace sogen
         std::optional<uint32_t> get_exit_code() override
         {
             const auto status = this->win_emu_->process.exit_status;
+
             if (!status)
             {
                 return std::nullopt;
@@ -157,7 +163,9 @@ namespace sogen
         {
             std::vector<gdb_stub::library_info> libs{};
             const auto& mod_manager = this->win_emu_->mod_manager;
+
             libs.reserve(this->win_emu_->mod_manager.modules().size());
+
             for (const auto& [base_addr, mod] : mod_manager.modules())
             {
                 if (!mod.module_path.empty() && this->is_visible_module(mod))
@@ -189,6 +197,7 @@ namespace sogen
         {
             std::vector<gdb_stub::thread_info> thread_list{};
             const auto& threads = this->win_emu_->process.threads;
+
             thread_list.reserve(threads.size());
 
             for (const auto& t : threads | std::views::values)
@@ -280,10 +289,15 @@ namespace sogen
         {
             gdb_stub::debugging_handler& handler = *this;
             command_interface& commands = *this;
+
             commands_ = std::make_unique<shared_commands>(handler, commands, parser);
-            return {this, [](void* p) { //
-                        static_cast<win_gdb_stub_handler*>(p)->commands_.reset();
-                    }};
+
+            return {
+                this,
+                [](void* p) { //
+                    static_cast<win_gdb_stub_handler*>(p)->commands_.reset();
+                },
+            };
         }
 
         std::vector<std::byte> create_snapshot() const override
@@ -342,8 +356,8 @@ namespace sogen
 
         static bool is_segment_register(const x86_register reg)
         {
-            return reg == x86_register::cs || reg == x86_register::ss || reg == x86_register::ds || reg == x86_register::es ||
-                   reg == x86_register::fs || reg == x86_register::gs;
+            return reg == x86_register::cs || reg == x86_register::ss || reg == x86_register::ds
+                || reg == x86_register::es || reg == x86_register::fs || reg == x86_register::gs;
         }
 
         x86_register get_x86_register(const size_t reg) const
@@ -357,9 +371,9 @@ namespace sogen
             return this->is_wow64_view() && !is_32bit_code_segment(this->win_emu_->vcpu(0).x64_cpu());
         }
 
-        // In the WOW64 view, the client debugs a WOW64 process with the i386 target, so it sees only the 32-bit part of the
-        // process: the I386 modules and the 32-bit code. While the thread runs 64-bit WOW64 code, the stub reads the registers
-        // from the saved 32-bit context and not from the CPU.
+        // In the WOW64 view, the client debugs a WOW64 process with the i386 target, so it sees only the 32-bit part of
+        // the process: the I386 modules and the 32-bit code. While the thread runs 64-bit WOW64 code, the stub reads
+        // the registers from the saved 32-bit context and not from the CPU.
         bool is_wow64_view() const
         {
             return this->is_32_bit() && this->win_emu_->process.is_wow64_process;
@@ -371,10 +385,10 @@ namespace sogen
             return !this->is_wow64_view() || mod.machine == static_cast<uint16_t>(PEMachineType::I386);
         }
 
-        // The client does not see the 64-bit WOW64 code, so one step runs that code together with one 32-bit instruction.
-        // A wait syscall does not wait: it marks the thread as waiting, yields and returns at once. The scheduler runs the
-        // thread again when the wait ends and sets the syscall result then. A step does not use the scheduler, so it must not
-        // start a thread that still waits, and it must end at the yield.
+        // The client does not see the 64-bit WOW64 code, so one step runs that code together with one 32-bit
+        // instruction. A wait syscall does not wait: it marks the thread as waiting, yields and returns at once. The
+        // scheduler runs the thread again when the wait ends and sets the syscall result then. A step does not use the
+        // scheduler, so it must not start a thread that still waits, and it must end at the yield.
         void step_wow64_thread(vcpu_context& vcpu)
         {
             auto& thread = vcpu.thread();
@@ -386,6 +400,7 @@ namespace sogen
 
             module_event_ = false;
             interrupt_requested_ = false;
+
             bool ran_32bit_instruction = false;
 
             for (size_t i = 0; i < max_instructions_per_step; ++i)
@@ -393,7 +408,8 @@ namespace sogen
                 ran_32bit_instruction |= !this->shows_saved_wow64_state();
                 vcpu.cpu.start(1);
 
-                if (action != gdb_stub::action::resume || thread.is_terminated() || this->win_emu_->process.exit_status.has_value())
+                if (action != gdb_stub::action::resume || thread.is_terminated()
+                    || this->win_emu_->process.exit_status.has_value())
                 {
                     break;
                 }
@@ -404,16 +420,17 @@ namespace sogen
                     break;
                 }
 
-                // A wait yields, and the scheduler must run the thread again. An alertable yield, the time slice and the wake of
-                // another thread also request a thread switch, but the thread can still run. The step continues then, because the
-                // CPU can be in wow64cpu before the 32-bit context is saved.
+                // A wait yields, and the scheduler must run the thread again. An alertable yield, the time slice and
+                // the wake of another thread also request a thread switch, but the thread can still run. The step
+                // continues then, because the CPU can be in wow64cpu before the 32-bit context is saved.
                 if (vcpu.switch_thread && !this->resume_stepped_thread(vcpu, thread))
                 {
                     break;
                 }
 
-                // The step ends in 32-bit code after one 32-bit instruction or after a stop in 64-bit code. A breakpoint, watchpoint
-                // or interrupt can stop the CPU before wow64cpu saves the 32-bit context, so the stub defers that stop to 32-bit code.
+                // The step ends in 32-bit code after one 32-bit instruction or after a stop in 64-bit code. A
+                // breakpoint, watchpoint or interrupt can stop the CPU before wow64cpu saves the 32-bit context, so the
+                // stub defers that stop to 32-bit code.
                 if (!this->shows_saved_wow64_state() && (ran_32bit_instruction || interrupt_requested_))
                 {
                     break;
@@ -421,22 +438,25 @@ namespace sogen
             }
         }
 
-        // Resumes the thread in the same way as the scheduler: switch_to_thread writes the status of a wait that is over,
-        // dispatches an APC to a thread that yielded as alertable and ends the alertable state. A thread that waits and has no
-        // APC to dispatch stays with the scheduler.
+        // Resumes the thread in the same way as the scheduler: switch_to_thread writes the status of a wait that is
+        // over, dispatches an APC to a thread that yielded as alertable and ends the alertable state. A thread that
+        // waits and has no APC to dispatch stays with the scheduler.
         bool resume_stepped_thread(vcpu_context& vcpu, emulator_thread& thread)
         {
-            const auto can_run =
-                this->win_emu_->synchronize([&] { return thread.is_thread_ready(*this->win_emu_) || thread.has_pending_alertable_apc(); });
+            const auto can_run = this->win_emu_->synchronize([&] {
+                return thread.is_thread_ready(*this->win_emu_) || thread.has_pending_alertable_apc();
+            });
 
             // activate_thread does not check if the thread can run.
             vcpu.switch_thread = !can_run || !this->win_emu_->activate_thread(vcpu, thread.id);
+
             return !vcpu.switch_thread;
         }
 
         size_t read_saved_wow64_register(const size_t reg, void* data, const size_t max_length)
         {
             const auto x86_reg = this->get_x86_register(reg);
+
             if (x86_reg == x86_register::fs_base)
             {
                 return this->read_teb32_base(data, max_length);
@@ -444,9 +464,11 @@ namespace sogen
 
             auto context = this->read_wow64_context();
             const auto* field = context ? wow64_context_field(*context, x86_reg) : nullptr;
+
             if (!field)
             {
-                // The saved context gives only the CONTEXT32_FULL registers. The others, for example x87 and XMM, come from the CPU.
+                // The saved context gives only the CONTEXT32_FULL registers. The others, for example x87 and XMM, come
+                // from the CPU.
                 return cpu_gdb_stub_handler::read_register(reg, data, max_length);
             }
 
@@ -456,6 +478,7 @@ namespace sogen
             }
 
             auto value = *field;
+
             if (is_segment_register(x86_reg))
             {
                 // 32-bit code stores selectors into a CONTEXT with 16-bit moves, which leave the upper bits undefined.
@@ -463,12 +486,14 @@ namespace sogen
             }
 
             memcpy(data, &value, sizeof(value));
+
             return sizeof(value);
         }
 
         size_t write_saved_wow64_register(const size_t reg, const void* data, const size_t size)
         {
             const auto x86_reg = this->get_x86_register(reg);
+
             if (x86_reg == x86_register::fs_base)
             {
                 return this->write_teb32_base(data, size);
@@ -476,6 +501,7 @@ namespace sogen
 
             auto context = this->read_wow64_context();
             auto* field = context ? wow64_context_field(*context, x86_reg) : nullptr;
+
             if (!field)
             {
                 // The saved context takes only the CONTEXT32_FULL registers. The others go to the CPU.
@@ -492,8 +518,12 @@ namespace sogen
 
             auto& vcpu = this->win_emu_->vcpu(0);
             const auto* bytes = reinterpret_cast<const uint8_t*>(&*context);
-            if (!this->win_emu_->synchronize(
-                    [&] { return apply_wow64_thread_context(*this->win_emu_, vcpu, vcpu.thread(), {bytes, sizeof(WOW64_CONTEXT)}); }))
+
+            if (!this->win_emu_->synchronize([&] {
+                    return apply_wow64_thread_context(
+                        *this->win_emu_, vcpu, vcpu.thread(), {bytes, sizeof(WOW64_CONTEXT)}
+                    );
+                }))
             {
                 return 0;
             }
@@ -504,16 +534,19 @@ namespace sogen
         size_t read_teb32_base(void* data, const size_t max_length)
         {
             const uint64_t teb32 = this->get_thread_teb_addr(this->get_current_thread_id());
+
             if (max_length < sizeof(teb32))
             {
                 return 0;
             }
 
             memcpy(data, &teb32, sizeof(teb32));
+
             return sizeof(teb32);
         }
 
-        // The stub does not move the TEB. It accepts a write of the current address, because a G packet writes all registers.
+        // The stub does not move the TEB. It accepts a write of the current address, because a G packet writes all
+        // registers.
         size_t write_teb32_base(const void* data, const size_t size)
         {
             const uint64_t teb32 = this->get_thread_teb_addr(this->get_current_thread_id());
@@ -523,8 +556,11 @@ namespace sogen
         std::optional<WOW64_CONTEXT> read_wow64_context() const
         {
             auto& vcpu = this->win_emu_->vcpu(0);
-            const auto bytes =
-                this->win_emu_->synchronize([&] { return capture_wow64_thread_context(*this->win_emu_, vcpu, vcpu.thread()); });
+
+            const auto bytes = this->win_emu_->synchronize([&] {
+                return capture_wow64_thread_context(*this->win_emu_, vcpu, vcpu.thread());
+            });
+
             if (bytes.size() < sizeof(WOW64_CONTEXT))
             {
                 return std::nullopt;
@@ -532,11 +568,14 @@ namespace sogen
 
             WOW64_CONTEXT context{};
             memcpy(&context, bytes.data(), sizeof(context));
+
             return context;
         }
 
         windows_emulator* win_emu_{};
+
         utils::optional_function<bool()> should_stop_{};
+
         windows_filesystem windows_filesystem_;
         gdb_target_architecture target_architecture_{gdb_target_architecture::bits_64};
 

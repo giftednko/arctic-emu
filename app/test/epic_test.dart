@@ -30,6 +30,7 @@ class _Writer {
       uint32(0);
       return;
     }
+
     uint32(value.length + 1);
     bytes([...latin1.encode(value), 0]);
   }
@@ -71,6 +72,7 @@ const _featureLevel = 18;
 
 Uint8List _body(List<_Chunk> chunks, List<_File> files, {String launchExe = 'Binaries/Game.exe'}) {
   final writer = _Writer();
+
   writer.block((meta) {
     meta.uint8(2);
     meta.uint32(_featureLevel);
@@ -88,48 +90,63 @@ Uint8List _body(List<_Chunk> chunks, List<_File> files, {String launchExe = 'Bin
     meta.string('');
     meta.string('');
   });
+
   writer.block((list) {
     list.uint8(0);
     list.uint32(chunks.length);
+
     for (final chunk in chunks) {
       list.guid(chunk.guid);
     }
+
     for (final chunk in chunks) {
       list.uint64(chunk.hash);
     }
+
     for (final chunk in chunks) {
       list.bytes(sha1.convert(chunk.data).bytes);
     }
+
     for (final chunk in chunks) {
       list.uint8(chunk.group);
     }
+
     for (final chunk in chunks) {
       list.uint32(chunk.data.length);
     }
+
     for (final chunk in chunks) {
       list.uint64(chunk.data.length + 66);
     }
   });
+
   writer.block((list) {
     list.uint8(0);
     list.uint32(files.length);
+
     for (final file in files) {
       list.string(file.name);
     }
+
     for (final _ in files) {
       list.string('');
     }
+
     for (final file in files) {
       list.bytes(sha1.convert(file.data).bytes);
     }
+
     for (final _ in files) {
       list.uint8(0);
     }
+
     for (final _ in files) {
       list.uint32(0);
     }
+
     for (final file in files) {
       list.uint32(file.parts.length);
+
       for (final (chunk, offset, size) in file.parts) {
         list.uint32(28);
         list.guid(chunks[chunk].guid);
@@ -138,15 +155,18 @@ Uint8List _body(List<_Chunk> chunks, List<_File> files, {String launchExe = 'Bin
       }
     }
   });
+
   writer.block((fields) {
     fields.uint8(0);
     fields.uint32(0);
   });
+
   return writer.take();
 }
 
 Uint8List _manifest(Uint8List body, {int storedAs = 1, List<int>? hashOverride}) {
   final stored = storedAs & 1 != 0 ? ZLibCodec().encode(body) : body;
+
   final writer = _Writer()
     ..uint32(0x44BEC00C)
     ..uint32(41)
@@ -165,6 +185,7 @@ final _shared = _Chunk(
   7,
   [...List.filled(10, 1), ...List.filled(6, 2)],
 );
+
 final _tail = _Chunk([1, 2, 3, 4], 0xFFFFFFFFFFFFFFFF, 42, List.filled(4, 3));
 
 /// The executable fills the start of the shared chunk; the data file takes its rest and all of the tail chunk.
@@ -208,6 +229,7 @@ void main() {
         manifest.chunkPath(manifest.chunks[0]),
         '/ChunksV4/07/00F00D00CAFEBEEF_1111111122222222333333330000ABCD.chunk',
       );
+
       expect(
         manifest.chunkPath(manifest.chunks[1]),
         '/ChunksV4/42/FFFFFFFFFFFFFFFF_00000001000000020000000300000004.chunk',
@@ -261,15 +283,19 @@ void main() {
       final files = plan['files']! as List<Map<String, Object>>;
 
       expect([for (final file in files) file['path']], ['Binaries/Game.exe', 'Binaries/Data.pak']);
+
       expect(files[1]['parts'], [
         {'chunk': 0, 'offset': 10, 'size': 6},
         {'chunk': 1, 'offset': 0, 'size': 4},
       ]);
+
       expect(files[0]['sha1'], sha1.convert(List.filled(10, 1)).toString());
+
       expect((plan['sharedChunks']! as List).map((chunk) => (chunk as Map)['sha1']), [
         sha1.convert(_shared.data).toString(),
         sha1.convert(_tail.data).toString(),
       ]);
+
       expect(planned.playTask.executable.relative, 'Binaries/Game.exe');
       expect(planned.playTask.arguments, ['-windowed']);
     });
@@ -293,16 +319,20 @@ void main() {
 
     test('a game is listed once however many records name it, without its add-ons', () async {
       final secrets = _MemorySecrets()..values['epic'] = jsonEncode({'refreshToken': 'stored'});
+
       final client = MockClient((request) async {
         final path = request.url.path;
+
         if (path.endsWith('/oauth/token')) {
           return json({'access_token': 'a', 'refresh_token': 'r', 'expires_in': 3600});
         }
+
         if (path.endsWith('/assets/Windows')) {
           return json([
             for (final app in ['Game', 'GameAgain', 'Addon', 'Other']) {'appName': app},
           ]);
         }
+
         if (path.endsWith('/library/api/public/items')) {
           return json({
             'records': [
@@ -314,6 +344,7 @@ void main() {
             'responseMetadata': <String, Object>{},
           });
         }
+
         return json({
           'game': {
             'title': 'Game',
@@ -342,6 +373,7 @@ void main() {
           },
         });
       });
+
       final account = EpicAccount(secrets: secrets, secretName: 'epic', loginPage: (_) async => null, client: client);
       await account.restore();
 
@@ -356,6 +388,7 @@ void main() {
   group('EpicAccount', () {
     test('a refresh token Epic no longer accepts signs out', () async {
       final secrets = _MemorySecrets()..values['epic'] = jsonEncode({'refreshToken': 'stored'});
+
       final account = EpicAccount(
         secrets: secrets,
         secretName: 'epic',
@@ -367,6 +400,7 @@ void main() {
           ),
         ),
       );
+
       await account.restore();
 
       await expectLater(account.accessToken(), throwsA(isA<EpicSignedOutException>()));
@@ -376,12 +410,14 @@ void main() {
 
     test('an Epic outage keeps the session', () async {
       final secrets = _MemorySecrets()..values['epic'] = jsonEncode({'refreshToken': 'stored'});
+
       final account = EpicAccount(
         secrets: secrets,
         secretName: 'epic',
         loginPage: (_) async => null,
         client: MockClient((_) async => http.Response('{}', 503)),
       );
+
       await account.restore();
 
       await expectLater(account.accessToken(), throwsA(isNot(isA<EpicSignedOutException>())));

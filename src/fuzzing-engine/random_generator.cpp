@@ -21,6 +21,7 @@ namespace sogen::fuzzer
     void random_generator::fill(std::span<uint8_t> data)
     {
         size_t i = 0;
+
         while (i < data.size())
         {
             const auto number = this->generate_number();

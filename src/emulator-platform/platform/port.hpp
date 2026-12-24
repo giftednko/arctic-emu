@@ -87,10 +87,12 @@ namespace sogen
         SECURITY_QUALITY_OF_SERVICE SecurityQos;
         Traits::SIZE_T MaxMessageLength;
         Traits::SIZE_T MemoryBandwidth;
+
         Traits::SIZE_T MaxPoolUsage;
         Traits::SIZE_T MaxSectionSize;
         Traits::SIZE_T MaxViewSize;
         Traits::SIZE_T MaxTotalSectionSize;
+
         ULONG DupObjectTypes;
         ULONG Reserved;
     };

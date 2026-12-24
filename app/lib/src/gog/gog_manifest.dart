@@ -104,11 +104,13 @@ class DepotManifest {
 
     final depot = _field<Map<String, Object?>>(json, 'depot');
     final items = _field<List<Object?>>(depot, 'items');
+
     if (items.length > _maxItems) {
       _malformed();
     }
 
     final containerJson = depot['smallFilesContainer'];
+
     final container = containerJson == null
         ? null
         : containerJson is Map<String, Object?>
@@ -118,12 +120,14 @@ class DepotManifest {
 
     final files = <DepotFile>[];
     final directories = <DepotPath>[];
+
     for (final item in items) {
       if (item is! Map<String, Object?>) {
         _malformed();
       }
 
       final path = DepotPath.parse(_field<String>(item, 'path'));
+
       switch (item['type']) {
         case 'DepotDirectory':
           directories.add(path);
@@ -143,12 +147,14 @@ class DepotManifest {
     final chunks = _chunks(item);
     final sliceJson = item['sfcRef'];
     ContainerSlice? slice;
+
     if (sliceJson != null) {
       if (sliceJson is! Map<String, Object?>) {
         _malformed();
       }
 
       slice = ContainerSlice(offset: _size(sliceJson, 'offset'), size: _size(sliceJson, 'size'));
+
       if (slice.offset + slice.size > containerSize) {
         _malformed();
       }
@@ -217,6 +223,7 @@ class BuildManifest {
     }
 
     final depots = _field<List<Object?>>(json, 'depots');
+
     if (depots.length > _maxItems) {
       _malformed();
     }
@@ -280,24 +287,29 @@ class GogBuild {
   /// has no documented order, so it is sorted here, with the build id breaking ties.
   static GogBuild? newestPublic(Map<String, Object?> builds) {
     final items = builds['items'];
+
     if (items is! List<Object?>) {
       _malformed();
     }
 
     final candidates = <GogBuild>[];
+
     for (final item in items) {
       if (item is! Map<String, Object?>) {
         _malformed();
       }
+
       if (item['generation'] != 2 || item['branch'] != null || item['public'] != true) {
         continue;
       }
 
       final link = Uri.tryParse(_field<String>(item, 'link'));
       final published = DateTime.tryParse(_field<String>(item, 'date_published'));
+
       if (link == null || link.scheme != 'https' || published == null) {
         _malformed();
       }
+
       candidates.add(GogBuild(buildId: _field<String>(item, 'build_id'), link: link, published: published));
     }
 
@@ -305,6 +317,7 @@ class GogBuild {
       final byDate = b.published.compareTo(a.published);
       return byDate != 0 ? byDate : b.buildId.compareTo(a.buildId);
     });
+
     return candidates.firstOrNull;
   }
 }

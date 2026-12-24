@@ -20,6 +20,7 @@ real per-vCPU objects (docs/multi-vcpu-design.md).
 */
 
 #pragma once
+
 #include "interface.hpp"
 #include "typed_emulator.hpp"
 #include "typed_cpu.hpp"
@@ -207,8 +208,8 @@ namespace sogen
         {
         }
 
-        // Where an access of the processor to a linear address ends up in memory, by the page tables it has loaded and by
-        // those of a hypervisor under them. None where the access is a fault.
+        // Where an access of the processor to a linear address ends up in memory, by the page tables it has loaded and
+        // by those of a hypervisor under them. None where the access is a fault.
         virtual std::optional<uint64_t> translate_access(uint64_t /*address*/, memory_operation /*operation*/)
         {
             return std::nullopt;
@@ -295,8 +296,8 @@ namespace sogen
         {
         }
 
-        // Whether reg() reaches the x87 registers: ST0-ST7 and the control, status and tag words. A backend without them
-        // reads them as 0 and drops a write.
+        // Whether reg() reaches the x87 registers: ST0-ST7 and the control, status and tag words. A backend without
+        // them reads them as 0 and drops a write.
         virtual bool supports_x87_registers() const
         {
             return true;
@@ -321,37 +322,52 @@ namespace sogen
             this->read_register(register_type::fpsw, &state.status_word, sizeof(state.status_word));
             this->read_register(register_type::fptag, &state.tag_word, sizeof(state.tag_word));
             this->read_register(register_type::mxcsr, &state.mxcsr, sizeof(state.mxcsr));
+
             for (size_t i = 0; i < state.st.size(); ++i)
             {
-                this->read_register(static_cast<register_type>(static_cast<size_t>(register_type::st0) + i), state.st[i].data(),
-                                    state.st[i].size());
+                this->read_register(
+                    static_cast<register_type>(static_cast<size_t>(register_type::st0) + i),
+                    state.st[i].data(),
+                    state.st[i].size()
+                );
             }
 
             for (size_t i = 0; i < state.xmm.size(); ++i)
             {
-                this->read_register(static_cast<register_type>(static_cast<size_t>(register_type::xmm0) + i), state.xmm[i].data(),
-                                    state.xmm[i].size());
+                this->read_register(
+                    static_cast<register_type>(static_cast<size_t>(register_type::xmm0) + i),
+                    state.xmm[i].data(),
+                    state.xmm[i].size()
+                );
             }
         }
 
-        // The status word goes before ST0-ST7: its TOP field decides which physical registers they are. The tag word goes
-        // after them: a backend that keeps FSAVE's full tag word classifies the values they now hold.
+        // The status word goes before ST0-ST7: its TOP field decides which physical registers they are. The tag word
+        // goes after them: a backend that keeps FSAVE's full tag word classifies the values they now hold.
         virtual void write_floating_point_state(const floating_point_state& state)
         {
             this->write_register(register_type::fpcw, &state.control_word, sizeof(state.control_word));
             this->write_register(register_type::fpsw, &state.status_word, sizeof(state.status_word));
             this->write_register(register_type::mxcsr, &state.mxcsr, sizeof(state.mxcsr));
+
             for (size_t i = 0; i < state.st.size(); ++i)
             {
-                this->write_register(static_cast<register_type>(static_cast<size_t>(register_type::st0) + i), state.st[i].data(),
-                                     state.st[i].size());
+                this->write_register(
+                    static_cast<register_type>(static_cast<size_t>(register_type::st0) + i),
+                    state.st[i].data(),
+                    state.st[i].size()
+                );
             }
 
             this->write_register(register_type::fptag, &state.tag_word, sizeof(state.tag_word));
+
             for (size_t i = 0; i < state.xmm.size(); ++i)
             {
-                this->write_register(static_cast<register_type>(static_cast<size_t>(register_type::xmm0) + i), state.xmm[i].data(),
-                                     state.xmm[i].size());
+                this->write_register(
+                    static_cast<register_type>(static_cast<size_t>(register_type::xmm0) + i),
+                    state.xmm[i].data(),
+                    state.xmm[i].size()
+                );
             }
         }
     };
@@ -394,8 +410,10 @@ namespace sogen
     {
         using pointer_type = uint64_t;
         using register_type = x86_register;
+
         static constexpr register_type instruction_pointer = x86_register::rip;
         static constexpr register_type stack_pointer = x86_register::rsp;
+
         using hookable_instructions = x86_hookable_instructions;
     };
 
@@ -405,8 +423,8 @@ namespace sogen
     enum class arm64_hookable_instructions
     {
         svc,
-        // MRS of CNTVCT_EL0, CNTVCTSS_EL0 or PMCCNTR_EL0, which Windows exposes to EL0. The hook receives the destination
-        // arm64_register and writes the result itself.
+        // MRS of CNTVCT_EL0, CNTVCTSS_EL0 or PMCCNTR_EL0, which Windows exposes to EL0. The hook receives the
+        // destination arm64_register and writes the result itself.
         read_counter,
     };
 
@@ -425,8 +443,10 @@ namespace sogen
     {
         using pointer_type = uint64_t;
         using register_type = arm64_register;
+
         static constexpr register_type instruction_pointer = arm64_register::pc;
         static constexpr register_type stack_pointer = arm64_register::sp;
+
         using hookable_instructions = arm64_hookable_instructions;
     };
 

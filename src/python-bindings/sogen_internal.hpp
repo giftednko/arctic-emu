@@ -15,6 +15,7 @@ namespace sogen::py
     {
         nb::object key_obj = nb::cast(std::forward<Key>(key));
         nb::object value_obj = nb::cast(std::forward<Value>(value));
+
         if (PyObject_SetItem(dict.ptr(), key_obj.ptr(), value_obj.ptr()) < 0)
         {
             throw nb::python_error();
@@ -28,6 +29,7 @@ namespace sogen::py
         {
             sogen::guest_machine* emu{};
             emulator_hook* hook{};
+
             std::function<void()> remover{};
 
             hook_state() = default;
@@ -178,26 +180,32 @@ namespace sogen::py
         nb::object module_unload_cb = nb::none();
         nb::object stdout_cb = nb::none();
         nb::object syscall_cb = nb::none();
+
         nb::object external_handle_cb = nb::none();
         nb::object external_device_control_cb = nb::none();
         nb::object external_file_query_cb = nb::none();
         nb::object external_section_cb = nb::none();
+
         nb::object generic_access_cb = nb::none();
         nb::object generic_activity_cb = nb::none();
         nb::object suspicious_activity_cb = nb::none();
         nb::object socket_activity_cb = nb::none();
         nb::object exception_cb = nb::none();
         nb::object instruction_cb = nb::none();
+
         nb::object memory_protect_cb = nb::none();
         nb::object memory_allocate_cb = nb::none();
         nb::object memory_violate_cb = nb::none();
+
         nb::object rdtsc_cb = nb::none();
         nb::object rdtscp_cb = nb::none();
         nb::object ioctrl_cb = nb::none();
         nb::object debug_string_cb = nb::none();
+
         nb::object thread_create_cb = nb::none();
         nb::object thread_terminate_request_cb = nb::none();
         nb::object thread_terminated_cb = nb::none();
+
         nb::object process_exit_request_cb = nb::none();
         nb::object process_terminate_request_cb = nb::none();
         nb::object thread_set_name_cb = nb::none();
@@ -225,7 +233,11 @@ namespace sogen::py
         std::shared_ptr<callback_registry> callbacks{};
         nb::object owner = nb::none();
 
-        sogen_process_context(windows_emulator& win_emu, std::shared_ptr<callback_registry> callback_registry, nb::object owner);
+        sogen_process_context(
+            windows_emulator& win_emu,
+            std::shared_ptr<callback_registry> callback_registry,
+            nb::object owner
+        );
 
         bool is_wow64_process() const;
         std::optional<NTSTATUS> exit_status() const;
@@ -248,6 +260,7 @@ namespace sogen::py
         sogen_windows_emulator(const sogen_windows_emulator&) = delete;
         sogen_windows_emulator& operator=(const sogen_windows_emulator&) = delete;
         sogen_windows_emulator(sogen_windows_emulator&&) noexcept;
+
         sogen_windows_emulator& operator=(sogen_windows_emulator&&) noexcept;
 
         windows_emulator& native() const;
@@ -295,19 +308,25 @@ namespace sogen::py
         nb::object syscall_cb = nb::none();
         nb::object memory_violate_cb = nb::none();
         nb::object signal_cb = nb::none();
+
         nb::object memory_allocate_cb = nb::none();
         nb::object memory_protect_cb = nb::none();
         nb::object memory_release_cb = nb::none();
+
         nb::object module_load_cb = nb::none();
+
         nb::object thread_create_cb = nb::none();
         nb::object thread_terminated_cb = nb::none();
         nb::object thread_switch_cb = nb::none();
+
         uint64_t memory_violate_observer_id{};
         uint64_t memory_allocate_observer_id{};
         uint64_t memory_protect_observer_id{};
         uint64_t memory_release_observer_id{};
+
         utils::callback_id_type module_load_observer_id{};
         utils::callback_id_type signal_observer_id{};
+
         utils::callback_id_type thread_create_observer_id{};
         utils::callback_id_type thread_terminated_observer_id{};
         utils::callback_id_type thread_switch_observer_id{};
@@ -424,7 +443,14 @@ namespace sogen::py
       private:
         nb::list resolve_params(const linux_symbol_hook_entry& entry) const;
         void return_from_symbol(const linux_symbol_call_info& call) const;
-        void invoke_hook(const std::string& key, linux_mapped_module& module, const linux_exported_symbol& symbol, uint64_t return_address);
+
+        void invoke_hook(
+            const std::string& key,
+            linux_mapped_module& module,
+            const linux_exported_symbol& symbol,
+            uint64_t return_address
+        );
+
         void add_entry_for_module(const std::string& key, linux_symbol_hook_entry& entry, linux_mapped_module& module);
         void refresh_index();
     };
@@ -492,6 +518,7 @@ namespace sogen::py
         std::shared_ptr<linux_debug_facade> debug{};
         std::vector<std::byte> snapshot_{};
         std::map<const void*, nb::object> view_cache{};
+
         explicit sogen_linux_emulator(std::unique_ptr<linux_emulator> emulator);
 
         ~sogen_linux_emulator();
@@ -499,6 +526,7 @@ namespace sogen::py
         sogen_linux_emulator(const sogen_linux_emulator&) = delete;
         sogen_linux_emulator& operator=(const sogen_linux_emulator&) = delete;
         sogen_linux_emulator(sogen_linux_emulator&&) noexcept;
+
         sogen_linux_emulator& operator=(sogen_linux_emulator&&) noexcept;
 
         linux_emulator& native() const;
@@ -538,17 +566,22 @@ namespace sogen::py
     {
         auto& emulator = nb::cast<sogen_linux_emulator&>(owner);
         const auto* key = static_cast<const void*>(&value);
+
         if (const auto it = emulator.view_cache.find(key); it != emulator.view_cache.end())
         {
             auto cached = it->second();
+
             if (!cached.is_none())
             {
                 return cached;
             }
         }
+
         std::erase_if(emulator.view_cache, [](const auto& entry) { return entry.second().is_none(); });
+
         auto result = nb::cast(owned_view<T>{.value = &value, .owner = owner});
         emulator.view_cache.insert_or_assign(key, nb::weakref(result));
+
         return result;
     }
 

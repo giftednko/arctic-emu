@@ -1,4 +1,5 @@
 #pragma once
+
 #include "emulator_utils.hpp"
 #include "handles.hpp"
 
@@ -36,12 +37,14 @@ namespace sogen
             display_info_addr_ = this->allocate_memory(display_info_size, memory_permission::read);
 
             const emulator_object<USER_SERVERINFO> srv_obj(*memory_, server_info_addr_);
+
             srv_obj.access([&](USER_SERVERINFO& srv) {
                 srv.cHandleEntries = MAX_HANDLES - 1; //
                 srv.defaultFontHeightScale = -11;
                 srv.defaultFontWidthScale = 0;
                 srv.dpi96DialogBaseUnitWidth = 8;
                 srv.dpi96DialogBaseUnitHeight = 16;
+
                 // Nonzero, so a thread's still empty CLIENTINFO key caches never pass for current.
                 srv.keyStateGeneration = 1;
                 srv.asyncKeyStateGeneration = 1;
@@ -73,11 +76,15 @@ namespace sogen
 
                 // user32 reads the DPI-scaled metrics from a cache indexed by slot rather than by metric
                 // (GetDpiDepSysMetCacheMetricSlot); the first 30 slots hold the values for the system DPI.
-                constexpr std::array<std::pair<size_t, size_t>, 30> dpi_dependent_metric_slots{{
-                    {2, 0},   {3, 1},   {4, 2},   {9, 3},   {10, 4},  {11, 5},  {12, 6},  {13, 7},  {14, 8},  {15, 9},
-                    {20, 10}, {21, 11}, {30, 12}, {31, 13}, {32, 14}, {33, 15}, {34, 16}, {35, 17}, {38, 18}, {39, 19},
-                    {49, 20}, {50, 21}, {51, 22}, {52, 23}, {53, 24}, {54, 25}, {55, 26}, {71, 27}, {72, 28}, {92, 29},
-                }};
+                constexpr std::array<std::pair<size_t, size_t>, 30> dpi_dependent_metric_slots{
+                    {
+                        {2, 0},   {3, 1},   {4, 2},   {9, 3},   {10, 4},  {11, 5},  {12, 6},  {13, 7},
+                        {14, 8},  {15, 9},  {20, 10}, {21, 11}, {30, 12}, {31, 13}, {32, 14}, {33, 15},
+                        {34, 16}, {35, 17}, {38, 18}, {39, 19}, {49, 20}, {50, 21}, {51, 22}, {52, 23},
+                        {53, 24}, {54, 25}, {55, 26}, {71, 27}, {72, 28}, {92, 29},
+                    },
+                };
+
                 for (const auto& [metric, slot] : dpi_dependent_metric_slots)
                 {
                     srv.dpiDependentSystemMetrics[slot] = srv.systemMetrics[metric];
@@ -87,14 +94,19 @@ namespace sogen
             const auto handle_table_size = static_cast<size_t>(page_align_up(sizeof(USER_HANDLEENTRY) * MAX_HANDLES));
             handle_table_addr_ = this->allocate_memory(handle_table_size, memory_permission::read);
 
-            const auto wnd_message_bits_size = static_cast<size_t>(page_align_up(get_wnd_message_bits_allocation_size()));
+            const auto wnd_message_bits_size = static_cast<size_t>(
+                page_align_up(get_wnd_message_bits_allocation_size())
+            );
+
             wnd_message_bits_addr_ = this->allocate_memory(wnd_message_bits_size, memory_permission::read);
             wnd_message_bits_addrs_.fill(0);
 
             uint64_t wnd_message_bits_cursor = wnd_message_bits_addr_;
+
             for (size_t i = 0; i < WND_MESSAGE_BITS.size(); ++i)
             {
                 const auto byte_size = get_wnd_message_bits_byte_size(WND_MESSAGE_BITS.at(i).max_msgs);
+
                 if (byte_size == 0)
                 {
                     continue;
@@ -153,13 +165,15 @@ namespace sogen
             const emulator_object<T> alloc_obj(*memory_, alloc_ptr);
 
             const emulator_object<USER_HANDLEENTRY> handle_table_obj(*memory_, handle_table_addr_);
+
             handle_table_obj.access(
                 [&](USER_HANDLEENTRY& entry) {
                     entry.pHead = alloc_ptr;
                     entry.bType = get_native_type(type);
                     entry.wUniq = static_cast<uint16_t>(type << 7);
                 },
-                handle_index_to_ahe_slot(index));
+                handle_index_to_ahe_slot(index)
+            );
 
             used_indices_.at(index) = true;
 
@@ -172,7 +186,10 @@ namespace sogen
         void set_owner(const uint32_t index, const uint64_t owner)
         {
             const emulator_object<USER_HANDLEENTRY> handle_table_obj(*memory_, handle_table_addr_);
-            handle_table_obj.access([&](USER_HANDLEENTRY& entry) { entry.pOwner = owner; }, handle_index_to_ahe_slot(index));
+
+            handle_table_obj.access(
+                [&](USER_HANDLEENTRY& entry) { entry.pOwner = owner; }, handle_index_to_ahe_slot(index)
+            );
         }
 
         void free_index(uint32_t index)
@@ -185,12 +202,14 @@ namespace sogen
             used_indices_.at(index) = false;
 
             const emulator_object<USER_HANDLEENTRY> handle_table_obj(*memory_, handle_table_addr_);
+
             handle_table_obj.access(
                 [&](USER_HANDLEENTRY& entry) {
                     memory_->release_memory(entry.pHead, 0);
                     entry = {};
                 },
-                handle_index_to_ahe_slot(index));
+                handle_index_to_ahe_slot(index)
+            );
         }
 
         void serialize(utils::buffer_serializer& buffer) const
@@ -226,64 +245,96 @@ namespace sogen
             std::array<uint32_t, WND_MESSAGE_BITS_MAX_INTS> bits;
         };
 
-        static constexpr std::array<wnd_message_bits_definition, WND_MESSAGE_BITS_COUNT> WND_MESSAGE_BITS = {{
-            {.max_msgs = 0x0318u,
-             .bits = {0x00109580u, 0x00030000u, 0x00010000u, 0x00010000u, 0x00000096u, 0x00000000u, 0x00000000u, 0x00FF0000u, 0x00000027u,
-                      0x00000100u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x0020000Fu, 0x00000000u,
-                      0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x01000000u}},
-            {.max_msgs = 0x0318u,
-             .bits = {0x0210FDA2u, 0x02033800u, 0x00080000u, 0x30010000u, 0x00000086u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00020015u,
-                      0x01FC0100u, 0xFFFFFFFFu, 0x00000093u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x0020440Fu, 0x00000000u,
-                      0x00000000u, 0x00000000u, 0x00000000u, 0x00000008u, 0x00000000u, 0x00000000u, 0x0180000Fu}},
-            {.max_msgs = 0x0318u,
-             .bits = {0x00108DA2u, 0x00030000u, 0x00000080u, 0x30010000u, 0x00000086u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00380005u,
-                      0x00000000u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0x0004FFFFu, 0x00000000u, 0x00000000u, 0x0020448Fu, 0x0008EC00u,
-                      0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x01000000u}},
-            {.max_msgs = 0x0402u,
-             .bits = {0x031100C0u, 0x0282C100u, 0x00210000u, 0x00010000u, 0x00000004u, 0x00000002u, 0x00000000u, 0x00000000u, 0x00050010u,
-                      0x01FC0000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00020002u, 0x00000000u,
-                      0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
-                      0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000007u}},
-            {.max_msgs = 0x0318u,
-             .bits = {0x0010FDA2u, 0x00030000u, 0x00020000u, 0x38010000u, 0x00000086u, 0x3FFF0000u, 0x03FFFBF6u, 0x00000000u, 0x0130E057u,
-                      0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x002044BFu, 0x00000000u,
-                      0x00000000u, 0x00000000u, 0x00000176u, 0x00000000u, 0x00000000u, 0x00000000u, 0x0100001Fu}},
-            {.max_msgs = 0x0318u,
-             .bits = {0x00108DA2u, 0x00030000u, 0x00000080u, 0x30010000u, 0x00000086u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00380005u,
-                      0x00000000u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0x0004FFFFu, 0x00000000u, 0x00000000u, 0x0020448Fu, 0x0008EC00u,
-                      0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x01000000u}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0318u,
-             .bits = {0x0010B406u, 0x00030000u, 0x00010000u, 0x00010000u, 0x00000096u, 0x0000000Au, 0x00000000u, 0x00000000u, 0x00080000u,
-                      0x00000100u, 0x00000000u, 0x000F0000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x0000000Au, 0x00000000u,
-                      0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x01000000u}},
-            {.max_msgs = 0x0288u, .bits = {0x00108006u, 0x00000000u, 0x00000400u, 0x00010000u, 0x00000004u, 0x00000000u, 0x00000000u,
-                                           0x00000000u, 0x0000E000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
-                                           0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x000001AEu}},
-            {.max_msgs = 0x0082u, .bits = {0x00000006u, 0x00000000u, 0x00000000u, 0x00010000u, 0x00000004u}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x0000u, .bits = {}},
-            {.max_msgs = 0x033Fu,
-             .bits = {0x80119800u, 0x082C08C1u, 0x00032000u, 0x88000000u, 0x0000016Bu, 0x0000C03Fu, 0x00000000u, 0x00000000u, 0x00040062u,
-                      0x00000100u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000800u,
-                      0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x08880000u, 0x80000000u}},
-            {.max_msgs = 0x0349u,
-             .bits = {0x030A6040u, 0x0080C002u, 0x042800C0u, 0x00000000u, 0x00001810u, 0x00001000u, 0x00000000u, 0x00000000u, 0x0600E211u,
-                      0x01FC0280u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x03005420u, 0x18000400u,
-                      0x000EFEEFu, 0x00040000u, 0x000300FEu, 0x00000000u, 0x00002000u, 0x00000040u, 0x02000000u, 0x00000000u, 0x00000200u}},
-        }};
+        static constexpr std::array<wnd_message_bits_definition, WND_MESSAGE_BITS_COUNT> WND_MESSAGE_BITS = {
+            {
+                {
+                    .max_msgs = 0x0318u,
+                    .bits = {0x00109580u, 0x00030000u, 0x00010000u, 0x00010000u, 0x00000096u, 0x00000000u, 0x00000000u,
+                             0x00FF0000u, 0x00000027u, 0x00000100u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x0020000Fu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x00000000u, 0x01000000u},
+                },
+                {
+                    .max_msgs = 0x0318u,
+                    .bits = {0x0210FDA2u, 0x02033800u, 0x00080000u, 0x30010000u, 0x00000086u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00020015u, 0x01FC0100u, 0xFFFFFFFFu, 0x00000093u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x0020440Fu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000008u, 0x00000000u, 0x00000000u, 0x0180000Fu},
+                },
+                {
+                    .max_msgs = 0x0318u,
+                    .bits = {0x00108DA2u, 0x00030000u, 0x00000080u, 0x30010000u, 0x00000086u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00380005u, 0x00000000u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0x0004FFFFu,
+                             0x00000000u, 0x00000000u, 0x0020448Fu, 0x0008EC00u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x00000000u, 0x01000000u},
+                },
+                {
+                    .max_msgs = 0x0402u,
+                    .bits = {0x031100C0u, 0x0282C100u, 0x00210000u, 0x00010000u, 0x00000004u, 0x00000002u, 0x00000000u,
+                             0x00000000u, 0x00050010u, 0x01FC0000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x00020002u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000007u},
+                },
+                {
+                    .max_msgs = 0x0318u,
+                    .bits = {0x0010FDA2u, 0x00030000u, 0x00020000u, 0x38010000u, 0x00000086u, 0x3FFF0000u, 0x03FFFBF6u,
+                             0x00000000u, 0x0130E057u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x002044BFu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000176u,
+                             0x00000000u, 0x00000000u, 0x00000000u, 0x0100001Fu},
+                },
+                {
+                    .max_msgs = 0x0318u,
+                    .bits = {0x00108DA2u, 0x00030000u, 0x00000080u, 0x30010000u, 0x00000086u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00380005u, 0x00000000u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0x0004FFFFu,
+                             0x00000000u, 0x00000000u, 0x0020448Fu, 0x0008EC00u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x00000000u, 0x01000000u},
+                },
+                {.max_msgs = 0x0000u, .bits = {}},
+                {
+                    .max_msgs = 0x0318u,
+                    .bits = {0x0010B406u, 0x00030000u, 0x00010000u, 0x00010000u, 0x00000096u, 0x0000000Au, 0x00000000u,
+                             0x00000000u, 0x00080000u, 0x00000100u, 0x00000000u, 0x000F0000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x0000000Au, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x00000000u, 0x01000000u},
+                },
+                {
+                    .max_msgs = 0x0288u,
+                    .bits = {0x00108006u, 0x00000000u, 0x00000400u, 0x00010000u, 0x00000004u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x0000E000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x000001AEu},
+                },
+                {.max_msgs = 0x0082u, .bits = {0x00000006u, 0x00000000u, 0x00000000u, 0x00010000u, 0x00000004u}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {.max_msgs = 0x0000u, .bits = {}},
+                {
+                    .max_msgs = 0x033Fu,
+                    .bits = {0x80119800u, 0x082C08C1u, 0x00032000u, 0x88000000u, 0x0000016Bu, 0x0000C03Fu, 0x00000000u,
+                             0x00000000u, 0x00040062u, 0x00000100u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x00000000u, 0x00000800u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x00000000u, 0x08880000u, 0x80000000u},
+                },
+                {
+                    .max_msgs = 0x0349u,
+                    .bits = {0x030A6040u, 0x0080C002u, 0x042800C0u, 0x00000000u, 0x00001810u, 0x00001000u, 0x00000000u,
+                             0x00000000u, 0x0600E211u, 0x01FC0280u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+                             0x00000000u, 0x00000000u, 0x03005420u, 0x18000400u, 0x000EFEEFu, 0x00040000u, 0x000300FEu,
+                             0x00000000u, 0x00002000u, 0x00000040u, 0x02000000u, 0x00000000u, 0x00000200u},
+                },
+            },
+        };
 
         static size_t get_wnd_message_bits_byte_size(const uint32_t max_msgs)
         {
@@ -293,10 +344,14 @@ namespace sogen
         static size_t get_wnd_message_bits_allocation_size()
         {
             size_t size = 0;
+
             for (const auto& entry : WND_MESSAGE_BITS)
             {
-                size += static_cast<size_t>(align_up(get_wnd_message_bits_byte_size(entry.max_msgs), alignof(uint32_t)));
+                size += static_cast<size_t>(
+                    align_up(get_wnd_message_bits_byte_size(entry.max_msgs), alignof(uint32_t))
+                );
             }
+
             return size;
         }
 
@@ -310,6 +365,7 @@ namespace sogen
             USER_WNDMSG message{};
             message.maxMsgs = WND_MESSAGE_BITS.at(index).max_msgs;
             message.abMsgs = wnd_message_bits_addrs_.at(index);
+
             return message;
         }
 
@@ -318,6 +374,7 @@ namespace sogen
             for (uint32_t attempts = 0; attempts < MAX_HANDLE_INDICES - 1; ++attempts)
             {
                 const auto index = next_free_index_;
+
                 next_free_index_ = next_free_index_ + 1 < MAX_HANDLE_INDICES ? next_free_index_ + 1 : 1;
 
                 if (!used_indices_.at(index))
@@ -325,6 +382,7 @@ namespace sogen
                     return index;
                 }
             }
+
             throw std::runtime_error("No more user handles available");
         }
 
@@ -349,8 +407,11 @@ namespace sogen
 
         uint64_t allocate_memory(const size_t size, const nt_memory_permission permissions)
         {
-            const auto allocation_base = this->is_wow64_process_ ? DEFAULT_ALLOCATION_ADDRESS_32BIT : DEFAULT_ALLOCATION_ADDRESS_64BIT;
+            const auto allocation_base = this->is_wow64_process_ ? DEFAULT_ALLOCATION_ADDRESS_32BIT
+                                                                 : DEFAULT_ALLOCATION_ADDRESS_64BIT;
+
             const auto base = memory_->find_free_allocation_base(size, allocation_base);
+
             return memory_->allocate_memory(size, permissions, false, base);
         }
 
@@ -371,6 +432,7 @@ namespace sogen
     {
       public:
         using index_type = uint32_t;
+
         using value_map = std::map<index_type, T>;
         using iterator = value_map::iterator;
 
@@ -393,6 +455,7 @@ namespace sogen
 
             const auto index = static_cast<uint32_t>(h.value.id);
             const auto it = this->store_.emplace(index, std::move(new_obj)).first;
+
             return {h, it->second};
         }
 
@@ -416,20 +479,24 @@ namespace sogen
         T* get_by_index(const uint32_t index)
         {
             const auto it = this->store_.find(index);
+
             if (it == this->store_.end())
             {
                 return nullptr;
             }
+
             return &it->second;
         }
 
         const T* get_by_index(const uint32_t index) const
         {
             const auto it = this->store_.find(index);
+
             if (it == this->store_.end())
             {
                 return nullptr;
             }
+
             return &it->second;
         }
 
@@ -467,6 +534,7 @@ namespace sogen
         {
             handle hh{};
             hh.bits = h;
+
             return this->get(hh);
         }
 
@@ -474,6 +542,7 @@ namespace sogen
         {
             handle hh{};
             hh.bits = h;
+
             return this->get(hh);
         }
 
@@ -485,12 +554,14 @@ namespace sogen
         std::optional<handle> duplicate(const handle h) override
         {
             auto* entry = this->get(h);
+
             if (!entry)
             {
                 return std::nullopt;
             }
 
             ++entry->ref_count;
+
             return h;
         }
 
@@ -515,6 +586,7 @@ namespace sogen
             }
 
             auto new_iter = this->store_.erase(entry);
+
             return {new_iter, true};
         }
 
@@ -561,12 +633,14 @@ namespace sogen
         {
             handle hh{};
             hh.bits = h;
+
             return this->erase(hh);
         }
 
         bool erase(const T& value)
         {
             const auto entry = this->find(value);
+
             if (entry == this->store_.end())
             {
                 return false;
@@ -578,6 +652,7 @@ namespace sogen
         value_map::iterator find(const T& value)
         {
             auto i = this->store_.begin();
+
             for (; i != this->store_.end(); ++i)
             {
                 if (&i->second == &value)
@@ -585,12 +660,14 @@ namespace sogen
                     break;
                 }
             }
+
             return i;
         }
 
         value_map::const_iterator find(const T& value) const
         {
             auto i = this->store_.begin();
+
             for (; i != this->store_.end(); ++i)
             {
                 if (&i->second == &value)
@@ -598,16 +675,19 @@ namespace sogen
                     break;
                 }
             }
+
             return i;
         }
 
         handle find_handle(const T& value) const
         {
             const auto entry = this->find(value);
+
             if (entry == this->end())
             {
                 return {};
             }
+
             return this->make_handle(entry->first);
         }
 
@@ -617,6 +697,7 @@ namespace sogen
             {
                 return {};
             }
+
             return this->find_handle(*value);
         }
 
@@ -654,6 +735,7 @@ namespace sogen
 
       private:
         user_handle_table* table_;
+
         bool block_mutation_{false};
         value_map store_{};
     };

@@ -40,6 +40,7 @@ void main() {
         unreachable: unreachable,
         failsAfterStoring: failsAfterStoring,
       );
+
       return StoreConnection(
         signIn: signIn,
         catalog: const _NoCatalog(),
@@ -217,6 +218,7 @@ class _FakeSignIn extends ChangeNotifier implements StoreSignIn {
     if (_unreachable) {
       throw const StoreException('unreachable');
     }
+
     _identified = true;
     notifyListeners();
   }
@@ -232,9 +234,11 @@ class _FakeSignIn extends ChangeNotifier implements StoreSignIn {
     _identified = true;
     _secrets[_secretName] = _session!;
     notifyListeners();
+
     if (_failsAfterStoring) {
       throw const StoreException('lookup failed');
     }
+
     return true;
   }
 

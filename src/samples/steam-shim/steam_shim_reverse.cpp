@@ -32,11 +32,13 @@ namespace
         T get()
         {
             T v{};
+
             if (p + sizeof(T) <= end)
             {
                 std::memcpy(&v, p, sizeof(T));
                 p += sizeof(T);
             }
+
             return v;
         }
 
@@ -61,11 +63,14 @@ namespace
             {
                 ++p;
             }
+
             if (p >= end)
             {
                 return ""; // no terminator within the record
             }
+
             ++p;
+
             return s;
         }
     };
@@ -79,7 +84,9 @@ namespace sogen::steam_shim
         {
             return 0;
         }
+
         std::lock_guard lock{g_resp_mutex};
+
         // Reuse the token (and thus the single host proxy) for a response object we've seen before, so a
         // game that refreshes repeatedly with the same object doesn't accumulate host proxies.
         if (const auto it = g_obj_tokens.find(obj); it != g_obj_tokens.end())
@@ -87,9 +94,11 @@ namespace sogen::steam_shim
             g_responses[it->second] = {.obj = obj, .type = type};
             return it->second;
         }
+
         const uint64_t token = g_resp_next++;
         g_responses[token] = {.obj = obj, .type = type};
         g_obj_tokens[obj] = token;
+
         return token;
     }
 }
@@ -98,15 +107,19 @@ namespace sogen::steam_shim
 extern "C" void sogen_dispatch_reverse(uint64_t token, int32_t method, const void* data, uint32_t bytes)
 {
     response_entry e{};
+
     {
         std::lock_guard lock{g_resp_mutex};
         const auto it = g_responses.find(token);
+
         if (it == g_responses.end())
         {
             return;
         }
+
         e = it->second;
     }
+
     rd r{.p = static_cast<const unsigned char*>(data), .end = static_cast<const unsigned char*>(data) + bytes};
 
     switch (static_cast<sogen::steam_bridge::response_type>(e.type))
@@ -115,6 +128,7 @@ extern "C" void sogen_dispatch_reverse(uint64_t token, int32_t method, const voi
         auto* o = static_cast<ISteamMatchmakingServerListResponse*>(e.obj);
         auto* const h = reinterpret_cast<HServerListRequest>(r.get<uint64_t>());
         const int iServer = r.get<int32_t>();
+
         if (method == 0)
         {
             o->ServerResponded(h, iServer);
@@ -127,10 +141,13 @@ extern "C" void sogen_dispatch_reverse(uint64_t token, int32_t method, const voi
         {
             o->RefreshComplete(h, static_cast<EMatchMakingServerResponse>(iServer));
         }
+
         break;
     }
+
     case sogen::steam_bridge::response_type::matchmaking_ping: {
         auto* o = static_cast<ISteamMatchmakingPingResponse*>(e.obj);
+
         if (method == 0)
         {
             gameserveritem_t item{};
@@ -141,15 +158,19 @@ extern "C" void sogen_dispatch_reverse(uint64_t token, int32_t method, const voi
         {
             o->ServerFailedToRespond();
         }
+
         break;
     }
+
     case sogen::steam_bridge::response_type::matchmaking_players: {
         auto* o = static_cast<ISteamMatchmakingPlayersResponse*>(e.obj);
+
         if (method == 0)
         {
             const char* name = r.cstr();
             const int score = r.get<int32_t>();
             const auto t = r.get<float>();
+
             o->AddPlayerToList(name, score, t);
         }
         else if (method == 1)
@@ -160,14 +181,18 @@ extern "C" void sogen_dispatch_reverse(uint64_t token, int32_t method, const voi
         {
             o->PlayersRefreshComplete();
         }
+
         break;
     }
+
     case sogen::steam_bridge::response_type::matchmaking_rules: {
         auto* o = static_cast<ISteamMatchmakingRulesResponse*>(e.obj);
+
         if (method == 0)
         {
             const char* rule = r.cstr();
             const char* value = r.cstr();
+
             o->RulesResponded(rule, value);
         }
         else if (method == 1)
@@ -178,8 +203,10 @@ extern "C" void sogen_dispatch_reverse(uint64_t token, int32_t method, const voi
         {
             o->RulesRefreshComplete();
         }
+
         break;
     }
+
     default:
         break;
     }

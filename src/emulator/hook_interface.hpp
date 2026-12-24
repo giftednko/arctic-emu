@@ -49,25 +49,36 @@ namespace sogen
     // argument. Callbacks always run on the host thread driving that CPU.
     using edge_generation_hook_callback =
         std::function<void(cpu_interface& cpu, const basic_block& current_block, const basic_block& previous_block)>;
+
     using basic_block_hook_callback = std::function<void(cpu_interface& cpu, const basic_block& block)>;
 
     using simple_instruction_hook_callback = std::function<instruction_hook_continuation()>;
     using instruction_hook_callback = std::function<instruction_hook_continuation(cpu_interface& cpu, uint64_t data)>;
+
     // On x86, a backend that can tell sets software_interrupt_flag in the number when the interrupt comes from an
     // INT n instruction and not from a processor exception. The vector is the low byte.
     constexpr int software_interrupt_flag = 0x100;
     constexpr int interrupt_vector_mask = 0xFF;
+
     // The error code of a processor exception is in the bits from interrupt_error_shift up, where the backend
     // provides it. A divide error whose divisor is not zero has divide_overflow_error.
     constexpr int interrupt_error_shift = 16;
     constexpr int divide_overflow_error = 1;
+
     using interrupt_hook_callback = std::function<void(cpu_interface& cpu, int interrupt)>;
 
-    using memory_access_hook_callback = std::function<void(cpu_interface& cpu, uint64_t address, const void* data, size_t size)>;
+    using memory_access_hook_callback =
+        std::function<void(cpu_interface& cpu, uint64_t address, const void* data, size_t size)>;
+
     using memory_execution_hook_callback = std::function<void(cpu_interface& cpu, uint64_t address)>;
 
     using memory_violation_hook_callback = std::function<memory_violation_continuation(
-        cpu_interface& cpu, uint64_t address, size_t size, memory_operation operation, memory_violation_type type)>;
+        cpu_interface& cpu,
+        uint64_t address,
+        size_t size,
+        memory_operation operation,
+        memory_violation_type type
+    )>;
 
     class EMULATOR_INTERFACE hook_interface
     {
@@ -95,9 +106,24 @@ namespace sogen
 
         virtual emulator_hook* hook_memory_execution(memory_execution_hook_callback callback) = 0;
         virtual emulator_hook* hook_memory_execution(uint64_t address, memory_execution_hook_callback callback) = 0;
-        virtual emulator_hook* hook_memory_range_execution(uint64_t address, uint64_t size, memory_execution_hook_callback callback) = 0;
-        virtual emulator_hook* hook_memory_read(uint64_t address, uint64_t size, memory_access_hook_callback callback) = 0;
-        virtual emulator_hook* hook_memory_write(uint64_t address, uint64_t size, memory_access_hook_callback callback) = 0;
+
+        virtual emulator_hook* hook_memory_range_execution(
+            uint64_t address,
+            uint64_t size,
+            memory_execution_hook_callback callback
+        ) = 0;
+
+        virtual emulator_hook* hook_memory_read(
+            uint64_t address,
+            uint64_t size,
+            memory_access_hook_callback callback
+        ) = 0;
+
+        virtual emulator_hook* hook_memory_write(
+            uint64_t address,
+            uint64_t size,
+            memory_access_hook_callback callback
+        ) = 0;
 
         virtual emulator_hook* hook_instruction(int instruction_type, instruction_hook_callback callback) = 0;
 

@@ -84,6 +84,7 @@ class _GamePageState extends State<GamePage> {
     _session.addListener(_onSessionChanged);
     widget.ads.preloadInterstitial();
     _applyPerformanceSettings(_settings, previous: null);
+
     if (widget.session == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _begin());
     } else {
@@ -94,6 +95,7 @@ class _GamePageState extends State<GamePage> {
   Future<void> _begin() async {
     final saved = await savedStateFile(widget.game);
     var resume = false;
+
     if (saved.existsSync() && mounted) {
       final choice = await showDialog<bool>(
         context: context,
@@ -107,20 +109,24 @@ class _GamePageState extends State<GamePage> {
           ],
         ),
       );
+
       if (choice == null) {
         if (mounted) {
           Navigator.of(context).pop();
         }
+
         return;
       }
 
       resume = choice;
+
       if (!resume) {
         await saved.delete();
       }
     }
 
     final steamOwnershipTicket = await _steamOwnershipTicket();
+
     if (!mounted) {
       return;
     }
@@ -132,6 +138,7 @@ class _GamePageState extends State<GamePage> {
       steamOwnershipTicket: steamOwnershipTicket,
       resumeFile: resume ? saved.path : null,
     );
+
     if (!started && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Another game is still running')));
     }
@@ -139,6 +146,7 @@ class _GamePageState extends State<GamePage> {
 
   Future<void> _suspend() async {
     _finishing = true;
+
     try {
       await _flushSettings();
       final saved = await savedStateFile(widget.game);
@@ -148,6 +156,7 @@ class _GamePageState extends State<GamePage> {
       _finishing = false;
       rethrow;
     }
+
     if (mounted && !_leaving) {
       _leaving = true;
       _suspending = true;
@@ -160,9 +169,11 @@ class _GamePageState extends State<GamePage> {
     if (settings.frameLimit != previous?.frameLimit) {
       _session.setFrameLimit(settings.frameLimit);
     }
+
     if (settings.performanceOverlay != previous?.performanceOverlay) {
       _session.setStatsInterval(settings.performanceOverlay ? const Duration(seconds: 1) : Duration.zero);
     }
+
     if (settings.sustainedPerformance != previous?.sustainedPerformance) {
       _performance.invokeMethod('sustained', {'enabled': settings.sustainedPerformance});
     }
@@ -173,6 +184,7 @@ class _GamePageState extends State<GamePage> {
     _applyPerformanceSettings(settings, previous: _settings);
     setState(() => _settings = settings);
     _settingsSave?.cancel();
+
     _settingsSave = Timer(
       const Duration(milliseconds: 500),
       () => _settingsWrite = widget.onSettingsChanged(_settings),
@@ -184,6 +196,7 @@ class _GamePageState extends State<GamePage> {
       _settingsSave!.cancel();
       _settingsWrite = widget.onSettingsChanged(_settings);
     }
+
     await _settingsWrite;
   }
 
@@ -201,9 +214,11 @@ class _GamePageState extends State<GamePage> {
   Future<Uint8List?> _steamOwnershipTicket() async {
     final fetch = widget.steamOwnershipTicket;
     final appId = widget.game.steamAppId;
+
     if (fetch == null || appId == 0 || widget.steamId == 0) {
       return null;
     }
+
     try {
       return await fetch(appId).timeout(const Duration(seconds: 10));
     } on Exception catch (e) {
@@ -218,13 +233,16 @@ class _GamePageState extends State<GamePage> {
     _performance.invokeMethod('sustained', {'enabled': false});
     _session.setInputWindow(null);
     _session.removeListener(_onSessionChanged);
+
     if (!_suspending) {
       if (_session.state case SessionState.starting || SessionState.running) {
         _session.stop();
       }
+
       widget.ads.showAfterGame(_session);
       _session.dispose();
     }
+
     _keyboard.dispose();
     _keyboardFocus.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -234,15 +252,18 @@ class _GamePageState extends State<GamePage> {
 
   void _onSessionChanged() {
     final primary = _session.state == SessionState.running ? _session.primaryWindow : null;
+
     if (primary?.handle != _inputWindow?.handle) {
       _inputWindow = primary;
       _session.setInputWindow(primary);
     }
 
     final saveError = _session.saveError;
+
     if (saveError != null && saveError != _shownSaveError) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Suspending failed: $saveError')));
     }
+
     _shownSaveError = saveError;
     setState(() {});
 
@@ -261,11 +282,13 @@ class _GamePageState extends State<GamePage> {
     }
 
     final route = ModalRoute.of(context);
+
     if (route == null) {
       return;
     }
 
     _leaving = true;
+
     Navigator.of(context)
       ..popUntil((candidate) => identical(candidate, route))
       ..pop();
@@ -273,6 +296,7 @@ class _GamePageState extends State<GamePage> {
 
   void _onKeyboardChanged(String value) {
     final window = _inputWindow;
+
     if (window != null) {
       if (value.length < _keyboardSentinel.length) {
         _session.key(window, _keyCodeDelete, down: true);
@@ -290,10 +314,12 @@ class _GamePageState extends State<GamePage> {
 
   void _onKeyboardSubmitted(String _) {
     final window = _inputWindow;
+
     if (window != null) {
       _session.key(window, _keyCodeEnter, down: true);
       _session.key(window, _keyCodeEnter, down: false);
     }
+
     _keyboardFocus.requestFocus();
   }
 
@@ -325,6 +351,7 @@ class _GamePageState extends State<GamePage> {
 
     if (stop == true) {
       _finishing = true;
+
       try {
         await _session.stop();
       } catch (_) {
@@ -397,6 +424,7 @@ class _GamePageState extends State<GamePage> {
 
   List<Widget> _overlay(SessionActions actions, {bool withSettings = false}) {
     final running = _session.state == SessionState.running;
+
     if (_editingLayout) {
       return const [];
     }

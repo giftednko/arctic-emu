@@ -23,6 +23,7 @@ namespace sogen
         {
             std::array<char, 32> buffer{};
             snprintf(buffer.data(), buffer.size(), "0x%" PRIx64, value);
+
             return buffer.data();
         }
 
@@ -38,24 +39,31 @@ namespace sogen
                 case '\\':
                     escaped += "\\\\";
                     break;
+
                 case '"':
                     escaped += "\\\"";
                     break;
+
                 case '\b':
                     escaped += "\\b";
                     break;
+
                 case '\f':
                     escaped += "\\f";
                     break;
+
                 case '\n':
                     escaped += "\\n";
                     break;
+
                 case '\r':
                     escaped += "\\r";
                     break;
+
                 case '\t':
                     escaped += "\\t";
                     break;
+
                 default:
                     if (static_cast<unsigned char>(ch) < 0x20)
                     {
@@ -67,6 +75,7 @@ namespace sogen
                     {
                         escaped.push_back(ch);
                     }
+
                     break;
                 }
             }
@@ -91,6 +100,7 @@ namespace sogen
             void field(std::string_view key, std::string_view value)
             {
                 this->key(key);
+
                 this->output_ += '"';
                 this->output_ += escape_json(value);
                 this->output_ += '"';
@@ -149,7 +159,9 @@ namespace sogen
             {
                 this->key(key);
                 this->output_ += '[';
+
                 bool first = true;
+
                 callback([&](const auto& writer) {
                     if (!first)
                     {
@@ -159,6 +171,7 @@ namespace sogen
                     first = false;
                     writer(this->output_);
                 });
+
                 this->output_ += ']';
             }
 
@@ -174,6 +187,7 @@ namespace sogen
                 }
 
                 this->first_ = false;
+
                 this->output_ += '"';
                 this->output_ += escape_json(key);
                 this->output_ += "\":";
@@ -219,13 +233,16 @@ namespace sogen
 
                 {
                     json_object_builder object{line};
-                    std::visit(make_overloaded([&](const auto& e) {
-                                   if constexpr (!std::is_same_v<std::decay_t<decltype(e)>, symbols::symbol_event>)
-                                   {
-                                       write_record(object, e);
-                                   }
-                               }),
-                               event);
+
+                    std::visit(
+                        make_overloaded([&](const auto& e) {
+                            if constexpr (!std::is_same_v<std::decay_t<decltype(e)>, symbols::symbol_event>)
+                            {
+                                write_record(object, e);
+                            }
+                        }),
+                        event
+                    );
                 }
 
                 this->file_ << line << '\n';
@@ -332,6 +349,7 @@ namespace sogen
             {
                 object.field("backend", event.backend_name);
                 object.field("mode", event.mode);
+
                 if (!event.application.empty())
                 {
                     object.field("app", event.application);
@@ -352,6 +370,7 @@ namespace sogen
             static void write_fields(json_object_builder& object, const run_finished_event& event)
             {
                 object.field("success", event.success);
+
                 if (event.exit_status.has_value())
                 {
                     object.field("exit", *event.exit_status);
@@ -391,6 +410,7 @@ namespace sogen
             static void write_fields(json_object_builder& object, const suspicious_activity_event& event)
             {
                 object.field("details", event.details);
+
                 if (!event.decoded_instruction.empty())
                 {
                     object.field("inst", event.decoded_instruction);
@@ -453,6 +473,7 @@ namespace sogen
                 object.field("createdTid", event.created_thread_id);
                 object.hex_field("start", event.start_address);
                 object.hex_field("arg", event.argument);
+
                 object.array_field("flags", [&](const auto& emit) {
                     for (const auto& flag : event.flags)
                     {
@@ -515,6 +536,7 @@ namespace sogen
                 object.field("typeName", event.type_name);
                 object.hex_field("offset", event.offset);
                 object.hex_field("size", event.size);
+
                 if (event.member_name.has_value())
                 {
                     object.field("member", *event.member_name);
@@ -533,6 +555,7 @@ namespace sogen
                 object.field("callCount", event.call_count);
                 object.field("fn", event.function_name);
                 object.field("interesting", event.interesting);
+
                 object.array_field("details", [&](const auto& emit) {
                     for (const auto& detail : event.details)
                     {
@@ -636,6 +659,7 @@ namespace sogen
             {
                 object.field("eventLimit", event.event_limit);
                 object.field("siteLimit", event.site_limit);
+
                 object.array_field("ranges", [&](const auto& emit) {
                     for (const auto& range : event.ranges)
                     {
@@ -653,6 +677,7 @@ namespace sogen
                             range_object.field("untrackedReadEvents", range.untracked_read_events);
                             range_object.field("untrackedWriteEvents", range.untracked_write_events);
                             range_object.field("pagesCapped", range.pages_capped);
+
                             range_object.array_field("sites", [&](const auto& emit_site) {
                                 for (const auto& site : range.sites)
                                 {

@@ -8,9 +8,9 @@
 
 namespace sogen
 {
-    // The first serial port of a PC, a 16550A at its ports from 0x3F8 on and on line 4. A character takes the time on the
-    // line that the divisor and the format give it. What it sends leaves the machine through the line's other end on the
-    // host, where there is one, and what comes from there waits for as long as the receiver has no room.
+    // The first serial port of a PC, a 16550A at its ports from 0x3F8 on and on line 4. A character takes the time on
+    // the line that the divisor and the format give it. What it sends leaves the machine through the line's other end
+    // on the host, where there is one, and what comes from there waits for as long as the receiver has no room.
     class uefi_serial_port final : public uefi_legacy_device
     {
       public:
@@ -27,6 +27,7 @@ namespace sogen
 
         // A program that waits can still be woken by what the host sends: the port interrupts for it.
         bool can_wake() const;
+
         // The time a character takes on the line, in nanoseconds.
         uint64_t character_time() const;
 
@@ -58,32 +59,56 @@ namespace sogen
             bool fifos{};
             uint8_t trigger_level{1};
             bool overrun{};
+
             // The transmitter has become empty, and the interrupt for that was not taken notice of.
             bool transmitter_emptied{};
+
             // Characters have waited in the receiver for so long that the interrupt comes below the trigger level.
             bool timed_out{};
             uint8_t modem_lines{};
             uint8_t modem_changes{};
+
             // The character on its way out, and when it is out.
             std::optional<uint8_t> shifted{};
             uint64_t shifted_until{};
+
             // When the next character from the host can have arrived.
             uint64_t arrives_at{};
+
             // The transmitter holds the line, in loopback, and when it has done so for the length of a character.
             bool breaks{};
             std::optional<uint64_t> breaks_at{};
+
             // When the receiver was last given a character, or one was read from it.
             uint64_t receiver_used_at{};
             uint64_t looked_after{};
 
             friend auto fields_of(uefi::archive::is<state> auto& value)
             {
-                auto& [interrupt_enable, line_control, modem_control, scratch, divisor, fifos, trigger_level, overrun, transmitter_emptied,
-                       timed_out, modem_lines, modem_changes, shifted, shifted_until, arrives_at, breaks, breaks_at, receiver_used_at,
-                       looked_after] = value;
-                return std::tie(interrupt_enable, line_control, modem_control, scratch, divisor, fifos, trigger_level, overrun,
-                                transmitter_emptied, timed_out, modem_lines, modem_changes, shifted, shifted_until, arrives_at, breaks,
-                                breaks_at, receiver_used_at, looked_after);
+                auto& [interrupt_enable, line_control, modem_control, scratch, divisor, fifos, trigger_level, overrun, transmitter_emptied, timed_out, modem_lines, modem_changes, shifted, shifted_until, arrives_at, breaks, breaks_at, receiver_used_at, looked_after] =
+                    value;
+
+                return std::tie(
+                    interrupt_enable,
+                    line_control,
+                    modem_control,
+                    scratch,
+                    divisor,
+                    fifos,
+                    trigger_level,
+                    overrun,
+                    transmitter_emptied,
+                    timed_out,
+                    modem_lines,
+                    modem_changes,
+                    shifted,
+                    shifted_until,
+                    arrives_at,
+                    breaks,
+                    breaks_at,
+                    receiver_used_at,
+                    looked_after
+                );
             }
         };
 

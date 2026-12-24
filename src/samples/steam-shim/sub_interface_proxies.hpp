@@ -20,10 +20,12 @@ namespace sogen::steam_shim
             }
 
             void* proxy = make_proxy();
+
             if (proxy)
             {
                 this->proxies_.emplace(handle, proxy);
             }
+
             return proxy;
         }
 

@@ -10,8 +10,10 @@ namespace sogen::test
         {
             std::vector<std::byte> blob(size, fill);
             const auto total_size = static_cast<uint32_t>(size);
+
             std::memcpy(blob.data(), &activation_context_magic, sizeof(activation_context_magic));
             std::memcpy(blob.data() + 12, &total_size, sizeof(total_size));
+
             return blob;
         }
 
@@ -20,15 +22,20 @@ namespace sogen::test
           protected:
             void SetUp() override
             {
-                this->root = std::filesystem::temp_directory_path() /
-                             ("sogen-sdac-test-" + std::to_string(std::random_device{}()) + std::to_string(std::random_device{}()));
+                this->root = std::filesystem::temp_directory_path()
+                    / ("sogen-sdac-test-" + std::to_string(std::random_device{}())
+                       + std::to_string(std::random_device{}()));
+
                 std::filesystem::create_directories(this->root);
 
                 std::error_code ec{};
+
                 for (const auto* const directory : {"filesys", "registry"})
                 {
-                    std::filesystem::create_directory_symlink(std::filesystem::absolute(get_emulator_root() / directory),
-                                                              this->root / directory, ec);
+                    std::filesystem::create_directory_symlink(
+                        std::filesystem::absolute(get_emulator_root() / directory), this->root / directory, ec
+                    );
+
                     if (ec)
                     {
                         GTEST_SKIP() << "Cannot link the emulation root: " << ec.message();
@@ -45,8 +52,12 @@ namespace sogen::test
             void store(const std::string_view file_name, const std::vector<std::byte>& contents) const
             {
                 std::filesystem::create_directories(this->root / "sxs");
+
                 std::ofstream stream(this->root / "sxs" / file_name, std::ios::binary);
-                stream.write(reinterpret_cast<const char*>(contents.data()), static_cast<std::streamsize>(contents.size()));
+
+                stream.write(
+                    reinterpret_cast<const char*>(contents.data()), static_cast<std::streamsize>(contents.size())
+                );
             }
 
             std::unique_ptr<windows_emulator> start(const windows_path& application) const
@@ -55,12 +66,20 @@ namespace sogen::test
                 interfaces.ui = std::make_unique<null_ui_backend>();
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
+
                 emulator_settings settings{.disable_logging = true};
                 settings.emulation_root = this->root;
-                auto emu = std::make_unique<windows_emulator>(create_x86_64_emulator_from_environment(),
-                                                              application_settings{.application = application}, settings,
-                                                              emulator_callbacks{}, std::move(interfaces));
+
+                auto emu = std::make_unique<windows_emulator>(
+                    create_x86_64_emulator_from_environment(),
+                    application_settings{.application = application},
+                    settings,
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
+
                 emu->setup_process_if_necessary();
+
                 return emu;
             }
 
@@ -94,6 +113,7 @@ namespace sogen::test
         }
 
         const auto x86 = synthetic_blob(0x58, std::byte{0x86});
+
         this->store("system-default-amd64.bin", synthetic_blob(0x80, std::byte{0x64}));
         this->store("system-default-x86.bin", x86);
 

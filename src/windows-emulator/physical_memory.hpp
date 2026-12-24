@@ -16,11 +16,13 @@ namespace sogen::physical_memory
         uint64_t page_count;
     };
 
-    constexpr std::array<run, 3> runs{{
-        {.base_page = 0x1, .page_count = 0x9E},
-        {.base_page = 0x100, .page_count = 0x540BA},
-        {.base_page = 0x100000, .page_count = 0xB9C800},
-    }};
+    constexpr std::array<run, 3> runs{
+        {
+            {.base_page = 0x1, .page_count = 0x9E},
+            {.base_page = 0x100, .page_count = 0x540BA},
+            {.base_page = 0x100000, .page_count = 0xB9C800},
+        },
+    };
 
     constexpr uint64_t page_count = runs[0].page_count + runs[1].page_count + runs[2].page_count;
     constexpr uint64_t lowest_page = runs[0].base_page;
@@ -37,8 +39,10 @@ namespace sogen::physical_memory
             {
                 return range.base_page + index;
             }
+
             index -= range.page_count;
         }
+
         return 0;
     }
 
@@ -51,6 +55,7 @@ namespace sogen::physical_memory
                 return true;
             }
         }
+
         return false;
     }
 }

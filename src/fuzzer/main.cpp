@@ -32,6 +32,7 @@ namespace sogen
         void run_emulation(windows_emulator& win_emu)
         {
             bool has_exception = false;
+
             const auto _ = utils::finally([&] {
                 win_emu.callbacks.on_exception = {}; //
             });
@@ -55,6 +56,7 @@ namespace sogen
             {
                 win_emu.log.disable_output(false);
                 win_emu.log.error("Emulation failed at: 0x%" PRIx64 "\n", win_emu.x64_emu().read_instruction_pointer());
+
                 throw;
             }
 
@@ -64,6 +66,7 @@ namespace sogen
         void forward_emulator(windows_emulator& win_emu)
         {
             const auto target = win_emu.mod_manager.executable->find_export("vulnerable");
+
             win_emu.x64_emu().hook_memory_execution(target, [&](cpu_interface&, uint64_t) {
                 win_emu.x64_emu().stop(); //
             });
@@ -93,6 +96,7 @@ namespace sogen
                 emu.save_snapshot();
 
                 const auto return_address = emu.x64_emu().read_stack(0);
+
                 emu.x64_emu().hook_memory_execution(return_address, [&](cpu_interface&, const uint64_t) {
                     emu.x64_emu().stop(); //
                 });
@@ -105,8 +109,10 @@ namespace sogen
                 emu.restore_snapshot();
             }
 
-            fuzzer::execution_result execute(const std::span<const uint8_t> data,
-                                             const std::function<fuzzer::coverage_functor>& coverage_handler) override
+            fuzzer::execution_result execute(
+                const std::span<const uint8_t> data,
+                const std::function<fuzzer::coverage_functor>& coverage_handler
+            ) override
             {
                 // printf("Input size: %zd\n", data.size());
                 this->handler = &coverage_handler;
@@ -115,7 +121,10 @@ namespace sogen
                 restore_emulator();
 
                 const auto memory = emu.memory.allocate_memory(
-                    static_cast<size_t>(page_align_up(std::max(data.size(), static_cast<size_t>(1)))), memory_permission::read_write);
+                    static_cast<size_t>(page_align_up(std::max(data.size(), static_cast<size_t>(1)))),
+                    memory_permission::read_write
+                );
+
                 emu.x64_emu().write_memory(memory, data.data(), data.size());
 
                 emu.x64_emu().reg(x86_register::rcx, memory);

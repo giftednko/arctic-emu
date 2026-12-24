@@ -19,10 +19,12 @@ Future<Game> commitInstall({
   required Future<void> Function(Game game) add,
 }) async {
   final files = Directory(p.join(staging.path, 'files'));
+
   if (!installed.existsSync()) {
     for (final action in script) {
       action.applyTo(files);
     }
+
     await installed.parent.create(recursive: true);
     await files.rename(installed.path);
   }
@@ -30,6 +32,7 @@ Future<Game> commitInstall({
   File? icon;
   var entry = game;
   final stagedIcon = File(p.join(staging.path, 'icon.png'));
+
   if (stagedIcon.existsSync()) {
     await icons.create(recursive: true);
     icon = await stagedIcon.copy(p.join(icons.path, '${game.id}.png'));
@@ -42,12 +45,15 @@ Future<Game> commitInstall({
     if (icon != null && icon.existsSync()) {
       await icon.delete();
     }
+
     if (!files.existsSync()) {
       await installed.rename(files.path);
     }
+
     rethrow;
   }
 
   await staging.delete(recursive: true);
+
   return entry;
 }

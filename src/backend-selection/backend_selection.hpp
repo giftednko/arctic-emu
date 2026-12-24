@@ -21,7 +21,11 @@ namespace sogen
         umi,
     };
 
-    std::unique_ptr<x86_64_emulator> create_x86_64_emulator(backend_type backend = backend_type::unicorn, size_t vcpu_count = 1);
+    std::unique_ptr<x86_64_emulator> create_x86_64_emulator(
+        backend_type backend = backend_type::unicorn,
+        size_t vcpu_count = 1
+    );
+
     // The backend that plays a processor of its own, as the processor of one make or the other.
     std::unique_ptr<x86_64_emulator> create_x86_64_emulator(x86_processor processor);
     std::unique_ptr<arm64_emulator> create_arm64_emulator(backend_type backend, size_t vcpu_count = 1);
@@ -39,7 +43,11 @@ namespace sogen
     }
 
     // Without an explicit backend, x86-64 follows the environment selection and ARM64 the host default.
-    std::unique_ptr<guest_machine> create_emulator_for_machine(machine_type machine, std::optional<backend_type> backend = std::nullopt,
-                                                               size_t vcpu_count = 1);
+    std::unique_ptr<guest_machine> create_emulator_for_machine(
+        machine_type machine,
+        std::optional<backend_type> backend = std::nullopt,
+        size_t vcpu_count = 1
+    );
+
     std::unique_ptr<x86_64_emulator> create_x86_64_emulator_from_environment(size_t vcpu_count = 1);
 } // namespace sogen

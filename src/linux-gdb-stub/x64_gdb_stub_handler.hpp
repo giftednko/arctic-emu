@@ -1,4 +1,5 @@
 #pragma once
+
 #include <optional>
 #include <string>
 #include <utility>
@@ -37,8 +38,8 @@ namespace std
     {
         std::size_t operator()(const sogen::breakpoint_key& k) const noexcept
         {
-            return ((std::hash<uint64_t>()(k.addr) ^ (std::hash<size_t>()(k.size) << 1)) >> 1) ^
-                   (std::hash<size_t>()(static_cast<size_t>(k.type)) << 1);
+            return ((std::hash<uint64_t>()(k.addr) ^ (std::hash<size_t>()(k.size) << 1)) >> 1)
+                ^ (std::hash<size_t>()(static_cast<size_t>(k.type)) << 1);
         }
     };
 }
@@ -106,8 +107,9 @@ namespace sogen
                 const auto real_reg = gdb_registers[reg];
 
                 // GDB's ftag is FSAVE's full tag word, while the backends give FXSAVE's abridged form.
-                auto size = real_reg.reg == x86_register::fptag ? x87::read_full_tag(*this->emu_, data, max_length)
-                                                                : this->emu_->read_register(real_reg.reg, data, max_length);
+                auto size = real_reg.reg == x86_register::fptag
+                    ? x87::read_full_tag(*this->emu_, data, max_length)
+                    : this->emu_->read_register(real_reg.reg, data, max_length);
 
                 if (real_reg.offset)
                 {
@@ -149,6 +151,7 @@ namespace sogen
                     full_data.resize(this->get_max_register_size());
 
                     written_size = this->emu_->read_register(real_reg.reg, full_data.data(), full_data.size());
+
                     if (written_size < *real_reg.offset)
                     {
                         return 0;
@@ -160,8 +163,9 @@ namespace sogen
                 }
                 else
                 {
-                    written_size = real_reg.reg == x86_register::fptag ? x87::write_full_tag(*this->emu_, data, size)
-                                                                       : this->emu_->write_register(real_reg.reg, data, size);
+                    written_size = real_reg.reg == x86_register::fptag
+                        ? x87::write_full_tag(*this->emu_, data, size)
+                        : this->emu_->write_register(real_reg.reg, data, size);
                 }
 
                 return real_reg.expected_size.value_or(written_size);
@@ -211,6 +215,7 @@ namespace sogen
             {
                 return this->hooks_.access<bool>([&](hook_map& hooks) {
                     const auto entry = hooks.find({.addr = addr, .size = size, .type = type});
+
                     if (entry == hooks.end())
                     {
                         return false;
@@ -242,7 +247,8 @@ namespace sogen
                 return watchpoint;
             }
 
-            // Unicorn also runs the hook of the start instruction of a single step, but the thread stops after that instruction.
+            // Unicorn also runs the hook of the start instruction of a single step, but the thread stops after that
+            // instruction.
             if (breakpoint && breakpoint->address == this->emu_->read_instruction_pointer())
             {
                 return breakpoint;
@@ -278,6 +284,7 @@ namespace sogen
         x86_64_emulator* emu_{};
 
         using hook_map = std::unordered_map<breakpoint_key, scoped_hook>;
+
         utils::concurrency::container<hook_map> hooks_{};
 
         std::optional<gdb_stub::stop_reason> breakpoint_hit_{};
@@ -285,10 +292,12 @@ namespace sogen
 
         emulator_hook* create_execute_hook(const gdb_stub::breakpoint_type type, const uint64_t addr, const size_t size)
         {
-            return this->emu_->hook_memory_range_execution(addr, size, [this, type](cpu_interface&, const uint64_t address) {
-                this->breakpoint_hit_ = {.type = type, .address = address};
-                this->on_interrupt();
-            });
+            return this->emu_->hook_memory_range_execution(
+                addr, size, [this, type](cpu_interface&, const uint64_t address) {
+                    this->breakpoint_hit_ = {.type = type, .address = address};
+                    this->on_interrupt();
+                }
+            );
         }
 
         memory_access_hook_callback create_watchpoint_callback(const gdb_stub::breakpoint_type type)
@@ -318,12 +327,19 @@ namespace sogen
             case software:
             case hardware_exec:
                 return {*this->emu_, this->create_execute_hook(type, addr, size)};
+
             case hardware_read:
                 return {*this->emu_, this->create_read_hook(type, addr, size)};
+
             case hardware_write:
                 return {*this->emu_, this->create_write_hook(type, addr, size)};
+
             case hardware_read_write:
-                return {*this->emu_, {this->create_read_hook(type, addr, size), this->create_write_hook(type, addr, size)}};
+                return {
+                    *this->emu_,
+                    {this->create_read_hook(type, addr, size), this->create_write_hook(type, addr, size)},
+                };
+
             default:
                 throw std::runtime_error("Bad bp type");
             }

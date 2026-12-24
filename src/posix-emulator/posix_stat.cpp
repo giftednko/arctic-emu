@@ -34,14 +34,23 @@ namespace sogen
         // The C runtime reports neither a device nor an inode number; the volume serial and file index stand for them.
         void apply_file_id(const std::filesystem::path& path, posix_file_status& status)
         {
-            auto* const handle = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            auto* const handle = CreateFileW(
+                path.c_str(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
+                nullptr
+            );
+
             if (handle == INVALID_HANDLE_VALUE)
             {
                 return;
             }
 
             BY_HANDLE_FILE_INFORMATION info{};
+
             if (GetFileInformationByHandle(handle, &info))
             {
                 status.device = info.dwVolumeSerialNumber;
@@ -57,6 +66,7 @@ namespace sogen
         {
             std::error_code ec{};
             const auto permissions = std::filesystem::status(path, ec).permissions();
+
             if (ec || permissions == std::filesystem::perms::unknown)
             {
                 return;
@@ -99,6 +109,7 @@ namespace sogen
             status.group_id = static_cast<uint32_t>(host.st_gid);
             status.special_device = static_cast<uint64_t>(host.st_rdev);
             status.size = static_cast<int64_t>(host.st_size);
+
 #if defined(_WIN32)
             status.access_time = to_timespec(host.st_atime);
             status.modification_time = to_timespec(host.st_mtime);
@@ -112,6 +123,7 @@ namespace sogen
             status.modification_time = to_timespec(host.st_mtim);
             status.change_time = to_timespec(host.st_ctim);
 #endif
+
             return status;
         }
 
@@ -124,6 +136,7 @@ namespace sogen
     posix_stat_result posix_stat_host_path(const std::filesystem::path& host_path, const bool follow_symlinks)
     {
         host_stat host{};
+
         if (stat_host(host_path, host, follow_symlinks) != 0)
         {
             return posix_errno_from_host(errno);
@@ -131,10 +144,15 @@ namespace sogen
 
         auto status = to_file_status(host);
         apply_host_details(host_path, status);
+
         return status;
     }
 
-    posix_stat_result posix_stat_path(const posix_file_system& file_system, const std::string& guest_path, const bool follow_symlinks)
+    posix_stat_result posix_stat_path(
+        const posix_file_system& file_system,
+        const std::string& guest_path,
+        const bool follow_symlinks
+    )
     {
         return posix_stat_host_path(file_system.translate(guest_path), follow_symlinks);
     }
@@ -153,17 +171,22 @@ namespace sogen
         case fd_type::pipe_read:
         case fd_type::pipe_write:
             return anonymous_status(POSIX_S_IFIFO | PIPE_PERMISSIONS);
+
         case fd_type::socket:
             return anonymous_status(POSIX_S_IFSOCK | SOCKET_PERMISSIONS);
+
         case fd_type::memory_file: {
             auto status = anonymous_status(POSIX_S_IFREG | MEMORY_FILE_PERMISSIONS);
             status.size = static_cast<int64_t>(file.memory_file ? file.memory_file->content.size() : 0);
+
             return status;
         }
+
         // Linux backs eventfd and epoll descriptors with an anonymous inode, which has no file type.
         case fd_type::eventfd:
         case fd_type::epoll:
             return anonymous_status(ANONYMOUS_INODE_PERMISSIONS);
+
         case fd_type::file:
         case fd_type::directory:
             break;

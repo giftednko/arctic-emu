@@ -137,17 +137,30 @@ namespace sogen
 
     inline uint64_t get_macos_syscall_argument(x86_64_emulator& emu, const size_t index)
     {
-        constexpr std::array argument_registers{x86_register::rdi, x86_register::rsi, x86_register::rdx,
-                                                x86_register::r10, x86_register::r8,  x86_register::r9};
+        constexpr std::array argument_registers{
+            x86_register::rdi,
+            x86_register::rsi,
+            x86_register::rdx,
+            x86_register::r10,
+            x86_register::r8,
+            x86_register::r9,
+        };
+
         return emu.reg(argument_registers.at(index));
     }
 
-    inline std::optional<std::string> read_guest_string(x86_64_emulator& emu, const uint64_t address, const size_t max_length = 1024)
+    inline std::optional<std::string> read_guest_string(
+        x86_64_emulator& emu,
+        const uint64_t address,
+        const size_t max_length = 1024
+    )
     {
         std::string value{};
+
         for (size_t i = 0; i < max_length; ++i)
         {
             char character{};
+
             if (!emu.try_read_memory(address + i, &character, sizeof(character)))
             {
                 return std::nullopt;

@@ -21,10 +21,13 @@ namespace sogen::test
         constexpr uint32_t flag_fixed = 0x2;
         constexpr uint32_t flag_trap = 0x100;
         constexpr uint32_t flag_interrupt = 0x200;
+
         constexpr uint32_t io_level = 0x3000;
+
         constexpr uint32_t flag_virtual_8086 = 0x20000;
         constexpr uint32_t flag_virtual_interrupt = 0x80000;
         constexpr uint32_t flag_interrupt_waits = 0x100000;
+
         constexpr uint64_t cr4_vme = 1;
         constexpr uint64_t cr4_pvi = 2;
         constexpr uint32_t general_protection = 13;
@@ -40,9 +43,11 @@ namespace sogen::test
         constexpr uint64_t interrupt_map = 0x68;
         constexpr uint64_t return_frame = 0x5000;
         constexpr uint64_t entry = 0x6000;
+
         constexpr uint32_t system_stack = 0x9000;
         constexpr uint16_t system_code = 0x08;
         constexpr uint16_t system_data = 0x10;
+
         constexpr uint16_t task_selector = 0x18;
         constexpr uint16_t user_code = 0x23;
         constexpr uint16_t user_data = 0x2B;
@@ -81,6 +86,7 @@ namespace sogen::test
                 const auto descriptor = [this](const uint16_t selector, const std::array<uint8_t, 8>& bytes) {
                     this->write(gdt_address + (selector & ~7U), bytes);
                 };
+
                 descriptor(system_code, {0xFF, 0xFF, 0x00, 0x00, 0x00, 0x9B, 0xCF, 0x00});
                 descriptor(system_data, {0xFF, 0xFF, 0x00, 0x00, 0x00, 0x93, 0xCF, 0x00});
                 descriptor(task_selector, {0xFF, 0x20, 0x00, 0x40, 0x00, 0x89, 0x00, 0x00});
@@ -91,10 +97,21 @@ namespace sogen::test
                 for (uint32_t vector = 0; vector < 256; ++vector)
                 {
                     const auto handler = static_cast<uint32_t>(handlers + vector * handler_size);
-                    this->write(idt_address + vector * 8,
-                                std::array<uint8_t, 8>{static_cast<uint8_t>(handler), static_cast<uint8_t>(handler >> 8), system_code, 0x00,
-                                                       0x00, 0xEE, static_cast<uint8_t>(handler >> 16),
-                                                       static_cast<uint8_t>(handler >> 24)});
+
+                    this->write(
+                        idt_address + vector * 8,
+                        std::array<uint8_t, 8>{
+                            static_cast<uint8_t>(handler),
+                            static_cast<uint8_t>(handler >> 8),
+                            system_code,
+                            0x00,
+                            0x00,
+                            0xEE,
+                            static_cast<uint8_t>(handler >> 16),
+                            static_cast<uint8_t>(handler >> 24),
+                        }
+                    );
+
                     this->write(handler, std::array<uint8_t, 1>{0xF4});
                 }
 
@@ -109,11 +126,13 @@ namespace sogen::test
                 table.base = idt_address;
                 table.limit = 0x7FF;
                 must(uc_reg_write(this->uc_, UC_X86_REG_IDTR, &table));
+
                 uc_x86_mmr task{};
                 task.selector = task_selector;
                 task.base = task_state;
                 task.limit = 0x20FF;
                 task.flags = 0x8900;
+
                 must(uc_reg_write(this->uc_, UC_X86_REG_TR, &task));
 
                 uint64_t cr4{};
@@ -123,6 +142,7 @@ namespace sogen::test
 
                 // The way in is the system's IRET.
                 this->write(entry, std::array<uint8_t, 1>{0xCF});
+
                 uc_hook hook{};
                 must(uc_hook_add(this->uc_, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(&deliver), nullptr, 1, 0));
             }
@@ -151,7 +171,10 @@ namespace sogen::test
             // The interrupt goes through the system's table and not to the task's own handler.
             void keep_for_the_system(const uint8_t vector)
             {
-                this->write(task_state + interrupt_map + vector / 8, std::array<uint8_t, 1>{static_cast<uint8_t>(1U << (vector & 7))});
+                this->write(
+                    task_state + interrupt_map + vector / 8,
+                    std::array<uint8_t, 1>{static_cast<uint8_t>(1U << (vector & 7))}
+                );
             }
 
             // The task's handler for a vector, in the table at address 0.
@@ -183,6 +206,7 @@ namespace sogen::test
             {
                 uint32_t value{};
                 must(uc_mem_read(this->uc_, address, &value, sizeof(value)));
+
                 return value;
             }
 
@@ -190,16 +214,19 @@ namespace sogen::test
             {
                 uint32_t value{};
                 must(uc_reg_read(this->uc_, id, &value));
+
                 return value;
             }
 
             outcome run(const std::span<const uint8_t> program, const std::array<uint32_t, 9>& frame)
             {
                 this->write(code, program);
+
                 for (size_t i = 0; i < frame.size(); ++i)
                 {
                     this->put32(return_frame + i * 4, frame[i]);
                 }
+
                 const auto frame_address = static_cast<uint32_t>(return_frame);
                 must(uc_reg_write(this->uc_, UC_X86_REG_ESP, &frame_address));
                 must(uc_emu_start(this->uc_, entry, 0, 0, 1000));
@@ -207,9 +234,12 @@ namespace sogen::test
                 outcome result{};
                 const auto stopped = this->reg(UC_X86_REG_EIP);
                 const auto top = this->reg(UC_X86_REG_ESP);
+
                 result.vector = static_cast<uint32_t>((stopped - 1 - handlers) / handler_size);
+
                 const auto with_error = result.vector == general_protection;
                 const auto pushed = top + (with_error ? 4 : 0);
+
                 result.error = with_error ? this->get32(top) : 0;
                 result.eip = this->get32(pushed);
                 result.eflags = this->get32(pushed + 8);
@@ -217,16 +247,20 @@ namespace sogen::test
                 result.eax = this->reg(UC_X86_REG_EAX);
                 result.ebx = this->reg(UC_X86_REG_EBX);
                 result.ecx = this->reg(UC_X86_REG_ECX);
+
                 return result;
             }
         };
 
         // cli; pushf; pop ax; sti; pushf; pop bx; hlt - and the same in 32 bits for a program in protected mode
         constexpr std::array<uint8_t, 7> masks_and_unmasks{0xFA, 0x9C, 0x58, 0xFB, 0x9C, 0x5B, 0xF4};
+
         // sti; hlt
         constexpr std::array<uint8_t, 2> unmasks{0xFB, 0xF4};
+
         // cli; hlt
         constexpr std::array<uint8_t, 2> masks{0xFA, 0xF4};
+
         // pushf; pop cx; iret
         constexpr std::array<uint8_t, 3> looks_and_returns{0x9C, 0x59, 0xCF};
     }
@@ -238,12 +272,17 @@ namespace sogen::test
 
         EXPECT_EQ(end.vector, general_protection);
         EXPECT_EQ(end.eip, code + 6);
+
         // After CLI the task sees its interrupts off, and after STI on, at an I/O privilege level of 3.
         EXPECT_EQ(end.eax & (flag_interrupt | io_level), io_level);
         EXPECT_EQ(end.ebx & (flag_interrupt | io_level), flag_interrupt | io_level);
+
         // The system's interrupt flag and the level are what they were.
-        EXPECT_EQ(end.eflags & (flag_virtual_8086 | flag_virtual_interrupt | flag_interrupt | io_level),
-                  flag_virtual_8086 | flag_virtual_interrupt | flag_interrupt);
+        EXPECT_EQ(
+            end.eflags & (flag_virtual_8086 | flag_virtual_interrupt | flag_interrupt | io_level),
+            flag_virtual_8086 | flag_virtual_interrupt | flag_interrupt
+        );
+
         EXPECT_EQ(end.esp, stack);
     }
 
@@ -263,6 +302,7 @@ namespace sogen::test
         // push 0x0202; popf; hlt
         machine system{cr4_vme};
         const auto taken = system.run_virtual_8086(std::array<uint8_t, 5>{0x68, 0x02, 0x02, 0x9D, 0xF4}, 0);
+
         EXPECT_EQ(taken.eip, code + 4);
         EXPECT_EQ(taken.eflags & (flag_virtual_interrupt | flag_interrupt | io_level), flag_virtual_interrupt);
         EXPECT_EQ(taken.esp, stack);
@@ -270,6 +310,7 @@ namespace sogen::test
         // The trap flag is not the task's to set: the POPF faults and has popped nothing.
         machine second{cr4_vme};
         const auto refused = second.run_virtual_8086(std::array<uint8_t, 5>{0x68, 0x02, 0x01, 0x9D, 0xF4}, 0);
+
         EXPECT_EQ(refused.vector, general_protection);
         EXPECT_EQ(refused.eip, code + 3);
         EXPECT_EQ(refused.esp, stack - 2);
@@ -278,6 +319,7 @@ namespace sogen::test
         // pushfd: the extensions are for the flags of 16 bits.
         machine third{cr4_vme};
         const auto wide = third.run_virtual_8086(std::array<uint8_t, 3>{0x66, 0x9C, 0xF4}, 0);
+
         EXPECT_EQ(wide.vector, general_protection);
         EXPECT_EQ(wide.eip, code);
     }
@@ -287,11 +329,14 @@ namespace sogen::test
         // int 0x21; hlt
         constexpr std::array<uint8_t, 3> calls{0xCD, 0x21, 0xF4};
         machine system{cr4_vme};
+
         system.handle_in_the_task(0x21, looks_and_returns);
+
         const auto end = system.run_virtual_8086(calls, flag_interrupt | flag_virtual_interrupt);
 
         EXPECT_EQ(end.vector, general_protection);
         EXPECT_EQ(end.eip, code + 2);
+
         // In its handler the task's interrupts are off, and the handler's IRET puts them back on.
         EXPECT_EQ(end.ecx & (flag_interrupt | io_level), io_level);
         EXPECT_EQ(end.eflags & (flag_virtual_interrupt | flag_interrupt), flag_virtual_interrupt | flag_interrupt);
@@ -300,6 +345,7 @@ namespace sogen::test
         // At I/O privilege level 3 the interrupt flag is the task's own.
         machine second{cr4_vme};
         second.handle_in_the_task(0x21, looks_and_returns);
+
         const auto trusted = second.run_virtual_8086(calls, flag_interrupt | io_level);
         EXPECT_EQ(trusted.eip, code + 2);
         EXPECT_EQ(trusted.ecx & flag_interrupt, 0U);
@@ -311,7 +357,9 @@ namespace sogen::test
         // int 0x30; hlt
         constexpr std::array<uint8_t, 3> calls{0xCD, 0x30, 0xF4};
         machine system{cr4_vme};
+
         system.keep_for_the_system(0x30);
+
         const auto trusted = system.run_virtual_8086(calls, io_level);
         EXPECT_EQ(trusted.vector, 0x30U);
         EXPECT_EQ(trusted.eip, code + 2);
@@ -319,6 +367,7 @@ namespace sogen::test
         // Below I/O privilege level 3 the task may not call the system that way.
         machine second{cr4_vme};
         second.keep_for_the_system(0x30);
+
         const auto refused = second.run_virtual_8086(calls, 0);
         EXPECT_EQ(refused.vector, general_protection);
         EXPECT_EQ(refused.error, 0U);
@@ -329,12 +378,14 @@ namespace sogen::test
     {
         machine system{0};
         const auto masked = system.run_virtual_8086(masks, flag_interrupt);
+
         EXPECT_EQ(masked.vector, general_protection);
         EXPECT_EQ(masked.eip, code);
 
         // And its interrupts go through the system's table, whatever the task state segment says.
         machine second{0};
         const auto called = second.run_virtual_8086(std::array<uint8_t, 3>{0xCD, 0x21, 0xF4}, io_level);
+
         EXPECT_EQ(called.vector, 0x21U);
         EXPECT_EQ(called.eip, code + 2);
     }
@@ -346,17 +397,20 @@ namespace sogen::test
 
         EXPECT_EQ(end.vector, general_protection);
         EXPECT_EQ(end.eip, code + 6);
+
         // PUSHFD shows both flags: CLI took the virtual one and left the system's.
         EXPECT_EQ(end.eax & (flag_virtual_interrupt | flag_interrupt), flag_interrupt);
         EXPECT_EQ(end.ebx & (flag_virtual_interrupt | flag_interrupt), flag_virtual_interrupt | flag_interrupt);
 
         machine second{cr4_pvi};
         const auto waiting = second.run_in_ring_3(unmasks, flag_interrupt_waits);
+
         EXPECT_EQ(waiting.vector, general_protection);
         EXPECT_EQ(waiting.eip, code);
 
         machine third{0};
         const auto without = third.run_in_ring_3(masks, flag_interrupt);
+
         EXPECT_EQ(without.vector, general_protection);
         EXPECT_EQ(without.eip, code);
     }

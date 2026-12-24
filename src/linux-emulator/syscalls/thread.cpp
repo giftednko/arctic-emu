@@ -46,6 +46,7 @@ namespace sogen
             // fork()-style clone is not yet supported
             c.emu_ref.log.warn("clone() without CLONE_THREAD not supported (flags=0x%" PRIx64 ")\n", flags);
             write_linux_syscall_result(c, -LINUX_ENOSYS);
+
             return;
         }
 
@@ -122,6 +123,7 @@ namespace sogen
         const auto uaddr = get_linux_syscall_argument(c.emu, 0);
         const auto futex_op = static_cast<int>(get_linux_syscall_argument(c.emu, 1));
         const auto val = static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 2));
+
         // timeout/val2 is arg 3
         // uaddr2 is arg 4
         const auto val3 = static_cast<uint32_t>(get_linux_syscall_argument(c.emu, 5));
@@ -145,6 +147,7 @@ namespace sogen
 
             // Check if there are other threads that could wake us
             bool has_other_threads = false;
+
             for (const auto& [tid, t] : c.proc.threads)
             {
                 if (tid != c.proc.active_thread->tid && !t.terminated)
@@ -189,7 +192,8 @@ namespace sogen
                     break;
                 }
 
-                if (t.wait_state == thread_wait_state::futex_wait && t.futex_wait_address == uaddr && (t.futex_wait_bitset & bitset) != 0)
+                if (t.wait_state == thread_wait_state::futex_wait && t.futex_wait_address == uaddr
+                    && (t.futex_wait_bitset & bitset) != 0)
                 {
                     t.wake_from_futex();
                     ++woken;

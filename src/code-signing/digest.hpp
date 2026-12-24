@@ -23,6 +23,7 @@ namespace sogen::code_signing
         running_digest& operator=(running_digest&&) = delete;
 
         void add(bytes data);
+
         // Ends the digest. Empty where there is no such algorithm.
         std::vector<uint8_t> finish();
 

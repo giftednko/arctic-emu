@@ -21,8 +21,11 @@ namespace sogen
     class macos_shared_region
     {
       public:
-        macos_shared_region(const std::filesystem::path& main_cache_file, const std::string& guest_cache_path,
-                            const macos_file_id& cache_file_id);
+        macos_shared_region(
+            const std::filesystem::path& main_cache_file,
+            const std::string& guest_cache_path,
+            const macos_file_id& cache_file_id
+        );
 
         uint64_t base_address() const
         {
@@ -66,8 +69,13 @@ namespace sogen
 
         bool map_page(posix_memory_manager& memory, uint64_t address);
         void load_cache_file(const std::filesystem::path& path);
-        static std::vector<std::byte> make_dynamic_region(uint64_t size, const std::string& guest_cache_path,
-                                                          const macos_file_id& cache_file_id);
+
+        static std::vector<std::byte> make_dynamic_region(
+            uint64_t size,
+            const std::string& guest_cache_path,
+            const macos_file_id& cache_file_id
+        );
+
         static void rebase_page(const slide_info& slide, size_t page_index, std::span<std::byte> page);
     };
 }

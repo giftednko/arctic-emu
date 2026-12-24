@@ -15,6 +15,7 @@ class HttpChunkFetcherTest {
     fun aRetryAfterTheNetworkTurnedMeteredIsNotSent() {
         var metered = false
         val attempts = mutableListOf<URL>()
+
         val fetcher = HttpChunkFetcher(
             endpoints,
             beforeAttempt = {
@@ -25,6 +26,7 @@ class HttpChunkFetcherTest {
             transport = { url, _ ->
                 attempts.add(url)
                 metered = true
+
                 throw IOException("Wi-Fi dropped")
             },
         )
@@ -38,9 +40,11 @@ class HttpChunkFetcherTest {
         val attempts = mutableListOf<URL>()
         val fetcher = HttpChunkFetcher(endpoints, transport = { url, _ ->
             attempts.add(url)
+
             if (attempts.size == 1) {
                 throw IOException("Timed out")
             }
+
             ByteArray(10)
         })
 

@@ -58,9 +58,9 @@ namespace sogen
         ThreadDbgkWerReportActive,            // s: ULONG; s: 0 disables, otherwise enables
         ThreadAttachContainer,                // s: HANDLE (job object) // NtCurrentThread
         ThreadManageWritesToExecutableMemory, // MANAGE_WRITES_TO_EXECUTABLE_MEMORY // since REDSTONE3
-        ThreadPowerThrottlingState,           // POWER_THROTTLING_THREAD_STATE // since REDSTONE3 (set), WIN11 22H2 (query)
-        ThreadWorkloadClass,                  // THREAD_WORKLOAD_CLASS // since REDSTONE5 // 50
-        ThreadCreateStateChange,              // since WIN11
+        ThreadPowerThrottlingState, // POWER_THROTTLING_THREAD_STATE // since REDSTONE3 (set), WIN11 22H2 (query)
+        ThreadWorkloadClass,        // THREAD_WORKLOAD_CLASS // since REDSTONE5 // 50
+        ThreadCreateStateChange,    // since WIN11
         ThreadApplyStateChange,
         ThreadStrongerBadHandleChecks, // since 22H1
         ThreadEffectiveIoPriority,     // q: IO_PRIORITY_HINT
@@ -81,8 +81,11 @@ namespace sogen
     typedef struct _THREAD_BASIC_INFORMATION64
     {
         NTSTATUS ExitStatus;
+
         EMULATOR_CAST(uint64_t, PTEB64) TebBaseAddress;
+
         CLIENT_ID64 ClientId;
+
         EMULATOR_CAST(std::uint64_t, KAFFINITY) AffinityMask;
         EMULATOR_CAST(std::uint32_t, KPRIORITY) Priority;
         EMULATOR_CAST(std::uint32_t, KPRIORITY) BasePriority;

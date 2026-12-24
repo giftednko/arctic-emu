@@ -18,6 +18,7 @@ namespace sogen
     namespace
     {
         constexpr uint64_t MEMORY_STATE_FORMAT = 0x34535752414C564B;
+
         // The qualified native queue holds 1,024 records plus the loss-count terminator.
         constexpr size_t WORKING_SET_WATCH_CAPACITY = 1024;
 
@@ -103,6 +104,7 @@ namespace sogen
             buffer.read(region.kind);
             buffer.read(region.mapped_filename);
             buffer.read(region.initial_permission);
+
             region.length = static_cast<size_t>(buffer.read<uint64_t>());
             buffer.read_map(region.committed_regions);
             buffer.read_map(region.private_image_pages);
@@ -143,10 +145,12 @@ namespace sogen
         }
 
         auto effective = permissions.common;
+
         if (permissions.is_copy_on_write())
         {
             effective &= ~memory_permission::write;
         }
+
         if (!this->dep_enabled_ && effective != memory_permission::none)
         {
             effective |= memory_permission::exec;
@@ -195,7 +199,9 @@ namespace sogen
 
             for (const auto& [address, region] : reserved.committed_regions)
             {
-                this->apply_memory_protection(address, region.length, this->get_effective_permissions(region.permissions));
+                this->apply_memory_protection(
+                    address, region.length, this->get_effective_permissions(region.permissions)
+                );
             }
         }
     }
@@ -206,6 +212,7 @@ namespace sogen
         {
             throw std::runtime_error("Snapshot of secured memory is not qualified");
         }
+
         buffer.write(MEMORY_STATE_FORMAT);
         buffer.write_atomic(this->layout_version_);
         buffer.write(this->default_allocation_address_);
@@ -244,13 +251,17 @@ namespace sogen
         {
             throw std::runtime_error("Restore over secured memory is not qualified");
         }
+
         uint64_t format{};
         buffer.read(format);
+
         if (format != MEMORY_STATE_FORMAT)
         {
             throw std::runtime_error("Incompatible working-set memory state format");
         }
+
         this->allocation_generations_.clear();
+
         if (!is_snapshot)
         {
             assert(this->reserved_regions_.empty());
@@ -273,11 +284,13 @@ namespace sogen
 
         // Putting the memory's content back is not the program writing to it.
         this->restoring_memory_ = true;
+
         const auto restored = utils::finally([&] { this->restoring_memory_ = false; });
 
         for (auto i = this->reserved_regions_.begin(); i != this->reserved_regions_.end();)
         {
             auto& reserved_region = i->second;
+
             if (reserved_region.kind == memory_region_kind::mmio)
             {
                 i = this->reserved_regions_.erase(i);
@@ -285,16 +298,20 @@ namespace sogen
             }
 
             const auto watches_writes = this->write_watches_.contains(i->first);
+
             ++i;
 
             for (const auto& region : reserved_region.committed_regions)
             {
                 const auto effective_permission = this->get_effective_permissions(region.second.permissions);
+
                 if (this->working_set_watch_enabled_)
                 {
                     for (auto page = region.first; page < region.first + region.second.length; page += 4096)
                     {
-                        const auto permissions = this->nonresident_pages_.contains(page) ? memory_permission::none : effective_permission;
+                        const auto permissions = this->nonresident_pages_.contains(page) ? memory_permission::none
+                                                                                         : effective_permission;
+
                         this->memory_->map_memory(page, 4096, permissions);
                     }
                 }
@@ -307,17 +324,25 @@ namespace sogen
                 {
                     this->restrict_watched_pages(region.first, region.second.length, effective_permission);
                 }
-                buffer.read_chunked(region.second.length, [&](const size_t offset, const std::span<const std::byte> chunk) {
-                    this->memory_->write_memory(region.first + offset, chunk.data(), chunk.size());
-                });
+
+                buffer.read_chunked(
+                    region.second.length, [&](const size_t offset, const std::span<const std::byte> chunk) {
+                        this->memory_->write_memory(region.first + offset, chunk.data(), chunk.size());
+                    }
+                );
             }
         }
     }
 
-    bool memory_manager::protect_memory(const uint64_t address, const size_t size, const nt_memory_permission permissions,
-                                        nt_memory_permission* old_permissions)
+    bool memory_manager::protect_memory(
+        const uint64_t address,
+        const size_t size,
+        const nt_memory_permission permissions,
+        nt_memory_permission* old_permissions
+    )
     {
         const auto entry = this->find_reserved_region(address);
+
         if (entry == this->reserved_regions_.end())
         {
             return false;
@@ -327,6 +352,7 @@ namespace sogen
         {
             return false;
         }
+
         const auto end = address + size;
         const auto region_end = entry->first + entry->second.length;
 
@@ -338,10 +364,12 @@ namespace sogen
         for (auto cursor = address; cursor < end;)
         {
             const auto info = this->get_region_info(cursor);
+
             if (!info.is_committed || info.allocation_base != entry->first)
             {
                 return false;
             }
+
             cursor = std::min(end, info.start + info.length);
         }
 
@@ -365,6 +393,7 @@ namespace sogen
             }
 
             const auto sub_region_end = sub_region.first + sub_region.second.length;
+
             if (sub_region.first >= address && sub_region_end <= end)
             {
                 if (!old_first_permissions.has_value())
@@ -389,56 +418,73 @@ namespace sogen
         return true;
     }
 
-    bool memory_manager::protect_image_memory(const uint64_t address, const size_t size, const nt_memory_permission permissions,
-                                              nt_memory_permission* old_permissions)
+    bool memory_manager::protect_image_memory(
+        const uint64_t address,
+        const size_t size,
+        const nt_memory_permission permissions,
+        nt_memory_permission* old_permissions
+    )
     {
         const auto entry = this->find_reserved_region(address);
-        if (entry == this->reserved_regions_.end() || entry->second.kind != memory_region_kind::section_image || !size ||
-            (address & 4095) || (size & 4095) || size > entry->second.length - (address - entry->first) ||
-            (permissions.extended & ~memory_permission_ext::copy_on_write) != memory_permission_ext::none)
+
+        if (entry == this->reserved_regions_.end() || entry->second.kind != memory_region_kind::section_image || !size
+            || (address & 4095) || (size & 4095) || size > entry->second.length - (address - entry->first)
+            || (permissions.extended & ~memory_permission_ext::copy_on_write) != memory_permission_ext::none)
         {
             return false;
         }
+
         const auto end = address + size;
+
         for (auto cursor = address; cursor < end;)
         {
             const auto info = this->get_region_info(cursor);
+
             if (!info.is_committed || info.permissions.is_guarded())
             {
                 return false;
             }
+
             cursor = std::min(end, info.start + info.length);
         }
+
         const auto previous = this->get_region_info(address).permissions;
         auto run_start = address;
         nt_memory_permission run_permissions{};
+
         for (auto page = address; page <= end; page += 4096)
         {
             auto effective = permissions;
             effective.extended &= ~memory_permission_ext::copy_on_write;
-            if ((effective.common & memory_permission::write) != memory_permission::none &&
-                !entry->second.private_image_pages.contains(page))
+
+            if ((effective.common & memory_permission::write) != memory_permission::none
+                && !entry->second.private_image_pages.contains(page))
             {
                 effective.extended |= memory_permission_ext::copy_on_write;
             }
+
             if (page == address)
             {
                 run_permissions = effective;
             }
+
             if (page == end || effective != run_permissions)
             {
                 if (!this->protect_memory(run_start, static_cast<size_t>(page - run_start), run_permissions))
                 {
                     throw std::runtime_error("Image protection changed after preflight");
                 }
+
                 run_start = page;
                 run_permissions = effective;
             }
         }
+
         if (old_permissions)
         {
             *old_permissions = previous;
         }
+
         return true;
     }
 
@@ -448,35 +494,46 @@ namespace sogen
         {
             return false;
         }
+
         const auto entry = this->find_reserved_region(address);
-        if (entry == this->reserved_regions_.end() || entry->second.kind != memory_region_kind::section_image ||
-            size > entry->second.length - (address - entry->first))
+
+        if (entry == this->reserved_regions_.end() || entry->second.kind != memory_region_kind::section_image
+            || size > entry->second.length - (address - entry->first))
         {
             return false;
         }
+
         const auto end = address + size;
+
         for (auto cursor = address; cursor < end;)
         {
             const auto info = this->get_region_info(cursor);
-            if (!info.is_committed || info.permissions.is_guarded() ||
-                (info.permissions.common & memory_permission::write) == memory_permission::none)
+
+            if (!info.is_committed || info.permissions.is_guarded()
+                || (info.permissions.common & memory_permission::write) == memory_permission::none)
             {
                 return false;
             }
+
             cursor = std::min(end, info.start + info.length);
         }
+
         bool resolved = false;
+
         for (auto page = page_align_down(address); page < end; page += 4096)
         {
             const auto info = this->get_region_info(page);
+
             if (!info.permissions.is_copy_on_write())
             {
                 continue;
             }
+
             this->protect_memory(page, 4096, info.permissions & ~memory_permission_ext::copy_on_write);
             entry->second.private_image_pages[page] = true;
             resolved = true;
         }
+
         return resolved;
     }
 
@@ -488,24 +545,34 @@ namespace sogen
     bool memory_manager::release_guard_page(const uint64_t address)
     {
         const auto region = this->get_region_info(address);
+
         if (!region.permissions.is_guarded())
         {
             return false;
         }
 
         constexpr size_t page_size = 0x1000;
-        return this->protect_memory(page_align_down(address), page_size, region.permissions & ~memory_permission_ext::guard);
+
+        return this->protect_memory(
+            page_align_down(address), page_size, region.permissions & ~memory_permission_ext::guard
+        );
     }
 
-    std::optional<uint64_t> memory_manager::find_guard_page_violation_address(const uint64_t address, const size_t size,
-                                                                              const memory_permission operation)
+    std::optional<uint64_t> memory_manager::find_guard_page_violation_address(
+        const uint64_t address,
+        const size_t size,
+        const memory_permission operation
+    )
     {
         constexpr uint64_t page_size = 0x1000;
+
         const auto first_page = page_align_down(address);
         const auto last_page = page_align_down(address + std::max<size_t>(size, 1) - 1);
+
         for (auto page = first_page;; page += page_size)
         {
             const auto permissions = this->get_region_info(page).permissions;
+
             if (permissions.is_guarded())
             {
                 return page == first_page ? address : page;
@@ -518,7 +585,12 @@ namespace sogen
         }
     }
 
-    bool memory_manager::allocate_mmio(const uint64_t address, const size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb)
+    bool memory_manager::allocate_mmio(
+        const uint64_t address,
+        const size_t size,
+        mmio_read_callback read_cb,
+        mmio_write_callback write_cb
+    )
     {
         if (this->overlaps_reserved_region(address, size, true))
         {
@@ -526,20 +598,24 @@ namespace sogen
         }
 
         const auto read_only = !write_cb;
+
         if (read_only && !this->memory_->supports_read_only_mmio())
         {
-            write_cb = [](const uint64_t, const void*, const size_t) {};
+            write_cb = [](const uint64_t, const void*, const size_t) {
+            };
         }
 
         this->carve_host_reserved_hole(address, size);
         this->map_mmio(address, size, std::move(read_cb), std::move(write_cb));
 
         const auto entry = this->reserved_regions_
-                               .try_emplace(address,
-                                            reserved_region{
-                                                .length = size,
-                                                .kind = memory_region_kind::mmio,
-                                            })
+                               .try_emplace(
+                                   address,
+                                   reserved_region{
+                                       .length = size,
+                                       .kind = memory_region_kind::mmio,
+                                   }
+                               )
                                .first;
 
         entry->second.committed_regions[address] = committed_region{
@@ -562,17 +638,23 @@ namespace sogen
         }
     }
 
-    bool memory_manager::allocate_host_memory_at(const uint64_t address, const size_t size, void* host_pointer,
-                                                 const nt_memory_permission permissions)
+    bool memory_manager::allocate_host_memory_at(
+        const uint64_t address,
+        const size_t size,
+        void* host_pointer,
+        const nt_memory_permission permissions
+    )
     {
-        if (size == 0 || address < MIN_ALLOCATION_ADDRESS || address >= MAX_ALLOCATION_END_EXCL || size > MAX_ALLOCATION_END_EXCL - address)
+        if (size == 0 || address < MIN_ALLOCATION_ADDRESS || address >= MAX_ALLOCATION_END_EXCL
+            || size > MAX_ALLOCATION_END_EXCL - address)
         {
             return false;
         }
 
-        const bool uses_existing_host_mapping =
-            this->memory_->host_memory_mapping_requires_identity() ||
-            (this->memory_->host_memory_can_stay_in_place() && address == get_untagged_pointer_address(host_pointer));
+        const bool uses_existing_host_mapping = this->memory_->host_memory_mapping_requires_identity()
+            || (this->memory_->host_memory_can_stay_in_place()
+                && address == get_untagged_pointer_address(host_pointer));
+
         if (this->overlaps_reserved_region(address, size, uses_existing_host_mapping))
         {
             return false;
@@ -593,22 +675,30 @@ namespace sogen
             {
                 this->release_host_claims(address + size);
             }
+
             return false;
         }
 
         return true;
     }
 
-    bool memory_manager::replace_placeholder_with_host_memory(const uint64_t address, const size_t size, void* host_pointer,
-                                                              const nt_memory_permission permissions)
+    bool memory_manager::replace_placeholder_with_host_memory(
+        const uint64_t address,
+        const size_t size,
+        void* host_pointer,
+        const nt_memory_permission permissions
+    )
     {
         const auto entry = this->reserved_regions_.find(address);
-        if (entry == this->reserved_regions_.end() || entry->second.kind != memory_region_kind::placeholder || entry->second.length != size)
+
+        if (entry == this->reserved_regions_.end() || entry->second.kind != memory_region_kind::placeholder
+            || entry->second.length != size)
         {
             return false;
         }
 
         auto placeholder = this->reserved_regions_.extract(entry);
+
         if (this->register_host_memory(address, size, host_pointer, permissions))
         {
             return true;
@@ -616,11 +706,16 @@ namespace sogen
 
         this->reserved_regions_.insert(std::move(placeholder));
         this->update_layout_version();
+
         return false;
     }
 
-    bool memory_manager::register_host_memory(const uint64_t address, const size_t size, void* host_pointer,
-                                              const nt_memory_permission permissions)
+    bool memory_manager::register_host_memory(
+        const uint64_t address,
+        const size_t size,
+        void* host_pointer,
+        const nt_memory_permission permissions
+    )
     {
         if (!this->map_host_memory(address, size, host_pointer, this->get_effective_permissions(permissions)))
         {
@@ -628,11 +723,13 @@ namespace sogen
         }
 
         const auto entry = this->reserved_regions_
-                               .try_emplace(address,
-                                            reserved_region{
-                                                .length = size,
-                                                .kind = memory_region_kind::mmio,
-                                            })
+                               .try_emplace(
+                                   address,
+                                   reserved_region{
+                                       .length = size,
+                                       .kind = memory_region_kind::mmio,
+                                   }
+                               )
                                .first;
 
         entry->second.committed_regions[address] = committed_region{
@@ -645,8 +742,12 @@ namespace sogen
         return true;
     }
 
-    uint64_t memory_manager::allocate_host_memory(const size_t size, void* host_pointer, const nt_memory_permission permissions,
-                                                  const uint64_t highest_address)
+    uint64_t memory_manager::allocate_host_memory(
+        const size_t size,
+        void* host_pointer,
+        const nt_memory_permission permissions,
+        const uint64_t highest_address
+    )
     {
         if (size == 0 || host_pointer == nullptr)
         {
@@ -654,12 +755,13 @@ namespace sogen
         }
 
         const bool uses_existing_host_mapping = this->memory_->host_memory_mapping_requires_identity();
-        const uint64_t address = uses_existing_host_mapping
-                                     ? get_untagged_pointer_address(host_pointer)
-                                     : this->find_free_host_allocation_base(size, host_memory_start(highest_address), highest_address);
 
-        if (address < MIN_ALLOCATION_ADDRESS || address >= MAX_ALLOCATION_END_EXCL || size > MAX_ALLOCATION_END_EXCL - address ||
-            address + size - 1 > highest_address)
+        const uint64_t address = uses_existing_host_mapping
+            ? get_untagged_pointer_address(host_pointer)
+            : this->find_free_host_allocation_base(size, host_memory_start(highest_address), highest_address);
+
+        if (address < MIN_ALLOCATION_ADDRESS || address >= MAX_ALLOCATION_END_EXCL
+            || size > MAX_ALLOCATION_END_EXCL - address || address + size - 1 > highest_address)
         {
             return 0;
         }
@@ -667,21 +769,26 @@ namespace sogen
         if (!this->allocate_host_memory_at(address, size, host_pointer, permissions))
         {
             const uint64_t in_place = get_untagged_pointer_address(host_pointer);
-            if (uses_existing_host_mapping || !this->memory_->host_memory_can_stay_in_place() ||
-                !this->allocate_host_memory_at(in_place, size, host_pointer, permissions))
+
+            if (uses_existing_host_mapping || !this->memory_->host_memory_can_stay_in_place()
+                || !this->allocate_host_memory_at(in_place, size, host_pointer, permissions))
             {
                 return 0;
             }
+
             return in_place;
         }
 
         return address;
     }
 
-    std::vector<basic_memory_region<nt_memory_permission>> memory_manager::get_committed_regions(const uint64_t region_base) const
+    std::vector<basic_memory_region<nt_memory_permission>> memory_manager::get_committed_regions(
+        const uint64_t region_base
+    ) const
     {
         std::vector<basic_memory_region<nt_memory_permission>> regions{};
         const auto entry = this->reserved_regions_.find(region_base);
+
         if (entry == this->reserved_regions_.end())
         {
             return regions;
@@ -691,6 +798,7 @@ namespace sogen
         {
             regions.push_back({.start = address, .length = region.length, .permissions = region.permissions});
         }
+
         return regions;
     }
 
@@ -726,16 +834,22 @@ namespace sogen
         return this->memory_->supports_host_memory_mapping() && !this->memory_->host_memory_mapping_requires_identity();
     }
 
-    uint64_t memory_manager::allocate_placed_host_memory(const size_t size, const nt_memory_permission permissions,
-                                                         const uint64_t highest_address,
-                                                         const std::function<bool(void* host_address)>& place)
+    uint64_t memory_manager::allocate_placed_host_memory(
+        const size_t size,
+        const nt_memory_permission permissions,
+        const uint64_t highest_address,
+        const std::function<bool(void* host_address)>& place
+    )
     {
         if (size == 0 || this->memory_->host_placement_address(MIN_ALLOCATION_ADDRESS) == 0)
         {
             return 0;
         }
 
-        const uint64_t address = this->find_free_host_allocation_base(size, host_memory_start(highest_address), highest_address);
+        const uint64_t address = this->find_free_host_allocation_base(
+            size, host_memory_start(highest_address), highest_address
+        );
+
         if (address == 0 || !this->allocate_placed_host_memory_at(address, size, permissions, place))
         {
             return 0;
@@ -744,16 +858,23 @@ namespace sogen
         return address;
     }
 
-    bool memory_manager::allocate_placed_host_memory_at(const uint64_t address, const size_t size, const nt_memory_permission permissions,
-                                                        const std::function<bool(void* host_address)>& place)
+    bool memory_manager::allocate_placed_host_memory_at(
+        const uint64_t address,
+        const size_t size,
+        const nt_memory_permission permissions,
+        const std::function<bool(void* host_address)>& place
+    )
     {
-        if (size == 0 || this->memory_->host_placement_address(address) == 0 || this->overlaps_reserved_region(address, size, false))
+        if (size == 0 || this->memory_->host_placement_address(address) == 0
+            || this->overlaps_reserved_region(address, size, false))
         {
             return false;
         }
 
         auto* host_address = reinterpret_cast<void*>(this->memory_->host_placement_address(address));
+
         this->memory_->reserve_guest_address_range(address, size);
+
         if (!place(host_address))
         {
             this->release_host_claims(address + size);
@@ -807,10 +928,12 @@ namespace sogen
         while (cursor < end)
         {
             const auto next = this->reserved_regions_.upper_bound(cursor);
+
             if (next != this->reserved_regions_.begin())
             {
                 const auto& prev = *std::prev(next);
                 const auto prev_end = prev.first + prev.second.length;
+
                 if (prev_end > cursor)
                 {
                     cursor = prev_end;
@@ -819,8 +942,15 @@ namespace sogen
             }
 
             const auto gap_end = next == this->reserved_regions_.end() ? end : std::min<uint64_t>(end, next->first);
-            if (gap_end > cursor && this->allocate_memory_raw(cursor, static_cast<size_t>(gap_end - cursor), nt_memory_permission{}, true,
-                                                              memory_region_kind::host_reserved))
+
+            if (gap_end > cursor
+                && this->allocate_memory_raw(
+                    cursor,
+                    static_cast<size_t>(gap_end - cursor),
+                    nt_memory_permission{},
+                    true,
+                    memory_region_kind::host_reserved
+                ))
             {
                 this->host_reserved_addresses_.push_back(cursor);
             }
@@ -838,6 +968,7 @@ namespace sogen
         const uint64_t end = address + size;
 
         auto it = this->reserved_regions_.upper_bound(address);
+
         if (it != this->reserved_regions_.begin())
         {
             --it;
@@ -855,15 +986,21 @@ namespace sogen
             }
 
             assert(it->second.committed_regions.empty());
+
             const bool was_tracked = std::erase(this->host_reserved_addresses_, region_start) != 0;
+
             it = this->reserved_regions_.erase(it);
 
             if (region_start < address)
             {
-                this->reserved_regions_.try_emplace(region_start, reserved_region{
-                                                                      .length = static_cast<size_t>(address - region_start),
-                                                                      .kind = memory_region_kind::host_reserved,
-                                                                  });
+                this->reserved_regions_.try_emplace(
+                    region_start,
+                    reserved_region{
+                        .length = static_cast<size_t>(address - region_start),
+                        .kind = memory_region_kind::host_reserved,
+                    }
+                );
+
                 if (was_tracked)
                 {
                     this->host_reserved_addresses_.push_back(region_start);
@@ -873,16 +1010,20 @@ namespace sogen
             if (region_end > end)
             {
                 it = this->reserved_regions_
-                         .try_emplace(end,
-                                      reserved_region{
-                                          .length = static_cast<size_t>(region_end - end),
-                                          .kind = memory_region_kind::host_reserved,
-                                      })
+                         .try_emplace(
+                             end,
+                             reserved_region{
+                                 .length = static_cast<size_t>(region_end - end),
+                                 .kind = memory_region_kind::host_reserved,
+                             }
+                         )
                          .first;
+
                 if (was_tracked)
                 {
                     this->host_reserved_addresses_.push_back(end);
                 }
+
                 ++it;
             }
         }
@@ -899,13 +1040,19 @@ namespace sogen
         {
             this->release_memory(addr, 0);
         }
+
         this->host_reserved_addresses_.clear();
 
         this->reserve_host_memory_ranges();
     }
 
-    bool memory_manager::allocate_memory(const uint64_t address, const size_t size, const nt_memory_permission permissions,
-                                         const bool reserve_only, const memory_region_kind kind)
+    bool memory_manager::allocate_memory(
+        const uint64_t address,
+        const size_t size,
+        const nt_memory_permission permissions,
+        const bool reserve_only,
+        const memory_region_kind kind
+    )
     {
         // On a backend sharing the address space with the guest (FEX on Apple), a host framework can
         // claim a guest-visible VA at any time - e.g. AppKit/SkyLight lazily vm_allocate'ing a
@@ -942,11 +1089,18 @@ namespace sogen
         return true;
     }
 
-    bool memory_manager::allocate_memory_raw(const uint64_t address, const size_t size, const nt_memory_permission permissions,
-                                             const bool reserve_only, const memory_region_kind kind)
+    bool memory_manager::allocate_memory_raw(
+        const uint64_t address,
+        const size_t size,
+        const nt_memory_permission permissions,
+        const bool reserve_only,
+        const memory_region_kind kind
+    )
     {
         const auto maximum_address = this->get_maximum_allocation_address();
-        if (size > maximum_address || address > maximum_address - size + 1 || this->overlaps_reserved_region(address, size))
+
+        if (size > maximum_address || address > maximum_address - size + 1
+            || this->overlaps_reserved_region(address, size))
         {
             return false;
         }
@@ -957,22 +1111,27 @@ namespace sogen
         }
 
         const auto entry = this->reserved_regions_
-                               .try_emplace(address,
-                                            reserved_region{
-                                                .length = size,
-                                                .initial_permission = permissions.flattened(),
-                                                .kind = kind,
-                                            })
+                               .try_emplace(
+                                   address,
+                                   reserved_region{
+                                       .length = size,
+                                       .initial_permission = permissions.flattened(),
+                                       .kind = kind,
+                                   }
+                               )
                                .first;
 
         if (this->watch_new_reservations_ && !this->kernel_space_ && kind == memory_region_kind::private_allocation)
         {
-            this->write_watches_[address] = write_watch{.pages = std::vector<watched_page>(size / 0x1000, watched_page::untouched)};
+            this->write_watches_[address] = write_watch{
+                .pages = std::vector<watched_page>(size / 0x1000, watched_page::untouched),
+            };
         }
 
         if (!reserve_only)
         {
             this->map_memory(address, size, this->get_effective_permissions(permissions));
+
             entry->second.committed_regions[address] = committed_region{
                 .length = size,
                 .permissions = permissions,
@@ -984,14 +1143,23 @@ namespace sogen
         return true;
     }
 
-    bool memory_manager::commit_memory(const uint64_t address, const size_t size, const nt_memory_permission permissions)
+    bool memory_manager::commit_memory(
+        const uint64_t address,
+        const size_t size,
+        const nt_memory_permission permissions
+    )
     {
         return this->commit_memory(address, size, permissions, false);
     }
 
-    bool memory_manager::commit_image_memory(const uint64_t address, const size_t size, const nt_memory_permission permissions)
+    bool memory_manager::commit_image_memory(
+        const uint64_t address,
+        const size_t size,
+        const nt_memory_permission permissions
+    )
     {
         const auto entry = this->find_reserved_region(address);
+
         if (entry == this->reserved_regions_.end() || entry->second.kind != memory_region_kind::section_image)
         {
             return false;
@@ -1000,26 +1168,34 @@ namespace sogen
         return this->commit_memory(address, size, permissions, true);
     }
 
-    bool memory_manager::commit_memory(const uint64_t address, const size_t size, const nt_memory_permission permissions,
-                                       const bool allow_image_section)
+    bool memory_manager::commit_memory(
+        const uint64_t address,
+        const size_t size,
+        const nt_memory_permission permissions,
+        const bool allow_image_section
+    )
     {
         if (!this->secured_memory_change_allowed(address, size, permissions))
         {
             return false;
         }
+
         const auto entry = this->find_reserved_region(address);
+
         if (entry == this->reserved_regions_.end())
         {
             return false;
         }
 
-        if (entry->second.kind == memory_region_kind::host_reserved || entry->second.kind == memory_region_kind::placeholder)
+        if (entry->second.kind == memory_region_kind::host_reserved
+            || entry->second.kind == memory_region_kind::placeholder)
         {
             return false;
         }
 
-        const auto can_commit_section = entry->second.kind == memory_region_kind::pagefile_section_view ||
-                                        (allow_image_section && entry->second.kind == memory_region_kind::section_image);
+        const auto can_commit_section = entry->second.kind == memory_region_kind::pagefile_section_view
+            || (allow_image_section && entry->second.kind == memory_region_kind::section_image);
+
         if (memory_region_policy::is_section_kind(entry->second.kind) && !can_commit_section)
         {
             return false;
@@ -1050,6 +1226,7 @@ namespace sogen
             }
 
             const auto sub_region_end = sub_region.first + sub_region.second.length;
+
             if (sub_region.first >= address && sub_region_end <= end)
             {
                 const auto map_start = last_region ? (last_region_start + last_region->length) : address;
@@ -1058,6 +1235,7 @@ namespace sogen
                 if (map_length > 0)
                 {
                     this->map_memory(map_start, static_cast<size_t>(map_length), effective_permission);
+
                     committed_regions[map_start] = committed_region{
                         .length = static_cast<size_t>(map_length),
                         .permissions = permissions,
@@ -1079,6 +1257,7 @@ namespace sogen
             const auto map_length = end - map_start;
 
             this->map_memory(map_start, static_cast<size_t>(map_length), effective_permission);
+
             committed_regions[map_start] = committed_region{
                 .length = static_cast<size_t>(map_length),
                 .permissions = permissions,
@@ -1098,7 +1277,9 @@ namespace sogen
         {
             return false;
         }
+
         const auto entry = this->find_reserved_region(address);
+
         if (entry == this->reserved_regions_.end())
         {
             return false;
@@ -1129,10 +1310,12 @@ namespace sogen
             }
 
             const auto sub_region_end = i->first + i->second.length;
+
             if (i->first >= address && sub_region_end <= end)
             {
                 this->unmap_memory(i->first, i->second.length);
                 i = committed_regions.erase(i);
+
                 continue;
             }
 
@@ -1154,6 +1337,7 @@ namespace sogen
         uint64_t gap_end = MAX_ALLOCATION_END_EXCL;
 
         const auto next = this->reserved_regions_.lower_bound(released_end);
+
         if (next != this->reserved_regions_.end())
         {
             gap_end = next->first;
@@ -1176,15 +1360,18 @@ namespace sogen
     bool memory_manager::split_placeholder(const uint64_t address, const size_t size)
     {
         const auto entry = this->reserved_regions_.find(address);
-        if (entry == this->reserved_regions_.end() || entry->second.kind != memory_region_kind::placeholder || !size ||
-            size >= entry->second.length || address != page_align_down(address) || size != page_align_up(size))
+
+        if (entry == this->reserved_regions_.end() || entry->second.kind != memory_region_kind::placeholder || !size
+            || size >= entry->second.length || address != page_align_down(address) || size != page_align_up(size))
         {
             return false;
         }
+
         reserved_region remaining{.length = entry->second.length - size, .kind = memory_region_kind::placeholder};
         this->reserved_regions_.emplace(address + size, std::move(remaining));
         entry->second.length = size;
         this->update_layout_version();
+
         return true;
     }
 
@@ -1194,70 +1381,93 @@ namespace sogen
         {
             return false;
         }
+
         const auto first = this->reserved_regions_.find(address);
         auto end = first;
         auto next_address = address;
+
         while (end != this->reserved_regions_.end() && next_address < address + size)
         {
-            if (end->first != next_address || end->second.kind != memory_region_kind::placeholder ||
-                end->second.length > address + size - next_address)
+            if (end->first != next_address || end->second.kind != memory_region_kind::placeholder
+                || end->second.length > address + size - next_address)
             {
                 return false;
             }
+
             next_address += end->second.length;
             ++end;
         }
+
         if (next_address != address + size || first == end || std::next(first) == end)
         {
             return false;
         }
+
         first->second.length = size;
         this->reserved_regions_.erase(std::next(first), end);
         this->update_layout_version();
+
         return true;
     }
 
-    bool memory_manager::replace_placeholder(const uint64_t address, const size_t size, const nt_memory_permission permissions,
-                                             const bool commit)
+    bool memory_manager::replace_placeholder(
+        const uint64_t address,
+        const size_t size,
+        const nt_memory_permission permissions,
+        const bool commit
+    )
     {
         const auto entry = this->reserved_regions_.find(address);
-        if (entry == this->reserved_regions_.end() || entry->second.kind != memory_region_kind::placeholder || entry->second.length != size)
+
+        if (entry == this->reserved_regions_.end() || entry->second.kind != memory_region_kind::placeholder
+            || entry->second.length != size)
         {
             return false;
         }
+
         entry->second.kind = memory_region_kind::placeholder_backed_allocation;
+
         if (commit && !this->commit_memory(address, size, permissions))
         {
             entry->second.kind = memory_region_kind::placeholder;
             return false;
         }
+
         entry->second.initial_permission = permissions.flattened();
         this->update_layout_version();
+
         return true;
     }
 
     bool memory_manager::preserve_placeholder(const uint64_t address, const size_t size)
     {
         const auto entry = this->reserved_regions_.find(address);
+
         if (entry == this->reserved_regions_.end())
         {
             return false;
         }
+
         if (entry->second.kind == memory_region_kind::placeholder)
         {
             return this->split_placeholder(address, size);
         }
-        if (entry->second.kind != memory_region_kind::placeholder_backed_allocation || (size && size != entry->second.length))
+
+        if (entry->second.kind != memory_region_kind::placeholder_backed_allocation
+            || (size && size != entry->second.length))
         {
             return false;
         }
+
         if (!this->decommit_memory(address, entry->second.length))
         {
             return false;
         }
+
         entry->second.kind = memory_region_kind::placeholder;
         entry->second.initial_permission = memory_permission::none;
         this->update_layout_version();
+
         return true;
     }
 
@@ -1266,20 +1476,24 @@ namespace sogen
         if (!size)
         {
             const auto entry = this->reserved_regions_.find(address);
+
             if (entry == this->reserved_regions_.end())
             {
                 return false;
             }
 
             const auto entry_length = entry->second.length;
+
             if (!this->secured_memory_change_allowed(address, entry_length))
             {
                 return false;
             }
+
             this->allocation_generations_.erase(entry->first);
             this->write_watches_.erase(entry->first);
 
             auto& committed_regions = entry->second.committed_regions;
+
             for (auto i = committed_regions.begin(); i != committed_regions.end();)
             {
                 this->unmap_memory(i->first, i->second.length);
@@ -1289,14 +1503,17 @@ namespace sogen
             this->reserved_regions_.erase(entry);
             this->release_host_claims(address + entry_length);
             this->update_layout_version();
+
             return true;
         }
 
         const auto aligned_start = page_align_down(address);
         const auto aligned_end = page_align_up(address + size);
+
         size = static_cast<size_t>(aligned_end - aligned_start);
 
         const auto entry = this->find_reserved_region(aligned_start);
+
         if (entry == this->reserved_regions_.end())
         {
             return false;
@@ -1310,14 +1527,17 @@ namespace sogen
             throw std::runtime_error("Cross region release not supported yet!");
         }
 
-        if (std::ranges::any_of(this->secured_regions_,
-                                [&](const auto& secured) { return secured.second.allocation_base == entry->first; }))
+        if (std::ranges::any_of(this->secured_regions_, [&](const auto& secured) {
+                return secured.second.allocation_base == entry->first;
+            }))
         {
             throw std::runtime_error("Splitting a secured allocation is not qualified");
         }
 
         this->allocation_generations_.erase(entry->first);
+
         reserved_region region = std::move(entry->second);
+
         this->reserved_regions_.erase(entry);
 
         auto& committed_regions = region.committed_regions;
@@ -1331,6 +1551,7 @@ namespace sogen
             }
 
             const auto sub_region_end = i->first + i->second.length;
+
             if (i->first >= aligned_start && sub_region_end <= aligned_end)
             {
                 this->unmap_memory(i->first, i->second.length);
@@ -1365,6 +1586,7 @@ namespace sogen
             left_region.kind = region.kind;
             left_region.mapped_filename = region.mapped_filename;
             left_region.committed_regions = std::move(left_committed);
+
             this->reserved_regions_.try_emplace(reserved_start, std::move(left_region));
         }
 
@@ -1376,40 +1598,54 @@ namespace sogen
             right_region.kind = region.kind;
             right_region.mapped_filename = region.mapped_filename;
             right_region.committed_regions = std::move(right_committed);
+
             this->reserved_regions_.try_emplace(aligned_end, std::move(right_region));
         }
 
         this->release_host_claims(aligned_end);
         this->update_layout_version();
+
         return true;
     }
 
-    uint64_t memory_manager::secure_memory(const uint64_t address, const size_t size, const uint32_t probe_mode, const uint32_t flags)
+    uint64_t memory_manager::secure_memory(
+        const uint64_t address,
+        const size_t size,
+        const uint32_t probe_mode,
+        const uint32_t flags
+    )
     {
-        if (!size || address < MIN_ALLOCATION_ADDRESS || address >= MAX_ALLOCATION_END_EXCL || size > MAX_ALLOCATION_END_EXCL - address ||
-            (flags & ~15U) || (probe_mode != 1 && probe_mode != 2 && probe_mode != 4))
+        if (!size || address < MIN_ALLOCATION_ADDRESS || address >= MAX_ALLOCATION_END_EXCL
+            || size > MAX_ALLOCATION_END_EXCL - address || (flags & ~15U)
+            || (probe_mode != 1 && probe_mode != 2 && probe_mode != 4))
         {
             return 0;
         }
+
         if (flags & 12U)
         {
             throw std::runtime_error("Secure user-mode-only and inheritance flags are not qualified");
         }
+
         const auto start = page_align_down(address);
         const auto end = page_align_up(address + size);
         const auto entry = this->find_reserved_region(start);
+
         if (entry == this->reserved_regions_.end())
         {
             return 0;
         }
+
         if (entry->second.kind != memory_region_kind::private_allocation)
         {
             throw std::runtime_error("Securing a nonprivate allocation is not qualified");
         }
+
         if (end > entry->first + entry->second.length)
         {
             return 0;
         }
+
         for (const auto& [token, secured] : this->secured_regions_)
         {
             if (secured.allocation_base == entry->first && ((secured.flags | flags) & 1U))
@@ -1417,96 +1653,130 @@ namespace sogen
                 return 0;
             }
         }
+
         for (auto cursor = start; cursor < end;)
         {
             const auto info = this->get_region_info(cursor);
+
             if (!info.is_committed)
             {
                 if (probe_mode == 1)
                 {
                     throw std::runtime_error("Probe mode 1 on uncommitted memory is not qualified");
                 }
+
                 return 0;
             }
+
             if (probe_mode != 1)
             {
                 const bool readable_probe = probe_mode == 2 && !(flags & 2U);
-                const auto required = readable_probe ? memory_permission::read | memory_permission::exec : memory_permission::write;
+
+                const auto required = readable_probe ? memory_permission::read | memory_permission::exec
+                                                     : memory_permission::write;
+
                 if (info.permissions.is_guarded() || (info.permissions.common & required) == memory_permission::none)
                 {
                     return 0;
                 }
             }
+
             cursor = std::min(end, info.start + info.length);
         }
+
         static std::atomic<uint64_t> next_token{0xD500000000000001ULL};
         const auto token = next_token.fetch_add(1, std::memory_order_relaxed);
+
         if (token == 0 || this->secured_regions_.contains(token))
         {
             throw std::runtime_error("Secure memory token space exhausted");
         }
-        this->secured_regions_.emplace(token, secured_region{.allocation_base = entry->first,
-                                                             .allocation_generation = this->get_allocation_generation(start),
-                                                             .address = start,
-                                                             .length = end - start,
-                                                             .probe_mode = probe_mode,
-                                                             .flags = flags});
+
+        this->secured_regions_.emplace(
+            token,
+            secured_region{
+                .allocation_base = entry->first,
+                .allocation_generation = this->get_allocation_generation(start),
+                .address = start,
+                .length = end - start,
+                .probe_mode = probe_mode,
+                .flags = flags,
+            }
+        );
+
         return token;
     }
 
     bool memory_manager::unsecure_memory(const uint64_t token)
     {
         const auto entry = this->secured_regions_.find(token);
-        if (entry == this->secured_regions_.end() ||
-            this->get_allocation_generation(entry->second.allocation_base) != entry->second.allocation_generation)
+
+        if (entry == this->secured_regions_.end()
+            || this->get_allocation_generation(entry->second.allocation_base) != entry->second.allocation_generation)
         {
             return false;
         }
+
         this->secured_regions_.erase(entry);
+
         return true;
     }
 
-    bool memory_manager::secured_memory_change_allowed(const uint64_t address, const size_t size,
-                                                       const std::optional<nt_memory_permission> permissions)
+    bool memory_manager::secured_memory_change_allowed(
+        const uint64_t address,
+        const size_t size,
+        const std::optional<nt_memory_permission> permissions
+    )
     {
         if (this->secured_regions_.empty())
         {
             return true;
         }
+
         if (!size || size > std::numeric_limits<uint64_t>::max() - address)
         {
             return false;
         }
+
         for (const auto& [token, secured] : this->secured_regions_)
         {
             const auto start = std::max(address, secured.address);
             const auto end = std::min(address + size, secured.address + secured.length);
+
             if (start >= end)
             {
                 continue;
             }
+
             if (!permissions.has_value())
             {
                 return false;
             }
+
             if (secured.flags & 2U)
             {
                 for (auto cursor = start; cursor < end;)
                 {
                     const auto info = this->get_region_info(cursor);
+
                     if (!info.is_committed || info.permissions != *permissions)
                     {
                         return false;
                     }
+
                     cursor = std::min(end, info.start + info.length);
                 }
             }
-            else if (permissions->is_guarded() || (secured.probe_mode == 2 && permissions->common == memory_permission::none) ||
-                     (secured.probe_mode == 4 && (permissions->common & memory_permission::write) == memory_permission::none))
+            else if (
+                permissions->is_guarded() || (secured.probe_mode == 2 && permissions->common == memory_permission::none)
+                || (secured.probe_mode == 4
+                    && (permissions->common & memory_permission::write) == memory_permission::none)
+            )
             {
                 return false;
             }
         }
+
         return true;
     }
 
@@ -1524,6 +1794,7 @@ namespace sogen
     {
         this->rundown_secured_memory();
         this->allocation_generations_.clear();
+
         for (const auto& reserved_region : this->reserved_regions_)
         {
             for (const auto& region : reserved_region.second.committed_regions)
@@ -1547,14 +1818,25 @@ namespace sogen
         constexpr size_t max_host_reserved_retries = 8;
     }
 
-    uint64_t memory_manager::allocate_memory(const size_t size, const nt_memory_permission permissions, const bool reserve_only,
-                                             const uint64_t start, const memory_region_kind kind)
+    uint64_t memory_manager::allocate_memory(
+        const size_t size,
+        const nt_memory_permission permissions,
+        const bool reserve_only,
+        const uint64_t start,
+        const memory_region_kind kind
+    )
     {
         return this->allocate_memory(size, permissions, reserve_only, start, kind, MAX_ALLOCATION_END_EXCL - 1);
     }
 
-    uint64_t memory_manager::allocate_memory(const size_t size, const nt_memory_permission permissions, const bool reserve_only,
-                                             const uint64_t start, const memory_region_kind kind, const uint64_t highest_address)
+    uint64_t memory_manager::allocate_memory(
+        const size_t size,
+        const nt_memory_permission permissions,
+        const bool reserve_only,
+        const uint64_t start,
+        const memory_region_kind kind,
+        const uint64_t highest_address
+    )
     {
         // Backends sharing the address space with the guest (e.g. FEX) allocate their own host memory
         // (JIT code buffers, thread and GCD worker stacks, a framework's lazy vm_allocate) at any point
@@ -1565,6 +1847,7 @@ namespace sogen
         for (size_t attempt = 0;; ++attempt)
         {
             const uint64_t allocation_base = this->find_free_host_allocation_base(size, start, highest_address);
+
             if (!allocation_base)
             {
                 return 0;
@@ -1580,10 +1863,12 @@ namespace sogen
             catch (const host_memory_collision&)
             {
                 this->release_host_claims(allocation_base + size);
+
                 if (attempt >= max_host_reserved_retries)
                 {
                     return 0;
                 }
+
                 continue;
             }
 
@@ -1606,7 +1891,11 @@ namespace sogen
         return this->find_free_host_allocation_base(size, start, MAX_ALLOCATION_END_EXCL - 1);
     }
 
-    uint64_t memory_manager::find_free_host_allocation_base(const size_t size, const uint64_t start, const uint64_t highest_address)
+    uint64_t memory_manager::find_free_host_allocation_base(
+        const size_t size,
+        const uint64_t start,
+        const uint64_t highest_address
+    )
     {
         // The confirm uses the pure host_window_is_free probe rather than reserve_host_memory_ranges_in,
         // which would record a clamped window slice and stop the rescan below from recording an
@@ -1619,8 +1908,10 @@ namespace sogen
         // the same pick would be rejected every iteration while the full rescan recorded nothing new.
         for (size_t attempt = 0;; ++attempt)
         {
-            const uint64_t allocation_base =
-                this->find_free_allocation_base(size, start, ALLOCATION_GRANULARITY, MIN_ALLOCATION_ADDRESS, highest_address);
+            const uint64_t allocation_base = this->find_free_allocation_base(
+                size, start, ALLOCATION_GRANULARITY, MIN_ALLOCATION_ADDRESS, highest_address
+            );
+
             if (!allocation_base)
             {
                 return 0;
@@ -1648,7 +1939,9 @@ namespace sogen
 
     uint64_t memory_manager::find_free_allocation_base(const size_t size, const uint64_t start) const
     {
-        return this->find_free_allocation_base(size, start, ALLOCATION_GRANULARITY, MIN_ALLOCATION_ADDRESS, MAX_ALLOCATION_END_EXCL - 1);
+        return this->find_free_allocation_base(
+            size, start, ALLOCATION_GRANULARITY, MIN_ALLOCATION_ADDRESS, MAX_ALLOCATION_END_EXCL - 1
+        );
     }
 
     namespace
@@ -1669,8 +1962,13 @@ namespace sogen
         }
     }
 
-    uint64_t memory_manager::find_free_allocation_base(const size_t size, const uint64_t start, uint64_t alignment, uint64_t lowest_address,
-                                                       uint64_t highest_address) const
+    uint64_t memory_manager::find_free_allocation_base(
+        const size_t size,
+        const uint64_t start,
+        uint64_t alignment,
+        uint64_t lowest_address,
+        uint64_t highest_address
+    ) const
     {
         if (!is_power_of_two(alignment) || alignment < ALLOCATION_GRANULARITY || size == 0)
         {
@@ -1678,20 +1976,24 @@ namespace sogen
         }
 
         lowest_address = std::max<uint64_t>(lowest_address, MIN_ALLOCATION_ADDRESS);
+
         const auto maximum_address = this->get_maximum_allocation_address();
         highest_address = std::min<uint64_t>(highest_address ? highest_address : maximum_address, maximum_address);
+
         if (lowest_address > highest_address)
         {
             return 0;
         }
 
         auto candidate = start ? start : this->default_allocation_address_;
+
         if (candidate < lowest_address || candidate > highest_address)
         {
             candidate = lowest_address;
         }
 
         auto aligned_start = checked_align_up(candidate, alignment);
+
         if (!aligned_start.has_value())
         {
             return 0;
@@ -1702,6 +2004,7 @@ namespace sogen
         // Since reserved_regions_ is a sorted map, start at the region immediately
         // before or containing start_address and advance through it only once.
         auto region = this->reserved_regions_.upper_bound(start_address);
+
         if (region != this->reserved_regions_.begin())
         {
             --region;
@@ -1710,7 +2013,9 @@ namespace sogen
         while (start_address <= highest_address)
         {
             const auto end_address = start_address + size;
-            if (end_address < start_address || end_address > MAX_ALLOCATION_END_EXCL || end_address - 1 > highest_address)
+
+            if (end_address < start_address || end_address > MAX_ALLOCATION_END_EXCL
+                || end_address - 1 > highest_address)
             {
                 return 0;
             }
@@ -1718,6 +2023,7 @@ namespace sogen
             while (region != this->reserved_regions_.end())
             {
                 const auto region_end = region->first + region->second.length;
+
                 if (region_end < region->first)
                 {
                     return 0;
@@ -1741,6 +2047,7 @@ namespace sogen
                 // Otherwise the candidate overlaps this region. Move the candidate
                 // past it and continue scanning from the following region.
                 aligned_start = checked_align_up(region_end, alignment);
+
                 if (!aligned_start.has_value())
                 {
                     return 0;
@@ -1756,8 +2063,9 @@ namespace sogen
             if (region == this->reserved_regions_.end())
             {
                 const auto final_end_address = start_address + size;
-                if (final_end_address < start_address || final_end_address > MAX_ALLOCATION_END_EXCL ||
-                    final_end_address - 1 > highest_address)
+
+                if (final_end_address < start_address || final_end_address > MAX_ALLOCATION_END_EXCL
+                    || final_end_address - 1 > highest_address)
                 {
                     return 0;
                 }
@@ -1769,8 +2077,12 @@ namespace sogen
         return 0;
     }
 
-    uint64_t memory_manager::find_highest_free_allocation_base(const size_t size, const uint64_t alignment, uint64_t lowest_address,
-                                                               uint64_t highest_address) const
+    uint64_t memory_manager::find_highest_free_allocation_base(
+        const size_t size,
+        const uint64_t alignment,
+        uint64_t lowest_address,
+        uint64_t highest_address
+    ) const
     {
         if (!is_power_of_two(alignment) || alignment < ALLOCATION_GRANULARITY || size == 0)
         {
@@ -1778,8 +2090,13 @@ namespace sogen
         }
 
         lowest_address = std::max<uint64_t>(lowest_address, MIN_ALLOCATION_ADDRESS);
-        const auto maximum_address = std::min<uint64_t>(this->get_maximum_allocation_address(), MAX_ALLOCATION_END_EXCL - 1);
+
+        const auto maximum_address = std::min<uint64_t>(
+            this->get_maximum_allocation_address(), MAX_ALLOCATION_END_EXCL - 1
+        );
+
         highest_address = std::min<uint64_t>(highest_address ? highest_address : maximum_address, maximum_address);
+
         if (lowest_address > highest_address)
         {
             return 0;
@@ -1787,9 +2104,11 @@ namespace sogen
 
         auto gap_end = highest_address + 1;
         auto region_above = this->reserved_regions_.lower_bound(gap_end);
+
         while (gap_end > lowest_address)
         {
             auto gap_start = lowest_address;
+
             if (region_above != this->reserved_regions_.begin())
             {
                 const auto& [region_start, region] = *std::prev(region_above);
@@ -1799,6 +2118,7 @@ namespace sogen
             if (gap_end > gap_start && gap_end - gap_start >= size)
             {
                 const auto candidate = align_down(gap_end - size, alignment);
+
                 if (candidate >= gap_start)
                 {
                     return candidate;
@@ -1827,6 +2147,7 @@ namespace sogen
 
         // Like Windows, keep the last 64 KB below the end of the user address space unallocated.
         const auto backend_end = this->memory_->guest_address_end();
+
         return std::min(MAX_ALLOCATION_ADDRESS, backend_end - ALLOCATION_GRANULARITY - 1);
     }
 
@@ -1848,22 +2169,27 @@ namespace sogen
     uint64_t memory_manager::get_region_generation(const uint64_t address, const memory_region_kind kind)
     {
         const auto entry = this->find_reserved_region(address);
+
         if (entry == this->reserved_regions_.end() || entry->second.kind != kind)
         {
             return 0;
         }
 
         const auto existing = this->allocation_generations_.find(entry->first);
+
         if (existing != this->allocation_generations_.end())
         {
             return existing->second;
         }
+
         if (this->next_allocation_generation_ == std::numeric_limits<uint64_t>::max())
         {
             throw std::runtime_error("Allocation generation exhausted");
         }
+
         const auto generation = this->next_allocation_generation_++;
         this->allocation_generations_.emplace(entry->first, generation);
+
         return generation;
     }
 
@@ -1885,6 +2211,7 @@ namespace sogen
         }
 
         auto upper_bound = this->reserved_regions_.upper_bound(address);
+
         if (upper_bound == this->reserved_regions_.begin())
         {
             result.length = static_cast<size_t>(upper_bound->first - result.start);
@@ -1899,8 +2226,10 @@ namespace sogen
             auto next = std::next(entry);
 
             result.start = page_align_down(address);
-            result.length = next == this->reserved_regions_.end() ? static_cast<size_t>(MAX_ALLOCATION_END_EXCL - result.start)
-                                                                  : static_cast<size_t>(next->first - result.start);
+
+            result.length = next == this->reserved_regions_.end()
+                ? static_cast<size_t>(MAX_ALLOCATION_END_EXCL - result.start)
+                : static_cast<size_t>(next->first - result.start);
 
             return result;
         }
@@ -1922,6 +2251,7 @@ namespace sogen
         }
 
         auto committed_bound = committed_regions.upper_bound(address);
+
         if (committed_bound == committed_regions.begin())
         {
             result.length = static_cast<size_t>(committed_bound->first - result.start);
@@ -1935,8 +2265,9 @@ namespace sogen
         {
             auto next_committed = std::next(committed_entry);
 
-            result.length = next_committed == committed_regions.end() ? static_cast<size_t>(reserved_end - result.start)
-                                                                      : static_cast<size_t>(next_committed->first - result.start);
+            result.length = next_committed == committed_regions.end()
+                ? static_cast<size_t>(reserved_end - result.start)
+                : static_cast<size_t>(next_committed->first - result.start);
 
             return result;
         }
@@ -1956,12 +2287,14 @@ namespace sogen
         }
 
         auto upper_bound = this->reserved_regions_.upper_bound(address);
+
         if (upper_bound == this->reserved_regions_.begin())
         {
             return std::nullopt;
         }
 
         const auto entry = --upper_bound;
+
         if (entry->first + entry->second.length <= address || entry->second.mapped_filename.empty())
         {
             return std::nullopt;
@@ -1973,6 +2306,7 @@ namespace sogen
     void memory_manager::set_region_mapped_filename(const uint64_t address, std::u16string filename)
     {
         const auto entry = this->find_reserved_region(address);
+
         if (entry == this->reserved_regions_.end())
         {
             return;
@@ -1989,12 +2323,14 @@ namespace sogen
         }
 
         auto upper_bound = this->reserved_regions_.upper_bound(address);
+
         if (upper_bound == this->reserved_regions_.begin())
         {
             return this->reserved_regions_.end();
         }
 
         const auto entry = --upper_bound;
+
         if (entry->first + entry->second.length <= address)
         {
             return this->reserved_regions_.end();
@@ -2003,7 +2339,11 @@ namespace sogen
         return entry;
     }
 
-    bool memory_manager::overlaps_reserved_region(const uint64_t address, const size_t size, const bool ignore_host_reserved) const
+    bool memory_manager::overlaps_reserved_region(
+        const uint64_t address,
+        const size_t size,
+        const bool ignore_host_reserved
+    ) const
     {
         // reserved_regions_ entries are pairwise non-overlapping - every insertion path checks this
         // function first, and allocate_mmio splits host_reserved coverage around its claim (see
@@ -2016,8 +2356,9 @@ namespace sogen
         if (it != this->reserved_regions_.begin())
         {
             const auto& prev = *std::prev(it);
-            if (!(ignore_host_reserved && prev.second.kind == memory_region_kind::host_reserved) &&
-                regions_with_length_intersect(address, size, prev.first, prev.second.length))
+
+            if (!(ignore_host_reserved && prev.second.kind == memory_region_kind::host_reserved)
+                && regions_with_length_intersect(address, size, prev.first, prev.second.length))
             {
                 return true;
             }
@@ -2047,12 +2388,14 @@ namespace sogen
         }
 
         auto upper_bound = this->reserved_regions_.upper_bound(address);
+
         if (upper_bound == this->reserved_regions_.begin())
         {
             return memory_region_kind::free;
         }
 
         const auto entry = --upper_bound;
+
         if (entry->first + entry->second.length <= address)
         {
             return memory_region_kind::free;
@@ -2089,10 +2432,12 @@ namespace sogen
         try
         {
             const auto written = this->memory_->try_write_memory(address, data, size);
+
             if (written)
             {
                 this->resolve_image_write(address, size);
             }
+
             return written;
         }
         catch (...)
@@ -2101,7 +2446,12 @@ namespace sogen
         }
     }
 
-    void memory_manager::map_mmio(const uint64_t address, const size_t size, mmio_read_callback read_cb, mmio_write_callback write_cb)
+    void memory_manager::map_mmio(
+        const uint64_t address,
+        const size_t size,
+        mmio_read_callback read_cb,
+        mmio_write_callback write_cb
+    )
     {
         this->memory_->map_mmio(address, size, std::move(read_cb), std::move(write_cb));
     }
@@ -2111,13 +2461,17 @@ namespace sogen
         if (!this->working_set_watch_enabled_)
         {
             this->memory_->map_memory(address, size, permissions);
+
             // The pages of a reservation that watches for writes start out untouched.
             this->renew_watched_pages(address, size, true);
+
             return;
         }
 
         this->renew_watched_pages(address, size, false);
+
         size_t mapped{};
+
         try
         {
             // Unicorn's uc_mem_protect splits and copies non-preallocated regions.
@@ -2135,29 +2489,36 @@ namespace sogen
             {
                 this->memory_->unmap_memory(address, mapped);
             }
-            this->nonresident_pages_.erase(this->nonresident_pages_.lower_bound(address),
-                                           this->nonresident_pages_.lower_bound(address + size));
+
+            this->nonresident_pages_.erase(
+                this->nonresident_pages_.lower_bound(address), this->nonresident_pages_.lower_bound(address + size)
+            );
+
             throw;
         }
     }
 
     bool memory_manager::supports_write_watch() const
     {
-        return !this->kernel_space_ && this->memory_->supports_host_write_observer() && this->memory_->supports_page_protection();
+        return !this->kernel_space_ && this->memory_->supports_host_write_observer()
+            && this->memory_->supports_page_protection();
     }
 
     void memory_manager::renew_watched_pages(const uint64_t address, const size_t size, const bool accessible)
     {
         // What is committed or decommitted at once lies in one reservation.
         auto entry = this->write_watches_.upper_bound(address);
+
         if (!size || entry == this->write_watches_.begin())
         {
             return;
         }
 
         --entry;
+
         auto& pages = entry->second.pages;
         const auto first = (address - entry->first) / 0x1000;
+
         if (first >= pages.size())
         {
             return;
@@ -2165,6 +2526,7 @@ namespace sogen
 
         const auto count = static_cast<size_t>(std::min<uint64_t>(pages.size() - first, page_align_up(size) / 0x1000));
         std::fill_n(pages.begin() + static_cast<std::ptrdiff_t>(first), count, watched_page::untouched);
+
         if (accessible)
         {
             this->memory_->apply_page_protection(address, count * 0x1000, memory_permission::none);
@@ -2179,32 +2541,41 @@ namespace sogen
         }
 
         auto entry = this->write_watches_.upper_bound(page);
+
         if (entry == this->write_watches_.begin())
         {
             return nullptr;
         }
 
         --entry;
+
         const auto index = (page - entry->first) / 0x1000;
+
         return index < entry->second.pages.size() ? &entry->second.pages[index] : nullptr;
     }
 
     bool memory_manager::is_write_watched(const uint64_t address, const size_t size) const
     {
         auto entry = this->write_watches_.upper_bound(address);
+
         if (!size || entry == this->write_watches_.begin())
         {
             return false;
         }
 
         --entry;
+
         const auto length = entry->second.pages.size() * 0x1000;
         const auto offset = address - entry->first;
+
         return offset < length && size <= length - offset;
     }
 
-    void memory_manager::restrict_watched_pages(const uint64_t address, const size_t size,
-                                                const std::optional<memory_permission> permissions)
+    void memory_manager::restrict_watched_pages(
+        const uint64_t address,
+        const size_t size,
+        const std::optional<memory_permission> permissions
+    )
     {
         if (this->write_watches_.empty())
         {
@@ -2214,24 +2585,34 @@ namespace sogen
         for (auto page = page_align_down(address); page < address + size; page += 0x1000)
         {
             const auto* state = this->find_watched_page(page);
+
             if (!state || *state == watched_page::written || this->nonresident_pages_.contains(page))
             {
                 continue;
             }
 
             const auto info = this->get_region_info(page);
+
             if (!info.is_committed)
             {
                 continue;
             }
 
             const auto allowed = permissions.value_or(this->get_effective_permissions(info.permissions));
+
             this->memory_->apply_page_protection(
-                page, 0x1000, *state == watched_page::untouched ? memory_permission::none : allowed & ~memory_permission::write);
+                page,
+                0x1000,
+                *state == watched_page::untouched ? memory_permission::none : allowed & ~memory_permission::write
+            );
         }
     }
 
-    bool memory_manager::resolve_write_watch_fault(const uint64_t address, const size_t size, const memory_permission access)
+    bool memory_manager::resolve_write_watch_fault(
+        const uint64_t address,
+        const size_t size,
+        const memory_permission access
+    )
     {
         if (this->write_watches_.empty() || !size || size > std::numeric_limits<uint64_t>::max() - address)
         {
@@ -2239,10 +2620,13 @@ namespace sogen
         }
 
         bool resolved = false;
+
         for (auto page = page_align_down(address); page < address + size; page += 0x1000)
         {
             auto* state = this->find_watched_page(page);
-            if (!state || *state == watched_page::written || (*state == watched_page::clean && access != memory_permission::write))
+
+            if (!state || *state == watched_page::written
+                || (*state == watched_page::clean && access != memory_permission::write))
             {
                 continue;
             }
@@ -2250,10 +2634,12 @@ namespace sogen
             // Only an access the page's own protection allows is let through.
             const auto info = this->get_region_info(page);
             auto allowed = info.permissions.common;
+
             if (!this->dep_enabled_ && allowed != memory_permission::none)
             {
                 allowed |= memory_permission::exec;
             }
+
             if (!info.is_committed || info.permissions.is_guarded() || (allowed & access) == memory_permission::none)
             {
                 continue;
@@ -2264,12 +2650,14 @@ namespace sogen
             this->memory_->apply_page_protection(page, 0x1000, this->get_effective_permissions(info.permissions));
             resolved = true;
         }
+
         return resolved;
     }
 
     void memory_manager::note_host_write(const uint64_t address, const size_t size)
     {
-        if (this->write_watches_.empty() || this->restoring_memory_ || !size || size > std::numeric_limits<uint64_t>::max() - address)
+        if (this->write_watches_.empty() || this->restoring_memory_ || !size
+            || size > std::numeric_limits<uint64_t>::max() - address)
         {
             return;
         }
@@ -2277,18 +2665,21 @@ namespace sogen
         for (auto page = page_align_down(address); page < address + size; page += 0x1000)
         {
             auto* state = this->find_watched_page(page);
+
             if (!state || *state == watched_page::written)
             {
                 continue;
             }
 
             const auto info = this->get_region_info(page);
+
             if (!info.is_committed)
             {
                 continue;
             }
 
             *state = watched_page::written;
+
             if (!this->nonresident_pages_.contains(page))
             {
                 this->memory_->apply_page_protection(page, 0x1000, this->get_effective_permissions(info.permissions));
@@ -2296,10 +2687,16 @@ namespace sogen
         }
     }
 
-    std::vector<uint64_t> memory_manager::get_written_pages(const uint64_t address, const size_t size, const size_t limit, const bool reset)
+    std::vector<uint64_t> memory_manager::get_written_pages(
+        const uint64_t address,
+        const size_t size,
+        const size_t limit,
+        const bool reset
+    )
     {
         std::vector<uint64_t> pages{};
         auto entry = this->write_watches_.upper_bound(address);
+
         if (!size || entry == this->write_watches_.begin())
         {
             return pages;
@@ -2307,10 +2704,12 @@ namespace sogen
 
         // A reservation can be large and what was written of it little: its states are gone through, not its addresses.
         --entry;
+
         const auto base = entry->first;
         auto& states = entry->second.pages;
         const auto first = (page_align_down(address) - base) / 0x1000;
         const auto last = std::min<uint64_t>(states.size(), (page_align_up(address + size) - base) / 0x1000);
+
         for (auto i = first; i < last && pages.size() < limit; ++i)
         {
             if (states[i] != watched_page::written)
@@ -2320,12 +2719,14 @@ namespace sogen
 
             const auto page = base + i * 0x1000;
             pages.push_back(page);
+
             if (reset)
             {
                 states[i] = watched_page::clean;
                 this->restrict_watched_pages(page, 0x1000);
             }
         }
+
         return pages;
     }
 
@@ -2334,7 +2735,12 @@ namespace sogen
         (void)this->get_written_pages(address, size, std::numeric_limits<size_t>::max(), true);
     }
 
-    bool memory_manager::map_host_memory(const uint64_t address, const size_t size, void* host_pointer, const memory_permission permissions)
+    bool memory_manager::map_host_memory(
+        const uint64_t address,
+        const size_t size,
+        void* host_pointer,
+        const memory_permission permissions
+    )
     {
         return this->memory_->map_host_memory(address, size, host_pointer, permissions);
     }
@@ -2354,8 +2760,11 @@ namespace sogen
         return this->memory_->track_access(address, size);
     }
 
-    void memory_manager::take_written_ranges(const uint64_t address, const size_t size,
-                                             const std::function<void(uint64_t written_address, size_t written_size)>& f)
+    void memory_manager::take_written_ranges(
+        const uint64_t address,
+        const size_t size,
+        const std::function<void(uint64_t written_address, size_t written_size)>& f
+    )
     {
         this->memory_->take_written_ranges(address, size, f);
     }
@@ -2368,18 +2777,30 @@ namespace sogen
     void memory_manager::unmap_memory(const uint64_t address, const size_t size)
     {
         this->memory_->unmap_memory(address, size);
+
         // A page that is decommitted is new when it is committed again.
         this->renew_watched_pages(address, size, false);
-        this->nonresident_pages_.erase(this->nonresident_pages_.lower_bound(address), this->nonresident_pages_.lower_bound(address + size));
+
+        this->nonresident_pages_.erase(
+            this->nonresident_pages_.lower_bound(address), this->nonresident_pages_.lower_bound(address + size)
+        );
     }
 
-    void memory_manager::apply_memory_protection(const uint64_t address, const size_t size, const memory_permission permissions)
+    void memory_manager::apply_memory_protection(
+        const uint64_t address,
+        const size_t size,
+        const memory_permission permissions
+    )
     {
         this->memory_->apply_memory_protection(address, size, permissions);
-        for (auto i = this->nonresident_pages_.lower_bound(address); i != this->nonresident_pages_.end() && i->first < address + size; ++i)
+
+        for (auto i = this->nonresident_pages_.lower_bound(address);
+             i != this->nonresident_pages_.end() && i->first < address + size;
+             ++i)
         {
             this->memory_->apply_memory_protection(i->first, 4096, memory_permission::none);
         }
+
         this->restrict_watched_pages(address, size, permissions);
     }
 
@@ -2389,56 +2810,77 @@ namespace sogen
         {
             return false;
         }
+
         // The existing backend is resident. Only subsequently committed pages acquire
         // residency on guest access; there is no eviction or host/MMIO fault synthesis.
         this->working_set_changes_.reserve(WORKING_SET_WATCH_CAPACITY);
         this->working_set_watch_enabled_ = true;
+
         return true;
     }
 
-    bool memory_manager::resolve_working_set_fault(const uint64_t address, const size_t size, const uint64_t pc,
-                                                   const memory_permission access, const uint64_t thread_id)
+    bool memory_manager::resolve_working_set_fault(
+        const uint64_t address,
+        const size_t size,
+        const uint64_t pc,
+        const memory_permission access,
+        const uint64_t thread_id
+    )
     {
         if (!this->working_set_watch_enabled_ || !size || size > std::numeric_limits<uint64_t>::max() - address)
         {
             return false;
         }
+
         const auto end = address + size;
         auto first = this->nonresident_pages_.lower_bound(page_align_down(address));
+
         if (first == this->nonresident_pages_.end() || first->first >= end)
         {
             return false;
         }
+
         for (auto cursor = address; cursor < end;)
         {
             const auto info = this->get_region_info(cursor);
             auto allowed = info.permissions.common;
+
             if (!this->dep_enabled_ && allowed != memory_permission::none)
             {
                 allowed |= memory_permission::exec;
             }
+
             if (!info.is_committed || info.permissions.is_guarded() || (allowed & access) == memory_permission::none)
             {
                 return false;
             }
+
             cursor = std::min(end, info.start + info.length);
         }
+
         while (first != this->nonresident_pages_.end() && first->first < end)
         {
             const auto page = first->first;
             const auto permissions = this->get_effective_permissions(this->get_region_info(page).permissions);
+
             first = this->nonresident_pages_.erase(first);
             this->apply_memory_protection(page, 4096, permissions);
+
             if (this->working_set_changes_.size() < WORKING_SET_WATCH_CAPACITY)
             {
-                this->working_set_changes_.push_back(
-                    {.faulting_pc = pc, .faulting_va = std::max(address, page), .faulting_thread_id = thread_id, .flags = 0});
+                this->working_set_changes_.push_back({
+                    .faulting_pc = pc,
+                    .faulting_va = std::max(address, page),
+                    .faulting_thread_id = thread_id,
+                    .flags = 0,
+                });
             }
             else
             {
                 ++this->lost_working_set_changes_;
             }
         }
+
         return true;
     }
 

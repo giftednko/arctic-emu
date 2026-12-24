@@ -60,6 +60,7 @@ namespace sogen
         steady_time_point steady_now() override
         {
             auto& snapshot = current();
+
             if (snapshot.owner != this)
             {
                 return this->inner_->steady_now() + this->steady_offset_;
@@ -78,9 +79,9 @@ namespace sogen
             return this->inner_->timestamp_counter() + this->counter_offset_;
         }
 
-        // Steady time and the timestamp counter go on from saved values: a loaded snapshot continues the time of its save,
-        // as a Hyper-V partition's time stands still while it is in a saved state and a restored partition's TSC offset
-        // continues its TSC. A guest that reads the TSC itself (no RDTSC interception) still reads the host's.
+        // Steady time and the timestamp counter go on from saved values: a loaded snapshot continues the time of its
+        // save, as a Hyper-V partition's time stands still while it is in a saved state and a restored partition's TSC
+        // offset continues its TSC. A guest that reads the TSC itself (no RDTSC interception) still reads the host's.
         void continue_time_at(const steady_time_point steady, const uint64_t counter)
         {
             this->steady_offset_ = steady - this->inner_->steady_now();
@@ -90,11 +91,15 @@ namespace sogen
         uint64_t performance_counter() override
         {
             constexpr uint64_t nanoseconds_per_second = 1'000'000'000;
-            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(this->steady_now().time_since_epoch()).count();
+
+            const auto elapsed =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(this->steady_now().time_since_epoch()).count();
+
             const auto nanoseconds = static_cast<uint64_t>(std::max<int64_t>(elapsed, 0));
             const auto frequency = this->performance_frequency();
-            return (nanoseconds / nanoseconds_per_second) * frequency +
-                   (nanoseconds % nanoseconds_per_second) * frequency / nanoseconds_per_second;
+
+            return (nanoseconds / nanoseconds_per_second) * frequency
+                + (nanoseconds % nanoseconds_per_second) * frequency / nanoseconds_per_second;
         }
 
         uint64_t performance_frequency() const override

@@ -7,8 +7,8 @@
 
 namespace sogen
 {
-    // Work of the firmware that calls functions of the program and goes on with what they return. It begins when somebody
-    // waits for it, or when it is started, and belongs to whoever holds it.
+    // Work of the firmware that calls functions of the program and goes on with what they return. It begins when
+    // somebody waits for it, or when it is started, and belongs to whoever holds it.
     template <typename T>
     class guest_task
     {
@@ -18,6 +18,7 @@ namespace sogen
             std::optional<T> value{};
             std::exception_ptr error{};
             std::coroutine_handle<> waiting{std::noop_coroutine()};
+
             // The task at the beginning of those that wait for this one, which may be this one.
             const void* outermost{};
 
@@ -42,6 +43,7 @@ namespace sogen
             {
                 const auto handle = std::coroutine_handle<promise_type>::from_promise(*this);
                 this->outermost = handle.address();
+
                 return guest_task{handle};
             }
 
@@ -83,6 +85,7 @@ namespace sogen
         }
 
         guest_task(const guest_task&) = delete;
+
         guest_task& operator=(const guest_task&) = delete;
 
         ~guest_task()
@@ -123,16 +126,19 @@ namespace sogen
         {
             this->handle_.promise().waiting = waiting;
             this->handle_.promise().outermost = waiting.promise().outermost;
+
             return this->handle_;
         }
 
         T await_resume() const
         {
             auto& promise = this->handle_.promise();
+
             if (promise.error)
             {
                 std::rethrow_exception(promise.error);
             }
+
             return std::move(*promise.value);
         }
 

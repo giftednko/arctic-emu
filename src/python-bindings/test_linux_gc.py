@@ -9,6 +9,7 @@ import arctic as sogen
 
 
 VIEWS = ("emulator", "process", "memory", "callbacks", "hooks", "symbols", "debug", "thread", "module", "section")
+
 HOOKS = (
     ("memory_execution", ()), ("memory_execution_at", (0x100000,)),
     ("memory_read", (0x100000, 1)), ("memory_write", (0x100000, 1)),
@@ -19,6 +20,7 @@ HOOKS = (
 
 def create(application=False):
     backend = getattr(sogen.Backend, os.getenv("LINUX_PYTHON_TEST_BACKEND", "unicorn"))
+
     if application:
         return sogen.linux.create_application(
             os.getenv("LINUX_PYTHON_TEST_BINARY", "/bin/true"),
@@ -26,19 +28,24 @@ def create(application=False):
             backend=backend,
             disable_logging=True,
         )
+
     return sogen.linux.create_empty(emulation_root="/", backend=backend)
 
 
 def view(app, name):
     if name == "emulator":
         return app
+
     if name == "symbols":
         return app.hooks.symbols
+
     if name == "thread":
         return app.current_thread
+
     if name in ("module", "section"):
         module = app.find_module_by_name(Path(os.getenv("LINUX_PYTHON_TEST_BINARY", "/bin/true")).name)
         return module if name == "module" else module.sections[0]
+
     return getattr(app, name)
 
 
@@ -50,10 +57,12 @@ def install_callback(name, hook=False, retain=False):
         return target
 
     witness = weakref.ref(callback)
+
     if hook:
         app.hooks.memory_execution(callback)
     else:
         app.callbacks.on_stdout = callback
+
     return witness, target if retain else None
 
 
@@ -89,11 +98,13 @@ class LinuxGarbageCollectionTest(unittest.TestCase):
                 witness, target = install_callback(name, retain=True)
                 gc.collect()
                 self.assertIsNotNone(witness())
+
                 if name == "thread":
                     self.assertIsInstance(target.current_ip, int)
                 else:
                     self.assertTrue(target.name)
                     self.assertTrue(target.sections)
+
                 target = None
                 gc.collect()
                 self.assertIsNone(witness())
@@ -110,6 +121,7 @@ class LinuxGarbageCollectionTest(unittest.TestCase):
                 events.append(address)
 
             app.callbacks.on_memory_allocate = callback
+
             return weakref.ref(callback), memory
 
         witness, memory = install()
@@ -135,6 +147,7 @@ class LinuxGarbageCollectionTest(unittest.TestCase):
                 return app
 
             app.callbacks.set(name, callback)
+
             return weakref.ref(callback)
 
         for name in names:
@@ -151,6 +164,7 @@ class LinuxGarbageCollectionTest(unittest.TestCase):
                 return app
 
             getattr(app.hooks, name)(*args, callback)
+
             return weakref.ref(callback)
 
         for name, args in HOOKS:
@@ -185,6 +199,7 @@ class LinuxGarbageCollectionTest(unittest.TestCase):
                 return state
 
             state["hook"] = getattr(app.hooks, name)(*args, callback)
+
             return weakref.ref(callback)
 
         for name, args in HOOKS:
@@ -195,6 +210,7 @@ class LinuxGarbageCollectionTest(unittest.TestCase):
 
     def test_view_identity_is_preserved(self):
         app = create()
+
         for name in ("memory", "callbacks", "hooks", "symbols", "debug"):
             with self.subTest(view=name):
                 self.assertIs(view(app, name), view(app, name))
@@ -210,12 +226,15 @@ class LinuxGarbageCollectionTest(unittest.TestCase):
             app = create(application=True)
             modules = []
             app.callbacks.on_module_load = modules.append
+
             if origin == "runtime":
                 modules.clear()
                 app.start()
+
             self.assertTrue(modules)
             retained = list(modules)
             expected = [metadata(module) for module in retained]
+
             if restore == "snapshot":
                 app.save_snapshot()
                 app.restore_snapshot()
@@ -226,6 +245,7 @@ class LinuxGarbageCollectionTest(unittest.TestCase):
                 return app
 
             app.callbacks.on_stdout = callback
+
             return weakref.ref(callback), retained, expected
 
         for origin in ("replay", "runtime"):
@@ -245,6 +265,7 @@ class LinuxGarbageCollectionTest(unittest.TestCase):
                 return app
 
             app.hooks.symbols["target"] = callback
+
             return weakref.ref(callback)
 
         witness = install()
@@ -265,6 +286,7 @@ class LinuxGarbageCollectionTest(unittest.TestCase):
                 return sogen.ApiContinuation.run_original
 
             app.hooks.symbols["target"] = callback
+
             return weakref.ref(callback)
 
         witness = install()

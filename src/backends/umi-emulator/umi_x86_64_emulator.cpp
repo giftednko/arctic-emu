@@ -1,4 +1,5 @@
 #define UMI_EMULATOR_IMPL
+
 #include "umi_x86_64_emulator.hpp"
 
 #include <algorithm>
@@ -62,7 +63,15 @@ extern "C"
     void umi_release(const umi_engine*, uint64_t address, uint64_t size);
     int32_t umi_reclaim(const umi_engine*, uint64_t address, uint64_t size);
     bool umi_owns(const umi_engine*, uint64_t address);
-    void umi_owned_ranges(const umi_engine*, uint64_t lo, uint64_t hi, void (*f)(void*, uint64_t, uint64_t), void* user);
+
+    void umi_owned_ranges(
+        const umi_engine*,
+        uint64_t lo,
+        uint64_t hi,
+        void (*f)(void*, uint64_t, uint64_t),
+        void* user
+    );
+
     bool umi_read(const umi_engine*, uint64_t address, void* data, size_t size);
     bool umi_write(const umi_engine*, uint64_t address, const void* data, size_t size);
 
@@ -85,7 +94,13 @@ extern "C"
     void umi_vcpu_set_global_exec_hook(umi_vcpu*, bool on);
     void umi_vcpu_set_block_hook(umi_vcpu*, bool on);
     void umi_vcpu_set_memory_watch(umi_vcpu*, uint32_t kind, const std::array<uint64_t, 2>* ranges, size_t count);
-    void umi_vcpu_memory_events(umi_vcpu*, void (*f)(void*, uint32_t kind, uint64_t address, const uint8_t* data, size_t size), void* user);
+
+    void umi_vcpu_memory_events(
+        umi_vcpu*,
+        void (*f)(void*, uint32_t kind, uint64_t address, const uint8_t* data, size_t size),
+        void* user
+    );
+
     void umi_vcpu_set_trap(umi_vcpu*, uint32_t instruction, bool on);
     void umi_vcpu_flush(umi_vcpu*);
     void umi_vcpu_run(umi_vcpu*, umi_exit*);
@@ -149,13 +164,16 @@ namespace sogen::umi
 
         constexpr uint16_t selector_code32 = 0x23;
         constexpr uint16_t selector_code64 = 0x33;
+
         [[maybe_unused]] constexpr size_t page_size = 0x1000;
+
         constexpr uint64_t dr6_single_step = 1ULL << 14;
 
-        // The guest's KUSER_SHARED_DATA address holds the host's own, which this process cannot replace. The guest reads
-        // the host kernel's page instead; what sogen maps or writes in this allocation granule is dropped.
+        // The guest's KUSER_SHARED_DATA address holds the host's own, which this process cannot replace. The guest
+        // reads the host kernel's page instead; what sogen maps or writes in this allocation granule is dropped.
         constexpr uint64_t host_shared_start = 0x7FFE0000;
         constexpr uint64_t host_shared_end = 0x7FFF0000;
+
 #ifdef _WIN32
         constexpr bool host_owns_shared_data = true;
 #else
@@ -168,7 +186,9 @@ namespace sogen::umi
             __cpuidex(regs, leaf, subleaf);
 #else
             unsigned int a{}, b{}, c{}, d{};
+
             __cpuid_count(leaf, subleaf, a, b, c, d);
+
             regs[0] = static_cast<int>(a);
             regs[1] = static_cast<int>(b);
             regs[2] = static_cast<int>(c);
@@ -182,7 +202,9 @@ namespace sogen::umi
             return _xgetbv(0);
 #else
             uint32_t low{}, high{};
+
             __asm__ volatile("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
+
             return (static_cast<uint64_t>(high) << 32) | low;
 #endif
         }
@@ -191,22 +213,26 @@ namespace sogen::umi
         {
             char buffer[17]{};
             snprintf(buffer, sizeof(buffer), "%llx", static_cast<unsigned long long>(value));
+
             return buffer;
         }
 
         uint64_t range_end(const uint64_t address, const uint64_t size)
         {
-            return size > std::numeric_limits<uint64_t>::max() - address ? std::numeric_limits<uint64_t>::max() : address + size;
+            return size > std::numeric_limits<uint64_t>::max() - address ? std::numeric_limits<uint64_t>::max()
+                                                                         : address + size;
         }
 
         bool overlaps_host_shared(const uint64_t address, const uint64_t size)
         {
-            return host_owns_shared_data && size != 0 && address < host_shared_end && range_end(address, size) > host_shared_start;
+            return host_owns_shared_data && size != 0 && address < host_shared_end
+                && range_end(address, size) > host_shared_start;
         }
 
         bool inside_host_shared(const uint64_t address, const uint64_t size)
         {
-            return host_owns_shared_data && size != 0 && address >= host_shared_start && range_end(address, size) <= host_shared_end;
+            return host_owns_shared_data && size != 0 && address >= host_shared_start
+                && range_end(address, size) <= host_shared_end;
         }
 
         constexpr size_t fx_fcw = 0;
@@ -220,16 +246,20 @@ namespace sogen::umi
         constexpr size_t fx_mxcsr = 24;
         constexpr size_t fx_st = 32;
         constexpr size_t fx_xmm = 160;
+
         constexpr size_t xsave_header = 512;
+
         constexpr uint64_t component_x87 = 1;
         constexpr uint64_t component_sse = 2;
         constexpr uint64_t component_avx = 4;
+
         constexpr uint64_t avx_state_mask = component_sse | component_avx;
 
         size_t ymm_offset()
         {
             int regs[4]{};
             cpuid(regs, 0xD, 2);
+
             return static_cast<size_t>(regs[1]);
         }
 
@@ -295,8 +325,8 @@ namespace sogen::umi
 
         using watch_ranges = std::vector<std::array<uint64_t, 2>>;
 
-        // On a Windows host the guest's KUSER_SHARED_DATA is the host's own page, which umi cannot report accesses to: it is
-        // left out of the watched ranges.
+        // On a Windows host the guest's KUSER_SHARED_DATA is the host's own page, which umi cannot report accesses to:
+        // it is left out of the watched ranges.
         void add_watch_range(watch_ranges& ranges, const uint64_t start, const uint64_t end)
         {
             if (!host_owns_shared_data || end <= host_shared_start || start >= host_shared_end)
@@ -319,7 +349,9 @@ namespace sogen::umi
         uint64_t end_of_range(const uint64_t address, const uint64_t size)
         {
             const auto length = std::max<uint64_t>(size, 1);
-            return address > std::numeric_limits<uint64_t>::max() - length ? std::numeric_limits<uint64_t>::max() : address + length;
+
+            return address > std::numeric_limits<uint64_t>::max() - length ? std::numeric_limits<uint64_t>::max()
+                                                                           : address + length;
         }
 
         bool is_global_execution_hook(const hook_record& record)
@@ -331,7 +363,8 @@ namespace sogen::umi
 
         constexpr size_t hook_kind_count = static_cast<size_t>(hook_record::kind::ignored) + 1;
 
-        // An immutable view of the machine's hooks: replaced as a whole when they change, so vCPUs read it without a lock.
+        // An immutable view of the machine's hooks: replaced as a whole when they change, so vCPUs read it without a
+        // lock.
         struct hook_table
         {
             uint64_t generation{};
@@ -383,8 +416,9 @@ namespace sogen::umi
             umi_vcpu_set_stoppable(this->vcpu_, true);
             this->xsave_ = umi_vcpu_xsave_area(this->vcpu_, &this->xsave_size_);
             this->ymm_offset_ = ymm_offset();
-            this->has_avx_state_ = (read_xcr0() & avx_state_mask) == avx_state_mask && this->ymm_offset_ >= xsave_header &&
-                                   this->ymm_offset_ + 16 * 16 <= this->xsave_size_;
+
+            this->has_avx_state_ = (read_xcr0() & avx_state_mask) == avx_state_mask && this->ymm_offset_ >= xsave_header
+                && this->ymm_offset_ + 16 * 16 <= this->xsave_size_;
         }
 
         ~umi_cpu() override
@@ -440,7 +474,8 @@ namespace sogen::umi
             umi_stop(this->stop_handle_);
         }
 
-        // Makes a running vCPU leave its translated code and pick up the machine's hooks before it runs guest code again.
+        // Makes a running vCPU leave its translated code and pick up the machine's hooks before it runs guest code
+        // again.
         void refresh_hooks()
         {
             if (this->running_)
@@ -471,9 +506,11 @@ namespace sogen::umi
             saved.idt_limit = this->idt_limit_;
 
             umi_vcpu_normalize_fip(this->vcpu_);
+
             std::vector<std::byte> data(sizeof(saved) + this->xsave_size_);
             memcpy(data.data(), &saved, sizeof(saved));
             memcpy(data.data() + sizeof(saved), this->xsave_, this->xsave_size_);
+
             return data;
         }
 
@@ -522,6 +559,7 @@ namespace sogen::umi
         void set_segment_base(const x86_register base, const pointer_type value) override
         {
             auto& state = this->state();
+
             if (base == x86_register::fs || base == x86_register::fs_base)
             {
                 state.fs_base = value;
@@ -535,6 +573,7 @@ namespace sogen::umi
         pointer_type get_segment_base(const x86_register base) override
         {
             const auto& state = this->state();
+
             if (base == x86_register::fs || base == x86_register::fs_base)
             {
                 return state.fs_base;
@@ -601,10 +640,17 @@ namespace sogen::umi
 #ifdef _WIN32
             std::pair<uint64_t, uint64_t> stack{};
             const auto rsp = this->state().gpr[4];
+
             umi_owned_ranges(
-                this->engine(), rsp, rsp + 1,
-                [](void* user, const uint64_t lo, const uint64_t hi) { *static_cast<std::pair<uint64_t, uint64_t>*>(user) = {lo, hi}; },
-                &stack);
+                this->engine(),
+                rsp,
+                rsp + 1,
+                [](void* user, const uint64_t lo, const uint64_t hi) {
+                    *static_cast<std::pair<uint64_t, uint64_t>*>(user) = {lo, hi};
+                },
+                &stack
+            );
+
             umi_vcpu_set_guest_stack(this->vcpu_, stack.second > stack.first, stack.second, stack.first, stack.first);
 #endif
         }
@@ -625,6 +671,7 @@ namespace sogen::umi
         std::optional<instruction_hook_continuation> run_instruction_hooks(const hook_record::kind type)
         {
             std::optional<instruction_hook_continuation> result{};
+
             for (const auto& record : this->hooks_of(type))
             {
                 if (record->deleted)
@@ -633,6 +680,7 @@ namespace sogen::umi
                 }
 
                 const auto continuation = record->instruction(*this, 0);
+
                 if (!result || static_cast<uint8_t>(continuation) > static_cast<uint8_t>(*result))
                 {
                     result = continuation;
@@ -675,23 +723,27 @@ namespace sogen::umi
         {
             out.events.clear();
             out.data.clear();
+
             umi_vcpu_memory_events(
                 this->vcpu_,
                 [](void* user, const uint32_t kind, const uint64_t address, const uint8_t* data, const size_t size) {
                     auto& events = *static_cast<memory_events*>(user);
+
                     events.events.push_back({
                         .kind = static_cast<memory_access_kind>(kind),
                         .address = address,
                         .offset = events.data.size(),
                         .size = size,
                     });
+
                     events.data.insert(events.data.end(), data, data + size);
                 },
-                &out);
+                &out
+            );
         }
 
-        // umi reports an instruction's watched accesses once it completed, with `rip` still at it: a hook that moves `rip`
-        // redirects execution.
+        // umi reports an instruction's watched accesses once it completed, with `rip` still at it: a hook that moves
+        // `rip` redirects execution.
         void run_memory_hooks()
         {
             auto events = std::move(this->memory_events_);
@@ -699,9 +751,12 @@ namespace sogen::umi
 
             for (const auto& event : events.events)
             {
-                const auto type = event.kind == memory_access_kind::read ? hook_record::kind::memory_read : hook_record::kind::memory_write;
+                const auto type = event.kind == memory_access_kind::read ? hook_record::kind::memory_read
+                                                                         : hook_record::kind::memory_write;
+
                 const auto* data = events.data.data() + event.offset;
                 const auto end = end_of_range(event.address, event.size);
+
                 for (const auto& record : this->hooks_of(type))
                 {
                     if (!record->deleted && event.address < record->end && record->start < end)
@@ -716,9 +771,15 @@ namespace sogen::umi
 
         [[noreturn]] static void throw_unwatchable(const umi_exit& exit)
         {
-            const std::string_view reason{reinterpret_cast<const char*>(exit.address), static_cast<size_t>(exit.detail)};
-            throw std::runtime_error("umi cannot report the memory accesses of the instruction at 0x" + to_hex(exit.pc) + ": " +
-                                     std::string(reason));
+            const std::string_view reason{
+                reinterpret_cast<const char*>(exit.address),
+                static_cast<size_t>(exit.detail),
+            };
+
+            throw std::runtime_error(
+                "umi cannot report the memory accesses of the instruction at 0x" + to_hex(exit.pc) + ": "
+                + std::string(reason)
+            );
         }
 
         void run_execution_hooks(const uint64_t address)
@@ -734,9 +795,9 @@ namespace sogen::umi
 
         bool handle_access_violation(const umi_exit& exit)
         {
-            const auto operation = exit.detail == 1   ? memory_operation::write
-                                   : exit.detail == 2 ? memory_operation::exec
-                                                      : memory_operation::read;
+            const auto operation = exit.detail == 1 ? memory_operation::write
+                : exit.detail == 2                  ? memory_operation::exec
+                                                    : memory_operation::read;
 
             uint8_t probe{};
             const auto mapped = umi_read(this->engine(), exit.address, &probe, 1);
@@ -744,7 +805,9 @@ namespace sogen::umi
 
             for (const auto& record : this->hooks_of(hook_record::kind::violation))
             {
-                if (!record->deleted && record->violation(*this, exit.address, 1, operation, type) != memory_violation_continuation::stop)
+                if (!record->deleted
+                    && record->violation(*this, exit.address, 1, operation, type)
+                        != memory_violation_continuation::stop)
                 {
                     return true;
                 }
@@ -759,38 +822,52 @@ namespace sogen::umi
             {
             case exit_kind::syscall:
                 return this->handle_syscall(exit);
+
             case exit_kind::interrupt:
                 this->set_rip(exit.pc);
                 this->run_interrupt_hooks(static_cast<int>(exit.code));
+
                 return true;
+
             case exit_kind::fault:
                 return this->handle_fault(exit);
+
             case exit_kind::unsupported:
                 if (static_cast<unsupported_kind>(exit.code) == unsupported_kind::memory_watch)
                 {
                     throw_unwatchable(exit);
                 }
+
                 this->run_interrupt_hooks(6);
+
                 return true;
+
             case exit_kind::hook:
                 this->run_execution_hooks(exit.pc);
                 return true;
+
             case exit_kind::trap:
                 this->handle_trap(exit);
                 return true;
+
             case exit_kind::budget:
             case exit_kind::stopped:
                 return false;
+
             case exit_kind::segment_load:
                 this->reload_segment_base(static_cast<int>(exit.code), static_cast<uint16_t>(exit.detail));
                 return true;
+
             case exit_kind::single_step:
                 this->debug_registers_[6] |= dr6_single_step;
                 this->run_interrupt_hooks(1);
+
                 return true;
+
             case exit_kind::block:
                 this->run_basic_block_hooks(exit);
                 return true;
+
             case exit_kind::memory:
                 this->run_memory_hooks();
                 return true;
@@ -802,7 +879,9 @@ namespace sogen::umi
         bool handle_syscall(const umi_exit& exit)
         {
             this->set_rip(exit.pc);
+
             const auto continuation = this->run_instruction_hooks(hook_record::kind::syscall);
+
             if (continuation != instruction_hook_continuation::finalized_instruction_pointer)
             {
                 this->state().rip += exit.next - exit.pc;
@@ -815,12 +894,15 @@ namespace sogen::umi
         {
             auto& state = this->state();
             const auto type = static_cast<trap_kind>(exit.code);
-            const auto hook_type = type == trap_kind::cpuid   ? hook_record::kind::cpuid
-                                   : type == trap_kind::rdtsc ? hook_record::kind::rdtsc
-                                                              : hook_record::kind::rdtscp;
+
+            const auto hook_type = type == trap_kind::cpuid ? hook_record::kind::cpuid
+                : type == trap_kind::rdtsc                  ? hook_record::kind::rdtsc
+                                                            : hook_record::kind::rdtscp;
 
             this->set_rip(exit.pc);
+
             const auto continuation = this->run_instruction_hooks(hook_type);
+
             if (continuation == instruction_hook_continuation::finalized_instruction_pointer)
             {
                 return;
@@ -837,16 +919,20 @@ namespace sogen::umi
         bool handle_fault(const umi_exit& exit)
         {
             this->set_rip(exit.pc);
+
             switch (static_cast<fault_kind>(exit.code))
             {
             case fault_kind::access:
                 return this->handle_access_violation(exit);
+
             case fault_kind::divide:
                 this->run_interrupt_hooks(0);
                 return true;
+
             case fault_kind::overflow:
                 this->run_interrupt_hooks(4);
                 return true;
+
             case fault_kind::invalid_opcode:
                 if (this->run_instruction_hooks(hook_record::kind::invalid))
                 {
@@ -854,20 +940,26 @@ namespace sogen::umi
                 }
 
                 this->run_interrupt_hooks(6);
+
                 return true;
+
             case fault_kind::privileged:
             case fault_kind::general_protection:
                 this->run_interrupt_hooks(13);
                 return true;
+
             case fault_kind::x87:
                 this->run_interrupt_hooks(16);
                 return true;
+
             case fault_kind::alignment:
                 this->run_interrupt_hooks(17);
                 return true;
+
             case fault_kind::simd:
                 this->run_interrupt_hooks(19);
                 return true;
+
             case fault_kind::other:
                 break;
             }
@@ -878,12 +970,14 @@ namespace sogen::umi
         std::optional<descriptor> read_descriptor(const uint16_t selector) const
         {
             const auto index = selector & ~7u;
+
             if (index == 0 || index + 7 > this->gdt_limit_ || !this->gdt_base_)
             {
                 return std::nullopt;
             }
 
             uint64_t raw{};
+
             if (!umi_read(this->engine(), this->gdt_base_ + index, &raw, sizeof(raw)))
             {
                 return std::nullopt;
@@ -892,6 +986,7 @@ namespace sogen::umi
             descriptor result{};
             result.base = ((raw >> 16) & 0xFFFFFF) | (((raw >> 56) & 0xFF) << 24);
             result.long_mode = (raw >> 53) & 1;
+
             return result;
         }
 
@@ -899,6 +994,7 @@ namespace sogen::umi
         {
             const auto entry = this->read_descriptor(selector);
             const auto base = entry ? entry->base : 0;
+
             if (segment == 4)
             {
                 this->state().fs_base = base;
@@ -924,13 +1020,16 @@ namespace sogen::umi
                 rbx = static_cast<uint32_t>(regs[1]);
                 rcx = static_cast<uint32_t>(regs[2]);
                 rdx = static_cast<uint32_t>(regs[3]);
+
                 return;
             }
 
             unsigned int host_processor{};
             const auto tsc = type == trap_kind::rdtscp ? __rdtscp(&host_processor) : __rdtsc();
+
             rax = static_cast<uint32_t>(tsc);
             rdx = tsc >> 32;
+
             if (type == trap_kind::rdtscp)
             {
                 rcx = processor;
@@ -958,6 +1057,7 @@ namespace sogen::umi
             else if (component == component_sse)
             {
                 memset(this->xsave_ + fx_xmm, 0, 16 * 16);
+
                 if (!(this->xsave_bv() & component_avx))
                 {
                     *reinterpret_cast<uint32_t*>(this->xsave_ + fx_mxcsr) = 0x1F80;
@@ -971,9 +1071,16 @@ namespace sogen::umi
             this->xsave_bv() |= component;
         }
 
-        size_t access_bytes(void* storage, const size_t storage_size, void* value, const size_t size, const bool write) const
+        size_t access_bytes(
+            void* storage,
+            const size_t storage_size,
+            void* value,
+            const size_t size,
+            const bool write
+        ) const
         {
             const auto count = std::min(size, storage_size);
+
             if (write)
             {
                 memcpy(storage, value, count);
@@ -987,20 +1094,35 @@ namespace sogen::umi
             return count;
         }
 
-        size_t access_fx(const size_t offset, const size_t length, const uint64_t component, void* value, const size_t size,
-                         const bool write) const
+        size_t access_fx(
+            const size_t offset,
+            const size_t length,
+            const uint64_t component,
+            void* value,
+            const size_t size,
+            const bool write
+        ) const
         {
             this->materialize(component);
             return this->access_bytes(this->xsave_ + offset, length, value, size, write);
         }
 
-        size_t access_gpr(const int index, const size_t width, const size_t shift, void* value, const size_t size, const bool write) const
+        size_t access_gpr(
+            const int index,
+            const size_t width,
+            const size_t shift,
+            void* value,
+            const size_t size,
+            const bool write
+        ) const
         {
             auto& reg = this->state().gpr[index];
+
             if (write)
             {
                 uint64_t input{};
                 memcpy(&input, value, std::min(size, width));
+
                 if (width == 8)
                 {
                     reg = input;
@@ -1019,8 +1141,10 @@ namespace sogen::umi
             }
 
             const auto output = reg >> shift;
+
             memset(value, 0, size);
             memcpy(value, &output, std::min(size, width));
+
             return std::min(size, width);
         }
 
@@ -1032,14 +1156,17 @@ namespace sogen::umi
         size_t access_selector(const int index, void* value, const size_t size, const bool write)
         {
             auto& state = this->state();
+
             if (index == 1)
             {
                 uint16_t selector = umi_vcpu_is_32bit(this->vcpu_) ? selector_code32 : selector_code64;
                 const auto count = this->access_bytes(&selector, sizeof(selector), value, size, write);
+
                 if (write)
                 {
                     const auto entry = this->read_descriptor(selector);
                     const auto is_32bit = entry ? !entry->long_mode : selector == selector_code32;
+
                     umi_vcpu_set_32bit(this->vcpu_, is_32bit);
                 }
 
@@ -1047,6 +1174,7 @@ namespace sogen::umi
             }
 
             const auto count = this->access_bytes(&state.sel[index], sizeof(uint16_t), value, size, write);
+
             if (write && (index == 4 || index == 5))
             {
                 this->reload_segment_base(index, state.sel[index]);
@@ -1058,138 +1186,206 @@ namespace sogen::umi
         size_t access_register(const x86_register reg, void* value, const size_t size, const bool write)
         {
             auto& state = this->state();
-            const auto in = [reg](const x86_register first, const x86_register last) { return reg >= first && reg <= last; };
-            const auto offset = [reg](const x86_register first) { return static_cast<int>(reg) - static_cast<int>(first); };
+
+            const auto in = [reg](const x86_register first, const x86_register last) {
+                return reg >= first && reg <= last;
+            };
+
+            const auto offset = [reg](const x86_register first) {
+                return static_cast<int>(reg) - static_cast<int>(first);
+            };
 
             switch (reg)
             {
             case x86_register::rax:
                 return this->access_gpr(0, 8, 0, value, size, write);
+
             case x86_register::rcx:
                 return this->access_gpr(1, 8, 0, value, size, write);
+
             case x86_register::rdx:
                 return this->access_gpr(2, 8, 0, value, size, write);
+
             case x86_register::rbx:
                 return this->access_gpr(3, 8, 0, value, size, write);
+
             case x86_register::rsp:
                 return this->access_gpr(4, 8, 0, value, size, write);
+
             case x86_register::rbp:
                 return this->access_gpr(5, 8, 0, value, size, write);
+
             case x86_register::rsi:
                 return this->access_gpr(6, 8, 0, value, size, write);
+
             case x86_register::rdi:
                 return this->access_gpr(7, 8, 0, value, size, write);
+
             case x86_register::eax:
                 return this->access_gpr(0, 4, 0, value, size, write);
+
             case x86_register::ecx:
                 return this->access_gpr(1, 4, 0, value, size, write);
+
             case x86_register::edx:
                 return this->access_gpr(2, 4, 0, value, size, write);
+
             case x86_register::ebx:
                 return this->access_gpr(3, 4, 0, value, size, write);
+
             case x86_register::esp:
                 return this->access_gpr(4, 4, 0, value, size, write);
+
             case x86_register::ebp:
                 return this->access_gpr(5, 4, 0, value, size, write);
+
             case x86_register::esi:
                 return this->access_gpr(6, 4, 0, value, size, write);
+
             case x86_register::edi:
                 return this->access_gpr(7, 4, 0, value, size, write);
+
             case x86_register::ax:
                 return this->access_gpr(0, 2, 0, value, size, write);
+
             case x86_register::cx:
                 return this->access_gpr(1, 2, 0, value, size, write);
+
             case x86_register::dx:
                 return this->access_gpr(2, 2, 0, value, size, write);
+
             case x86_register::bx:
                 return this->access_gpr(3, 2, 0, value, size, write);
+
             case x86_register::sp:
                 return this->access_gpr(4, 2, 0, value, size, write);
+
             case x86_register::bp:
                 return this->access_gpr(5, 2, 0, value, size, write);
+
             case x86_register::si:
                 return this->access_gpr(6, 2, 0, value, size, write);
+
             case x86_register::di:
                 return this->access_gpr(7, 2, 0, value, size, write);
+
             case x86_register::al:
                 return this->access_gpr(0, 1, 0, value, size, write);
+
             case x86_register::cl:
                 return this->access_gpr(1, 1, 0, value, size, write);
+
             case x86_register::dl:
                 return this->access_gpr(2, 1, 0, value, size, write);
+
             case x86_register::bl:
                 return this->access_gpr(3, 1, 0, value, size, write);
+
             case x86_register::spl:
                 return this->access_gpr(4, 1, 0, value, size, write);
+
             case x86_register::bpl:
                 return this->access_gpr(5, 1, 0, value, size, write);
+
             case x86_register::sil:
                 return this->access_gpr(6, 1, 0, value, size, write);
+
             case x86_register::dil:
                 return this->access_gpr(7, 1, 0, value, size, write);
+
             case x86_register::ah:
                 return this->access_gpr(0, 1, 8, value, size, write);
+
             case x86_register::ch:
                 return this->access_gpr(1, 1, 8, value, size, write);
+
             case x86_register::dh:
                 return this->access_gpr(2, 1, 8, value, size, write);
+
             case x86_register::bh:
                 return this->access_gpr(3, 1, 8, value, size, write);
+
             case x86_register::rip:
                 return this->access_u64(state.rip, value, size, write);
+
             case x86_register::eip:
                 return this->access_gpr_like(state.rip, 4, value, size, write);
+
             case x86_register::ip:
                 return this->access_gpr_like(state.rip, 2, value, size, write);
+
             case x86_register::rflags:
                 return this->access_u64(state.rflags, value, size, write);
+
             case x86_register::eflags:
                 return this->access_gpr_like(state.rflags, 4, value, size, write);
+
             case x86_register::flags:
                 return this->access_gpr_like(state.rflags, 2, value, size, write);
+
             case x86_register::es:
                 return this->access_selector(0, value, size, write);
+
             case x86_register::cs:
                 return this->access_selector(1, value, size, write);
+
             case x86_register::ss:
                 return this->access_selector(2, value, size, write);
+
             case x86_register::ds:
                 return this->access_selector(3, value, size, write);
+
             case x86_register::fs:
                 return this->access_selector(4, value, size, write);
+
             case x86_register::gs:
                 return this->access_selector(5, value, size, write);
+
             case x86_register::fs_base:
                 return this->access_u64(state.fs_base, value, size, write);
+
             case x86_register::gs_base:
                 return this->access_u64(state.gs_base, value, size, write);
+
             case x86_register::fpcw:
                 return this->access_fx(fx_fcw, 2, component_x87, value, size, write);
+
             case x86_register::fpsw:
                 return this->access_fx(fx_fsw, 2, component_x87, value, size, write);
+
             case x86_register::fptag:
                 return this->access_fx(fx_ftw, 1, component_x87, value, size, write);
+
             case x86_register::fop:
                 return this->access_fx(fx_fop, 2, component_x87, value, size, write);
+
             case x86_register::fip:
                 umi_vcpu_normalize_fip(this->vcpu_);
                 return this->access_fx(fx_fip, 4, component_x87, value, size, write);
+
             case x86_register::fcs:
                 return this->access_fx(fx_fcs, 2, component_x87, value, size, write);
+
             case x86_register::fdp:
                 return this->access_fx(fx_fdp, 4, component_x87, value, size, write);
+
             case x86_register::fds:
                 return this->access_fx(fx_fds, 2, component_x87, value, size, write);
+
             case x86_register::mxcsr:
                 return this->access_fx(fx_mxcsr, 4, component_sse, value, size, write);
+
             case x86_register::gdtr:
                 return this->access_descriptor_table(this->gdt_base_, this->gdt_limit_, value, size, write);
+
             case x86_register::idtr:
                 return this->access_descriptor_table(this->idt_base_, this->idt_limit_, value, size, write);
+
             case x86_register::xcr0: {
                 uint64_t xcr0 = read_xcr0();
                 return write ? size : this->access_bytes(&xcr0, sizeof(xcr0), value, size, false);
             }
+
             default:
                 break;
             }
@@ -1237,19 +1433,28 @@ namespace sogen::umi
             return 0;
         }
 
-        size_t access_gpr_like(uint64_t& storage, const size_t width, void* value, const size_t size, const bool write) const
+        size_t access_gpr_like(
+            uint64_t& storage,
+            const size_t width,
+            void* value,
+            const size_t size,
+            const bool write
+        ) const
         {
             if (write)
             {
                 uint64_t input{};
                 memcpy(&input, value, std::min(size, width));
+
                 const auto mask = width == 8 ? ~0ULL : (1ULL << (width * 8)) - 1;
                 storage = width == 4 ? input & mask : (storage & ~mask) | (input & mask);
+
                 return std::min(size, width);
             }
 
             memset(value, 0, size);
             memcpy(value, &storage, std::min(size, width));
+
             return std::min(size, width);
         }
 
@@ -1262,13 +1467,16 @@ namespace sogen::umi
 
             this->materialize(component_sse);
             this->materialize(component_avx);
+
             auto* low = this->xsave_ + fx_xmm + 16 * index;
             auto* high = this->xsave_ + this->ymm_offset_ + 16 * index;
             auto* bytes = static_cast<uint8_t*>(value);
             const auto count = std::min<size_t>(size, 32);
+
             if (write)
             {
                 memcpy(low, bytes, std::min<size_t>(count, 16));
+
                 if (count > 16)
                 {
                     memcpy(high, bytes + 16, count - 16);
@@ -1278,6 +1486,7 @@ namespace sogen::umi
             {
                 memset(value, 0, size);
                 memcpy(bytes, low, std::min<size_t>(count, 16));
+
                 if (count > 16)
                 {
                     memcpy(bytes + 16, high, count - 16);
@@ -1287,7 +1496,13 @@ namespace sogen::umi
             return count;
         }
 
-        size_t access_descriptor_table(uint64_t& base, uint32_t& limit, void* value, const size_t size, const bool write)
+        size_t access_descriptor_table(
+            uint64_t& base,
+            uint32_t& limit,
+            void* value,
+            const size_t size,
+            const bool write
+        )
         {
 #pragma pack(push, 1)
 
@@ -1298,8 +1513,10 @@ namespace sogen::umi
             };
 
 #pragma pack(pop)
+
             packed_table entry{.limit = limit, .base = base};
             const auto count = this->access_bytes(&entry, sizeof(entry), value, size, write);
+
             if (write)
             {
                 base = entry.base;
@@ -1314,7 +1531,9 @@ namespace sogen::umi
     {
       public:
         explicit umi_machine(const size_t vcpu_count)
-            : engine_(vcpu_count == 0 ? throw std::invalid_argument("At least one vCPU is required") : umi_engine_create())
+            : engine_(
+                  vcpu_count == 0 ? throw std::invalid_argument("At least one vCPU is required") : umi_engine_create()
+              )
         {
             if (!this->engine_)
             {
@@ -1332,6 +1551,7 @@ namespace sogen::umi
             {
                 this->cpus_.clear();
                 umi_engine_destroy(this->engine_);
+
                 throw;
             }
         }
@@ -1340,10 +1560,13 @@ namespace sogen::umi
         {
             // Hook callbacks may own scoped hooks that remove themselves on destruction: they find an empty table.
             std::shared_ptr<const hook_table> hooks = std::make_shared<hook_table>();
+
             {
                 const std::scoped_lock lock(this->hooks_mutex_);
+
                 std::swap(hooks, this->hooks_);
             }
+
             hooks.reset();
 
             this->cpus_.clear();
@@ -1512,6 +1735,7 @@ namespace sogen::umi
             }
 
             const auto result = umi_map(this->engine_, address, size, to_umi_permissions(permissions));
+
             if (result == result_occupied)
             {
                 throw host_memory_collision();
@@ -1538,10 +1762,15 @@ namespace sogen::umi
             return true;
         }
 
-        bool map_host_memory(const uint64_t address, const size_t size, void* host_pointer, const memory_permission permissions) override
+        bool map_host_memory(
+            const uint64_t address,
+            const size_t size,
+            void* host_pointer,
+            const memory_permission permissions
+        ) override
         {
-            return address == reinterpret_cast<uint64_t>(host_pointer) &&
-                   umi_map_external(this->engine_, address, size, to_umi_permissions(permissions)) == result_ok;
+            return address == reinterpret_cast<uint64_t>(host_pointer)
+                && umi_map_external(this->engine_, address, size, to_umi_permissions(permissions)) == result_ok;
         }
 
         void unmap_memory(const uint64_t address, const size_t size) override
@@ -1557,7 +1786,11 @@ namespace sogen::umi
             }
         }
 
-        void apply_memory_protection(const uint64_t address, const size_t size, const memory_permission permissions) override
+        void apply_memory_protection(
+            const uint64_t address,
+            const size_t size,
+            const memory_permission permissions
+        ) override
         {
             if (inside_host_shared(address, size))
             {
@@ -1630,9 +1863,15 @@ namespace sogen::umi
             return this->host_ranges_in(0, std::numeric_limits<uint64_t>::max());
         }
 
-        std::vector<host_reserved_range> reserved_host_ranges_in(const uint64_t address, const size_t size) const override
+        std::vector<host_reserved_range> reserved_host_ranges_in(
+            const uint64_t address,
+            const size_t size
+        ) const override
         {
-            const auto end = size > std::numeric_limits<uint64_t>::max() - address ? std::numeric_limits<uint64_t>::max() : address + size;
+            const auto end = size > std::numeric_limits<uint64_t>::max() - address
+                ? std::numeric_limits<uint64_t>::max()
+                : address + size;
+
             return this->host_ranges_in(address, end);
         }
 
@@ -1658,23 +1897,29 @@ namespace sogen::umi
         {
             auto record = std::make_shared<hook_record>();
             record->instruction = std::move(callback);
+
             switch (static_cast<x86_hookable_instructions>(instruction_type))
             {
             case x86_hookable_instructions::syscall:
                 record->type = hook_record::kind::syscall;
                 break;
+
             case x86_hookable_instructions::cpuid:
                 record->type = hook_record::kind::cpuid;
                 break;
+
             case x86_hookable_instructions::rdtsc:
                 record->type = hook_record::kind::rdtsc;
                 break;
+
             case x86_hookable_instructions::rdtscp:
                 record->type = hook_record::kind::rdtscp;
                 break;
+
             case x86_hookable_instructions::invalid:
                 record->type = hook_record::kind::invalid;
                 break;
+
             default:
                 return nullptr;
             }
@@ -1687,6 +1932,7 @@ namespace sogen::umi
             auto record = std::make_shared<hook_record>();
             record->type = hook_record::kind::interrupt;
             record->interrupt = std::move(callback);
+
             return this->add_hook(std::move(record));
         }
 
@@ -1695,6 +1941,7 @@ namespace sogen::umi
             auto record = std::make_shared<hook_record>();
             record->type = hook_record::kind::violation;
             record->violation = std::move(callback);
+
             return this->add_hook(std::move(record));
         }
 
@@ -1708,18 +1955,29 @@ namespace sogen::umi
             return this->add_execution_hook(address, range_end(address, 1), std::move(callback));
         }
 
-        emulator_hook* hook_memory_range_execution(const uint64_t address, const uint64_t size,
-                                                   memory_execution_hook_callback callback) override
+        emulator_hook* hook_memory_range_execution(
+            const uint64_t address,
+            const uint64_t size,
+            memory_execution_hook_callback callback
+        ) override
         {
             return this->add_execution_hook(address, range_end(address, size), std::move(callback));
         }
 
-        emulator_hook* hook_memory_read(const uint64_t address, const uint64_t size, memory_access_hook_callback callback) override
+        emulator_hook* hook_memory_read(
+            const uint64_t address,
+            const uint64_t size,
+            memory_access_hook_callback callback
+        ) override
         {
             return this->add_memory_access_hook(hook_record::kind::memory_read, address, size, std::move(callback));
         }
 
-        emulator_hook* hook_memory_write(const uint64_t address, const uint64_t size, memory_access_hook_callback callback) override
+        emulator_hook* hook_memory_write(
+            const uint64_t address,
+            const uint64_t size,
+            memory_access_hook_callback callback
+        ) override
         {
             return this->add_memory_access_hook(hook_record::kind::memory_write, address, size, std::move(callback));
         }
@@ -1729,6 +1987,7 @@ namespace sogen::umi
             auto record = std::make_shared<hook_record>();
             record->type = hook_record::kind::basic_block;
             record->basic_block = std::move(callback);
+
             return this->add_hook(std::move(record));
         }
 
@@ -1737,9 +1996,11 @@ namespace sogen::umi
             // Released once the lock is: its callback may own scoped hooks that delete theirs.
             std::shared_ptr<hook_record> removed{};
             bool affects_policy{};
+
             {
                 const std::scoped_lock lock(this->hooks_mutex_);
                 const auto entry = this->hooks_->hooks.find(reinterpret_cast<uint64_t>(hook));
+
                 if (entry == this->hooks_->hooks.end())
                 {
                     return;
@@ -1748,6 +2009,7 @@ namespace sogen::umi
                 removed = entry->second;
                 removed->deleted = true;
                 affects_policy = entry->second->type != hook_record::kind::ignored;
+
                 auto table = std::make_shared<hook_table>(*this->hooks_);
                 table->hooks.erase(table->hooks.find(entry->first));
                 this->publish(std::move(table), affects_policy);
@@ -1797,9 +2059,12 @@ namespace sogen::umi
         {
             const auto affects_policy = record->type != hook_record::kind::ignored;
             uint64_t id{};
+
             {
                 const std::scoped_lock lock(this->hooks_mutex_);
+
                 id = this->next_hook_id_++;
+
                 auto table = std::make_shared<hook_table>(*this->hooks_);
                 table->hooks.emplace(id, std::move(record));
                 this->publish(std::move(table), affects_policy);
@@ -1813,14 +2078,19 @@ namespace sogen::umi
             return reinterpret_cast<emulator_hook*>(id);
         }
 
-        emulator_hook* add_memory_access_hook(const hook_record::kind type, const uint64_t address, const uint64_t size,
-                                              memory_access_hook_callback callback)
+        emulator_hook* add_memory_access_hook(
+            const hook_record::kind type,
+            const uint64_t address,
+            const uint64_t size,
+            memory_access_hook_callback callback
+        )
         {
             auto record = std::make_shared<hook_record>();
             record->type = type;
             record->start = address;
             record->end = end_of_range(address, size);
             record->memory_access = std::move(callback);
+
             return this->add_hook(std::move(record));
         }
 
@@ -1828,16 +2098,22 @@ namespace sogen::umi
         {
             auto record = std::make_shared<hook_record>();
             record->type = hook_record::kind::ignored;
+
             return this->add_hook(std::move(record));
         }
 
-        emulator_hook* add_execution_hook(const uint64_t start, const uint64_t end, memory_execution_hook_callback callback)
+        emulator_hook* add_execution_hook(
+            const uint64_t start,
+            const uint64_t end,
+            memory_execution_hook_callback callback
+        )
         {
             auto record = std::make_shared<hook_record>();
             record->type = hook_record::kind::execution;
             record->start = start;
             record->end = end;
             record->execution = std::move(callback);
+
             return this->add_hook(std::move(record));
         }
 
@@ -1853,8 +2129,9 @@ namespace sogen::umi
         {
 #ifdef _WIN32
             MEMORY_BASIC_INFORMATION info{};
-            if (VirtualQuery(reinterpret_cast<const void*>(address), &info, sizeof(info)) && info.State == MEM_COMMIT &&
-                address + size <= reinterpret_cast<uint64_t>(info.BaseAddress) + info.RegionSize)
+
+            if (VirtualQuery(reinterpret_cast<const void*>(address), &info, sizeof(info)) && info.State == MEM_COMMIT
+                && address + size <= reinterpret_cast<uint64_t>(info.BaseAddress) + info.RegionSize)
             {
                 memcpy(data, reinterpret_cast<const void*>(address), size);
                 return true;
@@ -1862,12 +2139,19 @@ namespace sogen::umi
 #else
             (void)address;
 #endif
+
             memset(data, 0, size);
+
             return true;
         }
 
-        void add_host_range(std::vector<host_reserved_range>& ranges, const uint64_t base, const uint64_t region_end, const uint64_t start,
-                            const uint64_t end) const
+        void add_host_range(
+            std::vector<host_reserved_range>& ranges,
+            const uint64_t base,
+            const uint64_t region_end,
+            const uint64_t start,
+            const uint64_t end
+        ) const
         {
             if (umi_owns(this->engine_, base) || overlaps_host_shared(base, region_end - base))
             {
@@ -1876,6 +2160,7 @@ namespace sogen::umi
 
             const auto clipped_start = std::max(base, start);
             const auto clipped_end = std::min(region_end, end);
+
             if (clipped_start >= clipped_end)
             {
                 return;
@@ -1894,11 +2179,14 @@ namespace sogen::umi
         std::vector<host_reserved_range> host_ranges_in(const uint64_t start, const uint64_t end) const
         {
             std::vector<host_reserved_range> ranges{};
+
 #ifdef _WIN32
             auto address = start & ~static_cast<uint64_t>(page_size - 1);
+
             while (address < end)
             {
                 MEMORY_BASIC_INFORMATION info{};
+
                 if (!VirtualQuery(reinterpret_cast<const void*>(address), &info, sizeof(info)))
                 {
                     break;
@@ -1906,6 +2194,7 @@ namespace sogen::umi
 
                 const auto base = reinterpret_cast<uint64_t>(info.BaseAddress);
                 const auto region_end = base + info.RegionSize;
+
                 if (info.State != MEM_FREE)
                 {
                     this->add_host_range(ranges, base, region_end, start, end);
@@ -1920,25 +2209,32 @@ namespace sogen::umi
             }
 #else
             const auto mappings = utils::read_host_mappings(start, end);
+
             if (mappings.empty())
             {
                 return ranges;
             }
 
             std::vector<std::pair<uint64_t, uint64_t>> owned{};
+
             umi_owned_ranges(
-                this->engine_, mappings.front().start, mappings.back().end,
+                this->engine_,
+                mappings.front().start,
+                mappings.back().end,
                 [](void* user, const uint64_t lo, const uint64_t hi) {
                     static_cast<std::vector<std::pair<uint64_t, uint64_t>>*>(user)->emplace_back(lo, hi);
                 },
-                &owned);
+                &owned
+            );
 
             // The kernel merges adjacent mappings, so a mapping can hold host and guest memory: emit what of it lies
             // outside the engine's own ranges.
             auto next_owned = owned.begin();
+
             for (const auto& mapping : mappings)
             {
                 auto position = mapping.start;
+
                 while (next_owned != owned.end() && next_owned->second <= position)
                 {
                     ++next_owned;
@@ -1953,6 +2249,7 @@ namespace sogen::umi
                 this->add_host_range(ranges, position, mapping.end, start, end);
             }
 #endif
+
             return ranges;
         }
     };
@@ -1991,6 +2288,7 @@ namespace sogen::umi
         bool traps[3]{};
         std::array<watch_ranges, 2> watched{};
         std::map<const hook_record*, uint64_t> execution{};
+
         for (const auto& [id, record] : table->hooks)
         {
             switch (record->type)
@@ -2000,8 +2298,10 @@ namespace sogen::umi
                 {
                     global = true;
                 }
-                else if (const auto applied = this->applied_execution_hooks_.find(record.get());
-                         applied != this->applied_execution_hooks_.end())
+                else if (
+                    const auto applied = this->applied_execution_hooks_.find(record.get());
+                    applied != this->applied_execution_hooks_.end()
+                )
                 {
                     execution.emplace(record.get(), applied->second);
                     this->applied_execution_hooks_.erase(applied);
@@ -2010,25 +2310,34 @@ namespace sogen::umi
                 {
                     execution.emplace(record.get(), umi_vcpu_add_exec_hook(this->vcpu_, record->start, record->end));
                 }
+
                 break;
+
             case hook_record::kind::basic_block:
                 block = true;
                 break;
+
             case hook_record::kind::memory_read:
             case hook_record::kind::memory_write: {
-                const auto kind = record->type == hook_record::kind::memory_read ? memory_access_kind::read : memory_access_kind::write;
+                const auto kind = record->type == hook_record::kind::memory_read ? memory_access_kind::read
+                                                                                 : memory_access_kind::write;
+
                 add_watch_range(watched[static_cast<size_t>(kind)], record->start, record->end);
                 break;
             }
+
             case hook_record::kind::cpuid:
                 traps[static_cast<int>(trap_kind::cpuid)] = true;
                 break;
+
             case hook_record::kind::rdtsc:
                 traps[static_cast<int>(trap_kind::rdtsc)] = true;
                 break;
+
             case hook_record::kind::rdtscp:
                 traps[static_cast<int>(trap_kind::rdtscp)] = true;
                 break;
+
             default:
                 break;
             }
@@ -2042,10 +2351,14 @@ namespace sogen::umi
         this->applied_execution_hooks_ = std::move(execution);
         umi_vcpu_set_global_exec_hook(this->vcpu_, global);
         umi_vcpu_set_block_hook(this->vcpu_, block);
+
         for (size_t kind = 0; kind < watched.size(); ++kind)
         {
-            umi_vcpu_set_memory_watch(this->vcpu_, static_cast<uint32_t>(kind), watched[kind].data(), watched[kind].size());
+            umi_vcpu_set_memory_watch(
+                this->vcpu_, static_cast<uint32_t>(kind), watched[kind].data(), watched[kind].size()
+            );
         }
+
         for (uint32_t trap = 0; trap < 3; ++trap)
         {
             umi_vcpu_set_trap(this->vcpu_, trap, traps[trap]);
@@ -2072,6 +2385,7 @@ namespace sogen::umi
 
             umi_exit exit{};
             umi_vcpu_run(this->vcpu_, &exit);
+
             if (static_cast<exit_kind>(exit.kind) == exit_kind::stopped && !this->remote_stop_.exchange(false))
             {
                 continue;

@@ -77,12 +77,16 @@ namespace sogen
 
         hive_key make_hive_key(const key_block_t& block)
         {
-            return {block.subkeys, block.value_count, block.offsets,
-                    hive_key_class{
-                        .offset = block.class_offset,
-                        .length = block.class_length,
-                        .max_sub_key_class_length = block.max_class_length,
-                    }};
+            return {
+                block.subkeys,
+                block.value_count,
+                block.offsets,
+                hive_key_class{
+                    .offset = block.class_offset,
+                    .length = block.class_length,
+                    .max_sub_key_class_length = block.max_class_length,
+                },
+            };
         }
 
         void read_file_data(const hive_backing& data, const uint64_t offset, void* buffer, const size_t size)
@@ -94,6 +98,7 @@ namespace sogen
         {
             std::vector<std::byte> result(size);
             read_file_data(data, offset, result.data(), size);
+
             return result;
         }
 
@@ -101,6 +106,7 @@ namespace sogen
         {
             std::string result(size, '\0');
             read_file_data(data, offset, result.data(), size);
+
             return result;
         }
 
@@ -110,6 +116,7 @@ namespace sogen
         {
             T obj{};
             read_file_data(data, offset + (array_index * sizeof(T)), &obj, sizeof(T));
+
             return obj;
         }
 
@@ -124,15 +131,21 @@ namespace sogen
             int32_t segment_list;
         };
 
-        std::vector<std::byte> read_value_data(const hive_backing& data, const int data_offset, const size_t data_length)
+        std::vector<std::byte> read_value_data(
+            const hive_backing& data,
+            const int data_offset,
+            const size_t data_length
+        )
         {
             const auto data_address = MAIN_ROOT_OFFSET + data_offset;
+
             if (data_length <= big_data_segment_size)
             {
                 return read_file_data(data, data_address, data_length);
             }
 
             const auto big_data = read_file_object<big_data_block_t>(data, data_address);
+
             if (big_data.signature[0] != 'd' || big_data.signature[1] != 'b')
             {
                 return read_file_data(data, data_address, data_length);
@@ -142,15 +155,18 @@ namespace sogen
             result.reserve(data_length);
 
             const auto segment_list_address = MAIN_ROOT_OFFSET + big_data.segment_list + 4;
+
             for (uint16_t i = 0; i < big_data.segment_count && result.size() < data_length; ++i)
             {
                 const auto segment_offset = read_file_object<int32_t>(data, segment_list_address, i);
                 const auto segment_length = std::min(data_length - result.size(), big_data_segment_size);
                 const auto segment = read_file_data(data, MAIN_ROOT_OFFSET + segment_offset + 4, segment_length);
+
                 result.insert(result.end(), segment.begin(), segment.end());
             }
 
             result.resize(data_length);
+
             return result;
         }
 
@@ -183,6 +199,7 @@ namespace sogen
         (void)file_path;
 #elif !defined(OS_WINDOWS)
         const auto fd = ::open(file_path.c_str(), O_RDONLY | O_CLOEXEC);
+
         if (fd < 0)
         {
             throw std::runtime_error("Bad hive file '" + file_path.string() + "': Failed to open");
@@ -191,6 +208,7 @@ namespace sogen
         struct stat st{};
 
         const auto stat_ok = ::fstat(fd, &st) == 0;
+
         if (!stat_ok || st.st_size <= 0)
         {
             ::close(fd);
@@ -199,7 +217,9 @@ namespace sogen
 
         const auto file_size = static_cast<size_t>(st.st_size);
         void* mapped = ::mmap(nullptr, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
+
         ::close(fd);
+
         if (mapped == MAP_FAILED)
         {
             throw std::runtime_error("Bad hive file '" + file_path.string() + "': Failed to mmap");
@@ -209,8 +229,16 @@ namespace sogen
         this->mapped_size_ = file_size;
         this->view_ = {static_cast<const std::byte*>(mapped), file_size};
 #else
-        const HANDLE file = ::CreateFileW(file_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        const HANDLE file = ::CreateFileW(
+            file_path.c_str(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr
+        );
+
         if (file == INVALID_HANDLE_VALUE)
         {
             throw std::runtime_error("Bad hive file '" + file_path.string() + "': Failed to open");
@@ -218,31 +246,39 @@ namespace sogen
 
         LARGE_INTEGER size{};
         const BOOL got_size = ::GetFileSizeEx(file, &size);
+
         if (!got_size || size.QuadPart <= 0)
         {
             ::CloseHandle(file);
+
             if (!got_size)
             {
                 throw std::runtime_error("Bad hive file '" + file_path.string() + "': Failed to query size");
             }
+
             return;
         }
 
         const HANDLE mapping = ::CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+
         ::CloseHandle(file);
+
         if (mapping == nullptr)
         {
             throw std::runtime_error("Bad hive file '" + file_path.string() + "': Failed to create file mapping");
         }
 
         void* mapped = ::MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+
         ::CloseHandle(mapping);
+
         if (mapped == nullptr)
         {
             throw std::runtime_error("Bad hive file '" + file_path.string() + "': Failed to map view");
         }
 
         const auto file_size = static_cast<size_t>(size.QuadPart);
+
         this->mapped_ = mapped;
         this->mapped_size_ = file_size;
         this->view_ = {static_cast<const std::byte*>(mapped), file_size};
@@ -282,12 +318,14 @@ namespace sogen
         this->file_.clear();
 
         this->file_.seekg(0, std::ios::end);
+
         if (!this->file_.good())
         {
             throw std::runtime_error("Failed to read file data");
         }
 
         const auto file_size = static_cast<uint64_t>(this->file_.tellg());
+
         if (offset >= file_size)
         {
             return;
@@ -297,12 +335,14 @@ namespace sogen
         const auto to_read = size < available ? size : available;
 
         this->file_.seekg(static_cast<std::streamoff>(offset));
+
         if (!this->file_.good())
         {
             throw std::runtime_error("Failed to read file data");
         }
 
         this->file_.read(static_cast<char*>(buffer), static_cast<std::streamsize>(to_read));
+
         if (this->file_.bad())
         {
             throw std::runtime_error("Failed to read file data");
@@ -315,6 +355,7 @@ namespace sogen
 
         const auto available = this->view_.size() - static_cast<size_t>(offset);
         const auto to_read = size < available ? size : available;
+
         if (to_read > 0)
         {
             std::memcpy(buffer, this->view_.data() + static_cast<size_t>(offset), to_read);
@@ -329,7 +370,9 @@ namespace sogen
             return {};
         }
 
-        return read_file_data(data, MAIN_ROOT_OFFSET + static_cast<uint64_t>(this->class_.offset) + 4, this->class_.length);
+        return read_file_data(
+            data, MAIN_ROOT_OFFSET + static_cast<uint64_t>(this->class_.offset) + 4, this->class_.length
+        );
     }
 
     const hive_value* hive_key::get_value(const hive_backing& data, const std::string_view name)
@@ -337,6 +380,7 @@ namespace sogen
         this->parse(data);
 
         const auto entry = this->values_.find(name);
+
         if (entry == this->values_.end())
         {
             return nullptr;
@@ -370,6 +414,7 @@ namespace sogen
         const auto item = read_file_object<offsets_t>(data, MAIN_ROOT_OFFSET + block_offset);
 
         const bool simple_block = item.block_type[1] == 'f' || item.block_type[1] == 'h';
+
         if (!simple_block && (!allow_root_index || (item.block_type[0] != 'r' && item.block_type[1] != 'i')))
         {
             return;
@@ -384,10 +429,15 @@ namespace sogen
                 const auto offset_entry = read_file_object<offset_entry_t>(data, MAIN_ROOT_OFFSET + entry_offsets, i);
                 const auto subkey_block_offset = MAIN_ROOT_OFFSET + offset_entry.offset;
                 const auto subkey = read_file_object<key_block_t>(data, subkey_block_offset);
-                const auto subkey_name_len = subkey.len < 0 ? size_t{0} : std::min(static_cast<size_t>(subkey.len), sizeof(subkey.name));
+
+                const auto subkey_name_len = subkey.len < 0
+                    ? size_t{0}
+                    : std::min(static_cast<size_t>(subkey.len), sizeof(subkey.name));
+
                 std::string subkey_name(subkey.name, subkey_name_len);
 
                 const auto [it, inserted] = this->sub_keys_.emplace(std::move(subkey_name), make_hive_key(subkey));
+
                 if (inserted)
                 {
                     this->sub_keys_by_index_.emplace_back(it->first);
@@ -417,7 +467,10 @@ namespace sogen
             const auto offset = read_file_object<int>(data, MAIN_ROOT_OFFSET + this->value_offsets_ + 4, i);
             const auto value = read_file_object<value_block_t>(data, MAIN_ROOT_OFFSET + offset);
 
-            const auto value_name_len = value.name_len < 0 ? size_t{0} : std::min(static_cast<size_t>(value.name_len), sizeof(value.name));
+            const auto value_name_len = value.name_len < 0
+                ? size_t{0}
+                : std::min(static_cast<size_t>(value.name_len), sizeof(value.name));
+
             std::string value_name(value.name, value_name_len);
 
             raw_hive_value raw_value{};
@@ -434,6 +487,7 @@ namespace sogen
             }
 
             const auto [it, inserted] = this->values_.emplace(std::move(value_name), std::move(raw_value));
+
             if (inserted)
             {
                 this->values_by_index_.emplace_back(it->first);

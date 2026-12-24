@@ -12,6 +12,7 @@ export class WriteRegisterResponse implements flatbuffers.IUnpackableObject<Writ
   __init(i:number, bb:flatbuffers.ByteBuffer):WriteRegisterResponse {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -37,6 +38,7 @@ mutate_register(value:number):boolean {
   }
 
   this.bb!.writeUint32(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -53,6 +55,7 @@ mutate_size(value:number):boolean {
   }
 
   this.bb!.writeUint32(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -69,6 +72,7 @@ mutate_success(value:boolean):boolean {
   }
 
   this.bb!.writeInt8(this.bb_pos + offset, +value);
+
   return true;
 }
 
@@ -98,6 +102,7 @@ static createWriteRegisterResponse(builder:flatbuffers.Builder, register:number,
   WriteRegisterResponse.addRegister(builder, register);
   WriteRegisterResponse.addSize(builder, size);
   WriteRegisterResponse.addSuccess(builder, success);
+
   return WriteRegisterResponse.endWriteRegisterResponse(builder);
 }
 

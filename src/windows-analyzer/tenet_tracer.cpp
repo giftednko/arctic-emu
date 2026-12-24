@@ -13,25 +13,30 @@ namespace sogen
         {
             std::stringstream ss;
             ss << "0x" << std::hex << value;
+
             return ss.str();
         }
 
         std::string format_byte_array(const uint8_t* data, size_t size)
         {
             std::stringstream ss;
+
             for (size_t i = 0; i < size; ++i)
             {
                 ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(data[i]);
             }
+
             return ss.str();
         }
 
         void parse_and_accumulate_changes(const std::string& line, std::map<std::string, std::string>& changes)
         {
             size_t start = 0;
+
             while (start < line.length())
             {
                 size_t end = line.find(',', start);
+
                 if (end == std::string::npos)
                 {
                     end = line.length();
@@ -39,10 +44,12 @@ namespace sogen
 
                 std::string pair_str = line.substr(start, end - start);
                 size_t equals_pos = pair_str.find('=');
+
                 if (equals_pos != std::string::npos)
                 {
                     std::string key = pair_str.substr(0, equals_pos);
                     std::string value = pair_str.substr(equals_pos + 1);
+
                     changes[key] = value;
                 }
 
@@ -62,19 +69,26 @@ namespace sogen
 
         auto& emu = win_emu_.x64_emu();
 
-        auto* read_hook = emu.hook_memory_read(0, 0xFFFFFFFFFFFFFFFF, [this](cpu_interface&, uint64_t a, const void* d, size_t s) {
-            this->log_memory_read(a, d, s); //
-        });
+        auto* read_hook = emu.hook_memory_read(
+            0, 0xFFFFFFFFFFFFFFFF, [this](cpu_interface&, uint64_t a, const void* d, size_t s) {
+                this->log_memory_read(a, d, s); //
+            }
+        );
+
         read_hook_ = scoped_hook(emu, read_hook);
 
-        auto* write_hook = emu.hook_memory_write(0, 0xFFFFFFFFFFFFFFFF, [this](cpu_interface&, uint64_t a, const void* d, size_t s) {
-            this->log_memory_write(a, d, s); //
-        });
+        auto* write_hook = emu.hook_memory_write(
+            0, 0xFFFFFFFFFFFFFFFF, [this](cpu_interface&, uint64_t a, const void* d, size_t s) {
+                this->log_memory_write(a, d, s); //
+            }
+        );
+
         write_hook_ = scoped_hook(emu, write_hook);
 
         auto* execute_hook = emu.hook_memory_execution([&](cpu_interface&, uint64_t address) {
             this->process_instruction(address); //
         });
+
         execute_hook_ = scoped_hook(emu, execute_hook);
     }
 
@@ -96,6 +110,7 @@ namespace sogen
         }
 
         const auto* exe_module = win_emu_.mod_manager.executable;
+
         if (!exe_module)
         {
             for (const auto& line : raw_log_buffer_)
@@ -119,6 +134,7 @@ namespace sogen
             const auto& line = raw_log_buffer_[i];
 
             size_t rip_pos = line.find("rip=0x");
+
             if (rip_pos == std::string::npos)
             {
                 continue;
@@ -128,6 +144,7 @@ namespace sogen
             uint64_t address = std::strtoull(line.c_str() + rip_pos + 6, &end_ptr, 16);
 
             bool is_line_inside = exe_module->contains(address);
+
             const auto _1 = utils::finally([&] {
                 currently_outside = !is_line_inside; //
             });
@@ -152,6 +169,7 @@ namespace sogen
 
             auto rip_it = accumulated_changes.find("rip");
             std::string last_rip;
+
             if (rip_it != accumulated_changes.end())
             {
                 last_rip = rip_it->second;
@@ -164,6 +182,7 @@ namespace sogen
                 {
                     summary_line << ",";
                 }
+
                 summary_line << pair.first << "=" << pair.second;
                 first = false;
             }
@@ -174,6 +193,7 @@ namespace sogen
                 {
                     summary_line << ",";
                 }
+
                 summary_line << "rip=" << last_rip;
             }
 
@@ -210,17 +230,20 @@ namespace sogen
         std::stringstream trace_line;
 
         std::array<uint64_t, GPRs_TO_TRACE.size()> current_regs{};
+
         for (size_t i = 0; i < GPRs_TO_TRACE.size(); ++i)
         {
             current_regs[i] = emu.reg<uint64_t>(GPRs_TO_TRACE[i].first);
         }
 
         bool first_entry = true;
+
         auto append_separator = [&] {
             if (!first_entry)
             {
                 trace_line << ",";
             }
+
             first_entry = false;
         };
 
@@ -231,6 +254,7 @@ namespace sogen
                 append_separator();
                 trace_line << GPRs_TO_TRACE[i].second << "=" << format_hex(current_regs[i]);
             }
+
             is_first_instruction_ = false;
         }
         else
@@ -249,6 +273,7 @@ namespace sogen
         trace_line << "rip=" << format_hex(address);
 
         const auto mem_reads = mem_read_log_.str();
+
         if (!mem_reads.empty())
         {
             append_separator();
@@ -256,6 +281,7 @@ namespace sogen
         }
 
         const auto mem_writes = mem_write_log_.str();
+
         if (!mem_writes.empty())
         {
             append_separator();

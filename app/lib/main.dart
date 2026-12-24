@@ -35,10 +35,12 @@ Future<void> main() async {
 
   final root = await EmulationRoot.open();
   final library = await GameLibrary.load();
+
   // The app can die between granting a folder and storing the game that uses it.
   unawaited(
     library.releaseUnusedFolders().catchError((Object error) => debugPrint('Could not release unused folders: $error')),
   );
+
   final settings = await AppSettings.load();
   final navigator = GlobalKey<NavigatorState>();
   final accounts = await StoreAccounts.load(_storeProviders(navigator));
@@ -76,8 +78,10 @@ List<StoreProvider> _storeProviders(GlobalKey<NavigatorState> navigator) => [
         loginPage: showGogLoginPage,
         forgetLoginPage: forgetGogLoginPage,
       );
+
       final content = GogContent(account);
       final catalog = GogCatalog(account, content);
+
       return StoreConnection(
         signIn: account,
         catalog: catalog,
@@ -105,8 +109,10 @@ List<StoreProvider> _storeProviders(GlobalKey<NavigatorState> navigator) => [
           MaterialPageRoute(builder: (context) => SteamSignInPage(auth: auth)),
         ),
       );
+
       final client = SteamClient(account);
       final catalog = SteamCatalog(client);
+
       return StoreConnection(
         signIn: account,
         catalog: catalog,
@@ -134,8 +140,10 @@ List<StoreProvider> _storeProviders(GlobalKey<NavigatorState> navigator) => [
         loginPage: showEpicLoginPage,
         forgetLoginPage: forgetEpicLoginPage,
       );
+
       final api = EpicApi(account);
       final content = EpicContent(api);
+
       return StoreConnection(
         signIn: account,
         catalog: EpicCatalog(api, content),
@@ -225,6 +233,7 @@ class _StartupScreenState extends State<_StartupScreen> {
   Future<void> _showStartupAd() async {
     try {
       final ad = await widget.ads.loadStartupAd();
+
       if (ad != null && mounted) {
         await widget.ads.showStartupAd(ad);
       } else {
@@ -246,6 +255,7 @@ class _StartupScreenState extends State<_StartupScreen> {
     }
 
     final theme = Theme.of(context);
+
     return Scaffold(
       body: Center(
         child: Column(

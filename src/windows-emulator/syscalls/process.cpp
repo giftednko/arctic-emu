@@ -17,9 +17,15 @@ namespace sogen
 
     namespace syscalls
     {
-        NTSTATUS handle_NtAllocateVirtualMemory(const syscall_context& c, handle process_handle, emulator_object<uint64_t> base_address,
-                                                uint64_t zero_bits, emulator_object<uint64_t> bytes_to_allocate, uint32_t allocation_type,
-                                                uint32_t page_protection);
+        NTSTATUS handle_NtAllocateVirtualMemory(
+            const syscall_context& c,
+            handle process_handle,
+            emulator_object<uint64_t> base_address,
+            uint64_t zero_bits,
+            emulator_object<uint64_t> bytes_to_allocate,
+            uint32_t allocation_type,
+            uint32_t page_protection
+        );
 
         namespace
         {
@@ -53,8 +59,13 @@ namespace sogen
             }
 
             template <typename T, typename Fill>
-            NTSTATUS query_exact_size(const syscall_context& c, const uint64_t buffer, const uint32_t length,
-                                      const emulator_object<uint32_t> return_length, const Fill& fill)
+            NTSTATUS query_exact_size(
+                const syscall_context& c,
+                const uint64_t buffer,
+                const uint32_t length,
+                const emulator_object<uint32_t> return_length,
+                const Fill& fill
+            )
             {
                 if (length != sizeof(T))
                 {
@@ -78,12 +89,13 @@ namespace sogen
                 return STATUS_SUCCESS;
             }
 
-            // The defaults of a process without a job: unlimited pools, page file and time. GlobalMemoryStatusEx caps the
-            // available page file at PagefileLimit, so zero would report no memory at all.
+            // The defaults of a process without a job: unlimited pools, page file and time. GlobalMemoryStatusEx caps
+            // the available page file at PagefileLimit, so zero would report no memory at all.
             template <typename Traits>
             EMU_QUOTA_LIMITS<Traits> default_quota_limits()
             {
                 using size_type = Traits::SIZE_T;
+
                 constexpr auto unlimited = static_cast<size_type>(~0ULL);
 
                 return {
@@ -103,7 +115,8 @@ namespace sogen
 
                 while (offset < command_line.size())
                 {
-                    while (offset < command_line.size() && (command_line[offset] == u' ' || command_line[offset] == u'\t'))
+                    while (offset < command_line.size()
+                           && (command_line[offset] == u' ' || command_line[offset] == u'\t'))
                     {
                         ++offset;
                     }
@@ -115,9 +128,12 @@ namespace sogen
 
                     std::u16string argument{};
                     bool quoted = false;
-                    while (offset < command_line.size() && (quoted || (command_line[offset] != u' ' && command_line[offset] != u'\t')))
+
+                    while (offset < command_line.size()
+                           && (quoted || (command_line[offset] != u' ' && command_line[offset] != u'\t')))
                     {
                         size_t slash_count = 0;
+
                         while (offset < command_line.size() && command_line[offset] == u'\\')
                         {
                             ++slash_count;
@@ -127,6 +143,7 @@ namespace sogen
                         if (offset < command_line.size() && command_line[offset] == u'"')
                         {
                             argument.append(slash_count / 2, u'\\');
+
                             if ((slash_count % 2) != 0)
                             {
                                 argument.push_back(u'"');
@@ -135,12 +152,16 @@ namespace sogen
                             {
                                 quoted = !quoted;
                             }
+
                             ++offset;
+
                             continue;
                         }
 
                         argument.append(slash_count, u'\\');
-                        if (offset < command_line.size() && (quoted || (command_line[offset] != u' ' && command_line[offset] != u'\t')))
+
+                        if (offset < command_line.size()
+                            && (quoted || (command_line[offset] != u' ' && command_line[offset] != u'\t')))
                         {
                             argument.push_back(command_line[offset++]);
                         }
@@ -152,16 +173,21 @@ namespace sogen
                 return arguments;
             }
 
-            std::unordered_map<std::string, std::string> read_environment(const syscall_context& c,
-                                                                          const RTL_USER_PROCESS_PARAMETERS64& parameters)
+            std::unordered_map<std::string, std::string> read_environment(
+                const syscall_context& c,
+                const RTL_USER_PROCESS_PARAMETERS64& parameters
+            )
             {
                 std::unordered_map<std::string, std::string> environment{};
-                if (parameters.Environment == 0 || parameters.EnvironmentSize == 0 || (parameters.EnvironmentSize % sizeof(char16_t)) != 0)
+
+                if (parameters.Environment == 0 || parameters.EnvironmentSize == 0
+                    || (parameters.EnvironmentSize % sizeof(char16_t)) != 0)
                 {
                     return environment;
                 }
 
                 constexpr uint64_t maximum_environment_size = 16ULL << 20;
+
                 if (parameters.EnvironmentSize > maximum_environment_size)
                 {
                     throw std::runtime_error("Process environment is too large");
@@ -169,11 +195,13 @@ namespace sogen
 
                 const auto environment_size = static_cast<size_t>(parameters.EnvironmentSize);
                 std::u16string block(environment_size / sizeof(char16_t), u'\0');
+
                 c.emu.read_memory(parameters.Environment, block.data(), environment_size);
 
                 for (size_t offset = 0; offset < block.size() && block[offset] != u'\0';)
                 {
                     const auto end = block.find(u'\0', offset);
+
                     if (end == std::u16string::npos)
                     {
                         break;
@@ -181,9 +209,12 @@ namespace sogen
 
                     const std::u16string_view entry{block.data() + offset, end - offset};
                     const auto separator = entry.find(u'=', entry.starts_with(u'=') ? 1 : 0);
+
                     if (separator != std::u16string_view::npos)
                     {
-                        environment.insert_or_assign(u16_to_u8(entry.substr(0, separator)), u16_to_u8(entry.substr(separator + 1)));
+                        environment.insert_or_assign(
+                            u16_to_u8(entry.substr(0, separator)), u16_to_u8(entry.substr(separator + 1))
+                        );
                     }
 
                     offset = end + 1;
@@ -194,29 +225,47 @@ namespace sogen
 
             NTSTATUS process_exit_code(const process_exit& exit)
             {
-                return exit.kind == process_exit_kind::runtime_failure ? STATUS_UNSUCCESSFUL : static_cast<NTSTATUS>(exit.code);
+                return exit.kind == process_exit_kind::runtime_failure ? STATUS_UNSUCCESSFUL
+                                                                       : static_cast<NTSTATUS>(exit.code);
             }
 
-            NTSTATUS reserve_thread_stack(const syscall_context& c, const handle process_handle, const uint64_t allocation_address)
+            NTSTATUS reserve_thread_stack(
+                const syscall_context& c,
+                const handle process_handle,
+                const uint64_t allocation_address
+            )
             {
                 const emulator_object<PROCESS_STACK_ALLOCATION_INFORMATION> allocation{c.emu, allocation_address};
                 const auto requested = allocation.read();
-                const emulator_object<uint64_t> stack_base{c.emu,
-                                                           allocation_address + offsetof(PROCESS_STACK_ALLOCATION_INFORMATION, StackBase)};
-                const emulator_object<uint64_t> reserve_size{c.emu, allocation_address +
-                                                                        offsetof(PROCESS_STACK_ALLOCATION_INFORMATION, ReserveSize)};
+
+                const emulator_object<uint64_t> stack_base{
+                    c.emu,
+                    allocation_address + offsetof(PROCESS_STACK_ALLOCATION_INFORMATION, StackBase),
+                };
+
+                const emulator_object<uint64_t> reserve_size{
+                    c.emu,
+                    allocation_address + offsetof(PROCESS_STACK_ALLOCATION_INFORMATION, ReserveSize),
+                };
 
                 stack_base.write(0);
-                const auto status = handle_NtAllocateVirtualMemory(c, process_handle, stack_base, requested.ZeroBits, reserve_size,
-                                                                   MEM_RESERVE, PAGE_READWRITE);
+
+                const auto status = handle_NtAllocateVirtualMemory(
+                    c, process_handle, stack_base, requested.ZeroBits, reserve_size, MEM_RESERVE, PAGE_READWRITE
+                );
 
                 // Windows reports only the stack base and leaves the requested size as the caller passed it.
                 reserve_size.write(requested.ReserveSize);
+
                 return status;
             }
 
-            NTSTATUS allocate_thread_stack(const syscall_context& c, const handle process_handle, const uint64_t information,
-                                           const uint32_t length)
+            NTSTATUS allocate_thread_stack(
+                const syscall_context& c,
+                const handle process_handle,
+                const uint64_t information,
+                const uint32_t length
+            )
             {
                 if (length == sizeof(PROCESS_STACK_ALLOCATION_INFORMATION))
                 {
@@ -229,12 +278,16 @@ namespace sogen
                 }
 
                 const auto extended = c.emu.read_memory<PROCESS_STACK_ALLOCATION_INFORMATION_EX>(information);
-                if (extended.PreferredNode != 0 || extended.Reserved0 != 0 || extended.Reserved1 != 0 || extended.Reserved2 != 0)
+
+                if (extended.PreferredNode != 0 || extended.Reserved0 != 0 || extended.Reserved1 != 0
+                    || extended.Reserved2 != 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
 
-                return reserve_thread_stack(c, process_handle, information + offsetof(PROCESS_STACK_ALLOCATION_INFORMATION_EX, AllocInfo));
+                return reserve_thread_stack(
+                    c, process_handle, information + offsetof(PROCESS_STACK_ALLOCATION_INFORMATION_EX, AllocInfo)
+                );
             }
 
             // 19041's IoCreateFileEx, then MiCreateImageFileMap's checks.
@@ -246,25 +299,33 @@ namespace sogen
                 }
 
                 const auto input = file_sys.open_read(path);
+
                 if (!input.file)
                 {
                     return input.status;
                 }
 
                 std::vector<std::byte> image{};
-                return file_system::read_file(*input.file, &image) ? check_image(image) : STATUS_INVALID_FILE_FOR_SECTION;
+
+                return file_system::read_file(*input.file, &image) ? check_image(image)
+                                                                   : STATUS_INVALID_FILE_FOR_SECTION;
             }
         }
 
-        NTSTATUS handle_NtCreateUserProcess(const syscall_context& c, const emulator_object<handle> process_handle,
-                                            const emulator_object<handle> thread_handle, const ACCESS_MASK /*process_desired_access*/,
-                                            const ACCESS_MASK /*thread_desired_access*/,
-                                            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> process_object_attributes,
-                                            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> thread_object_attributes,
-                                            const ULONG process_flags, const ULONG /*thread_flags*/,
-                                            const emulator_object<RTL_USER_PROCESS_PARAMETERS64> process_parameters,
-                                            const emulator_object<PS_CREATE_INFO<EmulatorTraits<Emu64>>> create_info,
-                                            const emulator_object<PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>> attribute_list)
+        NTSTATUS handle_NtCreateUserProcess(
+            const syscall_context& c,
+            const emulator_object<handle> process_handle,
+            const emulator_object<handle> thread_handle,
+            const ACCESS_MASK /*process_desired_access*/,
+            const ACCESS_MASK /*thread_desired_access*/,
+            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> process_object_attributes,
+            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> thread_object_attributes,
+            const ULONG process_flags,
+            const ULONG /*thread_flags*/,
+            const emulator_object<RTL_USER_PROCESS_PARAMETERS64> process_parameters,
+            const emulator_object<PS_CREATE_INFO<EmulatorTraits<Emu64>>> create_info,
+            const emulator_object<PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>> attribute_list
+        )
         {
             if (const auto status = validate_object_attributes(process_object_attributes); status != STATUS_SUCCESS)
             {
@@ -277,6 +338,7 @@ namespace sogen
             }
 
             auto* manager = c.win_emu.processes();
+
             if (!manager)
             {
                 return STATUS_NOT_SUPPORTED;
@@ -289,21 +351,26 @@ namespace sogen
 
             const auto parameters = process_parameters.read();
             auto creation = create_info.read();
+
             if (creation.Size < sizeof(creation))
             {
                 return STATUS_INVALID_PARAMETER;
             }
 
             size_t attribute_count = 0;
+
             if (attribute_list)
             {
                 constexpr auto entry_size = sizeof(PS_ATTRIBUTE<EmulatorTraits<Emu64>>);
                 constexpr auto header_size = sizeof(PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>) - entry_size;
+
                 const auto total_length = attribute_list.read().TotalLength;
+
                 if (total_length < header_size || (total_length - header_size) % entry_size != 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
+
                 attribute_count = static_cast<size_t>((total_length - header_size) / entry_size);
             }
 
@@ -313,68 +380,98 @@ namespace sogen
             process_create_request request{};
             request.command_line = u16_to_u8(original_command_line);
             request.parent_process_id = c.proc.process_id;
+
             utils::buffer_serializer registry_state{};
             c.win_emu.registry.serialize_runtime_state(registry_state);
+
             const auto& bytes = registry_state.get_buffer();
-            request.registry_state.assign(reinterpret_cast<const uint8_t*>(bytes.data()),
-                                          reinterpret_cast<const uint8_t*>(bytes.data()) + bytes.size());
+
+            request.registry_state.assign(
+                reinterpret_cast<const uint8_t*>(bytes.data()),
+                reinterpret_cast<const uint8_t*>(bytes.data()) + bytes.size()
+            );
+
             const windows_path application_path{read_unicode_string(c.emu, parameters.ImagePathName)};
             request.application = u16_to_u8(application_path.u16string());
-            request.working_directory =
-                u16_to_u8(windows_path(read_unicode_string(c.emu, parameters.CurrentDirectory.DosPath)).u16string());
+
+            request.working_directory = u16_to_u8(
+                windows_path(read_unicode_string(c.emu, parameters.CurrentDirectory.DosPath)).u16string()
+            );
+
             request.environment = read_environment(c, parameters);
             request.standard_input = parameters.StandardInput;
             request.standard_output = parameters.StandardOutput;
             request.standard_error = parameters.StandardError;
+
             std::unordered_map<const io_device*, uint64_t> inherited_files;
+
             const auto inherit_object = [&](const handle h) {
-                if (std::ranges::any_of(request.inherited_objects, [&](const auto& entry) { return entry.guest_handle == h.bits; }))
+                if (std::ranges::any_of(request.inherited_objects, [&](const auto& entry) {
+                        return entry.guest_handle == h.bits;
+                    }))
                 {
                     return;
                 }
+
                 if (auto shared = c.proc.share_object(h, c.win_emu.memory.can_alias_host_memory_anywhere()))
                 {
                     request.inherited_objects.push_back(std::move(*shared));
                 }
             };
+
             const auto inherit_pipe = [&](const handle h) -> NTSTATUS {
                 inherit_object(h);
-                if (std::ranges::any_of(request.inherited_pipes, [&](const auto& entry) { return entry.guest_handle == h.bits; }))
+
+                if (std::ranges::any_of(request.inherited_pipes, [&](const auto& entry) {
+                        return entry.guest_handle == h.bits;
+                    }))
                 {
                     return STATUS_SUCCESS;
                 }
+
                 const auto* container = c.proc.devices.get(h);
                 const auto* pipe = container ? container->get_internal_device<named_pipe>() : nullptr;
+
                 if (pipe && pipe->endpoint)
                 {
                     if (pipe->read_mode != 0)
                     {
                         return STATUS_NOT_SUPPORTED;
                     }
+
                     const auto [file, inserted] = inherited_files.try_emplace(pipe, h.bits);
                     const auto inheritable = c.proc.devices.attributes_of(h).inherit;
-                    request.inherited_pipes.push_back(
-                        {.guest_handle = h.bits,
-                         .file_id = file->second,
-                         .endpoint = pipe->endpoint,
-                         .name = u16_to_u8(pipe->name),
-                         .access = container->granted_access,
-                         .pipe_type = pipe->pipe_type,
-                         .read_mode = pipe->read_mode,
-                         .completion_mode = pipe->completion_mode,
-                         .create_options = pipe->create_options,
-                         .completion_notification_flags =
-                             container->prepare_io_context(io_device_context{c.emu}).completion_notification_flags,
-                         .inherit = inheritable});
+
+                    request.inherited_pipes.push_back({
+                        .guest_handle = h.bits,
+                        .file_id = file->second,
+                        .endpoint = pipe->endpoint,
+                        .name = u16_to_u8(pipe->name),
+                        .access = container->granted_access,
+                        .pipe_type = pipe->pipe_type,
+                        .read_mode = pipe->read_mode,
+                        .completion_mode = pipe->completion_mode,
+                        .create_options = pipe->create_options,
+                        .completion_notification_flags =
+                            container->prepare_io_context(io_device_context{c.emu}).completion_notification_flags,
+                        .inherit = inheritable,
+                    });
                 }
+
                 return STATUS_SUCCESS;
             };
+
             handle debug_object_handle{};
+
             for (size_t i = 0; i < attribute_count; ++i)
             {
                 const emulator_object<PS_ATTRIBUTE<EmulatorTraits<Emu64>>> attributes{
-                    c.emu, attribute_list.value() + offsetof(PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>, Attributes)};
+                    c.emu,
+                    attribute_list.value() + offsetof(PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>, Attributes),
+                };
+
                 const auto attribute = attributes.read(i);
+
                 if ((attribute.Attribute & PS_ATTRIBUTE_NUMBER_MASK) == PsAttributeDebugObject)
                 {
                     debug_object_handle.bits = attribute.Value;
@@ -387,38 +484,51 @@ namespace sogen
                 {
                     return STATUS_INVALID_HANDLE;
                 }
+
                 request.debugged = true;
             }
 
             bool explicit_handle_list{};
+
             for (size_t i = 0; i < attribute_count; ++i)
             {
                 const emulator_object<PS_ATTRIBUTE<EmulatorTraits<Emu64>>> attributes{
-                    c.emu, attribute_list.value() + offsetof(PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>, Attributes)};
+                    c.emu,
+                    attribute_list.value() + offsetof(PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>, Attributes),
+                };
+
                 const auto attribute = attributes.read(i);
+
                 if ((attribute.Attribute & PS_ATTRIBUTE_NUMBER_MASK) != PsAttributeHandleList)
                 {
                     continue;
                 }
+
                 if (!(process_flags & process_create_flags_inherit_handles))
                 {
                     continue;
                 }
+
                 explicit_handle_list = true;
+
                 if (attribute.Size % sizeof(handle) != 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
+
                 const emulator_object<handle> handles{c.emu, attribute.ValuePtr};
+
                 for (size_t j = 0; j < attribute.Size / sizeof(handle); ++j)
                 {
                     const auto status = inherit_pipe(handles.read(j));
+
                     if (!NT_SUCCESS(status))
                     {
                         return status;
                     }
                 }
             }
+
             if (!explicit_handle_list && (process_flags & process_create_flags_inherit_handles))
             {
                 for (const auto& [handle, device] : c.proc.devices.handle_entries())
@@ -426,13 +536,16 @@ namespace sogen
                     if (device->get_internal_device<named_pipe>() && c.proc.devices.attributes_of(handle).inherit)
                     {
                         const auto status = inherit_pipe(handle);
+
                         if (!NT_SUCCESS(status))
                         {
                             return status;
                         }
                     }
                 }
+
                 std::vector<handle> inheritable_objects{};
+
                 // Inheritance is a property of the handle, so each value is asked rather than each object.
                 const auto collect_inheritable = [&](auto& objects) {
                     for (const auto& [object_handle, object] : objects.handle_entries())
@@ -443,19 +556,25 @@ namespace sogen
                         }
                     }
                 };
+
                 collect_inheritable(c.proc.sections);
                 collect_inheritable(c.proc.events);
                 collect_inheritable(c.proc.mutants);
+
                 for (const auto object_handle : inheritable_objects)
                 {
                     inherit_object(object_handle);
                 }
             }
+
             for (auto* standard : {&request.standard_input, &request.standard_output, &request.standard_error})
             {
                 const auto* device = c.proc.devices.get(*standard);
-                if (device && device->get_internal_device<named_pipe>() &&
-                    std::ranges::none_of(request.inherited_pipes, [&](const auto& pipe) { return pipe.guest_handle == *standard; }))
+
+                if (device && device->get_internal_device<named_pipe>()
+                    && std::ranges::none_of(request.inherited_pipes, [&](const auto& pipe) {
+                           return pipe.guest_handle == *standard;
+                       }))
                 {
                     *standard = 0;
                 }
@@ -466,7 +585,9 @@ namespace sogen
                 request.argument0 = u16_to_u8(command_line.front());
                 command_line.erase(command_line.begin());
             }
+
             request.arguments.reserve(command_line.size());
+
             for (const auto& argument : command_line)
             {
                 request.arguments.push_back(u16_to_u8(argument));
@@ -477,7 +598,8 @@ namespace sogen
                 return STATUS_INVALID_PARAMETER;
             }
 
-            // 19041's NtCreateUserProcess opens the image and creates its section before SeSubProcessToken checks the policy.
+            // 19041's NtCreateUserProcess opens the image and creates its section before SeSubProcessToken checks the
+            // policy.
             if (!c.win_emu.child_processes_allowed())
             {
                 const auto status = image_section_status(c.win_emu.file_sys, application_path);
@@ -488,30 +610,42 @@ namespace sogen
             const auto child_is_wow64 = image.is_valid() && image.architecture == winpe::pe_arch::pe32;
 
             const auto result = manager->create_process(std::move(request));
+
             if (!result)
             {
                 return map_process_error(result.error);
             }
+
             const auto process_id = result.process.identity.process_id;
             const auto thread_id = result.thread_id;
 
-            const auto child_process_handle =
-                c.proc.processes.store(make_emulator_process(result.process), get_handle_attributes(process_object_attributes));
-            c.win_emu.drivers.on_process_created(process_id, thread_id, c.thread().id, application_path.to_device_path(),
-                                                 original_command_line);
+            const auto child_process_handle = c.proc.processes.store(
+                make_emulator_process(result.process), get_handle_attributes(process_object_attributes)
+            );
+
+            c.win_emu.drivers.on_process_created(
+                process_id, thread_id, c.thread().id, application_path.to_device_path(), original_command_line
+            );
 
             if (auto* debugger = c.proc.debug_objects.get(debug_object_handle))
             {
-                debugger->debuggees.push_back(
-                    {.process = result.process.handle.value, .identity = result.process.identity, .thread_ids = {thread_id}});
+                debugger->debuggees.push_back({
+                    .process = result.process.handle.value,
+                    .identity = result.process.identity,
+                    .thread_ids = {thread_id},
+                });
             }
 
             managed_process_thread initial_thread{};
             initial_thread.process = result.process.handle;
             initial_thread.process_id = process_id;
             initial_thread.thread_id = thread_id;
+
             const auto child_thread_handle = c.proc.managed_threads.store(std::move(initial_thread));
-            (void)c.proc.managed_threads.set_attributes(child_thread_handle, get_handle_attributes(thread_object_attributes));
+
+            (void)c.proc.managed_threads.set_attributes(
+                child_thread_handle, get_handle_attributes(thread_object_attributes)
+            );
 
             process_handle.write(child_process_handle);
             thread_handle.write(child_thread_handle);
@@ -520,29 +654,45 @@ namespace sogen
             creation.SuccessState = {};
             creation.SuccessState.CurrentParameterFlags = parameters.Flags;
             creation.SuccessState.PebAddressNative = result.process.identity.native_environment;
-            creation.SuccessState.PebAddressWow64 = static_cast<uint32_t>(result.process.identity.compatibility_environment);
+
+            creation.SuccessState.PebAddressWow64 = static_cast<uint32_t>(
+                result.process.identity.compatibility_environment
+            );
+
             creation.SuccessState.UserProcessParametersNative = result.native_parameters;
             creation.SuccessState.UserProcessParametersWow64 = static_cast<uint32_t>(result.compatibility_parameters);
+
             create_info.write(creation);
 
             if (attribute_list)
             {
                 const emulator_object<PS_ATTRIBUTE<EmulatorTraits<Emu64>>> attributes{
-                    c.emu, attribute_list.value() + offsetof(PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>, Attributes)};
+                    c.emu,
+                    attribute_list.value() + offsetof(PS_ATTRIBUTE_LIST<EmulatorTraits<Emu64>>, Attributes),
+                };
+
                 for (size_t i = 0; i < attribute_count; ++i)
                 {
                     const auto attribute = attributes.read(i);
                     const auto type = attribute.Attribute & PS_ATTRIBUTE_NUMBER_MASK;
+
                     if (type == PsAttributeClientId && attribute.ValuePtr && attribute.Size >= sizeof(CLIENT_ID64))
                     {
-                        c.emu.write_memory<CLIENT_ID64>(attribute.ValuePtr, {.UniqueProcess = process_id, .UniqueThread = thread_id});
+                        c.emu.write_memory<CLIENT_ID64>(
+                            attribute.ValuePtr, {.UniqueProcess = process_id, .UniqueThread = thread_id}
+                        );
+
                         if (attribute.ReturnLength)
                         {
-                            c.emu.write_memory<EmulatorTraits<Emu64>::SIZE_T>(attribute.ReturnLength, sizeof(CLIENT_ID64));
+                            c.emu.write_memory<EmulatorTraits<Emu64>::SIZE_T>(
+                                attribute.ReturnLength, sizeof(CLIENT_ID64)
+                            );
                         }
                     }
-                    else if (type == PsAttributeImageInfo && attribute.ValuePtr &&
-                             attribute.Size >= sizeof(SECTION_IMAGE_INFORMATION<EmulatorTraits<Emu64>>))
+                    else if (
+                        type == PsAttributeImageInfo && attribute.ValuePtr
+                        && attribute.Size >= sizeof(SECTION_IMAGE_INFORMATION<EmulatorTraits<Emu64>>)
+                    )
                     {
                         SECTION_IMAGE_INFORMATION<EmulatorTraits<Emu64>> image_info{};
                         image_info.MaximumStackSize = 1ULL << 20;
@@ -553,10 +703,14 @@ namespace sogen
                         image_info.ImageCharacteristics = executable_large_address_aware_image;
                         image_info.Machine = child_is_wow64 ? PEMachineType::I386 : PEMachineType::AMD64;
                         image_info.ImageContainsCode = TRUE;
+
                         c.emu.write_memory(attribute.ValuePtr, &image_info, sizeof(image_info));
+
                         if (attribute.ReturnLength)
                         {
-                            c.emu.write_memory<EmulatorTraits<Emu64>::SIZE_T>(attribute.ReturnLength, sizeof(image_info));
+                            c.emu.write_memory<EmulatorTraits<Emu64>::SIZE_T>(
+                                attribute.ReturnLength, sizeof(image_info)
+                            );
                         }
                     }
                 }
@@ -565,9 +719,14 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtQueryInformationProcess(const syscall_context& c, const handle process_handle, const uint32_t info_class,
-                                                  const uint64_t process_information, const uint32_t process_information_length,
-                                                  const emulator_object<uint32_t> return_length)
+        NTSTATUS handle_NtQueryInformationProcess(
+            const syscall_context& c,
+            const handle process_handle,
+            const uint32_t info_class,
+            const uint64_t process_information,
+            const uint32_t process_information_length,
+            const emulator_object<uint32_t> return_length
+        )
         {
             if (info_class >= MaxProcessInfoClass)
             {
@@ -581,60 +740,78 @@ namespace sogen
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
+
                 if (!c.proc.is_current_process_handle(process_handle))
                 {
                     return process_handle == handle{} ? STATUS_INVALID_HANDLE : STATUS_NOT_SUPPORTED;
                 }
+
                 auto& memory = c.win_emu.memory;
+
                 if (!memory.working_set_watch_enabled())
                 {
                     return STATUS_UNSUCCESSFUL;
                 }
+
                 const auto& changes = memory.working_set_changes();
+
                 if (changes.empty())
                 {
                     return STATUS_NO_MORE_ENTRIES;
                 }
+
                 const bool extended = info_class == ProcessWorkingSetWatchEx;
                 const auto words_per_record = extended ? 4u : 2u;
                 const auto required = static_cast<uint32_t>((changes.size() + 1) * words_per_record * sizeof(uint64_t));
+
                 if (return_length && !memory.try_write_memory(return_length.value(), &required, sizeof(required)))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 if (process_information_length < required)
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
+
                 std::vector<uint64_t> records;
                 records.reserve((changes.size() + 1) * words_per_record);
+
                 for (const auto& change : changes)
                 {
                     records.push_back(change.faulting_pc);
                     records.push_back(change.faulting_va);
+
                     if (extended)
                     {
                         records.push_back(change.faulting_thread_id);
                         records.push_back(change.flags);
                     }
                 }
+
                 records.push_back(0);
                 records.push_back(memory.lost_working_set_changes());
+
                 if (extended)
                 {
                     records.push_back(0);
                     records.push_back(0);
                 }
+
                 if (!process_information || !memory.try_write_memory(process_information, records.data(), required))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 memory.consume_working_set_changes();
+
                 return STATUS_SUCCESS;
             }
+
             if (!c.proc.is_current_process_handle(process_handle))
             {
                 const auto* managed = c.proc.processes.get(process_handle);
+
                 if (managed && managed->process)
                 {
                     if (!c.win_emu.processes())
@@ -645,8 +822,12 @@ namespace sogen
                     if (info_class == ProcessWow64Information)
                     {
                         return handle_query<EmulatorTraits<Emu64>::ULONG_PTR>(
-                            c.emu, process_information, process_information_length, return_length,
-                            [&](EmulatorTraits<Emu64>::ULONG_PTR& peb32) { peb32 = managed->compatibility_environment; });
+                            c.emu,
+                            process_information,
+                            process_information_length,
+                            return_length,
+                            [&](EmulatorTraits<Emu64>::ULONG_PTR& peb32) { peb32 = managed->compatibility_environment; }
+                        );
                     }
 
                     if (info_class == ProcessCommandLineInformation)
@@ -658,41 +839,66 @@ namespace sogen
 
                         const auto length = static_cast<USHORT>(managed->command_line.size() * sizeof(char16_t));
                         const auto max_length = static_cast<USHORT>(length + sizeof(char16_t));
-                        const auto required_length = static_cast<uint32_t>(max_length + sizeof(UNICODE_STRING<EmulatorTraits<Emu64>>));
+
+                        const auto required_length = static_cast<uint32_t>(
+                            max_length + sizeof(UNICODE_STRING<EmulatorTraits<Emu64>>)
+                        );
+
                         if (return_length)
                         {
                             return_length.write(required_length);
                         }
+
                         if (process_information_length < required_length)
                         {
                             return STATUS_INFO_LENGTH_MISMATCH;
                         }
 
                         const auto buffer_start = process_information + sizeof(UNICODE_STRING<EmulatorTraits<Emu64>>);
-                        c.emu.write_memory(process_information, UNICODE_STRING<EmulatorTraits<Emu64>>{
-                                                                    .Length = length, .MaximumLength = max_length, .Buffer = buffer_start});
+
+                        c.emu.write_memory(
+                            process_information,
+                            UNICODE_STRING<EmulatorTraits<Emu64>>{
+                                .Length = length,
+                                .MaximumLength = max_length,
+                                .Buffer = buffer_start,
+                            }
+                        );
+
                         c.emu.write_memory(buffer_start, managed->command_line.c_str(), max_length);
+
                         return STATUS_SUCCESS;
                     }
 
                     if (info_class == ProcessTimes)
                     {
-                        return handle_query<KERNEL_USER_TIMES>(c.emu, process_information, process_information_length, return_length,
-                                                               [](KERNEL_USER_TIMES& times) { times = {}; });
+                        return handle_query<KERNEL_USER_TIMES>(
+                            c.emu,
+                            process_information,
+                            process_information_length,
+                            return_length,
+                            [](KERNEL_USER_TIMES& times) { times = {}; }
+                        );
                     }
 
                     if (info_class == ProcessCycleTime)
                     {
                         const auto cycles = c.win_emu.processes()->cycle_time(managed->process);
+
                         if (cycles.error != process_error::none)
                         {
                             return map_process_error(cycles.error);
                         }
-                        return handle_query<PROCESS_CYCLE_TIME_INFORMATION>(c.emu, process_information, process_information_length,
-                                                                            return_length, [&](PROCESS_CYCLE_TIME_INFORMATION& info) {
-                                                                                info = {.AccumulatedCycles = cycles.cycles,
-                                                                                        .CurrentCycleCount = 0};
-                                                                            });
+
+                        return handle_query<PROCESS_CYCLE_TIME_INFORMATION>(
+                            c.emu,
+                            process_information,
+                            process_information_length,
+                            return_length,
+                            [&](PROCESS_CYCLE_TIME_INFORMATION& info) {
+                                info = {.AccumulatedCycles = cycles.cycles, .CurrentCycleCount = 0};
+                            }
+                        );
                     }
 
                     if (info_class != ProcessBasicInformation)
@@ -701,6 +907,7 @@ namespace sogen
                     }
 
                     const auto status = c.win_emu.processes()->exit_status(managed->process);
+
                     if (!status)
                     {
                         return map_process_error(status.error);
@@ -711,23 +918,32 @@ namespace sogen
                         basic_info.ExitStatus = status.status ? process_exit_code(*status.status) : STATUS_PENDING;
                         basic_info.PebBaseAddress = managed->native_environment;
                         basic_info.UniqueProcessId = managed->id;
-                        basic_info.InheritedFromUniqueProcessId =
-                            c.win_emu.shows_populated_system() ? system_population::shell_process_id : managed->parent_id;
+
+                        basic_info.InheritedFromUniqueProcessId = c.win_emu.shows_populated_system()
+                            ? system_population::shell_process_id
+                            : managed->parent_id;
                     };
 
                     switch (process_information_length)
                     {
                     case sizeof(PROCESS_BASIC_INFORMATION64):
-                        return handle_query<PROCESS_BASIC_INFORMATION64>(c.emu, process_information, process_information_length,
-                                                                         return_length, init_process_info);
+                        return handle_query<PROCESS_BASIC_INFORMATION64>(
+                            c.emu, process_information, process_information_length, return_length, init_process_info
+                        );
+
                     case sizeof(PROCESS_EXTENDED_BASIC_INFORMATION):
-                        return handle_query<PROCESS_EXTENDED_BASIC_INFORMATION>(c.emu, process_information, process_information_length,
-                                                                                return_length,
-                                                                                [&](PROCESS_EXTENDED_BASIC_INFORMATION& ext) {
-                                                                                    ext = {};
-                                                                                    ext.Size = sizeof(PROCESS_EXTENDED_BASIC_INFORMATION);
-                                                                                    init_process_info(ext.BasicInfo);
-                                                                                });
+                        return handle_query<PROCESS_EXTENDED_BASIC_INFORMATION>(
+                            c.emu,
+                            process_information,
+                            process_information_length,
+                            return_length,
+                            [&](PROCESS_EXTENDED_BASIC_INFORMATION& ext) {
+                                ext = {};
+                                ext.Size = sizeof(PROCESS_EXTENDED_BASIC_INFORMATION);
+                                init_process_info(ext.BasicInfo);
+                            }
+                        );
+
                     default:
                         return STATUS_INFO_LENGTH_MISMATCH;
                     }
@@ -746,36 +962,52 @@ namespace sogen
                     const auto init_external_process_info = [&](PROCESS_BASIC_INFORMATION64& basic_info) {
                         basic_info = {};
                         basic_info.ExitStatus = STATUS_PENDING; // STILL_ACTIVE
-                        basic_info.UniqueProcessId =
-                            process_handle == PARENT_PROCESS_HANDLE ? c.proc.parent_process_id : STEAM_FAKE_PROCESS_ID;
+
+                        basic_info.UniqueProcessId = process_handle == PARENT_PROCESS_HANDLE ? c.proc.parent_process_id
+                                                                                             : STEAM_FAKE_PROCESS_ID;
                     };
 
                     switch (process_information_length)
                     {
                     case sizeof(PROCESS_BASIC_INFORMATION64):
-                        return handle_query<PROCESS_BASIC_INFORMATION64>(c.emu, process_information, process_information_length,
-                                                                         return_length, init_external_process_info);
+                        return handle_query<PROCESS_BASIC_INFORMATION64>(
+                            c.emu,
+                            process_information,
+                            process_information_length,
+                            return_length,
+                            init_external_process_info
+                        );
+
                     case sizeof(PROCESS_EXTENDED_BASIC_INFORMATION):
-                        return handle_query<PROCESS_EXTENDED_BASIC_INFORMATION>(c.emu, process_information, process_information_length,
-                                                                                return_length,
-                                                                                [&](PROCESS_EXTENDED_BASIC_INFORMATION& ext) {
-                                                                                    ext = {};
-                                                                                    ext.Size = sizeof(PROCESS_EXTENDED_BASIC_INFORMATION);
-                                                                                    init_external_process_info(ext.BasicInfo);
-                                                                                });
+                        return handle_query<PROCESS_EXTENDED_BASIC_INFORMATION>(
+                            c.emu,
+                            process_information,
+                            process_information_length,
+                            return_length,
+                            [&](PROCESS_EXTENDED_BASIC_INFORMATION& ext) {
+                                ext = {};
+                                ext.Size = sizeof(PROCESS_EXTENDED_BASIC_INFORMATION);
+                                init_external_process_info(ext.BasicInfo);
+                            }
+                        );
+
                     default:
                         return STATUS_INFO_LENGTH_MISMATCH;
                     }
                 }
 
                 auto* store = c.proc.get_handle_store(process_handle);
-                const auto is_object = c.proc.is_object_pseudo_handle(process_handle) || (store && store->get_object(process_handle));
+
+                const auto is_object = c.proc.is_object_pseudo_handle(process_handle)
+                    || (store && store->get_object(process_handle));
+
                 if (!is_object)
                 {
                     return STATUS_INVALID_HANDLE;
                 }
 
-                return process_handle.value.type == handle_types::process ? STATUS_NOT_SUPPORTED : STATUS_OBJECT_TYPE_MISMATCH;
+                return process_handle.value.type == handle_types::process ? STATUS_NOT_SUPPORTED
+                                                                          : STATUS_OBJECT_TYPE_MISMATCH;
             }
 
             const auto return_length_info = c.win_emu.memory.get_region_info(return_length.value());
@@ -783,11 +1015,16 @@ namespace sogen
             switch (info_class)
             {
             case ProcessExecuteFlags:
-                return handle_query<ULONG>(c.emu, process_information, process_information_length, return_length, [&](ULONG& flags) {
-                    constexpr ULONG dep_enabled_execute_flags = 0x0D;
-                    constexpr ULONG dep_disabled_execute_flags = 0x32;
-                    flags = c.win_emu.memory.is_dep_enabled() ? dep_enabled_execute_flags : dep_disabled_execute_flags;
-                });
+                return handle_query<ULONG>(
+                    c.emu, process_information, process_information_length, return_length, [&](ULONG& flags) {
+                        constexpr ULONG dep_enabled_execute_flags = 0x0D;
+                        constexpr ULONG dep_disabled_execute_flags = 0x32;
+
+                        flags = c.win_emu.memory.is_dep_enabled() ? dep_enabled_execute_flags
+                                                                  : dep_disabled_execute_flags;
+                    }
+                );
+
             case ProcessGroupInformation: {
                 constexpr uint32_t group_count = 1;
                 constexpr uint32_t required_length = group_count * sizeof(USHORT);
@@ -805,12 +1042,14 @@ namespace sogen
                 }
 
                 const emulator_object<USHORT> info{c.emu, process_information};
+
                 info.access([](USHORT& group) {
                     group = 0; // The process belongs to processor group 0.
                 });
 
                 return STATUS_SUCCESS;
             }
+
             case ProcessMitigationPolicy: {
                 // ProcessMitigationPolicy requires special handling because the caller
                 // specifies which policy to query via the Policy field in the input buffer.
@@ -826,29 +1065,45 @@ namespace sogen
                 const emulator_object<PROCESS_MITIGATION_POLICY> policy_obj{c.emu, process_information};
                 const auto policy = policy_obj.read();
 
-                if (policy != ProcessDynamicCodePolicy && policy != ProcessChildProcessPolicy && policy != ProcessUserShadowStackPolicy)
+                if (policy != ProcessDynamicCodePolicy && policy != ProcessChildProcessPolicy
+                    && policy != ProcessUserShadowStackPolicy)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
 
                 PROCESS_MITIGATION_CHILD_PROCESS_POLICY child_process_policy{};
                 child_process_policy.NoChildProcessCreation = c.win_emu.child_processes_allowed() ? 0 : 1;
+
                 const auto value = policy == ProcessChildProcessPolicy ? child_process_policy.Flags : 0;
 
-                return handle_query<PROCESS_MITIGATION_POLICY_RAW_DATA>(c.emu, process_information, process_information_length,
-                                                                        return_length,
-                                                                        [policy, value](PROCESS_MITIGATION_POLICY_RAW_DATA& policy_data) {
-                                                                            policy_data.Policy = policy;
-                                                                            policy_data.Value = value;
-                                                                        });
+                return handle_query<PROCESS_MITIGATION_POLICY_RAW_DATA>(
+                    c.emu,
+                    process_information,
+                    process_information_length,
+                    return_length,
+                    [policy, value](PROCESS_MITIGATION_POLICY_RAW_DATA& policy_data) {
+                        policy_data.Policy = policy;
+                        policy_data.Value = value;
+                    }
+                );
             }
+
             case ProcessChildProcessInformation:
                 return handle_query<PROCESS_CHILD_PROCESS_INFORMATION>(
-                    c.emu, process_information, process_information_length, return_length, [&](PROCESS_CHILD_PROCESS_INFORMATION& info) {
-                        info = {.ProhibitChildProcesses = static_cast<BOOLEAN>(c.win_emu.child_processes_allowed() ? FALSE : TRUE),
-                                .AlwaysAllowSecureChildProcess = FALSE,
-                                .AuditProhibitChildProcesses = FALSE};
-                    });
+                    c.emu,
+                    process_information,
+                    process_information_length,
+                    return_length,
+                    [&](PROCESS_CHILD_PROCESS_INFORMATION& info) {
+                        info = {
+                            .ProhibitChildProcesses =
+                                static_cast<BOOLEAN>(c.win_emu.child_processes_allowed() ? FALSE : TRUE),
+                            .AlwaysAllowSecureChildProcess = FALSE,
+                            .AuditProhibitChildProcesses = FALSE,
+                        };
+                    }
+                );
+
             case ProcessEnclaveInformation:
             case ProcessTelemetryIdInformation:
                 return STATUS_NOT_SUPPORTED;
@@ -859,18 +1114,28 @@ namespace sogen
                     c.emu, process_information, process_information_length, return_length, [&](KERNEL_USER_TIMES& t) {
                         t = {};
                         t.CreateTime.QuadPart = static_cast<int64_t>(c.win_emu.process_create_time());
-                        t.UserTime.QuadPart = static_cast<int64_t>(windows_emulator::processor_time(c.win_emu.get_executed_instructions()));
-                    });
+
+                        t.UserTime.QuadPart = static_cast<int64_t>(
+                            windows_emulator::processor_time(c.win_emu.get_executed_instructions())
+                        );
+                    }
+                );
 
             case ProcessCycleTime:
                 return handle_query<PROCESS_CYCLE_TIME_INFORMATION>(
-                    c.emu, process_information, process_information_length, return_length, [&](PROCESS_CYCLE_TIME_INFORMATION& info) {
+                    c.emu,
+                    process_information,
+                    process_information_length,
+                    return_length,
+                    [&](PROCESS_CYCLE_TIME_INFORMATION& info) {
                         info = {.AccumulatedCycles = c.proc.get_accumulated_cycles(), .CurrentCycleCount = 0};
-                    });
+                    }
+                );
 
             case ProcessIoCounters:
-                return query_exact_size<process_io_counters>(c, process_information, process_information_length, return_length,
-                                                             [](process_io_counters&) {});
+                return query_exact_size<process_io_counters>(
+                    c, process_information, process_information_length, return_length, [](process_io_counters&) {}
+                );
 
             case ProcessHandleCount: {
                 const auto count = static_cast<ULONG>(c.proc.handle_count());
@@ -884,8 +1149,9 @@ namespace sogen
                     }
 
                     // Windows reports the size of the count alone, although both fields are written.
-                    c.emu.write_memory<process_handle_information>(process_information,
-                                                                   {.handle_count = count, .handle_count_high_watermark = count});
+                    c.emu.write_memory<process_handle_information>(
+                        process_information, {.handle_count = count, .handle_count_high_watermark = count}
+                    );
 
                     if (return_length)
                     {
@@ -895,26 +1161,38 @@ namespace sogen
                     return STATUS_SUCCESS;
                 }
 
-                return query_exact_size<ULONG>(c, process_information, process_information_length, return_length,
-                                               [&](ULONG& value) { value = count; });
+                return query_exact_size<ULONG>(
+                    c, process_information, process_information_length, return_length, [&](ULONG& value) {
+                        value = count;
+                    }
+                );
             }
 
             case ProcessSessionInformation:
-                return query_exact_size<ULONG>(c, process_information, process_information_length, return_length,
-                                               [&](ULONG& session_id) { session_id = c.proc.peb64.read().SessionId; });
+                return query_exact_size<ULONG>(
+                    c, process_information, process_information_length, return_length, [&](ULONG& session_id) {
+                        session_id = c.proc.peb64.read().SessionId;
+                    }
+                );
 
             case ProcessBreakOnTermination:
-                return query_exact_size<ULONG>(c, process_information, process_information_length, return_length, [](ULONG&) {});
+                return query_exact_size<ULONG>(
+                    c, process_information, process_information_length, return_length, [](ULONG&) {}
+                );
 
             case ProcessCookie:
-                return handle_query<uint32_t>(c.emu, process_information, process_information_length, return_length, [](uint32_t& cookie) {
-                    cookie = 0x01234567; //
-                });
+                return handle_query<uint32_t>(
+                    c.emu, process_information, process_information_length, return_length, [](uint32_t& cookie) {
+                        cookie = 0x01234567; //
+                    }
+                );
 
             case ProcessDebugObjectHandle: {
                 const auto& proc_name = c.win_emu.mod_manager.executable->name;
-                c.win_emu.callbacks.on_suspicious_activity(std::string("Anti-debug check with ProcessDebugObjectHandle [") + proc_name +
-                                                           "]");
+
+                c.win_emu.callbacks.on_suspicious_activity(
+                    std::string("Anti-debug check with ProcessDebugObjectHandle [") + proc_name + "]"
+                );
 
                 if ((process_information & 3) != 0)
                 {
@@ -931,30 +1209,45 @@ namespace sogen
                     return STATUS_ACCESS_VIOLATION;
                 }
 
-                return handle_query<handle>(c.emu, process_information, process_information_length, return_length, [](handle& h) {
-                    h = NULL_HANDLE;
-                    return STATUS_PORT_NOT_SET;
-                });
+                return handle_query<handle>(
+                    c.emu, process_information, process_information_length, return_length, [](handle& h) {
+                        h = NULL_HANDLE;
+                        return STATUS_PORT_NOT_SET;
+                    }
+                );
             }
 
             case ProcessDebugFlags:
             case ProcessWx86Information:
-                return handle_query<ULONG>(c.emu, process_information, process_information_length, return_length, [&](ULONG& res) {
-                    res = (info_class == ProcessDebugFlags ? 1 : 0); //
-                });
+                return handle_query<ULONG>(
+                    c.emu, process_information, process_information_length, return_length, [&](ULONG& res) {
+                        res = (info_class == ProcessDebugFlags ? 1 : 0); //
+                    }
+                );
 
             case ProcessDefaultHardErrorMode:
-                return handle_query<ULONG>(c.emu, process_information, process_information_length, return_length,
-                                           [&](ULONG& res) { res = c.proc.hard_error_mode; });
+                return handle_query<ULONG>(
+                    c.emu, process_information, process_information_length, return_length, [&](ULONG& res) {
+                        res = c.proc.hard_error_mode;
+                    }
+                );
 
             case ProcessDebugPort: {
                 const auto& proc_name = c.win_emu.mod_manager.executable->name;
-                c.win_emu.callbacks.on_suspicious_activity(std::string("Anti-debug check with ProcessDebugPort [") + proc_name + "]");
 
-                return handle_query<EmulatorTraits<Emu64>::PVOID>(c.emu, process_information, process_information_length, return_length,
-                                                                  [](EmulatorTraits<Emu64>::PVOID& ptr) {
-                                                                      ptr = 0; //
-                                                                  });
+                c.win_emu.callbacks.on_suspicious_activity(
+                    std::string("Anti-debug check with ProcessDebugPort [") + proc_name + "]"
+                );
+
+                return handle_query<EmulatorTraits<Emu64>::PVOID>(
+                    c.emu,
+                    process_information,
+                    process_information_length,
+                    return_length,
+                    [](EmulatorTraits<Emu64>::PVOID& ptr) {
+                        ptr = 0; //
+                    }
+                );
             }
 
             case ProcessDeviceMap: {
@@ -974,81 +1267,122 @@ namespace sogen
 
                 static_assert(sizeof(device_map_query) == 36);
                 static_assert(sizeof(device_map_query_ex) == 48);
-                if (process_information_length != sizeof(device_map_query) && process_information_length != sizeof(device_map_query_ex))
+
+                if (process_information_length != sizeof(device_map_query)
+                    && process_information_length != sizeof(device_map_query_ex))
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
+
                 device_map_query_ex response{};
+
                 if (process_information_length == sizeof(response))
                 {
-                    response.flags = emulator_object<ULONG>{c.emu, process_information + offsetof(device_map_query_ex, flags)}.read();
+                    response.flags =
+                        emulator_object<ULONG>{c.emu, process_information + offsetof(device_map_query_ex, flags)}
+                            .read();
+
                     if (response.flags & ~1u)
                     {
                         return STATUS_INVALID_PARAMETER;
                     }
                 }
+
                 for (const auto drive : c.win_emu.file_sys.list_drives())
                 {
                     if (drive < 'a' || drive > 'z')
                     {
                         continue;
                     }
+
                     const auto index = static_cast<size_t>(drive - 'a');
                     response.query.drive_map |= 1u << index;
                     response.query.drive_types[index] = c.win_emu.file_sys.drive_type(drive);
                 }
+
                 c.emu.write_memory(process_information, &response, process_information_length);
                 return_length.write_if_valid(process_information_length);
+
                 return STATUS_SUCCESS;
             }
 
             case ProcessEnableAlignmentFaultFixup:
-                return handle_query<BOOLEAN>(c.emu, process_information, process_information_length, return_length, [](BOOLEAN& b) {
-                    b = FALSE; //
-                });
+                return handle_query<BOOLEAN>(
+                    c.emu, process_information, process_information_length, return_length, [](BOOLEAN& b) {
+                        b = FALSE; //
+                    }
+                );
 
             case ProcessPriorityClass:
-                return handle_query<PROCESS_PRIORITY_CLASS>(c.emu, process_information, process_information_length, return_length,
-                                                            [](PROCESS_PRIORITY_CLASS& c) {
-                                                                c.Foreground = 1;
-                                                                c.PriorityClass = 32; // Normal
-                                                            });
+                return handle_query<PROCESS_PRIORITY_CLASS>(
+                    c.emu,
+                    process_information,
+                    process_information_length,
+                    return_length,
+                    [](PROCESS_PRIORITY_CLASS& c) {
+                        c.Foreground = 1;
+                        c.PriorityClass = 32; // Normal
+                    }
+                );
 
             case ProcessWow64Information:
                 return handle_query<EmulatorTraits<Emu64>::ULONG_PTR>(
-                    c.emu, process_information, process_information_length, return_length,
-                    [&](EmulatorTraits<Emu64>::ULONG_PTR& peb32) { peb32 = c.proc.peb32 ? c.proc.peb32->value() : 0; });
+                    c.emu,
+                    process_information,
+                    process_information_length,
+                    return_length,
+                    [&](EmulatorTraits<Emu64>::ULONG_PTR& peb32) { peb32 = c.proc.peb32 ? c.proc.peb32->value() : 0; }
+                );
 
             case ProcessConsoleHostProcess:
                 return handle_query<EmulatorTraits<Emu64>::ULONG_PTR>(
-                    c.emu, process_information, process_information_length, return_length,
-                    [&](EmulatorTraits<Emu64>::ULONG_PTR& process_id) { process_id = c.proc.process_id; });
+                    c.emu,
+                    process_information,
+                    process_information_length,
+                    return_length,
+                    [&](EmulatorTraits<Emu64>::ULONG_PTR& process_id) { process_id = c.proc.process_id; }
+                );
 
             case ProcessBasicInformation: {
                 const auto init_basic_info = [&](PROCESS_BASIC_INFORMATION64& basic_info) {
-                    basic_info.ExitStatus = c.proc.exit_status.value_or(c.proc.termination_status.value_or(STATUS_PENDING));
+                    basic_info.ExitStatus = c.proc.exit_status.value_or(
+                        c.proc.termination_status.value_or(STATUS_PENDING)
+                    );
+
                     basic_info.PebBaseAddress = c.proc.peb64.value();
-                    const auto processor_count =
-                        c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) { return kusd.ActiveProcessorCount; });
+
+                    const auto processor_count = c.proc.kusd.access([](const KUSER_SHARED_DATA64& kusd) {
+                        return kusd.ActiveProcessorCount;
+                    });
+
                     basic_info.AffinityMask = processor_count >= 64 ? ~0ull : ((1ull << processor_count) - 1);
                     basic_info.UniqueProcessId = c.proc.process_id;
-                    basic_info.InheritedFromUniqueProcessId = c.win_emu.shows_populated_system() && !c.proc.parent_process_id
-                                                                  ? system_population::shell_process_id
-                                                                  : c.proc.parent_process_id;
+
+                    basic_info.InheritedFromUniqueProcessId = c.win_emu.shows_populated_system()
+                            && !c.proc.parent_process_id
+                        ? system_population::shell_process_id
+                        : c.proc.parent_process_id;
                 };
 
                 switch (process_information_length)
                 {
                 case sizeof(PROCESS_BASIC_INFORMATION64):
-                    return handle_query<PROCESS_BASIC_INFORMATION64>(c.emu, process_information, process_information_length, return_length,
-                                                                     init_basic_info);
+                    return handle_query<PROCESS_BASIC_INFORMATION64>(
+                        c.emu, process_information, process_information_length, return_length, init_basic_info
+                    );
+
                 case sizeof(PROCESS_EXTENDED_BASIC_INFORMATION):
                     return handle_query<PROCESS_EXTENDED_BASIC_INFORMATION>(
-                        c.emu, process_information, process_information_length, return_length,
+                        c.emu,
+                        process_information,
+                        process_information_length,
+                        return_length,
                         [&](PROCESS_EXTENDED_BASIC_INFORMATION& ext_basic_info) {
                             ext_basic_info.Size = sizeof(PROCESS_EXTENDED_BASIC_INFORMATION);
                             init_basic_info(ext_basic_info.BasicInfo);
-                        });
+                        }
+                    );
+
                 default:
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
@@ -1056,7 +1390,10 @@ namespace sogen
 
             case ProcessImageInformation:
                 return handle_query<SECTION_IMAGE_INFORMATION<EmulatorTraits<Emu64>>>(
-                    c.emu, process_information, process_information_length, return_length,
+                    c.emu,
+                    process_information,
+                    process_information_length,
+                    return_length,
                     [&](SECTION_IMAGE_INFORMATION<EmulatorTraits<Emu64>>& i) {
                         const auto& mod = *c.win_emu.mod_manager.executable;
 
@@ -1064,10 +1401,15 @@ namespace sogen
                         const auto dos_header = dos_header_obj.read();
 
                         const auto header_address = mod.image_base + dos_header.e_lfanew;
-                        const auto magic = c.emu.read_memory<uint16_t>(header_address + sizeof(uint32_t) + sizeof(PEFileHeader_t));
+
+                        const auto magic = c.emu.read_memory<uint16_t>(
+                            header_address + sizeof(uint32_t) + sizeof(PEFileHeader_t)
+                        );
+
                         const auto fill = [&](const auto& headers) {
                             const auto& file_header = headers.FileHeader;
                             const auto& optional_header = headers.OptionalHeader;
+
                             i.TransferAddress = 0;
                             i.MaximumStackSize = optional_header.SizeOfStackReserve;
                             i.CommittedStackSize = optional_header.SizeOfStackCommit;
@@ -1085,6 +1427,7 @@ namespace sogen
                             i.LoaderFlags = optional_header.LoaderFlags;
                             i.CheckSum = optional_header.CheckSum;
                         };
+
                         if (magic == PEOptionalHeader_t<uint32_t>::k_Magic)
                         {
                             fill(emulator_object<PENTHeaders_t<uint32_t>>{c.emu, header_address}.read());
@@ -1093,18 +1436,21 @@ namespace sogen
                         {
                             fill(emulator_object<PENTHeaders_t<uint64_t>>{c.emu, header_address}.read());
                         }
-                    });
+                    }
+                );
 
             case ProcessQuotaLimits: {
                 constexpr uint32_t quota_limits32_size = sizeof(EMU_QUOTA_LIMITS<EmulatorTraits<Emu32>>);
                 constexpr uint32_t quota_limits64_size = sizeof(EMU_QUOTA_LIMITS<EmulatorTraits<Emu64>>);
 
-                if (process_information_length != quota_limits32_size && process_information_length != quota_limits64_size)
+                if (process_information_length != quota_limits32_size
+                    && process_information_length != quota_limits64_size)
                 {
                     if (return_length)
                     {
                         return_length.write(quota_limits64_size);
                     }
+
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
 
@@ -1132,13 +1478,14 @@ namespace sogen
                 constexpr uint32_t vm_counters_ex_size = 96;
                 constexpr uint32_t vm_counters_ex2_size = 112;
 
-                if (process_information_length != vm_counters_size && process_information_length != vm_counters_ex_size &&
-                    process_information_length != vm_counters_ex2_size)
+                if (process_information_length != vm_counters_size && process_information_length != vm_counters_ex_size
+                    && process_information_length != vm_counters_ex2_size)
                 {
                     if (return_length)
                     {
                         return_length.write(vm_counters_ex_size);
                     }
+
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
 
@@ -1159,9 +1506,14 @@ namespace sogen
                                                                                      : STATUS_INFO_LENGTH_MISMATCH;
 
             case ProcessImageFileName: {
-                const auto image_path = c.win_emu.file_sys.to_device_path(c.win_emu.mod_manager.executable->module_path);
+                const auto image_path = c.win_emu.file_sys.to_device_path(
+                    c.win_emu.mod_manager.executable->module_path
+                );
+
                 const auto string_length = image_path.size() * sizeof(char16_t);
-                const auto required_length = sizeof(UNICODE_STRING<EmulatorTraits<Emu64>>) + string_length + sizeof(char16_t);
+
+                const auto required_length = sizeof(UNICODE_STRING<EmulatorTraits<Emu64>>) + string_length
+                    + sizeof(char16_t);
 
                 if (return_length)
                 {
@@ -1231,7 +1583,9 @@ namespace sogen
                     return STATUS_NOT_FOUND;
                 }
 
-                const auto required_length = static_cast<uint32_t>(max_length + sizeof(UNICODE_STRING<EmulatorTraits<Emu64>>));
+                const auto required_length = static_cast<uint32_t>(
+                    max_length + sizeof(UNICODE_STRING<EmulatorTraits<Emu64>>)
+                );
 
                 if (return_length)
                 {
@@ -1244,9 +1598,15 @@ namespace sogen
                 }
 
                 const auto buffer_start = process_information + sizeof(UNICODE_STRING<EmulatorTraits<Emu64>>);
-                UNICODE_STRING<EmulatorTraits<Emu64>> info = {.Length = length, .MaximumLength = max_length, .Buffer = buffer_start};
+
+                UNICODE_STRING<EmulatorTraits<Emu64>> info = {
+                    .Length = length,
+                    .MaximumLength = max_length,
+                    .Buffer = buffer_start,
+                };
 
                 c.emu.write_memory(process_information, info);
+
                 try
                 {
                     c.emu.move_memory(buffer_start, buffer, max_length);
@@ -1267,8 +1627,13 @@ namespace sogen
             }
         }
 
-        NTSTATUS handle_NtSetInformationProcess(const syscall_context& c, const handle process_handle, const uint32_t info_class,
-                                                const uint64_t process_information, const uint32_t process_information_length)
+        NTSTATUS handle_NtSetInformationProcess(
+            const syscall_context& c,
+            const handle process_handle,
+            const uint32_t info_class,
+            const uint64_t process_information,
+            const uint32_t process_information_length
+        )
         {
             if (info_class >= MaxProcessInfoClass)
             {
@@ -1282,16 +1647,20 @@ namespace sogen
                 {
                     return process_handle == handle{} ? STATUS_INVALID_HANDLE : STATUS_NOT_SUPPORTED;
                 }
+
                 if (c.proc.is_wow64_process)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
+
                 if (process_information || process_information_length)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
+
                 return c.win_emu.memory.enable_working_set_watch() ? STATUS_SUCCESS : static_cast<NTSTATUS>(0xC0000048);
             }
+
             if (!c.proc.is_current_process_handle(process_handle))
             {
                 // kernelbase enables UAC virtualization on a legacy image's child. NtSetInformationToken already
@@ -1302,15 +1671,19 @@ namespace sogen
                     {
                         return STATUS_INVALID_HANDLE;
                     }
+
                     if (process_information_length != sizeof(ULONG))
                     {
                         return STATUS_INFO_LENGTH_MISMATCH;
                     }
+
                     ULONG enabled{};
+
                     if (!c.emu.try_read_memory(process_information, &enabled, sizeof(enabled)))
                     {
                         return STATUS_ACCESS_VIOLATION;
                     }
+
                     return STATUS_SUCCESS;
                 }
 
@@ -1339,12 +1712,17 @@ namespace sogen
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
+
                 ULONG value{};
-                if (!process_information || !c.win_emu.memory.try_read_memory(process_information, &value, sizeof(value)))
+
+                if (!process_information
+                    || !c.win_emu.memory.try_read_memory(process_information, &value, sizeof(value)))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 c.proc.hard_error_mode = value;
+
                 return STATUS_SUCCESS;
             }
 
@@ -1358,7 +1736,8 @@ namespace sogen
                 constexpr auto thread_data_offset = offsetof(PROCESS_TLS_INFORMATION, ThreadData);
                 const auto total_thread_data_size = process_information_length - thread_data_offset;
 
-                if (process_information_length < sizeof(PROCESS_TLS_INFORMATION) || total_thread_data_size % sizeof(THREAD_TLS_INFORMATION))
+                if (process_information_length < sizeof(PROCESS_TLS_INFORMATION)
+                    || total_thread_data_size % sizeof(THREAD_TLS_INFORMATION))
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
@@ -1366,8 +1745,9 @@ namespace sogen
                 PROCESS_TLS_INFORMATION tls_info{};
                 c.emu.read_memory(process_information, &tls_info, thread_data_offset);
 
-                if (tls_info.OperationType >= MaxProcessTlsOperation || tls_info.Flags & ~PROCESS_TLS_FLAG_VALID_MASK ||
-                    tls_info.ThreadDataCount == 0 || total_thread_data_size / sizeof(THREAD_TLS_INFORMATION) != tls_info.ThreadDataCount)
+                if (tls_info.OperationType >= MaxProcessTlsOperation || tls_info.Flags & ~PROCESS_TLS_FLAG_VALID_MASK
+                    || tls_info.ThreadDataCount == 0
+                    || total_thread_data_size / sizeof(THREAD_TLS_INFORMATION) != tls_info.ThreadDataCount)
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
@@ -1380,6 +1760,7 @@ namespace sogen
                     {
                         return STATUS_INVALID_PARAMETER;
                     }
+
                     use_teb32 = true;
                 }
 
@@ -1415,13 +1796,17 @@ namespace sogen
                     {
                         pointer_size = sizeof(EmulatorTraits<Emu32>::PVOID);
                         tls_vector_address = cur_thread.teb32->value() + offsetof(TEB32, ThreadLocalStoragePointer);
-                        tls_vector = cur_thread.teb32->field<std::uint32_t>(offsetof(TEB32, ThreadLocalStoragePointer)).read();
+
+                        tls_vector =
+                            cur_thread.teb32->field<std::uint32_t>(offsetof(TEB32, ThreadLocalStoragePointer)).read();
                     }
                     else
                     {
                         pointer_size = sizeof(EmulatorTraits<Emu64>::PVOID);
                         tls_vector_address = cur_thread.teb64->value() + offsetof(TEB64, ThreadLocalStoragePointer);
-                        tls_vector = cur_thread.teb64->field<std::uint64_t>(offsetof(TEB64, ThreadLocalStoragePointer)).read();
+
+                        tls_vector =
+                            cur_thread.teb64->field<std::uint64_t>(offsetof(TEB64, ThreadLocalStoragePointer)).read();
                     }
 
                     if (!tls_vector)
@@ -1457,10 +1842,13 @@ namespace sogen
                         }
                         else
                         {
-                            cur_thread.teb64->field<std::uint64_t>(offsetof(TEB64, ThreadLocalStoragePointer)).write(new_tls_vector);
+                            cur_thread.teb64->field<std::uint64_t>(offsetof(TEB64, ThreadLocalStoragePointer))
+                                .write(new_tls_vector);
                         }
 
-                        entry.ThreadId = cur_thread.teb64->field<CLIENT_ID64>(offsetof(TEB64, ClientId)).read().UniqueThread;
+                        entry.ThreadId =
+                            cur_thread.teb64->field<CLIENT_ID64>(offsetof(TEB64, ClientId)).read().UniqueThread;
+
                         entry.OldTlsData = previous_tls_vector;
                     }
                     else if (tls_info.OperationType == ProcessTlsReplaceIndex)
@@ -1471,7 +1859,10 @@ namespace sogen
                         if (use_teb32)
                         {
                             old_entry = c.emu.read_memory<EmulatorTraits<Emu32>::PVOID>(tls_entry_ptr);
-                            c.emu.write_memory<EmulatorTraits<Emu32>::PVOID>(tls_entry_ptr, static_cast<uint32_t>(entry.NewTlsData));
+
+                            c.emu.write_memory<EmulatorTraits<Emu32>::PVOID>(
+                                tls_entry_ptr, static_cast<uint32_t>(entry.NewTlsData)
+                            );
                         }
                         else
                         {
@@ -1491,26 +1882,35 @@ namespace sogen
 
             if (info_class == ProcessInstrumentationCallback)
             {
-                if (process_information_length != 8 && process_information_length != sizeof(PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION))
+                if (process_information_length != 8
+                    && process_information_length != sizeof(PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION))
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
 
                 PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION info{};
                 void* destination = process_information_length == 8 ? static_cast<void*>(&info.Callback) : &info;
+
                 if (process_information & 3)
                 {
                     return STATUS_DATATYPE_MISALIGNMENT;
                 }
-                if (!process_information || !c.win_emu.memory.try_read_memory(process_information, destination, process_information_length))
+
+                if (!process_information
+                    || !c.win_emu.memory.try_read_memory(process_information, destination, process_information_length))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
-                const auto status = set_process_instrumentation_callback(c.proc, info.Version, info.Reserved, info.Callback);
+
+                const auto status = set_process_instrumentation_callback(
+                    c.proc, info.Version, info.Reserved, info.Callback
+                );
+
                 if (status == STATUS_SUCCESS)
                 {
                     c.win_emu.callbacks.on_suspicious_activity("Setting ProcessInstrumentationCallback");
                 }
+
                 return status;
             }
 
@@ -1525,10 +1925,13 @@ namespace sogen
             return STATUS_NOT_SUPPORTED;
         }
 
-        NTSTATUS handle_NtOpenProcess(const syscall_context& c, const emulator_object<handle> process_handle,
-                                      const ACCESS_MASK /*desired_access*/,
-                                      const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
-                                      const emulator_object<CLIENT_ID64> client_id)
+        NTSTATUS handle_NtOpenProcess(
+            const syscall_context& c,
+            const emulator_object<handle> process_handle,
+            const ACCESS_MASK /*desired_access*/,
+            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+            const emulator_object<CLIENT_ID64> client_id
+        )
         {
             if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
             {
@@ -1549,24 +1952,34 @@ namespace sogen
                 return STATUS_SUCCESS;
             }
 
-            if (auto* manager = c.win_emu.processes(); manager && id.UniqueProcess <= std::numeric_limits<uint32_t>::max())
+            if (auto* manager = c.win_emu.processes();
+                manager && id.UniqueProcess <= std::numeric_limits<uint32_t>::max())
             {
                 const auto result = manager->open_process(static_cast<uint32_t>(id.UniqueProcess));
+
                 if (result)
                 {
                     for (const auto& [index, process] : c.proc.processes)
                     {
                         if (process.process == result.process.handle)
                         {
-                            process_handle.write(c.proc.processes.open_by_index(index, get_handle_attributes(object_attributes)));
+                            process_handle.write(
+                                c.proc.processes.open_by_index(index, get_handle_attributes(object_attributes))
+                            );
+
                             return STATUS_SUCCESS;
                         }
                     }
-                    const auto opened =
-                        c.proc.processes.store(make_emulator_process(result.process), get_handle_attributes(object_attributes));
+
+                    const auto opened = c.proc.processes.store(
+                        make_emulator_process(result.process), get_handle_attributes(object_attributes)
+                    );
+
                     process_handle.write(opened);
+
                     return STATUS_SUCCESS;
                 }
+
                 if (result.error != process_error::invalid_process)
                 {
                     return map_process_error(result.error);
@@ -1577,7 +1990,10 @@ namespace sogen
             {
                 if (!c.win_emu.processes() && process.process && process.id == id.UniqueProcess)
                 {
-                    process_handle.write(c.proc.processes.open_by_index(index, get_handle_attributes(object_attributes)));
+                    process_handle.write(
+                        c.proc.processes.open_by_index(index, get_handle_attributes(object_attributes))
+                    );
+
                     return STATUS_SUCCESS;
                 }
             }
@@ -1599,8 +2015,12 @@ namespace sogen
             return STATUS_INVALID_CID;
         }
 
-        NTSTATUS handle_NtOpenProcessToken(const syscall_context& c, const handle process_handle, const ACCESS_MASK desired_access,
-                                           const emulator_object<handle> token_handle)
+        NTSTATUS handle_NtOpenProcessToken(
+            const syscall_context& c,
+            const handle process_handle,
+            const ACCESS_MASK desired_access,
+            const emulator_object<handle> token_handle
+        )
         {
             if (!c.proc.is_current_process_handle(process_handle))
             {
@@ -1610,87 +2030,127 @@ namespace sogen
             if (c.proc.primary_token)
             {
                 const auto region = c.win_emu.memory.get_region_info(token_handle.value());
-                if (!token_handle.value() || !region.is_committed || region.kind == memory_region_kind::mmio ||
-                    region.permissions.is_guarded() || (region.permissions.common & memory_permission::write) != memory_permission::write ||
-                    token_handle.value() < region.start || region.length < sizeof(handle) ||
-                    token_handle.value() - region.start > region.length - sizeof(handle))
+
+                if (!token_handle.value() || !region.is_committed || region.kind == memory_region_kind::mmio
+                    || region.permissions.is_guarded()
+                    || (region.permissions.common & memory_permission::write) != memory_permission::write
+                    || token_handle.value() < region.start || region.length < sizeof(handle)
+                    || token_handle.value() - region.start > region.length - sizeof(handle))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
+
                 auto granted_access = desired_access;
+
                 if ((desired_access & MAXIMUM_ALLOWED) && c.proc.primary_token->has_object_security())
                 {
                     if (c.vcpu.active_thread && c.vcpu.active_thread->captured_impersonation_level)
                     {
-                        c.win_emu.record_stop(stop_reason::unimplemented_syscall,
-                                              "Token maximum access while impersonating is unqualified");
+                        c.win_emu.record_stop(
+                            stop_reason::unimplemented_syscall,
+                            "Token maximum access while impersonating is unqualified"
+                        );
+
                         c.emu.stop();
+
                         return STATUS_NOT_SUPPORTED;
                     }
+
                     const auto maximum = c.proc.primary_token->object_maximum_access();
-                    auto required = desired_access & ~(MAXIMUM_ALLOWED | GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL);
+
+                    auto required = desired_access
+                        & ~(MAXIMUM_ALLOWED | GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL);
+
                     if (desired_access & GENERIC_READ)
                     {
                         required |= 0x20008u;
                     }
+
                     if (desired_access & GENERIC_WRITE)
                     {
                         required |= 0x200e0u;
                     }
+
                     if (desired_access & GENERIC_EXECUTE)
                     {
                         required |= 0x20000u;
                     }
+
                     if (desired_access & GENERIC_ALL)
                     {
                         required |= 0xf01ffu;
                     }
+
                     if (required & ACCESS_SYSTEM_SECURITY)
                     {
                         return static_cast<NTSTATUS>(0xc0000061);
                     }
+
                     if (!maximum || (required & ~maximum))
                     {
                         return STATUS_ACCESS_DENIED;
                     }
+
                     granted_access = maximum;
                 }
                 else
                 {
                     const auto allowed_scope = c.proc.primary_token->has_object_security() ? 0x2001eu : 0x18u;
+
                     if ((desired_access & ~allowed_scope) != 0 || desired_access == 0)
                     {
-                        c.win_emu.record_stop(stop_reason::unimplemented_syscall, "captured token open rights outside query/source scope");
+                        c.win_emu.record_stop(
+                            stop_reason::unimplemented_syscall, "captured token open rights outside query/source scope"
+                        );
+
                         c.emu.stop();
+
                         return STATUS_NOT_SUPPORTED;
                     }
-                    if (c.proc.primary_token->has_object_security() && !c.proc.primary_token->object_access_allowed(desired_access))
+
+                    if (c.proc.primary_token->has_object_security()
+                        && !c.proc.primary_token->object_access_allowed(desired_access))
                     {
                         return STATUS_ACCESS_DENIED;
                     }
                 }
+
                 captured_token_handle value{};
                 value.access = granted_access;
+
                 const auto owned = c.proc.token_handles.store(std::move(value));
                 token_handle.write(owned);
+
                 return STATUS_SUCCESS;
             }
+
             token_handle.write(open_token(c, CURRENT_PROCESS_TOKEN));
 
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtOpenProcessTokenEx(const syscall_context& c, const handle process_handle, const ACCESS_MASK desired_access,
-                                             const ULONG handle_attributes, const emulator_object<handle> token_handle)
+        NTSTATUS handle_NtOpenProcessTokenEx(
+            const syscall_context& c,
+            const handle process_handle,
+            const ACCESS_MASK desired_access,
+            const ULONG handle_attributes,
+            const emulator_object<handle> token_handle
+        )
         {
             // Native user-mode calls accept OBJ_KERNEL_HANDLE without creating a kernel-only handle.
             constexpr ULONG kernel_handle_attribute = 0x200;
+
             if (c.proc.primary_token && (handle_attributes & ~kernel_handle_attribute) != 0)
             {
-                c.win_emu.record_stop(stop_reason::unimplemented_syscall, "captured token handle attributes unavailable");
+                c.win_emu.record_stop(
+                    stop_reason::unimplemented_syscall, "captured token handle attributes unavailable"
+                );
+
                 c.emu.stop();
+
                 return STATUS_NOT_SUPPORTED;
             }
+
             return handle_NtOpenProcessToken(c, process_handle, desired_access, token_handle);
         }
 
@@ -1700,6 +2160,7 @@ namespace sogen
             {
                 // The first NULL request leaves the caller alive with a queryable process exit status.
                 c.proc.termination_status = exit_status;
+
                 for (auto& thread : c.proc.threads | std::views::values)
                 {
                     if (&thread != c.vcpu.active_thread)
@@ -1732,13 +2193,17 @@ namespace sogen
                 });
 
                 c.win_emu.terminate_current_process(c.vcpu, exit_status);
+
                 return STATUS_SUCCESS;
             }
 
             const auto* managed = c.proc.processes.get(process_handle);
+
             if (managed && managed->process && c.win_emu.processes())
             {
-                return map_process_error(c.win_emu.processes()->terminate_process(managed->process, static_cast<uint32_t>(exit_status)));
+                return map_process_error(
+                    c.win_emu.processes()->terminate_process(managed->process, static_cast<uint32_t>(exit_status))
+                );
             }
 
             return STATUS_NOT_SUPPORTED;
@@ -1749,13 +2214,18 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtFlushInstructionCache(const syscall_context& c, const handle process_handle,
-                                                const emulator_object<uint64_t> base_address, const uint64_t region_size)
+        NTSTATUS handle_NtFlushInstructionCache(
+            const syscall_context& c,
+            const handle process_handle,
+            const emulator_object<uint64_t> base_address,
+            const uint64_t region_size
+        )
         {
             (void)c;
             (void)process_handle;
             (void)base_address;
             (void)region_size;
+
             return STATUS_SUCCESS;
         }
     }

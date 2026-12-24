@@ -12,6 +12,7 @@
 
 #include "steam_api.h"
 #include "steam_gameserver.h"
+
 #if __has_include("isteamappticket.h")
 #include "isteamappticket.h"
 #endif
@@ -21,8 +22,17 @@
 namespace sogen::steam_shim
 {
     // Packs (handle, method, in-blob) into an invoke IOCTL and returns the raw return plus an out-blob.
-    void bridge_invoke(uint64_t handle, uint32_t method, const void* in, uint32_t in_len, void* out, uint32_t out_cap, uint32_t* out_len,
-                       uint64_t* ret);
+    void bridge_invoke(
+        uint64_t handle,
+        uint32_t method,
+        const void* in,
+        uint32_t in_len,
+        void* out,
+        uint32_t out_cap,
+        uint32_t* out_len,
+        uint64_t* ret
+    );
+
     void report_unsupported(const char* iface, const char* method);
 
     // The latest version of `requested`'s interface family. Old-SDK proxies request the modern host object
@@ -83,6 +93,7 @@ namespace sogen::steam_shim
             {
                 s = "";
             }
+
             put(s, std::strlen(s) + 1);
         }
 
@@ -104,6 +115,7 @@ namespace sogen::steam_shim
         {
             const unsigned char present = p ? 1 : 0;
             put(&present, 1);
+
             if (p)
             {
                 put(p, n);
@@ -114,8 +126,10 @@ namespace sogen::steam_shim
         void put_var(const void* p, size_t n)
         {
             n = (std::min)(n, max_payload);
+
             const auto len = static_cast<uint32_t>(n);
             put(&len, sizeof(len));
+
             if (p && len)
             {
                 put(p, len);
@@ -128,13 +142,22 @@ namespace sogen::steam_shim
             {
                 std::memcpy(dst, out_.data() + out_pos_, n);
             }
+
             out_pos_ += static_cast<uint32_t>(n);
         }
 
         void call()
         {
-            bridge_invoke(handle_, method_, in_.data(), static_cast<uint32_t>(in_.size()), out_.data(), static_cast<uint32_t>(out_.size()),
-                          &out_len_, &ret_);
+            bridge_invoke(
+                handle_,
+                method_,
+                in_.data(),
+                static_cast<uint32_t>(in_.size()),
+                out_.data(),
+                static_cast<uint32_t>(out_.size()),
+                &out_len_,
+                &ret_
+            );
         }
 
         uint64_t ret_value() const
@@ -151,6 +174,7 @@ namespace sogen::steam_shim
         T ret_floating()
         {
             T v{};
+
             if constexpr (sizeof(T) == 4)
             {
                 const auto bits = static_cast<uint32_t>(ret_);
@@ -160,6 +184,7 @@ namespace sogen::steam_shim
             {
                 std::memcpy(&v, &ret_, sizeof(v));
             }
+
             return v;
         }
 
@@ -173,13 +198,16 @@ namespace sogen::steam_shim
             {
                 buf.push_back(static_cast<char>(out_[out_pos_++]));
             }
+
             buf.push_back('\0');
+
             return buf.data();
         }
 
       private:
         static constexpr size_t max_payload = 16u << 20;
         static constexpr size_t initial_out_capacity = 256u * 1024;
+
         uint64_t handle_;
         uint32_t method_;
         std::vector<unsigned char> in_{};

@@ -12,6 +12,7 @@ namespace sogen
 
         constexpr uint64_t page_ids = table_layout::entries_per_page * 4;
         constexpr uint64_t page_bytes = table_layout::entries_per_page * table_layout::entry_size;
+
         // A directory of pages is one page of pointers, which is as far as the ids of this table go.
         constexpr uint64_t directory_pages = 0x200;
     }
@@ -21,7 +22,9 @@ namespace sogen
         // Each thread there is has its object from now on, as every thread of Windows has.
         const auto threads_changed = this->refresh_threads();
         const auto foreign_count = this->process_objects.size() + this->foreign_threads.size();
-        if (!this->cid_table_variable || (this->cid_table && !threads_changed && foreign_count == this->cid_foreign_count))
+
+        if (!this->cid_table_variable
+            || (this->cid_table && !threads_changed && foreign_count == this->cid_foreign_count))
         {
             return;
         }
@@ -36,6 +39,7 @@ namespace sogen
         }
 
         std::map<uint64_t, uint64_t> wanted{};
+
         for (const auto& [id, object] : this->process_objects)
         {
             if (id != 0)
@@ -43,11 +47,13 @@ namespace sogen
                 wanted.emplace(id, object);
             }
         }
+
         // A thread that has ended keeps its id until its object is deleted.
         for (const auto& [id, record] : this->thread_records)
         {
             wanted.try_emplace(id, record.object);
         }
+
         for (const auto& [id, object] : this->foreign_threads)
         {
             wanted.try_emplace(id, object);
@@ -56,6 +62,7 @@ namespace sogen
         for (const auto& [id, object] : this->cid_entries)
         {
             const auto kept = wanted.find(id);
+
             if (kept == wanted.end() || kept->second != object)
             {
                 const auto entry = this->cid_pages.at(id / page_ids) + (id % page_ids) * 4;
@@ -68,6 +75,7 @@ namespace sogen
         {
             const auto [id, object] = *entry;
             const auto page_index = id / page_ids;
+
             if ((id & 3) != 0 || page_index >= directory_pages)
             {
                 entry = wanted.erase(entry);
@@ -86,15 +94,24 @@ namespace sogen
             if (const auto kept = this->cid_entries.find(id); kept == this->cid_entries.end() || kept->second != object)
             {
                 const auto slot = this->cid_pages.at(page_index) + (id % page_ids) * 4;
-                this->write<uint64_t>(slot, ((object >> 4) << table_layout::object_pointer_shift) | table_layout::entry_references |
-                                                table_layout::entry_unlocked);
+
+                this->write<uint64_t>(
+                    slot,
+                    ((object >> 4) << table_layout::object_pointer_shift) | table_layout::entry_references
+                        | table_layout::entry_unlocked
+                );
+
                 this->write<uint64_t>(slot + 8, 0);
             }
+
             ++entry;
         }
 
-        this->write<uint32_t>(this->cid_table + table_layout::next_handle_needing_pool,
-                              static_cast<uint32_t>(this->cid_pages.size() * page_ids));
+        this->write<uint32_t>(
+            this->cid_table + table_layout::next_handle_needing_pool,
+            static_cast<uint32_t>(this->cid_pages.size() * page_ids)
+        );
+
         this->cid_entries = std::move(wanted);
         this->cid_foreign_count = foreign_count;
     }
@@ -102,20 +119,25 @@ namespace sogen
     uint64_t driver_manager::impl::object_of_id(const uint64_t id, const uint8_t dispatcher_type)
     {
         this->refresh_cid_table();
+
         const auto entry = this->cid_entries.find(id);
+
         if (entry == this->cid_entries.end() || (this->read<uint8_t>(entry->second) & 0x7F) != dispatcher_type)
         {
             return 0;
         }
 
         // PsLookupThreadByThreadId finds no thread that has ended, though its entry is still there.
-        constexpr auto life = kernel::ethread_layout::cross_flag_inserted | kernel::ethread_layout::cross_flag_terminated;
-        if (dispatcher_type == kernel::dispatcher_thread &&
-            (this->read<uint32_t>(entry->second + kernel::ethread_layout::cross_thread_flags) & life) !=
-                kernel::ethread_layout::cross_flag_inserted)
+        constexpr auto life = kernel::ethread_layout::cross_flag_inserted
+            | kernel::ethread_layout::cross_flag_terminated;
+
+        if (dispatcher_type == kernel::dispatcher_thread
+            && (this->read<uint32_t>(entry->second + kernel::ethread_layout::cross_thread_flags) & life)
+                != kernel::ethread_layout::cross_flag_inserted)
         {
             return 0;
         }
+
         return entry->second;
     }
 }

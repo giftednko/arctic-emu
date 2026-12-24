@@ -9,6 +9,7 @@ namespace sogen::test
         void write_host_file(const std::filesystem::path& path, const std::string_view contents)
         {
             std::filesystem::create_directories(path.parent_path());
+
             std::ofstream stream(path, std::ios::binary);
             stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
         }
@@ -23,18 +24,22 @@ namespace sogen::test
           protected:
             void SetUp() override
             {
-                this->root_ = std::filesystem::temp_directory_path() /
-                              ("sogen-host-links-test-" + std::to_string(std::random_device{}()) + std::to_string(std::random_device{}()));
+                this->root_ = std::filesystem::temp_directory_path()
+                    / ("sogen-host-links-test-" + std::to_string(std::random_device{}())
+                       + std::to_string(std::random_device{}()));
+
                 write_host_file(this->target() / "inside.txt", "inside");
                 write_host_file(this->outside() / "secret.txt", "secret");
                 this->root_ = std::filesystem::canonical(this->root_);
 
                 std::error_code ec{};
                 std::filesystem::create_directory_symlink(this->outside(), this->target() / "escape", ec);
+
                 if (!ec)
                 {
                     std::filesystem::create_symlink(this->outside() / "secret.txt", this->target() / "secret.txt", ec);
                 }
+
                 if (ec)
                 {
                     GTEST_SKIP() << "Cannot create symlinks here: " << ec.message();
@@ -60,6 +65,7 @@ namespace sogen::test
             static std::set<std::u16string> names_in(const host_directory_provider& provider)
             {
                 std::set<std::u16string> names{};
+
                 for (const auto& entry : provider.list(guest({})))
                 {
                     names.insert(entry.name);
@@ -100,15 +106,18 @@ namespace sogen::test
 
         TEST(HostDirectoryDeleteSharingTest, OpenStreamsDoNotBlockRenameOrRemove)
         {
-            const auto root =
-                std::filesystem::temp_directory_path() /
-                ("sogen-host-delete-sharing-test-" + std::to_string(std::random_device{}()) + std::to_string(std::random_device{}()));
+            const auto root = std::filesystem::temp_directory_path()
+                / ("sogen-host-delete-sharing-test-" + std::to_string(std::random_device{}())
+                   + std::to_string(std::random_device{}()));
+
             std::filesystem::create_directories(root);
+
             host_directory_provider provider{root};
 
             for (const auto* mode : {u"rb", u"r+b", u"w+b", u"ab"})
             {
                 write_host_file(root / "source.bin", "data");
+
                 const auto opened = provider.open(guest({u"source.bin"}), mode);
                 ASSERT_EQ(STATUS_SUCCESS, opened.status);
 
@@ -124,18 +133,21 @@ namespace sogen::test
 
         TEST(HostDirectoryProviderTest, KeepsThousandsOfFilesOpen)
         {
-            const auto root =
-                std::filesystem::temp_directory_path() /
-                ("sogen-host-provider-test-" + std::to_string(std::random_device{}()) + std::to_string(std::random_device{}()));
+            const auto root = std::filesystem::temp_directory_path()
+                / ("sogen-host-provider-test-" + std::to_string(std::random_device{}())
+                   + std::to_string(std::random_device{}()));
+
             write_host_file(root / "package.pkg", "data");
 
             {
                 host_directory_provider provider{root};
                 std::vector<std::unique_ptr<i_file>> handles{};
+
                 for (size_t i = 0; i < 2000; ++i)
                 {
                     auto result = provider.open(guest({u"package.pkg"}), u"rb");
                     ASSERT_EQ(result.status, STATUS_SUCCESS) << "open " << i;
+
                     handles.push_back(std::move(result.file));
                 }
             }

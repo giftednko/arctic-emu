@@ -23,7 +23,9 @@ namespace sogen::gdi
 
         static clip_region whole(const uint32_t width, const uint32_t height)
         {
-            return clip_region{RECT{.left = 0, .top = 0, .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(height)}};
+            return clip_region{
+                RECT{.left = 0, .top = 0, .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(height)},
+            };
         }
 
         void intersect(const RECT& area)
@@ -32,33 +34,47 @@ namespace sogen::gdi
             {
                 rect = intersection(rect, area);
             }
+
             this->remove_empty();
         }
 
         void subtract(const RECT& area)
         {
             const auto original_count = this->count_;
+
             for (size_t i = 0; i < original_count; ++i)
             {
                 const RECT rect = this->storage()[i];
                 const RECT overlap = intersection(rect, area);
+
                 if (is_empty(overlap))
                 {
                     continue;
                 }
 
                 this->storage()[i] = {.left = rect.left, .top = rect.top, .right = rect.right, .bottom = overlap.top};
-                this->append_if_not_empty({.left = rect.left, .top = overlap.bottom, .right = rect.right, .bottom = rect.bottom});
-                this->append_if_not_empty({.left = rect.left, .top = overlap.top, .right = overlap.left, .bottom = overlap.bottom});
-                this->append_if_not_empty({.left = overlap.right, .top = overlap.top, .right = rect.right, .bottom = overlap.bottom});
+
+                this->append_if_not_empty(
+                    {.left = rect.left, .top = overlap.bottom, .right = rect.right, .bottom = rect.bottom}
+                );
+
+                this->append_if_not_empty(
+                    {.left = rect.left, .top = overlap.top, .right = overlap.left, .bottom = overlap.bottom}
+                );
+
+                this->append_if_not_empty(
+                    {.left = overlap.right, .top = overlap.top, .right = rect.right, .bottom = overlap.bottom}
+                );
             }
+
             this->remove_empty();
         }
 
         bool contains(const int64_t x, const int64_t y) const
         {
-            return std::ranges::any_of(
-                this->rects(), [&](const RECT& rect) { return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom; });
+            return std::ranges::any_of(this->rects(), [&](const RECT& rect) {
+                return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+            });
         }
 
         // Calls visit(x_begin, x_end, y) once per visible run of each row of `area`.
@@ -68,6 +84,7 @@ namespace sogen::gdi
             for (const auto& rect : this->rects())
             {
                 const RECT overlap = intersection(rect, area);
+
                 for (auto y = overlap.top; y < overlap.bottom; ++y)
                 {
                     if (overlap.left < overlap.right)
@@ -85,8 +102,8 @@ namespace sogen::gdi
         }
 
       private:
-        // A window's visible region is rarely more than a few rectangles, so it is resolved on every draw without touching the
-        // heap; only a region fragmented beyond this moves to the vector.
+        // A window's visible region is rarely more than a few rectangles, so it is resolved on every draw without
+        // touching the heap; only a region fragmented beyond this moves to the vector.
         static constexpr size_t inline_capacity = 16;
 
         std::array<RECT, inline_capacity> inline_{};
@@ -95,7 +112,8 @@ namespace sogen::gdi
 
         std::span<RECT> storage()
         {
-            return this->spilled_.empty() ? std::span<RECT>{this->inline_.data(), this->count_} : std::span<RECT>{this->spilled_};
+            return this->spilled_.empty() ? std::span<RECT>{this->inline_.data(), this->count_}
+                                          : std::span<RECT>{this->spilled_};
         }
 
         void append_if_not_empty(const RECT& rect)
@@ -113,8 +131,11 @@ namespace sogen::gdi
 
             if (this->spilled_.empty())
             {
-                this->spilled_.assign(this->inline_.begin(), this->inline_.begin() + static_cast<std::ptrdiff_t>(this->count_));
+                this->spilled_.assign(
+                    this->inline_.begin(), this->inline_.begin() + static_cast<std::ptrdiff_t>(this->count_)
+                );
             }
+
             this->spilled_.push_back(rect);
             this->count_ = this->spilled_.size();
         }
@@ -123,10 +144,12 @@ namespace sogen::gdi
         {
             const auto rects = this->storage();
             const auto kept = static_cast<size_t>(std::ranges::remove_if(rects, is_empty).begin() - rects.begin());
+
             if (!this->spilled_.empty())
             {
                 this->spilled_.resize(kept);
             }
+
             this->count_ = kept;
         }
 
@@ -137,10 +160,12 @@ namespace sogen::gdi
 
         static RECT intersection(const RECT& a, const RECT& b)
         {
-            return {.left = std::max(a.left, b.left),
-                    .top = std::max(a.top, b.top),
-                    .right = std::min(a.right, b.right),
-                    .bottom = std::min(a.bottom, b.bottom)};
+            return {
+                .left = std::max(a.left, b.left),
+                .top = std::max(a.top, b.top),
+                .right = std::min(a.right, b.right),
+                .bottom = std::min(a.bottom, b.bottom),
+            };
         }
     };
 }

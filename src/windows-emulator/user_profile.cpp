@@ -53,17 +53,22 @@ namespace sogen
 
     // FastGetProfileStringW reads the data as UTF-16 whatever its type, keeps at most capacity characters and puts the
     // terminator on the last one it keeps.
-    std::optional<std::u16string> user_profile::read_string(const profile_section section, const std::string_view name,
-                                                            const size_t capacity) const
+    std::optional<std::u16string> user_profile::read_string(
+        const profile_section section,
+        const std::string_view name,
+        const size_t capacity
+    ) const
     {
         const auto key = this->registry_->get_key(utils::path_key{this->path(section)});
         const auto value = key ? this->registry_->get_value(*key, name) : std::nullopt;
+
         if (!value)
         {
             return std::nullopt;
         }
 
         const auto kept = std::min(value->data.size() / sizeof(char16_t), capacity);
+
         if (kept == 0)
         {
             return std::nullopt;
@@ -72,10 +77,15 @@ namespace sogen
         std::u16string text(kept - 1, u'\0');
         std::memcpy(text.data(), value->data.data(), text.size() * sizeof(char16_t));
         text.resize(std::min(text.find(u'\0'), text.size()));
+
         return text;
     }
 
-    uint32_t user_profile::read_int(const profile_section section, const std::string_view name, const uint32_t default_value) const
+    uint32_t user_profile::read_int(
+        const profile_section section,
+        const std::string_view name,
+        const uint32_t default_value
+    ) const
     {
         const auto text = this->read_string(section, name);
         return text ? parse_profile_int(*text) : default_value;
@@ -90,6 +100,7 @@ namespace sogen
     {
         std::vector<std::byte> data((value.size() + 1) * sizeof(char16_t));
         std::memcpy(data.data(), value.data(), value.size() * sizeof(char16_t));
+
         return data;
     }
 
@@ -103,12 +114,14 @@ namespace sogen
     uint32_t parse_profile_int(const std::u16string_view text)
     {
         size_t position = 0;
+
         while (position < text.size() && text[position] <= u' ')
         {
             ++position;
         }
 
         bool negative = false;
+
         if (position < text.size() && (text[position] == u'+' || text[position] == u'-'))
         {
             negative = text[position] == u'-';
@@ -116,6 +129,7 @@ namespace sogen
         }
 
         uint32_t value = 0;
+
         for (; position < text.size() && text[position] >= u'0' && text[position] <= u'9'; ++position)
         {
             value = value * 10 + static_cast<uint32_t>(text[position] - u'0');

@@ -71,6 +71,7 @@ typedef enum
 static const UINT8 g_calls[] = {0x0F, 0x01, 0xC1};
 
 static UINT8* g_block;
+
 // A page below the first megabyte.
 static UINT8* g_low;
 
@@ -93,6 +94,7 @@ static VOID make_identity(UINT64* pages, UINT64 table, UINT64 leaf)
     };
 
     pages[0] = (UINT64)(pages + 512) | table;
+
     for (UINT64 i = 0; i < 512; ++i)
     {
         pages[512 + i] = (i << 30) | leaf | LARGE;
@@ -109,24 +111,41 @@ static BOOLEAN has_unrestricted_guests(VOID)
 static VOID other_guest(VMX_HOST* host, MODE mode, const UINT8* code, UINTN size, UINT32 exit_controls)
 {
     const BOOLEAN segments_8086 = mode == REAL || mode == VIRTUAL_8086;
+
     new_guest(host, code, size, 0, PROCESSOR_MSR_BITMAPS, SECONDARY_EPT | SECONDARY_UNRESTRICTED, exit_controls);
     copy(g_low, code, size);
+
     __vmx_vmwrite(VMCS_EPT_POINTER, (UINT64)page_at(PAGE_EXTENDED) | (3 << 3) | 6);
     __vmx_vmwrite(VMCS_MSR_BITMAP, (UINT64)page_at(PAGE_BITMAPS));
-    __vmx_vmwrite(VMCS_ENTRY_CONTROLS, controls(ENTRY_LOAD_EFER, host->true_controls ? 0x490 : 0x484) & ~(UINT64)ENTRY_LONG_MODE);
+
+    __vmx_vmwrite(
+        VMCS_ENTRY_CONTROLS, controls(ENTRY_LOAD_EFER, host->true_controls ? 0x490 : 0x484) & ~(UINT64)ENTRY_LONG_MODE
+    );
+
     __vmx_vmwrite(VMCS_GUEST_EFER, 0);
-    __vmx_vmwrite(VMCS_GUEST_CR0, CR0_REQUIRED | (mode == REAL ? 0 : CR0_PROTECTION) | (mode == PAGED ? CR0_PAGING : 0));
+
+    __vmx_vmwrite(
+        VMCS_GUEST_CR0, CR0_REQUIRED | (mode == REAL ? 0 : CR0_PROTECTION) | (mode == PAGED ? CR0_PAGING : 0)
+    );
+
     __vmx_vmwrite(VMCS_GUEST_CR4, CR4_VMX | (mode == PAGED ? CR4_LARGE_PAGES : 0));
     __vmx_vmwrite(VMCS_GUEST_CR3, mode == PAGED ? (UINT64)page_at(PAGE_DIRECTORY) : 0);
+
     for (UINT64 i = 0; i < 6; ++i)
     {
         const BOOLEAN is_code = i == 1;
-        const UINT64 access = mode == VIRTUAL_8086 ? 0xF3 : mode == REAL ? (is_code ? 0x9B : 0x93) : is_code ? 0xC09B : 0xC093;
+
+        const UINT64 access = mode == VIRTUAL_8086 ? 0xF3
+            : mode == REAL                         ? (is_code ? 0x9B : 0x93)
+            : is_code                              ? 0xC09B
+                                                   : 0xC093;
+
         __vmx_vmwrite(VMCS_GUEST_SELECTOR + i * 2, segments_8086 ? (UINT64)g_low >> 4 : is_code ? CODE : DATA);
         __vmx_vmwrite(VMCS_GUEST_BASE + i * 2, segments_8086 ? (UINT64)g_low : 0);
         __vmx_vmwrite(VMCS_GUEST_LIMIT + i * 2, segments_8086 ? 0xFFFF : 0xFFFFFFFF);
         __vmx_vmwrite(VMCS_GUEST_ACCESS + i * 2, access);
     }
+
     __vmx_vmwrite(VMCS_GUEST_IDTR_BASE, (UINT64)page_at(PAGE_INTERRUPTS));
     __vmx_vmwrite(VMCS_GUEST_IDTR_LIMIT, 0x3FF);
     __vmx_vmwrite(VMCS_GUEST_GDTR_BASE, (UINT64)page_at(PAGE_DESCRIPTORS));
@@ -138,16 +157,17 @@ static VOID other_guest(VMX_HOST* host, MODE mode, const UINT8* code, UINTN size
 
 static BOOLEAN faults(UINT32 reason, UINT32 information, UINT64 error)
 {
-    return reason == REASON_EXCEPTION && field(VMCS_EXIT_INTERRUPTION) == information &&
-           ((information & ERROR_CODE) == 0 || field(VMCS_EXIT_INTERRUPTION_ERROR) == error);
+    return reason == REASON_EXCEPTION && field(VMCS_EXIT_INTERRUPTION) == information
+        && ((information & ERROR_CODE) == 0 || field(VMCS_EXIT_INTERRUPTION_ERROR) == error);
 }
 
 static BOOLEAN in_real_handler(UINT32 reason, UINT16 came_from)
 {
     const UINT16* stack = (UINT16*)(g_low + LOW_STACK - 6);
-    return reason == REASON_VMCALL && field(VMCS_GUEST_RIP) == HANDLER && field(VMCS_GUEST_SELECTOR + 2) == (UINT64)g_low >> 4 &&
-           field(VMCS_GUEST_BASE + 2) == (UINT64)g_low && field(VMCS_GUEST_RSP) == LOW_STACK - 6 && stack[0] == came_from &&
-           stack[1] == (UINT64)g_low >> 4;
+
+    return reason == REASON_VMCALL && field(VMCS_GUEST_RIP) == HANDLER
+        && field(VMCS_GUEST_SELECTOR + 2) == (UINT64)g_low >> 4 && field(VMCS_GUEST_BASE + 2) == (UINT64)g_low
+        && field(VMCS_GUEST_RSP) == LOW_STACK - 6 && stack[0] == came_from && stack[1] == (UINT64)g_low >> 4;
 }
 
 static VOID check_real_mode(VMX_HOST* host)
@@ -164,20 +184,29 @@ static VOID check_real_mode(VMX_HOST* host)
     static const UINT8 pages[] = {0x66, 0xB8, 0x00, 0x00, 0x00, 0x80, 0x0F, 0x22, 0xC0};
     UINT32* vectors = (UINT32*)page_at(PAGE_INTERRUPTS);
     const UINT32 handler = ((UINT32)(UINT64)g_low << 12) | HANDLER;
+
     copy(g_low + HANDLER, g_calls, sizeof(g_calls));
+
     vectors[SERVICE] = handler;
     vectors[EXTERNAL] = handler;
     vectors[UD_FAULT] = handler;
 
     other_guest(host, REAL, interrupts, sizeof(interrupts), 0);
+
     BOOLEAN right = in_real_handler(enter_guest(host), 2);
+
     other_guest(host, REAL, invalid, sizeof(invalid), 0);
     right = right && in_real_handler(enter_guest(host), 0);
     other_guest(host, REAL, invalid, sizeof(invalid), 0);
     __vmx_vmwrite(VMCS_GUEST_RFLAGS, 2 | FLAG_INTERRUPT);
     __vmx_vmwrite(VMCS_ENTRY_INTERRUPTION, VALID | EXTERNAL);
     right = right && in_real_handler(enter_guest(host), 0) && (field(VMCS_GUEST_RFLAGS) & FLAG_INTERRUPT) == 0;
-    check(right, L"a guest in real mode takes its interrupts and exceptions, and those of the entry, through the table of real mode");
+
+    check(
+        right,
+        L"a guest in real mode takes its interrupts and exceptions, and those of the entry, through the table of real "
+        L"mode"
+    );
 
     other_guest(host, REAL, pages, sizeof(pages), 0);
     __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
@@ -193,27 +222,38 @@ static VOID check_virtual_8086(VMX_HOST* host)
         UINT8 code[4];
         UINT32 outcome;
     } cases[] = {
-        {{0x0F, 0xA2}, REASON_CPUID}, {{0x0F, 0x01, 0xC1}, REASON_VMCALL}, {{0x0F, 0xC7, 0x38}, FAULTS | UD_FAULT},
-        {{0xF4}, FAULTS | GP_FAULT},  {{0xCD, 0x21}, FAULTS | GP_FAULT},   {{0x0F, 0x20, 0xC0}, FAULTS | GP_FAULT},
+        {{0x0F, 0xA2}, REASON_CPUID},
+        {{0x0F, 0x01, 0xC1}, REASON_VMCALL},
+        {{0x0F, 0xC7, 0x38}, FAULTS | UD_FAULT},
+        {{0xF4}, FAULTS | GP_FAULT},
+        {{0xCD, 0x21}, FAULTS | GP_FAULT},
+        {{0x0F, 0x20, 0xC0}, FAULTS | GP_FAULT},
     };
 
     BOOLEAN right = TRUE;
+
     for (UINTN i = 0; i < COUNT(cases); ++i)
     {
         other_guest(host, VIRTUAL_8086, cases[i].code, sizeof(cases[i].code), 0);
         __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
         __vmx_vmwrite(VMCS_PROCESSOR, field(VMCS_PROCESSOR) | PROCESSOR_HLT);
+
         const UINT32 reason = enter_guest(host);
         const UINT32 vector = cases[i].outcome & 0xFF;
-        right = right &&
-                (cases[i].outcome & FAULTS ? faults(reason, HARDWARE | vector | (vector == GP_FAULT ? ERROR_CODE : 0), 0)
-                                           : reason == cases[i].outcome) &&
-                field(VMCS_GUEST_RIP) == 0 && (field(VMCS_GUEST_RFLAGS) & FLAG_VIRTUAL_8086) != 0 &&
-                field(VMCS_GUEST_SELECTOR + 2) == (UINT64)g_low >> 4 && field(VMCS_GUEST_ACCESS + 2) == 0xF3 &&
-                field(VMCS_GUEST_LIMIT + 2) == 0xFFFF;
+
+        right = right
+            && (cases[i].outcome & FAULTS ? faults(reason, HARDWARE | vector | (vector == GP_FAULT ? ERROR_CODE : 0), 0)
+                                          : reason == cases[i].outcome)
+            && field(VMCS_GUEST_RIP) == 0 && (field(VMCS_GUEST_RFLAGS) & FLAG_VIRTUAL_8086) != 0
+            && field(VMCS_GUEST_SELECTOR + 2) == (UINT64)g_low >> 4 && field(VMCS_GUEST_ACCESS + 2) == 0xF3
+            && field(VMCS_GUEST_LIMIT + 2) == 0xFFFF;
     }
-    check(right, L"a guest in virtual-8086 mode is entered and left with its segments, an instruction it may not have there is its "
-                 L"exception first, and VMCALL comes out");
+
+    check(
+        right,
+        L"a guest in virtual-8086 mode is entered and left with its segments, an instruction it may not have there is "
+        L"its exception first, and VMCALL comes out"
+    );
 }
 
 static VOID check_compatibility_mode(VMX_HOST* host)
@@ -224,29 +264,44 @@ static VOID check_compatibility_mode(VMX_HOST* host)
         UINT8 code[5];
         UINT32 outcome;
     } cases[] = {
-        {{0x0F, 0x01, 0xC1}, REASON_VMCALL},     {{0x0F, 0xA2}, REASON_CPUID},
-        {{0x0F, 0xC7, 0x38}, FAULTS | UD_FAULT}, {{0x0F, 0x01, 0xC4}, FAULTS | UD_FAULT},
-        {{0x0F, 0x78, 0xC0}, FAULTS | UD_FAULT}, {{0x66, 0x0F, 0x38, 0x80, 0x00}, FAULTS | UD_FAULT},
+        {{0x0F, 0x01, 0xC1}, REASON_VMCALL},
+        {{0x0F, 0xA2}, REASON_CPUID},
+        {{0x0F, 0xC7, 0x38}, FAULTS | UD_FAULT},
+        {{0x0F, 0x01, 0xC4}, FAULTS | UD_FAULT},
+        {{0x0F, 0x78, 0xC0}, FAULTS | UD_FAULT},
+        {{0x66, 0x0F, 0x38, 0x80, 0x00}, FAULTS | UD_FAULT},
     };
 
     BOOLEAN right = TRUE;
+
     for (UINTN i = 0; i < COUNT(cases); ++i)
     {
         new_guest(host, cases[i].code, sizeof(cases[i].code), 0, 0, 0, 0);
         __vmx_vmwrite(VMCS_GUEST_ACCESS + 2, 0xC09B);
         __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
+
         const UINT32 reason = enter_guest(host);
-        right = right && (cases[i].outcome & FAULTS ? faults(reason, HARDWARE | UD_FAULT, 0) : reason == cases[i].outcome);
+
+        right = right
+            && (cases[i].outcome & FAULTS ? faults(reason, HARDWARE | UD_FAULT, 0) : reason == cases[i].outcome);
     }
+
     // vmptrst [eax] of a guest that is not in long mode is an exit, with an address of 32 bits and EAX as its base.
     if (has_unrestricted_guests())
     {
         const UINT64 mask = (7 << 7) | (1 << 10) | (7 << 15) | (1 << 22) | (0x1F << 23);
+
         other_guest(host, PROTECTED, cases[2].code, sizeof(cases[2].code), 0);
-        right = right && enter_guest(host) == REASON_VMPTRST &&
-                (field(VMCS_EXIT_INSTRUCTION_INFORMATION) & mask) == ((1 << 7) | (3 << 15) | (1 << 22));
+
+        right = right && enter_guest(host) == REASON_VMPTRST
+            && (field(VMCS_EXIT_INSTRUCTION_INFORMATION) & mask) == ((1 << 7) | (3 << 15) | (1 << 22));
     }
-    check(right, L"in compatibility mode the instructions of VMX are none, but VMCALL; a guest of 32 bits has them, and they come out");
+
+    check(
+        right,
+        L"in compatibility mode the instructions of VMX are none, but VMCALL; a guest of 32 bits has them, and they "
+        L"come out"
+    );
 }
 
 // The guest is entered in user mode, under page tables that let it, and with a task that gives it no port.
@@ -260,9 +315,11 @@ static VOID into_ring_3(VOID)
 
     UINT8* task = page_at(PAGE_TASK);
     *(UINT16*)(task + MAP_PLACE) = PORT_MAP;
+
     __vmx_vmwrite(VMCS_GUEST_BASE + 14, (UINT64)task);
     __vmx_vmwrite(VMCS_GUEST_LIMIT + 14, PORT_MAP - 1);
     __vmx_vmwrite(VMCS_GUEST_CR3, (UINT64)page_at(PAGE_LONG));
+
     // The segments of the code and of the stack.
     for (UINT64 segment = 1; segment < 3; ++segment)
     {
@@ -282,6 +339,7 @@ static VOID check_ports_of_ring_3(VMX_HOST* host)
     static const UINT8 reads[] = {0xE4, PORT, 0x0F, 0x01, 0xC1};
     UINT8* map = page_at(PAGE_TASK) + PORT_MAP;
     BOOLEAN right = TRUE;
+
     for (UINT8 closed = 0; closed < 2; ++closed)
     {
         map[PORT / 8] = closed;
@@ -289,9 +347,11 @@ static VOID check_ports_of_ring_3(VMX_HOST* host)
         into_ring_3();
         __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
         __vmx_vmwrite(VMCS_GUEST_LIMIT + 14, PORT_MAP + PORT / 8 + 1);
+
         const UINT32 reason = enter_guest(host);
         right = right && (closed ? faults(reason, HARDWARE | ERROR_CODE | GP_FAULT, 0) : reason == REASON_VMCALL);
     }
+
     map[PORT / 8] = 0;
     check(right, L"a guest's user mode has the ports its task's map gives it, and no others");
 }
@@ -300,8 +360,9 @@ static VOID check_ring_3(VMX_HOST* host)
 {
     enum
     {
-        ASKED = PROCESSOR_HLT | PROCESSOR_INVLPG | PROCESSOR_MWAIT | PROCESSOR_RDPMC | PROCESSOR_RDTSC | PROCESSOR_CR3_LOAD |
-                PROCESSOR_CR3_STORE | PROCESSOR_MOV_DR | PROCESSOR_IO | PROCESSOR_MONITOR | PROCESSOR_PAUSE,
+        ASKED = PROCESSOR_HLT | PROCESSOR_INVLPG | PROCESSOR_MWAIT | PROCESSOR_RDPMC | PROCESSOR_RDTSC
+            | PROCESSOR_CR3_LOAD | PROCESSOR_CR3_STORE | PROCESSOR_MOV_DR | PROCESSOR_IO | PROCESSOR_MONITOR
+            | PROCESSOR_PAUSE,
     };
 
     // cpuid, vmcall, vmxoff, sgdt [rcx], pause, rdtsc, rdpmc, and mov rax, dr7, whose exit is in front of the fault
@@ -339,22 +400,33 @@ static VOID check_ring_3(VMX_HOST* host)
     };
 
     BOOLEAN right = TRUE;
+
     for (UINTN i = 0; i < COUNT(cases); ++i)
     {
-        new_guest(host, cases[i].code, sizeof(cases[i].code), 0, ASKED, SECONDARY_WBINVD | SECONDARY_DESCRIPTOR_TABLES, 0);
+        new_guest(
+            host, cases[i].code, sizeof(cases[i].code), 0, ASKED, SECONDARY_WBINVD | SECONDARY_DESCRIPTOR_TABLES, 0
+        );
+
         __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
         into_ring_3();
+
         const UINT64 changed = CR4_COUNTERS_FOR_ALL | CR4_COUNTER_FOR_KERNEL | CR4_XSAVE;
         __vmx_vmwrite(VMCS_GUEST_CR4, (field(VMCS_GUEST_CR4) & ~changed) | cases[i].cr4);
+
         const UINT32 reason = enter_guest(host);
         const UINT32 vector = cases[i].outcome & 0xFF;
-        right = right &&
-                (cases[i].outcome & FAULTS ? faults(reason, HARDWARE | vector | (vector == GP_FAULT ? ERROR_CODE : 0), 0)
-                                           : reason == cases[i].outcome) &&
-                field(VMCS_GUEST_RIP) == (UINT64)host->guest;
+
+        right = right
+            && (cases[i].outcome & FAULTS ? faults(reason, HARDWARE | vector | (vector == GP_FAULT ? ERROR_CODE : 0), 0)
+                                          : reason == cases[i].outcome)
+            && field(VMCS_GUEST_RIP) == (UINT64)host->guest;
     }
-    check(right, L"what a guest's user mode may not do is its exception, also where the hypervisor asked for the instruction, and what "
-                 L"it may do comes out");
+
+    check(
+        right,
+        L"what a guest's user mode may not do is its exception, also where the hypervisor asked for the instruction, "
+        L"and what it may do comes out"
+    );
 }
 
 static VOID check_task_switches(VMX_HOST* host)
@@ -393,33 +465,46 @@ static VOID check_task_switches(VMX_HOST* host)
     UINT64* descriptors = (UINT64*)page_at(PAGE_DESCRIPTORS);
     UINT64* gates = (UINT64*)page_at(PAGE_INTERRUPTS);
     const UINT64 place = ((task & 0xFFFFFF) << 16) | ((task >> 24) << 56) | 0x67;
+
     descriptors[CODE / 8] = 0x00CF9B000000FFFFULL;
     descriptors[DATA / 8] = 0x00CF93000000FFFFULL;
     descriptors[FREE_TASK / 8] = place | (0x89ULL << 40);
     descriptors[BUSY_TASK / 8] = place | (0x8BULL << 40);
+
     gates[TASK_GATE] = (0x85ULL << 40) | (FREE_TASK << 16);
     *(UINT16*)page_at(PAGE_TASK) = BUSY_TASK;
+
     BOOLEAN right = TRUE;
+
     for (UINTN i = 0; i < COUNT(cases); ++i)
     {
         other_guest(host, PROTECTED, cases[i].code, cases[i].size, 0);
         __vmx_vmwrite(VMCS_GUEST_BASE + 14, (UINT64)page_at(PAGE_TASK));
         __vmx_vmwrite(VMCS_GUEST_RFLAGS, 2 | (cases[i].source == BY_IRET ? FLAG_NESTED : 0));
-        right = right && enter_guest(host) == REASON_TASK_SWITCH &&
-                field(VMCS_EXIT_QUALIFICATION) == (cases[i].selector | ((UINT64)cases[i].source << 30)) &&
-                field(VMCS_VECTORING) == cases[i].vectoring && field(VMCS_EXIT_INSTRUCTION_LENGTH) == cases[i].size &&
-                field(VMCS_GUEST_RIP) == (UINT64)host->guest;
+
+        right = right && enter_guest(host) == REASON_TASK_SWITCH
+            && field(VMCS_EXIT_QUALIFICATION) == (cases[i].selector | ((UINT64)cases[i].source << 30))
+            && field(VMCS_VECTORING) == cases[i].vectoring && field(VMCS_EXIT_INSTRUCTION_LENGTH) == cases[i].size
+            && field(VMCS_GUEST_RIP) == (UINT64)host->guest;
     }
+
     other_guest(host, PROTECTED, g_calls, sizeof(g_calls), 0);
     __vmx_vmwrite(VMCS_GUEST_RFLAGS, 2 | FLAG_INTERRUPT);
     __vmx_vmwrite(VMCS_ENTRY_INTERRUPTION, VALID | TASK_GATE);
-    right = right && enter_guest(host) == REASON_TASK_SWITCH && field(VMCS_EXIT_QUALIFICATION) == (FREE_TASK | ((UINT64)BY_GATE << 30)) &&
-            field(VMCS_VECTORING) == (VALID | TASK_GATE);
-    check(right, L"a guest that switches tasks comes out with the task and with what asked for it: a jump, a call, IRET, or an event "
-                 L"with a task gate");
+
+    right = right && enter_guest(host) == REASON_TASK_SWITCH
+        && field(VMCS_EXIT_QUALIFICATION) == (FREE_TASK | ((UINT64)BY_GATE << 30))
+        && field(VMCS_VECTORING) == (VALID | TASK_GATE);
+
+    check(
+        right,
+        L"a guest that switches tasks comes out with the task and with what asked for it: a jump, a call, IRET, or an "
+        L"event with a task gate"
+    );
 
     // iretq
     static const UINT8 long_returns[] = {0x48, 0xCF};
+
     other_guest(host, PROTECTED, jumps_to_busy, sizeof(jumps_to_busy), 0);
     __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
     right = faults(enter_guest(host), HARDWARE | ERROR_CODE | GP_FAULT, ERROR_OF_BUSY);
@@ -439,10 +524,12 @@ static UINT32* make_directory(VOID)
     };
 
     UINT32* directory = (UINT32*)page_at(PAGE_DIRECTORY);
+
     for (UINT32 i = 0; i < 1024; ++i)
     {
         directory[i] = (i << 22) | PRESENT_LARGE;
     }
+
     return directory;
 }
 
@@ -461,22 +548,31 @@ static VOID check_protected_mode(VMX_HOST* host)
     };
 
     UINT32 values[2] = {0, 1};
+
     other_guest(host, PROTECTED, overflows, sizeof(overflows), 0);
     __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
-    BOOLEAN right = faults(enter_guest(host), SOFTWARE | OVERFLOW, 0) && field(VMCS_EXIT_INSTRUCTION_LENGTH) == 1 &&
-                    field(VMCS_GUEST_RIP) == (UINT64)host->guest + 4;
+
+    BOOLEAN right = faults(enter_guest(host), SOFTWARE | OVERFLOW, 0) && field(VMCS_EXIT_INSTRUCTION_LENGTH) == 1
+        && field(VMCS_GUEST_RIP) == (UINT64)host->guest + 4;
+
     other_guest(host, PROTECTED, overflows_with_prefix, sizeof(overflows_with_prefix), 0);
     __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
-    right = right && faults(enter_guest(host), SOFTWARE | OVERFLOW, 0) && field(VMCS_EXIT_INSTRUCTION_LENGTH) == 2 &&
-            field(VMCS_GUEST_RIP) == (UINT64)host->guest + 4;
+
+    right = right && faults(enter_guest(host), SOFTWARE | OVERFLOW, 0) && field(VMCS_EXIT_INSTRUCTION_LENGTH) == 2
+        && field(VMCS_GUEST_RIP) == (UINT64)host->guest + 4;
+
     other_guest(host, PROTECTED, bounds, sizeof(bounds), 0);
     __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
     host->state[STATE_RAX] = 5;
     host->state[STATE_RCX] = (UINT64)values;
-    right = right && faults(enter_guest(host), HARDWARE | BOUND_RANGE, 0) && field(VMCS_GUEST_RIP) == (UINT64)host->guest;
+
+    right = right && faults(enter_guest(host), HARDWARE | BOUND_RANGE, 0)
+        && field(VMCS_GUEST_RIP) == (UINT64)host->guest;
+
     check(right, L"INTO comes out as the exception of software it is, and BOUND as one of hardware");
 
     UINT32* directory = make_directory();
+
     values[0] = 0x12345678;
     other_guest(host, PAGED, reads, sizeof(reads), 0);
     host->state[STATE_RCX] = (UINT64)values;
@@ -485,8 +581,14 @@ static VOID check_protected_mode(VMX_HOST* host)
     other_guest(host, PAGED, reads, sizeof(reads), 0);
     __vmx_vmwrite(VMCS_EXCEPTIONS, EVERY_VECTOR);
     host->state[STATE_RCX] = 0xFFFFF000;
-    right = right && faults(enter_guest(host), HARDWARE | ERROR_CODE | PF_FAULT, 0) && field(VMCS_EXIT_QUALIFICATION) == 0xFFFFF000;
-    check(right, L"a guest with page tables of two levels runs in its 32 bits, and its page fault comes out with the address");
+
+    right = right && faults(enter_guest(host), HARDWARE | ERROR_CODE | PF_FAULT, 0)
+        && field(VMCS_EXIT_QUALIFICATION) == 0xFFFFF000;
+
+    check(
+        right,
+        L"a guest with page tables of two levels runs in its 32 bits, and its page fault comes out with the address"
+    );
 }
 
 static VOID check_way_to_long_mode(VMX_HOST* host)
@@ -504,18 +606,25 @@ static VOID check_way_to_long_mode(VMX_HOST* host)
 
     other_guest(host, PROTECTED, enables, sizeof(enables), EXIT_SAVE_EFER);
     host->state[STATE_RBX] = (UINT64)page_at(PAGE_LONG);
-    BOOLEAN right = enter_guest(host) == REASON_VMCALL && (field(VMCS_ENTRY_CONTROLS) & ENTRY_LONG_MODE) != 0 &&
-                    field(VMCS_GUEST_EFER) == ENABLED_AND_ACTIVE && (field(VMCS_GUEST_CR0) & CR0_PAGING) != 0;
+
+    BOOLEAN right = enter_guest(host) == REASON_VMCALL && (field(VMCS_ENTRY_CONTROLS) & ENTRY_LONG_MODE) != 0
+        && field(VMCS_GUEST_EFER) == ENABLED_AND_ACTIVE && (field(VMCS_GUEST_CR0) & CR0_PAGING) != 0;
+
     // And on, in compatibility mode, as it was left.
     __vmx_vmwrite(VMCS_GUEST_RIP, (UINT64)host->guest);
     copy(host->guest, g_calls, sizeof(g_calls));
     right = right && enter_guest(host) == REASON_VMCALL;
-    check(right, L"an unrestricted guest takes itself into long mode, and the exit leaves that in the entry controls and in its EFER");
+
+    check(
+        right,
+        L"an unrestricted guest takes itself into long mode, and the exit leaves that in the entry controls and in its "
+        L"EFER"
+    );
 }
 
-// A hypervisor of 32 bits. The control structure is filled in 64-bit mode; then the processor leaves VMX operation and long
-// mode, enters VMX operation again in protected mode with page tables of two levels, enters the guest and is taken out of
-// it, and comes back the same way.
+// A hypervisor of 32 bits. The control structure is filled in 64-bit mode; then the processor leaves VMX operation and
+// long mode, enters VMX operation again in protected mode with page tables of two levels, enters the guest and is taken
+// out of it, and comes back the same way.
 static VOID check_narrow_host(VMX_HOST* host)
 {
     enum
@@ -544,6 +653,7 @@ static VOID check_narrow_host(VMX_HOST* host)
         UINT32 unused;
         UINT32 into[2];
         UINT32 out[2];
+
         UINT32 seen_code_segment;
         UINT32 seen_cr4;
         UINT32 seen_stack;
@@ -551,35 +661,44 @@ static VOID check_narrow_host(VMX_HOST* host)
 
     // push rbx, rbp, rsi, rdi, r12, r13, r14, r15; pushfq; cli; mov rbx, rcx; mov [rbx + stack], rsp; mov rax, cr3;
     // mov [rbx + cr3], eax; mov rax, cr4; mov [rbx + cr4], eax; jmp far [rbx + into]
-    static const UINT8 begins[] = {0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x9C, 0xFA, 0x48, 0x8B,
-                                   0xD9, 0x48, 0x89, 0xA3, 0x10, 0x08, 0x00, 0x00, 0x0F, 0x20, 0xD8, 0x89, 0x83, 0x18, 0x08, 0x00,
-                                   0x00, 0x0F, 0x20, 0xE0, 0x89, 0x83, 0x1C, 0x08, 0x00, 0x00, 0xFF, 0xAB, 0x30, 0x08, 0x00, 0x00};
-    // mov eax, [ebx + data_segment]; mov ds, ax; mov es, ax; mov ss, ax; lea esp, [ebx + STACK]; paging off; EFER.LME off;
-    // mov eax, [ebx + narrow_cr4]; mov cr4, eax; mov eax, [ebx + narrow_cr3]; mov cr3, eax; paging on;
-    // vmxon [ebx + region]; vmptrld [ebx + structure]; vmlaunch; lea eax, [ebx + WAY_BACK]; jmp eax
-    static const UINT8 narrow[] = {0x8B, 0x83, 0x28, 0x08, 0x00, 0x00, 0x66, 0x8E, 0xD8, 0x66, 0x8E, 0xC0, 0x66, 0x8E, 0xD0, 0x8D, 0xA3,
-                                   0x00, 0x08, 0x00, 0x00, 0x0F, 0x20, 0xC0, 0x25, 0xFF, 0xFF, 0xFF, 0x7F, 0x0F, 0x22, 0xC0, 0xB9, 0x80,
-                                   0x00, 0x00, 0xC0, 0x0F, 0x32, 0x80, 0xE4, 0xFE, 0x0F, 0x30, 0x8B, 0x83, 0x20, 0x08, 0x00, 0x00, 0x0F,
-                                   0x22, 0xE0, 0x8B, 0x83, 0x24, 0x08, 0x00, 0x00, 0x0F, 0x22, 0xD8, 0x0F, 0x20, 0xC0, 0x0D, 0x00, 0x00,
-                                   0x00, 0x80, 0x0F, 0x22, 0xC0, 0xF3, 0x0F, 0xC7, 0xB3, 0x00, 0x08, 0x00, 0x00, 0x0F, 0xC7, 0xB3, 0x08,
-                                   0x08, 0x00, 0x00, 0x0F, 0x01, 0xC2, 0x8D, 0x83, 0x80, 0x02, 0x00, 0x00, 0xFF, 0xE0};
-    // mov eax, cs; mov [ebx + seen_code_segment], eax; mov eax, cr4; mov [ebx + seen_cr4], eax; mov [ebx + seen_stack], esp;
-    // lea eax, [ebx + WAY_BACK]; jmp eax
-    static const UINT8 taken_out[] = {0x8C, 0xC8, 0x89, 0x83, 0x40, 0x08, 0x00, 0x00, 0x0F, 0x20, 0xE0, 0x89, 0x83, 0x44, 0x08, 0x00,
-                                      0x00, 0x89, 0xA3, 0x48, 0x08, 0x00, 0x00, 0x8D, 0x83, 0x80, 0x02, 0x00, 0x00, 0xFF, 0xE0};
-    // vmclear [ebx + structure]; vmxoff; paging off; mov eax, [ebx + cr4]; mov cr4, eax; mov eax, [ebx + cr3]; mov cr3, eax;
-    // EFER.LME on; paging on; jmp far [ebx + out]
+    static const UINT8 begins[] = {0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+                                   0x9C, 0xFA, 0x48, 0x8B, 0xD9, 0x48, 0x89, 0xA3, 0x10, 0x08, 0x00, 0x00,
+                                   0x0F, 0x20, 0xD8, 0x89, 0x83, 0x18, 0x08, 0x00, 0x00, 0x0F, 0x20, 0xE0,
+                                   0x89, 0x83, 0x1C, 0x08, 0x00, 0x00, 0xFF, 0xAB, 0x30, 0x08, 0x00, 0x00};
+
+    // mov eax, [ebx + data_segment]; mov ds, ax; mov es, ax; mov ss, ax; lea esp, [ebx + STACK]; paging off; EFER.LME
+    // off; mov eax, [ebx + narrow_cr4]; mov cr4, eax; mov eax, [ebx + narrow_cr3]; mov cr3, eax; paging on; vmxon [ebx
+    // + region]; vmptrld [ebx + structure]; vmlaunch; lea eax, [ebx + WAY_BACK]; jmp eax
+    static const UINT8 narrow[] = {0x8B, 0x83, 0x28, 0x08, 0x00, 0x00, 0x66, 0x8E, 0xD8, 0x66, 0x8E, 0xC0, 0x66,
+                                   0x8E, 0xD0, 0x8D, 0xA3, 0x00, 0x08, 0x00, 0x00, 0x0F, 0x20, 0xC0, 0x25, 0xFF,
+                                   0xFF, 0xFF, 0x7F, 0x0F, 0x22, 0xC0, 0xB9, 0x80, 0x00, 0x00, 0xC0, 0x0F, 0x32,
+                                   0x80, 0xE4, 0xFE, 0x0F, 0x30, 0x8B, 0x83, 0x20, 0x08, 0x00, 0x00, 0x0F, 0x22,
+                                   0xE0, 0x8B, 0x83, 0x24, 0x08, 0x00, 0x00, 0x0F, 0x22, 0xD8, 0x0F, 0x20, 0xC0,
+                                   0x0D, 0x00, 0x00, 0x00, 0x80, 0x0F, 0x22, 0xC0, 0xF3, 0x0F, 0xC7, 0xB3, 0x00,
+                                   0x08, 0x00, 0x00, 0x0F, 0xC7, 0xB3, 0x08, 0x08, 0x00, 0x00, 0x0F, 0x01, 0xC2,
+                                   0x8D, 0x83, 0x80, 0x02, 0x00, 0x00, 0xFF, 0xE0};
+
+    // mov eax, cs; mov [ebx + seen_code_segment], eax; mov eax, cr4; mov [ebx + seen_cr4], eax; mov [ebx + seen_stack],
+    // esp; lea eax, [ebx + WAY_BACK]; jmp eax
+    static const UINT8 taken_out[] = {0x8C, 0xC8, 0x89, 0x83, 0x40, 0x08, 0x00, 0x00, 0x0F, 0x20, 0xE0,
+                                      0x89, 0x83, 0x44, 0x08, 0x00, 0x00, 0x89, 0xA3, 0x48, 0x08, 0x00,
+                                      0x00, 0x8D, 0x83, 0x80, 0x02, 0x00, 0x00, 0xFF, 0xE0};
+
+    // vmclear [ebx + structure]; vmxoff; paging off; mov eax, [ebx + cr4]; mov cr4, eax; mov eax, [ebx + cr3]; mov cr3,
+    // eax; EFER.LME on; paging on; jmp far [ebx + out]
     static const UINT8 way_back[] = {0x66, 0x0F, 0xC7, 0xB3, 0x08, 0x08, 0x00, 0x00, 0x0F, 0x01, 0xC4, 0x0F, 0x20, 0xC0,
                                      0x25, 0xFF, 0xFF, 0xFF, 0x7F, 0x0F, 0x22, 0xC0, 0x8B, 0x83, 0x1C, 0x08, 0x00, 0x00,
                                      0x0F, 0x22, 0xE0, 0x8B, 0x83, 0x18, 0x08, 0x00, 0x00, 0x0F, 0x22, 0xD8, 0xB9, 0x80,
                                      0x00, 0x00, 0xC0, 0x0F, 0x32, 0x80, 0xCC, 0x01, 0x0F, 0x30, 0x0F, 0x20, 0xC0, 0x0D,
                                      0x00, 0x00, 0x00, 0x80, 0x0F, 0x22, 0xC0, 0xFF, 0xAB, 0x38, 0x08, 0x00, 0x00};
+
     // mov rsp, [rbx + stack]; popfq; pop r15, r14, r13, r12, rdi, rsi, rbp, rbx; ret
     static const UINT8 ends[] = {0x48, 0x8B, 0xA3, 0x10, 0x08, 0x00, 0x00, 0x9D, 0x41, 0x5F, 0x41,
                                  0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D, 0x5B, 0xC3};
 
     UINT8* page = page_at(PAGE_NARROW_HOST);
     WORK* work = (WORK*)(page + STACK);
+
     copy(page, begins, sizeof(begins));
     copy(page + NARROW, narrow, sizeof(narrow));
     copy(page + TAKEN_OUT, taken_out, sizeof(taken_out));
@@ -589,6 +708,7 @@ static VOID check_narrow_host(VMX_HOST* host)
     // A code segment of 32 bits behind the task's, which has the last descriptor.
     DESCRIPTOR_TABLE table;
     _sgdt(&table);
+
     const UINT16 narrow_segment = (UINT16)(host->task_segment + 16);
     *(UINT64*)(table.Base + narrow_segment) = 0x00CF9B000000FFFFULL;
     table.Limit = (UINT16)(narrow_segment + 7);
@@ -596,33 +716,46 @@ static VOID check_narrow_host(VMX_HOST* host)
 
     const UINT32 directory = (UINT32)(UINT64)make_directory();
     const UINT32 narrow_cr4 = CR4_VMX | CR4_LARGE_PAGES;
+
     other_guest(host, PAGED, g_calls, sizeof(g_calls), 0);
+
     __vmx_vmwrite(VMCS_EXIT_CONTROLS, field(VMCS_EXIT_CONTROLS) & ~(UINT64)EXIT_HOST_LONG_MODE);
     __vmx_vmwrite(VMCS_HOST_SELECTOR + 2, narrow_segment);
     __vmx_vmwrite(VMCS_HOST_CR3, directory);
     __vmx_vmwrite(VMCS_HOST_CR4, narrow_cr4);
     __vmx_vmwrite(VMCS_HOST_RSP, (UINT64)work);
     __vmx_vmwrite(VMCS_HOST_RIP, (UINT64)page + TAKEN_OUT);
+
     // In long mode that host is refused.
     BOOLEAN right = __vmx_vmlaunch() == 1 && field(VMCS_INSTRUCTION_ERROR) == REFUSED_FOR_HOST;
 
     UINT64 structure = (UINT64)host->structure;
     UINT64 region = (UINT64)host->pages;
-    *work = (WORK){.region = region,
-                   .structure = structure,
-                   .narrow_cr4 = narrow_cr4,
-                   .narrow_cr3 = directory,
-                   .data_segment = host->data_segment,
-                   .into = {(UINT32)((UINT64)page + NARROW), narrow_segment},
-                   .out = {(UINT32)((UINT64)page + WIDE), host->code_segment}};
+
+    *work = (WORK){
+        .region = region,
+        .structure = structure,
+        .narrow_cr4 = narrow_cr4,
+        .narrow_cr3 = directory,
+        .data_segment = host->data_segment,
+        .into = {(UINT32)((UINT64)page + NARROW), narrow_segment},
+        .out = {(UINT32)((UINT64)page + WIDE), host->code_segment}
+    };
+
     __vmx_vmclear(&structure);
     __vmx_off();
     ((VOID(EFIAPI*)(UINT8*))page)(page);
     right = right && __vmx_on(&region) == 0 && __vmx_vmptrld(&structure) == 0;
-    right = right && work->seen_code_segment == narrow_segment && work->seen_cr4 == narrow_cr4 &&
-            work->seen_stack == (UINT32)(UINT64)work && field(VMCS_EXIT_REASON) == REASON_VMCALL &&
-            field(VMCS_GUEST_RIP) == (UINT64)host->guest;
-    check(right, L"a hypervisor of 32 bits enters its guest and gets the processor back in its own mode, and is refused one of 64 bits");
+
+    right = right && work->seen_code_segment == narrow_segment && work->seen_cr4 == narrow_cr4
+        && work->seen_stack == (UINT32)(UINT64)work && field(VMCS_EXIT_REASON) == REASON_VMCALL
+        && field(VMCS_GUEST_RIP) == (UINT64)host->guest;
+
+    check(
+        right,
+        L"a hypervisor of 32 bits enters its guest and gets the processor back in its own mode, and is refused one of "
+        L"64 bits"
+    );
 }
 
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
@@ -637,13 +770,16 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 
     (VOID) image;
     (VOID) loaded;
+
     VMX_HOST host;
     EFI_PHYSICAL_ADDRESS pages = 0;
     EFI_PHYSICAL_ADDRESS low = 0x9FFFF;
+
     if (!vmx_is_there() || !start_vmx(&host))
     {
         return;
     }
+
     EFI_BOOT_SERVICES* boot = g_system->BootServices;
     boot->AllocatePages(AllocateAnyPages, EfiLoaderCode, BLOCK_PAGES, &pages);
     boot->SetMem((VOID*)pages, BLOCK_PAGES * 0x1000, 0);
@@ -654,10 +790,12 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 
     check_ring_3(&host);
     check_ports_of_ring_3(&host);
+
     if (boot->AllocatePages(AllocateMaxAddress, EfiLoaderCode, 1, &low) == EFI_SUCCESS)
     {
         g_low = (UINT8*)low;
         check_compatibility_mode(&host);
+
         if (has_unrestricted_guests())
         {
             check_real_mode(&host);
@@ -667,6 +805,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
             check_way_to_long_mode(&host);
             check_narrow_host(&host);
         }
+
         boot->FreePages(low, 1);
     }
 

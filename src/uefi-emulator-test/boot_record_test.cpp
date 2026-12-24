@@ -30,6 +30,7 @@ namespace sogen::test
         {
             constexpr size_t headers = 54;
             std::vector<char> bytes{'B', 'M'};
+
             put(bytes, 0, 8);
             put(bytes, headers, 4);
             put(bytes, 40, 4);
@@ -38,17 +39,22 @@ namespace sogen::test
             put(bytes, 1, 2);
             put(bytes, form.bits, 2);
             put(bytes, form.compression, 4);
+
             bytes.resize(headers);
+
             for (auto y = form.height; y-- > 0;)
             {
                 for (uint32_t x = 0; x < form.width; ++x)
                 {
                     put(bytes, 0x5A0000 | (y * 8 & 0xFF) << 8 | (x * 4 & 0xFF), form.bits / 8);
                 }
+
                 bytes.resize(headers + (bytes.size() - headers + 3) / 4 * 4);
             }
+
             bytes.resize(bytes.size() - form.missing);
             std::ofstream{file, std::ios::binary}.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+
             return file;
         }
 
@@ -57,6 +63,7 @@ namespace sogen::test
             auto settings = settings_for("efi-test-start.efi");
             settings.load_options = u"logo";
             settings.boot_logo = logo;
+
             return settings;
         }
     }
@@ -67,6 +74,7 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
+
         expect_all_passed(run_image("efi-test-start.efi"), 6);
     }
 
@@ -76,7 +84,9 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
+
         const temporary_directory directory{"arctic-boot-logo"};
+
         for (const uint16_t bits : {uint16_t{24}, uint16_t{32}})
         {
             const auto logo = write_bitmap(directory.path() / "logo.bmp", {.bits = bits});
@@ -90,7 +100,9 @@ namespace sogen::test
         {
             GTEST_SKIP() << "The EFI samples are not built";
         }
+
         const temporary_directory directory{"arctic-boot-logo"};
+
         const auto refusal_of = [&](const bitmap& form) -> std::string {
             try
             {
@@ -100,9 +112,12 @@ namespace sogen::test
             {
                 return error.what();
             }
+
             return {};
         };
+
         const auto top_line_first = static_cast<uint32_t>(-30);
+
         for (const auto& [form, reason] : {
                  std::pair{bitmap{.bits = 8}, "is no bitmap of 24 or 32 bits"},
                  std::pair{bitmap{.compression = 3}, "is no bitmap of 24 or 32 bits"},
@@ -113,11 +128,14 @@ namespace sogen::test
         {
             EXPECT_NE(refusal_of(form).find(reason), std::string::npos) << refusal_of(form);
         }
+
         auto turned = write_bitmap(directory.path() / "logo.bmp", {});
         std::fstream file{turned, std::ios::binary | std::ios::in | std::ios::out};
+
         file.seekp(22);
         file.write(reinterpret_cast<const char*>(&top_line_first), sizeof(top_line_first));
         file.close();
+
         EXPECT_THROW(run_firmware(settings_with(turned)), std::runtime_error);
     }
 }

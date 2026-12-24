@@ -133,10 +133,12 @@ namespace sogen
             struct
             {
                 ULONG Private : 1;
+
                 ULONG MappedDataFile : 1;
                 ULONG MappedImage : 1;
                 ULONG MappedPageFile : 1;
                 ULONG MappedPhysical : 1;
+
                 ULONG DirectMapped : 1;
                 ULONG SoftwareEnclave : 1; // REDSTONE3
                 ULONG PageSize64K : 1;
@@ -151,6 +153,7 @@ namespace sogen
 
         std::int64_t RegionSize;
         std::int64_t CommitSize;
+
         // DWORD64 PartitionId;    // 19H1
         // DWORD64 NodePreference; // 20H1
     } MEMORY_REGION_INFORMATION64, *PMEMORY_REGION_INFORMATION64;

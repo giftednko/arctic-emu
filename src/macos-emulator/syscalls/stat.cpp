@@ -28,7 +28,9 @@ namespace sogen
             uint32_t st_uid;
             uint32_t st_gid;
             int32_t st_rdev;
+
             int32_t padding;
+
             macos_timespec st_atimespec;
             macos_timespec st_mtimespec;
             macos_timespec st_ctimespec;
@@ -73,6 +75,7 @@ namespace sogen
             result.st_size = size;
             result.st_blocks = (size + STAT_BLOCK_UNIT - 1) / STAT_BLOCK_UNIT;
             result.st_blksize = BLOCK_SIZE;
+
             return result;
         }
 
@@ -83,6 +86,7 @@ namespace sogen
             result.st_mode = static_cast<uint16_t>(status.mode);
             result.st_nlink = 1;
             result.st_blksize = BLOCK_SIZE;
+
             return result;
         }
 
@@ -97,10 +101,16 @@ namespace sogen
             write_macos_syscall_success(c, 0);
         }
 
-        void stat_at(const macos_syscall_context& c, const int directory_fd, const size_t path_index, const uint64_t buffer,
-                     const bool follow_symlinks)
+        void stat_at(
+            const macos_syscall_context& c,
+            const int directory_fd,
+            const size_t path_index,
+            const uint64_t buffer,
+            const bool follow_symlinks
+        )
         {
             const auto guest_path = read_guest_path_argument(c, path_index, directory_fd);
+
             if (const auto* error = std::get_if<posix_errno>(&guest_path))
             {
                 write_macos_syscall_result(c, *error);
@@ -110,7 +120,11 @@ namespace sogen
             const auto& path = std::get<std::string>(guest_path);
             const auto status = posix_stat_path(c.emu_ref.file_system, path, follow_symlinks);
             const auto* file_status = std::get_if<posix_file_status>(&status);
-            c.emu_ref.log.log("%sstat64(%s)%s\n", follow_symlinks ? "" : "l", path.c_str(), file_status ? "" : " -> error");
+
+            c.emu_ref.log.log(
+                "%sstat64(%s)%s\n", follow_symlinks ? "" : "l", path.c_str(), file_status ? "" : " -> error"
+            );
+
             if (!file_status)
             {
                 write_macos_syscall_result(c, std::get<posix_errno>(status));
@@ -135,6 +149,7 @@ namespace sogen
     {
         const auto directory_fd = static_cast<int>(get_macos_syscall_argument(c.emu, 0));
         const auto flags = get_macos_syscall_argument(c.emu, 3);
+
         stat_at(c, directory_fd, 1, get_macos_syscall_argument(c.emu, 2), (flags & AT_SYMLINK_NOFOLLOW) == 0);
     }
 
@@ -144,6 +159,7 @@ namespace sogen
         const auto buffer = get_macos_syscall_argument(c.emu, 1);
 
         const auto* file = c.emu_ref.fds.get(fd);
+
         if (file == nullptr)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EBADF);
@@ -151,6 +167,7 @@ namespace sogen
         }
 
         const auto status = posix_stat_descriptor(*file);
+
         if (const auto* error = std::get_if<posix_errno>(&status))
         {
             write_macos_syscall_result(c, *error);
@@ -158,13 +175,19 @@ namespace sogen
         }
 
         const auto& file_status = std::get<posix_file_status>(status);
-        write_stat(c, is_vnode(*file) ? to_macos_stat(c.emu_ref, file_status, file->guest_path) : to_anonymous_macos_stat(file_status),
-                   buffer);
+
+        write_stat(
+            c,
+            is_vnode(*file) ? to_macos_stat(c.emu_ref, file_status, file->guest_path)
+                            : to_anonymous_macos_stat(file_status),
+            buffer
+        );
     }
 
     void sys_access(const macos_syscall_context& c)
     {
         const auto guest_path = read_guest_path_argument(c, 0);
+
         if (const auto* error = std::get_if<posix_errno>(&guest_path))
         {
             write_macos_syscall_result(c, *error);
@@ -174,8 +197,14 @@ namespace sogen
         const auto& path = std::get<std::string>(guest_path);
         const auto mode = get_macos_syscall_argument(c.emu, 1);
         const auto result = posix_access(c.emu_ref.file_system, path, mode);
-        c.emu_ref.log.log("access(%s, %llu)%s\n", path.c_str(), static_cast<unsigned long long>(mode),
-                          std::holds_alternative<posix_errno>(result) ? " -> error" : "");
+
+        c.emu_ref.log.log(
+            "access(%s, %llu)%s\n",
+            path.c_str(),
+            static_cast<unsigned long long>(mode),
+            std::holds_alternative<posix_errno>(result) ? " -> error" : ""
+        );
+
         write_macos_syscall_result(c, result);
     }
 }

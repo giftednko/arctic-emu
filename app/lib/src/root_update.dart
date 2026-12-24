@@ -19,6 +19,7 @@ class RootManifest {
 
   factory RootManifest.parse(String text) {
     final json = jsonDecode(text);
+
     if (json case {
       'version': final String version,
       'directories': final List<Object?> directories,
@@ -36,16 +37,20 @@ class RootManifest {
               throw const FormatException('The emulation root manifest lists a malformed file'),
         ],
       );
+
       // Two entries for one file would be downloaded into it at the same time.
       final directoryPaths = manifest.directories.toSet();
       final filePaths = <String>{};
+
       for (final file in manifest.files) {
         if (!filePaths.add(file.path) || directoryPaths.contains(file.path)) {
           throw const FormatException('The emulation root manifest lists a path twice');
         }
       }
+
       return manifest;
     }
+
     throw const FormatException('The emulation root manifest is malformed');
   }
 
@@ -106,10 +111,12 @@ class RootStager {
 
     final have = {for (final file in installed.files) file.sha256: file.path};
     final missing = <RootFile>[];
+
     for (final file in manifest.files) {
       final target = File(p.join(staging.path, file.path));
       await target.parent.create(recursive: true);
       final existing = have[file.sha256];
+
       if (existing == null) {
         missing.add(file);
       } else {
@@ -122,6 +129,7 @@ class RootStager {
     var received = 0;
     onProgress(total == 0 ? 1 : 0);
     final queue = missing.toList();
+
     Future<void> worker() async {
       while (queue.isNotEmpty) {
         final file = queue.removeLast();
@@ -137,10 +145,12 @@ class RootStager {
   Future<void> _download(RootFile file, File target) async {
     final url = blobsUrl.resolve(file.sha256);
     final response = await client.send(http.Request('GET', url)).timeout(rootDownloadStall);
+
     if (response.statusCode == HttpStatus.notFound) {
       await response.stream.timeout(rootDownloadStall).drain<void>();
       throw StaleRootManifest('${file.path} is no longer published');
     }
+
     if (response.statusCode != HttpStatus.ok) {
       await response.stream.timeout(rootDownloadStall).drain<void>();
       throw HttpException('Download failed with status ${response.statusCode}', uri: url);
@@ -150,19 +160,24 @@ class RootStager {
     final hashing = sha256.startChunkedConversion(digest);
     var size = 0;
     final sink = target.openWrite();
+
     try {
       await for (final chunk in response.stream.timeout(rootDownloadStall).transform(gzip.decoder)) {
         size += chunk.length;
+
         if (size > file.size) {
           throw StaleRootManifest('${file.path} is larger than the manifest says');
         }
+
         hashing.add(chunk);
         sink.add(chunk);
       }
     } finally {
       await sink.close();
     }
+
     hashing.close();
+
     if (size != file.size || digest.value.toString() != file.sha256) {
       throw StaleRootManifest('${file.path} does not match the manifest');
     }

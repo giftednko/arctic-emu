@@ -14,6 +14,7 @@ namespace sogen::uefi
         void add(const std::span<const std::byte> data)
         {
             constexpr uint64_t prime = 0x100000001B3;
+
             for (const auto byte : data)
             {
                 this->value_ = (this->value_ ^ static_cast<uint64_t>(byte)) * prime;

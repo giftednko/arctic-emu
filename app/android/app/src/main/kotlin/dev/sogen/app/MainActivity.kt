@@ -64,6 +64,7 @@ class MainActivity : FlutterActivity() {
                         "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                         else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                     }
+
                     result.success(null)
                 }
 
@@ -86,6 +87,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, "dev.sogen.app/storage").setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickFolder" -> pickFolder(result)
+
                 "findExecutables" -> findExecutables(
                     call.argument<String>("uri").orEmpty(),
                     call.argument<Int>("maxDepth") ?: 0,
@@ -153,6 +155,7 @@ class MainActivity : FlutterActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val window = session.inputWindow
         val forwarded = event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP
+
         if (window == 0L || !forwarded || event.keyCode in systemKeys) {
             return super.dispatchKeyEvent(event)
         }
@@ -161,6 +164,7 @@ class MainActivity : FlutterActivity() {
         session.key(window, event.keyCode, down)
 
         val character = event.unicodeChar
+
         if (down && character != 0 && !Character.isISOControl(character)) {
             session.text(window, String(Character.toChars(character)))
         }
@@ -185,6 +189,7 @@ class MainActivity : FlutterActivity() {
 
             "mouseMove" -> session.mouseMove(window, int("x"), int("y")).also { result.success(null) }
             "mouseMotion" -> session.mouseMotion(window, int("dx"), int("dy")).also { result.success(null) }
+
             "mouseButton" -> session.mouseButton(
                 window,
                 int("button"),
@@ -243,6 +248,7 @@ class MainActivity : FlutterActivity() {
 
     private fun handleDownloadCall(call: MethodCall, result: MethodChannel.Result) {
         val installId = call.argument<String>("installId").orEmpty()
+
         when (call.method) {
             "status" -> result.success(Downloads.current?.toMap())
             "isMetered" -> result.success(getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered)
@@ -253,6 +259,7 @@ class MainActivity : FlutterActivity() {
                 }
 
                 requestNotificationPermission()
+
                 try {
                     startForegroundService(
                         Intent(this, DownloadService::class.java)
@@ -264,8 +271,10 @@ class MainActivity : FlutterActivity() {
                     // Android 12 and later refuse to start a foreground service while the app is in the background.
                     Downloads.release(installId)
                     result.error("start_failed", e.javaClass.simpleName, null)
+
                     return
                 }
+
                 result.success(null)
             }
 
@@ -273,6 +282,7 @@ class MainActivity : FlutterActivity() {
                 if (Downloads.isRunning) {
                     startService(Intent(this, DownloadService::class.java).setAction(DownloadService.ACTION_PAUSE))
                 }
+
                 result.success(null)
             }
 
@@ -287,6 +297,7 @@ class MainActivity : FlutterActivity() {
                         result.error("invalid", "Not an install id", null)
                         return
                     }
+
                     thread(name = "discard-download") {
                         Downloads.notify(Downloads.discard(installId, staging))
                         runOnUiThread { result.success(null) }
@@ -310,6 +321,7 @@ class MainActivity : FlutterActivity() {
     /** Keystore operations can block, so they run off the UI thread, one at a time and in the order requested. */
     private fun handleSecretCall(call: MethodCall, result: MethodChannel.Result) {
         val name = call.argument<String>("name").orEmpty()
+
         secretChanges.execute {
             try {
                 val value = when (call.method) {
@@ -321,6 +333,7 @@ class MainActivity : FlutterActivity() {
                         return@execute
                     }
                 }
+
                 runOnUiThread { result.success(value as? String) }
             } catch (e: Exception) {
                 runOnUiThread { result.error("secrets", e.javaClass.simpleName, null) }
@@ -346,12 +359,14 @@ class MainActivity : FlutterActivity() {
             val result = storeSignIn ?: return
             storeSignIn = null
             result.success(data?.getStringExtra(StoreSignInActivity.EXTRA_RESULT)?.takeIf { resultCode == RESULT_OK })
+
             return
         }
 
         if (requestCode != PICK_FOLDER_REQUEST) {
             @Suppress("DEPRECATION")
             super.onActivityResult(requestCode, resultCode, data)
+
             return
         }
 
@@ -359,6 +374,7 @@ class MainActivity : FlutterActivity() {
         folderPick = null
 
         val tree = data?.data
+
         if (resultCode != RESULT_OK || tree == null) {
             result.success(null)
             return
@@ -380,6 +396,7 @@ class MainActivity : FlutterActivity() {
     private fun findExecutables(uri: String, maxDepth: Int, result: MethodChannel.Result) {
         thread(name = "find-executables") {
             val executables = ArrayList<String>()
+
             try {
                 val tree = Uri.parse(uri)
                 val pending = ArrayDeque<Triple<String, String, Int>>()
@@ -390,6 +407,7 @@ class MainActivity : FlutterActivity() {
                     contentResolver.query(children, executableColumns, null, null, null)?.use { cursor ->
                         while (cursor.moveToNext()) {
                             val path = prefix + cursor.getString(1)
+
                             if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
                                 if (depth < maxDepth) {
                                     pending.add(Triple(cursor.getString(0), "$path/", depth + 1))

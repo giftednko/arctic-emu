@@ -1,4 +1,5 @@
 #pragma once
+
 #include <gdb_stub.hpp>
 #include <span>
 
@@ -15,7 +16,11 @@ namespace sogen
     class shared_commands
     {
       public:
-        explicit shared_commands(gdb_stub::debugging_handler& handler, command_interface& commands, gdb_stub::command_parser& parser);
+        explicit shared_commands(
+            gdb_stub::debugging_handler& handler,
+            command_interface& commands,
+            gdb_stub::command_parser& parser
+        );
 
         shared_commands(shared_commands&&) = delete;
         shared_commands(const shared_commands&) = delete;

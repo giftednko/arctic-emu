@@ -25,6 +25,7 @@ namespace sogen::utils
         shared_host_buffer& operator=(const shared_host_buffer&) = delete;
 
         shared_host_buffer(shared_host_buffer&& other) noexcept;
+
         shared_host_buffer& operator=(shared_host_buffer&& other) noexcept;
 
         uint8_t* data() const

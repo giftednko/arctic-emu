@@ -24,18 +24,22 @@ namespace sogen
             {
                 return PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V3;
             }
+
             if (version.is_build_after_or_equal(WINDOWS_VERSION::WINDOWS_10_2004))
             {
                 return PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V3_2004;
             }
+
             if (version.is_build_after_or_equal(WINDOWS_VERSION::WINDOWS_10_1709))
             {
                 return PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V2;
             }
+
             if (version.is_build_after_or_equal(WINDOWS_VERSION::WINDOWS_10_1703))
             {
                 return PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V2_1703;
             }
+
             return PS_SYSTEM_DLL_INIT_BLOCK_SIZE_V1;
         }
     }
@@ -189,15 +193,19 @@ namespace sogen
         {
             pe_detection_result result;
             const auto error_code = std::get<std::error_code>(variant_result);
+
             result.error_message = error_code.message();
+
             return result;
         }
 
         const auto format = std::get<winpe::pe_format>(variant_result);
         pe_detection_result result;
+
         result.architecture = format.architecture;
         result.machine = format.machine;
         result.suggested_mode = determine_execution_mode(format);
+
         return result;
     }
 
@@ -208,76 +216,101 @@ namespace sogen
                 std::memcpy(destination, data.data() + offset, length);
                 return true;
             },
-            0, data.size());
+            0,
+            data.size()
+        );
 
         if (std::holds_alternative<std::error_code>(variant_result))
         {
             pe_detection_result result;
             result.error_message = std::get<std::error_code>(variant_result).message();
+
             return result;
         }
 
         const auto format = std::get<winpe::pe_format>(variant_result);
         pe_detection_result result;
+
         result.architecture = format.architecture;
         result.machine = format.machine;
         result.suggested_mode = determine_execution_mode(format);
+
         return result;
     }
 
-    pe_detection_result pe_architecture_detector::detect_from_file(const file_system& file_sys, const windows_path& path)
+    pe_detection_result pe_architecture_detector::detect_from_file(
+        const file_system& file_sys,
+        const windows_path& path
+    )
     {
         const auto input = file_sys.open_read(path);
+
         if (!input.file)
         {
             pe_detection_result result;
             result.error_message = "Cannot open file";
+
             return result;
         }
 
         const auto size = input.file->size();
+
         const auto variant_result = winpe::get_pe_format(
             [&](const uint64_t offset, void* destination, const size_t length) {
-                return input.file->seek(static_cast<int64_t>(offset), SEEK_SET) &&
-                       input.file->read({static_cast<std::byte*>(destination), length}) == length;
+                return input.file->seek(static_cast<int64_t>(offset), SEEK_SET)
+                    && input.file->read({static_cast<std::byte*>(destination), length}) == length;
             },
-            0, size < 0 ? 0 : static_cast<uint64_t>(size));
+            0,
+            size < 0 ? 0 : static_cast<uint64_t>(size)
+        );
 
         if (std::holds_alternative<std::error_code>(variant_result))
         {
             pe_detection_result result;
             result.error_message = std::get<std::error_code>(variant_result).message();
+
             return result;
         }
 
         const auto format = std::get<winpe::pe_format>(variant_result);
         pe_detection_result result;
+
         result.architecture = format.architecture;
         result.machine = format.machine;
         result.suggested_mode = determine_execution_mode(format);
+
         return result;
     }
 
-    pe_detection_result pe_architecture_detector::detect_from_memory(const memory_interface& memory, uint64_t base_address,
-                                                                     uint64_t image_size)
+    pe_detection_result pe_architecture_detector::detect_from_memory(
+        const memory_interface& memory,
+        uint64_t base_address,
+        uint64_t image_size
+    )
     {
-        const auto variant_result =
-            winpe::get_pe_format([&](const uint64_t address, void* destination,
-                                     const size_t size) { return memory.try_read_memory(address, destination, size); },
-                                 base_address, image_size);
+        const auto variant_result = winpe::get_pe_format(
+            [&](const uint64_t address, void* destination, const size_t size) {
+                return memory.try_read_memory(address, destination, size);
+            },
+            base_address,
+            image_size
+        );
 
         if (std::holds_alternative<std::error_code>(variant_result))
         {
             pe_detection_result result;
             result.error_message = "Failed to detect PE architecture from memory at 0x" + std::to_string(base_address);
+
             return result;
         }
 
         const auto format = std::get<winpe::pe_format>(variant_result);
         pe_detection_result result;
+
         result.architecture = format.architecture;
         result.machine = format.machine;
         result.suggested_mode = determine_execution_mode(format);
+
         return result;
     }
 
@@ -287,41 +320,65 @@ namespace sogen
         {
         case PEMachineType::I386:
             return format.architecture == winpe::pe_arch::pe32 ? execution_mode::wow64_32bit : execution_mode::unknown;
+
         case PEMachineType::AMD64:
         case PEMachineType::ARM64EC:
         case PEMachineType::ARM64:
             return format.architecture == winpe::pe_arch::pe64 ? execution_mode::native_64bit : execution_mode::unknown;
+
         default:
             return execution_mode::unknown;
         }
     }
 
     // PE32 Mapping Strategy Implementation
-    mapped_module pe32_mapping_strategy::map_from_data(memory_manager& memory, const std::span<const std::byte> data,
-                                                       std::filesystem::path identity, windows_path module_path,
-                                                       const uint64_t relocation_base, const uint64_t highest_address, NTSTATUS* status)
+    mapped_module pe32_mapping_strategy::map_from_data(
+        memory_manager& memory,
+        const std::span<const std::byte> data,
+        std::filesystem::path identity,
+        windows_path module_path,
+        const uint64_t relocation_base,
+        const uint64_t highest_address,
+        NTSTATUS* status
+    )
     {
-        return map_module_from_data<std::uint32_t>(memory, data, std::move(identity), std::move(module_path), relocation_base,
-                                                   highest_address, status);
+        return map_module_from_data<std::uint32_t>(
+            memory, data, std::move(identity), std::move(module_path), relocation_base, highest_address, status
+        );
     }
 
-    mapped_module pe32_mapping_strategy::map_from_memory(memory_manager& memory, uint64_t base_address, uint64_t image_size,
-                                                         windows_path module_path)
+    mapped_module pe32_mapping_strategy::map_from_memory(
+        memory_manager& memory,
+        uint64_t base_address,
+        uint64_t image_size,
+        windows_path module_path
+    )
     {
         return map_module_from_memory<std::uint32_t>(memory, base_address, image_size, std::move(module_path));
     }
 
     // PE64 Mapping Strategy Implementation
-    mapped_module pe64_mapping_strategy::map_from_data(memory_manager& memory, const std::span<const std::byte> data,
-                                                       std::filesystem::path identity, windows_path module_path,
-                                                       const uint64_t relocation_base, const uint64_t highest_address, NTSTATUS* status)
+    mapped_module pe64_mapping_strategy::map_from_data(
+        memory_manager& memory,
+        const std::span<const std::byte> data,
+        std::filesystem::path identity,
+        windows_path module_path,
+        const uint64_t relocation_base,
+        const uint64_t highest_address,
+        NTSTATUS* status
+    )
     {
-        return map_module_from_data<std::uint64_t>(memory, data, std::move(identity), std::move(module_path), relocation_base,
-                                                   highest_address, status);
+        return map_module_from_data<std::uint64_t>(
+            memory, data, std::move(identity), std::move(module_path), relocation_base, highest_address, status
+        );
     }
 
-    mapped_module pe64_mapping_strategy::map_from_memory(memory_manager& memory, uint64_t base_address, uint64_t image_size,
-                                                         windows_path module_path)
+    mapped_module pe64_mapping_strategy::map_from_memory(
+        memory_manager& memory,
+        uint64_t base_address,
+        uint64_t image_size,
+        windows_path module_path
+    )
     {
         return map_module_from_memory<std::uint64_t>(memory, base_address, image_size, module_path);
     }
@@ -345,8 +402,12 @@ namespace sogen
         }
     }
 
-    module_manager::module_manager(memory_manager& memory, file_system& file_sys, callbacks& cb,
-                                   const windows_guest_architecture architecture)
+    module_manager::module_manager(
+        memory_manager& memory,
+        file_system& file_sys,
+        callbacks& cb,
+        const windows_guest_architecture architecture
+    )
         : memory_(&memory),
           file_sys_(&file_sys),
           callbacks_(&cb),
@@ -361,17 +422,23 @@ namespace sogen
         {
             return false;
         }
+
         if (this->native_architecture_ == windows_guest_architecture::arm64)
         {
             return detection_result.machine == PEMachineType::ARM64;
         }
-        return detection_result.machine == PEMachineType::I386 || detection_result.machine == PEMachineType::AMD64 ||
-               detection_result.machine == PEMachineType::ARM64EC;
+
+        return detection_result.machine == PEMachineType::I386 || detection_result.machine == PEMachineType::AMD64
+            || detection_result.machine == PEMachineType::ARM64EC;
     }
 
-    mapped_module* module_manager::map_module_core(const pe_detection_result& detection_result,
-                                                   const std::function<mapped_module()>& mapper, const logger& logger, bool is_static,
-                                                   NTSTATUS* status)
+    mapped_module* module_manager::map_module_core(
+        const pe_detection_result& detection_result,
+        const std::function<mapped_module()>& mapper,
+        const logger& logger,
+        bool is_static,
+        NTSTATUS* status
+    )
     {
         if (!detection_result.is_valid())
         {
@@ -381,14 +448,19 @@ namespace sogen
 
         if (!this->supports_image(detection_result))
         {
-            logger.error("Cannot map PE machine 0x%04x into guest architecture %u\n", static_cast<unsigned>(detection_result.machine),
-                         static_cast<unsigned>(this->native_architecture_));
+            logger.error(
+                "Cannot map PE machine 0x%04x into guest architecture %u\n",
+                static_cast<unsigned>(detection_result.machine),
+                static_cast<unsigned>(this->native_architecture_)
+            );
+
             return nullptr;
         }
 
         try
         {
             [[maybe_unused]] auto& strategy = strategy_factory_.get_strategy(detection_result.architecture);
+
             mapped_module mod = mapper();
             mod.is_static = is_static;
 
@@ -399,40 +471,52 @@ namespace sogen
 
             const auto image_base = mod.image_base;
             const auto entry = this->modules_.try_emplace(image_base, std::move(mod));
+
             this->recent_module_count_ = 0;
-            if (entry.first->second.machine != static_cast<uint16_t>(PEMachineType::I386) &&
-                utils::string::equals_ignore_case(std::string_view{entry.first->second.name}, std::string_view{"win32u.dll"}))
+
+            if (entry.first->second.machine != static_cast<uint16_t>(PEMachineType::I386)
+                && utils::string::equals_ignore_case(
+                    std::string_view{entry.first->second.name}, std::string_view{"win32u.dll"}
+                ))
             {
                 this->win32u = &entry.first->second;
             }
+
             this->callbacks_->on_module_load(entry.first->second);
+
             return &entry.first->second;
         }
         catch (const std::bad_alloc& e)
         {
             logger.error("Failed to map module: %s\n", e.what());
+
             if (status)
             {
                 *status = STATUS_NO_MEMORY;
             }
+
             return nullptr;
         }
         catch (const invalid_image_format& e)
         {
             logger.error("Failed to map module: %s\n", e.what());
+
             if (status)
             {
                 *status = e.status;
             }
+
             return nullptr;
         }
         catch (const std::exception& e)
         {
             logger.error("Failed to map module: %s\n", e.what());
+
             if (status)
             {
                 *status = STATUS_FILE_INVALID;
             }
+
             return nullptr;
         }
     }
@@ -443,30 +527,47 @@ namespace sogen
 
         if (!detection_result.is_valid())
         {
-            logger.error("Failed to detect executable architecture of file %s: %s\n", executable_path.string().c_str(),
-                         detection_result.error_message.c_str());
+            logger.error(
+                "Failed to detect executable architecture of file %s: %s\n",
+                executable_path.string().c_str(),
+                detection_result.error_message.c_str()
+            );
+
             return execution_mode::unknown;
         }
 
         if (!this->supports_image(detection_result))
         {
-            logger.error("Executable PE machine 0x%04x is incompatible with guest architecture %u\n",
-                         static_cast<unsigned>(detection_result.machine), static_cast<unsigned>(this->native_architecture_));
+            logger.error(
+                "Executable PE machine 0x%04x is incompatible with guest architecture %u\n",
+                static_cast<unsigned>(detection_result.machine),
+                static_cast<unsigned>(this->native_architecture_)
+            );
+
             return execution_mode::unknown;
         }
 
         return detection_result.suggested_mode;
     }
 
-    void module_manager::load_native_64bit_modules(const windows_path& executable_path, const windows_path& ntdll_path,
-                                                   const logger& logger)
+    void module_manager::load_native_64bit_modules(
+        const windows_path& executable_path,
+        const windows_path& ntdll_path,
+        const logger& logger
+    )
     {
         this->executable = this->map_module_or_throw(executable_path, logger, true);
-        this->memory_->set_dep_enabled(this->executable->machine != static_cast<uint16_t>(PEMachineType::I386) ||
-                                       (this->executable->dll_characteristics & IMAGE_DLLCHARACTERISTICS_NX_COMPAT) != 0);
 
-        // Without high-entropy ASLR, Windows allocates bottom-up below 4 GB, and older programs truncate pointers to 32 bits.
-        constexpr auto high_entropy_aslr = IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA | IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE;
+        this->memory_->set_dep_enabled(
+            this->executable->machine != static_cast<uint16_t>(PEMachineType::I386)
+            || (this->executable->dll_characteristics & IMAGE_DLLCHARACTERISTICS_NX_COMPAT) != 0
+        );
+
+        // Without high-entropy ASLR, Windows allocates bottom-up below 4 GB, and older programs truncate pointers to 32
+        // bits.
+        constexpr auto high_entropy_aslr = IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA
+            | IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE;
+
         if ((this->executable->dll_characteristics & high_entropy_aslr) != high_entropy_aslr)
         {
             this->memory_->set_default_allocation_address(MIN_ALLOCATION_ADDRESS);
@@ -475,11 +576,17 @@ namespace sogen
         this->ntdll = this->map_module_or_throw(ntdll_path, logger, true);
     }
 
-    void module_manager::load_wow64_modules(const windows_path& executable_path, const windows_path& ntdll_path,
-                                            const windows_path& win32u_path, const windows_path& ntdll32_path,
-                                            windows_version_manager& version, const logger& logger)
+    void module_manager::load_wow64_modules(
+        const windows_path& executable_path,
+        const windows_path& ntdll_path,
+        const windows_path& win32u_path,
+        const windows_path& ntdll32_path,
+        windows_version_manager& version,
+        const logger& logger
+    )
     {
         load_native_64bit_modules(executable_path, ntdll_path, logger);
+
         // WOW64 bootstrap mappings retain their separately qualified contract.
         this->win32u = this->map_module_or_throw(win32u_path, logger, true);
 
@@ -507,25 +614,41 @@ namespace sogen
         init_block.SystemDllNativeRelocation = this->ntdll->image_base - ntdll64_original_imagebase;
 
         // Fill Wow64SharedInformation array with 32-bit ntdll export addresses
-        init_block.Wow64SharedInformation[static_cast<uint64_t>(WOW64_SHARED_INFORMATION_V5::SharedNtdll32LdrInitializeThunk)] =
-            this->wow64_modules_.ntdll32->find_export("LdrInitializeThunk");
-        init_block.Wow64SharedInformation[static_cast<uint64_t>(WOW64_SHARED_INFORMATION_V5::SharedNtdll32KiUserExceptionDispatcher)] =
-            this->wow64_modules_.ntdll32->find_export("KiUserExceptionDispatcher");
-        init_block.Wow64SharedInformation[static_cast<uint64_t>(WOW64_SHARED_INFORMATION_V5::SharedNtdll32KiUserApcDispatcher)] =
-            this->wow64_modules_.ntdll32->find_export("KiUserApcDispatcher");
-        init_block.Wow64SharedInformation[static_cast<uint64_t>(WOW64_SHARED_INFORMATION_V5::SharedNtdll32KiUserCallbackDispatcher)] =
-            this->wow64_modules_.ntdll32->find_export("KiUserCallbackDispatcher");
-        init_block.Wow64SharedInformation[static_cast<uint64_t>(WOW64_SHARED_INFORMATION_V5::SharedNtdll32RtlUserThreadStart)] =
-            this->wow64_modules_.ntdll32->find_export("RtlUserThreadStart");
+        init_block.Wow64SharedInformation[static_cast<uint64_t>(
+            WOW64_SHARED_INFORMATION_V5::SharedNtdll32LdrInitializeThunk
+        )] = this->wow64_modules_.ntdll32->find_export("LdrInitializeThunk");
+
+        init_block.Wow64SharedInformation[static_cast<uint64_t>(
+            WOW64_SHARED_INFORMATION_V5::SharedNtdll32KiUserExceptionDispatcher
+        )] = this->wow64_modules_.ntdll32->find_export("KiUserExceptionDispatcher");
+
+        init_block.Wow64SharedInformation[static_cast<uint64_t>(
+            WOW64_SHARED_INFORMATION_V5::SharedNtdll32KiUserApcDispatcher
+        )] = this->wow64_modules_.ntdll32->find_export("KiUserApcDispatcher");
+
+        init_block.Wow64SharedInformation[static_cast<uint64_t>(
+            WOW64_SHARED_INFORMATION_V5::SharedNtdll32KiUserCallbackDispatcher
+        )] = this->wow64_modules_.ntdll32->find_export("KiUserCallbackDispatcher");
+
+        init_block.Wow64SharedInformation[static_cast<uint64_t>(
+            WOW64_SHARED_INFORMATION_V5::SharedNtdll32RtlUserThreadStart
+        )] = this->wow64_modules_.ntdll32->find_export("RtlUserThreadStart");
+
+        init_block.Wow64SharedInformation[static_cast<uint64_t>(
+            WOW64_SHARED_INFORMATION_V5::SharedNtdll32pQueryProcessDebugInformationRemote
+        )] = this->wow64_modules_.ntdll32->find_export("RtlpQueryProcessDebugInformationRemote");
+
         init_block
-            .Wow64SharedInformation[static_cast<uint64_t>(WOW64_SHARED_INFORMATION_V5::SharedNtdll32pQueryProcessDebugInformationRemote)] =
-            this->wow64_modules_.ntdll32->find_export("RtlpQueryProcessDebugInformationRemote");
-        init_block.Wow64SharedInformation[static_cast<uint64_t>(WOW64_SHARED_INFORMATION_V5::SharedNtdll32BaseAddress)] =
+            .Wow64SharedInformation[static_cast<uint64_t>(WOW64_SHARED_INFORMATION_V5::SharedNtdll32BaseAddress)] =
             this->wow64_modules_.ntdll32->image_base;
-        init_block.Wow64SharedInformation[static_cast<uint64_t>(WOW64_SHARED_INFORMATION_V5::SharedNtdll32LdrSystemDllInitBlock)] =
-            this->wow64_modules_.ntdll32->find_export("LdrSystemDllInitBlock");
-        init_block.Wow64SharedInformation[static_cast<uint64_t>(WOW64_SHARED_INFORMATION_V5::SharedNtdll32RtlpFreezeTimeBias)] =
-            this->wow64_modules_.ntdll32->find_export("RtlpFreezeTimeBias");
+
+        init_block.Wow64SharedInformation[static_cast<uint64_t>(
+            WOW64_SHARED_INFORMATION_V5::SharedNtdll32LdrSystemDllInitBlock
+        )] = this->wow64_modules_.ntdll32->find_export("LdrSystemDllInitBlock");
+
+        init_block.Wow64SharedInformation[static_cast<uint64_t>(
+            WOW64_SHARED_INFORMATION_V5::SharedNtdll32RtlpFreezeTimeBias
+        )] = this->wow64_modules_.ntdll32->find_export("RtlpFreezeTimeBias");
 
         // Set RngData to a random non-zero value for early randomization
         init_block.RngData = 0x11111111;
@@ -547,6 +670,7 @@ namespace sogen
 
         // Find LdrSystemDllInitBlock export address in 64-bit ntdll and write the structure
         const auto ldr_init_block_addr = this->ntdll->find_export("LdrSystemDllInitBlock");
+
         if (ldr_init_block_addr == 0)
         {
             logger.error("Failed to find LdrSystemDllInitBlock export in 64-bit ntdll\n");
@@ -571,19 +695,24 @@ namespace sogen
             if (!this->memory_->allocate_memory(base, size, perms))
             {
                 const auto region = this->memory_->get_region_info(base);
+
                 if (!region.is_reserved || region.allocation_length < size)
                 {
                     logger.error("Failed to allocate %s at 0x%" PRIx64 " (size 0x%zx)\n", name, base, size);
                     return false;
                 }
             }
+
             return true;
         };
 
         bool code_initialized = false;
+
         if (allocate_or_validate(kCodeBase, kCodeSize, memory_permission::read_write, "WOW64 heaven gate code"))
         {
-            if (!this->memory_->protect_memory(kCodeBase, kCodeSize, nt_memory_permission(memory_permission::read_write)))
+            if (!this->memory_->protect_memory(
+                    kCodeBase, kCodeSize, nt_memory_permission(memory_permission::read_write)
+                ))
             {
                 logger.error("Failed to change protection for WOW64 heaven gate code at 0x%" PRIx64 "\n", kCodeBase);
             }
@@ -592,8 +721,11 @@ namespace sogen
                 std::vector<uint8_t> buffer(kCodeSize, 0);
                 this->memory_->write_memory(kCodeBase, buffer.data(), buffer.size());
                 this->memory_->write_memory(kCodeBase, kTrampolineBytes.data(), kTrampolineBytes.size());
-                this->memory_->protect_memory(kCodeBase, kCodeSize,
-                                              nt_memory_permission(memory_permission::read | memory_permission::exec));
+
+                this->memory_->protect_memory(
+                    kCodeBase, kCodeSize, nt_memory_permission(memory_permission::read | memory_permission::exec)
+                );
+
                 code_initialized = true;
             }
 
@@ -606,7 +738,9 @@ namespace sogen
                 module.image_base_file = kCodeBase;
                 module.size_of_image = kCodeSize;
                 module.entry_point = kCodeBase;
+
                 constexpr uint16_t kMachineAmd64 = 0x8664;
+
                 module.machine = kMachineAmd64;
                 module.is_static = true;
 
@@ -615,6 +749,7 @@ namespace sogen
                 section.region.start = kCodeBase;
                 section.region.length = kCodeSize;
                 section.region.permissions = memory_permission::read | memory_permission::exec;
+
                 module.sections.emplace_back(std::move(section));
 
                 this->modules_.emplace(module.image_base, std::move(module));
@@ -629,13 +764,19 @@ namespace sogen
         }
     }
 
-    void module_manager::map_main_modules(cpu_interface& cpu, const windows_path& executable_path, windows_version_manager& version,
-                                          process_context& context, const logger& logger)
+    void module_manager::map_main_modules(
+        cpu_interface& cpu,
+        const windows_path& executable_path,
+        windows_version_manager& version,
+        process_context& context,
+        const logger& logger
+    )
     {
         if (context.native_architecture != this->native_architecture_)
         {
             throw std::invalid_argument("Module manager and process architectures differ");
         }
+
         (void)context.abi().instruction_pointer(cpu);
 
         const auto& system_root = version.get_system_root();
@@ -643,10 +784,12 @@ namespace sogen
         const auto syswow64_path = system_root / "SysWOW64";
 
         current_execution_mode_ = detect_execution_mode(executable_path, logger);
+
         if (current_execution_mode_ == execution_mode::unknown)
         {
             throw std::runtime_error("Unknown or unsupported execution mode detected");
         }
+
         context.is_wow64_process = (current_execution_mode_ == execution_mode::wow64_32bit);
 
         // Must precede any module mapping: a fixed-bitness JIT backend rejects unsupported execution
@@ -656,6 +799,7 @@ namespace sogen
         {
             x64_cpu->notify_process_bitness(context.is_wow64_process);
         }
+
         this->memory_->reset_host_memory_ranges();
 
         switch (current_execution_mode_)
@@ -665,8 +809,15 @@ namespace sogen
             break;
 
         case execution_mode::wow64_32bit:
-            load_wow64_modules(executable_path, system32_path / "ntdll.dll", system32_path / "win32u.dll", syswow64_path / "ntdll.dll",
-                               version, logger);
+            load_wow64_modules(
+                executable_path,
+                system32_path / "ntdll.dll",
+                system32_path / "win32u.dll",
+                syswow64_path / "ntdll.dll",
+                version,
+                logger
+            );
+
             break;
 
         case execution_mode::unknown:
@@ -682,7 +833,8 @@ namespace sogen
 
     std::optional<uint64_t> module_manager::get_module_load_count_by_path(const windows_path& path)
     {
-        if (auto load_count_entry = modules_load_count.find(module_identity(path)); load_count_entry != modules_load_count.end())
+        if (auto load_count_entry = modules_load_count.find(module_identity(path));
+            load_count_entry != modules_load_count.end())
         {
             return load_count_entry->second;
         }
@@ -690,13 +842,21 @@ namespace sogen
         return {};
     }
 
-    mapped_module* module_manager::map_module(windows_path file, const logger& logger, const bool is_static, bool allow_duplicate,
-                                              const uint64_t relocation_base, const uint64_t highest_address, NTSTATUS* status)
+    mapped_module* module_manager::map_module(
+        windows_path file,
+        const logger& logger,
+        const bool is_static,
+        bool allow_duplicate,
+        const uint64_t relocation_base,
+        const uint64_t highest_address,
+        NTSTATUS* status
+    )
     {
         if (status)
         {
             *status = STATUS_FILE_INVALID;
         }
+
         if (utils::string::to_lower(file.leaf()) == u"win32u.dll")
         {
             allow_duplicate = false;
@@ -710,24 +870,30 @@ namespace sogen
             {
                 if (mod.path == identity)
                 {
-                    if (highest_address && (mod.image_base > highest_address || mod.size_of_image - 1 > highest_address - mod.image_base))
+                    if (highest_address
+                        && (mod.image_base > highest_address
+                            || mod.size_of_image - 1 > highest_address - mod.image_base))
                     {
                         if (status)
                         {
                             *status = STATUS_NO_MEMORY;
                         }
+
                         return nullptr;
                     }
+
                     if (status)
                     {
                         *status = STATUS_SUCCESS;
                     }
+
                     return &mod;
                 }
             }
         }
 
         std::vector<std::byte> data{};
+
         if (!this->file_sys_->read_file(file, &data) || data.empty())
         {
             logger.error("Failed to map module: %s does not resolve to a file\n", file.string().c_str());
@@ -740,16 +906,26 @@ namespace sogen
             detection_result,
             [&]() {
                 auto& strategy = strategy_factory_.get_strategy(detection_result.architecture);
-                return strategy.map_from_data(*this->memory_, data, std::move(identity), std::move(file), relocation_base, highest_address,
-                                              status);
+
+                return strategy.map_from_data(
+                    *this->memory_, data, std::move(identity), std::move(file), relocation_base, highest_address, status
+                );
             },
-            logger, is_static, status);
+            logger,
+            is_static,
+            status
+        );
     }
 
-    mapped_module* module_manager::map_module_or_throw(const windows_path& file, const logger& logger, const bool is_static,
-                                                       bool allow_duplicate)
+    mapped_module* module_manager::map_module_or_throw(
+        const windows_path& file,
+        const logger& logger,
+        const bool is_static,
+        bool allow_duplicate
+    )
     {
         auto* mapped_module = this->map_module(file, logger, is_static, allow_duplicate);
+
         if (mapped_module == nullptr)
         {
             throw std::runtime_error{"Cannot map " + file.string()};
@@ -758,36 +934,47 @@ namespace sogen
         return mapped_module;
     }
 
-    mapped_module* module_manager::map_file_section(std::shared_ptr<file> backing_file, const logger& logger,
-                                                    const uint64_t relocation_base, const uint64_t highest_address, NTSTATUS* status)
+    mapped_module* module_manager::map_file_section(
+        std::shared_ptr<file> backing_file,
+        const logger& logger,
+        const uint64_t relocation_base,
+        const uint64_t highest_address,
+        NTSTATUS* status
+    )
     {
         if (status)
         {
             *status = STATUS_FILE_INVALID;
         }
+
         try
         {
             windows_path module_path{backing_file->name};
             auto identity = module_identity(module_path);
+
             if (utils::string::to_lower(module_path.leaf()) == u"win32u.dll")
             {
                 for (auto& mod : this->modules_ | std::views::values)
                 {
                     if (mod.path == identity)
                     {
-                        if (highest_address &&
-                            (mod.image_base > highest_address || mod.size_of_image - 1 > highest_address - mod.image_base))
+                        if (highest_address
+                            && (mod.image_base > highest_address
+                                || mod.size_of_image - 1 > highest_address - mod.image_base))
                         {
                             if (status)
                             {
                                 *status = STATUS_NO_MEMORY;
                             }
+
                             return nullptr;
                         }
+
                         if (status)
                         {
                             *status = STATUS_SUCCESS;
                         }
+
                         return &mod;
                     }
                 }
@@ -795,16 +982,30 @@ namespace sogen
 
             const auto bytes = backing_file->read_contents();
             auto detection_result = pe_architecture_detector::detect_from_data(bytes);
+
             return this->map_module_core(
                 detection_result,
                 [&]() {
                     auto& strategy = strategy_factory_.get_strategy(detection_result.architecture);
-                    auto mod = strategy.map_from_data(*this->memory_, bytes, std::move(identity), std::move(module_path), relocation_base,
-                                                      highest_address, status);
+
+                    auto mod = strategy.map_from_data(
+                        *this->memory_,
+                        bytes,
+                        std::move(identity),
+                        std::move(module_path),
+                        relocation_base,
+                        highest_address,
+                        status
+                    );
+
                     mod.backing_file = std::move(backing_file);
+
                     return mod;
                 },
-                logger, false, status);
+                logger,
+                false,
+                status
+            );
         }
         catch (const std::exception& e)
         {
@@ -813,22 +1014,35 @@ namespace sogen
         }
     }
 
-    mapped_module* module_manager::map_module_from_bytes(const std::span<const std::byte> data, windows_path module_path,
-                                                         const uint64_t relocation_base, const logger& logger,
-                                                         memory_manager* target_memory)
+    mapped_module* module_manager::map_module_from_bytes(
+        const std::span<const std::byte> data,
+        windows_path module_path,
+        const uint64_t relocation_base,
+        const logger& logger,
+        memory_manager* target_memory
+    )
     {
         try
         {
             auto identity = module_identity(module_path);
             auto detection_result = pe_architecture_detector::detect_from_data(data);
+
             return this->map_module_core(
                 detection_result,
                 [&]() {
                     auto& strategy = strategy_factory_.get_strategy(detection_result.architecture);
-                    return strategy.map_from_data(target_memory ? *target_memory : *this->memory_, data, std::move(identity),
-                                                  std::move(module_path), relocation_base);
+
+                    return strategy.map_from_data(
+                        target_memory ? *target_memory : *this->memory_,
+                        data,
+                        std::move(identity),
+                        std::move(module_path),
+                        relocation_base
+                    );
                 },
-                logger, false);
+                logger,
+                false
+            );
         }
         catch (const std::exception& e)
         {
@@ -837,8 +1051,14 @@ namespace sogen
         }
     }
 
-    mapped_module* module_manager::map_memory_module(uint64_t base_address, uint64_t image_size, windows_path module_path,
-                                                     const logger& logger, bool is_static, bool allow_duplicate)
+    mapped_module* module_manager::map_memory_module(
+        uint64_t base_address,
+        uint64_t image_size,
+        windows_path module_path,
+        const logger& logger,
+        bool is_static,
+        bool allow_duplicate
+    )
     {
         if (!allow_duplicate)
         {
@@ -859,7 +1079,9 @@ namespace sogen
                 auto& strategy = strategy_factory_.get_strategy(detection_result.architecture);
                 return strategy.map_from_memory(*this->memory_, base_address, image_size, std::move(module_path));
             },
-            logger, is_static);
+            logger,
+            is_static
+        );
     }
 
     void module_manager::serialize(utils::buffer_serializer& buffer) const
@@ -893,6 +1115,7 @@ namespace sogen
         {
             throw std::runtime_error("Snapshot lacks image backing-file ownership");
         }
+
         buffer.read_map(this->modules_);
         buffer.read_map(this->modules_load_count);
         this->recent_module_count_ = 0;
@@ -921,6 +1144,7 @@ namespace sogen
     bool module_manager::unmap(const uint64_t address, memory_manager* target_memory)
     {
         const auto mod = this->modules_.find(address);
+
         if (mod == this->modules_.end())
         {
             return false;
@@ -933,12 +1157,14 @@ namespace sogen
 
         this->callbacks_->on_module_unload(mod->second);
         unmap_module(target_memory ? *target_memory : *this->memory_, mod->second);
+
         if (this->win32u == &mod->second)
         {
             this->win32u = nullptr;
         }
 
         auto module_load_count = this->modules_load_count[mod->second.path] - 1;
+
         if (module_load_count == 0)
         {
             this->modules_load_count.erase(mod->second.path);

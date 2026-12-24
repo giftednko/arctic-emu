@@ -14,6 +14,7 @@ namespace sogen
 
         const auto flags = get_macos_syscall_argument(c.emu, 3);
         const auto fd = static_cast<int>(get_macos_syscall_argument(c.emu, 4));
+
         const posix_map_request request{
             .address = get_macos_syscall_argument(c.emu, 0),
             .length = get_macos_syscall_argument(c.emu, 1),
@@ -30,6 +31,7 @@ namespace sogen
     {
         const auto address = get_macos_syscall_argument(c.emu, 0);
         const auto length = get_macos_syscall_argument(c.emu, 1);
+
         write_macos_syscall_result(c, posix_munmap(c.emu_ref.memory, address, length));
     }
 
@@ -38,7 +40,10 @@ namespace sogen
         const auto address = get_macos_syscall_argument(c.emu, 0);
         const auto length = get_macos_syscall_argument(c.emu, 1);
         const auto protection = get_macos_syscall_argument(c.emu, 2);
-        write_macos_syscall_result(c, posix_mprotect(c.emu_ref.memory, address, length, protection, posix_errno::einval));
+
+        write_macos_syscall_result(
+            c, posix_mprotect(c.emu_ref.memory, address, length, protection, posix_errno::einval)
+        );
     }
 
     void sys_shared_region_check_np(const macos_syscall_context& c)
@@ -51,6 +56,7 @@ namespace sogen
 
         const auto start_address_out = get_macos_syscall_argument(c.emu, 0);
         const auto base_address = c.emu_ref.shared_region->base_address();
+
         if (!c.emu.try_write_memory(start_address_out, &base_address, sizeof(base_address)))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);

@@ -120,16 +120,20 @@ namespace sogen::kernel
         static constexpr uint64_t size_field = 0x2;
         static constexpr uint64_t device_object = 0x8;
         static constexpr uint64_t flags = 0x10;
+
         static constexpr uint64_t driver_start = 0x18;
         static constexpr uint64_t driver_size = 0x20;
         static constexpr uint64_t driver_section = 0x28;
         static constexpr uint64_t driver_extension = 0x30;
         static constexpr uint64_t driver_name = 0x38;
+
         static constexpr uint64_t hardware_database = 0x48;
         static constexpr uint64_t fast_io_dispatch = 0x50;
+
         static constexpr uint64_t driver_init = 0x58;
         static constexpr uint64_t driver_start_io = 0x60;
         static constexpr uint64_t driver_unload = 0x68;
+
         static constexpr uint64_t major_function = 0x70;
         static constexpr uint64_t size = 0x150;
     };
@@ -190,9 +194,11 @@ namespace sogen::kernel
         static constexpr uint64_t read_access = 0x4A;
         static constexpr uint64_t write_access = 0x4B;
         static constexpr uint64_t delete_access = 0x4C;
+
         static constexpr uint64_t shared_read = 0x4D;
         static constexpr uint64_t shared_write = 0x4E;
         static constexpr uint64_t shared_delete = 0x4F;
+
         static constexpr uint64_t flags = 0x50;
         static constexpr uint64_t file_name = 0x58;
         static constexpr uint64_t current_byte_offset = 0x68;
@@ -288,6 +294,7 @@ namespace sogen::kernel
         static constexpr uint64_t user_iosb = 0x48;
         static constexpr uint64_t user_event = 0x50;
         static constexpr uint64_t cancel_routine = 0x68;
+
         // Tail.Overlay.DriverContext, four pointers for the driver that has the request.
         static constexpr uint64_t driver_context = 0x78;
         static constexpr uint64_t user_buffer = 0x70;
@@ -359,6 +366,7 @@ namespace sogen::kernel
         static constexpr uint64_t self = 0x18;
         static constexpr uint64_t current_prcb = 0x20;
         static constexpr uint64_t lock_array = 0x28;
+
         // The TEB of the thread that is on the processor.
         static constexpr uint64_t used_self = 0x30;
         static constexpr uint64_t idt_base = 0x38;
@@ -377,9 +385,11 @@ namespace sogen::kernel
         static constexpr uint64_t idle_thread = 0x18;
         static constexpr uint64_t number = 0x24;
         static constexpr uint64_t rsp_base = 0x28;
+
         static constexpr uint64_t cpu_type = 0x40;
         static constexpr uint64_t cpu_id = 0x41;
         static constexpr uint64_t cpu_step = 0x42;
+
         static constexpr uint64_t mhz = 0x44;
         static constexpr uint64_t minor_version = 0x88;
         static constexpr uint64_t major_version = 0x8A;
@@ -387,12 +397,16 @@ namespace sogen::kernel
         static constexpr uint64_t cores_per_physical_processor = 0x8E;
         static constexpr uint64_t logical_processors_per_core = 0x8F;
         static constexpr uint64_t parent_node = 0xC0;
+
         static constexpr uint64_t group_set_member = 0xC8;
         static constexpr uint64_t group = 0xD0;
         static constexpr uint64_t group_index = 0xD1;
+
         static constexpr uint64_t processor_state = 0x100;
+
         // KSPIN_LOCK_QUEUE[17], which KPCR.LockArray points to.
         static constexpr uint64_t lock_queue = 0x700;
+
         // The two threads of the idle process a processor has besides its idle thread.
         static constexpr uint64_t dpc_delegate_thread = 0x3838;
         static constexpr uint64_t smt_isolation_thread = 0x8E80;
@@ -412,11 +426,13 @@ namespace sogen::kernel
         static constexpr uint64_t idtr_base = 0x68;
         static constexpr uint64_t task_register = 0x70;
         static constexpr uint64_t mxcsr = 0x74;
+
         static constexpr uint64_t msr_gs_base = 0xA8;
         static constexpr uint64_t msr_star = 0xB8;
         static constexpr uint64_t msr_lstar = 0xC0;
         static constexpr uint64_t msr_cstar = 0xC8;
         static constexpr uint64_t msr_syscall_mask = 0xD0;
+
         static constexpr uint64_t xcr0 = 0xD8;
     };
 
@@ -458,6 +474,7 @@ namespace sogen::kernel
         static constexpr uint64_t debug_port = 0x308;
         static constexpr uint64_t wow64_process = 0x310;
         static constexpr uint64_t image_file_name = 0x338;
+
         // SE_AUDIT_PROCESS_CREATION_INFO: a pointer to the name of the image as an OBJECT_NAME_INFORMATION.
         static constexpr uint64_t audit_image_file_name = 0x350;
         static constexpr uint64_t thread_list_head = 0x370;
@@ -474,6 +491,7 @@ namespace sogen::kernel
         // The flags of a process that runs, and the bit of one that is exiting (PsGetProcessExitProcessCalled).
         static constexpr uint32_t flags_running = 0x144D0C01;
         static constexpr uint32_t flag_exiting = 0x4;
+
         // Flags4: a thread of the process was put into its list (PspInsertThread).
         static constexpr uint32_t flag4_thread_was_active = 0x1;
     };
@@ -487,13 +505,16 @@ namespace sogen::kernel
         static constexpr uint64_t stack_limit = 0x30;
         static constexpr uint64_t stack_base = 0x38;
         static constexpr uint64_t kernel_stack = 0x58;
+
         // 1 while the thread is on a processor (SwapContext).
         static constexpr uint64_t running = 0x71;
         static constexpr uint64_t misc_flags = 0x74;
+
         // KAPC_STATE: two lists of APCs, the process the thread runs in and three bytes of what is pending.
         static constexpr uint64_t apc_list_head = 0x98;
         static constexpr uint64_t apc_state_process = 0xB8;
         static constexpr uint64_t apc_state_pending = 0xC0;
+
         static constexpr uint64_t priority = 0xC3;
         static constexpr uint64_t user_ideal_processor = 0xC4;
         static constexpr uint64_t teb = 0xF0;
@@ -504,11 +525,13 @@ namespace sogen::kernel
         static constexpr uint64_t process = 0x220;
         static constexpr uint64_t previous_mode = 0x232;
         static constexpr uint64_t base_priority = 0x233;
+
         // 1 while the thread is attached to a process that is not its own, with the state it left in the other.
         static constexpr uint64_t apc_state_index = 0x24A;
         static constexpr uint64_t ideal_processor = 0x24C;
         static constexpr uint64_t saved_apc_state = 0x258;
         static constexpr uint64_t wait_reason = 0x283;
+
         // The entry in KPROCESS.ThreadListHead.
         static constexpr uint64_t kernel_thread_list_entry = 0x2F8;
 
@@ -517,10 +540,12 @@ namespace sogen::kernel
         static constexpr uint64_t unique_process = 0x508;
         static constexpr uint64_t unique_thread = 0x510;
         static constexpr uint64_t win32_start_address = 0x560;
+
         // The entry in EPROCESS.ThreadListHead.
         static constexpr uint64_t thread_list_entry = 0x578;
         static constexpr uint64_t cross_thread_flags = 0x5A0;
         static constexpr uint64_t exit_status = 0x5D8;
+
         // A UNICODE_STRING the thread owns, or none.
         static constexpr uint64_t thread_name = 0x6A0;
         static constexpr uint64_t thread_flags = 0x78;
@@ -536,11 +561,14 @@ namespace sogen::kernel
         static constexpr uint32_t misc_flag_system_affinity_active = 1U << 3;
         static constexpr uint32_t misc_flag_alertable = 1U << 4;
         static constexpr uint32_t misc_flag_system_thread = 1U << 10;
+
         // KTHREAD.ThreadFlags: the thread's kernel stack is in memory, which KeCapturePersistentThreadState asks before
         // it copies the stack.
         static constexpr uint32_t thread_flag_kernel_stack_resident = 1U << 17;
+
         // The process no longer counts the thread's stack, which KiOutSwapKernelStacks took out of memory.
         static constexpr uint32_t thread_flag_stack_count_decremented = 1U << 20;
+
         // ETHREAD.CrossThreadFlags
         static constexpr uint32_t cross_flag_terminated = 0x1;
         static constexpr uint32_t cross_flag_inserted = 0x2;
@@ -582,17 +610,20 @@ namespace sogen::kernel
         static constexpr uint64_t owner_tag = 0x10;
         static constexpr uint64_t size_field = 0x14;
         static constexpr uint64_t kern_base = 0x18;
+
         // PaeEnabled:1, KiBugCheckRecoveryActive:1, PagingLevels:4
         static constexpr uint64_t paging = 0x36;
         static constexpr uint64_t ps_loaded_module_list = 0x48;
         static constexpr uint64_t ps_active_process_head = 0x50;
         static constexpr uint64_t psp_cid_table = 0x58;
         static constexpr uint64_t ke_time_increment = 0x78;
+
         static constexpr uint64_t mm_pfn_database = 0xC0;
         static constexpr uint64_t mm_page_size = 0x138;
         static constexpr uint64_t mm_highest_user_address = 0x1C8;
         static constexpr uint64_t mm_system_range_start = 0x1D0;
         static constexpr uint64_t mm_user_probe_address = 0x1D8;
+
         static constexpr uint64_t ki_processor_block = 0x218;
         static constexpr uint64_t cm_nt_csd_version = 0x268;
         static constexpr uint64_t mm_physical_memory_block = 0x270;
@@ -601,8 +632,10 @@ namespace sogen::kernel
 
         static constexpr uint32_t tag = 0x4742444B; // 'KDBG'
         static constexpr uint16_t four_level_paging = 0x11;
+
         // The base of the page tables in the kernel's own block before the system randomizes it.
         static constexpr uint64_t default_pte_base = 0xFFFFF68000000000ULL;
+
         // Where the kernel's code has the PFN database before the system randomizes it.
         static constexpr uint64_t default_pfn_database = 0xFFFFDE0000000000ULL;
     };
@@ -612,11 +645,14 @@ namespace sogen::kernel
     {
         static constexpr uint64_t pte_address = 0x8;
         static constexpr uint64_t original_pte = 0x10;
+
         // u2.ShareCount; the entry's lock is bit 63.
         static constexpr uint64_t share_count = 0x18;
         static constexpr uint64_t reference_count = 0x20;
+
         // u3.e1: PageLocation (bits 0-2) and CacheAttribute (bits 6-7).
         static constexpr uint64_t page_state = 0x22;
+
         // u4: PteFrame (bits 0-39) and PfnExists (bit 54).
         static constexpr uint64_t pte_frame = 0x28;
         static constexpr uint64_t size = 0x30;
@@ -624,6 +660,7 @@ namespace sogen::kernel
         static constexpr uint8_t active_and_valid = 6;
         static constexpr uint8_t cached = 1 << 6;
         static constexpr uint64_t pfn_exists = 1ULL << 54;
+
         // MMPTE_SOFTWARE.Protection
         static constexpr uint32_t protection_shift = 5;
     };
@@ -636,26 +673,28 @@ namespace sogen::kernel
 
     // The fields of KDDEBUGGER_DATA64 that are no addresses: the sizes and offsets of the structures a debugger reads,
     // as qwords, from the KdDebuggerDataBlock of ntoskrnl.exe 10.0.26100. They describe the layouts above.
-    constexpr std::array<debugger_data_value, 18> debugger_data_layout_values{{
-        {.offset = 0x298, .value = 0x0028005800F00218ULL},
-        {.offset = 0x2A0, .value = 0x00000000018400B8ULL},
-        {.offset = 0x2A8, .value = 0x002802D002E00840ULL},
-        {.offset = 0x2B0, .value = 0x0044000838BACF00ULL},
-        {.offset = 0x2B8, .value = 0x002401F08F900040ULL},
-        {.offset = 0x2C0, .value = 0x0000000000000798ULL},
-        {.offset = 0x2E0, .value = 0x018000200018D080ULL},
-        {.offset = 0x2F0, .value = 0x0018001001000000ULL},
-        {.offset = 0x2F8, .value = 0x0000002800300000ULL},
-        {.offset = 0x300, .value = 0x0050002000400000ULL},
-        {.offset = 0x338, .value = 0x0000000000008FC0ULL},
-        {.offset = 0x340, .value = 0x0000003800000030ULL},
-        {.offset = 0x348, .value = 0x0000054000000208ULL},
-        {.offset = 0x350, .value = 0x8FD838A038BC0018ULL},
-        {.offset = 0x358, .value = 0x0000028302A00050ULL},
-        {.offset = 0x378, .value = 0x0000077800000000ULL},
-        {.offset = 0x380, .value = 0x0000041800000420ULL},
-        {.offset = 0x398, .value = 0x0000000000008768ULL},
-    }};
+    constexpr std::array<debugger_data_value, 18> debugger_data_layout_values{
+        {
+            {.offset = 0x298, .value = 0x0028005800F00218ULL},
+            {.offset = 0x2A0, .value = 0x00000000018400B8ULL},
+            {.offset = 0x2A8, .value = 0x002802D002E00840ULL},
+            {.offset = 0x2B0, .value = 0x0044000838BACF00ULL},
+            {.offset = 0x2B8, .value = 0x002401F08F900040ULL},
+            {.offset = 0x2C0, .value = 0x0000000000000798ULL},
+            {.offset = 0x2E0, .value = 0x018000200018D080ULL},
+            {.offset = 0x2F0, .value = 0x0018001001000000ULL},
+            {.offset = 0x2F8, .value = 0x0000002800300000ULL},
+            {.offset = 0x300, .value = 0x0050002000400000ULL},
+            {.offset = 0x338, .value = 0x0000000000008FC0ULL},
+            {.offset = 0x340, .value = 0x0000003800000030ULL},
+            {.offset = 0x348, .value = 0x0000054000000208ULL},
+            {.offset = 0x350, .value = 0x8FD838A038BC0018ULL},
+            {.offset = 0x358, .value = 0x0000028302A00050ULL},
+            {.offset = 0x378, .value = 0x0000077800000000ULL},
+            {.offset = 0x380, .value = 0x0000041800000420ULL},
+            {.offset = 0x398, .value = 0x0000000000008768ULL},
+        },
+    };
 
     // KLDR_DATA_TABLE_ENTRY: an entry of PsLoadedModuleList. A driver's DRIVER_OBJECT.DriverSection is its own, and
     // drivers walk the list from there.
@@ -698,10 +737,12 @@ namespace sogen::kernel
         static constexpr uint64_t extended_size = 0x0;
         static constexpr uint64_t info = 0x8;
         static constexpr uint64_t properties = 0x8;
+
         static constexpr uint64_t image_base = 0x10;
         static constexpr uint64_t image_selector = 0x18;
         static constexpr uint64_t image_size = 0x20;
         static constexpr uint64_t image_section_number = 0x28;
+
         static constexpr uint64_t file_object = 0x30;
         static constexpr uint64_t size = 0x38;
 
@@ -715,6 +756,7 @@ namespace sogen::kernel
     {
         static constexpr uint64_t pointer_count = 0x0;
         static constexpr uint64_t handle_count = 0x8;
+
         // The index of the object's type, mixed with ObHeaderCookie and the second byte of the header's address.
         static constexpr uint64_t type_index = 0x18;
         static constexpr uint64_t size = 0x30;
@@ -752,6 +794,7 @@ namespace sogen::kernel
     struct handle_table_layout
     {
         static constexpr uint64_t next_handle_needing_pool = 0x0;
+
         // The entries, or a directory of pages of entries (low bits 1), or a directory of directories (2).
         static constexpr uint64_t table_code = 0x8;
         static constexpr uint64_t quota_process = 0x10;
@@ -761,6 +804,7 @@ namespace sogen::kernel
 
         static constexpr uint64_t entry_size = 0x10;
         static constexpr uint64_t entries_per_page = 0x100;
+
         // The low value of an entry: Unlocked, RefCnt (16 bits), Attributes (3) and the object header's address
         // without its low 4 and high 16 bits. The high value begins with GrantedAccessBits (25).
         static constexpr uint64_t entry_unlocked = 0x1;

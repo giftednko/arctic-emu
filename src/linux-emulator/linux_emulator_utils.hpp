@@ -60,10 +60,12 @@ namespace sogen
         std::optional<T> try_read(const size_t index = 0) const
         {
             T obj{};
+
             if (this->memory_->try_read_memory(this->address_ + index * this->size(), &obj, sizeof(obj)))
             {
                 return obj;
             }
+
             return std::nullopt;
         }
 
@@ -71,6 +73,7 @@ namespace sogen
         {
             T obj{};
             this->memory_->read_memory(this->address_ + index * this->size(), &obj, sizeof(obj));
+
             return obj;
         }
 
@@ -252,10 +255,12 @@ namespace sogen
         {
             perm = perm | memory_permission::read;
         }
+
         if (p_flags & elf::PF_W)
         {
             perm = perm | memory_permission::write;
         }
+
         if (p_flags & elf::PF_X)
         {
             perm = perm | memory_permission::exec;
@@ -269,7 +274,11 @@ namespace sogen
     // --------------------------------------------------------------------------
 
     template <typename Element>
-    std::basic_string<Element> read_string(memory_interface& mem, const uint64_t address, const std::optional<size_t> size = {})
+    std::basic_string<Element> read_string(
+        memory_interface& mem,
+        const uint64_t address,
+        const std::optional<size_t> size = {}
+    )
     {
         std::basic_string<Element> result{};
 

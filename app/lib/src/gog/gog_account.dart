@@ -17,11 +17,13 @@ const _gogChannel = MethodChannel('dev.sogen.app/gog');
 
 Future<Uri?> showGogLoginPage(Uri authorizationUrl) async {
   final String? redirect;
+
   try {
     redirect = await _gogChannel.invokeMethod<String>('signIn', {'url': authorizationUrl.toString()});
   } on PlatformException {
     throw const GogException('The GOG sign-in is already open.');
   }
+
   return redirect == null ? null : Uri.parse(redirect);
 }
 
@@ -56,6 +58,7 @@ class GogAccount extends StoreAccount {
   @override
   Future<Map<String, String>?> authorize() async {
     final state = _randomToken();
+
     final authorizationUrl = Uri.https('auth.gog.com', '/auth', {
       'client_id': clientId,
       'redirect_uri': _redirectUri.toString(),
@@ -66,6 +69,7 @@ class GogAccount extends StoreAccount {
     });
 
     final redirect = await _loginPage(authorizationUrl);
+
     if (redirect == null) {
       return null;
     }
@@ -77,6 +81,7 @@ class GogAccount extends StoreAccount {
     final parameters = redirect.queryParametersAll;
     final codes = parameters['code'] ?? const [];
     final states = parameters['state'] ?? const [];
+
     if (codes.length != 1 || codes.single.isEmpty || states.length != 1 || states.single != state) {
       throw const GogException('The GOG sign-in did not come back as expected. Please try again.');
     }
@@ -115,8 +120,10 @@ class GogAccount extends StoreAccount {
       request,
       onError: (status, _) => GogException('GOG answered with status $status.'),
     );
+
     final userId = body['galaxyUserId'];
     final username = body['username'];
+
     return (
       userId: userId is String && userId.isNotEmpty ? userId : null,
       displayName: username is String && username.isNotEmpty ? username : null,

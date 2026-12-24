@@ -58,19 +58,27 @@ namespace sogen
         file_bytes make_pdb()
         {
             file_bytes pdb{9 * 512};
-            pdb.text(0, "Microsoft C/C++ MSF 7.00\r\n\x1a"
-                        "DS");
+
+            pdb.text(
+                0,
+                "Microsoft C/C++ MSF 7.00\r\n\x1a"
+                "DS"
+            );
+
             pdb.integer(32, 512);
             pdb.integer(36, 1);
             pdb.integer(40, 9);
             pdb.integer(44, 44);
             pdb.integer(52, 3);
             pdb.integer(3 * 512, 4);
+
             const std::vector<uint32_t> directory{6, 0, 28, 0, 132, 32, 60, 5, 6, 7, 8};
+
             for (size_t i = 0; i < directory.size(); ++i)
             {
                 pdb.integer(4 * 512 + i * 4, directory[i]);
             }
+
             const size_t info = 5 * 512;
             pdb.integer(info, 20000404);
             pdb.integer(info + 8, 99);
@@ -78,6 +86,7 @@ namespace sogen
             pdb.integer(info + 16, 0x9abc, 2);
             pdb.integer(info + 18, 0xdef0, 2);
             pdb.text(info + 20, "12345678");
+
             const size_t dbi = 6 * 512;
             pdb.integer(dbi, 0xffffffff);
             pdb.integer(dbi + 4, 19990903);
@@ -88,6 +97,7 @@ namespace sogen
             pdb.integer(dbi + 24, 68);
             pdb.integer(dbi + 64 + 34, 5, 2);
             pdb.integer(dbi + 64 + 36, 60);
+
             const size_t public_record = 7 * 512;
             pdb.integer(public_record, 30, 2);
             pdb.integer(public_record + 2, 0x110e, 2);
@@ -95,6 +105,7 @@ namespace sogen
             pdb.integer(public_record + 8, 0x20);
             pdb.integer(public_record + 12, 1, 2);
             pdb.text(public_record + 14, "PublicFunction");
+
             const size_t module = 8 * 512;
             pdb.integer(module, 4);
             pdb.integer(module + 4, 53, 2);
@@ -102,6 +113,7 @@ namespace sogen
             pdb.integer(module + 8 + 28, 0x40);
             pdb.integer(module + 8 + 32, 1, 2);
             pdb.text(module + 8 + 35, "PrivateFunction");
+
             return pdb;
         }
 
@@ -110,6 +122,7 @@ namespace sogen
             const size_t data_offset = 44 + 16 + filename.size() + 1;
             const size_t compressed_size = contents.size() + 7;
             file_bytes cab{data_offset + 8 + compressed_size};
+
             cab.text(0, "MSCF");
             cab.integer(8, static_cast<uint32_t>(cab.data.size()));
             cab.integer(16, 44);
@@ -128,6 +141,7 @@ namespace sogen
             cab.integer(data_offset + 11, static_cast<uint32_t>(contents.size()), 2);
             cab.integer(data_offset + 13, static_cast<uint32_t>(contents.size()) ^ 0xffff, 2);
             cab.text(data_offset + 15, contents);
+
             return cab;
         }
 
@@ -138,7 +152,9 @@ namespace sogen
 
             void SetUp() override
             {
-                this->root = std::filesystem::temp_directory_path() / ("sogen-symbols-" + std::to_string(std::random_device{}()));
+                this->root = std::filesystem::temp_directory_path()
+                    / ("sogen-symbols-" + std::to_string(std::random_device{}()));
+
                 this->root /= std::filesystem::path{u"s\u00edmbolos"};
                 std::filesystem::create_directories(this->root);
             }
@@ -152,10 +168,12 @@ namespace sogen
             std::filesystem::path save(const std::string_view filename, const file_bytes& bytes) const
             {
                 const auto path = this->root / filename;
+
                 if (!utils::io::write_file(path, bytes.data))
                 {
                     throw std::runtime_error("Failed to write fixture");
                 }
+
                 return path;
             }
         };
@@ -164,6 +182,7 @@ namespace sogen
         {
             symbols::pdb_file pdb{this->save("fixture.pdb", make_pdb())};
             const auto result = pdb.read();
+
             ASSERT_TRUE(result.success) << result.error;
             EXPECT_EQ(pdb.symbols.at({1, 0x20}), "PublicFunction");
             EXPECT_EQ(pdb.symbols.at({1, 0x40}), "PrivateFunction");
@@ -175,11 +194,15 @@ namespace sogen
         {
             const symbols::pdb_file pdb{this->save("fixture.pdb", make_pdb())};
             pdb_signature expected{.guid = "123456789ABCDEF03132333435363738", .age = 7};
+
             EXPECT_EQ(pdb.validate(expected).status, symbols::pdb_validation_status::match);
+
             expected.age = 99;
             EXPECT_EQ(pdb.validate(expected).status, symbols::pdb_validation_status::mismatch);
+
             expected.age = 7;
             expected.guid[0] = '0';
+
             EXPECT_EQ(pdb.validate(expected).status, symbols::pdb_validation_status::mismatch);
         }
 
@@ -187,11 +210,15 @@ namespace sogen
         {
             auto bytes = make_pdb();
             bytes.integer(3 * 512, 100);
+
             const pdb_signature expected{.guid = "123456789ABCDEF03132333435363738", .age = 7};
             const symbols::pdb_file invalid{this->save("invalid.pdb", bytes)};
+
             EXPECT_EQ(invalid.validate(expected).status, symbols::pdb_validation_status::invalid_artifact);
+
             bytes = make_pdb();
             bytes.data.resize(511);
+
             const symbols::pdb_file truncated{this->save("truncated.pdb", bytes)};
             EXPECT_EQ(truncated.validate(expected).status, symbols::pdb_validation_status::invalid_artifact);
         }
@@ -200,6 +227,7 @@ namespace sogen
         {
             auto bytes = make_pdb();
             bytes.integer(8 * 512 + 4, 0xffff, 2);
+
             symbols::pdb_file pdb{this->save("invalid-record.pdb", bytes)};
             EXPECT_FALSE(pdb.read().success);
             EXPECT_TRUE(pdb.symbols.empty());
@@ -209,7 +237,9 @@ namespace sogen
         {
             const auto archive = this->save("fixture.pd_", make_mszip_cab("fixture.pdb", "PDB payload"));
             const auto output = this->root / "expanded.pdb";
+
             ASSERT_NO_THROW(symbols::extract_cab_file(archive, output, "fixture.pdb"));
+
             const auto bytes = utils::io::read_file(output);
             EXPECT_EQ(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()), "PDB payload");
         }
@@ -218,6 +248,7 @@ namespace sogen
         {
             const auto archive = this->save("fixture.pd_", make_mszip_cab("../fixture.pdb", "payload"));
             const auto output = this->root / "expanded.pdb";
+
             EXPECT_THROW(symbols::extract_cab_file(archive, output, "fixture.pdb"), std::runtime_error);
             EXPECT_FALSE(std::filesystem::exists(output));
         }
@@ -226,8 +257,10 @@ namespace sogen
         {
             auto bytes = make_mszip_cab("fixture.pdb", "payload");
             bytes.data.pop_back();
+
             const auto archive = this->save("fixture.pd_", bytes);
             const auto output = this->root / "expanded.pdb";
+
             EXPECT_THROW(symbols::extract_cab_file(archive, output, "fixture.pdb"), std::runtime_error);
             EXPECT_FALSE(std::filesystem::exists(output));
         }

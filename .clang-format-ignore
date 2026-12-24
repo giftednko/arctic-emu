@@ -1,3 +1,5 @@
 **/*.hxx
-**/*.py
 deps/**/*
+src/samples/vulkan-snapshot-test/check_samples.hpp
+src/windows-analyzer/reflect_extension.hpp
+src/windows-emulator/devices/snapshot_shaders.hpp

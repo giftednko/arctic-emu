@@ -12,6 +12,7 @@ export class ApplicationExit implements flatbuffers.IUnpackableObject<Applicatio
   __init(i:number, bb:flatbuffers.ByteBuffer):ApplicationExit {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 
@@ -37,6 +38,7 @@ mutate_exit_status(value:number):boolean {
   }
 
   this.bb!.writeUint32(this.bb_pos + offset, value);
+
   return true;
 }
 
@@ -55,6 +57,7 @@ static endApplicationExit(builder:flatbuffers.Builder):flatbuffers.Offset {
 
 static createApplicationExit(builder:flatbuffers.Builder, exitStatus:number|null):flatbuffers.Offset {
   ApplicationExit.startApplicationExit(builder);
+
   if (exitStatus !== null)
     ApplicationExit.addExitStatus(builder, exitStatus);
   return ApplicationExit.endApplicationExit(builder);

@@ -39,8 +39,8 @@ namespace sogen
 
         static file_stamp get_file_stamp(const struct compat_stat& info);
 
-        // Windows keeps the pages of a file whose last view is gone cached for the file's next section; host memory bounds
-        // how much stays here.
+        // Windows keeps the pages of a file whose last view is gone cached for the file's next section; host memory
+        // bounds how much stays here.
         static constexpr uint64_t unused_file_storage_limit = 512ULL * 1024 * 1024;
 
         // The new storage holds one reference, owned by the section object. Shareable storage can be opened by another
@@ -50,11 +50,18 @@ namespace sogen
 
         // One storage per file serves the views of all its data sections, as Windows maps them through the file's one
         // control area.
-        uint64_t adopt_file_storage(utils::shared_host_buffer memory, file_identity file, std::u16string file_name, file_stamp stamp);
+        uint64_t adopt_file_storage(
+            utils::shared_host_buffer memory,
+            file_identity file,
+            std::u16string file_name,
+            file_stamp stamp
+        );
+
         uint64_t adopt_private_copy(utils::shared_host_buffer memory, std::u16string file_name);
         uint64_t find_file_storage(const file_identity& file) const;
-        // Host processes can change the file while no view maps it, so an unused storage is only reused while the file keeps
-        // the stamp it was read with; a stale one is dropped.
+
+        // Host processes can change the file while no view maps it, so an unused storage is only reused while the file
+        // keeps the stamp it was read with; a stale one is dropped.
         uint64_t find_reusable_file_storage(const file_identity& file, const file_stamp& stamp, size_t minimum_size);
         void grow_storage(memory_manager& memory, uint64_t storage_id, utils::shared_host_buffer larger);
 
@@ -63,15 +70,29 @@ namespace sogen
             return !this->file_storages_.empty();
         }
 
-        void write_file_storage(const file_identity& file, uint64_t offset, std::span<const std::byte> data, const file_stamp& stamp);
+        void write_file_storage(
+            const file_identity& file,
+            uint64_t offset,
+            std::span<const std::byte> data,
+            const file_stamp& stamp
+        );
+
         void add_reference(uint64_t storage_id);
         void release_storage(uint64_t storage_id);
         size_t storage_size(uint64_t storage_id) const;
         const utils::shared_host_buffer* storage_memory(uint64_t storage_id) const;
 
         // Maps the view at address, or in place of a placeholder there, when it is nonzero.
-        uint64_t map_view(memory_manager& memory, uint64_t storage_id, uint64_t offset, size_t size, nt_memory_permission permissions,
-                          uint64_t highest_address, uint64_t address = 0);
+        uint64_t map_view(
+            memory_manager& memory,
+            uint64_t storage_id,
+            uint64_t offset,
+            size_t size,
+            nt_memory_permission permissions,
+            uint64_t highest_address,
+            uint64_t address = 0
+        );
+
         bool unmap_view(memory_manager& memory, uint64_t address, bool preserve_placeholder = false);
         bool contains(uint64_t address, uint64_t size) const;
 
@@ -123,8 +144,15 @@ namespace sogen
         std::map<uint64_t, std::vector<basic_memory_region<nt_memory_permission>>> restored_protections_{};
 
         std::map<uint64_t, view>::const_iterator find_view(uint64_t address) const;
-        static void alias_view(memory_manager& memory, uint64_t address, const view& mapped, uint8_t* host_memory,
-                               const std::u16string& file_name, std::span<const basic_memory_region<nt_memory_permission>> protections);
+
+        static void alias_view(
+            memory_manager& memory,
+            uint64_t address,
+            const view& mapped,
+            uint8_t* host_memory,
+            const std::u16string& file_name,
+            std::span<const basic_memory_region<nt_memory_permission>> protections
+        );
 
         void drop_reference(std::map<uint64_t, storage>::iterator entry);
         void erase_storage(std::map<uint64_t, storage>::iterator entry);

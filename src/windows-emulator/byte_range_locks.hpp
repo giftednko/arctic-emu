@@ -47,15 +47,31 @@ namespace sogen
         };
 
         // STATUS_SUCCESS, with the lock taken, STATUS_LOCK_NOT_GRANTED or STATUS_INVALID_LOCK_RANGE.
-        NTSTATUS lock(process_context& process, const std::u16string& path, const owner& who, const range& where, bool exclusive);
+        NTSTATUS lock(
+            process_context& process,
+            const std::u16string& path,
+            const owner& who,
+            const range& where,
+            bool exclusive
+        );
+
         // Whether lock would succeed now.
-        bool can_lock(const process_context& process, const std::u16string& path, const owner& who, const range& where, bool exclusive);
+        bool can_lock(
+            const process_context& process,
+            const std::u16string& path,
+            const owner& who,
+            const range& where,
+            bool exclusive
+        );
+
         // STATUS_SUCCESS or STATUS_RANGE_NOT_LOCKED.
         NTSTATUS unlock(process_context& process, const std::u16string& path, const owner& who, const range& where);
+
         // Takes away every lock the open and the process have on the file, or those of them with the key.
         // STATUS_RANGE_NOT_LOCKED for a file nobody has a lock on, and STATUS_SUCCESS for any other, whether or not a
         // lock went.
         NTSTATUS unlock_all(process_context& process, const std::u16string& path, const owner& who, bool with_key);
+
         // Takes away the locks asked through an open whose last handle is closed.
         void forget_handle(process_context& process, const object_reference& file);
 
@@ -64,18 +80,35 @@ namespace sogen
         // without one.
         uint64_t enqueue(process_context& process, waiting_file_lock request);
         std::vector<waiting_file_lock> grant(process_context& process);
-        std::vector<waiting_file_lock> withdraw(process_context& process, const std::function<bool(const waiting_file_lock&)>& which);
+
+        std::vector<waiting_file_lock> withdraw(
+            process_context& process,
+            const std::function<bool(const waiting_file_lock&)>& which
+        );
+
         // Tells whoever asked that a request is over and how: the thread that waits in the call, or the status block,
         // the event, the APC and the completion port of an overlapped request. Not for a request of a driver, which
         // the emulated kernel completes.
         void finish(windows_emulator& win_emu, const waiting_file_lock& request, NTSTATUS status);
+
         // What a system call does once locks have gone: the requests that can have theirs now get them and are told,
         // those of drivers through a thread of their own.
         void settle(windows_emulator& win_emu);
+
         // Ends the requests a caller picks with a status, tells them, and says how many there were.
-        size_t end(windows_emulator& win_emu, const std::function<bool(const waiting_file_lock&)>& which, NTSTATUS status);
+        size_t end(
+            windows_emulator& win_emu,
+            const std::function<bool(const waiting_file_lock&)>& which,
+            NTSTATUS status
+        );
 
         bool can_read(const process_context& process, const std::u16string& path, const owner& who, const range& where);
-        bool can_write(const process_context& process, const std::u16string& path, const owner& who, const range& where);
+
+        bool can_write(
+            const process_context& process,
+            const std::u16string& path,
+            const owner& who,
+            const range& where
+        );
     }
 }

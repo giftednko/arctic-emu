@@ -17,7 +17,9 @@ namespace sogen::test
         constexpr uint16_t invalid_operation_and_stack_fault = 0x41; // FSW.IE, FSW.SF
 
         // fninit; fld1; fldz; fld1; fdiv st(0), st(1): ST(0) is +infinity in R5, ST(1) zero in R6 and ST(2) 1.0 in R7.
-        constexpr std::array<uint8_t, 10> infinity_zero_and_one{0xDB, 0xE3, 0xD9, 0xE8, 0xD9, 0xEE, 0xD9, 0xE8, 0xD8, 0xF1};
+        constexpr std::array<uint8_t, 10>
+            infinity_zero_and_one{0xDB, 0xE3, 0xD9, 0xE8, 0xD9, 0xEE, 0xD9, 0xE8, 0xD8, 0xF1};
+
         constexpr size_t infinity_zero_and_one_instructions = 5;
 
         // Two bits for each physical register: R0-R4 empty (11b), R5 special (10b), R6 zero (01b) and R7 valid (00b).
@@ -40,17 +42,20 @@ namespace sogen::test
         }
     }
 
-    // FXSAVE's abridged tag word, the form every backend with x87 registers gives: one bit for each physical register, set
-    // while it holds a value.
+    // FXSAVE's abridged tag word, the form every backend with x87 registers gives: one bit for each physical register,
+    // set while it holds a value.
     TEST(X87TagWordTest, TheTagWordHasOneBitForEachRegisterInUse)
     {
         auto emu = create_sample_emulator();
         emu.setup_process_if_necessary();
+
         auto& cpu = emu.vcpu(0).x64_cpu();
+
         if (!cpu.supports_x87_registers())
         {
             GTEST_SKIP() << "The " << emu.emu().get_name() << " backend has no x87 registers";
         }
+
         const auto code = emu.memory.allocate_memory(0x1000, memory_permission::all);
         emu.memory.write_memory(code, two_loads.data(), two_loads.size());
         cpu.reg(x86_register::rip, code);
@@ -58,6 +63,7 @@ namespace sogen::test
         // The first load goes to physical register 7.
         emu.start(1);
         emu.start(1);
+
         ASSERT_EQ(code + first_load_end, cpu.read_instruction_pointer());
         EXPECT_EQ(only_register_7_in_use, cpu.reg<uint16_t>(x86_register::fptag));
 
@@ -65,28 +71,35 @@ namespace sogen::test
         cpu.reg<uint16_t>(x86_register::fptag, all_registers_empty);
         emu.start(1);
         emu.start(1);
+
         ASSERT_EQ(code + code_end, cpu.read_instruction_pointer());
         EXPECT_EQ(0, cpu.reg<uint16_t>(x86_register::ax) & invalid_operation_and_stack_fault);
         EXPECT_EQ(only_register_6_in_use, cpu.reg<uint16_t>(x86_register::fptag));
     }
 
-    // GDB's ftag is FSAVE's full tag word, so the GDB stub rebuilds it from the abridged one and turns a written one back.
+    // GDB's ftag is FSAVE's full tag word, so the GDB stub rebuilds it from the abridged one and turns a written one
+    // back.
     TEST(X87TagWordTest, TheGdbStubGivesTheFullTagWord)
     {
         auto emu = create_sample_emulator();
         emu.setup_process_if_necessary();
+
         auto& cpu = emu.vcpu(0).x64_cpu();
+
         if (!cpu.supports_x87_registers())
         {
             GTEST_SKIP() << "The " << emu.emu().get_name() << " backend has no x87 registers";
         }
+
         const auto code = emu.memory.allocate_memory(0x1000, memory_permission::all);
         emu.memory.write_memory(code, infinity_zero_and_one.data(), infinity_zero_and_one.size());
         cpu.reg(x86_register::rip, code);
+
         for (size_t i = 0; i < infinity_zero_and_one_instructions; ++i)
         {
             emu.start(1);
         }
+
         ASSERT_EQ(code + infinity_zero_and_one.size(), cpu.read_instruction_pointer());
 
         win_gdb_stub_handler handler{emu};
@@ -107,13 +120,17 @@ namespace sogen::test
     {
         auto emu = create_sample_emulator();
         emu.setup_process_if_necessary();
+
         auto& cpu = emu.vcpu(0).x64_cpu();
+
         if (!cpu.supports_x87_registers())
         {
             GTEST_SKIP() << "The " << emu.emu().get_name() << " backend has no x87 registers";
         }
+
         const auto code = emu.memory.allocate_memory(0x1000, memory_permission::all);
         emu.memory.write_memory(code, store_environment.data(), store_environment.size());
+
         const auto environment = emu.memory.allocate_memory(0x1000, memory_permission::read_write);
 
         // ST(0) is physical register 7, the only one in use: zero first, then 1.0.
@@ -122,6 +139,7 @@ namespace sogen::test
         context.FltSave.ControlWord = default_control_word;
         context.FltSave.StatusWord = top_is_register_7;
         context.FltSave.TagWord = static_cast<BYTE>(only_register_7_in_use);
+
         cpu_context::restore(cpu, context, false);
         context.FltSave.FloatRegisters[0] = one;
         cpu_context::restore(cpu, context, false);
@@ -129,6 +147,7 @@ namespace sogen::test
         cpu.reg(x86_register::rip, code);
         cpu.reg(x86_register::rdi, environment);
         emu.start(1);
+
         ASSERT_EQ(code + store_environment.size(), cpu.read_instruction_pointer());
         EXPECT_EQ(only_register_7_valid, emu.memory.read_memory<uint16_t>(environment + environment_tag_word));
     }

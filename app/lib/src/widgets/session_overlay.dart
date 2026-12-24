@@ -28,6 +28,7 @@ class _OverlayHandleState extends State<OverlayHandle> {
   @override
   void didUpdateWidget(OverlayHandle oldWidget) {
     super.didUpdateWidget(oldWidget);
+
     if (oldWidget.position != widget.position) {
       _position = widget.position;
     }

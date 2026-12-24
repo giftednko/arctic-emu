@@ -14,8 +14,8 @@ namespace sogen
     struct semaphore;
     struct mutant;
 
-    // KeWaitForSingleObject and KeWaitForMultipleObjects link each wait block at the tail of the object's wait list, and
-    // KeSetEvent, KeReleaseSemaphoreEx and KeReleaseMutant walk it from the head.
+    // KeWaitForSingleObject and KeWaitForMultipleObjects link each wait block at the tail of the object's wait list,
+    // and KeSetEvent, KeReleaseSemaphoreEx and KeReleaseMutant walk it from the head.
     class object_wait_list
     {
       public:
@@ -30,6 +30,7 @@ namespace sogen
         ~object_wait_list();
 
         object_wait_list(object_wait_list&& obj) noexcept;
+
         object_wait_list& operator=(object_wait_list&& obj) noexcept;
 
         object_wait_list(const object_wait_list&) = delete;

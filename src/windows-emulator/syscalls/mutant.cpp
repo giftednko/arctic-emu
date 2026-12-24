@@ -9,14 +9,20 @@ namespace sogen
 
     namespace syscalls
     {
-        NTSTATUS handle_NtReleaseMutant(const syscall_context& c, const handle mutant_handle, const emulator_object<LONG> previous_count)
+        NTSTATUS handle_NtReleaseMutant(
+            const syscall_context& c,
+            const handle mutant_handle,
+            const emulator_object<LONG> previous_count
+        )
         {
             if (mutant_handle.value.type != handle_types::mutant)
             {
-                return mutant_handle.value.type == handle_types::reserved ? STATUS_INVALID_HANDLE : STATUS_OBJECT_TYPE_MISMATCH;
+                return mutant_handle.value.type == handle_types::reserved ? STATUS_INVALID_HANDLE
+                                                                          : STATUS_OBJECT_TYPE_MISMATCH;
             }
 
             auto* mutant = c.proc.mutants.get(mutant_handle);
+
             if (!mutant)
             {
                 return STATUS_INVALID_HANDLE;
@@ -42,9 +48,12 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtOpenMutant(const syscall_context& c, const emulator_object<handle> mutant_handle,
-                                     const ACCESS_MASK /*desired_access*/,
-                                     const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes)
+        NTSTATUS handle_NtOpenMutant(
+            const syscall_context& c,
+            const emulator_object<handle> mutant_handle,
+            const ACCESS_MASK /*desired_access*/,
+            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes
+        )
         {
             if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
             {
@@ -52,12 +61,17 @@ namespace sogen
             }
 
             std::u16string name{};
+
             if (object_attributes)
             {
                 const auto attributes = object_attributes.read();
+
                 if (attributes.ObjectName)
                 {
-                    name = read_unicode_string(c.emu, emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>>{c.emu, attributes.ObjectName});
+                    name = read_unicode_string(
+                        c.emu, emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>>{c.emu, attributes.ObjectName}
+                    );
+
                     c.win_emu.callbacks.on_generic_access("Opening mutant", name);
                 }
             }
@@ -71,7 +85,10 @@ namespace sogen
             {
                 if (entry.second.name == name)
                 {
-                    mutant_handle.write(c.proc.mutants.open_by_index(entry.first, get_handle_attributes(object_attributes)));
+                    mutant_handle.write(
+                        c.proc.mutants.open_by_index(entry.first, get_handle_attributes(object_attributes))
+                    );
+
                     return STATUS_SUCCESS;
                 }
             }
@@ -79,10 +96,13 @@ namespace sogen
             return STATUS_OBJECT_NAME_NOT_FOUND;
         }
 
-        NTSTATUS handle_NtCreateMutant(const syscall_context& c, const emulator_object<handle> mutant_handle,
-                                       const ACCESS_MASK /*desired_access*/,
-                                       const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
-                                       const BOOLEAN initial_owner)
+        NTSTATUS handle_NtCreateMutant(
+            const syscall_context& c,
+            const emulator_object<handle> mutant_handle,
+            const ACCESS_MASK /*desired_access*/,
+            const emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+            const BOOLEAN initial_owner
+        )
         {
             if (const auto status = validate_object_attributes(object_attributes); status != STATUS_SUCCESS)
             {
@@ -90,9 +110,11 @@ namespace sogen
             }
 
             std::u16string name{};
+
             if (object_attributes)
             {
                 const auto attributes = object_attributes.read();
+
                 if (attributes.ObjectName)
                 {
                     name = read_unicode_string(c.emu, attributes.ObjectName);
@@ -106,7 +128,10 @@ namespace sogen
                 {
                     if (entry.second.name == name)
                     {
-                        mutant_handle.write(c.proc.mutants.open_by_index(entry.first, get_handle_attributes(object_attributes)));
+                        mutant_handle.write(
+                            c.proc.mutants.open_by_index(entry.first, get_handle_attributes(object_attributes))
+                        );
+
                         return STATUS_OBJECT_NAME_EXISTS;
                     }
                 }
@@ -127,19 +152,27 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        NTSTATUS handle_NtQueryMutant(const syscall_context& c, const handle mutant_handle, const ULONG mutant_information_class,
-                                      const uint64_t mutant_information, const ULONG mutant_information_length,
-                                      const emulator_object<ULONG> return_length)
+        NTSTATUS handle_NtQueryMutant(
+            const syscall_context& c,
+            const handle mutant_handle,
+            const ULONG mutant_information_class,
+            const uint64_t mutant_information,
+            const ULONG mutant_information_length,
+            const emulator_object<ULONG> return_length
+        )
         {
             ULONG required_length{};
+
             switch (mutant_information_class)
             {
             case MutantBasicInformation:
                 required_length = sizeof(MUTANT_BASIC_INFORMATION);
                 break;
+
             case MutantOwnerInformation:
                 required_length = sizeof(MUTANT_OWNER_INFORMATION);
                 break;
+
             default:
                 return STATUS_INVALID_INFO_CLASS;
             }
@@ -155,6 +188,7 @@ namespace sogen
             }
 
             const auto* mutant = c.proc.mutants.get(mutant_handle);
+
             if (!mutant)
             {
                 return STATUS_INVALID_HANDLE;
@@ -167,15 +201,18 @@ namespace sogen
 
             if (mutant_information_class == MutantBasicInformation)
             {
-                emulator_object<MUTANT_BASIC_INFORMATION>{c.emu, mutant_information}.access([&](MUTANT_BASIC_INFORMATION& info) {
-                    info.CurrentCount = 1 - static_cast<LONG>(locked_count);
-                    info.OwnedByCaller = is_owned && owner == mutant::make_owner(c.proc.process_id, c.thread().id);
-                    info.AbandonedState = abandoned;
-                });
+                emulator_object<MUTANT_BASIC_INFORMATION>{c.emu, mutant_information}.access(
+                    [&](MUTANT_BASIC_INFORMATION& info) {
+                        info.CurrentCount = 1 - static_cast<LONG>(locked_count);
+                        info.OwnedByCaller = is_owned && owner == mutant::make_owner(c.proc.process_id, c.thread().id);
+                        info.AbandonedState = abandoned;
+                    }
+                );
             }
             else
             {
                 MUTANT_OWNER_INFORMATION info{};
+
                 if (is_owned)
                 {
                     info.ClientId.UniqueProcess = owning_process_id;
@@ -186,6 +223,7 @@ namespace sogen
             }
 
             return_length.write_if_valid(required_length);
+
             return STATUS_SUCCESS;
         }
     }

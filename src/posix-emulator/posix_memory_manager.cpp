@@ -35,7 +35,10 @@ namespace sogen
 
     namespace
     {
-        posix_memory_region_info make_region_info(const uint64_t start, const posix_memory_manager::mapped_region& region)
+        posix_memory_region_info make_region_info(
+            const uint64_t start,
+            const posix_memory_manager::mapped_region& region
+        )
         {
             posix_memory_region_info info{};
             info.start = start;
@@ -47,6 +50,7 @@ namespace sogen
             info.is_committed = true;
             info.initial_permissions = region.permissions;
             info.kind = private_allocation_kind;
+
             return info;
         }
     }
@@ -78,6 +82,7 @@ namespace sogen
         this->reserved_ranges_ = source.reserved_ranges_;
 
         std::vector<std::byte> chunk(chunk_size);
+
         for (const auto& [base, region] : source.mapped_regions_)
         {
             this->map_memory(base, region.length, region.permissions);
@@ -87,6 +92,7 @@ namespace sogen
             {
                 const auto data = std::span{chunk}.first(std::min(chunk_size, region.length - offset));
                 source.read_memory(base + offset, data.data(), data.size());
+
                 if (std::ranges::any_of(data, [](const std::byte value) { return value != std::byte{0}; }))
                 {
                     this->write_memory(base + offset, data.data(), data.size());
@@ -103,6 +109,7 @@ namespace sogen
 
         std::vector<std::vector<uint8_t>> region_data{};
         region_data.reserve(new_regions.size());
+
         for (const auto& [_, region] : new_regions)
         {
             auto& data = region_data.emplace_back();
@@ -116,6 +123,7 @@ namespace sogen
         this->reserved_ranges_ = std::move(new_reserved_ranges);
 
         auto data_it = region_data.begin();
+
         for (const auto& [base, region] : new_regions)
         {
             this->map_memory(base, region.length, region.permissions);
@@ -126,9 +134,14 @@ namespace sogen
         this->mapped_regions_ = std::move(new_regions);
     }
 
-    bool posix_memory_manager::allocate_memory(const uint64_t address, const size_t size, const memory_permission permissions)
+    bool posix_memory_manager::allocate_memory(
+        const uint64_t address,
+        const size_t size,
+        const memory_permission permissions
+    )
     {
-        if (size == 0 || address > std::numeric_limits<uint64_t>::max() - size || this->overlaps_mapped_region(address, size))
+        if (size == 0 || address > std::numeric_limits<uint64_t>::max() - size
+            || this->overlaps_mapped_region(address, size))
         {
             return false;
         }
@@ -140,11 +153,16 @@ namespace sogen
         return true;
     }
 
-    bool posix_memory_manager::allocate_host_memory(const uint64_t address, const size_t size, void* host_pointer,
-                                                    const memory_permission permissions)
+    bool posix_memory_manager::allocate_host_memory(
+        const uint64_t address,
+        const size_t size,
+        void* host_pointer,
+        const memory_permission permissions
+    )
     {
-        if (size == 0 || address > std::numeric_limits<uint64_t>::max() - size || this->overlaps_mapped_region(address, size) ||
-            !this->memory_->map_host_memory(address, size, host_pointer, permissions))
+        if (size == 0 || address > std::numeric_limits<uint64_t>::max() - size
+            || this->overlaps_mapped_region(address, size)
+            || !this->memory_->map_host_memory(address, size, host_pointer, permissions))
         {
             return false;
         }
@@ -155,9 +173,14 @@ namespace sogen
         return true;
     }
 
-    uint64_t posix_memory_manager::allocate_memory(const size_t size, const memory_permission permissions, const uint64_t start)
+    uint64_t posix_memory_manager::allocate_memory(
+        const size_t size,
+        const memory_permission permissions,
+        const uint64_t start
+    )
     {
         const auto base = this->find_free_allocation_base(size, start);
+
         if (!base || !this->allocate_memory(base, size, permissions))
         {
             return 0;
@@ -166,7 +189,11 @@ namespace sogen
         return base;
     }
 
-    bool posix_memory_manager::protect_memory(const uint64_t address, const size_t size, const memory_permission permissions)
+    bool posix_memory_manager::protect_memory(
+        const uint64_t address,
+        const size_t size,
+        const memory_permission permissions
+    )
     {
         if (size == 0 || address > std::numeric_limits<uint64_t>::max() - size)
         {
@@ -174,6 +201,7 @@ namespace sogen
         }
 
         const auto requested_end = address + size;
+
         if (requested_end > std::numeric_limits<uint64_t>::max() - 0xFFF)
         {
             return false;
@@ -183,16 +211,20 @@ namespace sogen
         const auto prot_end = page_align_up(requested_end);
 
         auto covered_until = prot_start;
+
         while (covered_until < prot_end)
         {
             auto it = this->mapped_regions_.upper_bound(covered_until);
+
             if (it == this->mapped_regions_.begin())
             {
                 return false;
             }
 
             --it;
+
             const auto region_end = it->first + it->second.length;
+
             if (it->first > covered_until || region_end <= covered_until)
             {
                 return false;
@@ -223,6 +255,7 @@ namespace sogen
                 this->apply_memory_protection(base, region.length, permissions);
                 region.permissions = permissions;
                 changed = true;
+
                 continue;
             }
 
@@ -240,6 +273,7 @@ namespace sogen
             const auto overlap_start = std::max(base, prot_start);
             const auto overlap_end = std::min(region_end, prot_end);
             const auto overlap_len = static_cast<size_t>(overlap_end - overlap_start);
+
             this->apply_memory_protection(overlap_start, overlap_len, permissions);
             to_add.push_back({overlap_start, {.length = overlap_len, .permissions = permissions}});
             changed = true;
@@ -275,6 +309,7 @@ namespace sogen
         if (size == 0)
         {
             auto it = this->mapped_regions_.find(address);
+
             if (it == this->mapped_regions_.end())
             {
                 return false;
@@ -282,9 +317,11 @@ namespace sogen
 
             const auto release_start = it->first;
             const auto release_size = it->second.length;
+
             this->unmap_memory(release_start, release_size);
             this->mapped_regions_.erase(it);
             this->notify_memory_release(release_start, release_size);
+
             return true;
         }
 
@@ -325,6 +362,7 @@ namespace sogen
             // Unmap the overlapping portion
             const auto unmap_start = std::max(base, aligned_start);
             const auto unmap_end = std::min(region_end, aligned_end);
+
             this->unmap_memory(unmap_start, static_cast<size_t>(unmap_end - unmap_start));
             changed = true;
         }
@@ -347,15 +385,20 @@ namespace sogen
         return true;
     }
 
-    bool posix_memory_manager::replace_memory(const uint64_t address, const size_t size, const memory_permission permissions)
+    bool posix_memory_manager::replace_memory(
+        const uint64_t address,
+        const size_t size,
+        const memory_permission permissions
+    )
     {
-        if (size == 0 || page_align_down(address) != address || page_align_up(size) != size ||
-            address > std::numeric_limits<uint64_t>::max() - size)
+        if (size == 0 || page_align_down(address) != address || page_align_up(size) != size
+            || address > std::numeric_limits<uint64_t>::max() - size)
         {
             return false;
         }
 
         this->release_memory(address, size);
+
         return this->allocate_memory(address, size, permissions);
     }
 
@@ -375,6 +418,7 @@ namespace sogen
     std::optional<posix_memory_region_info> posix_memory_manager::get_region_info(const uint64_t address) const
     {
         const auto upper_bound = this->mapped_regions_.upper_bound(address);
+
         if (upper_bound == this->mapped_regions_.begin())
         {
             return std::nullopt;
@@ -383,6 +427,7 @@ namespace sogen
         const auto entry = std::prev(upper_bound);
         const auto start = entry->first;
         const auto& region = entry->second;
+
         if (address >= start + region.length)
         {
             return std::nullopt;
@@ -406,14 +451,21 @@ namespace sogen
         return this->accessible_prefix_size(address, size, is_writable);
     }
 
-    size_t posix_memory_manager::accessible_prefix_size(const uint64_t address, const size_t size,
-                                                        bool (*is_accessible)(memory_permission)) const
+    size_t posix_memory_manager::accessible_prefix_size(
+        const uint64_t address,
+        const size_t size,
+        bool (*is_accessible)(memory_permission)
+    ) const
     {
-        const auto end = address > std::numeric_limits<uint64_t>::max() - size ? std::numeric_limits<uint64_t>::max() : address + size;
+        const auto end = address > std::numeric_limits<uint64_t>::max() - size ? std::numeric_limits<uint64_t>::max()
+                                                                               : address + size;
+
         auto current = address;
+
         while (current < end)
         {
             const auto region = this->get_region_info(current);
+
             if (!region || !is_accessible(region->permissions))
             {
                 break;
@@ -433,6 +485,7 @@ namespace sogen
         for (const auto& [_, region] : this->mapped_regions_)
         {
             stats.mapped_bytes += region.length;
+
             if ((region.permissions & memory_permission::exec) != memory_permission::none)
             {
                 stats.executable_bytes += region.length;
@@ -446,6 +499,7 @@ namespace sogen
     {
         const auto id = this->next_memory_callback_id_++;
         this->memory_allocate_callbacks_.emplace_back(id, std::move(callback));
+
         return id;
     }
 
@@ -453,6 +507,7 @@ namespace sogen
     {
         const auto id = this->next_memory_callback_id_++;
         this->memory_protect_callbacks_.emplace_back(id, std::move(callback));
+
         return id;
     }
 
@@ -460,19 +515,27 @@ namespace sogen
     {
         const auto id = this->next_memory_callback_id_++;
         this->memory_release_callbacks_.emplace_back(id, std::move(callback));
+
         return id;
     }
 
     void posix_memory_manager::remove_memory_callback(const uint64_t id)
     {
-        const auto remove_id = [id](const auto& entry) { return entry.first == id; };
+        const auto remove_id = [id](const auto& entry) {
+            return entry.first == id;
+        };
+
         std::erase_if(this->memory_allocate_callbacks_, remove_id);
         std::erase_if(this->memory_protect_callbacks_, remove_id);
         std::erase_if(this->memory_release_callbacks_, remove_id);
     }
 
-    void posix_memory_manager::notify_memory_allocate(const uint64_t address, const size_t size, const memory_permission permissions,
-                                                      const bool committed)
+    void posix_memory_manager::notify_memory_allocate(
+        const uint64_t address,
+        const size_t size,
+        const memory_permission permissions,
+        const bool committed
+    )
     {
         for (const auto& [_, callback] : this->memory_allocate_callbacks_)
         {
@@ -480,7 +543,11 @@ namespace sogen
         }
     }
 
-    void posix_memory_manager::notify_memory_protect(const uint64_t address, const size_t size, const memory_permission permissions)
+    void posix_memory_manager::notify_memory_protect(
+        const uint64_t address,
+        const size_t size,
+        const memory_permission permissions
+    )
     {
         for (const auto& [_, callback] : this->memory_protect_callbacks_)
         {
@@ -516,6 +583,7 @@ namespace sogen
         while (size <= this->layout_.max_mmap_end && start_address <= this->layout_.max_mmap_end - size)
         {
             const auto overlap_end = this->find_overlap_end(start_address, size);
+
             if (!overlap_end)
             {
                 return start_address;
@@ -530,16 +598,19 @@ namespace sogen
     bool posix_memory_manager::overlaps_mapped_region(const uint64_t address, const size_t size) const
     {
         auto it = this->mapped_regions_.upper_bound(address);
+
         if (it != this->mapped_regions_.begin())
         {
             const auto previous = std::prev(it);
+
             if (regions_with_length_intersect(address, size, previous->first, previous->second.length))
             {
                 return true;
             }
         }
 
-        return it != this->mapped_regions_.end() && regions_with_length_intersect(address, size, it->first, it->second.length);
+        return it != this->mapped_regions_.end()
+            && regions_with_length_intersect(address, size, it->first, it->second.length);
     }
 
     bool posix_memory_manager::reserve_memory(const uint64_t address, const size_t size)
@@ -550,14 +621,17 @@ namespace sogen
         }
 
         this->reserved_ranges_[address] = size;
+
         return true;
     }
 
     std::optional<uint64_t> posix_memory_manager::find_overlap_end(const uint64_t address, const size_t size) const
     {
         std::optional<uint64_t> overlap_end{};
+
         const auto consider = [&](const uint64_t base, const uint64_t length) {
-            if (regions_with_length_intersect(address, size, base, length) && (!overlap_end || base + length < *overlap_end))
+            if (regions_with_length_intersect(address, size, base, length)
+                && (!overlap_end || base + length < *overlap_end))
             {
                 overlap_end = base + length;
             }
@@ -565,6 +639,7 @@ namespace sogen
 
         const auto consider_neighbours = [&](const auto& ranges, const auto& length_of) {
             auto it = ranges.upper_bound(address);
+
             if (it != ranges.begin())
             {
                 const auto previous = std::prev(it);
@@ -577,7 +652,10 @@ namespace sogen
             }
         };
 
-        consider_neighbours(this->mapped_regions_, [](const mapped_region& region) { return static_cast<uint64_t>(region.length); });
+        consider_neighbours(this->mapped_regions_, [](const mapped_region& region) {
+            return static_cast<uint64_t>(region.length);
+        });
+
         consider_neighbours(this->reserved_ranges_, [](const uint64_t length) { return length; });
 
         return overlap_end;
@@ -617,7 +695,11 @@ namespace sogen
         }
     }
 
-    void posix_memory_manager::map_memory(const uint64_t address, const size_t size, const memory_permission permissions)
+    void posix_memory_manager::map_memory(
+        const uint64_t address,
+        const size_t size,
+        const memory_permission permissions
+    )
     {
         this->memory_->map_memory(address, size, permissions);
     }
@@ -627,13 +709,21 @@ namespace sogen
         this->memory_->unmap_memory(address, size);
     }
 
-    void posix_memory_manager::apply_memory_protection(const uint64_t address, const size_t size, const memory_permission permissions)
+    void posix_memory_manager::apply_memory_protection(
+        const uint64_t address,
+        const size_t size,
+        const memory_permission permissions
+    )
     {
         this->memory_->apply_memory_protection(address, size, permissions);
     }
 
-    void posix_memory_manager::map_mmio(const uint64_t address, const size_t size, std::function<void(uint64_t, void*, size_t)> read_cb,
-                                        std::function<void(uint64_t, const void*, size_t)> write_cb)
+    void posix_memory_manager::map_mmio(
+        const uint64_t address,
+        const size_t size,
+        std::function<void(uint64_t, void*, size_t)> read_cb,
+        std::function<void(uint64_t, const void*, size_t)> write_cb
+    )
     {
         this->memory_->map_mmio(address, size, std::move(read_cb), std::move(write_cb));
     }

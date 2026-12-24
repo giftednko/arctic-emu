@@ -4,7 +4,12 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtGetContextThread(const syscall_context& c, handle thread_handle, emulator_object<CONTEXT64> thread_context);
+    NTSTATUS handle_NtGetContextThread(
+        const syscall_context& c,
+        handle thread_handle,
+        emulator_object<CONTEXT64> thread_context
+    );
+
     NTSTATUS handle_NtContinueEx(const syscall_context& c, uint64_t thread_context, uint64_t continue_argument);
 }
 
@@ -36,7 +41,12 @@ namespace sogen::test
 
             syscall_context context() const
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             x86_64_cpu& cpu() const
@@ -48,9 +58,12 @@ namespace sogen::test
             {
                 const emulator_object<CONTEXT64> buffer{this->emu.memory, this->storage};
                 CONTEXT64 value{};
+
                 value.ContextFlags = CONTEXT_FLOATING_POINT_64;
                 buffer.write(value);
+
                 EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtGetContextThread(this->context(), CURRENT_THREAD, buffer));
+
                 return buffer.read();
             }
 
@@ -67,6 +80,7 @@ namespace sogen::test
     {
         auto emu = create_sample_emulator();
         const sample_process process{emu};
+
         process.cpu().reg<uint32_t>(x86_register::mxcsr, defaults_with_daz);
         process.cpu().reg<M128A>(x86_register::xmm6, pattern);
 
@@ -92,10 +106,13 @@ namespace sogen::test
         value.FltSave.TagWord = only_register_0_in_use;
         value.FltSave.FloatRegisters[0] = one;
         value.Xmm6 = pattern;
+
         process.continue_with(value);
 
-        constexpr auto kept_x87_control =
-            static_cast<uint16_t>((junk_x87_control & cpu_context::x87_control_legal) | cpu_context::x87_control_always_one);
+        constexpr auto kept_x87_control = static_cast<uint16_t>(
+            (junk_x87_control & cpu_context::x87_control_legal) | cpu_context::x87_control_always_one
+        );
+
         auto& cpu = process.cpu();
         EXPECT_EQ(cpu_context::mxcsr_legal, cpu.reg<uint32_t>(x86_register::mxcsr));
         EXPECT_EQ(kept_x87_control, cpu.reg<uint16_t>(x86_register::fpcw));

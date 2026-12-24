@@ -13,6 +13,7 @@ void main() {
   setUp(() {
     directory = Directory.systemTemp.createTempSync('sogen-covers-');
     requests = [];
+
     client = MockClient((request) async {
       requests.add(request.url);
       return http.Response.bytes(List.filled(100, request.url.path.length), 200);
@@ -34,11 +35,13 @@ void main() {
 
   test('the oldest covers make room once the cache is full', () async {
     final covers = CoverCache(directory, client: client, maxBytes: 250);
+
     final urls = [
       for (final name in ['a', 'b', 'c']) Uri.https('cdn.example', '/$name.jpg'),
     ];
 
     final files = <File?>[];
+
     for (final url in urls) {
       files.add(await covers.cover(url));
       await Future<void>.delayed(const Duration(milliseconds: 10));

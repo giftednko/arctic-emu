@@ -20,16 +20,27 @@ namespace sogen
             return mode;
         }
 
-        void validate_writable_after_restore(const file_system& file_sys, const windows_path& path, const std::string_view saved_state)
+        void validate_writable_after_restore(
+            const file_system& file_sys,
+            const windows_path& path,
+            const std::string_view saved_state
+        )
         {
             if (!file_sys.is_writable(path))
             {
-                throw std::runtime_error(path.string() + " was saved " + std::string(saved_state) + ", but its mount is not writable now");
+                throw std::runtime_error(
+                    path.string() + " was saved " + std::string(saved_state) + ", but its mount is not writable now"
+                );
             }
         }
     }
 
-    guest_file::guest_file(file_system& file_sys, const windows_path& path, std::u16string mode, std::unique_ptr<i_file> io)
+    guest_file::guest_file(
+        file_system& file_sys,
+        const windows_path& path,
+        std::u16string mode,
+        std::unique_ptr<i_file> io
+    )
         : file_sys_(&file_sys),
           path_(path.lexically_normal()),
           mode_(std::move(mode)),
@@ -238,11 +249,14 @@ namespace sogen
         }
 
         auto result = this->file_sys_->open(this->path_, get_reopen_mode(this->mode_));
+
         if (!result.file)
         {
-            throw std::runtime_error("The state was saved with " + this->path_.string() + " open, but it cannot be opened now (status 0x" +
-                                     utils::string::to_hex_number(static_cast<uint32_t>(result.status)) +
-                                     "). Restore the state into an emulator with the emulation root and mounts of the one that saved it.");
+            throw std::runtime_error(
+                "The state was saved with " + this->path_.string() + " open, but it cannot be opened now (status 0x"
+                + utils::string::to_hex_number(static_cast<uint32_t>(result.status))
+                + "). Restore the state into an emulator with the emulation root and mounts of the one that saved it."
+            );
         }
 
         if (!result.file->seek(position, SEEK_SET))
@@ -261,6 +275,7 @@ namespace sogen
         if (this->file_sys_)
         {
             const auto unlink = this->file_sys_->close_file_state(this->path_, this->state_, this->posix_owner_);
+
             this->state_.reset();
 
             if (this->delete_on_close_ || unlink)

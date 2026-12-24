@@ -21,20 +21,25 @@ class GogLibrary {
   Future<List<StoreGame>> games() async {
     final games = <String, StoreGame>{};
     int? totalPages;
+
     for (var page = 1; page <= (totalPages ?? 1); page++) {
       final body = await _page(page);
       final pages = body['totalPages'];
       final products = body['products'];
+
       if (pages is! int || pages < 0 || products is! List<Object?> || (totalPages != null && pages != totalPages)) {
         throw const _MalformedLibrary();
       }
+
       if (pages > maxPages) {
         throw const GogException('Your GOG library is larger than Sogen can show.');
       }
+
       totalPages = pages;
 
       for (final product in products) {
         final game = _windowsGame(product);
+
         if (game != null) {
           games.putIfAbsent(game.productId, () => game);
         }
@@ -47,6 +52,7 @@ class GogLibrary {
   /// An access token can be revoked before it expires, so a rejected one is replaced once.
   Future<Map<String, Object?>> _page(int page) async {
     final token = await _account.accessToken();
+
     try {
       return await _request(page, token);
     } on _Unauthorized {
@@ -86,9 +92,11 @@ class GogLibrary {
     final title = product['title'];
     final worksOn = product['worksOn'];
     final windows = worksOn is Map<String, Object?> ? worksOn['Windows'] : null;
+
     if (id is! int || id <= 0 || title is! String || title.isEmpty || windows is! bool) {
       throw const _MalformedLibrary();
     }
+
     if (!windows) {
       return null;
     }
@@ -104,6 +112,7 @@ class GogLibrary {
 
     final url = Uri.tryParse('https:${image}_196.jpg');
     final host = url?.host ?? '';
+
     return host.endsWith('.gog-statics.com') || host.endsWith('.gog.com') ? url : null;
   }
 

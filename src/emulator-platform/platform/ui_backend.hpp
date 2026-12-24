@@ -63,6 +63,7 @@ namespace sogen
     {
         ui_surface_desc surface{};
         std::optional<bool> vsync{};
+
         std::function<void()> completion{};
     };
 
@@ -96,9 +97,9 @@ namespace sogen
         std::optional<std::pair<int32_t, int32_t>> cursor_target{};
 
         // Input the guest injected with SendInput. Low-level hooks can hold it back, so the details that depend on the
-        // key state (system keys, the previous-state and context bits, held buttons) are resolved when the hooks and the
-        // window see it. Key-downs also post the character they produce, since the guest's TranslateMessage does not
-        // translate; VK_PACKET keys carry theirs in injected_character.
+        // key state (system keys, the previous-state and context bits, held buttons) are resolved when the hooks and
+        // the window see it. Key-downs also post the character they produce, since the guest's TranslateMessage does
+        // not translate; VK_PACKET keys carry theirs in injected_character.
         bool injected{};
         uint64_t extra_info{};
         char16_t injected_character{};
@@ -135,9 +136,14 @@ namespace sogen
         {
         }
 
-        // SetParent moved the window. A window that is now top-level shows in a host window of its own, kept with its owner;
-        // otherwise it is drawn as part of its parent.
-        virtual void set_window_relationship(const hwnd /*window*/, const hwnd /*parent*/, const hwnd /*owner*/, const bool /*top_level*/)
+        // SetParent moved the window. A window that is now top-level shows in a host window of its own, kept with its
+        // owner; otherwise it is drawn as part of its parent.
+        virtual void set_window_relationship(
+            const hwnd /*window*/,
+            const hwnd /*parent*/,
+            const hwnd /*owner*/,
+            const bool /*top_level*/
+        )
         {
         }
 
@@ -223,7 +229,8 @@ namespace sogen
         // With relative set, the host reports raw motion instead, which a hidden cursor needs: mouse-look keeps
         // receiving deltas at the edge of the clip rectangle, as raw input does on Windows. Relative without a
         // rectangle captures the cursor in the window.
-        virtual void set_cursor_clip(const hwnd /*window*/, const std::optional<ui_rect>& /*screen_rect*/, const bool /*relative*/)
+        virtual void
+        set_cursor_clip(const hwnd /*window*/, const std::optional<ui_rect>& /*screen_rect*/, const bool /*relative*/)
         {
         }
     };

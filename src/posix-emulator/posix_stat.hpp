@@ -50,6 +50,12 @@ namespace sogen
     using posix_stat_result = std::variant<posix_file_status, posix_errno>;
 
     posix_stat_result posix_stat_host_path(const std::filesystem::path& host_path, bool follow_symlinks);
-    posix_stat_result posix_stat_path(const posix_file_system& file_system, const std::string& guest_path, bool follow_symlinks);
+
+    posix_stat_result posix_stat_path(
+        const posix_file_system& file_system,
+        const std::string& guest_path,
+        bool follow_symlinks
+    );
+
     posix_stat_result posix_stat_descriptor(const posix_fd& file);
 }

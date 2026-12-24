@@ -85,6 +85,7 @@ namespace sogen
             case posix_file_ioctl::clear_close_on_exec:
             case posix_file_ioctl::set_nonblocking:
                 return true;
+
             case posix_file_ioctl::set_async:
             case posix_file_ioctl::read_queued_bytes:
                 return posix_has_file_ioctls(file);
@@ -98,6 +99,7 @@ namespace sogen
             posix_fd socket{};
             socket.type = fd_type::socket;
             socket.flags = MACOS_O_RDWR;
+
             return fds.allocate(std::move(socket));
         }
     }
@@ -107,6 +109,7 @@ namespace sogen
         const auto fd = static_cast<int>(get_macos_syscall_argument(c.emu, 0));
         const auto buffer = get_macos_syscall_argument(c.emu, 1);
         const auto size = get_macos_syscall_argument(c.emu, 2);
+
         write_macos_syscall_result(c, posix_write(io_context(c.emu_ref), fd, buffer, size));
     }
 
@@ -115,6 +118,7 @@ namespace sogen
         const auto fd = static_cast<int>(get_macos_syscall_argument(c.emu, 0));
         const auto buffer = get_macos_syscall_argument(c.emu, 1);
         const auto size = get_macos_syscall_argument(c.emu, 2);
+
         write_macos_syscall_result(c, posix_read(io_context(c.emu_ref), fd, buffer, size));
     }
 
@@ -123,6 +127,7 @@ namespace sogen
         const auto fd = static_cast<int>(get_macos_syscall_argument(c.emu, 0));
         const auto offset = static_cast<int64_t>(get_macos_syscall_argument(c.emu, 1));
         const auto whence = static_cast<uint32_t>(get_macos_syscall_argument(c.emu, 2));
+
         write_macos_syscall_result(c, posix_lseek(c.emu_ref.fds, fd, offset, whence));
     }
 
@@ -139,6 +144,7 @@ namespace sogen
         }
 
         const auto access = posix_access_mode_from_flags(flags);
+
         if (!access)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EINVAL);
@@ -166,8 +172,14 @@ namespace sogen
 
         const auto result = posix_open(c.emu_ref.fds, c.emu_ref.file_system, request);
         const auto* fd = std::get_if<uint64_t>(&result);
-        c.emu_ref.log.log("open(%s, 0x%x) -> %lld\n", request.guest_path.c_str(), static_cast<unsigned>(flags),
-                          fd != nullptr ? static_cast<long long>(*fd) : -1LL);
+
+        c.emu_ref.log.log(
+            "open(%s, 0x%x) -> %lld\n",
+            request.guest_path.c_str(),
+            static_cast<unsigned>(flags),
+            fd != nullptr ? static_cast<long long>(*fd) : -1LL
+        );
+
         write_macos_syscall_result(c, result);
     }
 
@@ -181,6 +193,7 @@ namespace sogen
     {
         const auto fd = static_cast<int>(get_macos_syscall_argument(c.emu, 0));
         const auto new_fd = static_cast<int>(get_macos_syscall_argument(c.emu, 1));
+
         write_macos_syscall_result(c, posix_dup2(c.emu_ref.fds, fd, new_fd, MACOS_DESCRIPTOR_LIMIT));
     }
 
@@ -188,6 +201,7 @@ namespace sogen
     void sys_pipe(const macos_syscall_context& c)
     {
         const auto result = posix_create_pipe(c.emu_ref.fds, 0, false);
+
         if (const auto* error = std::get_if<posix_errno>(&result))
         {
             write_macos_syscall_error(c, macos_errno_of(*error));
@@ -216,10 +230,15 @@ namespace sogen
         const auto command = get_macos_syscall_argument(c.emu, 1);
         const auto argument = get_macos_syscall_argument(c.emu, 2);
 
-        c.emu_ref.log.log("fcntl(%d, %llu, 0x%llx)\n", fd, static_cast<unsigned long long>(command),
-                          static_cast<unsigned long long>(argument));
+        c.emu_ref.log.log(
+            "fcntl(%d, %llu, 0x%llx)\n",
+            fd,
+            static_cast<unsigned long long>(command),
+            static_cast<unsigned long long>(argument)
+        );
 
         const auto* file = c.emu_ref.fds.get(fd);
+
         if (file == nullptr)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EBADF);
@@ -231,17 +250,30 @@ namespace sogen
         case MACOS_F_DUPFD:
         case MACOS_F_DUPFD_CLOEXEC:
             write_macos_syscall_result(
-                c, posix_dup(c.emu_ref.fds, fd, static_cast<int>(argument), command == MACOS_F_DUPFD_CLOEXEC, MACOS_DESCRIPTOR_LIMIT));
+                c,
+                posix_dup(
+                    c.emu_ref.fds,
+                    fd,
+                    static_cast<int>(argument),
+                    command == MACOS_F_DUPFD_CLOEXEC,
+                    MACOS_DESCRIPTOR_LIMIT
+                )
+            );
+
             return;
+
         case MACOS_F_GETFD:
             write_macos_syscall_result(c, posix_get_descriptor_flags(c.emu_ref.fds, fd));
             return;
+
         case MACOS_F_SETFD:
             write_macos_syscall_result(c, posix_set_descriptor_flags(c.emu_ref.fds, fd, argument));
             return;
+
         case MACOS_F_GETFL:
             write_macos_syscall_result(c, posix_get_status_flags(c.emu_ref.fds, fd));
             return;
+
         // XNU's F_GETPATH and F_NOCACHE only apply to vnodes; pipes and sockets get EBADF.
         case MACOS_F_NOCACHE:
             if (!is_vnode(*file))
@@ -251,7 +283,9 @@ namespace sogen
             }
 
             write_macos_syscall_success(c, 0);
+
             return;
+
         case MACOS_F_GETPATH:
             if (!is_vnode(*file))
             {
@@ -259,15 +293,17 @@ namespace sogen
                 return;
             }
 
-            if (file->guest_path.size() + 1 > MACOS_MAXPATHLEN ||
-                !c.emu.try_write_memory(argument, file->guest_path.c_str(), file->guest_path.size() + 1))
+            if (file->guest_path.size() + 1 > MACOS_MAXPATHLEN
+                || !c.emu.try_write_memory(argument, file->guest_path.c_str(), file->guest_path.size() + 1))
             {
                 write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
                 return;
             }
 
             write_macos_syscall_success(c, 0);
+
             return;
+
         default:
             write_macos_syscall_error(c, macos_errno::MACOS_EINVAL);
             return;
@@ -281,6 +317,7 @@ namespace sogen
         const auto fsid_pointer = get_macos_syscall_argument(c.emu, 2);
 
         macos_file_id id{.object_id = get_macos_syscall_argument(c.emu, 3)};
+
         if (!c.emu.try_read_memory(fsid_pointer, id.fsid.data(), sizeof(id.fsid)))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
@@ -288,6 +325,7 @@ namespace sogen
         }
 
         const auto* path = c.emu_ref.file_ids.find(id);
+
         if (path == nullptr)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_ENOENT);
@@ -295,6 +333,7 @@ namespace sogen
         }
 
         const auto length = path->size() + 1;
+
         if (length > buffer_size || !c.emu.try_write_memory(buffer, path->c_str(), length))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_ENOSPC);
@@ -322,6 +361,7 @@ namespace sogen
         const auto argument = get_macos_syscall_argument(c.emu, 2);
 
         const auto* file = c.emu_ref.fds.get(fd);
+
         if (file == nullptr)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EBADF);
@@ -329,6 +369,7 @@ namespace sogen
         }
 
         const auto file_request = file_ioctl(request);
+
         if (file_request && takes_file_ioctl(*file, *file_request))
         {
             write_macos_syscall_result(c, posix_ioctl(io_context(c.emu_ref), fd, *file_request, argument));
@@ -352,6 +393,7 @@ namespace sogen
         constexpr uint64_t af_unix = 1;
 
         const auto domain = get_macos_syscall_argument(c.emu, 0);
+
         if (domain != af_unix)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EAFNOSUPPORT);
@@ -364,6 +406,7 @@ namespace sogen
     void sys_connect(const macos_syscall_context& c)
     {
         const auto* file = c.emu_ref.fds.get(static_cast<int>(get_macos_syscall_argument(c.emu, 0)));
+
         if (file == nullptr || file->type != fd_type::socket)
         {
             write_macos_syscall_error(c, file == nullptr ? macos_errno::MACOS_EBADF : macos_errno::MACOS_ENOTSOCK);
@@ -376,6 +419,7 @@ namespace sogen
     void sys_sendto(const macos_syscall_context& c)
     {
         const auto* file = c.emu_ref.fds.get(static_cast<int>(get_macos_syscall_argument(c.emu, 0)));
+
         if (file == nullptr || file->type != fd_type::socket)
         {
             write_macos_syscall_error(c, file == nullptr ? macos_errno::MACOS_EBADF : macos_errno::MACOS_ENOTSOCK);
@@ -385,6 +429,7 @@ namespace sogen
         const auto buffer = get_macos_syscall_argument(c.emu, 1);
         const auto size = std::min<uint64_t>(get_macos_syscall_argument(c.emu, 2), 512);
         std::string message(static_cast<size_t>(size), '\0');
+
         if (!c.emu.try_read_memory(buffer, message.data(), message.size()))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
@@ -400,6 +445,7 @@ namespace sogen
     void sys_getpeername(const macos_syscall_context& c)
     {
         const auto* file = c.emu_ref.fds.get(static_cast<int>(get_macos_syscall_argument(c.emu, 0)));
+
         if (file == nullptr || file->type != fd_type::socket)
         {
             write_macos_syscall_error(c, file == nullptr ? macos_errno::MACOS_EBADF : macos_errno::MACOS_ENOTSOCK);

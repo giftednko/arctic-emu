@@ -36,6 +36,7 @@ namespace sogen::test
             this->largest_read_ = std::max(this->largest_read_, size);
 
             const auto entry = this->regions.upper_bound(address);
+
             if (entry == this->regions.begin())
             {
                 return false;
@@ -44,12 +45,14 @@ namespace sogen::test
             const auto& bytes = std::prev(entry)->second;
             const auto region_address = std::prev(entry)->first;
             const auto offset = address - region_address;
+
             if (offset > bytes.size() || size > bytes.size() - offset)
             {
                 return false;
             }
 
             std::memcpy(data, bytes.data() + offset, size);
+
             return true;
         }
 
@@ -97,12 +100,14 @@ namespace sogen::test
         {
             sparse_memory memory;
             PEDosHeader_t dos_header{};
+
             dos_header.e_magic = PEDosHeader_t::k_Magic;
             dos_header.e_lfanew = nt_offset;
             memory.add(base_address, &dos_header, sizeof(dos_header));
 
             const uint32_t signature = PENTHeaders_t<uint32_t>::k_Signature;
             memory.add(base_address + nt_offset, &signature, sizeof(signature));
+
             PEFileHeader_t file_header{};
             file_header.Machine = expected_arch == winpe::pe_arch::pe32 ? PEMachineType::I386 : PEMachineType::AMD64;
             memory.add(base_address + nt_offset + sizeof(signature), &file_header, sizeof(file_header));
@@ -113,8 +118,14 @@ namespace sogen::test
             ASSERT_TRUE(result.is_valid());
             ASSERT_EQ(result.architecture, expected_arch);
             EXPECT_EQ(result.machine, file_header.Machine);
-            EXPECT_EQ(result.suggested_mode,
-                      pe_architecture_detector::determine_execution_mode({.architecture = expected_arch, .machine = file_header.Machine}));
+
+            EXPECT_EQ(
+                result.suggested_mode,
+                pe_architecture_detector::determine_execution_mode(
+                    {.architecture = expected_arch, .machine = file_header.Machine}
+                )
+            );
+
             EXPECT_EQ(memory.read_count(), 4u);
             EXPECT_LE(memory.largest_read(), sizeof(PEDosHeader_t));
         }
@@ -127,23 +138,31 @@ namespace sogen::test
 
         sparse_memory unreadable_memory;
         PEDosHeader_t dos_header{};
+
         dos_header.e_magic = PEDosHeader_t::k_Magic;
         dos_header.e_lfanew = nt_offset;
         unreadable_memory.add(base_address, &dos_header, sizeof(dos_header));
+
         EXPECT_FALSE(pe_architecture_detector::detect_from_memory(unreadable_memory, base_address, 0x2000).is_valid());
 
         sparse_memory out_of_range_memory;
         const uint32_t signature = PENTHeaders_t<uint64_t>::k_Signature;
+
         out_of_range_memory.add(base_address, &dos_header, sizeof(dos_header));
         out_of_range_memory.add(base_address + nt_offset, &signature, sizeof(signature));
-        EXPECT_FALSE(pe_architecture_detector::detect_from_memory(out_of_range_memory, base_address, 0x1000).is_valid());
+
+        EXPECT_FALSE(
+            pe_architecture_detector::detect_from_memory(out_of_range_memory, base_address, 0x1000).is_valid()
+        );
     }
 
     TEST(MinidumpMemoryModuleTest, RejectsAddressOverflow)
     {
         constexpr uint64_t base_address = std::numeric_limits<uint64_t>::max() - 128;
+
         sparse_memory memory;
         PEDosHeader_t dos_header{};
+
         dos_header.e_magic = PEDosHeader_t::k_Magic;
         dos_header.e_lfanew = 128;
         memory.add(base_address, &dos_header, sizeof(dos_header));

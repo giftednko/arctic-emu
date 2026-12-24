@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.getcwd())
 repo_artifacts = Path(__file__).resolve().parents[2] / "build" / "release" / "artifacts"
+
 if repo_artifacts.exists():
     sys.path.insert(0, str(repo_artifacts))
 
@@ -86,6 +87,7 @@ assert empty.last_stop_reason == "none"
 assert isinstance(empty.last_stop_reason_code, int)
 assert empty.last_stop_detail == ""
 assert hasattr(empty, "debug")
+
 for debug_method in (
     "set_breakpoint",
     "clear_breakpoint",
@@ -152,6 +154,7 @@ assert region.is_committed is True
 assert region.initial_permissions == region.permissions
 assert region.kind == arctic.MemoryRegionKind.private_allocation
 assert empty.memory.get_region_info(0x90000000) is None
+
 for mapped_region in mapped_regions:
     assert hasattr(mapped_region, "start")
     assert hasattr(mapped_region, "length")
@@ -188,6 +191,7 @@ assert not hasattr(hook_emu.hooks, "apis")
 assert hook_emu.memory.allocate_memory_at(0x200000, 0x1000, arctic.MemoryPermission.read_write)
 assert hook_emu.memory.allocate_memory_at(0x100000, 0x1000, arctic.MemoryPermission.exec)
 hook_emu.write_memory(0x200000, b"ABCDEFGH")
+
 hook_emu.write_memory(
     0x100000,
     bytes.fromhex(
@@ -208,6 +212,7 @@ instruction_hits = []
 def on_cpuid(data):
     instruction_hits.append(data)
     hook_emu.stop()
+
     return arctic.HookContinuation.skip
 
 
@@ -225,11 +230,13 @@ assert read_hits == [(0x200000, b"ABCDEFGH")]
 assert write_hits == [(0x200008, b"ABCDEFGH")]
 assert instruction_hits, "cpuid instruction hook did not fire"
 assert hook_emu.read_memory(0x200008, 8) == b"ABCDEFGH"
+
 for handle in hook_handles:
     handle.remove()
     assert handle.active is False
     handle.remove()
     assert handle.active is False
+
 hook_emu = None
 gc.collect()
 
@@ -272,11 +279,13 @@ def on_interrupt(interrupt):
 
 int_handle = int_emu.hooks.interrupt(on_interrupt)
 int_handle_box["handle"] = int_handle
+
 try:
     int_emu.start(10)
 except Exception as exc:
     detail = getattr(int_emu, "last_stop_detail", "")
     raise AssertionError(f"interrupt hook did not fire before backend exception; stop_detail={detail!r}") from exc
+
 assert interrupts == [3], (
     f"interrupt hook did not fire for int3: interrupts={interrupts!r}, "
     f"stop_detail={getattr(int_emu, 'last_stop_detail', '')!r}"
@@ -290,6 +299,7 @@ assert trap_signal_emu.memory.allocate_memory_at(0x100000, 0x1000, arctic.Memory
 trap_signal_emu.write_memory(0x100000, b"\xcc")
 trap_signal_emu.write_register(arctic.Register.rip, 0x100000)
 trap_signal_events = []
+
 trap_signal_emu.callbacks.on_exception = lambda signum, fault_addr, si_code: trap_signal_events.append(
     (signum, fault_addr, si_code)
 )
@@ -324,6 +334,7 @@ gc.collect()
 
 step_out_diag_emu = linux.create_empty(emulation_root="/", backend=arctic.Backend.unicorn)
 step_out_diag_emu.write_register(arctic.Register.rbp, 0)
+
 try:
     step_out_diag_emu.debug.step_out()
 except RuntimeError as exc:
@@ -333,6 +344,7 @@ else:
     raise AssertionError("step_out should diagnose a zero RBP")
 
 step_out_diag_emu.write_register(arctic.Register.rbp, 0x300000)
+
 try:
     step_out_diag_emu.debug.step_out()
 except RuntimeError as exc:
@@ -343,6 +355,7 @@ else:
 
 assert step_out_diag_emu.memory.allocate_memory_at(0x300000, 0x1000, arctic.MemoryPermission.read_write)
 step_out_diag_emu.write_memory(0x300000, b"\x00" * 16)
+
 try:
     step_out_diag_emu.debug.step_out()
 except RuntimeError as exc:
@@ -350,6 +363,7 @@ except RuntimeError as exc:
     assert "zero saved return address" in message and "0x300008" in message and "run_to(address)" in message
 else:
     raise AssertionError("step_out should diagnose a zero saved return address")
+
 step_out_diag_emu = None
 gc.collect()
 
@@ -397,6 +411,7 @@ def on_memory_violate(address, size, operation, violation_type):
     assert isinstance(violation_type, violation_type_type), f"type is not MemoryViolationType: {violation_type!r}"
     callback_events.append((address, size, operation, violation_type))
     callback_fault_emu.stop()
+
     return arctic.MemoryViolationContinuation.stop
 
 
@@ -436,6 +451,7 @@ self_removing_handle = None
 def on_self_removing_memory_violate(address, size, operation, violation_type):
     self_removing_events.append((address, size, operation, violation_type))
     self_removing_handle.remove()
+
     return arctic.MemoryViolationContinuation.stop
 
 
@@ -458,6 +474,7 @@ def rip_relative_memory_instruction(opcode, instruction_address, target_address)
 
 read_fault_emu = linux.create_empty(emulation_root="/", backend=arctic.Backend.unicorn)
 assert read_fault_emu.memory.allocate_memory_at(memory_fault_code_base, 0x1000, arctic.MemoryPermission.exec)
+
 read_fault_emu.write_memory(
     memory_fault_code_base,
     rip_relative_memory_instruction(b"\x48\x8b\x05", memory_fault_code_base, memory_fault_target),
@@ -483,6 +500,7 @@ gc.collect()
 
 write_fault_emu = linux.create_empty(emulation_root="/", backend=arctic.Backend.unicorn)
 assert write_fault_emu.memory.allocate_memory_at(memory_fault_code_base, 0x1000, arctic.MemoryPermission.exec)
+
 write_fault_emu.write_memory(
     memory_fault_code_base,
     rip_relative_memory_instruction(b"\x48\x89\x05", memory_fault_code_base, memory_fault_target),
@@ -519,12 +537,14 @@ def on_resume_map_memory_violate(address, size, operation, violation_type):
     resume_map_events.append((address, size, operation, violation_type))
     assert resume_map_fault_emu.memory.allocate_memory_at(resume_map_base, 0x1000, arctic.MemoryPermission.exec)
     resume_map_fault_emu.write_memory(resume_map_base, b"\x0f\xa2")
+
     return arctic.MemoryViolationContinuation.resume
 
 
 def on_resume_cpuid(data):
     resume_cpuid_hits.append(data)
     resume_map_fault_emu.stop()
+
     return arctic.HookContinuation.skip
 
 
@@ -548,12 +568,14 @@ def on_restart_memory_violate(address, size, operation, violation_type):
     restart_events.append((address, size, operation, violation_type))
     assert restart_fault_emu.memory.allocate_memory_at(restart_base, 0x1000, arctic.MemoryPermission.exec)
     restart_fault_emu.write_memory(restart_base, b"\x0f\xa2")
+
     return arctic.MemoryViolationContinuation.restart
 
 
 def on_restart_cpuid(data):
     restart_cpuid_hits.append(data)
     restart_fault_emu.stop()
+
     return arctic.HookContinuation.skip
 
 
@@ -600,8 +622,10 @@ def capture_syscall(syscall_id, syscall_name):
     assert isinstance(syscall_name, str), f"syscall name is not str: {syscall_name!r}"
     assert syscall_name, "empty syscall name"
     syscall_events.append((syscall_id, syscall_name))
+
     if len(syscall_events) == 1:
         return arctic.HookContinuation.run
+
     return None
 
 
@@ -619,6 +643,7 @@ assert hasattr(app, "yield_thread")
 assert hasattr(app.callbacks, "on_thread_create")
 assert hasattr(app.callbacks, "on_thread_terminated")
 assert hasattr(app.callbacks, "on_thread_switch")
+
 for debug_method in (
     "set_breakpoint",
     "clear_breakpoint",
@@ -636,6 +661,7 @@ for debug_method in (
     "call_stack",
 ):
     assert hasattr(app.debug, debug_method), f"debug facade missing {debug_method}"
+
 assert app.current_thread_id is not None
 assert app.current_thread is not None
 assert app.current_thread.tid == app.current_thread_id
@@ -643,16 +669,20 @@ assert app.activate_thread(app.current_thread_id) is True
 assert app.process.active_thread.tid == app.current_thread_id
 assert app.process.threads
 assert all(not thread.terminated for thread in app.process.threads)
+
 for attr in ("current_ip", "start_address", "wait_state", "setup_done"):
     assert hasattr(app.current_thread, attr), f"thread missing {attr}"
+
 assert "previous_ip" in dir(app.current_thread), "thread missing previous_ip property"
 assert app.current_thread.current_ip == app.read_register(arctic.Register.rip)
+
 try:
     _ = app.current_thread.previous_ip
 except NotImplementedError as exc:
     assert "previous_ip is not tracked on Linux yet" in str(exc)
 else:
     raise AssertionError("Thread.previous_ip must fail loudly until Linux tracks it")
+
 assert hasattr(app.callbacks, "on_syscall")
 app.callbacks.on_syscall = capture_syscall
 app.callbacks.clear("on_syscall")
@@ -668,10 +698,13 @@ main_modules = [module for module in modules if "true" in module.name or "true" 
 assert main_modules, f"main executable module not found in {[module.name for module in modules]!r}"
 main_module = main_modules[0]
 root_path = Path(root)
+
 if Path(binary).is_absolute() and root and root_path != Path("/"):
     rooted_binary = root_path / str(Path(binary)).lstrip("/")
+
     if rooted_binary.exists():
         assert Path(str(main_module.path)).resolve() == rooted_binary.resolve()
+
 for module in modules:
     for attr in (
         "name",
@@ -686,13 +719,17 @@ for module in modules:
         "runpath",
     ):
         assert hasattr(module, attr), f"module missing {attr}"
+
     assert isinstance(module.exports, list)
     assert isinstance(module.needed_libraries, list)
     assert isinstance(module.sections, list)
+
     if module.exports:
         assert isinstance(module.exports[0], linux.ExportedSymbol)
+
     if module.sections:
         assert isinstance(module.sections[0], linux.MappedSection)
+
 executable_sections = [
     section
     for module in modules
@@ -724,10 +761,12 @@ pre_single_step_ip = app.read_register(arctic.Register.rip)
 pre_single_step_count = app.executed_instructions
 app.start(1)
 post_single_step_ip = app.read_register(arctic.Register.rip)
+
 assert post_single_step_ip != pre_single_step_ip, (
     f"{requested_backend} start(1) did not advance RIP: "
     f"{pre_single_step_ip:#x} -> {post_single_step_ip:#x}"
 )
+
 assert app.executed_instructions == pre_single_step_count + 1, (
     f"{requested_backend} start(1) counted {app.executed_instructions - pre_single_step_count} instructions"
 )
@@ -749,6 +788,7 @@ print(f"syscall_names={','.join(syscall_names[:20])}", flush=True)
 
 
 assert syscall_events, "syscall callback did not fire"
+
 assert "exit_group" in syscall_names or "exit" in syscall_names, (
     f"exit syscall not observed: {syscall_names!r}"
 )
@@ -756,15 +796,19 @@ assert app.process.exit_status == 0, f"non-zero exit: {app.process.exit_status}"
 assert app.last_stop_reason == "normal_exit"
 assert stdout_data == b"", f"unexpected stdout: {stdout_data!r}"
 assert stderr_data == b"", f"unexpected stderr: {stderr_data!r}"
+
 assert app.backend_name == expected_backend_name, (
     f"backend name {app.backend_name!r} != {expected_backend_name!r}"
 )
+
 if requested_backend == "unicorn":
     assert app.executed_instructions > 0, "unicorn did not execute any instructions"
+
 if main_module.needed_libraries:
     runtime_modules = [module for module in app.modules if module.name not in pre_start_module_names]
     assert runtime_modules, "dynamic runtime-loaded ELF modules were not recorded from mmap"
     runtime_module_names = {module.name for module in runtime_modules}
+
     assert any(module.name in runtime_module_names for module in module_load_replay), (
         "on_module_load did not observe runtime-loaded ELF modules"
     )
@@ -774,10 +818,12 @@ gc.collect()
 
 cc = shutil.which("cc")
 assert cc is not None, "cc is required for Linux cwd and socket fixtures"
+
 with tempfile.TemporaryDirectory() as tmpdir:
     tmp_path = Path(tmpdir)
     source_path = tmp_path / "getcwd_fixture.c"
     fixture_path = tmp_path / "getcwd_fixture"
+
     source_path.write_text(
         textwrap.dedent(
             r"""
@@ -799,6 +845,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     subprocess.run([cc, "-O0", str(source_path), "-o", str(fixture_path)], check=True)
 
     cwd_stdout = []
+
     cwd_app = linux.create_application(
         str(fixture_path),
         emulation_root=root,
@@ -816,6 +863,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     (host_work / "mapped.txt").write_text("mapped\n")
     path_source = tmp_path / "path_fixture.c"
     path_fixture = tmp_path / "path_fixture"
+
     path_source.write_text(
         textwrap.dedent(
             r"""
@@ -841,6 +889,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     )
     subprocess.run([cc, "-O0", str(path_source), "-o", str(path_fixture)], check=True)
     path_stdout = []
+
     path_app = linux.create_application(
         "/guest-bin/path_fixture",
         emulation_root=root,
@@ -865,6 +914,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     symlink_target_literal = str(host_escape).replace("\\", "\\\\").replace('"', '\\"')
     symlink_source = tmp_path / "symlink_escape_fixture.c"
     symlink_fixture = tmp_path / "symlink_escape_fixture"
+
     symlink_source.write_text(
         textwrap.dedent(
             f"""
@@ -896,10 +946,13 @@ with tempfile.TemporaryDirectory() as tmpdir:
     subprocess.run([cc, "-O0", str(symlink_source), "-o", str(symlink_fixture)], check=True)
     symlink_stdout = []
     symlink_path_mappings = {"/guest-bin": tmp_path}
+
     for guest_lib in ("/lib", "/lib64", "/usr"):
         host_lib = Path(guest_lib)
+
         if host_lib.exists():
             symlink_path_mappings[guest_lib] = host_lib
+
     symlink_app = linux.create_application(
         "/guest-bin/symlink_escape_fixture",
         emulation_root=str(sandbox_root),
@@ -921,6 +974,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     (readonly_host / "locked.txt").write_text("locked")
     readonly_source = tmp_path / "readonly_fixture.c"
     readonly_fixture = tmp_path / "readonly_fixture"
+
     readonly_source.write_text(
         textwrap.dedent(
             r"""
@@ -953,6 +1007,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     )
     subprocess.run([cc, "-O0", str(readonly_source), "-o", str(readonly_fixture)], check=True)
     readonly_stdout = []
+
     readonly_app = linux.create_application(
         str(readonly_fixture),
         emulation_root=root,
@@ -968,6 +1023,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
 
     mprotect_source = tmp_path / "mprotect_fixture.c"
     mprotect_fixture = tmp_path / "mprotect_fixture"
+
     mprotect_source.write_text(
         textwrap.dedent(
             r"""
@@ -992,6 +1048,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     )
     subprocess.run([cc, "-O0", str(mprotect_source), "-o", str(mprotect_fixture)], check=True)
     mprotect_stdout = []
+
     mprotect_app = linux.create_application(
         str(mprotect_fixture),
         emulation_root=root,
@@ -1005,6 +1062,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
 
     thread_source = tmp_path / "thread_callback_fixture.c"
     thread_fixture = tmp_path / "thread_callback_fixture"
+
     thread_source.write_text(
         textwrap.dedent(
             r"""
@@ -1051,6 +1109,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     created_tids = [tid for kind, tid, _ in thread_callback_events if kind == "create"]
     terminated_tids = [tid for kind, tid, _ in thread_callback_events if kind == "terminated"]
     assert created_tids, f"thread create callback did not fire: {thread_callback_events!r}"
+
     assert set(created_tids).issubset(set(terminated_tids)), (
         f"created thread did not terminate through callback: {thread_callback_events!r}"
     )
@@ -1080,6 +1139,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     writeonly_state_path.write_text("initial")
     writeonly_source = tmp_path / "writeonly_restore_fixture.c"
     writeonly_fixture = tmp_path / "writeonly_restore_fixture"
+
     writeonly_source.write_text(
         textwrap.dedent(
             r"""
@@ -1112,6 +1172,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     subprocess.run([cc, "-O0", str(writeonly_source), "-o", str(writeonly_fixture)], check=True)
     writeonly_stdout = []
     writeonly_restored = {"value": False}
+
     writeonly_app = linux.create_application(
         str(writeonly_fixture),
         emulation_root=root,
@@ -1126,6 +1187,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
             writeonly_restored["value"] = True
             state = writeonly_app.serialize_state()
             writeonly_app.deserialize_state(state)
+
         return arctic.HookContinuation.run
 
     writeonly_app.callbacks.on_syscall = restore_before_writeonly_read
@@ -1136,6 +1198,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
 
     fatal_signal_source = tmp_path / "fatal_signal_fixture.c"
     fatal_signal_fixture = tmp_path / "fatal_signal_fixture"
+
     fatal_signal_source.write_text(
         textwrap.dedent(
             r"""
@@ -1152,12 +1215,14 @@ with tempfile.TemporaryDirectory() as tmpdir:
     subprocess.run([cc, "-O0", str(fatal_signal_source), "-o", str(fatal_signal_fixture)], check=True)
     fatal_signal_events = []
     fatal_exception_events = []
+
     fatal_signal_app = linux.create_application(
         str(fatal_signal_fixture),
         emulation_root=root,
         backend=backend,
         disable_logging=True,
     )
+
     fatal_signal_app.callbacks.on_signal = lambda signum, fault_addr, si_code: fatal_signal_events.append(
         (signum, fault_addr, si_code)
     )
@@ -1170,6 +1235,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
         backend=backend,
         disable_logging=True,
     )
+
     fatal_exception_app.callbacks.on_exception = lambda signum, fault_addr, si_code: fatal_exception_events.append(
         (signum, fault_addr, si_code)
     )
@@ -1182,6 +1248,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
 
     handled_signal_source = tmp_path / "handled_signal_fixture.c"
     handled_signal_fixture = tmp_path / "handled_signal_fixture"
+
     handled_signal_source.write_text(
         textwrap.dedent(
             r"""
@@ -1219,12 +1286,14 @@ with tempfile.TemporaryDirectory() as tmpdir:
     )
     subprocess.run([cc, "-O0", str(handled_signal_source), "-o", str(handled_signal_fixture)], check=True)
     handled_signal_events = []
+
     handled_signal_app = linux.create_application(
         str(handled_signal_fixture),
         emulation_root=root,
         backend=backend,
         disable_logging=True,
     )
+
     handled_signal_app.callbacks.on_signal = lambda signum, fault_addr, si_code: handled_signal_events.append(
         (signum, fault_addr, si_code)
     )
@@ -1235,6 +1304,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
 
     handled_trap_source = tmp_path / "handled_trap_fixture.c"
     handled_trap_fixture = tmp_path / "handled_trap_fixture"
+
     handled_trap_source.write_text(
         textwrap.dedent(
             r"""
@@ -1262,12 +1332,14 @@ with tempfile.TemporaryDirectory() as tmpdir:
     )
     subprocess.run([cc, "-O0", str(handled_trap_source), "-o", str(handled_trap_fixture)], check=True)
     handled_trap_events = []
+
     handled_trap_app = linux.create_application(
         str(handled_trap_fixture),
         emulation_root=root,
         backend=backend,
         disable_logging=True,
     )
+
     handled_trap_app.callbacks.on_signal = lambda signum, fault_addr, si_code: handled_trap_events.append(
         (signum, fault_addr, si_code)
     )
@@ -1282,6 +1354,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
     tmp_path = Path(tmpdir)
     source_path = tmp_path / "socket_proxy_fixture.c"
     fixture_path = tmp_path / "socket_proxy_fixture"
+
     source_path.write_text(
         textwrap.dedent(
             r"""
@@ -1385,16 +1458,21 @@ with tempfile.TemporaryDirectory() as tmpdir:
 
         def accept_once():
             conn, _ = server.accept()
+
             with conn:
                 expected_payload = b"dup payloadsendmsg payload"
                 chunks = []
                 remaining = len(expected_payload)
+
                 while remaining:
                     chunk = conn.recv(remaining)
+
                     if not chunk:
                         break
+
                     chunks.append(chunk)
                     remaining -= len(chunk)
+
                 server_payloads.append(b"".join(chunks))
                 conn.sendall(b"recvmsg response")
 
@@ -1402,6 +1480,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
         thread.start()
 
         connect_stdout = []
+
         connect_app = linux.create_application(
             str(fixture_path),
             emulation_root=root,
@@ -1425,6 +1504,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
                     socket_snapshot_errors.append(str(exc))
                 else:
                     raise AssertionError("live mapped host socket serialized without an explicit rejection")
+
             return arctic.HookContinuation.run
 
         connect_app.callbacks.on_syscall = capture_socket_syscall
@@ -1438,10 +1518,12 @@ with tempfile.TemporaryDirectory() as tmpdir:
 if requested_backend == "unicorn":
     cc = shutil.which("cc")
     assert cc is not None, "cc is required for Linux symbol hook fixture"
+
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir)
         source_path = tmp_path / "symbol_fixture.c"
         fixture_path = tmp_path / "symbol_fixture"
+
         source_path.write_text(
             textwrap.dedent(
                 r"""
@@ -1501,6 +1583,7 @@ if requested_backend == "unicorn":
                 assert call.return_address != 0
                 assert list(params) == [41]
                 hits.append((call.module.name, call.name, call.address, call.return_address))
+
                 return arctic.ApiContinuation.run_original
 
 
@@ -1510,6 +1593,7 @@ if requested_backend == "unicorn":
                 assert list(params) == [7]
                 call.return_value = 0x1234
                 hits.append((call.module.name, call.name, call.return_value))
+
                 return arctic.ApiContinuation.intercept
 
             @linux.symbol_call(
@@ -1523,10 +1607,12 @@ if requested_backend == "unicorn":
                 ],
                 restype=ctypes.c_int,
             )
+
             def on_target_values(call, params):
                 assert call.name == "target_values"
                 assert list(params) == [-2, 250, -1234, 65000, -123456, 4000000000]
                 hits.append((call.module.name, call.name, tuple(params)))
+
                 return arctic.ApiContinuation.run_original
 
             target_app.hooks.symbols["target_function"] = on_target_function
@@ -1540,6 +1626,7 @@ if requested_backend == "unicorn":
         symbol_app.start()
         assert any(hit[1] == "target_function" for hit in symbol_hits), "Linux symbol hook did not fire after deserialize"
         assert any(hit[1] == "target_values" for hit in symbol_hits), "Linux signed/narrow symbol hook did not fire"
+
         assert sum(1 for hit in symbol_hits if hit[1] == "intercept_target") == 1, (
             "Linux symbol hook intercept did not skip the main-executable function exactly once"
         )
@@ -1556,12 +1643,15 @@ if requested_backend == "unicorn":
         snapshot_symbol_app.save_snapshot()
         snapshot_symbol_app.restore_snapshot()
         snapshot_symbol_app.start()
+
         assert any(hit[1] == "target_function" for hit in snapshot_symbol_hits), (
             "Linux symbol hook did not fire after snapshot restore"
         )
+
         assert sum(1 for hit in snapshot_symbol_hits if hit[1] == "intercept_target") == 1, (
             "Linux symbol hook intercept did not survive snapshot restore"
         )
+
         assert snapshot_symbol_app.process.exit_status == 0, (
             f"snapshot symbol fixture non-zero exit: {snapshot_symbol_app.process.exit_status}"
         )
@@ -1612,6 +1702,7 @@ for _name in (
     "snapshot_symbol_app",
 ):
     globals()[_name] = None
+
 gc.collect()
 assert thread_create_callback_ref() is None
 assert thread_terminated_callback_ref() is None

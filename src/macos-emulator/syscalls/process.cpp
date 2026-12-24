@@ -21,9 +21,14 @@ namespace sogen
         constexpr size_t MACOS_ARG_MAX = 1024 * 1024;
         constexpr size_t MACOS_MAXPATHLEN = 1024;
 
-        // execve's argv and envp: a NULL-terminated array of string pointers, where a NULL array is empty. Together they
-        // must fit in ARG_MAX bytes, terminators included.
-        uint64_t read_exec_strings(x86_64_emulator& emu, const uint64_t array, size_t& remaining_size, std::vector<std::string>& strings)
+        // execve's argv and envp: a NULL-terminated array of string pointers, where a NULL array is empty. Together
+        // they must fit in ARG_MAX bytes, terminators included.
+        uint64_t read_exec_strings(
+            x86_64_emulator& emu,
+            const uint64_t array,
+            size_t& remaining_size,
+            std::vector<std::string>& strings
+        )
         {
             if (array == 0)
             {
@@ -33,6 +38,7 @@ namespace sogen
             for (uint64_t index = 0;; ++index)
             {
                 uint64_t address{};
+
                 if (!emu.try_read_memory(array + (index * sizeof(address)), &address, sizeof(address)))
                 {
                     return macos_errno::MACOS_EFAULT;
@@ -44,9 +50,11 @@ namespace sogen
                 }
 
                 auto& string = strings.emplace_back();
+
                 while (true)
                 {
                     char character{};
+
                     if (!emu.try_read_memory(address + string.size(), &character, sizeof(character)))
                     {
                         return macos_errno::MACOS_EFAULT;
@@ -58,6 +66,7 @@ namespace sogen
                     }
 
                     --remaining_size;
+
                     if (character == '\0')
                     {
                         break;
@@ -70,17 +79,19 @@ namespace sogen
 
         uint64_t check_executable_file(const std::filesystem::path& host_path)
         {
-            constexpr auto any_execute =
-                std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec;
+            constexpr auto any_execute = std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec
+                | std::filesystem::perms::others_exec;
 
             std::error_code error{};
             const auto status = std::filesystem::status(host_path, error);
+
             if (!std::filesystem::exists(status))
             {
                 return macos_errno::MACOS_ENOENT;
             }
 
-            if (!std::filesystem::is_regular_file(status) || (status.permissions() & any_execute) == std::filesystem::perms::none)
+            if (!std::filesystem::is_regular_file(status)
+                || (status.permissions() & any_execute) == std::filesystem::perms::none)
             {
                 return macos_errno::MACOS_EACCES;
             }
@@ -98,6 +109,7 @@ namespace sogen
     void sys_fork(const macos_syscall_context& c)
     {
         auto& emu = c.emu_ref;
+
         emu.after_syscall([&emu] {
             const auto child_id = emu.fork_process([](macos_emulator& child) {
                 const macos_syscall_context child_context{.emu_ref = child, .emu = child.emu()};
@@ -113,6 +125,7 @@ namespace sogen
     void sys_execve(const macos_syscall_context& c)
     {
         const auto path = read_guest_string(c.emu, get_macos_syscall_argument(c.emu, 0), MACOS_MAXPATHLEN);
+
         if (!path)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
@@ -128,8 +141,11 @@ namespace sogen
         std::vector<std::string> argv{};
         std::vector<std::string> envp{};
         size_t remaining_size = MACOS_ARG_MAX;
-        for (const auto& [array, strings] :
-             {std::pair{get_macos_syscall_argument(c.emu, 1), &argv}, std::pair{get_macos_syscall_argument(c.emu, 2), &envp}})
+
+        for (const auto& [array, strings] : {
+                 std::pair{get_macos_syscall_argument(c.emu, 1), &argv},
+                 std::pair{get_macos_syscall_argument(c.emu, 2), &envp},
+             })
         {
             if (const auto error = read_exec_strings(c.emu, array, remaining_size, *strings))
             {
@@ -139,14 +155,17 @@ namespace sogen
         }
 
         const auto host_path = c.emu_ref.file_system.translate(c.emu_ref.resolve_guest_path(*path));
+
         if (const auto error = check_executable_file(host_path))
         {
             c.emu_ref.log.log("execve(%s) -> %llu\n", path->c_str(), static_cast<unsigned long long>(error));
             write_macos_syscall_error(c, error);
+
             return;
         }
 
         std::vector<std::byte> image{};
+
         if (!utils::io::read_file(host_path, &image))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EIO);
@@ -160,6 +179,7 @@ namespace sogen
         }
 
         std::optional<macos_process_image> process_image{};
+
         try
         {
             process_image = c.emu_ref.prepare_process_image(std::move(image));
@@ -168,15 +188,19 @@ namespace sogen
         {
             c.emu_ref.log.log("execve(%s) -> %s\n", path->c_str(), error.what());
             write_macos_syscall_error(c, macos_errno::MACOS_EBADMACHO);
+
             return;
         }
 
         c.emu_ref.log.log("execve(%s)\n", path->c_str());
 
         auto& emu = c.emu_ref;
-        emu.after_syscall([&emu, process_image = std::move(*process_image), path = *path, argv = std::move(argv), envp = std::move(envp)] {
-            emu.exec_image(process_image, path, argv, envp);
-        });
+
+        emu.after_syscall([&emu,
+                           process_image = std::move(*process_image),
+                           path = *path,
+                           argv = std::move(argv),
+                           envp = std::move(envp)] { emu.exec_image(process_image, path, argv, envp); });
     }
 
     // Children have always terminated by the time their parent runs, so waiting never blocks.
@@ -189,6 +213,7 @@ namespace sogen
         const auto rusage_address = get_macos_syscall_argument(c.emu, 3);
 
         const auto child = c.emu_ref.children.find(selector, c.emu_ref.identity.process_group_id);
+
         if (!child)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_ECHILD);
@@ -196,8 +221,10 @@ namespace sogen
         }
 
         constexpr std::array<std::byte, rusage_size> rusage{};
-        if ((rusage_address != 0 && !c.emu.try_write_memory(rusage_address, rusage.data(), rusage.size())) ||
-            (status_address != 0 && !c.emu.try_write_memory(status_address, &child->wait_status, sizeof(child->wait_status))))
+
+        if ((rusage_address != 0 && !c.emu.try_write_memory(rusage_address, rusage.data(), rusage.size()))
+            || (status_address != 0
+                && !c.emu.try_write_memory(status_address, &child->wait_status, sizeof(child->wait_status))))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
             return;
@@ -222,6 +249,7 @@ namespace sogen
         constexpr std::array groups{GROUP_ID};
 
         const auto size = static_cast<uint32_t>(get_macos_syscall_argument(c.emu, 0));
+
         if (size == 0)
         {
             write_macos_syscall_success(c, groups.size());
@@ -261,6 +289,7 @@ namespace sogen
         }
 
         const auto& identity = c.emu_ref.identity;
+
         if (pid != 0 && pid != static_cast<int32_t>(identity.process_id))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_ESRCH);
@@ -315,6 +344,7 @@ namespace sogen
         const auto argument = get_macos_syscall_argument(c.emu, 2);
 
         uint64_t output_offset{};
+
         if (policy == "AMFI" && call == amfi_check_dyld_policy_self)
         {
             output_offset = sizeof(uint64_t);
@@ -325,16 +355,22 @@ namespace sogen
         }
         else
         {
-            c.emu_ref.log.error("Unhandled __mac_syscall(%s, 0x%llx)\n", policy ? policy->c_str() : "?",
-                                static_cast<unsigned long long>(call));
+            c.emu_ref.log.error(
+                "Unhandled __mac_syscall(%s, 0x%llx)\n",
+                policy ? policy->c_str() : "?",
+                static_cast<unsigned long long>(call)
+            );
+
             c.emu_ref.stop();
+
             return;
         }
 
         uint64_t output_pointer{};
         constexpr uint64_t output_value = 0;
-        if (!c.emu.try_read_memory(argument + output_offset, &output_pointer, sizeof(output_pointer)) ||
-            !c.emu.try_write_memory(output_pointer, &output_value, sizeof(output_value)))
+
+        if (!c.emu.try_read_memory(argument + output_offset, &output_pointer, sizeof(output_pointer))
+            || !c.emu.try_write_memory(output_pointer, &output_value, sizeof(output_value)))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
             return;
@@ -363,6 +399,7 @@ namespace sogen
         if (operation == csr_syscall_get_active_config)
         {
             constexpr uint32_t active_config = 0;
+
             if (size != sizeof(active_config) || !c.emu.try_write_memory(buffer, &active_config, sizeof(active_config)))
             {
                 write_macos_syscall_error(c, macos_errno::MACOS_EINVAL);
@@ -370,6 +407,7 @@ namespace sogen
             }
 
             write_macos_syscall_success(c, 0);
+
             return;
         }
 
@@ -382,8 +420,13 @@ namespace sogen
         const auto reason_code = get_macos_syscall_argument(c.emu, 1);
         const auto reason = read_guest_string(c.emu, get_macos_syscall_argument(c.emu, 4));
 
-        c.emu_ref.log.error("Process aborted (namespace %llu, code 0x%llx): %s\n", static_cast<unsigned long long>(reason_namespace),
-                            static_cast<unsigned long long>(reason_code), reason ? reason->c_str() : "?");
+        c.emu_ref.log.error(
+            "Process aborted (namespace %llu, code 0x%llx): %s\n",
+            static_cast<unsigned long long>(reason_namespace),
+            static_cast<unsigned long long>(reason_code),
+            reason ? reason->c_str() : "?"
+        );
+
         c.emu_ref.stop();
     }
 
@@ -443,6 +486,7 @@ namespace sogen
             }
 
             write_macos_syscall_success(c, sizeof(info));
+
             return;
         }
 
@@ -478,6 +522,7 @@ namespace sogen
             }
 
             write_macos_syscall_success(c, sizeof(info));
+
             return;
         }
 
@@ -488,8 +533,13 @@ namespace sogen
             return;
         }
 
-        c.emu_ref.log.error("Unhandled proc_info(call %llu, pid %lld, flavor %llu)\n", static_cast<unsigned long long>(call),
-                            static_cast<long long>(pid), static_cast<unsigned long long>(flavor));
+        c.emu_ref.log.error(
+            "Unhandled proc_info(call %llu, pid %lld, flavor %llu)\n",
+            static_cast<unsigned long long>(call),
+            static_cast<long long>(pid),
+            static_cast<unsigned long long>(flavor)
+        );
+
         c.emu_ref.stop();
     }
 
@@ -509,12 +559,16 @@ namespace sogen
         const auto registration_data = get_macos_syscall_argument(c.emu, 3);
         const auto registration_data_size = get_macos_syscall_argument(c.emu, 4);
 
-        if (registration_data != 0 && registration_data_size >= mutex_default_policy_offset + sizeof(mutex_default_policy))
+        if (registration_data != 0
+            && registration_data_size >= mutex_default_policy_offset + sizeof(mutex_default_policy))
         {
-            if (!c.emu.try_write_memory(registration_data + main_qos_offset, &main_thread_qos, sizeof(main_thread_qos)) ||
-                !c.emu.try_write_memory(registration_data + stack_addr_hint_offset, &thread_stack_hint, sizeof(thread_stack_hint)) ||
-                !c.emu.try_write_memory(registration_data + mutex_default_policy_offset, &mutex_default_policy,
-                                        sizeof(mutex_default_policy)))
+            if (!c.emu.try_write_memory(registration_data + main_qos_offset, &main_thread_qos, sizeof(main_thread_qos))
+                || !c.emu.try_write_memory(
+                    registration_data + stack_addr_hint_offset, &thread_stack_hint, sizeof(thread_stack_hint)
+                )
+                || !c.emu.try_write_memory(
+                    registration_data + mutex_default_policy_offset, &mutex_default_policy, sizeof(mutex_default_policy)
+                ))
             {
                 write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
                 return;
@@ -549,22 +603,31 @@ namespace sogen
             switch (operation)
             {
             case cs_ops_status:
-                if (size < sizeof(platform_binary_status) ||
-                    !c.emu.try_write_memory(buffer, &platform_binary_status, sizeof(platform_binary_status)))
+                if (size < sizeof(platform_binary_status)
+                    || !c.emu.try_write_memory(buffer, &platform_binary_status, sizeof(platform_binary_status)))
                 {
                     write_macos_syscall_error(c, macos_errno::MACOS_EINVAL);
                     return;
                 }
 
                 write_macos_syscall_success(c, 0);
+
                 return;
+
             case cs_ops_der_entitlements_blob:
                 write_macos_syscall_success(c, 0);
                 return;
+
             default:
-                c.emu_ref.log.error("Unhandled csops(pid %lld, op %llu, size %llu)\n", static_cast<long long>(pid),
-                                    static_cast<unsigned long long>(operation), static_cast<unsigned long long>(size));
+                c.emu_ref.log.error(
+                    "Unhandled csops(pid %lld, op %llu, size %llu)\n",
+                    static_cast<long long>(pid),
+                    static_cast<unsigned long long>(operation),
+                    static_cast<unsigned long long>(size)
+                );
+
                 c.emu_ref.stop();
+
                 return;
             }
         }
@@ -579,6 +642,7 @@ namespace sogen
     void sys_csops_audittoken(const macos_syscall_context& c)
     {
         std::array<uint32_t, 8> token{};
+
         if (!c.emu.try_read_memory(get_macos_syscall_argument(c.emu, 4), token.data(), sizeof(token)))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);
@@ -605,6 +669,7 @@ namespace sogen
 
         const auto buffer = get_macos_syscall_argument(c.emu, 0);
         const auto size = get_macos_syscall_argument(c.emu, 1);
+
         if (size > max_entropy_size)
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EINVAL);
@@ -612,6 +677,7 @@ namespace sogen
         }
 
         std::vector<std::byte> data(static_cast<size_t>(size));
+
         for (size_t offset = 0; offset < data.size(); offset += sizeof(uint64_t))
         {
             const auto value = c.emu_ref.next_entropy();
@@ -638,19 +704,23 @@ namespace sogen
 
         constexpr uint64_t posix_flag = 0x1000;
         constexpr uint64_t unlimited = 0x7FFFFFFFFFFFFFFF;
-        constexpr std::array<resource_limit, 9> limits{{
-            {.current = unlimited, .maximum = unlimited},
-            {.current = unlimited, .maximum = unlimited},
-            {.current = unlimited, .maximum = unlimited},
-            {.current = 8 * 1024 * 1024, .maximum = 65532 * 1024},
-            {.current = 0, .maximum = unlimited},
-            {.current = unlimited, .maximum = unlimited},
-            {.current = unlimited, .maximum = unlimited},
-            {.current = 2666, .maximum = 2666},
-            {.current = MACOS_DESCRIPTOR_LIMIT, .maximum = unlimited},
-        }};
+
+        constexpr std::array<resource_limit, 9> limits{
+            {
+                {.current = unlimited, .maximum = unlimited},
+                {.current = unlimited, .maximum = unlimited},
+                {.current = unlimited, .maximum = unlimited},
+                {.current = 8 * 1024 * 1024, .maximum = 65532 * 1024},
+                {.current = 0, .maximum = unlimited},
+                {.current = unlimited, .maximum = unlimited},
+                {.current = unlimited, .maximum = unlimited},
+                {.current = 2666, .maximum = 2666},
+                {.current = MACOS_DESCRIPTOR_LIMIT, .maximum = unlimited},
+            },
+        };
 
         const auto resource = get_macos_syscall_argument(c.emu, 0) & ~posix_flag;
+
         if (resource >= limits.size())
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EINVAL);
@@ -658,6 +728,7 @@ namespace sogen
         }
 
         const auto& limit = limits.at(static_cast<size_t>(resource));
+
         if (!c.emu.try_write_memory(get_macos_syscall_argument(c.emu, 1), &limit, sizeof(limit)))
         {
             write_macos_syscall_error(c, macos_errno::MACOS_EFAULT);

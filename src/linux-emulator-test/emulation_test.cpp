@@ -32,6 +32,7 @@ namespace sogen
 
             ASSERT_TRUE(result.exit_status.has_value());
             ASSERT_EQ(*result.exit_status, 0);
+
             // multitest calls uname() and verifies it returns "Linux"
             EXPECT_NE(result.captured_stdout.find("Linux"), std::string::npos);
         }
@@ -43,6 +44,7 @@ namespace sogen
 
             ASSERT_TRUE(result.exit_status.has_value());
             ASSERT_EQ(*result.exit_status, 0);
+
             // test_signal installs SIGSEGV handler, triggers fault, recovers
             EXPECT_NE(result.captured_stdout.find("Signal recovery OK"), std::string::npos);
         }
@@ -89,11 +91,15 @@ namespace sogen
         TEST(LinuxMuslStaticTest, ProcfsEmulation)
         {
             const auto root = get_linux_test_root();
-            auto result = run_linux_binary(root / "musl-tests" / "test_procfs",
-                                           {(root / "musl-tests" / "test_procfs").generic_string(), "arg1", "arg2"});
+
+            auto result = run_linux_binary(
+                root / "musl-tests" / "test_procfs",
+                {(root / "musl-tests" / "test_procfs").generic_string(), "arg1", "arg2"}
+            );
 
             ASSERT_TRUE(result.exit_status.has_value());
             ASSERT_EQ(*result.exit_status, 0);
+
             // test_procfs outputs "Results: 7/7 passed"
             EXPECT_NE(result.captured_stdout.find("7/7 passed"), std::string::npos);
         }
@@ -105,6 +111,7 @@ namespace sogen
 
             ASSERT_TRUE(result.exit_status.has_value());
             ASSERT_EQ(*result.exit_status, 0);
+
             // test_vdso outputs "Results: 7/7 passed"
             EXPECT_NE(result.captured_stdout.find("7/7 passed"), std::string::npos);
         }
@@ -114,8 +121,13 @@ namespace sogen
         TEST(LinuxDynamicLinkTest, HelloDynamic)
         {
             const auto root = get_linux_test_root();
-            auto result = run_linux_binary(root / "dyn-tests" / "hello_dyn", {(root / "dyn-tests" / "hello_dyn").generic_string()}, {},
-                                           root / "dynroot");
+
+            auto result = run_linux_binary(
+                root / "dyn-tests" / "hello_dyn",
+                {(root / "dyn-tests" / "hello_dyn").generic_string()},
+                {},
+                root / "dynroot"
+            );
 
             ASSERT_TRUE(result.exit_status.has_value());
             ASSERT_EQ(*result.exit_status, 0);
@@ -125,8 +137,13 @@ namespace sogen
         TEST(LinuxDynamicLinkTest, HelloPIE)
         {
             const auto root = get_linux_test_root();
-            auto result = run_linux_binary(root / "dyn-tests" / "hello_pie", {(root / "dyn-tests" / "hello_pie").generic_string()}, {},
-                                           root / "dynroot");
+
+            auto result = run_linux_binary(
+                root / "dyn-tests" / "hello_pie",
+                {(root / "dyn-tests" / "hello_pie").generic_string()},
+                {},
+                root / "dynroot"
+            );
 
             ASSERT_TRUE(result.exit_status.has_value());
             ASSERT_EQ(*result.exit_status, 0);
@@ -136,8 +153,13 @@ namespace sogen
         TEST(LinuxDynamicLinkTest, DynamicFeatures)
         {
             const auto root = get_linux_test_root();
-            auto result = run_linux_binary(root / "dyn-tests" / "test_dyn_features",
-                                           {(root / "dyn-tests" / "test_dyn_features").generic_string()}, {}, root / "dynroot");
+
+            auto result = run_linux_binary(
+                root / "dyn-tests" / "test_dyn_features",
+                {(root / "dyn-tests" / "test_dyn_features").generic_string()},
+                {},
+                root / "dynroot"
+            );
 
             ASSERT_TRUE(result.exit_status.has_value());
             ASSERT_EQ(*result.exit_status, 0);
@@ -154,11 +176,13 @@ namespace sogen
             auto emu_backend = create_x86_64_emulator();
             const auto binary = root / "musl-tests" / "hello_musl";
             linux_emulator linux_emu(std::move(emu_backend), {}, binary, {binary.generic_string()}, default_envp());
+
             linux_emu.log.disable_output(true);
 
             linux_emu.start(count);
 
             ASSERT_EQ(linux_emu.get_executed_instructions(), count);
+
             // Should not have terminated yet (hello_musl needs ~10K+ instructions)
             ASSERT_LINUX_NOT_TERMINATED(linux_emu);
         }

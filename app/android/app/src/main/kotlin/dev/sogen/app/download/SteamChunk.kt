@@ -30,15 +30,18 @@ object SteamChunk {
 
     fun decode(file: ByteArray, depotKey: ByteArray, size: Long): ByteArray {
         val data = decrypt(file, depotKey)
+
         val decoded = when {
             data.startsWith('V', 'S', 'Z', 'a') -> zstd(data, size)
             data.startsWith('V', 'Z', 'a') -> vzip(data, size)
             data.startsWith('P', 'K', '\u0003', '\u0004') -> zip(data, size)
             else -> throw damaged()
         }
+
         if (decoded.size.toLong() != size) {
             throw damaged()
         }
+
         return decoded
     }
 
@@ -46,8 +49,10 @@ object SteamChunk {
         if (key.size != 32 || file.size < 2 * BLOCK || file.size % BLOCK != 0) {
             throw damaged()
         }
+
         return try {
             val secret = SecretKeySpec(key, "AES")
+
             val iv = Cipher.getInstance("AES/ECB/NoPadding").apply { init(Cipher.DECRYPT_MODE, secret) }
                 .doFinal(file, 0, BLOCK)
             Cipher.getInstance("AES/CBC/PKCS5Padding").apply { init(Cipher.DECRYPT_MODE, secret, IvParameterSpec(iv)) }
@@ -61,15 +66,20 @@ object SteamChunk {
         if (data.size < VZSTD_HEADER + VZSTD_FOOTER || !data.endsWith('z', 's', 'v')) {
             throw damaged()
         }
+
         val footerSize = ByteBuffer.wrap(data, data.size - 11, 4).order(ByteOrder.LITTLE_ENDIAN).int
+
         if (footerSize.toLong() != size) {
             throw damaged()
         }
+
         val output = ByteArray(size.toInt())
         val written = Zstd.decompressByteArray(output, 0, output.size, data, VZSTD_HEADER, data.size - VZSTD_HEADER - VZSTD_FOOTER)
+
         if (Zstd.isError(written) || written != size) {
             throw damaged()
         }
+
         return output
     }
 
@@ -77,20 +87,26 @@ object SteamChunk {
         if (data.size < VZIP_HEADER + LZMA_PROPERTIES + VZIP_FOOTER || !data.endsWith('z', 'v')) {
             throw damaged()
         }
+
         val footerSize = ByteBuffer.wrap(data, data.size - 6, 4).order(ByteOrder.LITTLE_ENDIAN).int
+
         if (footerSize.toLong() != size) {
             throw damaged()
         }
+
         val properties = data[VZIP_HEADER]
         val dictionarySize = ByteBuffer.wrap(data, VZIP_HEADER + 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
+
         if (dictionarySize !in 1..MAX_LZMA_DICTIONARY) {
             throw damaged()
         }
+
         val compressed = ByteArrayInputStream(
             data,
             VZIP_HEADER + LZMA_PROPERTIES,
             data.size - VZIP_HEADER - LZMA_PROPERTIES - VZIP_FOOTER,
         )
+
         return try {
             LZMAInputStream(compressed, size, properties, dictionarySize).use { readExactly(it, size) }
         } catch (e: IOException) {
@@ -112,14 +128,18 @@ object SteamChunk {
         var length = 0
         while (length < output.size) {
             val read = stream.read(output, length, output.size - length)
+
             if (read < 0) {
                 throw damaged()
             }
+
             length += read
         }
+
         if (stream.read() >= 0) {
             throw damaged()
         }
+
         return output
     }
 

@@ -26,16 +26,18 @@ namespace sogen
 
     // The single virtual display advertises a list of common modes so callers (e.g. DXVK's mode enumeration, which
     // the game uses to validate available resolutions) see real entries.
-    inline constexpr std::array<display_mode, 8> display_modes = {{
-        {.width = 640, .height = 480},
-        {.width = 800, .height = 600},
-        {.width = 1024, .height = 768},
-        {.width = 1280, .height = 720},
-        {.width = 1280, .height = 1024},
-        {.width = 1600, .height = 900},
-        {.width = 1680, .height = 1050},
-        {.width = 1920, .height = 1080},
-    }};
+    inline constexpr std::array<display_mode, 8> display_modes = {
+        {
+            {.width = 640, .height = 480},
+            {.width = 800, .height = 600},
+            {.width = 1024, .height = 768},
+            {.width = 1280, .height = 720},
+            {.width = 1280, .height = 1024},
+            {.width = 1600, .height = 900},
+            {.width = 1680, .height = 1050},
+            {.width = 1920, .height = 1080},
+        },
+    };
 
     inline constexpr display_mode default_display_mode = display_modes.back();
 
@@ -48,6 +50,7 @@ namespace sogen
     inline std::optional<display_mode> parse_display_mode(const std::string_view text)
     {
         const auto separator = text.find('x');
+
         if (separator == std::string_view::npos)
         {
             return std::nullopt;
@@ -59,7 +62,9 @@ namespace sogen
         };
 
         display_mode mode{};
-        if (!parse_number(text.substr(0, separator), mode.width) || !parse_number(text.substr(separator + 1), mode.height))
+
+        if (!parse_number(text.substr(0, separator), mode.width)
+            || !parse_number(text.substr(separator + 1), mode.height))
         {
             return std::nullopt;
         }

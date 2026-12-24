@@ -34,6 +34,7 @@ namespace sogen::uefi
         state_file_writer& operator=(const state_file_writer&) = delete;
 
         void add(std::string_view name, std::span<const std::byte> data);
+
         // Only now is there a file of the name; what was written so far is taken away again without this.
         void finish();
 
@@ -62,8 +63,10 @@ namespace sogen::uefi
         }
 
         std::vector<std::byte> read(std::string_view name);
+
         // The target has the section's size and is zero.
         void read(std::string_view name, std::span<std::byte> target);
+
         // Throws, with the file's name and why no machine goes on from it.
         [[noreturn]] void fail(std::string_view reason) const;
 

@@ -23,6 +23,7 @@
 #define IMAGE_DIRECTORY_ENTRY_SECURITY        4 // Security Directory
 #define IMAGE_DIRECTORY_ENTRY_BASERELOC       5 // Base Relocation Table
 #define IMAGE_DIRECTORY_ENTRY_DEBUG           6 // Debug Directory
+
 //      IMAGE_DIRECTORY_ENTRY_COPYRIGHT       7   // (X86 usage)
 #define IMAGE_DIRECTORY_ENTRY_ARCHITECTURE    7  // Architecture Specific Data
 #define IMAGE_DIRECTORY_ENTRY_GLOBALPTR       8  // RVA of GP
@@ -73,38 +74,39 @@
 #define IMAGE_FILE_DLL                        0x2000
 
 #ifndef OS_WINDOWS
-#define IMAGE_FILE_MACHINE_UNKNOWN     0
-#define IMAGE_FILE_MACHINE_TARGET_HOST 0x0001 // Useful for indicating we want to interact with the host and not a WoW guest.
-#define IMAGE_FILE_MACHINE_I386        0x014c // Intel 386.
-#define IMAGE_FILE_MACHINE_R3000       0x0162 // MIPS little-endian, 0x160 big-endian
-#define IMAGE_FILE_MACHINE_R4000       0x0166 // MIPS little-endian
-#define IMAGE_FILE_MACHINE_R10000      0x0168 // MIPS little-endian
-#define IMAGE_FILE_MACHINE_WCEMIPSV2   0x0169 // MIPS little-endian WCE v2
-#define IMAGE_FILE_MACHINE_ALPHA       0x0184 // Alpha_AXP
-#define IMAGE_FILE_MACHINE_SH3         0x01a2 // SH3 little-endian
-#define IMAGE_FILE_MACHINE_SH3DSP      0x01a3
-#define IMAGE_FILE_MACHINE_SH3E        0x01a4 // SH3E little-endian
-#define IMAGE_FILE_MACHINE_SH4         0x01a6 // SH4 little-endian
-#define IMAGE_FILE_MACHINE_SH5         0x01a8 // SH5
-#define IMAGE_FILE_MACHINE_ARM         0x01c0 // ARM Little-Endian
-#define IMAGE_FILE_MACHINE_THUMB       0x01c2 // ARM Thumb/Thumb-2 Little-Endian
-#define IMAGE_FILE_MACHINE_ARMNT       0x01c4 // ARM Thumb-2 Little-Endian
-#define IMAGE_FILE_MACHINE_AM33        0x01d3
-#define IMAGE_FILE_MACHINE_POWERPC     0x01F0 // IBM PowerPC Little-Endian
-#define IMAGE_FILE_MACHINE_POWERPCFP   0x01f1
-#define IMAGE_FILE_MACHINE_IA64        0x0200 // Intel 64
-#define IMAGE_FILE_MACHINE_MIPS16      0x0266 // MIPS
-#define IMAGE_FILE_MACHINE_ALPHA64     0x0284 // ALPHA64
-#define IMAGE_FILE_MACHINE_MIPSFPU     0x0366 // MIPS
-#define IMAGE_FILE_MACHINE_MIPSFPU16   0x0466 // MIPS
-#define IMAGE_FILE_MACHINE_AXP64       IMAGE_FILE_MACHINE_ALPHA64
-#define IMAGE_FILE_MACHINE_TRICORE     0x0520 // Infineon
-#define IMAGE_FILE_MACHINE_CEF         0x0CEF
-#define IMAGE_FILE_MACHINE_EBC         0x0EBC // EFI Byte Code
-#define IMAGE_FILE_MACHINE_AMD64       0x8664 // AMD64 (K8)
-#define IMAGE_FILE_MACHINE_M32R        0x9041 // M32R little-endian
-#define IMAGE_FILE_MACHINE_ARM64       0xAA64 // ARM64 Little-Endian
-#define IMAGE_FILE_MACHINE_CEE         0xC0EE
+#define IMAGE_FILE_MACHINE_UNKNOWN 0
+#define IMAGE_FILE_MACHINE_TARGET_HOST \
+    0x0001 // Useful for indicating we want to interact with the host and not a WoW guest.
+#define IMAGE_FILE_MACHINE_I386      0x014c // Intel 386.
+#define IMAGE_FILE_MACHINE_R3000     0x0162 // MIPS little-endian, 0x160 big-endian
+#define IMAGE_FILE_MACHINE_R4000     0x0166 // MIPS little-endian
+#define IMAGE_FILE_MACHINE_R10000    0x0168 // MIPS little-endian
+#define IMAGE_FILE_MACHINE_WCEMIPSV2 0x0169 // MIPS little-endian WCE v2
+#define IMAGE_FILE_MACHINE_ALPHA     0x0184 // Alpha_AXP
+#define IMAGE_FILE_MACHINE_SH3       0x01a2 // SH3 little-endian
+#define IMAGE_FILE_MACHINE_SH3DSP    0x01a3
+#define IMAGE_FILE_MACHINE_SH3E      0x01a4 // SH3E little-endian
+#define IMAGE_FILE_MACHINE_SH4       0x01a6 // SH4 little-endian
+#define IMAGE_FILE_MACHINE_SH5       0x01a8 // SH5
+#define IMAGE_FILE_MACHINE_ARM       0x01c0 // ARM Little-Endian
+#define IMAGE_FILE_MACHINE_THUMB     0x01c2 // ARM Thumb/Thumb-2 Little-Endian
+#define IMAGE_FILE_MACHINE_ARMNT     0x01c4 // ARM Thumb-2 Little-Endian
+#define IMAGE_FILE_MACHINE_AM33      0x01d3
+#define IMAGE_FILE_MACHINE_POWERPC   0x01F0 // IBM PowerPC Little-Endian
+#define IMAGE_FILE_MACHINE_POWERPCFP 0x01f1
+#define IMAGE_FILE_MACHINE_IA64      0x0200 // Intel 64
+#define IMAGE_FILE_MACHINE_MIPS16    0x0266 // MIPS
+#define IMAGE_FILE_MACHINE_ALPHA64   0x0284 // ALPHA64
+#define IMAGE_FILE_MACHINE_MIPSFPU   0x0366 // MIPS
+#define IMAGE_FILE_MACHINE_MIPSFPU16 0x0466 // MIPS
+#define IMAGE_FILE_MACHINE_AXP64     IMAGE_FILE_MACHINE_ALPHA64
+#define IMAGE_FILE_MACHINE_TRICORE   0x0520 // Infineon
+#define IMAGE_FILE_MACHINE_CEF       0x0CEF
+#define IMAGE_FILE_MACHINE_EBC       0x0EBC // EFI Byte Code
+#define IMAGE_FILE_MACHINE_AMD64     0x8664 // AMD64 (K8)
+#define IMAGE_FILE_MACHINE_M32R      0x9041 // M32R little-endian
+#define IMAGE_FILE_MACHINE_ARM64     0xAA64 // ARM64 Little-Endian
+#define IMAGE_FILE_MACHINE_CEE       0xC0EE
 #endif
 
 #ifndef OS_WINDOWS
@@ -186,9 +188,11 @@ namespace sogen
         uint16_t Magic;
         uint8_t MajorLinkerVersion;
         uint8_t MinorLinkerVersion;
+
         uint32_t SizeOfCode;
         uint32_t SizeOfInitializedData;
         uint32_t SizeOfUninitializedData;
+
         uint32_t AddressOfEntryPoint;
         uint32_t BaseOfCode;
     };
@@ -216,10 +220,12 @@ namespace sogen
         uint32_t CheckSum;
         uint16_t Subsystem;
         uint16_t DllCharacteristics;
+
         T SizeOfStackReserve;
         T SizeOfStackCommit;
         T SizeOfHeapReserve;
         T SizeOfHeapCommit;
+
         uint32_t LoaderFlags;
         uint32_t NumberOfRvaAndSizes;
         PEDirectory_t2 DataDirectory[PEOptionalHeaderBasePart1_t<T>::k_NumberOfDataDirectors];
@@ -356,9 +362,11 @@ namespace sogen
 
         std::uint32_t VirtualAddress;
         std::uint32_t SizeOfRawData;
+
         std::uint32_t PointerToRawData;
         std::uint32_t PointerToRelocations;
         std::uint32_t PointerToLinenumbers;
+
         std::uint16_t NumberOfRelocations;
         std::uint16_t NumberOfLinenumbers;
         std::uint32_t Characteristics;
@@ -374,6 +382,7 @@ namespace sogen
         DWORD Base;
         DWORD NumberOfFunctions;
         DWORD NumberOfNames;
+
         DWORD AddressOfFunctions;
         DWORD AddressOfNames;
         DWORD AddressOfNameOrdinals;
@@ -383,6 +392,7 @@ namespace sogen
     {
         DWORD VirtualAddress;
         DWORD SizeOfBlock;
+
         // WORD TypeOffset[1];
     } IMAGE_BASE_RELOCATION, *PIMAGE_BASE_RELOCATION;
 
@@ -405,6 +415,7 @@ namespace sogen
         //{
         //     DWORD Characteristics;    // 0 for terminating null import descriptor
         DWORD OriginalFirstThunk; // RVA to original unbound IAT (PIMAGE_THUNK_DATA)
+
         //} DUMMYUNIONNAME;
         DWORD TimeDateStamp; // 0 if not bound,
                              // -1 if bound, and real date\time stamp
@@ -448,6 +459,7 @@ namespace sogen
     struct thunk_data_traits<std::uint32_t>
     {
         using type = IMAGE_THUNK_DATA32;
+
         static constexpr DWORD ordinal_flag = IMAGE_ORDINAL_FLAG32;
 
         static constexpr WORD ordinal_mask(DWORD ordinal)
@@ -465,6 +477,7 @@ namespace sogen
     struct thunk_data_traits<std::uint64_t>
     {
         using type = IMAGE_THUNK_DATA64;
+
         static constexpr ULONGLONG ordinal_flag = IMAGE_ORDINAL_FLAG64;
 
         static constexpr WORD ordinal_mask(ULONGLONG ordinal)
@@ -549,15 +562,19 @@ namespace sogen
         {
             uint64_t entry_point_rva{};
             uint64_t image_base{};
+
             uint64_t size_of_stack_reserve{};
             uint64_t size_of_stack_commit{};
             uint32_t size_of_code{};
+
             uint32_t loader_flags{};
             uint32_t checksum{};
             uint16_t machine{};
+
             uint16_t subsystem{};
             uint16_t subsystem_major_version{};
             uint16_t subsystem_minor_version{};
+
             uint16_t image_characteristics{};
             uint16_t dll_characteristics{};
             bool has_code{false};
@@ -580,13 +597,16 @@ namespace sogen
         inline uint64_t get_first_section_offset(const PENTHeaders_t<T>& nt_headers, const uint64_t nt_headers_offset)
         {
             const auto* nt_headers_addr = reinterpret_cast<const uint8_t*>(&nt_headers);
-            const size_t optional_header_offset =
-                reinterpret_cast<uintptr_t>(&(nt_headers.OptionalHeader)) - reinterpret_cast<uintptr_t>(&nt_headers);
+
+            const size_t optional_header_offset = reinterpret_cast<uintptr_t>(&(nt_headers.OptionalHeader))
+                - reinterpret_cast<uintptr_t>(&nt_headers);
+
             const size_t optional_header_size = nt_headers.FileHeader.SizeOfOptionalHeader;
             const auto* first_section_addr = nt_headers_addr + optional_header_offset + optional_header_size;
 
             const auto first_section_absolute = reinterpret_cast<uint64_t>(first_section_addr);
             const auto absolute_base = reinterpret_cast<uint64_t>(&nt_headers);
+
             return nt_headers_offset + (first_section_absolute - absolute_base);
         }
 
@@ -597,12 +617,17 @@ namespace sogen
         }
 
         template <typename T>
-        IMAGE_SECTION_HEADER get_section_header_by_rva(const sogen::utils::safe_buffer_accessor<const std::byte>& buffer,
-                                                       const PENTHeaders_t<T>& nt_headers, uint64_t nt_headers_offset, uint64_t rva)
+        IMAGE_SECTION_HEADER get_section_header_by_rva(
+            const sogen::utils::safe_buffer_accessor<const std::byte>& buffer,
+            const PENTHeaders_t<T>& nt_headers,
+            uint64_t nt_headers_offset,
+            uint64_t rva
+        )
         {
             IMAGE_SECTION_HEADER section_header = {};
 
             auto next_section_offset = winpe::get_first_section_offset(nt_headers, nt_headers_offset);
+
             for (size_t i = 0; i < nt_headers.FileHeader.NumberOfSections; i++)
             {
                 const auto section = buffer.as<IMAGE_SECTION_HEADER>(static_cast<size_t>(next_section_offset)).get();
@@ -624,6 +649,7 @@ namespace sogen
         inline std::variant<pe_format, std::error_code> get_pe_format(const std::filesystem::path& file)
         {
             std::ifstream f(file, std::ios::binary);
+
             if (!f)
             {
                 return std::make_error_code(std::errc::no_such_file_or_directory);
@@ -631,14 +657,17 @@ namespace sogen
 
             PEDosHeader_t dos{};
             f.read(reinterpret_cast<char*>(&dos), sizeof(dos));
+
             if (!f || dos.e_magic != PEDosHeader_t::k_Magic)
             {
                 return std::make_error_code(std::errc::executable_format_error);
             }
 
             f.seekg(dos.e_lfanew, std::ios::beg);
+
             uint32_t nt_signature = 0;
             f.read(reinterpret_cast<char*>(&nt_signature), sizeof(nt_signature));
+
             if (!f || nt_signature != PENTHeaders_t<std::uint32_t>::k_Signature)
             {
                 return std::make_error_code(std::errc::executable_format_error);
@@ -646,6 +675,7 @@ namespace sogen
 
             PEFileHeader_t file_header{};
             f.read(reinterpret_cast<char*>(&file_header), sizeof(file_header));
+
             if (!f)
             {
                 return std::make_error_code(std::errc::executable_format_error);
@@ -653,6 +683,7 @@ namespace sogen
 
             uint16_t magic = 0;
             f.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+
             if (!f)
             {
                 return std::make_error_code(std::errc::executable_format_error);
@@ -662,6 +693,7 @@ namespace sogen
             {
                 return pe_format{.architecture = pe_arch::pe32, .machine = file_header.Machine};
             }
+
             if (magic == PEOptionalHeader_t<std::uint64_t>::k_Magic)
             {
                 return pe_format{.architecture = pe_arch::pe64, .machine = file_header.Machine};
@@ -671,20 +703,25 @@ namespace sogen
         }
 
         template <typename MemoryReader>
-        inline std::variant<pe_format, std::error_code> get_pe_format(MemoryReader&& read_memory, uint64_t base_address,
-                                                                      uint64_t image_size)
+        inline std::variant<pe_format, std::error_code> get_pe_format(
+            MemoryReader&& read_memory,
+            uint64_t base_address,
+            uint64_t image_size
+        )
         {
             auto read = [&](const uint64_t offset, void* destination, const size_t size) -> bool {
                 if (offset > image_size || static_cast<uint64_t>(size) > image_size - offset)
                 {
                     return false;
                 }
+
                 if (offset > std::numeric_limits<uint64_t>::max() - base_address)
                 {
                     return false;
                 }
 
                 const auto address = base_address + offset;
+
                 if (size != 0 && static_cast<uint64_t>(size - 1) > std::numeric_limits<uint64_t>::max() - address)
                 {
                     return false;
@@ -694,6 +731,7 @@ namespace sogen
             };
 
             PEDosHeader_t dos{};
+
             if (!read(0, &dos, sizeof(dos)) || dos.e_magic != PEDosHeader_t::k_Magic)
             {
                 return std::make_error_code(std::errc::executable_format_error);
@@ -701,13 +739,16 @@ namespace sogen
 
             const auto nt_off = static_cast<uint64_t>(dos.e_lfanew);
             uint32_t nt_signature = 0;
-            if (!read(nt_off, &nt_signature, sizeof(nt_signature)) || nt_signature != PENTHeaders_t<std::uint32_t>::k_Signature)
+
+            if (!read(nt_off, &nt_signature, sizeof(nt_signature))
+                || nt_signature != PENTHeaders_t<std::uint32_t>::k_Signature)
             {
                 return std::make_error_code(std::errc::executable_format_error);
             }
 
             PEFileHeader_t file_header{};
             const uint64_t fh_off = nt_off + sizeof(nt_signature);
+
             if (!read(fh_off, &file_header, sizeof(file_header)))
             {
                 return std::make_error_code(std::errc::executable_format_error);
@@ -715,6 +756,7 @@ namespace sogen
 
             uint16_t magic = 0;
             const uint64_t opt_magic_off = fh_off + sizeof(file_header);
+
             if (!read(opt_magic_off, &magic, sizeof(magic)))
             {
                 return std::make_error_code(std::errc::executable_format_error);
@@ -724,6 +766,7 @@ namespace sogen
             {
                 return pe_format{.architecture = pe_arch::pe32, .machine = file_header.Machine};
             }
+
             if (magic == PEOptionalHeader_t<std::uint64_t>::k_Magic)
             {
                 return pe_format{.architecture = pe_arch::pe64, .machine = file_header.Machine};
@@ -735,21 +778,29 @@ namespace sogen
         inline std::variant<pe_arch, std::error_code> get_pe_arch(const std::filesystem::path& file)
         {
             const auto result = get_pe_format(file);
+
             if (const auto* format = std::get_if<pe_format>(&result))
             {
                 return format->architecture;
             }
+
             return std::get<std::error_code>(result);
         }
 
         template <typename MemoryReader>
-        inline std::variant<pe_arch, std::error_code> get_pe_arch(MemoryReader&& read_memory, uint64_t base_address, uint64_t image_size)
+        inline std::variant<pe_arch, std::error_code> get_pe_arch(
+            MemoryReader&& read_memory,
+            uint64_t base_address,
+            uint64_t image_size
+        )
         {
             const auto result = get_pe_format(std::forward<MemoryReader>(read_memory), base_address, image_size);
+
             if (const auto* format = std::get_if<pe_format>(&result))
             {
                 return format->architecture;
             }
+
             return std::get<std::error_code>(result);
         }
 
@@ -762,6 +813,7 @@ namespace sogen
             }
 
             const auto* dos_header = reinterpret_cast<const PEDosHeader_t*>(file_data.data());
+
             if (dos_header->e_magic != PEDosHeader_t::k_Magic)
             {
                 return false;
@@ -772,13 +824,15 @@ namespace sogen
                 return false;
             }
 
-            const auto* magic_ptr =
-                reinterpret_cast<const uint16_t*>(file_data.data() + dos_header->e_lfanew + sizeof(uint32_t) + sizeof(PEFileHeader_t));
+            const auto* magic_ptr = reinterpret_cast<const uint16_t*>(
+                file_data.data() + dos_header->e_lfanew + sizeof(uint32_t) + sizeof(PEFileHeader_t)
+            );
+
             const uint16_t magic = *magic_ptr;
 
             constexpr uint16_t expected_magic = (sizeof(T) == sizeof(uint32_t))
-                                                    ? static_cast<uint16_t>(PEOptionalHeader_t<std::uint32_t>::k_Magic)
-                                                    : static_cast<uint16_t>(PEOptionalHeader_t<std::uint64_t>::k_Magic);
+                ? static_cast<uint16_t>(PEOptionalHeader_t<std::uint32_t>::k_Magic)
+                : static_cast<uint16_t>(PEOptionalHeader_t<std::uint64_t>::k_Magic);
 
             if (magic != expected_magic)
             {
@@ -791,6 +845,7 @@ namespace sogen
             }
 
             const auto* nt_headers = reinterpret_cast<const PENTHeaders_t<T>*>(file_data.data() + dos_header->e_lfanew);
+
             if (nt_headers->Signature != PENTHeaders_t<T>::k_Signature)
             {
                 return false;
@@ -816,11 +871,15 @@ namespace sogen
 
             info.has_code = (optional_header.SizeOfCode > 0) || (optional_header.AddressOfEntryPoint != 0);
 
-            const auto sections_offset =
-                dos_header->e_lfanew + sizeof(uint32_t) + sizeof(PEFileHeader_t) + file_header.SizeOfOptionalHeader;
+            const auto sections_offset = dos_header->e_lfanew + sizeof(uint32_t) + sizeof(PEFileHeader_t)
+                + file_header.SizeOfOptionalHeader;
+
             if (file_data.size() >= sections_offset + sizeof(IMAGE_SECTION_HEADER) * file_header.NumberOfSections)
             {
-                const auto* sections = reinterpret_cast<const IMAGE_SECTION_HEADER*>(file_data.data() + sections_offset);
+                const auto* sections = reinterpret_cast<const IMAGE_SECTION_HEADER*>(
+                    file_data.data() + sections_offset
+                );
+
                 for (uint16_t i = 0; i < file_header.NumberOfSections; ++i)
                 {
                     if (sections[i].Characteristics & IMAGE_SCN_CNT_CODE)

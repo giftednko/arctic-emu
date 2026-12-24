@@ -53,7 +53,11 @@ namespace sogen::utils
       public:
         struct implementation;
 
-        static std::pair<std::shared_ptr<host_pipe>, std::shared_ptr<host_pipe>> create_pair(bool message_type, uint32_t quota);
+        static std::pair<std::shared_ptr<host_pipe>, std::shared_ptr<host_pipe>> create_pair(
+            bool message_type,
+            uint32_t quota
+        );
+
         static std::shared_ptr<host_pipe> connect(uint16_t port, const std::string& token);
         explicit host_pipe(std::shared_ptr<implementation> implementation);
         ~host_pipe();
@@ -72,6 +76,7 @@ namespace sogen::utils
 
       private:
         friend class host_pipe_operation;
+
         std::shared_ptr<implementation> implementation_;
     };
 
@@ -83,7 +88,9 @@ namespace sogen::utils
         explicit host_pipe_transfer(std::shared_ptr<host_pipe::implementation> endpoint);
         ~host_pipe_transfer();
         host_pipe_transfer(host_pipe_transfer&&) noexcept;
+
         host_pipe_transfer& operator=(host_pipe_transfer&&) noexcept;
+
         host_pipe_transfer(const host_pipe_transfer&) = delete;
         host_pipe_transfer& operator=(const host_pipe_transfer&) = delete;
 

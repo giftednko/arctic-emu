@@ -12,6 +12,7 @@ export class PauseRequest implements flatbuffers.IUnpackableObject<PauseRequestT
   __init(i:number, bb:flatbuffers.ByteBuffer):PauseRequest {
   this.bb_pos = i;
   this.bb = bb;
+
   return this;
 }
 

@@ -22,19 +22,27 @@ namespace
     const std::byte* find_system_default_activation_context(size_t& size)
     {
         const auto* const peb = reinterpret_cast<const std::byte*>(NtCurrentTeb()->ProcessEnvironmentBlock);
-        const auto* const data = *reinterpret_cast<const std::byte* const*>(peb + system_default_activation_context_offset);
+
+        const auto* const data = *reinterpret_cast<const std::byte* const*>(
+            peb + system_default_activation_context_offset
+        );
+
         if (!data)
         {
             return nullptr;
         }
 
         MEMORY_BASIC_INFORMATION region{};
+
         if (!VirtualQuery(data, &region, sizeof(region)) || region.State != MEM_COMMIT)
         {
             return nullptr;
         }
 
-        const auto readable = static_cast<size_t>(static_cast<const std::byte*>(region.BaseAddress) + region.RegionSize - data);
+        const auto readable = static_cast<size_t>(
+            static_cast<const std::byte*>(region.BaseAddress) + region.RegionSize - data
+        );
+
         if (readable < activation_context_header_size)
         {
             return nullptr;
@@ -42,14 +50,17 @@ namespace
 
         uint32_t magic{};
         uint32_t total_size{};
+
         std::memcpy(&magic, data, sizeof(magic));
         std::memcpy(&total_size, data + total_size_offset, sizeof(total_size));
+
         if (magic != activation_context_magic || total_size < activation_context_header_size || total_size > readable)
         {
             return nullptr;
         }
 
         size = total_size;
+
         return data;
     }
 }
@@ -70,6 +81,7 @@ int main(const int argc, const char* const* const argv)
 
     size_t size{};
     const auto* const data = find_system_default_activation_context(size);
+
     if (!data)
     {
         std::cerr << "This process has no system default activation context\n";
@@ -79,6 +91,7 @@ int main(const int argc, const char* const* const argv)
     std::ofstream output(argv[2], std::ios::binary | std::ios::trunc);
     output.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
     output.close();
+
     if (!output)
     {
         std::cerr << "Failed to write " << argv[2] << '\n';

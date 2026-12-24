@@ -6,7 +6,8 @@
 
 namespace sogen::uefi
 {
-    // A character of the console: EFI_NARROW_GLYPH's 8 by 19 pixels, the leftmost one in the highest bit (UEFI 2.10, 33.3.1).
+    // A character of the console: EFI_NARROW_GLYPH's 8 by 19 pixels, the leftmost one in the highest bit
+    // (UEFI 2.10, 33.3.1).
     struct glyph
     {
         static constexpr uint32_t width = 8;

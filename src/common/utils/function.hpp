@@ -79,8 +79,10 @@ namespace sogen
 
             void remove(callback_id_type id)
             {
-                callbacks.erase(std::remove_if(callbacks.begin(), callbacks.end(), [id](auto& pair) { return pair.first == id; }),
-                                callbacks.end());
+                callbacks.erase(
+                    std::remove_if(callbacks.begin(), callbacks.end(), [id](auto& pair) { return pair.first == id; }),
+                    callbacks.end()
+                );
             }
 
             void operator()(Args... args) const
@@ -98,6 +100,7 @@ namespace sogen
 
           private:
             std::vector<std::pair<callback_id_type, function_type>> callbacks;
+
             callback_id_type next_id = 1;
         };
     }

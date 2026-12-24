@@ -30,6 +30,7 @@ namespace sogen::test
             for (size_t i = 0; i < size; ++i)
             {
                 const auto page = this->pages_.find(page_base(address + i));
+
                 if (page == this->pages_.end())
                 {
                     return false;
@@ -56,6 +57,7 @@ namespace sogen::test
             for (size_t i = 0; i < size; ++i)
             {
                 const auto page = this->pages_.find(page_base(address + i));
+
                 if (page == this->pages_.end())
                 {
                     return false;

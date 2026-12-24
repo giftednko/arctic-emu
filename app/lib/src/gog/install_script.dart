@@ -18,6 +18,7 @@ sealed class ScriptAction {
     final action = install['action'];
     final arguments = install['arguments'];
     final unsupported = InstallScript._unsupportedStep(action);
+
     if (arguments is! Map<String, Object?>) {
       throw unsupported;
     }
@@ -28,15 +29,18 @@ sealed class ScriptAction {
       case 'supportData'
           when (arguments['type'] == 'folder' || arguments['type'] == 'file') && _isSupportAppCopy(arguments):
         return null;
+
       case 'supportData' when arguments['type'] == 'folder' && !arguments.containsKey('source'):
         return CreateFolder(_gamePath(arguments['target'], unsupported));
       case 'setIni':
         final section = arguments['section'];
         final key = arguments['keyName'];
         final value = arguments['keyValue'];
+
         if (section is! String || key is! String || value is! String || arguments['keyType'] != 'string') {
           throw unsupported;
         }
+
         return SetIni(
           file: _gamePath(arguments['filename'], unsupported),
           section: section,
@@ -44,6 +48,7 @@ sealed class ScriptAction {
           value: value.replaceAll('{app}', guestGameDirectory),
           utf8: arguments['utf8'] == true,
         );
+
       default:
         throw unsupported;
     }
@@ -70,7 +75,9 @@ sealed class ScriptAction {
     if (path is! String || !path.startsWith('{app}')) {
       throw unsupported;
     }
+
     final relative = path.substring('{app}'.length).replaceFirst(RegExp(r'^[\\/]'), '');
+
     try {
       return DepotPath.parse(relative);
     } on GogException {
@@ -121,9 +128,11 @@ class SetIni extends ScriptAction {
   @override
   void applyTo(Directory game) {
     final target = File(p.joinAll([game.path, ...file.segments]));
+
     if (target.existsSync() && target.lengthSync() > _maxIniBytes) {
       throw const GogException('This game has a settings file too large for Sogen to change.');
     }
+
     final encoding = utf8 ? const Utf8Codec() : const Latin1Codec(allowInvalid: true);
     final text = target.existsSync() ? encoding.decode(target.readAsBytesSync()) : '';
     target.parent.createSync(recursive: true);
@@ -146,6 +155,7 @@ class SetIni extends ScriptAction {
 String setIniValue(String text, String section, String key, String value) {
   final newline = text.contains('\r\n') ? '\r\n' : '\n';
   final lines = text.isEmpty ? <String>[] : text.split(RegExp(r'\r?\n'));
+
   if (lines.isNotEmpty && lines.last.isEmpty) {
     lines.removeLast();
   }
@@ -153,23 +163,29 @@ String setIniValue(String text, String section, String key, String value) {
   final entry = '$key=$value';
   var inSection = false;
   var sectionEnd = -1;
+
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i].trim();
+
     if (line.startsWith('[') && line.endsWith(']')) {
       if (inSection) {
         break;
       }
+
       inSection = line.substring(1, line.length - 1).trim().toLowerCase() == section.toLowerCase();
       sectionEnd = inSection ? i + 1 : sectionEnd;
+
       continue;
     }
 
     if (inSection) {
       final separator = line.indexOf('=');
+
       if (separator > 0 && line.substring(0, separator).trim().toLowerCase() == key.toLowerCase()) {
         lines[i] = entry;
         return lines.join(newline) + newline;
       }
+
       if (line.isNotEmpty) {
         sectionEnd = i + 1;
       }
@@ -181,6 +197,7 @@ String setIniValue(String text, String section, String key, String value) {
   } else {
     lines.insert(sectionEnd, entry);
   }
+
   return lines.join(newline) + newline;
 }
 
@@ -190,6 +207,7 @@ class InstallScript {
 
   factory InstallScript.parse(List<int> script, String language) {
     final Object? json;
+
     try {
       json = jsonDecode(utf8.decode(script));
     } on FormatException {
@@ -197,6 +215,7 @@ class InstallScript {
     }
 
     final actions = json is Map<String, Object?> ? json['actions'] : null;
+
     if (actions is! List<Object?> || actions.length > _maxActions) {
       throw _unsupported;
     }

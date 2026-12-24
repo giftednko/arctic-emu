@@ -29,11 +29,12 @@ namespace sogen::android
 
         uint64_t pack_point(const int32_t x, const int32_t y)
         {
-            return (static_cast<uint64_t>(static_cast<uint32_t>(y) & 0xFFFFu) << 16) | (static_cast<uint32_t>(x) & 0xFFFFu);
+            return (static_cast<uint64_t>(static_cast<uint32_t>(y) & 0xFFFFu) << 16)
+                | (static_cast<uint32_t>(x) & 0xFFFFu);
         }
 
-        // SetParent promotes a WS_CHILD window under the desktop to a popup of the window that opened it, such as a combo
-        // box's list. The host cannot show such a window, so it is neither handed to the host nor activated.
+        // SetParent promotes a WS_CHILD window under the desktop to a popup of the window that opened it, such as a
+        // combo box's list. The host cannot show such a window, so it is neither handed to the host nor activated.
         bool is_host_window(const ui_window_desc& desc)
         {
             return desc.top_level && ((desc.style & WS_CHILD) == 0 || (desc.style & WS_POPUP) != 0);
@@ -47,12 +48,16 @@ namespace sogen::android
 
         int32_t client_width(const ui_window_desc& desc)
         {
-            return std::max<int32_t>(1, (desc.rect.right - desc.rect.left) - desc.client_insets.left - desc.client_insets.right);
+            return std::max<int32_t>(
+                1, (desc.rect.right - desc.rect.left) - desc.client_insets.left - desc.client_insets.right
+            );
         }
 
         int32_t client_height(const ui_window_desc& desc)
         {
-            return std::max<int32_t>(1, (desc.rect.bottom - desc.rect.top) - desc.client_insets.top - desc.client_insets.bottom);
+            return std::max<int32_t>(
+                1, (desc.rect.bottom - desc.rect.top) - desc.client_insets.top - desc.client_insets.bottom
+            );
         }
 
         uint16_t button_mask(const mouse_button button)
@@ -85,22 +90,27 @@ namespace sogen::android
         {
             uint64_t value = 1;
             value |= static_cast<uint64_t>(key.scan_code) << 16;
+
             if (key.extended)
             {
                 value |= 1ull << 24;
             }
+
             if (alt_context)
             {
                 value |= 1ull << 29;
             }
+
             if (was_down)
             {
                 value |= 1ull << 30;
             }
+
             if (key_up)
             {
                 value |= 1ull << 31;
             }
+
             return value;
         }
 
@@ -123,12 +133,19 @@ namespace sogen::android
 
         std::pair<int32_t, int32_t> popup_offset(const ui_window_desc& popup, const ui_window_desc& owner)
         {
-            return {(popup.rect.left + popup.client_insets.left) - (owner.rect.left + owner.client_insets.left),
-                    (popup.rect.top + popup.client_insets.top) - (owner.rect.top + owner.client_insets.top)};
+            return {
+                (popup.rect.left + popup.client_insets.left) - (owner.rect.left + owner.client_insets.left),
+                (popup.rect.top + popup.client_insets.top) - (owner.rect.top + owner.client_insets.top),
+            };
         }
 
-        void draw_popup(std::vector<uint8_t>& pixels, const ui_surface_desc& frame, const std::vector<uint8_t>& popup_pixels,
-                        const ui_surface_desc& popup, const std::pair<int32_t, int32_t> offset)
+        void draw_popup(
+            std::vector<uint8_t>& pixels,
+            const ui_surface_desc& frame,
+            const std::vector<uint8_t>& popup_pixels,
+            const ui_surface_desc& popup,
+            const std::pair<int32_t, int32_t> offset
+        )
         {
             const auto [offset_x, offset_y] = offset;
             const auto first_x = std::max(0, -offset_x);
@@ -140,11 +157,15 @@ namespace sogen::android
             for (int32_t y = first_y; y < last_y; ++y)
             {
                 const auto* source = popup_pixels.data() + (static_cast<size_t>(y) * static_cast<size_t>(popup.stride));
-                auto* destination = pixels.data() + (static_cast<size_t>(y + offset_y) * static_cast<size_t>(frame.stride));
+
+                auto* destination = pixels.data()
+                    + (static_cast<size_t>(y + offset_y) * static_cast<size_t>(frame.stride));
+
                 for (int32_t x = first_x; x < last_x; ++x)
                 {
                     const auto* pixel = source + (static_cast<size_t>(x) * 4);
                     auto* target = destination + (static_cast<size_t>(x + offset_x) * 4);
+
                     target[0] = swap ? pixel[2] : pixel[0];
                     target[1] = pixel[1];
                     target[2] = swap ? pixel[0] : pixel[2];
@@ -175,6 +196,7 @@ namespace sogen::android
                     target[0] = swap ? pixel[2] : pixel[0];
                     target[1] = pixel[1];
                     target[2] = swap ? pixel[0] : pixel[2];
+
                     // GDI leaves the alpha channel undefined; the texture is composited, so force it opaque.
                     target[3] = 0xFF;
                 }
@@ -183,9 +205,13 @@ namespace sogen::android
 
         void draw_frame(ANativeWindow* target, const ui_surface_desc& frame)
         {
-            if (ANativeWindow_setBuffersGeometry(target, frame.width, frame.height, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) == 0)
+            if (ANativeWindow_setBuffersGeometry(
+                    target, frame.width, frame.height, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
+                )
+                == 0)
             {
                 ANativeWindow_Buffer buffer{};
+
                 if (ANativeWindow_lock(target, &buffer, nullptr) == 0)
                 {
                     copy_surface(buffer, frame);
@@ -203,15 +229,30 @@ namespace sogen::android
             {
                 const auto hook_directory = driver.hook_directory + "/";
                 const auto custom_directory = driver.custom_directory + "/";
-                if (void* library = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hook_directory.c_str(),
-                                                               custom_directory.c_str(), driver.custom_name.c_str(), nullptr, nullptr))
+
+                if (void* library = adrenotools_open_libvulkan(
+                        RTLD_NOW,
+                        ADRENOTOOLS_DRIVER_CUSTOM,
+                        nullptr,
+                        hook_directory.c_str(),
+                        custom_directory.c_str(),
+                        driver.custom_name.c_str(),
+                        nullptr,
+                        nullptr
+                    ))
                 {
                     return library;
                 }
 
                 const char* error = dlerror();
-                __android_log_print(ANDROID_LOG_WARN, "sogen", "Loading %s failed, using the system Vulkan driver: %s",
-                                    driver.custom_name.c_str(), error ? error : "unknown error");
+
+                __android_log_print(
+                    ANDROID_LOG_WARN,
+                    "sogen",
+                    "Loading %s failed, using the system Vulkan driver: %s",
+                    driver.custom_name.c_str(),
+                    error ? error : "unknown error"
+                );
             }
 #else
             (void)driver;
@@ -235,6 +276,7 @@ namespace sogen::android
     android_ui_backend::~android_ui_backend()
     {
         this->release_surfaces();
+
         for (const auto& [handle, state] : this->windows_)
         {
             if (is_host_window(state.desc))
@@ -249,6 +291,7 @@ namespace sogen::android
         const std::lock_guard lock{this->mutex_};
 
         const auto it = this->windows_.find(window);
+
         if (it == this->windows_.end())
         {
             ANativeWindow_release(surface);
@@ -279,25 +322,34 @@ namespace sogen::android
     {
         const std::lock_guard lock{this->mutex_};
         const auto target = this->pointer_target_at(window, x, y);
+
         this->queue_event(target.window, WM_MOUSEMOVE, this->mouse_buttons_, pack_point(target.x, target.y));
     }
 
     void android_ui_backend::post_mouse_motion(const hwnd window, const int32_t dx, const int32_t dy)
     {
         const std::lock_guard lock{this->mutex_};
-        this->events_.push_back(ui_event{
-            .window = window,
-            .message = WM_MOUSEMOVE,
-            .wParam = this->mouse_buttons_,
-            .lParam = 0,
-            .relative_motion = std::pair{dx, dy},
-        });
+
+        this->events_.push_back(
+            ui_event{
+                .window = window,
+                .message = WM_MOUSEMOVE,
+                .wParam = this->mouse_buttons_,
+                .lParam = 0,
+                .relative_motion = std::pair{dx, dy},
+            }
+        );
     }
 
-    void android_ui_backend::set_cursor_clip(const hwnd window, const std::optional<ui_rect>& /*screen_rect*/, const bool relative)
+    void android_ui_backend::set_cursor_clip(
+        const hwnd window,
+        const std::optional<ui_rect>& /*screen_rect*/,
+        const bool relative
+    )
     {
         {
             const std::lock_guard lock{this->mutex_};
+
             this->clip_relative_window_ = relative ? this->top_level_ancestor(window) : 0;
         }
 
@@ -308,6 +360,7 @@ namespace sogen::android
     {
         {
             const std::lock_guard lock{this->mutex_};
+
             this->cursor_hidden_ = !visible;
         }
 
@@ -322,7 +375,9 @@ namespace sogen::android
         {
             const std::lock_guard lock{this->mutex_};
 
-            current = this->clip_relative_window_ != 0 ? this->clip_relative_window_ : (this->cursor_hidden_ ? this->active_window_ : 0);
+            current = this->clip_relative_window_ != 0 ? this->clip_relative_window_
+                                                       : (this->cursor_hidden_ ? this->active_window_ : 0);
+
             if (current == this->relative_window_)
             {
                 return;
@@ -342,10 +397,16 @@ namespace sogen::android
         }
     }
 
-    void android_ui_backend::post_mouse_button(const hwnd window, const mouse_button button, const bool down, const int32_t x,
-                                               const int32_t y)
+    void android_ui_backend::post_mouse_button(
+        const hwnd window,
+        const mouse_button button,
+        const bool down,
+        const int32_t x,
+        const int32_t y
+    )
     {
         bool activated{};
+
         const auto update = utils::finally([&] {
             if (activated)
             {
@@ -374,7 +435,10 @@ namespace sogen::android
 
         const auto target = this->pointer_target_at(window, x, y);
         this->queue_event(target.window, WM_MOUSEMOVE, this->mouse_buttons_, pack_point(target.x, target.y));
-        this->queue_event(target.window, button_message(button, down), this->mouse_buttons_, pack_point(target.x, target.y));
+
+        this->queue_event(
+            target.window, button_message(button, down), this->mouse_buttons_, pack_point(target.x, target.y)
+        );
     }
 
     void android_ui_backend::post_mouse_wheel(const hwnd window, const int32_t delta, const int32_t x, const int32_t y)
@@ -382,6 +446,7 @@ namespace sogen::android
         const std::lock_guard lock{this->mutex_};
 
         const auto w_param = (static_cast<uint64_t>(static_cast<uint16_t>(delta)) << 16) | this->mouse_buttons_;
+
         if (this->is_relative(window))
         {
             this->queue_relative_event(window, WM_MOUSEWHEEL, w_param);
@@ -395,12 +460,14 @@ namespace sogen::android
     void android_ui_backend::post_key(const hwnd window, const int32_t keycode, const bool down)
     {
         const auto key = map_android_keycode(keycode);
+
         if (!key)
         {
             return;
         }
 
         bool activated{};
+
         const auto update = utils::finally([&] {
             if (activated)
             {
@@ -423,12 +490,13 @@ namespace sogen::android
         if (down)
         {
             // A release that is still held back has to reach the guest before the key's next press.
-            if (const auto held =
-                    std::ranges::find_if(this->delayed_events_,
-                                         [&](const delayed_event& delayed) {
-                                             return (delayed.event.message == WM_KEYUP || delayed.event.message == WM_SYSKEYUP) &&
-                                                    delayed.event.wParam == key->virtual_key;
-                                         });
+            if (const auto held = std::ranges::find_if(
+                    this->delayed_events_,
+                    [&](const delayed_event& delayed) {
+                        return (delayed.event.message == WM_KEYUP || delayed.event.message == WM_SYSKEYUP)
+                            && delayed.event.wParam == key->virtual_key;
+                    }
+                );
                 held != this->delayed_events_.end())
             {
                 this->events_.push_back(held->event);
@@ -449,6 +517,7 @@ namespace sogen::android
             {
                 this->queue_event(window, WM_CHAR, character, lparam);
             }
+
             return;
         }
 
@@ -460,6 +529,7 @@ namespace sogen::android
         };
 
         const auto due = was_down ? pressed->second + minimum_key_press_duration : now;
+
         if (was_down)
         {
             this->key_down_since_.erase(pressed);
@@ -488,6 +558,7 @@ namespace sogen::android
     void android_ui_backend::post_close(const hwnd window)
     {
         const std::lock_guard lock{this->mutex_};
+
         this->queue_event(window, WM_CLOSE, 0, 0);
     }
 
@@ -502,9 +573,11 @@ namespace sogen::android
 
         {
             const std::lock_guard lock{this->mutex_};
+
             pending.swap(this->events_);
 
             const auto now = std::chrono::steady_clock::now();
+
             std::erase_if(this->delayed_events_, [&](const delayed_event& delayed) {
                 if (delayed.due > now)
                 {
@@ -512,6 +585,7 @@ namespace sogen::android
                 }
 
                 pending.push_back(delayed.event);
+
                 return true;
             });
         }
@@ -548,6 +622,7 @@ namespace sogen::android
             const std::lock_guard lock{this->mutex_};
 
             this->windows_[desc.handle].desc = desc;
+
             if (!is_host_window(desc))
             {
                 return;
@@ -560,6 +635,7 @@ namespace sogen::android
         }
 
         this->host_->on_window_created(desc.handle, client_width(desc), client_height(desc), desc.title, desc.visible);
+
         if (activated)
         {
             this->update_relative_mouse();
@@ -575,6 +651,7 @@ namespace sogen::android
             const std::lock_guard lock{this->mutex_};
 
             const auto it = this->windows_.find(window);
+
             if (it == this->windows_.end())
             {
                 return;
@@ -582,12 +659,14 @@ namespace sogen::android
 
             top_level = is_host_window(it->second.desc);
             owner = this->popup_owner_handle(window);
+
             if (it->second.surface)
             {
                 ANativeWindow_release(it->second.surface);
             }
 
             this->windows_.erase(it);
+
             if (this->active_window_ == window)
             {
                 this->active_window_ = 0;
@@ -608,6 +687,7 @@ namespace sogen::android
         {
             this->host_->on_window_destroyed(window);
         }
+
         this->present_composited(owner);
     }
 
@@ -620,6 +700,7 @@ namespace sogen::android
             const std::lock_guard lock{this->mutex_};
 
             const auto it = this->windows_.find(window);
+
             if (it == this->windows_.end())
             {
                 return;
@@ -628,11 +709,13 @@ namespace sogen::android
             const auto previous_width = client_width(it->second.desc);
             const auto previous_height = client_height(it->second.desc);
             const auto previous_owner = this->popup_owner_handle(window);
+
             it->second.desc.rect = rect;
             desc = it->second.desc;
             owner = previous_owner;
 
-            if (!is_host_window(desc) || (client_width(desc) == previous_width && client_height(desc) == previous_height))
+            if (!is_host_window(desc)
+                || (client_width(desc) == previous_width && client_height(desc) == previous_height))
             {
                 desc = {};
             }
@@ -642,6 +725,7 @@ namespace sogen::android
         {
             this->host_->on_window_resized(window, client_width(desc), client_height(desc));
         }
+
         this->present_composited(owner);
     }
 
@@ -655,6 +739,7 @@ namespace sogen::android
             const std::lock_guard lock{this->mutex_};
 
             const auto* state = this->find_top_level(window);
+
             if (state == nullptr)
             {
                 return;
@@ -678,6 +763,7 @@ namespace sogen::android
             const std::lock_guard lock{this->mutex_};
 
             const auto it = this->windows_.find(window);
+
             if (it == this->windows_.end())
             {
                 return;
@@ -685,6 +771,7 @@ namespace sogen::android
 
             it->second.desc.visible = visible;
             host_window = is_host_window(it->second.desc);
+
             if (!host_window)
             {
                 owner = this->popup_owner_handle(window);
@@ -702,13 +789,19 @@ namespace sogen::android
         }
 
         this->host_->on_window_visibility_changed(window, visible);
+
         if (activated)
         {
             this->update_relative_mouse();
         }
     }
 
-    void android_ui_backend::set_window_relationship(const hwnd window, const hwnd parent, const hwnd owner, const bool top_level)
+    void android_ui_backend::set_window_relationship(
+        const hwnd window,
+        const hwnd parent,
+        const hwnd owner,
+        const bool top_level
+    )
     {
         hwnd previous_owner{};
         hwnd new_owner{};
@@ -717,19 +810,23 @@ namespace sogen::android
             const std::lock_guard lock{this->mutex_};
 
             const auto it = this->windows_.find(window);
+
             if (it == this->windows_.end())
             {
                 return;
             }
 
             previous_owner = this->popup_owner_handle(window);
+
             it->second.desc.parent = parent;
             it->second.desc.owner = owner;
             it->second.desc.top_level = top_level;
+
             new_owner = this->popup_owner_handle(window);
         }
 
         this->present_composited(previous_owner);
+
         if (new_owner != previous_owner)
         {
             this->present_composited(new_owner);
@@ -742,12 +839,14 @@ namespace sogen::android
             const std::lock_guard lock{this->mutex_};
 
             const auto it = this->windows_.find(window);
+
             if (it == this->windows_.end())
             {
                 return;
             }
 
             it->second.desc.title = title;
+
             if (!is_host_window(it->second.desc))
             {
                 return;
@@ -767,6 +866,7 @@ namespace sogen::android
         });
 
         const auto& surface = request.surface;
+
         if (!surface.pixels || surface.width <= 0 || surface.height <= 0 || surface.stride <= 0)
         {
             return;
@@ -779,15 +879,20 @@ namespace sogen::android
             const std::lock_guard lock{this->mutex_};
 
             auto* state = this->find_top_level(window);
+
             if (!state || state->vulkan_owned)
             {
                 return;
             }
 
             const auto* pixels = static_cast<const uint8_t*>(surface.pixels);
+
             state->frame = surface;
             state->frame.pixels = nullptr;
-            state->frame_pixels.assign(pixels, pixels + (static_cast<size_t>(surface.stride) * static_cast<size_t>(surface.height)));
+
+            state->frame_pixels.assign(
+                pixels, pixels + (static_cast<size_t>(surface.stride) * static_cast<size_t>(surface.height))
+            );
 
             if (is_promoted_window(state->desc))
             {
@@ -808,6 +913,7 @@ namespace sogen::android
         {
             draw_frame(target, surface);
             ANativeWindow_release(target);
+
             return;
         }
 
@@ -838,7 +944,9 @@ namespace sogen::android
             const std::lock_guard lock{this->mutex_};
 
             const auto it = this->windows_.find(owner);
-            if (it == this->windows_.end() || !it->second.surface || it->second.vulkan_owned || it->second.frame_pixels.empty())
+
+            if (it == this->windows_.end() || !it->second.surface || it->second.vulkan_owned
+                || it->second.frame_pixels.empty())
             {
                 return;
             }
@@ -846,13 +954,17 @@ namespace sogen::android
             const auto& owner_state = it->second;
             frame = owner_state.frame;
             pixels = owner_state.frame_pixels;
+
             for (const auto& [handle, state] : this->windows_)
             {
                 (void)handle;
-                if (state.desc.visible && is_promoted_window(state.desc) && !state.frame_pixels.empty() &&
-                    this->popup_owner(state) == &owner_state)
+
+                if (state.desc.visible && is_promoted_window(state.desc) && !state.frame_pixels.empty()
+                    && this->popup_owner(state) == &owner_state)
                 {
-                    draw_popup(pixels, frame, state.frame_pixels, state.frame, popup_offset(state.desc, owner_state.desc));
+                    draw_popup(
+                        pixels, frame, state.frame_pixels, state.frame, popup_offset(state.desc, owner_state.desc)
+                    );
                 }
             }
 
@@ -874,19 +986,26 @@ namespace sogen::android
     hwnd android_ui_backend::popup_owner_handle(const hwnd popup) const
     {
         const auto it = this->windows_.find(popup);
+
         if (it == this->windows_.end() || !is_promoted_window(it->second.desc))
         {
             return 0;
         }
 
         const auto* owner = this->popup_owner(it->second);
+
         return owner ? owner->desc.handle : 0;
     }
 
     // Popups lie on their owner's surface, so a touch there belongs to the popup under it, in the popup's coordinates.
-    android_ui_backend::pointer_target android_ui_backend::pointer_target_at(const hwnd window, const int32_t x, const int32_t y) const
+    android_ui_backend::pointer_target android_ui_backend::pointer_target_at(
+        const hwnd window,
+        const int32_t x,
+        const int32_t y
+    ) const
     {
         const auto owner_it = this->windows_.find(this->top_level_ancestor(window));
+
         if (owner_it == this->windows_.end())
         {
             return {.window = window, .x = x, .y = y};
@@ -902,7 +1021,9 @@ namespace sogen::android
             const auto [offset_x, offset_y] = popup_offset(state.desc, owner_it->second.desc);
             const auto local_x = x - offset_x;
             const auto local_y = y - offset_y;
-            if (local_x >= 0 && local_y >= 0 && local_x < client_width(state.desc) && local_y < client_height(state.desc))
+
+            if (local_x >= 0 && local_y >= 0 && local_x < client_width(state.desc)
+                && local_y < client_height(state.desc))
             {
                 return {.window = handle, .x = local_x, .y = local_y};
             }
@@ -918,15 +1039,21 @@ namespace sogen::android
 
     uint64_t android_ui_backend::create_vulkan_surface(const hwnd window, const uint64_t instance)
     {
-        const auto get_instance_proc_addr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(this->vulkan_get_instance_proc_addr_);
+        const auto get_instance_proc_addr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+            this->vulkan_get_instance_proc_addr_
+        );
+
         if (!get_instance_proc_addr)
         {
             return 0;
         }
 
         const auto vk_instance = unpack_vulkan_handle<VkInstance>(instance);
-        const auto create_surface =
-            reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(get_instance_proc_addr(vk_instance, "vkCreateAndroidSurfaceKHR"));
+
+        const auto create_surface = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
+            get_instance_proc_addr(vk_instance, "vkCreateAndroidSurfaceKHR")
+        );
+
         if (!create_surface)
         {
             return 0;
@@ -945,6 +1072,7 @@ namespace sogen::android
             });
 
             auto* state = this->find_top_level(window);
+
             if (!state || !state->surface)
             {
                 return 0;
@@ -964,6 +1092,7 @@ namespace sogen::android
 
         VkSurfaceKHR surface{};
         const auto result = create_surface(vk_instance, &create_info, nullptr, &surface);
+
         ANativeWindow_release(target);
 
         return result == VK_SUCCESS ? pack_vulkan_handle(surface) : 0;
@@ -981,6 +1110,7 @@ namespace sogen::android
         const std::lock_guard lock{this->mutex_};
 
         const auto* state = this->find_top_level(window);
+
         if (!state)
         {
             return std::nullopt;
@@ -992,7 +1122,12 @@ namespace sogen::android
         };
     }
 
-    void android_ui_backend::queue_event(const hwnd window, const uint32_t message, const uint64_t w_param, const uint64_t l_param)
+    void android_ui_backend::queue_event(
+        const hwnd window,
+        const uint32_t message,
+        const uint64_t w_param,
+        const uint64_t l_param
+    )
     {
         this->events_.push_back(ui_event{.window = window, .message = message, .wParam = w_param, .lParam = l_param});
     }
@@ -1001,13 +1136,15 @@ namespace sogen::android
     // nothing keeps the guest's own cursor position.
     void android_ui_backend::queue_relative_event(const hwnd window, const uint32_t message, const uint64_t w_param)
     {
-        this->events_.push_back(ui_event{
-            .window = window,
-            .message = message,
-            .wParam = w_param,
-            .lParam = 0,
-            .relative_motion = std::pair{0, 0},
-        });
+        this->events_.push_back(
+            ui_event{
+                .window = window,
+                .message = message,
+                .wParam = w_param,
+                .lParam = 0,
+                .relative_motion = std::pair{0, 0},
+            }
+        );
     }
 
     bool android_ui_backend::is_relative(const hwnd window) const
@@ -1018,6 +1155,7 @@ namespace sogen::android
     bool android_ui_backend::activate(const hwnd window)
     {
         const auto top_level = this->top_level_ancestor(window);
+
         if (top_level == 0 || top_level == this->active_window_)
         {
             return false;
@@ -1030,6 +1168,7 @@ namespace sogen::android
 
         this->active_window_ = top_level;
         this->queue_event(top_level, WM_ACTIVATE, WA_ACTIVE, 0);
+
         return true;
     }
 
@@ -1038,6 +1177,7 @@ namespace sogen::android
         while (true)
         {
             const auto it = this->windows_.find(window);
+
             if (it == this->windows_.end())
             {
                 return 0;
@@ -1063,6 +1203,7 @@ namespace sogen::android
         for (auto& [handle, state] : this->windows_)
         {
             (void)handle;
+
             if (state.surface)
             {
                 ANativeWindow_release(state.surface);

@@ -19,9 +19,11 @@ namespace sogen::test
     {
         interface_handles handles{};
         const auto first = handles.add("SteamUtils011", &first_object, {.pipe = 1, .user = 1});
+
         EXPECT_EQ(first, handles.add("SteamUtils011", &first_object, {.pipe = 1, .user = 1}));
 
         handles.release_pipe(1);
+
         const auto second = handles.add("SteamUtils011", &second_object, {.pipe = 2, .user = 1});
 
         EXPECT_NE(first, second);
@@ -61,6 +63,7 @@ namespace sogen::test
     {
         interface_handles handles{};
         const auto before = handles.add("SteamUtils011", &first_object, {.pipe = 1, .user = 1});
+
         handles.release_pipe(1);
 
         const auto after = handles.add("SteamUtils011", &first_object, {.pipe = 3, .user = 1});
@@ -87,6 +90,7 @@ namespace sogen::test
     TEST(SteamInterfaceHandlesTest, AnInterfaceOfTheBackendsOwnPipeIsDroppedWithIt)
     {
         constexpr interface_owner backend{.pipe = 1, .user = 1};
+
         interface_handles handles{};
         const auto top_level = handles.add("SteamUtils010", &first_object, backend);
         const auto games = handles.add("SteamUtils011", &first_object, {.pipe = 2, .user = 3});
@@ -117,6 +121,7 @@ namespace sogen::test
         steam_shim::sub_interface_proxies proxies{};
         std::vector<uint64_t> created_for{};
         std::map<uint64_t, int> proxy_objects{};
+
         const auto resolve = [&](const uint64_t handle) {
             return proxies.resolve(handle, [&] {
                 created_for.push_back(handle);
@@ -126,6 +131,7 @@ namespace sogen::test
 
         void* first = resolve(3);
         EXPECT_EQ(first, resolve(3));
+
         void* second = resolve(9);
 
         EXPECT_NE(first, second);

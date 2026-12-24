@@ -31,17 +31,25 @@ namespace sogen::test
     }
 
     // The CRC-32 with the lowest bit first, by its polynomial.
-    inline uint32_t checksum(const bytes& data, const size_t offset, const size_t size, const uint32_t polynomial = 0xEDB88320)
+    inline uint32_t checksum(
+        const bytes& data,
+        const size_t offset,
+        const size_t size,
+        const uint32_t polynomial = 0xEDB88320
+    )
     {
         uint32_t value = 0xFFFFFFFF;
+
         for (size_t i = 0; i < size; ++i)
         {
             value ^= data[offset + i];
+
             for (int bit = 0; bit < 8; ++bit)
             {
                 value = (value >> 1) ^ ((value & 1) != 0 ? polynomial : 0);
             }
         }
+
         return ~value;
     }
 }

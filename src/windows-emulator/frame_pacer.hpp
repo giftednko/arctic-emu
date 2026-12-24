@@ -21,6 +21,7 @@ namespace sogen
         struct statistics
         {
             uint64_t frames{};
+
             // The longest time between two presents since the previous read; it is not the GPU's render time.
             uint64_t worst_present_interval_ns{};
         };
@@ -41,6 +42,7 @@ namespace sogen
         void wait()
         {
             const auto limit = this->limit_.load();
+
             if (limit == 0)
             {
                 return;
@@ -48,9 +50,11 @@ namespace sogen
 
             const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::seconds{1}) / limit;
             clock::time_point due{};
+
             {
                 const std::lock_guard lock{this->mutex_};
                 const auto now = clock::now();
+
                 due = this->next_present_ > now ? this->next_present_ : now;
                 this->next_present_ = due + period;
             }
@@ -62,12 +66,16 @@ namespace sogen
         {
             const auto now = clock::now();
             const std::lock_guard lock{this->mutex_};
+
             if (this->last_present_ != clock::time_point{})
             {
-                const auto interval =
-                    static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - this->last_present_).count());
+                const auto interval = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(now - this->last_present_).count()
+                );
+
                 this->worst_interval_ns_ = std::max(this->worst_interval_ns_, interval);
             }
+
             this->last_present_ = now;
             ++this->frames_;
         }

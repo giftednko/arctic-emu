@@ -2,20 +2,53 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtAllocateVirtualMemoryEx(const syscall_context& c, handle process_handle, emulator_object<uint64_t> base_address,
-                                              emulator_object<uint64_t> bytes_to_allocate, uint32_t allocation_type,
-                                              uint32_t page_protection, emulator_object<MEM_EXTENDED_PARAMETER64> extended_parameters,
-                                              ULONG extended_parameter_count);
-    NTSTATUS handle_NtProtectVirtualMemory(const syscall_context& c, handle process_handle, emulator_object<uint64_t> base_address,
-                                           emulator_object<uint64_t> bytes_to_protect, uint32_t protection,
-                                           emulator_object<uint32_t> old_protection);
-    NTSTATUS handle_NtQueryVirtualMemory(const syscall_context& c, handle process_handle, uint64_t base_address, uint32_t info_class,
-                                         uint64_t memory_information, uint64_t memory_information_length,
-                                         emulator_object<uint64_t> return_length);
-    NTSTATUS handle_NtReadVirtualMemory(const syscall_context& c, handle process, emulator_pointer address, emulator_pointer buffer,
-                                        uint64_t size, emulator_object<uint64_t> transferred);
-    NTSTATUS handle_NtWriteVirtualMemory(const syscall_context& c, handle process, emulator_pointer address, emulator_pointer buffer,
-                                         uint64_t size, emulator_object<uint64_t> transferred);
+    NTSTATUS handle_NtAllocateVirtualMemoryEx(
+        const syscall_context& c,
+        handle process_handle,
+        emulator_object<uint64_t> base_address,
+        emulator_object<uint64_t> bytes_to_allocate,
+        uint32_t allocation_type,
+        uint32_t page_protection,
+        emulator_object<MEM_EXTENDED_PARAMETER64> extended_parameters,
+        ULONG extended_parameter_count
+    );
+
+    NTSTATUS handle_NtProtectVirtualMemory(
+        const syscall_context& c,
+        handle process_handle,
+        emulator_object<uint64_t> base_address,
+        emulator_object<uint64_t> bytes_to_protect,
+        uint32_t protection,
+        emulator_object<uint32_t> old_protection
+    );
+
+    NTSTATUS handle_NtQueryVirtualMemory(
+        const syscall_context& c,
+        handle process_handle,
+        uint64_t base_address,
+        uint32_t info_class,
+        uint64_t memory_information,
+        uint64_t memory_information_length,
+        emulator_object<uint64_t> return_length
+    );
+
+    NTSTATUS handle_NtReadVirtualMemory(
+        const syscall_context& c,
+        handle process,
+        emulator_pointer address,
+        emulator_pointer buffer,
+        uint64_t size,
+        emulator_object<uint64_t> transferred
+    );
+
+    NTSTATUS handle_NtWriteVirtualMemory(
+        const syscall_context& c,
+        handle process,
+        emulator_pointer address,
+        emulator_pointer buffer,
+        uint64_t size,
+        emulator_object<uint64_t> transferred
+    );
 }
 
 namespace sogen::test
@@ -113,6 +146,7 @@ namespace sogen::test
                 {
                     const auto current = address + done;
                     const auto entry = this->pages_.find(current & ~(page_size - 1));
+
                     if (entry == this->pages_.end())
                     {
                         return false;
@@ -121,6 +155,7 @@ namespace sogen::test
                     const auto offset = static_cast<size_t>(current & (page_size - 1));
                     const auto chunk = std::min(size - done, static_cast<size_t>(page_size) - offset);
                     auto* page_data = const_cast<std::byte*>(entry->second.data()) + offset;
+
                     if (is_write)
                     {
                         std::memcpy(page_data, data + done, chunk);
@@ -153,26 +188,48 @@ namespace sogen::test
                 interfaces.ui = std::make_unique<null_ui_backend>();
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
+
                 this->emu = std::make_unique<windows_emulator>(
                     std::move(backend),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    std::move(callbacks), std::move(interfaces));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    std::move(callbacks),
+                    std::move(interfaces)
+                );
+
                 this->storage = this->emu->memory.allocate_memory(page_size, memory_permission::read_write);
             }
 
             syscall_context context()
             {
-                return {.win_emu = *this->emu, .emu = this->emu->vcpu(0).cpu, .vcpu = this->emu->vcpu(0), .proc = this->emu->process};
+                return {
+                    .win_emu = *this->emu,
+                    .emu = this->emu->vcpu(0).cpu,
+                    .vcpu = this->emu->vcpu(0),
+                    .proc = this->emu->process,
+                };
             }
 
-            allocation_result allocate(const uint64_t address, const uint64_t size, const uint32_t type, const uint32_t protection)
+            allocation_result allocate(
+                const uint64_t address,
+                const uint64_t size,
+                const uint32_t type,
+                const uint32_t protection
+            )
             {
                 const emulator_object<uint64_t> base{this->emu->memory, this->storage};
                 const emulator_object<uint64_t> bytes{this->emu->memory, this->storage + 8};
+
                 base.write(address);
                 bytes.write(size);
-                const auto status = syscalls::handle_NtAllocateVirtualMemoryEx(this->context(), CURRENT_PROCESS, base, bytes, type,
-                                                                               protection, {this->emu->memory}, 0);
+
+                const auto status = syscalls::handle_NtAllocateVirtualMemoryEx(
+                    this->context(), CURRENT_PROCESS, base, bytes, type, protection, {this->emu->memory}, 0
+                );
+
                 return {.status = status, .base = base.read()};
             }
 
@@ -181,20 +238,35 @@ namespace sogen::test
                 const emulator_object<uint64_t> base{this->emu->memory, this->storage};
                 const emulator_object<uint64_t> bytes{this->emu->memory, this->storage + 8};
                 const emulator_object<uint32_t> old_protection{this->emu->memory, this->storage + 0x10};
+
                 base.write(address);
                 bytes.write(size);
                 old_protection.write(untouched);
-                const auto status =
-                    syscalls::handle_NtProtectVirtualMemory(this->context(), CURRENT_PROCESS, base, bytes, protection, old_protection);
+
+                const auto status = syscalls::handle_NtProtectVirtualMemory(
+                    this->context(), CURRENT_PROCESS, base, bytes, protection, old_protection
+                );
+
                 return {.status = status, .old_protection = old_protection.read()};
             }
 
             EMU_MEMORY_BASIC_INFORMATION64 query(const uint64_t address)
             {
                 const auto information = this->storage + 0x100;
-                EXPECT_EQ(STATUS_SUCCESS,
-                          syscalls::handle_NtQueryVirtualMemory(this->context(), CURRENT_PROCESS, address, MemoryBasicInformation,
-                                                                information, sizeof(EMU_MEMORY_BASIC_INFORMATION64), {this->emu->memory}));
+
+                EXPECT_EQ(
+                    STATUS_SUCCESS,
+                    syscalls::handle_NtQueryVirtualMemory(
+                        this->context(),
+                        CURRENT_PROCESS,
+                        address,
+                        MemoryBasicInformation,
+                        information,
+                        sizeof(EMU_MEMORY_BASIC_INFORMATION64),
+                        {this->emu->memory}
+                    )
+                );
+
                 return this->emu->memory.read_memory<EMU_MEMORY_BASIC_INFORMATION64>(information);
             }
 
@@ -202,10 +274,16 @@ namespace sogen::test
             {
                 const auto result = this->allocate(0, size, MEM_RESERVE | MEM_COMMIT, protection);
                 EXPECT_EQ(STATUS_SUCCESS, result.status);
+
                 return result.base;
             }
 
-            void expect_stack_layout(const uint64_t deallocation, const uint64_t limit, const uint64_t base, const uint64_t guard_size)
+            void expect_stack_layout(
+                const uint64_t deallocation,
+                const uint64_t limit,
+                const uint64_t base,
+                const uint64_t guard_size
+            )
             {
                 const auto committed_part = this->query(limit);
                 EXPECT_EQ(limit, committed_part.BaseAddress);
@@ -237,6 +315,7 @@ namespace sogen::test
             void SetUp() override
             {
                 GuardPageTest::SetUp();
+
                 if (!this->emu->memory.supports_guarded_stack_growth())
                 {
                     GTEST_SKIP() << "Backend commits thread stacks in full without guarded stack growth";
@@ -250,20 +329,32 @@ namespace sogen::test
             void SetUp() override
             {
                 auto backend = create_x86_64_emulator_from_environment();
-                auto* hook = backend->hook_instruction(x86_hookable_instructions::rdtsc,
-                                                       [] { return instruction_hook_continuation::run_instruction; });
+
+                auto* hook = backend->hook_instruction(x86_hookable_instructions::rdtsc, [] {
+                    return instruction_hook_continuation::run_instruction;
+                });
+
                 if (!hook)
                 {
                     GTEST_SKIP() << "Backend does not support timestamp instruction hooks";
                 }
+
                 backend->delete_hook(hook);
 
                 this->cpu = backend.get();
+
                 emulator_callbacks callbacks{};
-                callbacks.on_rdtsc = [this] { this->cpu->stop(); };
+
+                callbacks.on_rdtsc = [this] {
+                    this->cpu->stop();
+                };
+
                 this->create_emulator(std::move(backend), std::move(callbacks));
 
-                this->thread = std::make_unique<emulator_thread>(this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 8, true);
+                this->thread = std::make_unique<emulator_thread>(
+                    this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 8, true
+                );
+
                 this->emu->vcpu(0).active_thread = this->thread.get();
 
                 this->dispatcher = this->emu->memory.allocate_memory(page_size, memory_permission::all);
@@ -274,7 +365,10 @@ namespace sogen::test
                 this->code = this->emu->memory.allocate_memory(page_size, memory_permission::all);
             }
 
-            EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>> run(const std::span<const uint8_t> instruction, const uint64_t rcx)
+            EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>> run(
+                const std::span<const uint8_t> instruction,
+                const uint64_t rcx
+            )
             {
                 this->emu->memory.write_memory(this->code, instruction.data(), instruction.size());
                 this->emu->memory.write_memory(this->code + instruction.size(), rdtsc.data(), rdtsc.size());
@@ -282,14 +376,17 @@ namespace sogen::test
                 this->cpu->reg(x86_register::rip, this->code);
                 this->cpu->reg(x86_register::rsp, this->initial_stack_pointer);
                 this->cpu->reg(x86_register::rcx, rcx);
+
                 do
                 {
                     this->cpu->start();
                 } while (this->cpu->has_violation());
 
                 constexpr uint64_t context_record_size = 0x4F0;
-                return this->emu->memory.read_memory<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>>(this->cpu->reg(x86_register::rsp) +
-                                                                                                  context_record_size);
+
+                return this->emu->memory.read_memory<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>>(
+                    this->cpu->reg(x86_register::rsp) + context_record_size
+                );
             }
 
             bool runs_without_exception(const std::span<const uint8_t> instruction, const uint64_t rcx)
@@ -328,6 +425,7 @@ namespace sogen::test
             void SetUp() override
             {
                 GuardPageFaultTest::SetUp();
+
                 if (IsSkipped())
                 {
                     return;
@@ -338,8 +436,10 @@ namespace sogen::test
                     GTEST_SKIP() << "Backend commits thread stacks in full without guarded stack growth";
                 }
 
-                this->stack_thread =
-                    std::make_unique<emulator_thread>(this->emu->memory, this->emu->process, 0, 0, stack_reserve, 0, 12, false, page_size);
+                this->stack_thread = std::make_unique<emulator_thread>(
+                    this->emu->memory, this->emu->process, 0, 0, stack_reserve, 0, 12, false, page_size
+                );
+
                 this->emu->vcpu(0).active_thread = this->stack_thread.get();
             }
 
@@ -348,13 +448,16 @@ namespace sogen::test
                 return this->stack_thread->teb64->read();
             }
 
-            std::vector<std::pair<uint64_t, EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>>> read_each_page_below_the_stack_limit()
+            std::vector<std::pair<uint64_t, EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>>>
+            read_each_page_below_the_stack_limit()
             {
                 const auto start = this->teb();
                 std::vector<std::pair<uint64_t, EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>>> exceptions{};
+
                 for (auto address = start.NtTib.StackLimit - 1; address > start.DeallocationStack; address -= page_size)
                 {
                     const auto record = this->run(read_byte, address);
+
                     if (this->cpu->reg(x86_register::rsp) != this->initial_stack_pointer)
                     {
                         exceptions.emplace_back(address, record);
@@ -371,8 +474,11 @@ namespace sogen::test
             std::unique_ptr<emulator_thread> stack_thread{};
         };
 
-        void expect_stack_overflow(const EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>& record, const uint64_t access_type,
-                                   const uint64_t address)
+        void expect_stack_overflow(
+            const EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>& record,
+            const uint64_t access_type,
+            const uint64_t address
+        )
         {
             EXPECT_EQ(STATUS_STACK_OVERFLOW, static_cast<NTSTATUS>(record.ExceptionCode));
             ASSERT_EQ(2u, record.NumberParameters);
@@ -380,8 +486,11 @@ namespace sogen::test
             EXPECT_EQ(address, record.ExceptionInformation[1]);
         }
 
-        void expect_access_violation(const EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>& record, const uint64_t access_type,
-                                     const uint64_t address)
+        void expect_access_violation(
+            const EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>& record,
+            const uint64_t access_type,
+            const uint64_t address
+        )
         {
             EXPECT_EQ(STATUS_ACCESS_VIOLATION, static_cast<NTSTATUS>(record.ExceptionCode));
             ASSERT_EQ(2u, record.NumberParameters);
@@ -389,8 +498,11 @@ namespace sogen::test
             EXPECT_EQ(address, record.ExceptionInformation[1]);
         }
 
-        void expect_guard_violation(const EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>& record, const uint64_t access_type,
-                                    const uint64_t address)
+        void expect_guard_violation(
+            const EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>& record,
+            const uint64_t access_type,
+            const uint64_t address
+        )
         {
             EXPECT_EQ(STATUS_GUARD_PAGE_VIOLATION, static_cast<NTSTATUS>(record.ExceptionCode));
             ASSERT_EQ(2u, record.NumberParameters);
@@ -402,9 +514,14 @@ namespace sogen::test
     TEST_F(GuardPageTest, GuardAloneAndGuardWithNoAccessAreInvalidProtections)
     {
         constexpr std::array<uint32_t, 2> invalid_protections{PAGE_GUARD, PAGE_GUARD | PAGE_NOACCESS};
+
         for (const auto protection : invalid_protections)
         {
-            EXPECT_EQ(STATUS_INVALID_PAGE_PROTECTION, this->allocate(0, page_size, MEM_RESERVE | MEM_COMMIT, protection).status);
+            EXPECT_EQ(
+                STATUS_INVALID_PAGE_PROTECTION,
+                this->allocate(0, page_size, MEM_RESERVE | MEM_COMMIT, protection).status
+            );
+
             EXPECT_EQ(STATUS_INVALID_PAGE_PROTECTION, this->allocate(0, page_size, MEM_RESERVE, protection).status);
 
             const auto page = this->committed(page_size, PAGE_READWRITE);
@@ -426,11 +543,18 @@ namespace sogen::test
             PAGE_EXECUTE_READWRITE | PAGE_WRITECOMBINE,
             PAGE_EXECUTE_WRITECOPY | PAGE_WRITECOMBINE,
         };
+
         const auto page = this->committed(page_size, PAGE_READWRITE);
+
         for (const auto protection : invalid_protections)
         {
             SCOPED_TRACE(protection);
-            EXPECT_EQ(STATUS_INVALID_PAGE_PROTECTION, this->allocate(0, page_size, MEM_RESERVE | MEM_COMMIT, protection).status);
+
+            EXPECT_EQ(
+                STATUS_INVALID_PAGE_PROTECTION,
+                this->allocate(0, page_size, MEM_RESERVE | MEM_COMMIT, protection).status
+            );
+
             EXPECT_EQ(STATUS_INVALID_PAGE_PROTECTION, this->protect(page, page_size, protection).status);
             EXPECT_EQ(static_cast<DWORD>(PAGE_READWRITE), this->query(page).Protect);
         }
@@ -440,14 +564,17 @@ namespace sogen::test
     {
         constexpr DWORD write_combined = PAGE_READWRITE | PAGE_WRITECOMBINE;
         constexpr DWORD uncached = PAGE_EXECUTE_READWRITE | PAGE_NOCACHE;
+
         const auto page = this->committed(page_size, write_combined);
         const auto allocated = this->query(page);
+
         EXPECT_EQ(write_combined, allocated.Protect);
         EXPECT_EQ(write_combined, allocated.AllocationProtect);
 
         const auto changed = this->protect(page, page_size, uncached);
         ASSERT_EQ(STATUS_SUCCESS, changed.status);
         EXPECT_EQ(write_combined, changed.old_protection);
+
         const auto queried = this->query(page);
         EXPECT_EQ(uncached, queried.Protect);
         EXPECT_EQ(write_combined, queried.AllocationProtect);
@@ -460,8 +587,13 @@ namespace sogen::test
 
     TEST_F(GuardPageTest, QueriesReportTheGuardOfAllocatedAndProtectedPages)
     {
-        constexpr std::array<uint32_t, 4> guarded_protections{PAGE_READONLY | PAGE_GUARD, PAGE_READWRITE | PAGE_GUARD,
-                                                              PAGE_EXECUTE_READ | PAGE_GUARD, PAGE_EXECUTE_READWRITE | PAGE_GUARD};
+        constexpr std::array<uint32_t, 4> guarded_protections{
+            PAGE_READONLY | PAGE_GUARD,
+            PAGE_READWRITE | PAGE_GUARD,
+            PAGE_EXECUTE_READ | PAGE_GUARD,
+            PAGE_EXECUTE_READWRITE | PAGE_GUARD,
+        };
+
         for (const auto protection : guarded_protections)
         {
             const auto allocated = this->query(this->committed(page_size, protection));
@@ -474,6 +606,7 @@ namespace sogen::test
 
             const auto page = this->committed(page_size, PAGE_READWRITE);
             const auto result = this->protect(page, page_size, protection);
+
             EXPECT_EQ(STATUS_SUCCESS, result.status);
             EXPECT_EQ(static_cast<uint32_t>(PAGE_READWRITE), result.old_protection);
             EXPECT_EQ(protection, this->query(page).Protect);
@@ -483,9 +616,16 @@ namespace sogen::test
     TEST_F(GuardPageTest, OldProtectionOfAGuardPageIncludesTheGuard)
     {
         const auto base = this->committed(2 * page_size, PAGE_READWRITE | PAGE_GUARD);
-        EXPECT_EQ(static_cast<uint32_t>(PAGE_READWRITE | PAGE_GUARD),
-                  this->protect(base, page_size, PAGE_READWRITE | PAGE_GUARD).old_protection);
-        EXPECT_EQ(static_cast<uint32_t>(PAGE_READWRITE | PAGE_GUARD), this->protect(base, 2 * page_size, PAGE_READWRITE).old_protection);
+
+        EXPECT_EQ(
+            static_cast<uint32_t>(PAGE_READWRITE | PAGE_GUARD),
+            this->protect(base, page_size, PAGE_READWRITE | PAGE_GUARD).old_protection
+        );
+
+        EXPECT_EQ(
+            static_cast<uint32_t>(PAGE_READWRITE | PAGE_GUARD),
+            this->protect(base, 2 * page_size, PAGE_READWRITE).old_protection
+        );
     }
 
     TEST_F(GuardPageTest, AllocationProtectKeepsTheGuardAfterACommit)
@@ -506,45 +646,72 @@ namespace sogen::test
     TEST_F(GuardPageTest, ExecuteScanReachesAGuardPageAfterAnAccessiblePageWithoutDep)
     {
         constexpr size_t move_size = 5;
+
         const auto read_write = this->committed(2 * page_size, PAGE_READWRITE);
         const auto read_only = this->committed(2 * page_size, PAGE_READONLY);
+
         ASSERT_EQ(STATUS_SUCCESS, this->protect(read_write + page_size, page_size, PAGE_READWRITE | PAGE_GUARD).status);
         ASSERT_EQ(STATUS_SUCCESS, this->protect(read_only + page_size, page_size, PAGE_READWRITE | PAGE_GUARD).status);
+
         this->emu->memory.set_dep_enabled(false);
 
-        EXPECT_EQ(std::optional{read_write + page_size},
-                  this->emu->memory.find_guard_page_violation_address(read_write + page_size - 2, move_size, memory_permission::exec));
-        EXPECT_EQ(std::optional{read_only + page_size},
-                  this->emu->memory.find_guard_page_violation_address(read_only + page_size - 2, move_size, memory_permission::exec));
+        EXPECT_EQ(
+            std::optional{read_write + page_size},
+            this->emu->memory.find_guard_page_violation_address(
+                read_write + page_size - 2, move_size, memory_permission::exec
+            )
+        );
+
+        EXPECT_EQ(
+            std::optional{read_only + page_size},
+            this->emu->memory.find_guard_page_violation_address(
+                read_only + page_size - 2, move_size, memory_permission::exec
+            )
+        );
     }
 
     TEST_F(GuardPageTest, ExecuteScanStopsAtANonExecutablePageWithDep)
     {
         constexpr size_t move_size = 5;
         const auto base = this->committed(2 * page_size, PAGE_READWRITE);
+
         ASSERT_EQ(STATUS_SUCCESS, this->protect(base + page_size, page_size, PAGE_READWRITE | PAGE_GUARD).status);
 
-        EXPECT_FALSE(
-            this->emu->memory.find_guard_page_violation_address(base + page_size - 2, move_size, memory_permission::exec).has_value());
+        EXPECT_FALSE(this->emu->memory
+                         .find_guard_page_violation_address(base + page_size - 2, move_size, memory_permission::exec)
+                         .has_value());
     }
 
     TEST_F(GuardPageTest, GuardScanStopsAtTheEndOfTheAddressSpace)
     {
-        EXPECT_FALSE(this->emu->memory.find_guard_page_violation_address(0xFFFFFFFFFFFFF000, 1, memory_permission::read).has_value());
-        EXPECT_FALSE(this->emu->memory.find_guard_page_violation_address(0xFFFFFFFFFFFFFFF8, 8, memory_permission::read).has_value());
-        EXPECT_FALSE(this->emu->memory.find_guard_page_violation_address(0xFFFFFFFFFFFFFFFC, 8, memory_permission::read).has_value());
+        EXPECT_FALSE(this->emu->memory.find_guard_page_violation_address(0xFFFFFFFFFFFFF000, 1, memory_permission::read)
+                         .has_value());
+
+        EXPECT_FALSE(this->emu->memory.find_guard_page_violation_address(0xFFFFFFFFFFFFFFF8, 8, memory_permission::read)
+                         .has_value());
+
+        EXPECT_FALSE(this->emu->memory.find_guard_page_violation_address(0xFFFFFFFFFFFFFFFC, 8, memory_permission::read)
+                         .has_value());
     }
 
     TEST_F(GuardPageTest, ReadingVirtualMemoryFromAGuardPageStopsAndKeepsTheGuard)
     {
         const auto source = this->committed(2 * page_size, PAGE_READWRITE);
         const auto destination = this->committed(page_size, PAGE_READWRITE);
+
         ASSERT_EQ(STATUS_SUCCESS, this->protect(source + page_size, page_size, PAGE_READWRITE | PAGE_GUARD).status);
+
         this->emu->memory.write_memory(destination, uint64_t{0xABABABABABABABAB});
 
         const emulator_object<uint64_t> transferred{this->emu->memory, this->storage + 0x200};
-        EXPECT_EQ(STATUS_PARTIAL_COPY, syscalls::handle_NtReadVirtualMemory(this->context(), CURRENT_PROCESS, source + page_size + 0x10,
-                                                                            destination, 16, transferred));
+
+        EXPECT_EQ(
+            STATUS_PARTIAL_COPY,
+            syscalls::handle_NtReadVirtualMemory(
+                this->context(), CURRENT_PROCESS, source + page_size + 0x10, destination, 16, transferred
+            )
+        );
+
         EXPECT_EQ(0u, transferred.read());
         EXPECT_EQ(0xABABABABABABABABu, this->emu->memory.read_memory<uint64_t>(destination));
         EXPECT_EQ(static_cast<DWORD>(PAGE_READWRITE | PAGE_GUARD), this->query(source + page_size).Protect);
@@ -558,14 +725,26 @@ namespace sogen::test
         const emulator_object<uint64_t> transferred{this->emu->memory, this->storage + 0x200};
 
         ASSERT_EQ(STATUS_SUCCESS, this->protect(guard_page, page_size, PAGE_READWRITE | PAGE_GUARD).status);
-        EXPECT_EQ(STATUS_PARTIAL_COPY,
-                  syscalls::handle_NtReadVirtualMemory(this->context(), CURRENT_PROCESS, source, guard_page + 0x10, 16, transferred));
+
+        EXPECT_EQ(
+            STATUS_PARTIAL_COPY,
+            syscalls::handle_NtReadVirtualMemory(
+                this->context(), CURRENT_PROCESS, source, guard_page + 0x10, 16, transferred
+            )
+        );
+
         EXPECT_EQ(0u, transferred.read());
         EXPECT_EQ(static_cast<DWORD>(PAGE_READWRITE), this->query(guard_page).Protect);
 
         ASSERT_EQ(STATUS_SUCCESS, this->protect(guard_page, page_size, PAGE_READWRITE | PAGE_GUARD).status);
-        EXPECT_EQ(STATUS_PARTIAL_COPY,
-                  syscalls::handle_NtWriteVirtualMemory(this->context(), CURRENT_PROCESS, guard_page + 0x10, source, 16, transferred));
+
+        EXPECT_EQ(
+            STATUS_PARTIAL_COPY,
+            syscalls::handle_NtWriteVirtualMemory(
+                this->context(), CURRENT_PROCESS, guard_page + 0x10, source, 16, transferred
+            )
+        );
+
         EXPECT_EQ(0u, transferred.read());
         EXPECT_EQ(static_cast<DWORD>(PAGE_READWRITE), this->query(guard_page).Protect);
     }
@@ -584,6 +763,7 @@ namespace sogen::test
 
         expect_guard_violation(this->run(read_byte, base + 8), 0, base + 8);
         expect_guard_violation(this->run(read_byte, base + 2 * page_size + 8), 0, base + 2 * page_size + 8);
+
         EXPECT_TRUE(this->runs_without_exception(read_byte, base + page_size + 8));
     }
 
@@ -591,7 +771,9 @@ namespace sogen::test
     {
         const auto base = this->committed(4 * page_size, PAGE_READWRITE);
         const auto guard_page = base + 2 * page_size;
+
         ASSERT_EQ(STATUS_SUCCESS, this->protect(guard_page, page_size, PAGE_READWRITE | PAGE_GUARD).status);
+
         constexpr std::array<uint8_t, 2> write_byte{0x88, 0x01};
 
         expect_guard_violation(this->run(write_byte, guard_page + 0x30), 1, guard_page + 0x30);
@@ -604,7 +786,9 @@ namespace sogen::test
     {
         const auto page = this->committed(page_size, PAGE_EXECUTE_READWRITE);
         this->emu->memory.write_memory(page + 0x20, rdtsc.data(), rdtsc.size());
+
         ASSERT_EQ(STATUS_SUCCESS, this->protect(page, page_size, PAGE_EXECUTE_READ | PAGE_GUARD).status);
+
         constexpr std::array<uint8_t, 2> jump_rcx{0xFF, 0xE1};
 
         expect_guard_violation(this->run(jump_rcx, page + 0x20), 8, page + 0x20);
@@ -616,7 +800,9 @@ namespace sogen::test
     {
         const auto base = this->committed(2 * page_size, PAGE_READWRITE);
         const auto guard_page = base + page_size;
+
         ASSERT_EQ(STATUS_SUCCESS, this->protect(guard_page, page_size, PAGE_READWRITE | PAGE_GUARD).status);
+
         constexpr std::array<uint8_t, 3> write_qword{0x48, 0x89, 0x01};
 
         expect_guard_violation(this->run(write_qword, guard_page - 4), 1, guard_page);
@@ -628,6 +814,7 @@ namespace sogen::test
     {
         const auto base = this->committed(2 * page_size, PAGE_READWRITE | PAGE_GUARD);
         const auto boundary = base + page_size;
+
         constexpr std::array<uint8_t, 3> write_qword{0x48, 0x89, 0x01};
 
         expect_guard_violation(this->run(write_qword, boundary - 4), 1, boundary - 4);
@@ -641,8 +828,10 @@ namespace sogen::test
     {
         const auto base = this->committed(2 * page_size, PAGE_READWRITE);
         const auto boundary = base + page_size;
+
         ASSERT_EQ(STATUS_SUCCESS, this->protect(base, page_size, PAGE_NOACCESS).status);
         ASSERT_EQ(STATUS_SUCCESS, this->protect(boundary, page_size, PAGE_READWRITE | PAGE_GUARD).status);
+
         constexpr std::array<uint8_t, 3> read_qword{0x48, 0x8B, 0x01};
 
         expect_access_violation(this->run(read_qword, boundary - 4), 0, boundary - 4);
@@ -654,8 +843,10 @@ namespace sogen::test
     {
         const auto reserved = this->allocate(0, 2 * page_size, MEM_RESERVE, PAGE_READWRITE);
         ASSERT_EQ(STATUS_SUCCESS, reserved.status);
+
         const auto boundary = reserved.base + page_size;
         ASSERT_EQ(STATUS_SUCCESS, this->allocate(boundary, page_size, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD).status);
+
         constexpr std::array<uint8_t, 3> read_qword{0x48, 0x8B, 0x01};
 
         expect_access_violation(this->run(read_qword, boundary - 4), 0, boundary - 4);
@@ -667,8 +858,10 @@ namespace sogen::test
     {
         const auto base = this->committed(2 * page_size, PAGE_READWRITE);
         const auto boundary = base + page_size;
+
         ASSERT_EQ(STATUS_SUCCESS, this->protect(base, page_size, PAGE_READONLY).status);
         ASSERT_EQ(STATUS_SUCCESS, this->protect(boundary, page_size, PAGE_READWRITE | PAGE_GUARD).status);
+
         constexpr std::array<uint8_t, 3> write_qword{0x48, 0x89, 0x01};
 
         expect_access_violation(this->run(write_qword, boundary - 4), 1, boundary - 4);
@@ -680,7 +873,9 @@ namespace sogen::test
     {
         const auto page = this->committed(page_size, PAGE_EXECUTE_READWRITE);
         this->emu->memory.write_memory(page + 0x40, rdtsc.data(), rdtsc.size());
+
         ASSERT_EQ(STATUS_SUCCESS, this->protect(page, page_size, PAGE_NOACCESS).status);
+
         constexpr std::array<uint8_t, 2> jump_rcx{0xFF, 0xE1};
 
         expect_access_violation(this->run(jump_rcx, page + 0x40), 8, page + 0x40);
@@ -690,6 +885,7 @@ namespace sogen::test
     {
         const auto page = this->committed(page_size, PAGE_READWRITE);
         this->emu->memory.write_memory(page + 0x40, rdtsc.data(), rdtsc.size());
+
         constexpr std::array<uint8_t, 2> jump_rcx{0xFF, 0xE1};
 
         expect_access_violation(this->run(jump_rcx, page + 0x40), 8, page + 0x40);
@@ -699,6 +895,7 @@ namespace sogen::test
     {
         const auto page = this->committed(page_size, PAGE_EXECUTE_READWRITE);
         ASSERT_TRUE(this->emu->memory.release_memory(page, 0));
+
         constexpr std::array<uint8_t, 2> jump_rcx{0xFF, 0xE1};
 
         expect_access_violation(this->run(jump_rcx, page + 0x40), 8, page + 0x40);
@@ -721,28 +918,33 @@ namespace sogen::test
 
         EXPECT_EQ(0x40000u, teb.NtTib.StackBase - teb.DeallocationStack);
         EXPECT_EQ(0u, teb.GuaranteedStackBytes);
+
         this->expect_stack_layout(teb.DeallocationStack, teb.NtTib.StackLimit, teb.NtTib.StackBase, 3 * page_size);
     }
 
     TEST_F(StackLayoutTest, Wow64ThreadStackCommitsOnePageAboveATwoPageGuardRegion)
     {
         this->emu->process.is_wow64_process = true;
+
         const emulator_thread thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 12, false, page_size};
         const auto teb = thread.teb32->read();
 
         EXPECT_EQ(0x100000u, teb.NtTib.StackBase - teb.DeallocationStack);
         EXPECT_EQ(teb.NtTib.StackBase - page_size, teb.NtTib.StackLimit);
+
         this->expect_stack_layout(teb.DeallocationStack, teb.NtTib.StackLimit, teb.NtTib.StackBase, 2 * page_size);
     }
 
     TEST_F(StackLayoutTest, Wow64StackOverflowsWhenItsGuardRegionReachesTheFirstPage)
     {
         this->emu->process.is_wow64_process = true;
+
         const emulator_thread thread{this->emu->memory, this->emu->process, 0, 0, 0x40000, 0, 12, false, page_size};
         const auto start = thread.teb32->read();
         const uint64_t deallocation = start.DeallocationStack;
 
         std::vector<uint64_t> overflowed_pages{};
+
         for (uint64_t page = start.NtTib.StackLimit - page_size; page > deallocation; page -= page_size)
         {
             if (!this->emu->memory.release_guard_page(page))
@@ -775,7 +977,10 @@ namespace sogen::test
 
         const auto after = this->teb();
         EXPECT_EQ(before.NtTib.StackLimit - page_size, after.NtTib.StackLimit);
-        this->expect_stack_layout(after.DeallocationStack, after.NtTib.StackLimit, after.NtTib.StackBase, 3 * page_size);
+
+        this->expect_stack_layout(
+            after.DeallocationStack, after.NtTib.StackLimit, after.NtTib.StackBase, 3 * page_size
+        );
     }
 
     TEST_F(StackGuardFaultTest, WalkingDownTheStackOverflowsWhenTheGuardRegionReachesTheFirstPage)
@@ -786,11 +991,14 @@ namespace sogen::test
 
         ASSERT_EQ(2u, exceptions.size());
         EXPECT_EQ(deallocation + 0x3FFF, exceptions[0].first);
+
         expect_stack_overflow(exceptions[0].second, 0, deallocation + 0x3FFF);
         EXPECT_EQ(deallocation + 0xFFF, exceptions[1].first);
+
         expect_access_violation(exceptions[1].second, 0, deallocation + 0xFFF);
 
         EXPECT_EQ(deallocation + page_size, this->teb().NtTib.StackLimit);
+
         const auto committed_part = this->query(deallocation + page_size);
         EXPECT_EQ(stack_reserve - page_size, committed_part.RegionSize);
         EXPECT_EQ(static_cast<DWORD>(PAGE_READWRITE), committed_part.Protect);
@@ -800,7 +1008,9 @@ namespace sogen::test
     TEST_F(StackGuardFaultTest, GuardRearmedOnAnOverflowedPageOverflowsAgain)
     {
         const auto deallocation = this->teb().DeallocationStack;
+
         this->read_each_page_below_the_stack_limit();
+
         const auto overflow_page = deallocation + 3 * page_size;
         ASSERT_EQ(STATUS_SUCCESS, this->protect(overflow_page, page_size, PAGE_READWRITE | PAGE_GUARD).status);
 
@@ -814,20 +1024,31 @@ namespace sogen::test
     {
         constexpr uint64_t guarantee = 0x10000;
         constexpr uint64_t guard_size = guarantee + page_size;
+
         const auto start = this->teb();
-        this->stack_thread->teb64->access([&](TEB64& thread_block) { thread_block.GuaranteedStackBytes = static_cast<ULONG>(guarantee); });
-        ASSERT_EQ(STATUS_SUCCESS,
-                  this->allocate(start.NtTib.StackLimit - guard_size, guard_size, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD).status);
+
+        this->stack_thread->teb64->access([&](TEB64& thread_block) {
+            thread_block.GuaranteedStackBytes = static_cast<ULONG>(guarantee);
+        });
+
+        ASSERT_EQ(
+            STATUS_SUCCESS,
+            this->allocate(start.NtTib.StackLimit - guard_size, guard_size, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD)
+                .status
+        );
 
         EXPECT_TRUE(this->runs_without_exception(read_byte, start.NtTib.StackLimit - 1));
+
         const auto grown = this->teb();
         this->expect_stack_layout(grown.DeallocationStack, grown.NtTib.StackLimit, grown.NtTib.StackBase, guard_size);
 
         const auto exceptions = this->read_each_page_below_the_stack_limit();
 
         ASSERT_FALSE(exceptions.empty());
+
         const auto overflow_address = start.DeallocationStack + 17 * page_size + 0xFFF;
         EXPECT_EQ(overflow_address, exceptions[0].first);
+
         expect_stack_overflow(exceptions[0].second, 0, overflow_address);
         EXPECT_EQ(start.DeallocationStack + page_size, this->teb().NtTib.StackLimit);
     }
@@ -841,7 +1062,10 @@ namespace sogen::test
 
         const auto after = this->teb();
         EXPECT_EQ(before.NtTib.StackLimit - page_size, after.NtTib.StackLimit);
-        this->expect_stack_layout(after.DeallocationStack, after.NtTib.StackLimit, after.NtTib.StackBase, 3 * page_size);
+
+        this->expect_stack_layout(
+            after.DeallocationStack, after.NtTib.StackLimit, after.NtTib.StackBase, 3 * page_size
+        );
     }
 
     TEST_F(GuardPageTest, ThreadStacksAreCommittedInFullWithoutPageGranularProtection)
@@ -851,16 +1075,21 @@ namespace sogen::test
 
         const emulator_thread native_thread{memory, this->emu->process, 0, 0, 0x40000, 0, 12, false, page_size};
         const auto native_teb = native_thread.teb64->read();
+
         EXPECT_EQ(native_teb.DeallocationStack, native_teb.NtTib.StackLimit);
+
         const auto native_stack = memory.get_region_info(native_teb.DeallocationStack);
         EXPECT_TRUE(native_stack.is_committed);
         EXPECT_EQ(0x40000u, native_stack.length);
         EXPECT_FALSE(native_stack.permissions.is_guarded());
 
         this->emu->process.is_wow64_process = true;
+
         const emulator_thread wow64_thread{memory, this->emu->process, 0, 0, 0x40000, 0, 16, false, page_size};
         const auto wow64_teb = wow64_thread.teb32->read();
+
         EXPECT_EQ(wow64_teb.DeallocationStack, wow64_teb.NtTib.StackLimit);
+
         const auto wow64_stack = memory.get_region_info(wow64_teb.DeallocationStack);
         EXPECT_TRUE(wow64_stack.is_committed);
         EXPECT_EQ(0x40000u, wow64_stack.length);
@@ -872,16 +1101,20 @@ namespace sogen::test
         coarse_page_memory backend{};
         backend.page_granular_protection = true;
         backend.restartable_faults = false;
+
         memory_manager memory{backend};
 
         const emulator_thread native_thread{memory, this->emu->process, 0, 0, 0x40000, 0, 12, false, page_size};
         const auto native_teb = native_thread.teb64->read();
+
         EXPECT_EQ(native_teb.DeallocationStack, native_teb.NtTib.StackLimit);
         EXPECT_FALSE(memory.get_region_info(native_teb.DeallocationStack).permissions.is_guarded());
 
         this->emu->process.is_wow64_process = true;
+
         const emulator_thread wow64_thread{memory, this->emu->process, 0, 0, 0x40000, 0, 16, false, page_size};
         const auto wow64_teb = wow64_thread.teb32->read();
+
         EXPECT_EQ(wow64_teb.DeallocationStack, wow64_teb.NtTib.StackLimit);
         EXPECT_FALSE(memory.get_region_info(wow64_teb.DeallocationStack).permissions.is_guarded());
     }
@@ -890,15 +1123,20 @@ namespace sogen::test
     {
         coarse_page_memory backend{};
         backend.page_granular_protection = true;
+
         memory_manager memory{backend};
         const emulator_thread native_thread{memory, this->emu->process, 0, 0, 0x40000, 0, 12, false, page_size};
+
         this->emu->process.is_wow64_process = true;
+
         const emulator_thread wow64_thread{memory, this->emu->process, 0, 0, 0x40000, 0, 16, false, page_size};
+
         ASSERT_LT(native_thread.teb64->read().DeallocationStack, native_thread.teb64->read().NtTib.StackLimit);
         ASSERT_LT(wow64_thread.teb32->read().DeallocationStack, wow64_thread.teb32->read().NtTib.StackLimit);
 
         backend.page_granular_protection = false;
         EXPECT_FALSE(memory.supports_page_granular_protection());
+
         backend.page_granular_protection = true;
         EXPECT_FALSE(memory.supports_page_granular_protection());
 
@@ -907,6 +1145,7 @@ namespace sogen::test
 
         const auto native_teb = native_thread.teb64->read();
         EXPECT_EQ(native_teb.DeallocationStack, native_teb.NtTib.StackLimit);
+
         const auto native_stack = memory.get_region_info(native_teb.DeallocationStack);
         EXPECT_TRUE(native_stack.is_committed);
         EXPECT_EQ(0x40000u, native_stack.length);
@@ -914,6 +1153,7 @@ namespace sogen::test
 
         const auto wow64_teb = wow64_thread.teb32->read();
         EXPECT_EQ(wow64_teb.DeallocationStack, wow64_teb.NtTib.StackLimit);
+
         const auto wow64_stack = memory.get_region_info(wow64_teb.DeallocationStack);
         EXPECT_TRUE(wow64_stack.is_committed);
         EXPECT_EQ(0x40000u, wow64_stack.length);
@@ -921,6 +1161,7 @@ namespace sogen::test
 
         const emulator_thread later_thread{memory, this->emu->process, 0, 0, 0x40000, 0, 20, false, page_size};
         const auto later_teb = later_thread.teb32->read();
+
         EXPECT_EQ(later_teb.DeallocationStack, later_teb.NtTib.StackLimit);
     }
 
@@ -928,15 +1169,23 @@ namespace sogen::test
     {
         constexpr uint64_t fiber_reserve = 0x40000;
         coarse_page_memory backend{};
+
         backend.page_granular_protection = true;
+
         memory_manager memory{backend};
 
         const auto allocate_fiber_stack = [&] {
             const auto base = memory.allocate_memory(fiber_reserve, memory_permission::read_write, true);
             const auto limit = base + fiber_reserve - page_size;
+
             memory.commit_memory(limit, page_size, memory_permission::read_write);
-            memory.commit_memory(limit - 3 * page_size, 3 * page_size,
-                                 nt_memory_permission{memory_permission::read_write, memory_permission_ext::guard});
+
+            memory.commit_memory(
+                limit - 3 * page_size,
+                3 * page_size,
+                nt_memory_permission{memory_permission::read_write, memory_permission_ext::guard}
+            );
+
             return std::pair{base, limit};
         };
 
@@ -949,6 +1198,7 @@ namespace sogen::test
 
         const emulator_thread native_thread{memory, this->emu->process, 0, 0, 0x40000, 0, 12, false, page_size};
         const auto [native_fiber, native_fiber_limit] = allocate_fiber_stack();
+
         native_thread.teb64->access([&](TEB64& thread_block) {
             thread_block.DeallocationStack = native_fiber;
             thread_block.NtTib.StackBase = native_fiber + fiber_reserve;
@@ -956,8 +1206,10 @@ namespace sogen::test
         });
 
         this->emu->process.is_wow64_process = true;
+
         const emulator_thread wow64_thread{memory, this->emu->process, 0, 0, 0x40000, 0, 16, false, page_size};
         const auto [wow64_fiber, wow64_fiber_limit] = allocate_fiber_stack();
+
         wow64_thread.teb32->access([&](TEB32& thread_block) {
             thread_block.DeallocationStack = static_cast<uint32_t>(wow64_fiber);
             thread_block.NtTib.StackBase = static_cast<uint32_t>(wow64_fiber + fiber_reserve);
@@ -966,14 +1218,17 @@ namespace sogen::test
 
         backend.page_granular_protection = false;
         ASSERT_FALSE(memory.supports_page_granular_protection());
+
         native_thread.commit_stacks_in_full();
         wow64_thread.commit_stacks_in_full();
 
         EXPECT_EQ(native_fiber, native_thread.teb64->read().NtTib.StackLimit);
+
         expect_committed_in_full(native_fiber, fiber_reserve);
         expect_committed_in_full(native_thread.stack_base, native_thread.stack_size);
 
         EXPECT_EQ(wow64_fiber, wow64_thread.teb32->read().NtTib.StackLimit);
+
         expect_committed_in_full(wow64_fiber, fiber_reserve);
         expect_committed_in_full(*wow64_thread.wow64_stack_base, *wow64_thread.wow64_stack_size);
     }
@@ -982,7 +1237,10 @@ namespace sogen::test
     {
         constexpr uint64_t value = 0x1122334455667788;
         const auto limit = this->teb().NtTib.StackLimit;
-        constexpr std::array<uint8_t, 13> store_rax{0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x48, 0x89, 0x01};
+
+        constexpr std::array<uint8_t, 13> store_rax{
+            0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x48, 0x89, 0x01
+        };
 
         EXPECT_TRUE(this->runs_without_exception(store_rax, limit - 8));
 
@@ -993,8 +1251,10 @@ namespace sogen::test
     TEST_F(StackGuardFaultTest, SixteenByteStoreThatGrowsTheStackLandsInTheGrownPage)
     {
         const auto limit = this->teb().NtTib.StackLimit;
-        constexpr std::array<uint8_t, 22> store_rax_twice_from_xmm0{0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x66,
-                                                                    0x48, 0x0F, 0x6E, 0xC0, 0x66, 0x0F, 0x6C, 0xC0, 0x0F, 0x11, 0x01};
+
+        constexpr std::array<uint8_t, 22> store_rax_twice_from_xmm0{0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33,
+                                                                    0x22, 0x11, 0x66, 0x48, 0x0F, 0x6E, 0xC0, 0x66,
+                                                                    0x0F, 0x6C, 0xC0, 0x0F, 0x11, 0x01};
 
         EXPECT_TRUE(this->runs_without_exception(store_rax_twice_from_xmm0, limit - 16));
 
@@ -1006,8 +1266,10 @@ namespace sogen::test
     {
         constexpr uint64_t value = 0x8877665544332211;
         const auto limit = this->teb().NtTib.StackLimit;
+
         this->emu->memory.write_memory(limit - 8, value);
         this->cpu->reg(x86_register::rbx, 0);
+
         constexpr std::array<uint8_t, 3> load_rbx{0x48, 0x8B, 0x19};
 
         EXPECT_TRUE(this->runs_without_exception(load_rbx, limit - 8));
@@ -1018,18 +1280,23 @@ namespace sogen::test
     TEST(MemoryViolationRestartTest, AccessStoppedAtARestartCompletesBeforeOtherCodeRuns)
     {
         constexpr uint64_t value = 0x0123456789ABCDEF;
+
         auto emu = create_x86_64_emulator_from_environment();
         memory_manager memory{*emu};
+
         memory.reserve_host_memory_ranges();
+
         const auto code = memory.allocate_memory(page_size, memory_permission::read_write);
         const auto gdt = memory.allocate_memory(page_size, memory_permission::read_write);
         const auto data = memory.allocate_memory(page_size, memory_permission::read_write);
+
         ASSERT_NE(0u, code);
         ASSERT_NE(0u, gdt);
         ASSERT_NE(0u, data);
 
         constexpr uint16_t user_data_selector = 0x2B;
         constexpr uint16_t user_code_selector = 0x33;
+
         emu->write_memory<uint64_t>(gdt + 0x28, 0x00CFF3000000FFFF);
         emu->write_memory<uint64_t>(gdt + 0x30, 0x00AFFB000000FFFF);
         emu->load_gdt(gdt, page_size);
@@ -1039,17 +1306,22 @@ namespace sogen::test
         constexpr uint64_t other_code_offset = 0x40;
         constexpr std::array<uint8_t, 5> load_then_halt{0x48, 0x8B, 0x01, 0xF4, 0xF4};
         constexpr std::array<uint8_t, 9> other_code{0x48, 0xC7, 0xC3, 0x34, 0x12, 0x00, 0x00, 0xF4, 0xF4};
+
         memory.write_memory(code, load_then_halt.data(), load_then_halt.size());
         memory.write_memory(code + other_code_offset, other_code.data(), other_code.size());
+
         ASSERT_TRUE(memory.protect_memory(code, page_size, memory_permission::read_exec));
+
         memory.write_memory(data, value);
         ASSERT_TRUE(memory.protect_memory(data, page_size, memory_permission::none));
 
         emu->hook_memory_violation([&](cpu_interface& cpu, uint64_t, size_t, memory_operation, memory_violation_type) {
             memory.protect_memory(data, page_size, memory_permission::read_write);
             cpu.stop();
+
             return memory_violation_continuation::restart;
         });
+
         emu->hook_interrupt([](cpu_interface& cpu, int) { cpu.stop(); });
 
         emu->reg(x86_register::rip, code);
@@ -1057,6 +1329,7 @@ namespace sogen::test
         emu->reg(x86_register::rax, 0);
         emu->reg(x86_register::rbx, 0);
         emu->start(0);
+
         while (emu->has_violation())
         {
             emu->start(0);
@@ -1064,6 +1337,7 @@ namespace sogen::test
 
         const auto stopped_rip = emu->reg(x86_register::rip);
         const auto stopped_rax = emu->reg(x86_register::rax);
+
         emu->reg(x86_register::rax, 0);
         emu->reg(x86_register::rip, code + other_code_offset);
         emu->start(0);
@@ -1080,14 +1354,17 @@ namespace sogen::test
     }
 
     // A kernel probe or copy that reaches a guard page takes its guard as the guest's own access does (MiAccessCheck).
-    // Outside a stack it then fails with STATUS_GUARD_PAGE_VIOLATION and the next one finds an ordinary page; a write probe
-    // reads first, so a read-only guard page loses its guard before its write is refused (19041 on the host).
+    // Outside a stack it then fails with STATUS_GUARD_PAGE_VIOLATION and the next one finds an ordinary page; a write
+    // probe reads first, so a read-only guard page loses its guard before its write is refused (19041 on the host).
     TEST_F(GuardPageTest, KernelProbeOfAGuardPageTakesItsGuard)
     {
         const auto pages = this->emu->memory.allocate_memory(2 * page_size, memory_permission::read_write);
         const auto guarded = pages + page_size;
+
         const auto guard = [&](const memory_permission permission) {
-            return this->emu->memory.protect_memory(guarded, page_size, nt_memory_permission(permission, memory_permission_ext::guard));
+            return this->emu->memory.protect_memory(
+                guarded, page_size, nt_memory_permission(permission, memory_permission_ext::guard)
+            );
         };
 
         ASSERT_TRUE(guard(memory_permission::read_write));
@@ -1098,12 +1375,17 @@ namespace sogen::test
         ASSERT_TRUE(guard(memory_permission::read));
         EXPECT_FALSE(is_writable_range(*this->emu, guarded, sizeof(uint32_t)));
         EXPECT_FALSE(this->emu->memory.is_guard_page(guarded));
-        EXPECT_EQ(STATUS_ACCESS_VIOLATION, probe_range(*this->emu, guarded, sizeof(uint32_t), memory_permission::write));
+
+        EXPECT_EQ(
+            STATUS_ACCESS_VIOLATION, probe_range(*this->emu, guarded, sizeof(uint32_t), memory_permission::write)
+        );
+
         EXPECT_TRUE(is_readable_range(*this->emu, guarded, sizeof(uint32_t)));
     }
 
-    // A kernel probe that reaches the thread's stack guard page grows the stack and goes on (MiCheckForUserStackOverflow; on
-    // the host StackLimit moves down a page), until the guard would leave the stack: then the probe overflows it.
+    // A kernel probe that reaches the thread's stack guard page grows the stack and goes on
+    // (MiCheckForUserStackOverflow; on the host StackLimit moves down a page), until the guard would leave the stack:
+    // then the probe overflows it.
     TEST_F(StackGuardFaultTest, KernelProbesGrowTheStackUntilItOverflows)
     {
         const auto limit = this->teb().NtTib.StackLimit;
@@ -1114,6 +1396,7 @@ namespace sogen::test
         EXPECT_TRUE(this->emu->memory.is_guard_page(limit - (2 * page_size)));
 
         auto status = STATUS_SUCCESS;
+
         for (size_t probes = 0; status == STATUS_SUCCESS && probes < stack_reserve / page_size; ++probes)
         {
             status = probe_range(*this->emu, this->teb().NtTib.StackLimit - 1, 1, memory_permission::read);

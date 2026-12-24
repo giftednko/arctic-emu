@@ -56,6 +56,7 @@ function getStateEmoji(state: State) {
 
 function getFilename(path: string) {
   const lastSlash = path.lastIndexOf("/");
+
   if (lastSlash == -1) {
     return path;
   }

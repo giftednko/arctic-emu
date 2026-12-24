@@ -41,6 +41,7 @@ namespace sogen::test
                 {
                     this->bytes_.push_back(static_cast<uint8_t>(static_cast<uint32_t>(value) >> (i * 8)));
                 }
+
                 return *this;
             }
 
@@ -107,17 +108,21 @@ namespace sogen::test
             uint64_t allocate(const size_t size, const memory_permission permission)
             {
                 auto& memory = this->memory();
+
                 if (!this->fixed_base_)
                 {
                     const uint64_t address = memory.allocate_memory(size, permission);
                     EXPECT_NE(address, 0u);
                     EXPECT_EQ(address % host_page_size, 0u);
+
                     return address;
                 }
 
                 const uint64_t address = *this->fixed_base_;
                 EXPECT_TRUE(memory.allocate_memory(address, size, permission));
+
                 *this->fixed_base_ += 0x10000;
+
                 return address;
             }
 
@@ -125,11 +130,18 @@ namespace sogen::test
             {
                 const uint64_t address = this->allocate(size, memory_permission::read_write);
                 const std::vector filler(size / sizeof(uint64_t), sentinel);
+
                 this->memory().write_memory(address, filler.data(), size);
+
                 return address;
             }
 
-            void run(const std::vector<uint8_t>& code, const uint64_t rdi, const uint64_t rsp, const on_violation action)
+            void run(
+                const std::vector<uint8_t>& code,
+                const uint64_t rdi,
+                const uint64_t rsp,
+                const on_violation action
+            )
             {
                 auto& memory = this->memory();
                 const uint64_t code_page = this->allocate(host_page_size, memory_permission::read_write);
@@ -137,6 +149,7 @@ namespace sogen::test
 
                 constexpr uint16_t long_mode_code_selector = 0x08;
                 constexpr uint64_t long_mode_code_descriptor = 0x00AF9B000000FFFF;
+
                 this->emu_->write_memory<uint64_t>(gdt + long_mode_code_selector, long_mode_code_descriptor);
                 this->emu_->load_gdt(gdt, page_size);
                 this->emu_->reg<uint16_t>(x86_register::cs, long_mode_code_selector);
@@ -144,20 +157,32 @@ namespace sogen::test
                 memory.write_memory(code_page, code.data(), code.size());
                 ASSERT_TRUE(memory.protect_memory(code_page, page_size, memory_permission::read_exec));
 
-                this->emu_->hook_memory_violation([this, action](cpu_interface& cpu, const uint64_t address, size_t,
-                                                                 const memory_operation operation, const memory_violation_type type) {
+                this->emu_->hook_memory_violation([this, action](
+                                                      cpu_interface& cpu,
+                                                      const uint64_t address,
+                                                      size_t,
+                                                      const memory_operation operation,
+                                                      const memory_violation_type type
+                                                  ) {
                     this->violations_.push_back({.address = address, .operation = operation, .type = type});
+
                     switch (action)
                     {
                     case on_violation::release_page:
-                        this->memory().protect_memory(address & ~(page_size - 1), page_size, memory_permission::read_write);
+                        this->memory().protect_memory(
+                            address & ~(page_size - 1), page_size, memory_permission::read_write
+                        );
+
                         break;
+
                     case on_violation::stop:
                         cpu.stop();
                         break;
                     }
+
                     return memory_violation_continuation::resume;
                 });
+
                 this->emu_->hook_interrupt([](cpu_interface& cpu, int) { cpu.stop(); });
 
                 this->emu_->reg(x86_register::rip, code_page);
@@ -175,6 +200,7 @@ namespace sogen::test
                     this->memory_.emplace(*this->emu_);
                     this->memory_->reserve_host_memory_ranges();
                 }
+
                 return *this->memory_;
             }
 
@@ -201,6 +227,7 @@ namespace sogen::test
                               .store_rbx_at_rdi(2 * page_size + 0x10)
                               .store_rbx_at_rdi(2 * page_size + 0x10)
                               .finish();
+
         this->run(code, region, region + host_page_size, on_violation::release_page);
 
         ASSERT_EQ(this->violations_.size(), 1u);
@@ -246,16 +273,27 @@ namespace sogen::test
     TEST_F(FexSubpageProtectionTest, GuardRegionBelowCommittedStackFaultsPageByPage)
     {
         constexpr size_t stack_size = 0x10000;
+
         const uint64_t stack = this->allocate_filled(stack_size);
         const uint64_t guard_region = stack + stack_size - 4 * page_size;
+
         ASSERT_TRUE(this->memory().protect_memory(guard_region, 3 * page_size, guard_page));
 
-        const auto code =
-            guest_code{}.push_rbx().sub_rsp(page_size).push_rbx().sub_rsp(page_size).push_rbx().sub_rsp(page_size).push_rbx().finish();
+        const auto code = guest_code{}
+                              .push_rbx()
+                              .sub_rsp(page_size)
+                              .push_rbx()
+                              .sub_rsp(page_size)
+                              .push_rbx()
+                              .sub_rsp(page_size)
+                              .push_rbx()
+                              .finish();
+
         this->run(code, 0, stack + stack_size, on_violation::release_page);
 
         const std::array expected_pushes{stack + 0xEFF0, stack + 0xDFE8, stack + 0xCFE0};
         ASSERT_EQ(this->violations_.size(), expected_pushes.size());
+
         for (size_t i = 0; i < expected_pushes.size(); ++i)
         {
             EXPECT_EQ(this->violations_[i].address, expected_pushes[i]);
@@ -263,6 +301,7 @@ namespace sogen::test
             EXPECT_EQ(this->violations_[i].type, memory_violation_type::protection);
             EXPECT_EQ(this->read(expected_pushes[i]), stored_value);
         }
+
         EXPECT_EQ(this->emu_->reg(x86_register::rsp), expected_pushes.back());
         EXPECT_EQ(this->read(guard_region - 8), sentinel);
     }
@@ -270,6 +309,7 @@ namespace sogen::test
     TEST_F(FexSubpageProtectionTest, GuardPageInLowGuestWindowReportsTheGuestAddress)
     {
         this->use_low_guest_window();
+
         const uint64_t region = this->allocate_filled(host_page_size);
         ASSERT_TRUE(this->memory().protect_memory(region + 2 * page_size, page_size, guard_page));
 

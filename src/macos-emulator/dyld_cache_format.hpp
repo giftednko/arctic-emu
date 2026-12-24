@@ -28,11 +28,13 @@ namespace sogen::dyld_cache
     struct slide_info_v2
     {
         uint32_t version;
+
         uint32_t page_size;
         uint32_t page_starts_offset;
         uint32_t page_starts_count;
         uint32_t page_extras_offset;
         uint32_t page_extras_count;
+
         uint64_t delta_mask;
         uint64_t value_add;
     };

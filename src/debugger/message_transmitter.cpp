@@ -4,6 +4,7 @@
 #include <thread>
 
 #include <utils/finally.hpp>
+
 #ifdef OS_EMSCRIPTEN
 #include <emscripten.h>
 #endif
@@ -31,6 +32,7 @@ namespace sogen::debugger
         // clang-format off
         auto* ptr = EM_ASM_PTR({
             var message = getMessageFromQueue();
+
             if (!message || message.length == 0)
             {
                 return 0;
@@ -39,8 +41,10 @@ namespace sogen::debugger
             const length = lengthBytesUTF8(message) + 1;
             const buffer = _malloc(length);
             stringToUTF8(message, buffer, length);
+
             return buffer;
         });
+
         // clang-format on
 
         if (!ptr)

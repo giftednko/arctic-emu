@@ -10,6 +10,7 @@ namespace sogen
     {
         size_t offset = 0;
         ((offset = static_cast<size_t>(align_up(offset, alignof(Args))), offset += sizeof(Args)), ...);
+
         return static_cast<uint32_t>(offset);
     }
 
@@ -22,8 +23,10 @@ namespace sogen
     }
 
     template <typename StateT>
-        requires(std::derived_from<std::remove_reference_t<StateT>, completion_state> ||
-                 std::same_as<std::remove_reference_t<StateT>, std::nullptr_t>)
+        requires(
+            std::derived_from<std::remove_reference_t<StateT>, completion_state>
+            || std::same_as<std::remove_reference_t<StateT>, std::nullptr_t>
+        )
     void push_callback_frame(const syscall_context& c, callback_id completion_id, StateT&& state_obj)
     {
         if (c.run_callback)
@@ -52,7 +55,12 @@ namespace sogen
     }
 
     template <typename... Args>
-    void prepare_arm64_call_stack(arm64_cpu& cpu, const emulator_thread& thread, const uint32_t callback_index, const Args&... args)
+    void prepare_arm64_call_stack(
+        arm64_cpu& cpu,
+        const emulator_thread& thread,
+        const uint32_t callback_index,
+        const Args&... args
+    )
     {
         const uint32_t arg_length = user_callback_args_size<Args...>();
         const uint64_t current_sp = cpu.read_stack_pointer();
@@ -75,8 +83,8 @@ namespace sogen
         cpu.write_memory(new_sp + 0xC, &callback_index, sizeof(callback_index));
     }
 
-    // KeUserModeCallback's frame, with the arguments right after it. KiUserCallbackDispatcher reads the buffer, its length
-    // and the callback index; its unwind data reads the syscall's return RIP and RSP from the machine frame.
+    // KeUserModeCallback's frame, with the arguments right after it. KiUserCallbackDispatcher reads the buffer, its
+    // length and the callback index; its unwind data reads the syscall's return RIP and RSP from the machine frame.
     struct user_callout_frame
     {
         std::array<uint64_t, 4> home{};
@@ -90,12 +98,21 @@ namespace sogen
     static_assert(sizeof(user_callout_frame) == 0x58);
 
     template <typename... Args>
-    void prepare_call_stack(x86_64_cpu& emu, const emulator_thread& thread, const uint64_t trap_rip, const uint64_t trap_rsp,
-                            const uint32_t callback_index, const Args&... args)
+    void prepare_call_stack(
+        x86_64_cpu& emu,
+        const emulator_thread& thread,
+        const uint64_t trap_rip,
+        const uint64_t trap_rsp,
+        const uint32_t callback_index,
+        const Args&... args
+    )
     {
         const uint32_t arg_length = user_callback_args_size<Args...>();
         const uint64_t current_rsp = emu.read_stack_pointer();
-        const uint64_t new_rsp = align_down(current_rsp - (align_up(arg_length, 0x10) + sizeof(user_callout_frame)), 0x10);
+
+        const uint64_t new_rsp = align_down(
+            current_rsp - (align_up(arg_length, 0x10) + sizeof(user_callout_frame)), 0x10
+        );
 
         user_callout_frame frame{};
         frame.buffer = new_rsp + sizeof(user_callout_frame);
@@ -116,10 +133,17 @@ namespace sogen
     }
 
     template <typename StateT, typename... Args>
-        requires(std::derived_from<std::remove_reference_t<StateT>, completion_state> ||
-                 std::same_as<std::remove_reference_t<StateT>, std::nullptr_t>)
-    void dispatch_user_callback(const syscall_context& c, const callback_id completion_id, const uint32_t callback_index,
-                                StateT&& state_obj, const Args&... args)
+        requires(
+            std::derived_from<std::remove_reference_t<StateT>, completion_state>
+            || std::same_as<std::remove_reference_t<StateT>, std::nullptr_t>
+        )
+    void dispatch_user_callback(
+        const syscall_context& c,
+        const callback_id completion_id,
+        const uint32_t callback_index,
+        StateT&& state_obj,
+        const Args&... args
+    )
     {
         push_callback_frame(c, completion_id, std::forward<StateT>(state_obj));
 
@@ -132,7 +156,10 @@ namespace sogen
         {
             // The syscall instruction is still at RIP: the kernel's trap frame holds the instruction after it.
             auto& cpu = c.x64_cpu();
-            const auto trap_rip = cpu.read_instruction_pointer() + c.win_emu.abi().syscall_abi().syscall_instruction_size();
+
+            const auto trap_rip = cpu.read_instruction_pointer()
+                + c.win_emu.abi().syscall_abi().syscall_instruction_size();
+
             prepare_call_stack(cpu, c.thread(), trap_rip, c.trap_stack_pointer, callback_index, args...);
             cpu.reg(x86_register::rip, c.proc.ki_user_callback_dispatcher);
         }
@@ -141,8 +168,12 @@ namespace sogen
     }
 
     template <typename... Args>
-    void dispatch_user_callback(const syscall_context& c, const callback_id completion_id, const uint32_t callback_index,
-                                const Args&... args)
+    void dispatch_user_callback(
+        const syscall_context& c,
+        const callback_id completion_id,
+        const uint32_t callback_index,
+        const Args&... args
+    )
     {
         dispatch_user_callback(c, completion_id, callback_index, nullptr, args...);
     }

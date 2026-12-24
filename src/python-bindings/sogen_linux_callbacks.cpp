@@ -16,6 +16,7 @@ namespace sogen::py
             }
 
             nb::gil_scoped_acquire gil{};
+
             cb(std::string(data));
         }
 
@@ -44,10 +45,12 @@ namespace sogen::py
     nb::object linux_callback_registry::* linux_callback_registry::slot_for(const std::string_view name)
     {
         auto key = name.starts_with("on_") ? name.substr(3) : name;
+
         if (key == "exception")
         {
             key = "signal";
         }
+
         for (const auto& slot : linux_callback_slots)
         {
             if (slot.name == key)
@@ -55,6 +58,7 @@ namespace sogen::py
                 return slot.member;
             }
         }
+
         return nullptr;
     }
 
@@ -71,8 +75,14 @@ namespace sogen::py
     linux_callback_registry::linux_callback_registry(linux_emulator& emulator)
         : emu(&emulator)
     {
-        this->emu->on_stdout = [this](std::string_view data) { invoke_linux_callback(this->stdout_cb, data); };
-        this->emu->on_stderr = [this](std::string_view data) { invoke_linux_callback(this->stderr_cb, data); };
+        this->emu->on_stdout = [this](std::string_view data) {
+            invoke_linux_callback(this->stdout_cb, data);
+        };
+
+        this->emu->on_stderr = [this](std::string_view data) {
+            invoke_linux_callback(this->stderr_cb, data);
+        };
+
         this->emu->on_syscall = [this](const uint64_t syscall_id, const std::string_view syscall_name) {
             if (this->syscall_cb.is_none())
             {
@@ -81,8 +91,10 @@ namespace sogen::py
 
             nb::gil_scoped_acquire gil{};
             const auto result = this->syscall_cb(syscall_id, std::string(syscall_name));
+
             return coerce_instruction_continuation(result);
         };
+
         this->signal_observer_id = this->emu->on_signal.add([this](int signum, uint64_t fault_addr, int si_code) {
             if (this->signal_cb.is_none())
             {
@@ -90,8 +102,10 @@ namespace sogen::py
             }
 
             nb::gil_scoped_acquire gil{};
+
             this->signal_cb(signum, fault_addr, si_code);
         });
+
         this->memory_allocate_observer_id = this->emu->memory.add_memory_allocate_callback(
             [this](uint64_t address, size_t size, memory_permission permissions, bool committed) {
                 if (this->memory_allocate_cb.is_none())
@@ -100,27 +114,37 @@ namespace sogen::py
                 }
 
                 nb::gil_scoped_acquire gil{};
+
                 this->memory_allocate_cb(address, size, permissions, committed);
-            });
-        this->memory_protect_observer_id =
-            this->emu->memory.add_memory_protect_callback([this](uint64_t address, size_t size, memory_permission permissions) {
+            }
+        );
+
+        this->memory_protect_observer_id = this->emu->memory.add_memory_protect_callback(
+            [this](uint64_t address, size_t size, memory_permission permissions) {
                 if (this->memory_protect_cb.is_none())
                 {
                     return;
                 }
 
                 nb::gil_scoped_acquire gil{};
-                this->memory_protect_cb(address, size, permissions);
-            });
-        this->memory_release_observer_id = this->emu->memory.add_memory_release_callback([this](uint64_t address, size_t size) {
-            if (this->memory_release_cb.is_none())
-            {
-                return;
-            }
 
-            nb::gil_scoped_acquire gil{};
-            this->memory_release_cb(address, size);
-        });
+                this->memory_protect_cb(address, size, permissions);
+            }
+        );
+
+        this->memory_release_observer_id = this->emu->memory.add_memory_release_callback(
+            [this](uint64_t address, size_t size) {
+                if (this->memory_release_cb.is_none())
+                {
+                    return;
+                }
+
+                nb::gil_scoped_acquire gil{};
+
+                this->memory_release_cb(address, size);
+            }
+        );
+
         this->module_load_observer_id = this->emu->on_module_load.add([this](linux_mapped_module& module) {
             if (this->module_load_cb.is_none())
             {
@@ -128,8 +152,10 @@ namespace sogen::py
             }
 
             nb::gil_scoped_acquire gil{};
+
             this->module_load_cb(copy_linux_module(module));
         });
+
         this->thread_create_observer_id = this->emu->on_thread_create.add([this](linux_thread& thread) {
             if (this->thread_create_cb.is_none())
             {
@@ -137,8 +163,10 @@ namespace sogen::py
             }
 
             nb::gil_scoped_acquire gil{};
+
             this->thread_create_cb(nb::cast(sogen_linux_thread{thread, *this->emu, this->owner_object()}));
         });
+
         this->thread_terminated_observer_id = this->emu->on_thread_terminated.add([this](linux_thread& thread) {
             if (this->thread_terminated_cb.is_none())
             {
@@ -146,8 +174,10 @@ namespace sogen::py
             }
 
             nb::gil_scoped_acquire gil{};
+
             this->thread_terminated_cb(nb::cast(sogen_linux_thread{thread, *this->emu, this->owner_object(), false}));
         });
+
         this->thread_switch_observer_id = this->emu->on_thread_switch.add([this](uint32_t old_tid, uint32_t new_tid) {
             if (this->thread_switch_cb.is_none())
             {
@@ -155,6 +185,7 @@ namespace sogen::py
             }
 
             nb::gil_scoped_acquire gil{};
+
             this->thread_switch_cb(old_tid, new_tid);
         });
     }
@@ -165,6 +196,7 @@ namespace sogen::py
         {
             this->emu->remove_memory_violation_observer(this->memory_violate_observer_id);
         }
+
         if (this->emu)
         {
             this->emu->memory.remove_memory_callback(this->memory_allocate_observer_id);
@@ -187,6 +219,7 @@ namespace sogen::py
                 this->emu->remove_memory_violation_observer(this->memory_violate_observer_id);
                 this->memory_violate_observer_id = 0;
             }
+
             return;
         }
 
@@ -204,8 +237,10 @@ namespace sogen::py
 
                 nb::gil_scoped_acquire gil{};
                 const auto result = this->memory_violate_cb(address, size, operation, type);
+
                 return coerce_memory_violation_continuation(result);
-            });
+            }
+        );
     }
 
     void linux_callback_registry::set(const std::string_view name, nb::object callable)
@@ -216,16 +251,19 @@ namespace sogen::py
         }
 
         const auto member = slot_for(name);
+
         if (!member)
         {
             throw std::runtime_error("Unknown callback name: " + std::string(name));
         }
 
         this->*member = std::move(callable);
+
         if (member == &linux_callback_registry::memory_violate_cb)
         {
             this->refresh_memory_violate_observer();
         }
+
         if (member == &linux_callback_registry::module_load_cb && !this->module_load_cb.is_none())
         {
             for (auto& [_, module] : this->emu->mod_manager.get_modules())
@@ -246,16 +284,19 @@ namespace sogen::py
         {
             Py_VISIT((this->*slot.member).ptr());
         }
+
         return 0;
     }
 
     void linux_callback_registry::clear_references()
     {
         std::array<nb::object, linux_callback_slots.size()> released{};
+
         for (size_t i = 0; i < linux_callback_slots.size(); ++i)
         {
             released[i] = std::exchange(this->*linux_callback_slots[i].member, nb::none());
         }
+
         this->refresh_memory_violate_observer();
     }
 }

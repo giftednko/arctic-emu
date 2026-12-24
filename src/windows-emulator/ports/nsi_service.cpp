@@ -24,6 +24,7 @@ namespace sogen
             std::array<uint8_t, context_handle_size> handle{};
             std::memcpy(handle.data() + 4, registration_prefix.data(), registration_prefix.size());
             std::memcpy(handle.data() + 4 + registration_prefix.size(), &registration, sizeof(registration));
+
             return handle;
         }
 
@@ -36,14 +37,18 @@ namespace sogen
 
             const auto handle = request.subspan(offset, context_handle_size);
             uint32_t attributes{};
+
             std::memcpy(&attributes, handle.data(), sizeof(attributes));
-            if (attributes != 0 || std::memcmp(handle.data() + 4, registration_prefix.data(), registration_prefix.size()) != 0)
+
+            if (attributes != 0
+                || std::memcmp(handle.data() + 4, registration_prefix.data(), registration_prefix.size()) != 0)
             {
                 return std::nullopt;
             }
 
             uint64_t registration{};
             std::memcpy(&registration, handle.data() + 4 + registration_prefix.size(), sizeof(registration));
+
             return registration;
         }
 
@@ -71,9 +76,11 @@ namespace sogen
                 {
                     return std::nullopt;
                 }
+
                 T value{};
                 std::memcpy(&value, this->data_.data() + this->offset_, sizeof(value));
                 this->offset_ += sizeof(value);
+
                 return value;
             }
 
@@ -83,6 +90,7 @@ namespace sogen
                 {
                     return this->read<uint64_t>();
                 }
+
                 return this->read<uint32_t>();
             }
 
@@ -92,7 +100,9 @@ namespace sogen
                 {
                     return false;
                 }
+
                 this->offset_ += size;
+
                 return true;
             }
 
@@ -102,8 +112,11 @@ namespace sogen
                 {
                     return {};
                 }
+
                 const auto taken = this->data_.subspan(this->offset_, size);
+
                 this->offset_ += size;
+
                 return taken;
             }
 
@@ -125,17 +138,20 @@ namespace sogen
             bool align(const size_t alignment)
             {
                 const auto aligned = (this->offset_ + alignment - 1) & ~(alignment - 1);
+
                 if (aligned > this->data_.size())
                 {
                     return false;
                 }
+
                 this->offset_ = aligned;
+
                 return true;
             }
         };
 
-        // NPI_MODULEID: Length, Type, then a union switched on Type whose discriminant is marshalled again: a GUID (1) or an
-        // interface LUID (2). Type and the discriminant are enum16, two bytes in classic NDR and four in NDR64.
+        // NPI_MODULEID: Length, Type, then a union switched on Type whose discriminant is marshalled again: a GUID (1)
+        // or an interface LUID (2). Type and the discriminant are enum16, two bytes in classic NDR and four in NDR64.
         bool read_module_id(ndr_request_reader& reader)
         {
             constexpr uint32_t module_id_guid = 1;
@@ -146,12 +162,14 @@ namespace sogen
                 {
                     return reader.read<uint32_t>();
                 }
+
                 return reader.read<uint16_t>();
             };
 
             const auto length = reader.read<uint16_t>();
             const auto type = read_enum();
             const auto discriminant = read_enum();
+
             if (!length || !type || !discriminant || *discriminant != *type)
             {
                 return false;
@@ -168,16 +186,18 @@ namespace sogen
             }
         }
 
-        // The registration descriptor (winnsi's format strings): a structure of a ULONG, a unique pointer to the module id
-        // and a ULONG. NDR64 lays it out as in memory, 24 bytes with 8-byte pointers; classic NDR packs it into 12 bytes.
-        // The pointee follows the structure.
+        // The registration descriptor (winnsi's format strings): a structure of a ULONG, a unique pointer to the module
+        // id and a ULONG. NDR64 lays it out as in memory, 24 bytes with 8-byte pointers; classic NDR packs it into 12
+        // bytes. The pointee follows the structure.
         bool read_registration_descriptor(ndr_request_reader& reader)
         {
             const auto first = reader.read<uint32_t>();
+
             if (!first)
             {
                 return false;
             }
+
             if (reader.is_ndr64() && !reader.skip(4, 4))
             {
                 return false;
@@ -185,10 +205,12 @@ namespace sogen
 
             const auto module_id = reader.pointer();
             const auto last = reader.read<uint32_t>();
+
             if (!module_id || !last)
             {
                 return false;
             }
+
             if (reader.is_ndr64() && !reader.skip(4, 4))
             {
                 return false;
@@ -206,8 +228,13 @@ namespace sogen
         class nsi_service_port final : public rpc_port
         {
           public:
-            NTSTATUS handle_rpc(windows_emulator& win_emu, const uint32_t procedure, const lpc_request_context& c,
-                                utils::aligned_binary_writer& writer, std::vector<alpc_reply_handle>&) override
+            NTSTATUS handle_rpc(
+                windows_emulator& win_emu,
+                const uint32_t procedure,
+                const lpc_request_context& c,
+                utils::aligned_binary_writer& writer,
+                std::vector<alpc_reply_handle>&
+            ) override
             {
                 if (this->bound_interface() != nsi_service_interface)
                 {
@@ -215,6 +242,7 @@ namespace sogen
                 }
 
                 std::vector<uint8_t> request(c.send_buffer_length);
+
                 if (!win_emu.memory.try_read_memory(c.send_buffer, request.data(), request.size()))
                 {
                     return STATUS_ACCESS_VIOLATION;
@@ -236,6 +264,7 @@ namespace sogen
             void serialize_object(utils::buffer_serializer& buffer) const override
             {
                 rpc_port::serialize_object(buffer);
+
                 buffer.write(this->next_registration_);
                 buffer.write_vector(std::vector<uint64_t>(this->registrations_.begin(), this->registrations_.end()));
                 buffer.write_map(this->pending_requests_);
@@ -245,6 +274,7 @@ namespace sogen
             {
                 rpc_port::deserialize_object(buffer);
                 buffer.read(this->next_registration_);
+
                 std::vector<uint64_t> registrations{};
                 buffer.read_vector(registrations);
                 this->registrations_ = {registrations.begin(), registrations.end()};
@@ -252,11 +282,12 @@ namespace sogen
             }
 
           private:
-            // NsiRpcRegisterChangeNotification(Ex): the descriptor, then an 8-byte structure by value; the context handle is
-            // only an output.
+            // NsiRpcRegisterChangeNotification(Ex): the descriptor, then an 8-byte structure by value; the context
+            // handle is only an output.
             NTSTATUS register_notification(const std::span<const uint8_t> request, utils::aligned_binary_writer& writer)
             {
                 ndr_request_reader reader(request, writer.pointer_size());
+
                 if (!read_registration_descriptor(reader) || !reader.skip(8, 4) || !reader.at_end())
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -266,25 +297,32 @@ namespace sogen
                 this->registrations_.insert(registration);
                 writer.write(make_context_handle(registration));
                 writer.write<uint32_t>(0);
+
                 return STATUS_SUCCESS;
             }
 
             // NsiRpcDeregisterChangeNotification(Ex): the descriptor, then the [in, out] context handle.
-            NTSTATUS deregister_notification(const std::span<const uint8_t> request, utils::aligned_binary_writer& writer)
+            NTSTATUS deregister_notification(
+                const std::span<const uint8_t> request,
+                utils::aligned_binary_writer& writer
+            )
             {
                 ndr_request_reader reader(request, writer.pointer_size());
+
                 if (!read_registration_descriptor(reader))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
 
                 const auto registration = read_context_handle(reader);
+
                 if (!registration || !reader.at_end() || !this->registrations_.erase(*registration))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
 
-                if (const auto pending = this->pending_requests_.find(*registration); pending != this->pending_requests_.end())
+                if (const auto pending = this->pending_requests_.find(*registration);
+                    pending != this->pending_requests_.end())
                 {
                     this->complete_cancelled_request(pending->second);
                     this->pending_requests_.erase(pending);
@@ -292,28 +330,38 @@ namespace sogen
 
                 writer.write(std::array<uint8_t, context_handle_size>{});
                 writer.write<uint32_t>(0);
+
                 return STATUS_SUCCESS;
             }
 
-            // The context handle is the only input; the rest of the change request's parameters are outputs. The emulated
-            // network never changes, so a change request stays pending until its registration closes.
-            NTSTATUS request_notification(const std::span<const uint8_t> request, const utils::aligned_binary_writer& writer)
+            // The context handle is the only input; the rest of the change request's parameters are outputs. The
+            // emulated network never changes, so a change request stays pending until its registration closes.
+            NTSTATUS request_notification(
+                const std::span<const uint8_t> request,
+                const utils::aligned_binary_writer& writer
+            )
             {
                 const auto pointer_size = writer.pointer_size();
                 ndr_request_reader reader(request, pointer_size);
                 const auto registration = read_context_handle(reader);
-                if (!registration || !reader.at_end() || !this->registrations_.contains(*registration) ||
-                    this->pending_requests_.contains(*registration))
+
+                if (!registration || !reader.at_end() || !this->registrations_.contains(*registration)
+                    || this->pending_requests_.contains(*registration))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
 
                 const auto token = this->defer_current_call();
+
                 if (!token)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
-                this->pending_requests_.emplace(*registration, pending_change_request{.token = *token, .pointer_size = pointer_size});
+
+                this->pending_requests_.emplace(
+                    *registration, pending_change_request{.token = *token, .pointer_size = pointer_size}
+                );
+
                 return STATUS_SUCCESS;
             }
 
@@ -322,6 +370,7 @@ namespace sogen
                 std::vector<uint8_t> reply{};
                 utils::aligned_binary_writer writer(reply, static_cast<size_t>(pending.pointer_size));
                 const bool ndr64 = pending.pointer_size == utils::aligned_binary_writer::pointer_size_64;
+
                 // NDR64 widens enum16 to four bytes; classic NDR sends two.
                 const auto write_enum = [&](const uint32_t value) {
                     if (ndr64)
@@ -333,14 +382,18 @@ namespace sogen
                         writer.write<uint16_t>(static_cast<uint16_t>(value));
                     }
                 };
+
                 writer.write_ndr_pointer(false); // key buffer
                 writer.write<uint32_t>(0);
                 writer.align_to(ndr64 ? 8 : 4);
+
                 write_enum(0); // parameter type
+
                 writer.align_to(ndr64 ? 8 : 4);
                 writer.write_ndr_pointer(false); // parameter buffer
                 writer.write<uint32_t>(0);
                 writer.write<uint32_t>(0);
+
                 write_enum(0); // notification type
                 writer.align_to(4);
                 writer.write<uint32_t>(error_cancelled);
@@ -349,6 +402,7 @@ namespace sogen
 
             uint64_t next_registration_{1};
             std::set<uint64_t> registrations_{};
+
             // Registration id to its pending change request.
             std::map<uint64_t, pending_change_request> pending_requests_{};
         };

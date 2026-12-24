@@ -57,11 +57,13 @@ class SteamAccount extends ChangeNotifier implements StoreSignIn {
 
   Future<void> restore() async {
     String? stored;
+
     try {
       stored = await _secrets.read(_secretName);
     } on PlatformException catch (e) {
       debugPrint('Could not read the Steam account: ${e.message}');
     }
+
     _credentials = stored == null ? null : _parseStored(stored);
     _accountName = stored == null ? null : _parseAccountName(stored);
     _session++;
@@ -94,22 +96,28 @@ class SteamAccount extends ChangeNotifier implements StoreSignIn {
   @visibleForTesting
   static SteamCredentials? credentialsOf(String refreshToken, {DateTime? now}) {
     final parts = refreshToken.split('.');
+
     if (parts.length != 3) {
       return null;
     }
+
     try {
       final claims = jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))));
+
       if (claims is! Map<String, Object?> || claims['iss'] != 'steam') {
         return null;
       }
+
       final audience = claims['aud'];
       final subject = int.tryParse('${claims['sub']}');
       final expiry = claims['exp'];
       final forClient = audience is List<Object?> ? audience.contains('client') : audience == 'client';
       final valid = expiry is int && DateTime.fromMillisecondsSinceEpoch(expiry * 1000).isAfter(now ?? DateTime.now());
+
       if (!forClient || subject == null || !valid) {
         return null;
       }
+
       return SteamCredentials(refreshToken: refreshToken, steamId: subject);
     } on FormatException {
       return null;
@@ -120,20 +128,24 @@ class SteamAccount extends ChangeNotifier implements StoreSignIn {
   Future<bool> signIn() async {
     final approved = await _present(_auth);
     final token = approved?.refreshToken;
+
     if (token == null) {
       return false;
     }
 
     final credentials = credentialsOf(token);
+
     if (credentials == null) {
       throw const SteamException('Steam sent a sign-in Sogen cannot use. Please try again.');
     }
+
     final accountName = approved?.accountName;
     await _secrets.write(_secretName, jsonEncode({'refreshToken': token, 'accountName': ?accountName}));
     _credentials = credentials;
     _accountName = accountName;
     _session++;
     notifyListeners();
+
     return true;
   }
 

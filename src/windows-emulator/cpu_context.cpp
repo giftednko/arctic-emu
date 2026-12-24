@@ -11,6 +11,7 @@ namespace sogen
         {
             constexpr int virtual_address_bits = 48;
             constexpr int upper_bits = 64 - virtual_address_bits;
+
             return static_cast<uint64_t>(static_cast<int64_t>(address << upper_bits) >> upper_bits);
         }
 
@@ -23,13 +24,20 @@ namespace sogen
                 uint32_t eflags{};
             };
 
-            // KiVerifyContextRecord gives a native process's context the 64-bit code selector. KxContextToKframes takes any
-            // other selector than that as the 32-bit one, under which RIP keeps 32 bits, and makes RIP canonical otherwise;
-            // EFlags keeps EFLAGS_USER_SANITIZE with IF set, and SS is always the data selector.
-            control_registers sanitized_control(const CONTEXT64& context, const bool wow64_process, const context_verification verification)
+            // KiVerifyContextRecord gives a native process's context the 64-bit code selector. KxContextToKframes takes
+            // any other selector than that as the 32-bit one, under which RIP keeps 32 bits, and makes RIP canonical
+            // otherwise; EFlags keeps EFLAGS_USER_SANITIZE with IF set, and SS is always the data selector.
+            control_registers sanitized_control(
+                const CONTEXT64& context,
+                const bool wow64_process,
+                const context_verification verification
+            )
             {
                 const bool native_code = verification == context_verification::verified && !wow64_process;
-                const auto code_selector = native_code || context.SegCs == user_code_selector ? user_code_selector : wow64_code_selector;
+
+                const auto code_selector = native_code || context.SegCs == user_code_selector ? user_code_selector
+                                                                                              : wow64_code_selector;
+
                 return {
                     .code_selector = code_selector,
                     .rip = code_selector == wow64_code_selector ? uint64_t{static_cast<uint32_t>(context.Rip)}
@@ -48,13 +56,21 @@ namespace sogen
             context.EFlags = control.eflags;
         }
 
-        void restore(x86_64_cpu& emu, const CONTEXT64& context, const bool wow64_process, const context_verification verification)
+        void restore(
+            x86_64_cpu& emu,
+            const CONTEXT64& context,
+            const bool wow64_process,
+            const context_verification verification
+        )
         {
             if ((context.ContextFlags & CONTEXT_DEBUG_REGISTERS_64) == CONTEXT_DEBUG_REGISTERS_64)
             {
                 // KxContextToKframes drops a user context's breakpoints above the highest user address, clears DR6 and
                 // keeps DR7_LEGAL of DR7's low half.
-                const auto user_address = [](const uint64_t address) { return address > MAX_ALLOCATION_ADDRESS ? uint64_t{0} : address; };
+                const auto user_address = [](const uint64_t address) {
+                    return address > MAX_ALLOCATION_ADDRESS ? uint64_t{0} : address;
+                };
+
                 emu.reg(x86_register::dr0, user_address(context.Dr0));
                 emu.reg(x86_register::dr1, user_address(context.Dr1));
                 emu.reg(x86_register::dr2, user_address(context.Dr2));
@@ -65,8 +81,8 @@ namespace sogen
 
             if ((context.ContextFlags & CONTEXT_CONTROL_64) == CONTEXT_CONTROL_64)
             {
-                // The stack selector decides the privilege level, and only ring 0 may load a context that selects ring 0.
-                // A thread in user mode gets its context as KxContextToKframes makes it.
+                // The stack selector decides the privilege level, and only ring 0 may load a context that selects ring
+                // 0. A thread in user mode gets its context as KxContextToKframes makes it.
                 if ((emu.reg<uint16_t>(x86_register::ss) & 3) == 3)
                 {
                     const auto control = sanitized_control(context, wow64_process, verification);
@@ -87,7 +103,10 @@ namespace sogen
                     emu.reg(x86_register::rip, context.Rip);
                     emu.reg(x86_register::rsp, context.Rsp);
 
-                    emu.reg<uint32_t>(x86_register::eflags, (context.EFlags & eflags_user_legal) | eflags_interrupt | eflags_always_one);
+                    emu.reg<uint32_t>(
+                        x86_register::eflags,
+                        (context.EFlags & eflags_user_legal) | eflags_interrupt | eflags_always_one
+                    );
                 }
             }
 
@@ -123,10 +142,15 @@ namespace sogen
                 // KxContextToKframes takes the XMM registers and MXCSR (kept to KiMxCsrMask) from the context and keeps
                 // what a user context may set of FltSave's control word; fxrstor then loads FltSave without its MXCSR.
                 x86_64_cpu::floating_point_state state{};
-                state.control_word = static_cast<uint16_t>((context.FltSave.ControlWord & x87_control_legal) | x87_control_always_one);
+
+                state.control_word = static_cast<uint16_t>(
+                    (context.FltSave.ControlWord & x87_control_legal) | x87_control_always_one
+                );
+
                 state.status_word = context.FltSave.StatusWord;
                 state.tag_word = context.FltSave.TagWord;
                 state.mxcsr = context.MxCsr & mxcsr_legal;
+
                 for (size_t i = 0; i < state.st.size(); ++i)
                 {
                     std::memcpy(state.st[i].data(), &context.FltSave.FloatRegisters[i], state.st[i].size());
@@ -148,15 +172,18 @@ namespace sogen
         {
             if ((context.ContextFlags & CONTEXT_DEBUG_REGISTERS_64) == CONTEXT_DEBUG_REGISTERS_64)
             {
-                // KeContextFromKframes reports the debug registers only while DR7 enables a breakpoint (DR7_ACTIVE: L0-L3,
-                // LE, GE), and KeCopyLastBranchInformation the last-branch records only once DR7.LE recorded some.
+                // KeContextFromKframes reports the debug registers only while DR7 enables a breakpoint (DR7_ACTIVE:
+                // L0-L3, LE, GE), and KeCopyLastBranchInformation the last-branch records only once DR7.LE recorded
+                // some.
                 const auto dr7 = emu.reg(x86_register::dr7);
                 const auto active = (dr7 & dr7_active) != 0;
+
                 context.Dr0 = active ? emu.reg(x86_register::dr0) : 0;
                 context.Dr1 = active ? emu.reg(x86_register::dr1) : 0;
                 context.Dr2 = active ? emu.reg(x86_register::dr2) : 0;
                 context.Dr3 = active ? emu.reg(x86_register::dr3) : 0;
                 context.Dr6 = active ? emu.reg(x86_register::dr6) : 0;
+
                 // Bit 10 always reads as set on the processor. Windows keeps the value the thread asked for, which
                 // has it clear.
                 context.Dr7 = active ? dr7 & ~uint64_t{0x400} : 0;
@@ -208,12 +235,14 @@ namespace sogen
                 // and gives MxCsr and FltSave.MxCsr the frame's MXCSR.
                 x86_64_cpu::floating_point_state state{};
                 emu.read_floating_point_state(state);
+
                 context.MxCsr = state.mxcsr;
                 context.FltSave.ControlWord = state.control_word;
                 context.FltSave.StatusWord = state.status_word;
                 context.FltSave.TagWord = static_cast<BYTE>(state.tag_word);
                 context.FltSave.MxCsr = state.mxcsr;
                 context.FltSave.MxCsr_Mask = mxcsr_legal;
+
                 for (size_t i = 0; i < state.st.size(); ++i)
                 {
                     std::memcpy(&context.FltSave.FloatRegisters[i], state.st[i].data(), state.st[i].size());
@@ -268,6 +297,7 @@ namespace sogen
         void save(arm64_cpu& emu, arm64_context& context)
         {
             validate_arm64_context(context);
+
             if ((context.ContextFlags & arm64_context_control) == arm64_context_control)
             {
                 context.Cpsr = static_cast<uint32_t>(emu.reg(arm64_register::pstate));
@@ -276,6 +306,7 @@ namespace sogen
                 context.X[29] = emu.reg(arm64_register::fp);
                 context.X[30] = emu.reg(arm64_register::lr);
             }
+
             if ((context.ContextFlags & arm64_context_integer) == arm64_context_integer)
             {
                 for (int i = 0; i < 29; ++i)
@@ -283,12 +314,14 @@ namespace sogen
                     context.X[i] = emu.reg(static_cast<arm64_register>(static_cast<int>(arm64_register::x0) + i));
                 }
             }
+
             if ((context.ContextFlags & arm64_context_floating_point) == arm64_context_floating_point)
             {
                 save_arm64_registers(emu, context.V, arm64_register::q0);
                 context.Fpcr = emu.reg<uint32_t>(arm64_register::fpcr);
                 context.Fpsr = emu.reg<uint32_t>(arm64_register::fpsr);
             }
+
             if ((context.ContextFlags & arm64_context_debug_registers) == arm64_context_debug_registers)
             {
                 save_arm64_registers(emu, context.Bcr, arm64_register::bcr0);
@@ -301,18 +334,21 @@ namespace sogen
         void restore(arm64_cpu& emu, const arm64_context& context)
         {
             validate_arm64_context(context);
+
             if ((context.ContextFlags & arm64_context_control) == arm64_context_control)
             {
                 if (context.Sp % 16 != 0 || context.Pc % 4 != 0 || (context.Cpsr & 0x1F) != 0)
                 {
                     throw std::invalid_argument("Invalid ARM64 user control context");
                 }
+
                 emu.reg(arm64_register::pstate, context.Cpsr);
                 emu.reg(arm64_register::sp, context.Sp);
                 emu.reg(arm64_register::pc, context.Pc);
                 emu.reg(arm64_register::fp, context.X[29]);
                 emu.reg(arm64_register::lr, context.X[30]);
             }
+
             if ((context.ContextFlags & arm64_context_integer) == arm64_context_integer)
             {
                 for (int i = 0; i < 29; ++i)
@@ -320,12 +356,14 @@ namespace sogen
                     emu.reg(static_cast<arm64_register>(static_cast<int>(arm64_register::x0) + i), context.X[i]);
                 }
             }
+
             if ((context.ContextFlags & arm64_context_floating_point) == arm64_context_floating_point)
             {
                 restore_arm64_registers(emu, context.V, arm64_register::q0);
                 emu.reg(arm64_register::fpcr, context.Fpcr);
                 emu.reg(arm64_register::fpsr, context.Fpsr);
             }
+
             if ((context.ContextFlags & arm64_context_debug_registers) == arm64_context_debug_registers)
             {
                 restore_arm64_registers(emu, context.Bcr, arm64_register::bcr0);

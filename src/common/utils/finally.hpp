@@ -1,4 +1,5 @@
 #pragma once
+
 #include <utility>
 #include <type_traits>
 
@@ -16,8 +17,10 @@ namespace sogen
         class final_action
         {
           public:
-            static_assert(!std::is_reference_v<F> && !std::is_const_v<F> && !std::is_volatile_v<F>,
-                          "Final_action should store its callable by value");
+            static_assert(
+                !std::is_reference_v<F> && !std::is_const_v<F> && !std::is_volatile_v<F>,
+                "Final_action should store its callable by value"
+            );
 
             explicit final_action(F f) noexcept
                 : f_(std::move(f))

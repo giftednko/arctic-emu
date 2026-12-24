@@ -44,7 +44,9 @@ namespace sogen
             {
                 if (!this->stream_)
                 {
-                    throw std::runtime_error("Cannot write to " + utf8_path_string(path) + ", where the serial port was to lead");
+                    throw std::runtime_error(
+                        "Cannot write to " + utf8_path_string(path) + ", where the serial port was to lead"
+                    );
                 }
             }
 
@@ -60,7 +62,10 @@ namespace sogen
 
             void take(const std::span<const uint8_t> bytes) override
             {
-                this->stream_.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+                this->stream_.write(
+                    reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())
+                );
+
                 this->stream_.flush();
             }
 
@@ -92,8 +97,12 @@ namespace sogen
             {
                 // Past the runtime's stream, which makes two bytes of the end of a line.
                 (void)fflush(stdout);
+
                 DWORD written{};
-                WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+
+                WriteFile(
+                    GetStdHandle(STD_OUTPUT_HANDLE), bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr
+                );
             }
 
             std::vector<uint8_t> received() override
@@ -102,22 +111,28 @@ namespace sogen
                 {
                     return {};
                 }
+
                 if (this->is_console_)
                 {
                     std::vector<uint8_t> typed{};
+
                     while (_kbhit() != 0)
                     {
                         typed.push_back(static_cast<uint8_t>(_getch()));
                     }
+
                     return typed;
                 }
 
                 DWORD available = buffer_size;
-                if (this->kind_ == FILE_TYPE_PIPE && !PeekNamedPipe(this->input_, nullptr, 0, nullptr, &available, nullptr))
+
+                if (this->kind_ == FILE_TYPE_PIPE
+                    && !PeekNamedPipe(this->input_, nullptr, 0, nullptr, &available, nullptr))
                 {
                     this->ended_ = true;
                     return {};
                 }
+
                 if (available == 0)
                 {
                     return {};
@@ -125,18 +140,26 @@ namespace sogen
 
                 std::vector<uint8_t> bytes(std::min<size_t>(available, buffer_size));
                 DWORD read{};
-                this->ended_ = !ReadFile(this->input_, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) || read == 0;
+
+                this->ended_ = !ReadFile(this->input_, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr)
+                    || read == 0;
+
                 bytes.resize(read);
+
                 return bytes;
             }
 
           private:
             HANDLE input_{GetStdHandle(STD_INPUT_HANDLE)};
             DWORD kind_{GetFileType(this->input_)};
-            bool is_console_{[this] {
-                DWORD mode{};
-                return this->kind_ == FILE_TYPE_CHAR && GetConsoleMode(this->input_, &mode) != 0;
-            }()};
+
+            bool is_console_{
+                [this] {
+                    DWORD mode{};
+                    return this->kind_ == FILE_TYPE_CHAR && GetConsoleMode(this->input_, &mode) != 0;
+                }(),
+            };
+
             bool ended_{this->kind_ == FILE_TYPE_UNKNOWN || (this->kind_ == FILE_TYPE_CHAR && !this->is_console_)};
         };
 
@@ -171,7 +194,9 @@ namespace sogen
             std::optional<DWORD> finish(const HANDLE pipe)
             {
                 DWORD moved{};
+
                 this->active_ = false;
+
                 return GetOverlappedResult(pipe, &this->state_, &moved, TRUE) ? std::optional{moved} : std::nullopt;
             }
 
@@ -197,14 +222,26 @@ namespace sogen
             explicit pipe_line(const std::string_view name)
             {
                 const auto path = name.starts_with('\\') ? std::string{name} : "\\\\.\\pipe\\" + std::string{name};
+
                 this->pipe_ = CreateNamedPipeW(
-                    path_from_utf8(path).c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0x10000, 0x10000, 0, nullptr);
+                    path_from_utf8(path).c_str(),
+                    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    1,
+                    0x10000,
+                    0x10000,
+                    0,
+                    nullptr
+                );
+
                 if (!this->pipe_)
                 {
-                    throw std::runtime_error("Cannot make the pipe " + path + ", where the serial port was to lead (error " +
-                                             std::to_string(GetLastError()) + ")");
+                    throw std::runtime_error(
+                        "Cannot make the pipe " + path + ", where the serial port was to lead (error "
+                        + std::to_string(GetLastError()) + ")"
+                    );
                 }
+
                 this->await_client();
             }
 
@@ -212,16 +249,21 @@ namespace sogen
             {
                 // What the machine sent last is worth a moment to a client that reads it.
                 constexpr DWORD a_moment = 1'000;
+
                 this->attend();
+
                 while (this->writing_.is_active())
                 {
                     this->writing_.wait(a_moment);
+
                     if (!this->writing_.is_done())
                     {
                         break;
                     }
+
                     this->attend();
                 }
+
                 this->cancel();
             }
 
@@ -242,6 +284,7 @@ namespace sogen
             void take(const std::span<const uint8_t> bytes) override
             {
                 this->attend();
+
                 if (this->connected_)
                 {
                     this->to_write_.insert(this->to_write_.end(), bytes.begin(), bytes.end());
@@ -269,6 +312,7 @@ namespace sogen
             void await_client()
             {
                 this->connecting_.begin();
+
                 if (!ConnectNamedPipe(this->pipe_, this->connecting_.state()) && GetLastError() != ERROR_IO_PENDING)
                 {
                     this->connecting_.drop();
@@ -279,6 +323,7 @@ namespace sogen
             void cancel()
             {
                 CancelIoEx(this->pipe_, nullptr);
+
                 for (auto* transfer : {&this->connecting_, &this->reading_, &this->writing_})
                 {
                     if (transfer->is_active())
@@ -301,9 +346,15 @@ namespace sogen
             void read_on()
             {
                 this->reading_.begin();
-                if (!ReadFile(this->pipe_, this->read_buffer_.data(), static_cast<DWORD>(this->read_buffer_.size()), nullptr,
-                              this->reading_.state()) &&
-                    GetLastError() != ERROR_IO_PENDING)
+
+                if (!ReadFile(
+                        this->pipe_,
+                        this->read_buffer_.data(),
+                        static_cast<DWORD>(this->read_buffer_.size()),
+                        nullptr,
+                        this->reading_.state()
+                    )
+                    && GetLastError() != ERROR_IO_PENDING)
                 {
                     this->reading_.drop();
                     this->lose_client();
@@ -316,11 +367,18 @@ namespace sogen
                 {
                     return;
                 }
+
                 this->being_written_ = std::exchange(this->to_write_, {});
                 this->writing_.begin();
-                if (!WriteFile(this->pipe_, this->being_written_.data(), static_cast<DWORD>(this->being_written_.size()), nullptr,
-                               this->writing_.state()) &&
-                    GetLastError() != ERROR_IO_PENDING)
+
+                if (!WriteFile(
+                        this->pipe_,
+                        this->being_written_.data(),
+                        static_cast<DWORD>(this->being_written_.size()),
+                        nullptr,
+                        this->writing_.state()
+                    )
+                    && GetLastError() != ERROR_IO_PENDING)
                 {
                     this->writing_.drop();
                     this->lose_client();
@@ -334,26 +392,36 @@ namespace sogen
                     DisconnectNamedPipe(this->pipe_);
                     this->await_client();
                 }
+
                 if (this->connecting_.is_done())
                 {
                     this->connected_ = this->connecting_.finish(this->pipe_).has_value();
                 }
+
                 if (this->connected_ && !this->reading_.is_active())
                 {
                     this->read_on();
                 }
+
                 while (this->reading_.is_done())
                 {
                     const auto count = this->reading_.finish(this->pipe_);
+
                     if (!count)
                     {
                         this->lose_client();
                         return;
                     }
-                    this->read_.insert(this->read_.end(), this->read_buffer_.begin(),
-                                       this->read_buffer_.begin() + static_cast<std::ptrdiff_t>(*count));
+
+                    this->read_.insert(
+                        this->read_.end(),
+                        this->read_buffer_.begin(),
+                        this->read_buffer_.begin() + static_cast<std::ptrdiff_t>(*count)
+                    );
+
                     this->read_on();
                 }
+
                 if (this->writing_.is_done())
                 {
                     if (!this->writing_.finish(this->pipe_))
@@ -361,6 +429,7 @@ namespace sogen
                         this->lose_client();
                         return;
                     }
+
                     this->write_on();
                 }
             }
@@ -397,13 +466,16 @@ namespace sogen
             void take(std::span<const uint8_t> bytes) override
             {
                 (void)fflush(stdout);
+
                 while (!bytes.empty())
                 {
                     const auto written = write(STDOUT_FILENO, bytes.data(), bytes.size());
+
                     if (written <= 0 && errno != EINTR)
                     {
                         return;
                     }
+
                     bytes = bytes.subspan(static_cast<size_t>(std::max<ssize_t>(written, 0)));
                 }
             }
@@ -414,10 +486,13 @@ namespace sogen
                 {
                     return {};
                 }
+
                 std::vector<uint8_t> bytes(buffer_size);
                 const auto count = read(STDIN_FILENO, bytes.data(), bytes.size());
+
                 this->ended_ = count <= 0;
                 bytes.resize(static_cast<size_t>(std::max<ssize_t>(count, 0)));
+
                 return bytes;
             }
 
@@ -449,6 +524,7 @@ namespace sogen
                 {
                     close(this->value_);
                 }
+
                 this->value_ = value;
             }
 
@@ -475,17 +551,22 @@ namespace sogen
             {
                 sockaddr_un address{};
                 address.sun_family = AF_UNIX;
+
                 const auto fits = this->path_.size() < sizeof(address.sun_path);
                 std::memcpy(address.sun_path, this->path_.data(), fits ? this->path_.size() : 0);
+
                 if (fits && std::filesystem::is_socket(this->path_))
                 {
                     std::filesystem::remove(this->path_);
                 }
-                if (!fits || !this->listener_ ||
-                    bind(this->listener_.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
-                    listen(this->listener_.get(), 1) != 0)
+
+                if (!fits || !this->listener_
+                    || bind(this->listener_.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0
+                    || listen(this->listener_.get(), 1) != 0)
                 {
-                    throw std::runtime_error("Cannot make the socket " + this->path_ + ", where the serial port was to lead");
+                    throw std::runtime_error(
+                        "Cannot make the socket " + this->path_ + ", where the serial port was to lead"
+                    );
                 }
             }
 
@@ -512,6 +593,7 @@ namespace sogen
             void take(const std::span<const uint8_t> bytes) override
             {
                 this->attend();
+
                 if (this->client_)
                 {
                     this->to_write_.insert(this->to_write_.end(), bytes.begin(), bytes.end());
@@ -522,17 +604,22 @@ namespace sogen
             std::vector<uint8_t> received() override
             {
                 this->attend();
+
                 if (!this->client_ || !has_input(this->client_.get()))
                 {
                     return {};
                 }
+
                 std::vector<uint8_t> bytes(buffer_size);
                 const auto count = read(this->client_.get(), bytes.data(), bytes.size());
+
                 if (count <= 0)
                 {
                     this->lose_client();
                 }
+
                 bytes.resize(static_cast<size_t>(std::max<ssize_t>(count, 0)));
+
                 return bytes;
             }
 
@@ -552,15 +639,20 @@ namespace sogen
             {
                 while (!this->to_write_.empty())
                 {
-                    const auto written = send(this->client_.get(), this->to_write_.data(), this->to_write_.size(), send_flags);
+                    const auto written = send(
+                        this->client_.get(), this->to_write_.data(), this->to_write_.size(), send_flags
+                    );
+
                     if (written < 0)
                     {
                         if (errno != EAGAIN && errno != EWOULDBLOCK)
                         {
                             this->lose_client();
                         }
+
                         return;
                     }
+
                     this->to_write_.erase(this->to_write_.begin(), this->to_write_.begin() + written);
                 }
             }
@@ -570,11 +662,14 @@ namespace sogen
                 if (!this->client_ && has_input(this->listener_.get()))
                 {
                     this->client_.reset(accept(this->listener_.get(), nullptr, nullptr));
+
 #ifdef SO_NOSIGPIPE
                     constexpr int enabled = 1;
+
                     (void)setsockopt(this->client_.get(), SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
 #endif
                 }
+
                 if (this->client_)
                 {
                     this->write_on();
@@ -591,20 +686,25 @@ namespace sogen
         {
             return std::make_unique<standard_line>();
         }
+
         if (where.starts_with(of_pipe) && where.size() > of_pipe.size())
         {
             return std::make_unique<pipe_line>(where.substr(of_pipe.size()));
         }
+
         const auto file = file_of_serial_line(where);
+
         if (file.empty())
         {
             throw std::runtime_error("The serial port leads to a file, to stdio, or to pipe:<name>");
         }
+
         return std::make_unique<file_line>(file);
     }
 
     std::filesystem::path file_of_serial_line(const std::string_view where)
     {
-        return where == standard_streams || where.starts_with(of_pipe) ? std::filesystem::path{} : path_from_utf8(where);
+        return where == standard_streams || where.starts_with(of_pipe) ? std::filesystem::path{}
+                                                                       : path_from_utf8(where);
     }
 }

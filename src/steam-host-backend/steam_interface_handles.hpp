@@ -42,6 +42,7 @@ namespace sogen::steam_host
 
             const auto handle = this->next_handle_++;
             this->entries_.emplace(handle, entry{.version = std::string(version), .iface = iface, .owner = owner});
+
             return handle;
         }
 
@@ -75,18 +76,22 @@ namespace sogen::steam_host
 
         bool may_release_user(const int32_t pipe, const int32_t user) const
         {
-            return this->backend_owner_.pipe == 0 || pipe != this->backend_owner_.pipe || user != this->backend_owner_.user;
+            return this->backend_owner_.pipe == 0 || pipe != this->backend_owner_.pipe
+                || user != this->backend_owner_.user;
         }
 
         void release_pipe(const int32_t pipe)
         {
-            std::erase_if(this->entries_, [&](const auto& item) { return pipe != 0 && item.second.owner.pipe == pipe; });
+            std::erase_if(this->entries_, [&](const auto& item) {
+                return pipe != 0 && item.second.owner.pipe == pipe;
+            });
         }
 
         void release_user(const int32_t pipe, const int32_t user)
         {
-            std::erase_if(this->entries_,
-                          [&](const auto& item) { return user != 0 && item.second.owner.pipe == pipe && item.second.owner.user == user; });
+            std::erase_if(this->entries_, [&](const auto& item) {
+                return user != 0 && item.second.owner.pipe == pipe && item.second.owner.user == user;
+            });
         }
 
       private:

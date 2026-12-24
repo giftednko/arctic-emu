@@ -60,5 +60,6 @@ int main(int argc, const char* argv[])
     }
 
     vulnerable(reinterpret_cast<uint8_t*>(const_cast<void*>(input)), size);
+
     return 0;
 }

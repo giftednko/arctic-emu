@@ -47,6 +47,7 @@ namespace sogen
 
           private:
             F accessor_{};
+
             mutable std::optional<T> object_{};
 
             T& get() const

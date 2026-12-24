@@ -16,7 +16,10 @@ namespace sogen
           public:
             explicit stdout_file_analysis_reporter(const std::filesystem::path& path)
             {
-                this->file_.rdbuf()->pubsetbuf(this->buffer_.data(), static_cast<std::streamsize>(this->buffer_.size()));
+                this->file_.rdbuf()->pubsetbuf(
+                    this->buffer_.data(), static_cast<std::streamsize>(this->buffer_.size())
+                );
+
                 this->file_.open(path, std::ios::binary | std::ios::out | std::ios::trunc);
 
                 if (!this->file_)
@@ -27,16 +30,20 @@ namespace sogen
 
             void report(const analysis_event& event) override
             {
-                std::visit(make_overloaded(
-                               [this](const stdout_chunk_event& e) {
-                                   this->file_.write(e.data.data(), static_cast<std::streamsize>(e.data.size()));
-                                   if (e.data.find('\n') != std::string::npos)
-                                   {
-                                       this->file_.flush();
-                                   }
-                               },
-                               [](const auto&) {}),
-                           event);
+                std::visit(
+                    make_overloaded(
+                        [this](const stdout_chunk_event& e) {
+                            this->file_.write(e.data.data(), static_cast<std::streamsize>(e.data.size()));
+
+                            if (e.data.find('\n') != std::string::npos)
+                            {
+                                this->file_.flush();
+                            }
+                        },
+                        [](const auto&) {}
+                    ),
+                    event
+                );
             }
 
             void flush() override

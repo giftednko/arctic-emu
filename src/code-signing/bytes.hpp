@@ -14,10 +14,12 @@ namespace sogen::code_signing
     T read_field(const bytes data, const size_t offset)
     {
         T value{};
+
         if (offset <= data.size() && sizeof(T) <= data.size() - offset)
         {
             std::memcpy(&value, data.data() + offset, sizeof(T));
         }
+
         return value;
     }
 }

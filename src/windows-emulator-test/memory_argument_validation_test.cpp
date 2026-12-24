@@ -2,29 +2,66 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtProtectVirtualMemory(const syscall_context& c, handle process_handle, emulator_object<uint64_t> base_address,
-                                           emulator_object<uint64_t> bytes_to_protect, uint32_t protection,
-                                           emulator_object<uint32_t> old_protection);
+    NTSTATUS handle_NtProtectVirtualMemory(
+        const syscall_context& c,
+        handle process_handle,
+        emulator_object<uint64_t> base_address,
+        emulator_object<uint64_t> bytes_to_protect,
+        uint32_t protection,
+        emulator_object<uint32_t> old_protection
+    );
+
     NTSTATUS handle_NtUnmapViewOfSection(const syscall_context& c, handle process_handle, uint64_t base_address);
-    NTSTATUS handle_NtFreeVirtualMemory(const syscall_context& c, handle process_handle, emulator_object<uint64_t> base_address,
-                                        emulator_object<uint64_t> bytes_to_allocate, uint32_t free_type);
-    NTSTATUS handle_NtCreateSection(const syscall_context& c, emulator_object<handle> section_handle, ACCESS_MASK desired_access,
-                                    emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
-                                    emulator_object<ULARGE_INTEGER> maximum_size, ULONG section_page_protection,
-                                    ULONG allocation_attributes, handle file_handle);
-    NTSTATUS handle_NtMapViewOfSection(const syscall_context& c, handle section_handle, handle process_handle,
-                                       emulator_object<uint64_t> base_address,
-                                       EMULATOR_CAST(EmulatorTraits<Emu64>::ULONG_PTR, ULONG_PTR) zero_bits,
-                                       EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T) commit_size,
-                                       emulator_object<LARGE_INTEGER> section_offset,
-                                       emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
-                                       SECTION_INHERIT inherit_disposition, ULONG allocation_type, ULONG win32_protect);
-    NTSTATUS handle_NtFlushVirtualMemory(const syscall_context& c, handle process_handle, emulator_object<uint64_t> base_address,
-                                         emulator_object<uint64_t> region_size,
-                                         emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status_block);
-    NTSTATUS handle_NtQuerySection(const syscall_context& c, handle section_handle, SECTION_INFORMATION_CLASS section_information_class,
-                                   uint64_t section_information, EmulatorTraits<Emu64>::SIZE_T section_information_length,
-                                   emulator_object<EmulatorTraits<Emu64>::SIZE_T> result_length);
+
+    NTSTATUS handle_NtFreeVirtualMemory(
+        const syscall_context& c,
+        handle process_handle,
+        emulator_object<uint64_t> base_address,
+        emulator_object<uint64_t> bytes_to_allocate,
+        uint32_t free_type
+    );
+
+    NTSTATUS handle_NtCreateSection(
+        const syscall_context& c,
+        emulator_object<handle> section_handle,
+        ACCESS_MASK desired_access,
+        emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+        emulator_object<ULARGE_INTEGER> maximum_size,
+        ULONG section_page_protection,
+        ULONG allocation_attributes,
+        handle file_handle
+    );
+
+    NTSTATUS handle_NtMapViewOfSection(
+        const syscall_context& c,
+        handle section_handle,
+        handle process_handle,
+        emulator_object<uint64_t> base_address,
+        EMULATOR_CAST(EmulatorTraits<Emu64>::ULONG_PTR, ULONG_PTR) zero_bits,
+        EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T) commit_size,
+        emulator_object<LARGE_INTEGER> section_offset,
+        emulator_object<EMULATOR_CAST(EmulatorTraits<Emu64>::SIZE_T, SIZE_T)> view_size,
+        SECTION_INHERIT inherit_disposition,
+        ULONG allocation_type,
+        ULONG win32_protect
+    );
+
+    NTSTATUS handle_NtFlushVirtualMemory(
+        const syscall_context& c,
+        handle process_handle,
+        emulator_object<uint64_t> base_address,
+        emulator_object<uint64_t> region_size,
+        emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status_block
+    );
+
+    NTSTATUS handle_NtQuerySection(
+        const syscall_context& c,
+        handle section_handle,
+        SECTION_INFORMATION_CLASS section_information_class,
+        uint64_t section_information,
+        EmulatorTraits<Emu64>::SIZE_T section_information_length,
+        emulator_object<EmulatorTraits<Emu64>::SIZE_T> result_length
+    );
 }
 
 namespace sogen::test
@@ -82,7 +119,14 @@ namespace sogen::test
                 return {.error = process_error::unavailable};
             }
 
-            process_memory_result allocate_memory(managed_process, uint64_t, uint64_t, memory_permission, bool, bool) override
+            process_memory_result allocate_memory(
+                managed_process,
+                uint64_t,
+                uint64_t,
+                memory_permission,
+                bool,
+                bool
+            ) override
             {
                 return {.error = process_error::unavailable};
             }
@@ -119,16 +163,29 @@ namespace sogen::test
                 interfaces.console = std::make_unique<null_console_backend>();
                 interfaces.ui = std::make_unique<null_ui_backend>();
                 interfaces.processes = &this->manager;
+
                 this->emu = std::make_unique<windows_emulator>(
                     create_x86_64_emulator_from_environment(),
-                    emulator_settings{.disable_logging = true, .emulation_root = get_emulator_root(), .load_registry = false},
-                    emulator_callbacks{}, std::move(interfaces));
+                    emulator_settings{
+                        .disable_logging = true,
+                        .emulation_root = get_emulator_root(),
+                        .load_registry = false,
+                    },
+                    emulator_callbacks{},
+                    std::move(interfaces)
+                );
+
                 this->storage = this->emu->memory.allocate_memory(0x1000, memory_permission::read_write);
             }
 
             syscall_context context()
             {
-                return {.win_emu = *this->emu, .emu = this->emu->vcpu(0).cpu, .vcpu = this->emu->vcpu(0), .proc = this->emu->process};
+                return {
+                    .win_emu = *this->emu,
+                    .emu = this->emu->vcpu(0).cpu,
+                    .vcpu = this->emu->vcpu(0),
+                    .proc = this->emu->process,
+                };
             }
 
             protect_result protect(const uint64_t base, const uint32_t size, const uint32_t protection)
@@ -136,24 +193,35 @@ namespace sogen::test
                 const emulator_object<uint64_t> base_address{this->emu->memory, this->storage};
                 const emulator_object<uint64_t> bytes_to_protect{this->emu->memory, this->storage + 0x100};
                 const emulator_object<uint32_t> old_protection{this->emu->memory, this->storage + 0x200};
+
                 base_address.write(base);
                 bytes_to_protect.write(size);
                 old_protection.write(untouched);
 
-                const auto status = syscalls::handle_NtProtectVirtualMemory(this->context(), CURRENT_PROCESS, base_address,
-                                                                            bytes_to_protect, protection, old_protection);
+                const auto status = syscalls::handle_NtProtectVirtualMemory(
+                    this->context(), CURRENT_PROCESS, base_address, bytes_to_protect, protection, old_protection
+                );
+
                 return {status, base_address.read(), bytes_to_protect.read(), old_protection.read()};
             }
 
-            release_result release(const uint64_t base, const uint64_t size, const handle process = CURRENT_PROCESS,
-                                   const uint32_t free_type = MEM_RELEASE)
+            release_result release(
+                const uint64_t base,
+                const uint64_t size,
+                const handle process = CURRENT_PROCESS,
+                const uint32_t free_type = MEM_RELEASE
+            )
             {
                 const emulator_object<uint64_t> base_address{this->emu->memory, this->storage};
                 const emulator_object<uint64_t> region_size{this->emu->memory, this->storage + 0x100};
+
                 base_address.write(base);
                 region_size.write(size);
 
-                const auto status = syscalls::handle_NtFreeVirtualMemory(this->context(), process, base_address, region_size, free_type);
+                const auto status = syscalls::handle_NtFreeVirtualMemory(
+                    this->context(), process, base_address, region_size, free_type
+                );
+
                 return {status, base_address.read(), region_size.read()};
             }
 
@@ -161,10 +229,16 @@ namespace sogen::test
             {
                 const emulator_object<handle> output{this->emu->memory, this->storage + 0x300};
                 const emulator_object<ULARGE_INTEGER> maximum_size{this->emu->memory, this->storage + 0x400};
+
                 maximum_size.write(ULARGE_INTEGER{.QuadPart = 0x2000});
 
-                EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtCreateSection(this->context(), output, 0, {this->emu->memory}, maximum_size,
-                                                                           PAGE_READWRITE, SEC_COMMIT, {}));
+                EXPECT_EQ(
+                    STATUS_SUCCESS,
+                    syscalls::handle_NtCreateSection(
+                        this->context(), output, 0, {this->emu->memory}, maximum_size, PAGE_READWRITE, SEC_COMMIT, {}
+                    )
+                );
+
                 return output.read();
             }
 
@@ -172,17 +246,43 @@ namespace sogen::test
             {
                 const emulator_object<handle> section{this->emu->memory, this->storage + 0x300};
                 const emulator_object<ULARGE_INTEGER> maximum_size{this->emu->memory, this->storage + 0x400};
+
                 maximum_size.write(ULARGE_INTEGER{.QuadPart = size});
-                EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtCreateSection(this->context(), section, 0, {this->emu->memory}, maximum_size,
-                                                                           PAGE_READWRITE, SEC_COMMIT, {}));
+
+                EXPECT_EQ(
+                    STATUS_SUCCESS,
+                    syscalls::handle_NtCreateSection(
+                        this->context(), section, 0, {this->emu->memory}, maximum_size, PAGE_READWRITE, SEC_COMMIT, {}
+                    )
+                );
 
                 const emulator_object<uint64_t> base{this->emu->memory, this->storage + 0x600};
-                const emulator_object<EmulatorTraits<Emu64>::SIZE_T> view_size{this->emu->memory, this->storage + 0x608};
+
+                const emulator_object<EmulatorTraits<Emu64>::SIZE_T> view_size{
+                    this->emu->memory,
+                    this->storage + 0x608,
+                };
+
                 base.write(0);
                 view_size.write(0);
-                EXPECT_EQ(STATUS_SUCCESS,
-                          syscalls::handle_NtMapViewOfSection(this->context(), section.read(), CURRENT_PROCESS, base, 0, 0,
-                                                              {this->emu->memory}, view_size, ViewUnmap, 0, PAGE_READWRITE));
+
+                EXPECT_EQ(
+                    STATUS_SUCCESS,
+                    syscalls::handle_NtMapViewOfSection(
+                        this->context(),
+                        section.read(),
+                        CURRENT_PROCESS,
+                        base,
+                        0,
+                        0,
+                        {this->emu->memory},
+                        view_size,
+                        ViewUnmap,
+                        0,
+                        PAGE_READWRITE
+                    )
+                );
+
                 return base.read();
             }
 
@@ -190,17 +290,26 @@ namespace sogen::test
             {
                 const emulator_object<uint64_t> base_address{this->emu->memory, this->storage + 0x900};
                 const emulator_object<uint64_t> region_size{this->emu->memory, this->storage + 0x908};
-                const emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status{this->emu->memory, this->storage + 0x910};
+
+                const emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status{
+                    this->emu->memory,
+                    this->storage + 0x910,
+                };
+
                 base_address.write(base);
                 region_size.write(size);
+
                 IO_STATUS_BLOCK<EmulatorTraits<Emu64>> sentinel{};
                 sentinel.Status = untouched;
                 sentinel.Information = untouched;
                 io_status.write(sentinel);
 
-                const auto status =
-                    syscalls::handle_NtFlushVirtualMemory(this->context(), CURRENT_PROCESS, base_address, region_size, io_status);
+                const auto status = syscalls::handle_NtFlushVirtualMemory(
+                    this->context(), CURRENT_PROCESS, base_address, region_size, io_status
+                );
+
                 const auto block = io_status.read();
+
                 return {status, base_address.read(), region_size.read(), block.Status, block.Information};
             }
 
@@ -209,17 +318,31 @@ namespace sogen::test
                 section image{};
                 image.maximum_size = 0x2000;
                 image.allocation_attributes = SEC_IMAGE;
+
                 return this->emu->process.sections.store(std::move(image));
             }
 
-            NTSTATUS query(const handle section_handle, const uint32_t info_class, const uint64_t length, uint64_t& return_length)
+            NTSTATUS query(
+                const handle section_handle,
+                const uint32_t info_class,
+                const uint64_t length,
+                uint64_t& return_length
+            )
             {
                 const emulator_object<EmulatorTraits<Emu64>::SIZE_T> returned{this->emu->memory, this->storage + 0x500};
                 returned.write(untouched);
-                const auto status =
-                    syscalls::handle_NtQuerySection(this->context(), section_handle, static_cast<SECTION_INFORMATION_CLASS>(info_class),
-                                                    this->storage + 0x800, length, returned);
+
+                const auto status = syscalls::handle_NtQuerySection(
+                    this->context(),
+                    section_handle,
+                    static_cast<SECTION_INFORMATION_CLASS>(info_class),
+                    this->storage + 0x800,
+                    length,
+                    returned
+                );
+
                 return_length = returned.read();
+
                 return status;
             }
 
@@ -253,9 +376,19 @@ namespace sogen::test
 
         const std::vector<release_case> cases{
             {0x0, 0x4000, {STATUS_SUCCESS, 0x0, 0x4000}, {{0x0, false, 0}, {0x4000, true, 0x4000}}},
-            {0x4000, 0x4000, {STATUS_SUCCESS, 0x4000, 0x4000}, {{0x0, true, 0x0}, {0x4000, false, 0}, {0x8000, true, 0x8000}}},
+            {
+                0x4000,
+                0x4000,
+                {STATUS_SUCCESS, 0x4000, 0x4000},
+                {{0x0, true, 0x0}, {0x4000, false, 0}, {0x8000, true, 0x8000}},
+            },
             {0xC000, 0x4000, {STATUS_SUCCESS, 0xC000, 0x4000}, {{0x0, true, 0x0}, {0xC000, false, 0}}},
-            {0x4FFF, 0x2, {STATUS_SUCCESS, 0x4000, 0x2000}, {{0x0, true, 0x0}, {0x4000, false, 0}, {0x6000, true, 0x6000}}},
+            {
+                0x4FFF,
+                0x2,
+                {STATUS_SUCCESS, 0x4000, 0x2000},
+                {{0x0, true, 0x0}, {0x4000, false, 0}, {0x6000, true, 0x6000}},
+            },
             {0x8000, 0x10000, {STATUS_UNABLE_TO_FREE_VM, 0x8000, 0x10000}, {{0x0, true, 0x0}, {0x8000, true, 0x0}}},
         };
 
@@ -273,9 +406,11 @@ namespace sogen::test
             {
                 const auto info = this->emu->memory.get_region_info(allocation + expected.offset);
                 EXPECT_EQ(expected.reserved, info.is_reserved) << test_case.offset << " " << expected.offset;
+
                 if (expected.reserved)
                 {
-                    EXPECT_EQ(allocation + expected.allocation_base, info.allocation_base) << test_case.offset << " " << expected.offset;
+                    EXPECT_EQ(allocation + expected.allocation_base, info.allocation_base)
+                        << test_case.offset << " " << expected.offset;
                 }
             }
         }
@@ -285,13 +420,22 @@ namespace sogen::test
     {
         const auto allocation = this->emu->memory.allocate_memory(0x10000, memory_permission::read_write);
         ASSERT_NE(0u, allocation);
-        EXPECT_EQ(STATUS_INVALID_PARAMETER_4, this->release(allocation, 0, CURRENT_PROCESS, MEM_RELEASE | MEM_DECOMMIT).status);
+
+        EXPECT_EQ(
+            STATUS_INVALID_PARAMETER_4, this->release(allocation, 0, CURRENT_PROCESS, MEM_RELEASE | MEM_DECOMMIT).status
+        );
+
         EXPECT_TRUE(this->emu->memory.get_region_info(allocation).is_reserved);
 
         emulator_process child{};
         child.process.value = 1;
+
         const auto child_handle = this->emu->process.processes.store(std::move(child));
-        EXPECT_EQ(STATUS_INVALID_PARAMETER_4, this->release(allocation, 0, child_handle, MEM_RELEASE | MEM_DECOMMIT).status);
+
+        EXPECT_EQ(
+            STATUS_INVALID_PARAMETER_4, this->release(allocation, 0, child_handle, MEM_RELEASE | MEM_DECOMMIT).status
+        );
+
         EXPECT_EQ(0u, this->manager.free_calls);
     }
 
@@ -305,8 +449,15 @@ namespace sogen::test
             uint32_t size;
         };
 
-        for (const auto [base, size] : {range{0x10000, 0}, range{0x10123, 0}, range{committed, 0}, range{0xFFFFFFFFFFFFF000, 0x2000},
-                                        range{0x7FFFFFFE0000, 0x100000}, range{0x7FFFFFFE0000, 0x10001}, range{0x7FFFFFFF0000, 0x1000}})
+        for (const auto [base, size] : {
+                 range{0x10000, 0},
+                 range{0x10123, 0},
+                 range{committed, 0},
+                 range{0xFFFFFFFFFFFFF000, 0x2000},
+                 range{0x7FFFFFFE0000, 0x100000},
+                 range{0x7FFFFFFE0000, 0x10001},
+                 range{0x7FFFFFFF0000, 0x1000},
+             })
         {
             const auto result = this->protect(base, size, PAGE_READWRITE);
             EXPECT_EQ(STATUS_INVALID_PARAMETER, result.status) << std::hex << base << " " << size;
@@ -329,9 +480,11 @@ namespace sogen::test
             uint32_t size;
         };
 
-        for (const auto [base, size] : {range{0x7FFFFFFE0000, 0x1000}, range{0x7FFFFFFE0000, 0x10000}, range{0x7FFFFFFEFFFF, 1}})
+        for (const auto [base, size] :
+             {range{0x7FFFFFFE0000, 0x1000}, range{0x7FFFFFFE0000, 0x10000}, range{0x7FFFFFFEFFFF, 1}})
         {
-            EXPECT_EQ(STATUS_CONFLICTING_ADDRESSES, this->protect(base, size, PAGE_READWRITE).status) << std::hex << base << " " << size;
+            EXPECT_EQ(STATUS_CONFLICTING_ADDRESSES, this->protect(base, size, PAGE_READWRITE).status)
+                << std::hex << base << " " << size;
         }
     }
 
@@ -350,6 +503,7 @@ namespace sogen::test
     {
         constexpr uint64_t view_length = 0x10000;
         constexpr uint64_t offset = 0xFFF;
+
         const auto view = this->map_pagefile_view(view_length);
         ASSERT_NE(0u, view);
 

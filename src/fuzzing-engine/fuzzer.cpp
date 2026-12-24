@@ -39,6 +39,7 @@ namespace sogen::fuzzer
                 }
 
                 this->stop_ = true;
+
                 return true;
             }
 
@@ -104,8 +105,10 @@ namespace sogen::fuzzer
         void perform_fuzzing_iteration(fuzzing_context& context, executer& executer)
         {
             ++context.executions;
+
             context.generator.access_input([&](const std::span<const uint8_t> input) {
                 uint64_t score{0};
+
                 const auto result = executer.execute(input, [&](uint64_t) {
                     ++score; //
                 });
@@ -178,11 +181,18 @@ namespace sogen::fuzzer
             const auto executions = context.executions.exchange(0);
             const auto highest_scorer = context.generator.get_highest_scorer();
             const auto avg_score = context.generator.get_average_score();
-            printf("Executions/s: %" PRIu64 " - Score: %" PRIx64 " - Avg: %.3f\n", executions, highest_scorer.score, avg_score);
+
+            printf(
+                "Executions/s: %" PRIu64 " - Score: %" PRIx64 " - Avg: %.3f\n",
+                executions,
+                highest_scorer.score,
+                avg_score
+            );
         }
 
         const auto duration = t.elapsed();
         const int64_t seconds = std::chrono::duration_cast<std::chrono::seconds>(duration).count();
+
         printf("Fuzzing stopped after %" PRIi64 "s\n", seconds);
     }
 } // namespace sogen::fuzzer

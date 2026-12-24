@@ -66,6 +66,7 @@ namespace sogen::debugger
         std::string operands{};
         std::string symbol{};           // resolved symbol at `address`, if any
         std::optional<uint64_t> branch; // resolved call/jump target, if any
+
         bool is_call{};
         bool is_jump{};
         bool is_return{};
@@ -110,7 +111,12 @@ namespace sogen::debugger
         debug_session& operator=(debug_session&&) = delete;
 
         // --- breakpoints (RAII execute hooks, like the GDB stub) ---
-        bool add_breakpoint(uint64_t address, breakpoint_type type = breakpoint_type::software_execute, size_t size = 1);
+        bool add_breakpoint(
+            uint64_t address,
+            breakpoint_type type = breakpoint_type::software_execute,
+            size_t size = 1
+        );
+
         bool remove_breakpoint(uint64_t address);
         void clear_breakpoints();
         std::vector<breakpoint> list_breakpoints() const;
@@ -133,6 +139,7 @@ namespace sogen::debugger
         bool should_break(uint64_t address) const;
 
         struct impl;
+
         windows_emulator* emu_{};
         std::unique_ptr<impl> impl_; // breakpoint set + persistent control hook
     };

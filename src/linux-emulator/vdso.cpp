@@ -57,9 +57,11 @@ namespace sogen
             image[offset + 2] = static_cast<uint8_t>((syscall_nr >> 8) & 0xFF);
             image[offset + 3] = static_cast<uint8_t>((syscall_nr >> 16) & 0xFF);
             image[offset + 4] = static_cast<uint8_t>((syscall_nr >> 24) & 0xFF);
+
             // 0F 05   syscall
             image[offset + 5] = 0x0F;
             image[offset + 6] = 0x05;
+
             // C3   ret
             image[offset + 7] = 0xC3;
         }
@@ -68,16 +70,21 @@ namespace sogen
         uint32_t elf_hash(const char* name)
         {
             uint32_t h = 0;
+
             while (*name)
             {
                 h = (h << 4) + static_cast<uint8_t>(*name++);
+
                 const auto g = h & 0xF0000000;
+
                 if (g)
                 {
                     h ^= g >> 24;
                 }
+
                 h &= ~g;
             }
+
             return h;
         }
 
@@ -110,7 +117,11 @@ namespace sogen
         constexpr size_t NUM_FUNCS = 4;
 
         const std::array<vdso_func, NUM_FUNCS> funcs = {
-            vdso_func{.vdso_name = "__vdso_clock_gettime", .alias_name = "clock_gettime", .syscall_nr = SYS_CLOCK_GETTIME},
+            vdso_func{
+                .vdso_name = "__vdso_clock_gettime",
+                .alias_name = "clock_gettime",
+                .syscall_nr = SYS_CLOCK_GETTIME,
+            },
             vdso_func{.vdso_name = "__vdso_gettimeofday", .alias_name = "gettimeofday", .syscall_nr = SYS_GETTIMEOFDAY},
             vdso_func{.vdso_name = "__vdso_time", .alias_name = "time", .syscall_nr = SYS_TIME},
             vdso_func{.vdso_name = "__vdso_getcpu", .alias_name = "getcpu", .syscall_nr = SYS_GETCPU},
@@ -170,6 +181,7 @@ namespace sogen
         // Entries: [0]=null, [1..4]=__vdso_xxx, [5..8]=alias xxx
         constexpr size_t NUM_SYMS = 1 + NUM_FUNCS * 2; // 9
         const size_t dynsym_off = (dynstr_off + dynstr_size + 7) & ~size_t{7};
+
         constexpr size_t dynsym_size = NUM_SYMS * sizeof(Elf64_Sym);
 
         // .hash: after .dynsym, aligned to 4
@@ -178,42 +190,58 @@ namespace sogen
         constexpr uint32_t HASH_NCHAIN = NUM_SYMS;
         constexpr size_t hash_header_size = 2 * sizeof(uint32_t);
         constexpr size_t hash_data_size = (HASH_NBUCKET + HASH_NCHAIN) * sizeof(uint32_t);
+
         const size_t hash_off = (dynsym_off + dynsym_size + 3) & ~size_t{3};
         constexpr size_t hash_size = hash_header_size + hash_data_size;
 
         // .dynamic: after .hash, aligned to 8
         const size_t dynamic_off = (hash_off + hash_size + 7) & ~size_t{7};
+
         // Entries: DT_HASH, DT_STRTAB, DT_SYMTAB, DT_STRSZ, DT_SYMENT, DT_SONAME, DT_NULL
         constexpr size_t NUM_DYN_ENTRIES = 7;
         constexpr size_t dynamic_size = NUM_DYN_ENTRIES * sizeof(Elf64_Dyn);
 
         // Section headers: after .dynamic, aligned to 8 (optional but nice for tools)
         const size_t shdr_off = (dynamic_off + dynamic_size + 7) & ~size_t{7};
+
         // Sections: [0]=null, [1]=.text, [2]=.dynstr, [3]=.dynsym, [4]=.hash, [5]=.dynamic, [6]=.shstrtab
         constexpr size_t NUM_SECTIONS = 7;
         constexpr size_t shdr_size = NUM_SECTIONS * sizeof(Elf64_Shdr);
 
         // .shstrtab: after section headers
         const size_t shstrtab_off = shdr_off + shdr_size;
+
         // Build section name string table
         std::string shstrtab;
         shstrtab += '\0'; // index 0
+
         const auto shname_text = static_cast<uint32_t>(shstrtab.size());
+
         shstrtab += ".text";
         shstrtab += '\0';
+
         const auto shname_dynstr = static_cast<uint32_t>(shstrtab.size());
+
         shstrtab += ".dynstr";
         shstrtab += '\0';
+
         const auto shname_dynsym = static_cast<uint32_t>(shstrtab.size());
+
         shstrtab += ".dynsym";
         shstrtab += '\0';
+
         const auto shname_hash = static_cast<uint32_t>(shstrtab.size());
+
         shstrtab += ".hash";
         shstrtab += '\0';
+
         const auto shname_dynamic = static_cast<uint32_t>(shstrtab.size());
+
         shstrtab += ".dynamic";
         shstrtab += '\0';
+
         const auto shname_shstrtab = static_cast<uint32_t>(shstrtab.size());
+
         shstrtab += ".shstrtab";
         shstrtab += '\0';
 
@@ -253,6 +281,7 @@ namespace sogen
         ehdr.e_shentsize = sizeof(Elf64_Shdr);
         ehdr.e_shnum = NUM_SECTIONS;
         ehdr.e_shstrndx = NUM_SECTIONS - 1; // .shstrtab is last
+
         put_struct(image, EHDR_OFF, ehdr);
 
         // -- Program headers --
@@ -267,6 +296,7 @@ namespace sogen
             phdr.p_filesz = VDSO_PAGE_SIZE;
             phdr.p_memsz = VDSO_PAGE_SIZE;
             phdr.p_align = VDSO_PAGE_SIZE;
+
             put_struct(image, PHDR_OFF, phdr);
         }
 
@@ -281,6 +311,7 @@ namespace sogen
             phdr.p_filesz = dynamic_size;
             phdr.p_memsz = dynamic_size;
             phdr.p_align = 8;
+
             put_struct(image, PHDR_OFF + sizeof(Elf64_Phdr), phdr);
         }
 
@@ -306,6 +337,7 @@ namespace sogen
             sym.st_shndx = 1; // .text section index
             sym.st_value = text_off + i * STUB_SIZE;
             sym.st_size = STUB_SIZE;
+
             put_struct(image, dynsym_off + (1 + i) * sizeof(Elf64_Sym), sym);
 
             // alias symbol (same function)
@@ -316,6 +348,7 @@ namespace sogen
             alias.st_shndx = 1;
             alias.st_value = text_off + i * STUB_SIZE;
             alias.st_size = STUB_SIZE;
+
             put_struct(image, dynsym_off + (1 + NUM_FUNCS + i) * sizeof(Elf64_Sym), alias);
         }
 
@@ -354,12 +387,15 @@ namespace sogen
                 // Walk the chain to find the end
                 uint32_t prev = current;
                 uint32_t next{};
+
                 memcpy(&next, &image[chain_off + prev * 4], 4);
+
                 while (next != 0)
                 {
                     prev = next;
                     memcpy(&next, &image[chain_off + prev * 4], 4);
                 }
+
                 // Append to end of chain
                 put_u32(image, chain_off + prev * 4, sym_idx);
             }
@@ -367,6 +403,7 @@ namespace sogen
 
         // -- .dynamic --
         size_t dyn_write = dynamic_off;
+
         auto write_dyn = [&](const int64_t tag, const uint64_t val) {
             Elf64_Dyn dyn{};
             dyn.d_tag = tag;
@@ -397,6 +434,7 @@ namespace sogen
             shdr.sh_offset = text_off;
             shdr.sh_size = text_size;
             shdr.sh_addralign = 16;
+
             put_struct(image, shdr_off + 1 * sizeof(Elf64_Shdr), shdr);
         }
 
@@ -410,6 +448,7 @@ namespace sogen
             shdr.sh_offset = dynstr_off;
             shdr.sh_size = dynstr_size;
             shdr.sh_addralign = 1;
+
             put_struct(image, shdr_off + 2 * sizeof(Elf64_Shdr), shdr);
         }
 
@@ -426,6 +465,7 @@ namespace sogen
             shdr.sh_info = 1; // First non-local symbol
             shdr.sh_addralign = 8;
             shdr.sh_entsize = sizeof(Elf64_Sym);
+
             put_struct(image, shdr_off + 3 * sizeof(Elf64_Shdr), shdr);
         }
 
@@ -441,6 +481,7 @@ namespace sogen
             shdr.sh_link = 3; // .dynsym
             shdr.sh_addralign = 4;
             shdr.sh_entsize = 4;
+
             put_struct(image, shdr_off + 4 * sizeof(Elf64_Shdr), shdr);
         }
 
@@ -456,6 +497,7 @@ namespace sogen
             shdr.sh_link = 2; // .dynstr
             shdr.sh_addralign = 8;
             shdr.sh_entsize = sizeof(Elf64_Dyn);
+
             put_struct(image, shdr_off + 5 * sizeof(Elf64_Shdr), shdr);
         }
 
@@ -469,6 +511,7 @@ namespace sogen
             shdr.sh_offset = shstrtab_off;
             shdr.sh_size = shstrtab_size;
             shdr.sh_addralign = 1;
+
             put_struct(image, shdr_off + 6 * sizeof(Elf64_Shdr), shdr);
         }
 

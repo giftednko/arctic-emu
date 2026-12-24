@@ -1,4 +1,5 @@
 #pragma once
+
 #include "memory_permission.hpp"
 
 namespace sogen
@@ -104,7 +105,8 @@ namespace sogen
 
         constexpr memory_permission flattened() const
         {
-            return this->common | (static_cast<memory_permission>(static_cast<uint8_t>(this->extended) << 3) & modifier_mask);
+            return this->common
+                | (static_cast<memory_permission>(static_cast<uint8_t>(this->extended) << 3) & modifier_mask);
         }
 
         constexpr bool is_guarded() const
@@ -118,7 +120,8 @@ namespace sogen
         }
 
       private:
-        static constexpr auto modifier_mask = memory_permission::guard | memory_permission::no_cache | memory_permission::write_combine;
+        static constexpr auto modifier_mask = memory_permission::guard | memory_permission::no_cache
+            | memory_permission::write_combine;
     };
 
     /*****************************************************************************

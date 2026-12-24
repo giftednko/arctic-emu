@@ -40,11 +40,13 @@ namespace sogen
     class windows_emulator;
     enum class memory_region_kind : uint8_t;
     enum class stop_reason : uint8_t;
+
     struct linux_process_context;
     struct linux_exported_symbol;
     struct linux_mapped_module;
     struct linux_mapped_section;
     struct linux_thread;
+
     enum class thread_wait_state : uint8_t;
     struct mapped_module;
     struct nt_memory_permission;
@@ -58,18 +60,22 @@ namespace sogen::py
     using sogen::emulator_thread;
     using sogen::function_calling_convention;
     using sogen::instruction_hook_continuation;
+
     using sogen::linux_emulator;
     using sogen::linux_exported_symbol;
     using sogen::linux_mapped_module;
     using sogen::linux_mapped_section;
     using sogen::linux_process_context;
     using sogen::linux_thread;
+
     using sogen::mapped_module;
+
     using sogen::memory_interface;
     using sogen::memory_manager;
     using sogen::memory_permission;
     using sogen::memory_region_kind;
     using sogen::memory_violation_continuation;
+
     using sogen::nt_memory_permission;
     using sogen::posix_memory_manager;
     using sogen::process_context;
@@ -93,9 +99,11 @@ namespace sogen::py
     struct callback_registry;
     struct sogen_process_context;
     struct sogen_windows_emulator;
+
     struct linux_callback_registry;
     struct linux_symbol_call_info;
     struct linux_symbol_hook_registry;
+
     struct sogen_linux_process_context;
     struct sogen_linux_emulator;
 
@@ -113,11 +121,20 @@ namespace sogen::py
     void deserialize_state_bytes(windows_emulator& emulator, const nb::bytes& buffer);
 
     std::unique_ptr<windows_emulator> create_empty_emulator(const nb::kwargs& kwargs);
-    std::unique_ptr<windows_emulator> create_application_emulator(const nb::object& application, const nb::object& args,
-                                                                  const nb::kwargs& kwargs);
+
+    std::unique_ptr<windows_emulator> create_application_emulator(
+        const nb::object& application,
+        const nb::object& args,
+        const nb::kwargs& kwargs
+    );
+
     std::unique_ptr<linux_emulator> create_empty_linux_emulator(const nb::kwargs& kwargs);
-    std::unique_ptr<linux_emulator> create_linux_application_emulator(const nb::object& application, const nb::object& args,
-                                                                      const nb::kwargs& kwargs);
+
+    std::unique_ptr<linux_emulator> create_linux_application_emulator(
+        const nb::object& application,
+        const nb::object& args,
+        const nb::kwargs& kwargs
+    );
 
     void register_types_bindings(nb::module_& m);
     void register_windows_runtime_bindings(nb::module_& m);

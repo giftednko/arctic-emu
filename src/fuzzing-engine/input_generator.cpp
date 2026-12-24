@@ -77,6 +77,7 @@ namespace sogen::fuzzer
         }
 
         double score{0.0};
+
         for (const auto& e : this->top_scorer_)
         {
             score += static_cast<double>(e.score);
@@ -106,7 +107,9 @@ namespace sogen::fuzzer
         }
 
         const auto insert_at_random = this->rng.get(10) == 0;
-        const auto index = insert_at_random ? (this->rng.get<size_t>() % this->top_scorer_.size()) : this->lowest_scorer;
+
+        const auto index = insert_at_random ? (this->rng.get<size_t>() % this->top_scorer_.size())
+                                            : this->lowest_scorer;
 
         this->top_scorer_[index] = std::move(entry);
 

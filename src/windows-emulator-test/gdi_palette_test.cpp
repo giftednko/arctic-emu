@@ -2,11 +2,31 @@
 
 namespace sogen::syscalls
 {
-    uint64_t handle_NtGdiCreatePaletteInternal(const syscall_context& c, emulator_pointer log_palette, uint32_t entry_count);
-    LONG handle_NtGdiDoPalette(const syscall_context& c, handle object, uint16_t start, uint16_t count, emulator_pointer entries,
-                               uint32_t function, BOOL inbound);
+    uint64_t handle_NtGdiCreatePaletteInternal(
+        const syscall_context& c,
+        emulator_pointer log_palette,
+        uint32_t entry_count
+    );
+
+    LONG handle_NtGdiDoPalette(
+        const syscall_context& c,
+        handle object,
+        uint16_t start,
+        uint16_t count,
+        emulator_pointer entries,
+        uint32_t function,
+        BOOL inbound
+    );
+
     uint32_t handle_NtGdiGetNearestPaletteIndex(const syscall_context& c, handle palette, COLORREF color);
-    uint32_t handle_NtGdiExtGetObjectW(const syscall_context& c, uint32_t handle_value, uint32_t size, emulator_pointer buffer);
+
+    uint32_t handle_NtGdiExtGetObjectW(
+        const syscall_context& c,
+        uint32_t handle_value,
+        uint32_t size,
+        emulator_pointer buffer
+    );
+
     uint32_t handle_NtGdiDeleteObjectApp(const syscall_context& c, uint32_t handle_value);
 }
 
@@ -42,35 +62,69 @@ namespace sogen::test
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             handle create(const std::vector<entry>& entries)
             {
                 const auto header = std::array<WORD, 2>{0x300, static_cast<WORD>(entries.size())};
                 this->emu.memory.write_memory(this->storage, header.data(), sizeof(header));
-                this->emu.memory.write_memory(this->storage + sizeof(header), entries.data(), entries.size() * sizeof(entry));
 
-                const auto palette =
-                    syscalls::handle_NtGdiCreatePaletteInternal(this->context(), this->storage, static_cast<uint32_t>(entries.size()));
+                this->emu.memory.write_memory(
+                    this->storage + sizeof(header), entries.data(), entries.size() * sizeof(entry)
+                );
+
+                const auto palette = syscalls::handle_NtGdiCreatePaletteInternal(
+                    this->context(), this->storage, static_cast<uint32_t>(entries.size())
+                );
+
                 EXPECT_NE(0u, palette);
+
                 return make_handle(palette);
             }
 
-            LONG do_palette(const handle palette, const uint16_t start, const uint16_t count, const uint32_t function,
-                            const std::vector<entry>& input = {})
+            LONG do_palette(
+                const handle palette,
+                const uint16_t start,
+                const uint16_t count,
+                const uint32_t function,
+                const std::vector<entry>& input = {}
+            )
             {
-                this->emu.memory.write_memory(this->storage + k_entries_offset, input.data(), input.size() * sizeof(entry));
-                return syscalls::handle_NtGdiDoPalette(this->context(), palette, start, count, this->storage + k_entries_offset, function,
-                                                       function != k_get_entries);
+                this->emu.memory.write_memory(
+                    this->storage + k_entries_offset, input.data(), input.size() * sizeof(entry)
+                );
+
+                return syscalls::handle_NtGdiDoPalette(
+                    this->context(),
+                    palette,
+                    start,
+                    count,
+                    this->storage + k_entries_offset,
+                    function,
+                    function != k_get_entries
+                );
             }
 
             std::vector<entry> entries(const handle palette)
             {
-                const auto count = syscalls::handle_NtGdiDoPalette(this->context(), palette, 0, 0, 0, k_get_entries, FALSE);
+                const auto count = syscalls::handle_NtGdiDoPalette(
+                    this->context(), palette, 0, 0, 0, k_get_entries, FALSE
+                );
+
                 std::vector<entry> result(static_cast<size_t>(count));
+
                 EXPECT_EQ(count, this->do_palette(palette, 0, static_cast<uint16_t>(count), k_get_entries));
-                this->emu.memory.read_memory(this->storage + k_entries_offset, result.data(), result.size() * sizeof(entry));
+
+                this->emu.memory.read_memory(
+                    this->storage + k_entries_offset, result.data(), result.size() * sizeof(entry)
+                );
+
                 return result;
             }
 
@@ -88,17 +142,33 @@ namespace sogen::test
         EXPECT_EQ(0, this->do_palette(palette, 4, 1, k_get_entries));
 
         EXPECT_EQ(1, this->do_palette(palette, 3, 2, k_set_entries, {{1, 2, 3, 0}, {4, 5, 6, 0}}));
-        EXPECT_EQ((std::vector<entry>{{10, 20, 30, 0}, {200, 0, 0, 0}, {0, 200, 0, 0}, {1, 2, 3, 0}}), this->entries(palette));
+
+        EXPECT_EQ(
+            (std::vector<entry>{{10, 20, 30, 0}, {200, 0, 0, 0}, {0, 200, 0, 0}, {1, 2, 3, 0}}), this->entries(palette)
+        );
     }
 
     TEST_F(GdiPaletteTest, AnimationOnlyReplacesReservedEntries)
     {
-        const auto palette = this->create({{10, 20, 30, 0}, {200, 0, 0, k_reserved}, {0, 200, 0, 0}, {0, 0, 200, k_reserved}});
+        const auto palette = this->create(
+            {{10, 20, 30, 0}, {200, 0, 0, k_reserved}, {0, 200, 0, 0}, {0, 0, 200, k_reserved}}
+        );
 
-        EXPECT_EQ(TRUE, this->do_palette(palette, 0, 4, k_animate,
-                                         {{9, 9, 9, k_reserved}, {9, 9, 9, k_reserved}, {9, 9, 9, k_reserved}, {9, 9, 9, k_reserved}}));
-        EXPECT_EQ((std::vector<entry>{{10, 20, 30, 0}, {9, 9, 9, k_reserved}, {0, 200, 0, 0}, {9, 9, 9, k_reserved}}),
-                  this->entries(palette));
+        EXPECT_EQ(
+            TRUE,
+            this->do_palette(
+                palette,
+                0,
+                4,
+                k_animate,
+                {{9, 9, 9, k_reserved}, {9, 9, 9, k_reserved}, {9, 9, 9, k_reserved}, {9, 9, 9, k_reserved}}
+            )
+        );
+
+        EXPECT_EQ(
+            (std::vector<entry>{{10, 20, 30, 0}, {9, 9, 9, k_reserved}, {0, 200, 0, 0}, {9, 9, 9, k_reserved}}),
+            this->entries(palette)
+        );
     }
 
     TEST_F(GdiPaletteTest, NearestIndexIsTheClosestEntry)
@@ -125,7 +195,11 @@ namespace sogen::test
         const auto palette = this->create({{10, 20, 30, 0}});
 
         EXPECT_EQ(1u, syscalls::handle_NtGdiDeleteObjectApp(this->context(), static_cast<uint32_t>(palette.bits)));
-        EXPECT_EQ(k_clr_invalid, syscalls::handle_NtGdiGetNearestPaletteIndex(this->context(), palette, rgb(10, 20, 30)));
+
+        EXPECT_EQ(
+            k_clr_invalid, syscalls::handle_NtGdiGetNearestPaletteIndex(this->context(), palette, rgb(10, 20, 30))
+        );
+
         EXPECT_EQ(0, syscalls::handle_NtGdiDoPalette(this->context(), palette, 0, 0, 0, k_get_entries, FALSE));
     }
 
@@ -135,7 +209,9 @@ namespace sogen::test
 
         utils::buffer_serializer snapshot{};
         this->emu.serialize(snapshot);
+
         ASSERT_EQ(2, this->do_palette(palette, 0, 2, k_set_entries, {{1, 1, 1, 0}, {2, 2, 2, 0}}));
+
         utils::buffer_deserializer input{snapshot};
         this->emu.deserialize(input);
 

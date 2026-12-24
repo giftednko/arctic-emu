@@ -11,6 +11,7 @@
 #ifdef OS_WINDOWS
 #include <bcrypt.h>
 #endif
+
 namespace sogen
 {
 
@@ -26,6 +27,7 @@ namespace sogen
                 }
 
                 auto& process = win_emu.process;
+
                 if (!c.output_buffer || !c.output_buffer_length)
                 {
                     return STATUS_INVALID_PARAMETER;
@@ -34,16 +36,21 @@ namespace sogen
                 std::vector<uint8_t> native_entropy;
                 const auto offset = process.cng_entropy_offset;
                 const uint8_t* data{};
+
                 if (process.host_schannel_enabled)
                 {
 #ifdef OS_WINDOWS
                     native_entropy.resize(c.output_buffer_length);
-                    const auto status =
-                        BCryptGenRandom(nullptr, native_entropy.data(), c.output_buffer_length, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+
+                    const auto status = BCryptGenRandom(
+                        nullptr, native_entropy.data(), c.output_buffer_length, BCRYPT_USE_SYSTEM_PREFERRED_RNG
+                    );
+
                     if (status < 0)
                     {
                         return status;
                     }
+
                     data = native_entropy.data();
 #else
                     throw std::runtime_error("Host CNG entropy requires Windows");
@@ -51,23 +58,29 @@ namespace sogen
                 }
                 else
                 {
-                    if (offset > process.cng_entropy.size() || c.output_buffer_length > process.cng_entropy.size() - offset)
+                    if (offset > process.cng_entropy.size()
+                        || c.output_buffer_length > process.cng_entropy.size() - offset)
                     {
                         return STATUS_NOT_SUPPORTED;
                     }
+
                     data = process.cng_entropy.data() + offset;
                 }
+
                 win_emu.emu().write_memory(c.output_buffer, data, c.output_buffer_length);
+
                 if (c.io_status_block)
                 {
                     IO_STATUS_BLOCK<EmulatorTraits<Emu64>> block{};
                     block.Information = c.output_buffer_length;
                     c.io_status_block.write(block);
                 }
+
                 if (!process.host_schannel_enabled)
                 {
                     process.cng_entropy_offset += c.output_buffer_length;
                 }
+
                 return STATUS_SUCCESS;
             }
         };
@@ -76,91 +89,128 @@ namespace sogen
         NTSTATUS resolve_host_provider(windows_emulator& win_emu, const io_device_context& c)
         {
             const auto input = win_emu.emu().read_memory(c.input_buffer, c.input_buffer_length);
-            const auto read = [&](const size_t offset, auto& value) { std::memcpy(&value, input.data() + offset, sizeof(value)); };
+
+            const auto read = [&](const size_t offset, auto& value) {
+                std::memcpy(&value, input.data() + offset, sizeof(value));
+            };
+
             uint32_t magic{};
             uint32_t interface{};
             uint32_t mode{};
             uint32_t flags{};
+
             read(0, magic);
             read(16, interface);
             read(40, mode);
             read(44, flags);
+
             if (magic != 0x1a2b3c4d)
             {
                 return STATUS_INVALID_PARAMETER;
             }
+
             const auto name = [&](const size_t field) -> std::optional<std::wstring> {
                 uint64_t offset{};
                 read(field, offset);
+
                 if (offset == UINT64_MAX)
                 {
                     return std::nullopt;
                 }
+
                 if (offset < 48 || offset >= input.size() || (offset & 1))
                 {
                     throw std::runtime_error("Invalid CNG provider string offset");
                 }
+
                 std::wstring text;
+
                 while (offset + sizeof(wchar_t) <= input.size())
                 {
                     wchar_t character{};
                     read(static_cast<size_t>(offset), character);
+
                     if (!character)
                     {
                         return text;
                     }
+
                     text.push_back(character);
                     offset += sizeof(character);
                 }
+
                 throw std::runtime_error("Unterminated CNG provider string");
             };
+
             const auto context = name(8);
             const auto function = name(24);
             const auto provider = name(32);
             ULONG length{};
             PCRYPT_PROVIDER_REFS refs{};
             const auto cleanup = utils::finally([&] { BCryptFreeBuffer(refs); });
-            const auto status =
-                BCryptResolveProviders(context ? context->c_str() : nullptr, interface, function ? function->c_str() : nullptr,
-                                       provider ? provider->c_str() : nullptr, mode, flags, &length, &refs);
+
+            const auto status = BCryptResolveProviders(
+                context ? context->c_str() : nullptr,
+                interface,
+                function ? function->c_str() : nullptr,
+                provider ? provider->c_str() : nullptr,
+                mode,
+                flags,
+                &length,
+                &refs
+            );
+
             if (status < 0)
             {
                 return status;
             }
+
             if (!c.output_buffer || c.output_buffer_length < length)
             {
                 throw std::runtime_error("Host CNG provider short-buffer completion is not implemented");
             }
+
             const auto base = reinterpret_cast<uintptr_t>(refs);
+
             const auto offset_of = [&](const void* pointer, const size_t size) -> uint64_t {
                 const auto address = reinterpret_cast<uintptr_t>(pointer);
+
                 if (address < base || address - base > length || size > length - (address - base))
                 {
                     throw std::runtime_error("Host CNG provider pointer is outside its result buffer");
                 }
+
                 return address - base;
             };
+
             offset_of(refs, sizeof(*refs));
+
             std::vector<uint8_t> output(length);
             std::memcpy(output.data(), refs, length);
+
             // The public API returns pointers; KsecDD returns offsets from the
             // buffer start, with UINT64_MAX for absent pointers.
             const auto relocate = [&](const auto* field, const size_t size) {
                 const uint64_t offset = *field ? offset_of(*field, size) : UINT64_MAX;
                 std::memcpy(output.data() + offset_of(field, sizeof(offset)), &offset, sizeof(offset));
             };
+
             const auto string = [&](const auto* field) {
                 if (*field)
                 {
                     const auto available = (length - offset_of(*field, 0)) / sizeof(wchar_t);
+
                     if (!std::wmemchr(*field, 0, available))
                     {
                         throw std::runtime_error("Host CNG provider string is outside its result buffer");
                     }
                 }
+
                 relocate(field, sizeof(wchar_t));
             };
+
             relocate(&refs->rgpProviders, static_cast<size_t>(refs->cProviders) * sizeof(*refs->rgpProviders));
+
             for (ULONG i = 0; i < refs->cProviders; ++i)
             {
                 const auto* ref = refs->rgpProviders[i];
@@ -169,6 +219,7 @@ namespace sogen
                 string(&ref->pszFunction);
                 string(&ref->pszProvider);
                 relocate(&ref->rgpProperties, static_cast<size_t>(ref->cProperties) * sizeof(*ref->rgpProperties));
+
                 for (ULONG j = 0; j < ref->cProperties; ++j)
                 {
                     const auto* property = ref->rgpProperties[j];
@@ -177,22 +228,27 @@ namespace sogen
                     string(&property->pszProperty);
                     relocate(&property->pbValue, property->cbValue);
                 }
+
                 for (const auto* image : {&ref->pUM, &ref->pKM})
                 {
                     relocate(image, sizeof(**image));
+
                     if (*image)
                     {
                         string(&(*image)->pszImage);
                     }
                 }
             }
+
             win_emu.emu().write_memory(c.output_buffer, output.data(), output.size());
+
             if (c.io_status_block)
             {
                 IO_STATUS_BLOCK<EmulatorTraits<Emu64>> block{};
                 block.Information = output.size();
                 c.io_status_block.write(block);
             }
+
             return STATUS_SUCCESS;
         }
 #endif
@@ -207,6 +263,7 @@ namespace sogen
 
         static_assert(offsetof(ksec_notification_request, event_handle) == 0x60);
         static_assert(sizeof(ksec_notification_request) == 0x68);
+
         constexpr uint32_t ksec_request_signature = 0x1a2b3c4d;
         constexpr uint32_t ksec_resolve_providers_function = 0x20000;
         constexpr uint32_t ksec_last_registry_function = 3;
@@ -264,7 +321,10 @@ namespace sogen
         bool equals_ignoring_case(const std::u16string_view left, const std::u16string_view right)
         {
             return std::ranges::equal(left, right, [](const char16_t a, const char16_t b) {
-                const auto fold = [](const char16_t c) { return c >= u'a' && c <= u'z' ? static_cast<char16_t>(c - u'a' + u'A') : c; };
+                const auto fold = [](const char16_t c) {
+                    return c >= u'a' && c <= u'z' ? static_cast<char16_t>(c - u'a' + u'A') : c;
+                };
+
                 return fold(a) == fold(b);
             });
         }
@@ -279,12 +339,14 @@ namespace sogen
         {
             T value{};
             std::memcpy(&value, request.data() + offset, sizeof(value));
+
             return value;
         }
 
         std::optional<std::u16string> read_request_string(const std::span<const uint8_t> request, const size_t field)
         {
             const auto offset = read_request_field<uint64_t>(request, field);
+
             if (offset == ksec_no_string)
             {
                 return std::nullopt;
@@ -296,10 +358,14 @@ namespace sogen
             }
 
             std::u16string text;
-            for (auto position = static_cast<size_t>(offset); position + sizeof(char16_t) <= request.size(); position += sizeof(char16_t))
+
+            for (auto position = static_cast<size_t>(offset); position + sizeof(char16_t) <= request.size();
+                 position += sizeof(char16_t))
             {
-                const auto character =
-                    static_cast<char16_t>(static_cast<uint16_t>(request[position]) | (static_cast<uint16_t>(request[position + 1]) << 8));
+                const auto character = static_cast<char16_t>(
+                    static_cast<uint16_t>(request[position]) | (static_cast<uint16_t>(request[position + 1]) << 8)
+                );
+
                 if (character == u'\0')
                 {
                     return text;
@@ -314,15 +380,18 @@ namespace sogen
         std::array<char16_t, 2> read_abbreviation(const std::span<const uint8_t> request)
         {
             std::array<char16_t, 2> abbreviation{};
+
             for (const auto field : ksec_string_offset_fields)
             {
                 const auto offset = read_request_field<uint64_t>(request, field);
+
                 if (offset == ksec_no_string)
                 {
                     continue;
                 }
 
                 const auto start = static_cast<size_t>(offset & ~uint64_t{1}) + ksec_abbreviation_offset;
+
                 if (start + sizeof(abbreviation) <= request.size())
                 {
                     std::memcpy(abbreviation.data(), request.data() + start, sizeof(abbreviation));
@@ -338,6 +407,7 @@ namespace sogen
         {
             return std::ranges::any_of(ksec_string_offset_fields, [&](const size_t field) {
                 const auto offset = read_request_field<uint64_t>(request, field);
+
                 if (offset == ksec_no_string)
                 {
                     return false;
@@ -375,14 +445,14 @@ namespace sogen
 
         bool context_contains_interface(const std::u16string_view context, const uint32_t interface_id)
         {
-            return equals_ignoring_case(context, ksec_default_context) ||
-                   (equals_ignoring_case(context, ksec_ssl_context) && interface_id == ksec_ssl_interface);
+            return equals_ignoring_case(context, ksec_default_context)
+                || (equals_ignoring_case(context, ksec_ssl_context) && interface_id == ksec_ssl_interface);
         }
 
         bool supports_requested_modes(const ksecdd_data::function_registration& function, const uint32_t mode)
         {
-            return (mode & ksec_kernel_mode_bit) == 0 ||
-                   (function.kernel_mode && !ksecdd_data::provider_of(function.provider).kernel_mode.name.empty());
+            return (mode & ksec_kernel_mode_bit) == 0
+                || (function.kernel_mode && !ksecdd_data::provider_of(function.provider).kernel_mode.name.empty());
         }
 
         class reply_writer
@@ -397,6 +467,7 @@ namespace sogen
             {
                 const auto offset = this->bytes_.size();
                 this->bytes_.resize(offset + count);
+
                 return offset;
             }
 
@@ -405,6 +476,7 @@ namespace sogen
             {
                 const auto offset = this->append_zeros(sizeof(value));
                 this->put(offset, value);
+
                 return offset;
             }
 
@@ -418,7 +490,9 @@ namespace sogen
             {
                 const auto size = (((text.size() + 1) * sizeof(char16_t)) + 7) & ~size_t{7};
                 const auto offset = this->append_zeros(size);
+
                 std::memcpy(this->bytes_.data() + offset, text.data(), text.size() * sizeof(char16_t));
+
                 return offset;
             }
 
@@ -427,6 +501,7 @@ namespace sogen
                 const auto reference = this->append_zeros(ksec_image_reference_size);
                 this->put(reference, wire_offset(this->append_string(image.name)));
                 this->put(reference + sizeof(uint64_t), image.type);
+
                 return reference;
             }
 
@@ -439,8 +514,11 @@ namespace sogen
             std::vector<uint8_t> bytes_;
         };
 
-        std::vector<uint8_t> build_resolution_reply(const std::span<const ksec_registration> registrations, const uint32_t mode,
-                                                    const std::array<char16_t, 2>& abbreviation)
+        std::vector<uint8_t> build_resolution_reply(
+            const std::span<const ksec_registration> registrations,
+            const uint32_t mode,
+            const std::array<char16_t, 2>& abbreviation
+        )
         {
             reply_writer reply;
             reply.append(static_cast<uint32_t>(registrations.size()));
@@ -452,9 +530,11 @@ namespace sogen
             {
                 const auto& [function, provider, interface_id, marker] = registrations[i];
                 const auto reference = reply.append_zeros(ksec_provider_reference_size);
+
                 reply.put(ksec_reply_array_offset + (i * sizeof(uint64_t)), wire_offset(reference));
 
                 std::optional<size_t> function_name;
+
                 if (function)
                 {
                     function_name = reply.append_string(function->name);
@@ -463,23 +543,30 @@ namespace sogen
                 const auto provider_name = reply.append_string(provider->name);
 
                 std::optional<size_t> properties;
+
                 if (function && function->key_length != 0)
                 {
                     properties = reply.append_zeros(sizeof(uint64_t) + ksec_property_size);
+
                     const auto property = *properties + sizeof(uint64_t);
                     reply.put(*properties, wire_offset(property));
                     reply.put(property, wire_offset(reply.append_string(ksec_key_length_property)));
                     reply.put(property + sizeof(uint64_t), uint64_t{ksec_property_type_dword});
-                    reply.put(property + (2 * sizeof(uint64_t)), wire_offset(reply.append(uint64_t{function->key_length})));
+
+                    reply.put(
+                        property + (2 * sizeof(uint64_t)), wire_offset(reply.append(uint64_t{function->key_length}))
+                    );
                 }
 
                 std::optional<size_t> user_mode_image;
+
                 if ((mode & ksec_user_mode_bit) != 0)
                 {
                     user_mode_image = reply.append_image(provider->user_mode);
                 }
 
                 std::optional<size_t> kernel_mode_image;
+
                 if ((mode & ksec_kernel_mode_bit) != 0)
                 {
                     kernel_mode_image = reply.append_image(provider->kernel_mode);
@@ -515,11 +602,15 @@ namespace sogen
             parsed.context = read_name(ksec_string_offset_fields[0]);
             parsed.function = read_name(ksec_string_offset_fields[1]);
             parsed.provider = read_name(ksec_string_offset_fields[2]);
-            parsed.function_offset_present = read_request_field<uint64_t>(request, ksec_string_offset_fields[1]) != ksec_no_string;
+
+            parsed.function_offset_present = read_request_field<uint64_t>(request, ksec_string_offset_fields[1])
+                != ksec_no_string;
+
             parsed.interface_id = read_request_field<uint32_t>(request, ksec_interface_offset);
             parsed.mode = read_request_field<uint32_t>(request, ksec_mode_offset);
             parsed.flags = read_request_field<uint32_t>(request, ksec_flags_offset);
             parsed.abbreviation = read_abbreviation(request);
+
             return parsed;
         }
 
@@ -528,24 +619,39 @@ namespace sogen
             return ksecdd_data::provider_of(function.provider);
         }
 
-        std::vector<ksec_registration> list_interface_functions(const uint32_t interface_id, const uint32_t mode, const uint32_t flags)
+        std::vector<ksec_registration> list_interface_functions(
+            const uint32_t interface_id,
+            const uint32_t mode,
+            const uint32_t flags
+        )
         {
             std::vector<ksec_registration> registrations;
+
             for (const auto& function : ksecdd_data::functions)
             {
                 if (function.interface_id == interface_id && supports_requested_modes(function, mode))
                 {
-                    const auto marker = function.listing_marker == ksecdd_data::marker_request_flags ? flags : function.listing_marker;
-                    registrations.push_back(
-                        {.function = &function, .provider = &provider_of(function), .interface_id = interface_id, .marker = marker});
+                    const auto marker = function.listing_marker == ksecdd_data::marker_request_flags
+                        ? flags
+                        : function.listing_marker;
+
+                    registrations.push_back({
+                        .function = &function,
+                        .provider = &provider_of(function),
+                        .interface_id = interface_id,
+                        .marker = marker,
+                    });
                 }
             }
 
             return registrations;
         }
 
-        NTSTATUS select_registrations(windows_emulator& win_emu, const ksec_resolve_request& request,
-                                      std::vector<ksec_registration>& selected)
+        NTSTATUS select_registrations(
+            windows_emulator& win_emu,
+            const ksec_resolve_request& request,
+            std::vector<ksec_registration>& selected
+        )
         {
             if (request.function)
             {
@@ -555,20 +661,27 @@ namespace sogen
                 }
 
                 const auto* function = find_function(*request.function);
-                if (!function || (request.interface_id != 0 && function->interface_id != request.interface_id) ||
-                    (request.provider && !equals_ignoring_case(*request.provider, provider_of(*function).name)) ||
-                    (request.context && !context_contains_interface(*request.context, function->interface_id)) ||
-                    !supports_requested_modes(*function, request.mode))
+
+                if (!function || (request.interface_id != 0 && function->interface_id != request.interface_id)
+                    || (request.provider && !equals_ignoring_case(*request.provider, provider_of(*function).name))
+                    || (request.context && !context_contains_interface(*request.context, function->interface_id))
+                    || !supports_requested_modes(*function, request.mode))
                 {
                     return STATUS_NOT_FOUND;
                 }
 
-                selected.push_back(
-                    {.function = function, .provider = &provider_of(*function), .interface_id = function->interface_id, .marker = 0});
+                selected.push_back({
+                    .function = function,
+                    .provider = &provider_of(*function),
+                    .interface_id = function->interface_id,
+                    .marker = 0,
+                });
+
                 return STATUS_SUCCESS;
             }
 
             const auto* interface_default = find_interface(request.interface_id);
+
             if (!interface_default)
             {
                 return STATUS_INVALID_PARAMETER;
@@ -580,6 +693,7 @@ namespace sogen
             }
 
             const auto* default_function = find_function(interface_default->function);
+
             if (!default_function || !supports_requested_modes(*default_function, request.mode))
             {
                 return STATUS_NOT_FOUND;
@@ -588,18 +702,23 @@ namespace sogen
             if (request.provider)
             {
                 const auto registrations = list_interface_functions(request.interface_id, request.mode, request.flags);
+
                 const auto match = std::ranges::find_if(registrations, [&](const ksec_registration& registration) {
                     return equals_ignoring_case(*request.provider, registration.provider->name);
                 });
+
                 if (match == registrations.end())
                 {
                     return STATUS_NOT_FOUND;
                 }
 
-                selected.push_back({.function = nullptr,
-                                    .provider = match->provider,
-                                    .interface_id = request.interface_id,
-                                    .marker = ksec_default_marker});
+                selected.push_back({
+                    .function = nullptr,
+                    .provider = match->provider,
+                    .interface_id = request.interface_id,
+                    .marker = ksec_default_marker,
+                });
+
                 return STATUS_SUCCESS;
             }
 
@@ -607,25 +726,36 @@ namespace sogen
             {
                 if (request.context)
                 {
-                    win_emu.log.error("Unverified KsecDD provider list for context %s\n", u16_to_u8(*request.context).c_str());
+                    win_emu.log.error(
+                        "Unverified KsecDD provider list for context %s\n", u16_to_u8(*request.context).c_str()
+                    );
                 }
 
                 selected = list_interface_functions(request.interface_id, request.mode, request.flags);
+
                 return STATUS_SUCCESS;
             }
 
-            selected.push_back({.function = default_function,
-                                .provider = &provider_of(*default_function),
-                                .interface_id = request.interface_id,
-                                .marker = request.function_offset_present ? 0 : ksec_default_marker});
+            selected.push_back({
+                .function = default_function,
+                .provider = &provider_of(*default_function),
+                .interface_id = request.interface_id,
+                .marker = request.function_offset_present ? 0 : ksec_default_marker,
+            });
+
             return STATUS_SUCCESS;
         }
 
         struct security_support_provider : stateless_device
         {
-            static NTSTATUS complete_status_ioctl(windows_emulator& win_emu, const io_device_context& c, const NTSTATUS payload)
+            static NTSTATUS complete_status_ioctl(
+                windows_emulator& win_emu,
+                const io_device_context& c,
+                const NTSTATUS payload
+            )
             {
                 ULONG info = 0;
+
                 if (c.output_buffer && c.output_buffer_length >= sizeof(payload))
                 {
                     win_emu.emu().write_memory(c.output_buffer, &payload, sizeof(payload));
@@ -660,6 +790,7 @@ namespace sogen
                 case k_ioctl_encrypt_same_logon:
                 case k_ioctl_decrypt_same_logon:
                     return true;
+
                 default:
                     return false;
                 }
@@ -671,6 +802,7 @@ namespace sogen
                 const auto dest = c.output_buffer ? c.output_buffer : c.input_buffer;
                 const auto in_len = static_cast<size_t>(c.input_buffer_length);
                 const auto out_len = static_cast<size_t>(c.output_buffer_length);
+
                 // Cross-process and same-logon ioctls can pass distinct buffers. Writing the
                 // input length into a shorter output buffer overwrites adjacent guest memory.
                 if (in_len != 0 && out_len != 0 && out_len < in_len)
@@ -679,18 +811,21 @@ namespace sogen
                 }
 
                 const auto length = in_len != 0 ? in_len : out_len;
+
                 if (!source || !dest || length == 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
 
                 std::array<uint8_t, 0x1000> chunk{};
+
                 static_assert(chunk.size() % k_ksec_memory_crypt_key.size() == 0);
 
                 for (size_t offset = 0; offset < length; offset += chunk.size())
                 {
                     const auto count = std::min(chunk.size(), length - offset);
                     const std::span<uint8_t> bytes{chunk.data(), count};
+
                     win_emu.emu().read_memory(source + offset, bytes.data(), bytes.size());
                     xor_ksec_memory(bytes);
                     win_emu.emu().write_memory(dest + offset, bytes.data(), bytes.size());
@@ -706,14 +841,23 @@ namespace sogen
                 return STATUS_SUCCESS;
             }
 
-            static NTSTATUS complete_with_error_status(windows_emulator& win_emu, const io_device_context& c, const NTSTATUS status)
+            static NTSTATUS complete_with_error_status(
+                windows_emulator& win_emu,
+                const io_device_context& c,
+                const NTSTATUS status
+            )
             {
                 win_emu.emu().write_memory(c.output_buffer, status);
                 write_io_information(c, sizeof(status));
+
                 return STATUS_BUFFER_OVERFLOW;
             }
 
-            static NTSTATUS complete_with_reply(windows_emulator& win_emu, const io_device_context& c, const std::span<const uint8_t> reply)
+            static NTSTATUS complete_with_reply(
+                windows_emulator& win_emu,
+                const io_device_context& c,
+                const std::span<const uint8_t> reply
+            )
             {
                 if (c.output_buffer_length < reply.size())
                 {
@@ -721,13 +865,16 @@ namespace sogen
                         static_cast<uint32_t>(STATUS_BUFFER_TOO_SMALL),
                         static_cast<uint32_t>(reply.size()),
                     };
+
                     win_emu.emu().write_memory(c.output_buffer, size_hint);
                     write_io_information(c, sizeof(size_hint));
+
                     return STATUS_BUFFER_OVERFLOW;
                 }
 
                 win_emu.emu().write_memory(c.output_buffer, reply.data(), reply.size());
                 write_io_information(c, reply.size());
+
                 return STATUS_SUCCESS;
             }
 
@@ -741,22 +888,31 @@ namespace sogen
                 }
             }
 
-            static NTSTATUS resolve_providers(windows_emulator& win_emu, const io_device_context& c, const std::span<const uint8_t> request,
-                                              const uint32_t function)
+            static NTSTATUS resolve_providers(
+                windows_emulator& win_emu,
+                const io_device_context& c,
+                const std::span<const uint8_t> request,
+                const uint32_t function
+            )
             {
                 if (request.size() < ksec_strings_offset)
                 {
                     return complete_with_error_status(
-                        win_emu, c, request.size() == ksec_minimum_request_size ? STATUS_INVALID_PARAMETER : STATUS_INTERNAL_ERROR);
+                        win_emu,
+                        c,
+                        request.size() == ksec_minimum_request_size ? STATUS_INVALID_PARAMETER : STATUS_INTERNAL_ERROR
+                    );
                 }
 
                 const auto parsed = parse_resolve_request(request);
+
                 if (!parsed)
                 {
                     return complete_with_error_status(win_emu, c, STATUS_INTERNAL_ERROR);
                 }
 
-                if (parsed->mode < ksec_first_mode || parsed->mode > ksec_last_mode || (parsed->flags & ~ksec_valid_flags) != 0)
+                if (parsed->mode < ksec_first_mode || parsed->mode > ksec_last_mode
+                    || (parsed->flags & ~ksec_valid_flags) != 0)
                 {
                     return complete_with_error_status(win_emu, c, STATUS_INVALID_PARAMETER);
                 }
@@ -768,6 +924,7 @@ namespace sogen
 
                 std::vector<ksec_registration> selected;
                 const auto status = select_registrations(win_emu, *parsed, selected);
+
                 if (status != STATUS_SUCCESS)
                 {
                     if (parsed->function && !find_function(*parsed->function))
@@ -779,6 +936,7 @@ namespace sogen
                 }
 
                 const auto reply = build_resolution_reply(selected, parsed->mode, parsed->abbreviation);
+
                 return complete_with_reply(win_emu, c, reply);
             }
 
@@ -811,27 +969,48 @@ namespace sogen
 
                 const auto request_size = std::min<size_t>(c.input_buffer_length, ksec_max_request_size);
                 std::vector<uint8_t> request(request_size);
+
                 win_emu.emu().read_memory(c.input_buffer, request.data(), request.size());
 
                 const auto function = read_request_field<uint32_t>(request, ksec_function_offset);
+
                 if (function == 0x10500 || function == 0x10501)
                 {
                     if (c.input_buffer_length != sizeof(ksec_notification_request))
                     {
                         return STATUS_NOT_SUPPORTED;
                     }
+
                     const auto notification = win_emu.emu().read_memory<ksec_notification_request>(c.input_buffer);
+
                     constexpr auto absent = std::numeric_limits<uint64_t>::max();
-                    constexpr std::array<uint64_t, 11> unfiltered{0, absent, 0, absent, absent, absent, 0, absent, absent, 0, absent};
+
+                    constexpr std::array<uint64_t, 11> unfiltered{
+                        0,
+                        absent,
+                        0,
+                        absent,
+                        absent,
+                        absent,
+                        0,
+                        absent,
+                        absent,
+                        0,
+                        absent,
+                    };
+
                     if (notification.magic != ksec_request_signature)
                     {
                         return STATUS_INVALID_PARAMETER;
                     }
+
                     if (notification.selectors != unfiltered)
                     {
                         return STATUS_NOT_SUPPORTED;
                     }
+
                     const auto event_handle = make_handle(notification.event_handle);
+
                     return function == 0x10500 ? win_emu.process.register_cng_notification(event_handle)
                                                : win_emu.process.unregister_cng_notification(event_handle);
                 }
@@ -862,7 +1041,9 @@ namespace sogen
 
                 // Registry and configuration functions are not modelled; they only report success.
                 const bool in_place = c.input_buffer == c.output_buffer;
-                if (c.input_buffer_length < ksec_strings_offset || (in_place && c.output_buffer_length < ksec_in_place_reply_threshold))
+
+                if (c.input_buffer_length < ksec_strings_offset
+                    || (in_place && c.output_buffer_length < ksec_in_place_reply_threshold))
                 {
                     return complete_status_ioctl(win_emu, c, STATUS_SUCCESS);
                 }

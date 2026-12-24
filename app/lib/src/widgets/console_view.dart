@@ -34,6 +34,7 @@ class _ConsoleViewState extends State<ConsoleView> {
   void _onOutput(String data) {
     if (_control) {
       setState(() => _control = false);
+
       if (data.length == 1 && _terminal.charInput(data.toLowerCase().codeUnitAt(0), ctrl: true)) {
         return;
       }

@@ -4,13 +4,32 @@ namespace sogen::syscalls
 {
     NTSTATUS handle_NtGdiInit(const syscall_context& c);
     uint64_t handle_NtGdiCreateCompatibleDC(const syscall_context& c, hdc dc);
-    uint64_t handle_NtGdiCreateBitmap(const syscall_context& c, uint32_t width, uint32_t height, uint32_t planes, uint32_t bits_pixel,
-                                      emulator_pointer bits);
+
+    uint64_t handle_NtGdiCreateBitmap(
+        const syscall_context& c,
+        uint32_t width,
+        uint32_t height,
+        uint32_t planes,
+        uint32_t bits_pixel,
+        emulator_pointer bits
+    );
+
     uint64_t handle_NtGdiSelectBitmap(const syscall_context& c, hdc dc, handle bitmap);
     COLORREF handle_NtGdiSetPixel(const syscall_context& c, hdc dc, int x, int y, COLORREF color);
     COLORREF handle_NtGdiGetPixel(const syscall_context& c, hdc dc, int x, int y);
-    BOOL handle_NtGdiExtTextOutW(const syscall_context& c, hdc dc, LONG x, LONG y, UINT options, emulator_pointer rect,
-                                 emulator_pointer text, UINT count, emulator_pointer dx, DWORD code_page);
+
+    BOOL handle_NtGdiExtTextOutW(
+        const syscall_context& c,
+        hdc dc,
+        LONG x,
+        LONG y,
+        UINT options,
+        emulator_pointer rect,
+        emulator_pointer text,
+        UINT count,
+        emulator_pointer dx,
+        DWORD code_page
+    );
 }
 
 namespace sogen::test
@@ -37,9 +56,12 @@ namespace sogen::test
                 syscalls::handle_NtGdiInit(this->context());
 
                 this->dc = static_cast<hdc>(syscalls::handle_NtGdiCreateCompatibleDC(this->context(), 0));
+
                 const auto bitmap = syscalls::handle_NtGdiCreateBitmap(this->context(), k_side, k_side, 1, 32, 0);
+
                 ASSERT_NE(0u, this->dc);
                 ASSERT_NE(0u, bitmap);
+
                 syscalls::handle_NtGdiSelectBitmap(this->context(), this->dc, make_handle(bitmap));
 
                 this->scratch = this->emu.memory.allocate_memory(0x1000, memory_permission::read_write);
@@ -47,14 +69,21 @@ namespace sogen::test
 
             syscall_context context()
             {
-                return {.win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                return {
+                    .win_emu = this->emu,
+                    .emu = this->emu.vcpu(0).cpu,
+                    .vcpu = this->emu.vcpu(0),
+                    .proc = this->emu.process,
+                };
             }
 
             uint64_t dc_attr()
             {
                 const auto table = this->emu.process.peb64.read().GdiSharedHandleTable;
                 const auto index = static_cast<uint32_t>(this->dc) & 0xFFFF;
-                return this->emu.memory.read_memory<GDI_HANDLE_ENTRY64>(table + (index * sizeof(GDI_HANDLE_ENTRY64))).Object;
+
+                return this->emu.memory.read_memory<GDI_HANDLE_ENTRY64>(table + (index * sizeof(GDI_HANDLE_ENTRY64)))
+                    .Object;
             }
 
             COLORREF attr(const uint64_t offset)
@@ -73,10 +102,25 @@ namespace sogen::test
                 }
 
                 constexpr char16_t space = u' ';
+
                 this->emu.memory.write_memory(this->scratch, &rect, sizeof(rect));
                 this->emu.memory.write_memory(this->scratch + 0x100, &space, sizeof(space));
-                EXPECT_EQ(TRUE, syscalls::handle_NtGdiExtTextOutW(this->context(), this->dc, rect.left, rect.top, k_eto_opaque,
-                                                                  this->scratch, this->scratch + 0x100, 1, 0, 0));
+
+                EXPECT_EQ(
+                    TRUE,
+                    syscalls::handle_NtGdiExtTextOutW(
+                        this->context(),
+                        this->dc,
+                        rect.left,
+                        rect.top,
+                        k_eto_opaque,
+                        this->scratch,
+                        this->scratch + 0x100,
+                        1,
+                        0,
+                        0
+                    )
+                );
             }
 
             COLORREF pixel(const int x, const int y)
@@ -106,6 +150,7 @@ namespace sogen::test
     TEST_F(GdiDcColorsTest, OpaqueTextUsesTheBackgroundColorSetBkColorStores)
     {
         constexpr COLORREF orange = 0x000080FF;
+
         this->emu.memory.write_memory(this->dc_attr() + k_background_offset, &orange, sizeof(orange));
 
         this->opaque_text_over_canvas({.left = 2, .top = 2, .right = 10, .bottom = 6});

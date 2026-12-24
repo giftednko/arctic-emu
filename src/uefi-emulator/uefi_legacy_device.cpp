@@ -11,18 +11,23 @@ namespace sogen
 
     bool uefi_legacy_device::answers_at(const uint32_t port) const
     {
-        return std::ranges::any_of(this->ports(),
-                                   [port](const port_range& range) { return port >= range.first && port - range.first < range.count; });
+        return std::ranges::any_of(this->ports(), [port](const port_range& range) {
+            return port >= range.first && port - range.first < range.count;
+        });
     }
 
     uint32_t uefi_legacy_device::read_port(const uint16_t port, const size_t size)
     {
         uint32_t value{};
+
         for (uint32_t i = 0; i < size; ++i)
         {
-            const auto byte = this->answers_at(uint32_t{port} + i) ? this->read_byte(static_cast<uint16_t>(port + i)) : uint8_t{0xFF};
+            const auto byte = this->answers_at(uint32_t{port} + i) ? this->read_byte(static_cast<uint16_t>(port + i))
+                                                                   : uint8_t{0xFF};
+
             value |= uint32_t{byte} << (8 * i);
         }
+
         return value;
     }
 

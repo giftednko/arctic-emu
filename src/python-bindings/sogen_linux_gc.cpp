@@ -12,12 +12,14 @@ namespace sogen::py
         int traverse_linux_emulator(PyObject* self, visitproc visit, void* arg)
         {
             Py_VISIT(Py_TYPE(self));
+
             if (!nb::inst_ready(nb::handle(self)))
             {
                 return 0;
             }
 
             const auto* emulator = nb::inst_ptr<sogen_linux_emulator>(nb::handle(self));
+
             if (emulator->callbacks)
             {
                 if (const auto result = emulator->callbacks->traverse(visit, arg))
@@ -25,6 +27,7 @@ namespace sogen::py
                     return result;
                 }
             }
+
             if (emulator->hooks)
             {
                 for (const auto& reference : emulator->hooks->callback_references)
@@ -34,6 +37,7 @@ namespace sogen::py
                         Py_VISIT(callback->ptr());
                     }
                 }
+
                 for (const auto& [_, entry] : emulator->hooks->symbols->entries)
                 {
                     Py_VISIT(entry.params.ptr());
@@ -41,10 +45,12 @@ namespace sogen::py
                     Py_VISIT(entry.callback.ptr());
                 }
             }
+
             for (const auto& [_, reference] : emulator->view_cache)
             {
                 Py_VISIT(reference.ptr());
             }
+
             return 0;
         }
 
@@ -54,28 +60,35 @@ namespace sogen::py
             {
                 return 0;
             }
+
             auto guard = nb::borrow<nb::object>(nb::handle(self));
             auto* emulator = nb::inst_ptr<sogen_linux_emulator>(nb::handle(self));
+
             try
             {
                 if (emulator->hooks)
                 {
                     auto hooks = std::exchange(emulator->hooks->active_hooks, {});
                     auto symbols = std::exchange(emulator->hooks->symbols->entries, {});
+
                     for (const auto& hook : hooks)
                     {
                         hook.remove();
                     }
+
                     for (auto& [_, entry] : symbols)
                     {
                         entry.hooks.clear();
                     }
                 }
+
                 if (emulator->callbacks)
                 {
                     emulator->callbacks->clear_references();
                 }
+
                 emulator->view_cache.clear();
+
                 return 0;
             }
             catch (const std::exception& error)
@@ -95,6 +108,7 @@ namespace sogen::py
     std::shared_ptr<nb::object> linux_hook_registry::capture_callback(nb::object callback)
     {
         std::erase_if(this->callback_references, [](const auto& reference) { return reference.expired(); });
+
         auto result = std::shared_ptr<nb::object>{
             new nb::object(std::move(callback)),
             [](nb::object* value) {
@@ -102,7 +116,9 @@ namespace sogen::py
                 delete value;
             },
         };
+
         this->callback_references.emplace_back(result);
+
         return result;
     }
 

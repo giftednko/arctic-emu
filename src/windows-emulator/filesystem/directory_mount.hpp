@@ -18,8 +18,12 @@ namespace sogen
 
         std::vector<std::string> to_arguments() const
         {
-            return {this->guest_path.string(), this->host_directory.string(), this->upper_directory.string(),
-                    this->state_directory.string()};
+            return {
+                this->guest_path.string(),
+                this->host_directory.string(),
+                this->upper_directory.string(),
+                this->state_directory.string(),
+            };
         }
 
         static directory_mount from_arguments(const std::span<const std::string> arguments)

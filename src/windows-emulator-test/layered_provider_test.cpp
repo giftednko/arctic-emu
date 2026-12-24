@@ -10,6 +10,7 @@ namespace sogen::test
         void write_host_file(const std::filesystem::path& path, const std::string_view contents)
         {
             std::filesystem::create_directories(path.parent_path());
+
             std::ofstream stream(path, std::ios::binary);
             stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
         }
@@ -23,8 +24,11 @@ namespace sogen::test
         std::string read_all(i_file& file)
         {
             std::string contents(static_cast<size_t>(file.size()), '\0');
+
             EXPECT_TRUE(file.seek(0, SEEK_SET));
+
             contents.resize(file.read(std::as_writable_bytes(std::span(contents))));
+
             return contents;
         }
 
@@ -41,6 +45,7 @@ namespace sogen::test
         std::set<std::u16string> names_in(const layered_provider& provider, const windows_path& directory)
         {
             std::set<std::u16string> names{};
+
             for (const auto& entry : provider.list(directory))
             {
                 names.insert(entry.name);
@@ -58,9 +63,10 @@ namespace sogen::test
           protected:
             void SetUp() override
             {
-                this->root =
-                    std::filesystem::temp_directory_path() /
-                    ("sogen-layered-provider-test-" + std::to_string(std::random_device{}()) + std::to_string(std::random_device{}()));
+                this->root = std::filesystem::temp_directory_path()
+                    / ("sogen-layered-provider-test-" + std::to_string(std::random_device{}())
+                       + std::to_string(std::random_device{}()));
+
                 std::filesystem::create_directories(this->root / "lower");
                 this->root = std::filesystem::canonical(this->root);
 
@@ -92,8 +98,9 @@ namespace sogen::test
 
             std::unique_ptr<layered_provider> make_provider() const
             {
-                return std::make_unique<layered_provider>(std::make_unique<host_directory_provider>(this->lower()), this->upper(),
-                                                          this->state());
+                return std::make_unique<layered_provider>(
+                    std::make_unique<host_directory_provider>(this->lower()), this->upper(), this->state()
+                );
             }
 
             std::filesystem::path root{};
@@ -178,6 +185,7 @@ namespace sogen::test
 
         const auto first = provider->open(guest({u"file.txt"}), u"r+b");
         const auto second = provider->open(guest({u"file.txt"}), u"r+b");
+
         ASSERT_TRUE(first.file);
         ASSERT_TRUE(second.file);
 
@@ -201,7 +209,10 @@ namespace sogen::test
 
         EXPECT_EQ("new", read_host_file(this->upper() / "dir" / "new.txt"));
         EXPECT_FALSE(std::filesystem::exists(this->lower() / "dir" / "new.txt"));
-        EXPECT_EQ((std::set<std::u16string>{u"old.txt", u"keep.txt", u"new.txt"}), names_in(*provider, guest({u"dir"})));
+
+        EXPECT_EQ(
+            (std::set<std::u16string>{u"old.txt", u"keep.txt", u"new.txt"}), names_in(*provider, guest({u"dir"}))
+        );
 
         EXPECT_EQ(STATUS_OBJECT_PATH_NOT_FOUND, provider->open(guest({u"missing", u"new.txt"}), u"wb").status);
     }
@@ -335,6 +346,7 @@ namespace sogen::test
     TEST_F(LayeredProviderTest, AFailedRenameKeepsOpenHandlesUsable)
     {
         write_host_file(this->upper() / "taken.txt", "x");
+
         const auto provider = this->make_provider();
 
         const auto result = provider->open(guest({u"file.txt"}), u"r+b");
@@ -371,35 +383,48 @@ namespace sogen::test
     TEST_F(LayeredProviderTest, ATornJournalThatCannotBeCutIsReported)
     {
         write_host_file(this->state() / "journal", "H\tfile.txt\nH\tdir");
-        std::filesystem::permissions(this->state() / "journal", std::filesystem::perms::owner_read | std::filesystem::perms::group_read,
-                                     std::filesystem::perm_options::replace);
 
-        if (std::filesystem::status(this->state() / "journal").permissions() !=
-            (std::filesystem::perms::owner_read | std::filesystem::perms::group_read))
+        std::filesystem::permissions(
+            this->state() / "journal",
+            std::filesystem::perms::owner_read | std::filesystem::perms::group_read,
+            std::filesystem::perm_options::replace
+        );
+
+        if (std::filesystem::status(this->state() / "journal").permissions()
+            != (std::filesystem::perms::owner_read | std::filesystem::perms::group_read))
         {
             GTEST_SKIP() << "the host does not enforce read-only files";
         }
 
         EXPECT_THROW(this->make_provider(), std::runtime_error);
 
-        std::filesystem::permissions(this->state() / "journal", std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+        std::filesystem::permissions(
+            this->state() / "journal", std::filesystem::perms::owner_all, std::filesystem::perm_options::replace
+        );
     }
 
     TEST_F(LayeredProviderTest, AJournalThatCannotBeReadIsReportedInsteadOfIgnored)
     {
         write_host_file(this->state() / "journal", "H\tfile.txt\n");
-        std::filesystem::permissions(this->state() / "journal", std::filesystem::perms::none, std::filesystem::perm_options::replace);
+
+        std::filesystem::permissions(
+            this->state() / "journal", std::filesystem::perms::none, std::filesystem::perm_options::replace
+        );
 
         if (std::ifstream{this->state() / "journal"})
         {
-            std::filesystem::permissions(this->state() / "journal", std::filesystem::perms::owner_all,
-                                         std::filesystem::perm_options::replace);
+            std::filesystem::permissions(
+                this->state() / "journal", std::filesystem::perms::owner_all, std::filesystem::perm_options::replace
+            );
+
             GTEST_SKIP() << "the host does not enforce unreadable files";
         }
 
         EXPECT_THROW(this->make_provider(), std::runtime_error);
 
-        std::filesystem::permissions(this->state() / "journal", std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+        std::filesystem::permissions(
+            this->state() / "journal", std::filesystem::perms::owner_all, std::filesystem::perm_options::replace
+        );
     }
 
     TEST_F(LayeredProviderTest, RenamingAnUpperFileHidesItsLowerCounterpart)
@@ -452,6 +477,7 @@ namespace sogen::test
         write_host_file(this->state() / "tmp" / "0", "half a copy");
 
         const auto provider = this->make_provider();
+
         EXPECT_FALSE(std::filesystem::exists(this->state() / "tmp" / "0"));
         EXPECT_FALSE(provider->stat(guest({u"0"})));
     }
@@ -520,6 +546,7 @@ namespace sogen::test
 
         const auto mine = first->open(guest({u"file.txt"}), u"r+b");
         const auto theirs = second->open(guest({u"file.txt"}), u"r+b");
+
         ASSERT_TRUE(mine.file);
         ASSERT_TRUE(theirs.file);
 
@@ -556,6 +583,7 @@ namespace sogen::test
         ASSERT_TRUE(stale.file);
 
         ASSERT_EQ(STATUS_SUCCESS, first->remove(guest({u"file.txt"})));
+
         {
             const auto recreated = first->open(guest({u"file.txt"}), u"wb");
             ASSERT_TRUE(recreated.file);
@@ -620,12 +648,14 @@ namespace sogen::test
     {
         const auto provider = this->make_provider();
         const auto stale = provider->open(guest({u"file.txt"}), u"r+b");
+
         ASSERT_TRUE(stale.file);
 
         {
             std::ofstream journal(this->state() / "journal", std::ios::binary | std::ios::app);
             journal << "H\tfile.txt\n";
         }
+
         write_host_file(this->upper() / "file.txt", "new");
 
         EXPECT_EQ(0u, write_text(*stale.file, "X"));
@@ -636,13 +666,17 @@ namespace sogen::test
     {
         const auto first = this->make_provider();
         const auto second = this->make_provider();
+
         ASSERT_EQ(STATUS_SUCCESS, first->remove(guest({u"file.txt"})));
 
-        std::filesystem::permissions(this->state() / "journal", std::filesystem::perms::owner_write,
-                                     std::filesystem::perm_options::replace);
+        std::filesystem::permissions(
+            this->state() / "journal", std::filesystem::perms::owner_write, std::filesystem::perm_options::replace
+        );
+
         const auto restore = utils::finally([&] {
-            std::filesystem::permissions(this->state() / "journal", std::filesystem::perms::owner_all,
-                                         std::filesystem::perm_options::replace);
+            std::filesystem::permissions(
+                this->state() / "journal", std::filesystem::perms::owner_all, std::filesystem::perm_options::replace
+            );
         });
 
         if (std::ifstream{this->state() / "journal"})
@@ -653,7 +687,10 @@ namespace sogen::test
         EXPECT_NE(STATUS_SUCCESS, second->remove(guest({u"dir", u"old.txt"})));
         EXPECT_EQ(nullptr, second->open(guest({u"dir", u"new.txt"}), u"wb").file);
 
-        std::filesystem::permissions(this->state() / "journal", std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+        std::filesystem::permissions(
+            this->state() / "journal", std::filesystem::perms::owner_all, std::filesystem::perm_options::replace
+        );
+
         const auto restarted = this->make_provider();
         EXPECT_FALSE(restarted->stat(guest({u"file.txt"})));
         EXPECT_TRUE(restarted->stat(guest({u"dir", u"old.txt"})));

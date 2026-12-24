@@ -28,6 +28,7 @@ class _TerminalLogState extends State<TerminalLog> {
   @override
   void didUpdateWidget(TerminalLog oldWidget) {
     super.didUpdateWidget(oldWidget);
+
     // The session caps its output, so a new line can leave the length unchanged.
     if (!identical(widget.lines.lastOrNull, oldWidget.lines.lastOrNull) && _isAtEnd()) {
       _scrollToEndAfterLayout();
@@ -46,6 +47,7 @@ class _TerminalLogState extends State<TerminalLog> {
     }
 
     final position = _controller.position;
+
     return position.pixels >= position.maxScrollExtent - 24;
   }
 

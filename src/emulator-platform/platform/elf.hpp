@@ -357,8 +357,8 @@ namespace sogen
 
         inline bool has_elf_magic(const Elf64_Ehdr& ehdr)
         {
-            return elf_ident_byte<EI_MAG0>(ehdr) == ELFMAG0 && elf_ident_byte<EI_MAG1>(ehdr) == ELFMAG1 &&
-                   elf_ident_byte<EI_MAG2>(ehdr) == ELFMAG2 && elf_ident_byte<EI_MAG3>(ehdr) == ELFMAG3;
+            return elf_ident_byte<EI_MAG0>(ehdr) == ELFMAG0 && elf_ident_byte<EI_MAG1>(ehdr) == ELFMAG1
+                && elf_ident_byte<EI_MAG2>(ehdr) == ELFMAG2 && elf_ident_byte<EI_MAG3>(ehdr) == ELFMAG3;
         }
 
         inline bool is_valid_elf(const std::span<const std::byte> data)
@@ -369,6 +369,7 @@ namespace sogen
             }
 
             const auto* ehdr = reinterpret_cast<const Elf64_Ehdr*>(data.data());
+
             return has_elf_magic(*ehdr);
         }
 
@@ -380,6 +381,7 @@ namespace sogen
             }
 
             const auto* ehdr = reinterpret_cast<const Elf64_Ehdr*>(data.data());
+
             return elf_ident_byte<EI_CLASS>(*ehdr) == ELFCLASS64;
         }
 
@@ -391,6 +393,7 @@ namespace sogen
             }
 
             const auto* ehdr = reinterpret_cast<const Elf64_Ehdr*>(data.data());
+
             return elf_ident_byte<EI_DATA>(*ehdr) == ELFDATA2LSB;
         }
 
@@ -402,6 +405,7 @@ namespace sogen
             }
 
             const auto* ehdr = reinterpret_cast<const Elf64_Ehdr*>(data.data());
+
             return ehdr->e_machine;
         }
 
@@ -418,6 +422,7 @@ namespace sogen
         inline const Elf64_Phdr* get_program_headers(const std::span<const std::byte> data)
         {
             const auto* ehdr = get_header(data);
+
             if (!ehdr || !ehdr->e_phoff || !ehdr->e_phnum)
             {
                 return nullptr;
@@ -434,6 +439,7 @@ namespace sogen
         inline const Elf64_Shdr* get_section_headers(const std::span<const std::byte> data)
         {
             const auto* ehdr = get_header(data);
+
             if (!ehdr || !ehdr->e_shoff || !ehdr->e_shnum)
             {
                 return nullptr;

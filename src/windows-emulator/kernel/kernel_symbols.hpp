@@ -11,10 +11,14 @@ namespace sogen::kernel
       public:
         // Reads the PDB of the image file from a symbol store: <store>\<pdb name>\<GUID><age>\<pdb name>, as debuggers
         // keep them. A PDB that is not the image's (another GUID or age) is not taken. On failure, error says why.
-        static std::optional<image_symbols> load(const std::filesystem::path& store, std::span<const std::byte> image_file,
-                                                 std::string& error);
+        static std::optional<image_symbols> load(
+            const std::filesystem::path& store,
+            std::span<const std::byte> image_file,
+            std::string& error
+        );
 
         std::optional<uint32_t> find(std::string_view name) const;
+
         // The symbol at or below an address, and how far the address is past it.
         std::optional<std::pair<std::string_view, uint32_t>> nearest(uint32_t rva) const;
 

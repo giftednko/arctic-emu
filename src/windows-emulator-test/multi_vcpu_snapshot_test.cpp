@@ -21,6 +21,7 @@ namespace sogen::test
 
         utils::buffer_deserializer deserializer{state};
         backend->deserialize_state(deserializer, false);
+
         EXPECT_EQ(0x1234u, backend->reg(x86_register::rax));
         EXPECT_EQ(0x5000u, backend->reg(x86_register::rip));
     }

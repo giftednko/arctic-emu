@@ -7,6 +7,7 @@ namespace sogen
 
     struct syscall_context;
     struct user_callback_result;
+
     using syscall_handler = void (*)(const syscall_context& c);
 
     struct syscall_handler_entry
@@ -134,6 +135,7 @@ namespace sogen
             buffer.write_vector(this->visible_descendants);
             buffer.write_vector(this->descendant_message_queue);
             buffer.write(this->descendant_erase_background_dc);
+
             this->activation.serialize(buffer);
             buffer.write_optional(this->activation_queue_size);
             buffer.write_optional(this->show_command_after_activation);
@@ -155,6 +157,7 @@ namespace sogen
             buffer.read_vector(this->visible_descendants);
             buffer.read_vector(this->descendant_message_queue);
             buffer.read(this->descendant_erase_background_dc);
+
             this->activation.deserialize(buffer);
             buffer.read_optional(this->activation_queue_size);
             buffer.read_optional(this->show_command_after_activation);
@@ -196,7 +199,9 @@ namespace sogen
             buffer.write(this->create_struct_alloc);
             buffer.write_vector(this->converted_create_struct_text);
             buffer.write_vector(this->message_queue);
+
             this->show_data.serialize(buffer);
+
             buffer.write(this->requested_width);
             buffer.write(this->requested_height);
             buffer.write_optional(this->show_command);
@@ -213,7 +218,9 @@ namespace sogen
             buffer.read(this->create_struct_alloc);
             buffer.read_vector(this->converted_create_struct_text);
             buffer.read_vector(this->message_queue);
+
             this->show_data.deserialize(buffer);
+
             buffer.read(this->requested_width);
             buffer.read(this->requested_height);
             buffer.read_optional(this->show_command);
@@ -343,6 +350,7 @@ namespace sogen
             buffer.write_vector(this->message_queue);
             buffer.write(this->position_applied);
             buffer.write(this->activation_window);
+
             this->activation.serialize(buffer);
         }
 
@@ -353,6 +361,7 @@ namespace sogen
             buffer.read_vector(this->message_queue);
             buffer.read(this->position_applied);
             buffer.read(this->activation_window);
+
             this->activation.deserialize(buffer);
         }
     };
@@ -376,6 +385,7 @@ namespace sogen
             buffer.write_vector(this->changes);
             buffer.write(this->next_change);
             buffer.write(this->activation_window);
+
             this->activation.serialize(buffer);
         }
 
@@ -387,6 +397,7 @@ namespace sogen
             buffer.read_vector(this->changes);
             buffer.read(this->next_change);
             buffer.read(this->activation_window);
+
             this->activation.deserialize(buffer);
         }
     };
@@ -434,6 +445,7 @@ namespace sogen
             buffer.write(this->dispatching_result_callback);
             buffer.write(this->dispatching_nested_send);
             buffer.write(this->destroying_window);
+
             this->destruction.serialize(buffer);
             buffer.write(this->min_max_info_alloc);
             buffer.write(this->result_info);
@@ -447,6 +459,7 @@ namespace sogen
             buffer.read(this->dispatching_result_callback);
             buffer.read(this->dispatching_nested_send);
             buffer.read(this->destroying_window);
+
             this->destruction.deserialize(buffer);
             buffer.read(this->min_max_info_alloc);
             buffer.read(this->result_info);
@@ -586,20 +599,36 @@ namespace sogen
     {
       public:
         syscall_dispatcher() = default;
-        syscall_dispatcher(const exported_symbols& ntdll_exports, std::span<const std::byte> ntdll_data,
-                           const exported_symbols& win32u_exports, std::span<const std::byte> win32u_data);
+
+        syscall_dispatcher(
+            const exported_symbols& ntdll_exports,
+            std::span<const std::byte> ntdll_data,
+            const exported_symbols& win32u_exports,
+            std::span<const std::byte> win32u_data
+        );
 
         void dispatch(windows_emulator& win_emu, vcpu_context& vcpu);
         static void dispatch_callback(windows_emulator& win_emu, std::string& syscall_name);
-        dispatch_result dispatch_completion(windows_emulator& win_emu, vcpu_context& vcpu, callback_id callback_id,
-                                            completion_state* completion_state, const user_callback_result& callback_result,
-                                            uint64_t trap_stack_pointer);
+
+        dispatch_result dispatch_completion(
+            windows_emulator& win_emu,
+            vcpu_context& vcpu,
+            callback_id callback_id,
+            completion_state* completion_state,
+            const user_callback_result& callback_result,
+            uint64_t trap_stack_pointer
+        );
 
         void serialize(utils::buffer_serializer& buffer) const;
         void deserialize(utils::buffer_deserializer& buffer);
 
-        void setup(const exported_symbols& ntdll_exports, std::span<const std::byte> ntdll_data, const exported_symbols& win32u_exports,
-                   std::span<const std::byte> win32u_data, const arch_syscall_abi& abi = x86_64_syscall_abi_instance());
+        void setup(
+            const exported_symbols& ntdll_exports,
+            std::span<const std::byte> ntdll_data,
+            const exported_symbols& win32u_exports,
+            std::span<const std::byte> win32u_data,
+            const arch_syscall_abi& abi = x86_64_syscall_abi_instance()
+        );
 
         std::string get_syscall_name(const uint64_t id)
         {
@@ -609,10 +638,12 @@ namespace sogen
         static std::unique_ptr<completion_state> create_completion_state(callback_id id)
         {
             const auto& factories = completion_state_factories();
+
             if (auto it = factories.find(id); it != factories.end())
             {
                 return it->second();
             }
+
             return {};
         }
 

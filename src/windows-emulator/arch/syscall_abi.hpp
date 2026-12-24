@@ -19,8 +19,8 @@ namespace sogen
         // Zw* aliases share syscall IDs with their Nt counterparts, and find_syscalls rejects a duplicate ID.
         inline bool is_syscall_name(const std::string_view name)
         {
-            return name.starts_with("Nt") && name.size() > 3 &&
-                   std::toupper(static_cast<unsigned char>(name[2])) == static_cast<unsigned char>(name[2]);
+            return name.starts_with("Nt") && name.size() > 3
+                && std::toupper(static_cast<unsigned char>(name[2])) == static_cast<unsigned char>(name[2]);
         }
     }
 
@@ -32,7 +32,10 @@ namespace sogen
 
         virtual uint32_t syscall_instruction_size() const = 0;
 
-        virtual std::optional<uint32_t> scan_syscall_id(const exported_symbol& symbol, std::span<const std::byte> image) const = 0;
+        virtual std::optional<uint32_t> scan_syscall_id(
+            const exported_symbol& symbol,
+            std::span<const std::byte> image
+        ) const = 0;
     };
 
     // Stub shape:  4C 8B D1            mov r10, rcx
@@ -50,7 +53,10 @@ namespace sogen
             return 2;
         }
 
-        std::optional<uint32_t> scan_syscall_id(const exported_symbol& symbol, std::span<const std::byte> image) const override
+        std::optional<uint32_t> scan_syscall_id(
+            const exported_symbol& symbol,
+            std::span<const std::byte> image
+        ) const override
         {
             if (!detail::is_syscall_name(symbol.name))
             {
@@ -62,6 +68,7 @@ namespace sogen
             constexpr auto opcode = static_cast<std::byte>(0xB8); // mov eax, imm32
 
             const auto opcode_rva = symbol.rva + operand_offset;
+
             if (image.size() < opcode_rva + 1 + operand_size || image[static_cast<size_t>(opcode_rva)] != opcode)
             {
                 return std::nullopt;
@@ -69,6 +76,7 @@ namespace sogen
 
             uint32_t id{};
             std::memcpy(&id, image.data() + opcode_rva + 1, sizeof(id));
+
             return id;
         }
     };
@@ -86,7 +94,10 @@ namespace sogen
             return 4;
         }
 
-        std::optional<uint32_t> scan_syscall_id(const exported_symbol& symbol, std::span<const std::byte> image) const override
+        std::optional<uint32_t> scan_syscall_id(
+            const exported_symbol& symbol,
+            std::span<const std::byte> image
+        ) const override
         {
             if (!detail::is_syscall_name(symbol.name))
             {
@@ -94,6 +105,7 @@ namespace sogen
             }
 
             constexpr uint64_t stub_size = 8; // svc + ret
+
             if (image.size() < symbol.rva + stub_size)
             {
                 return std::nullopt;
@@ -101,6 +113,7 @@ namespace sogen
 
             uint32_t svc{};
             uint32_t ret{};
+
             std::memcpy(&svc, image.data() + symbol.rva, sizeof(svc));
             std::memcpy(&ret, image.data() + symbol.rva + 4, sizeof(ret));
 

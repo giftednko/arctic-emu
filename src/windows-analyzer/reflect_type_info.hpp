@@ -20,9 +20,11 @@
 
 #if defined(__cpp_impl_reflection) && defined(__cpp_lib_reflection)
 #define HAS_NATIVE_REFLECTION
+
 #include <meta>
 #elif defined(SOGEN_ENABLE_REFLECTION) && (!defined(__GNUC__) || defined(__clang__))
 #define HAS_CUSTOM_REFLECTION
+
 #include "reflect_extension.hpp"
 #include <reflect>
 #endif
@@ -53,8 +55,9 @@ namespace sogen
 #if defined(HAS_NATIVE_REFLECTION)
             this->type_name_ = std::meta::identifier_of(^^T);
 
-            constexpr std::meta::info members_info =
-                std::meta::reflect_constant_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
+            constexpr std::meta::info members_info = std::meta::reflect_constant_array(
+                std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked())
+            );
 
             template for (constexpr std::meta::info member : [:members_info:])
             {
@@ -83,6 +86,7 @@ namespace sogen
         std::string get_member_name(const size_t offset) const
         {
             const auto info = this->get_member_info(offset);
+
             if (!info.has_value())
             {
                 return "<N/A>";
@@ -100,6 +104,7 @@ namespace sogen
             std::string get_diff_name(const size_t access) const
             {
                 const auto diff = access - this->offset;
+
                 if (diff == 0)
                 {
                     return this->name;
@@ -112,6 +117,7 @@ namespace sogen
         std::optional<member_info> get_member_info(const size_t offset) const
         {
             auto entry = this->members_.upper_bound(offset);
+
             if (entry == this->members_.begin())
             {
                 return std::nullopt;

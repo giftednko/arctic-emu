@@ -44,6 +44,7 @@ class _GameEditorPageState extends State<GameEditorPage> {
     super.initState();
 
     final game = widget.game;
+
     if (game == null) {
       return;
     }
@@ -68,6 +69,7 @@ class _GameEditorPageState extends State<GameEditorPage> {
 
   Future<void> _pickDirectory() async {
     final directory = await _storage.invokeMethod<String>('pickFolder');
+
     if (directory != null) {
       await _scan(directory);
     }
@@ -75,6 +77,7 @@ class _GameEditorPageState extends State<GameEditorPage> {
 
   Future<void> _scan(String directory, {String? selected}) async {
     final generation = ++_scanGeneration;
+
     setState(() {
       _directory = directory;
       _executables = const [];
@@ -83,15 +86,18 @@ class _GameEditorPageState extends State<GameEditorPage> {
     });
 
     final executables = await _findExecutables(directory);
+
     if (!mounted || generation != _scanGeneration) {
       return;
     }
 
     setState(() {
       _scanning = false;
+
       // A saved executable stays selectable even when the scan misses it, e.g. deeper than the search goes.
       _executables = [if (selected != null && !executables.contains(selected)) selected, ...executables];
       _executable = selected ?? _executables.firstOrNull;
+
       if (_name.text.isEmpty) {
         _name.text = p.posix.basename(describeFolder(directory));
       }
@@ -105,6 +111,7 @@ class _GameEditorPageState extends State<GameEditorPage> {
 
   static Future<List<String>> _searchFolder(String directory) async {
     final installId = installIdOf(directory);
+
     if (installId != null) {
       final games = await installedGamesDirectory();
       return findExecutablesIn(Directory(p.join(games.path, installId)), maxDepth: _maxSearchDepth);
@@ -118,22 +125,27 @@ class _GameEditorPageState extends State<GameEditorPage> {
       'uri': directory,
       'maxDepth': _maxSearchDepth,
     });
+
     return found ?? const [];
   }
 
   static Map<String, String> _parseEnvironment(String text) {
     final environment = <String, String>{};
+
     for (final line in text.split('\n')) {
       final separator = line.indexOf('=');
+
       if (separator < 0) {
         continue;
       }
 
       final name = line.substring(0, separator).trim();
+
       if (name.isNotEmpty) {
         environment[name] = line.substring(separator + 1).trim();
       }
     }
+
     return environment;
   }
 
@@ -141,20 +153,24 @@ class _GameEditorPageState extends State<GameEditorPage> {
   List<String> _argumentList() {
     final text = _arguments.text.trim();
     final previous = widget.game?.arguments;
+
     if (previous != null && text == previous.join(' ').trim()) {
       return previous;
     }
+
     return text.isEmpty ? const [] : text.split(RegExp(r'\s+'));
   }
 
   Future<void> _save() async {
     final directory = _directory;
     final executable = _executable;
+
     if (directory == null || executable == null || _saving) {
       return;
     }
 
     setState(() => _saving = true);
+
     try {
       await _store(directory, executable);
     } finally {
@@ -169,6 +185,7 @@ class _GameEditorPageState extends State<GameEditorPage> {
   Future<void> _store(String directory, String executable) async {
     final previous = widget.game;
     final sameFolder = previous != null && previous.directory == directory;
+
     final game = Game(
       id: widget.game?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
       name: _name.text.trim().isEmpty ? p.basenameWithoutExtension(executable) : _name.text.trim(),
@@ -195,6 +212,7 @@ class _GameEditorPageState extends State<GameEditorPage> {
   /// A suspended game resumes the process it saved, which was set up for its folder, executable and network access.
   Future<bool> _keepOrDiscardSuspendedState(Game game) async {
     final previous = widget.game;
+
     if (previous == null ||
         (previous.directory == game.directory &&
             previous.executable == game.executable &&
@@ -204,6 +222,7 @@ class _GameEditorPageState extends State<GameEditorPage> {
     }
 
     final saved = await savedStateFile(game);
+
     if (!saved.existsSync() || !mounted) {
       return true;
     }
@@ -236,6 +255,7 @@ class _GameEditorPageState extends State<GameEditorPage> {
           SnackBar(content: Text('Could not discard the suspended game: ${e.osError?.message ?? e.message}')),
         );
       }
+
       return false;
     }
   }
@@ -243,12 +263,14 @@ class _GameEditorPageState extends State<GameEditorPage> {
   /// Offers the display modes that fit the device's screen, and keeps one the game already uses even when it does not.
   Widget _displayModeField() {
     final screen = View.of(context).display.size;
+
     final offered = [
       for (final mode in DisplayMode.all)
         if (mode != DisplayMode.standard &&
             (mode == _maxDisplayMode || mode.fitsOn(screen.width.round(), screen.height.round())))
           mode,
     ];
+
     return DropdownButtonFormField<DisplayMode?>(
       initialValue: _maxDisplayMode,
       dropdownColor: SogenColors.card,

@@ -52,6 +52,7 @@ class DisplayMode {
         return mode == standard ? null : mode;
       }
     }
+
     return null;
   }
 
@@ -113,6 +114,7 @@ class GameSettings {
     if (json == null) {
       return TouchLayout.standard;
     }
+
     try {
       return TouchLayout.fromJson(json);
     } on FormatException {
@@ -199,6 +201,7 @@ class GameSource {
     final buildId = json['buildId'];
     final language = json['language'];
     final accountId = json['accountId'];
+
     if (store is! String ||
         productId is! String ||
         buildId is! String ||
@@ -206,6 +209,7 @@ class GameSource {
         (accountId != null && accountId is! String)) {
       return null;
     }
+
     return GameSource(
       store: store,
       productId: productId,
@@ -311,6 +315,7 @@ class Game {
     if (relative == '.' || relative.isEmpty) {
       return guestGameDirectory;
     }
+
     return '$guestGameDirectory\\${relative.replaceAll('/', r'\')}';
   }
 
@@ -367,6 +372,7 @@ String installedFolder(String installId) {
   if (!_installId.hasMatch(installId)) {
     throw ArgumentError.value(installId, 'installId', 'Not an install id');
   }
+
   return '$_installedFolderScheme$installId';
 }
 
@@ -374,7 +380,9 @@ String? installIdOf(String directory) {
   if (!directory.startsWith(_installedFolderScheme)) {
     return null;
   }
+
   final installId = directory.substring(_installedFolderScheme.length);
+
   return _installId.hasMatch(installId) ? installId : null;
 }
 
@@ -388,11 +396,14 @@ Future<Directory> installedGamesDirectory() async {
 Future<List<String>> findExecutablesIn(Directory directory, {required int maxDepth}) async {
   final executables = <String>[];
   final pending = [(directory, '', 0)];
+
   try {
     while (pending.isNotEmpty) {
       final (folder, prefix, depth) = pending.removeAt(0);
+
       await for (final entity in folder.list(followLinks: false)) {
         final path = '$prefix${p.basename(entity.path)}';
+
         if (entity is Directory) {
           if (depth < maxDepth) {
             pending.add((entity, '$path/', depth + 1));
@@ -405,6 +416,7 @@ Future<List<String>> findExecutablesIn(Directory directory, {required int maxDep
   } on FileSystemException {
     // An unreadable folder offers what was found before it.
   }
+
   return executables;
 }
 
@@ -413,6 +425,7 @@ String describeFolder(String directory) {
   if (installIdOf(directory) != null) {
     return 'Installed by Sogen';
   }
+
   if (!isFolderUri(directory)) {
     return directory;
   }
@@ -420,6 +433,7 @@ String describeFolder(String directory) {
   final segments = Uri.parse(directory).pathSegments;
   final tree = segments.length >= 2 && segments[0] == 'tree' ? segments[1] : segments.lastOrNull ?? directory;
   final separator = tree.indexOf(':');
+
   return separator < 0 ? tree : tree.substring(separator + 1);
 }
 
@@ -453,9 +467,11 @@ Future<Directory> _gameLayers(Game game) async {
 
 int _fnv1a(String text) {
   var hash = 0x811c9dc5;
+
   for (final unit in utf8.encode(text)) {
     hash = ((hash ^ unit) * 0x01000193) & 0xffffffff;
   }
+
   return hash;
 }
 
@@ -490,6 +506,7 @@ class GameLibrary extends ChangeNotifier {
     final file = File(p.join(support.path, 'games.json'));
 
     var games = <Game>[];
+
     if (file.existsSync()) {
       final decoded = jsonDecode(await file.readAsString()) as List<dynamic>;
       games = decoded.map((entry) => Game.fromJson(entry as Map<String, dynamic>)).toList();
@@ -497,6 +514,7 @@ class GameLibrary extends ChangeNotifier {
 
     final library = GameLibrary._(file, games);
     await library._recoverRemovals();
+
     return library;
   }
 
@@ -507,15 +525,18 @@ class GameLibrary extends ChangeNotifier {
   /// Puts back folders whose game is still listed, and deletes those whose removal was stored.
   Future<void> _recoverRemovals() async {
     final removing = _removing;
+
     if (!removing.existsSync()) {
       return;
     }
 
     final installed = Directory(p.join(_file.parent.path, 'games'));
+
     for (final folder in removing.listSync().whereType<Directory>()) {
       final installId = p.basename(folder.path);
       final listed = _games.any((game) => installIdOf(game.directory) == installId);
       final target = Directory(p.join(installed.path, installId));
+
       if (listed && !target.existsSync()) {
         await folder.rename(target.path);
       } else {
@@ -527,11 +548,13 @@ class GameLibrary extends ChangeNotifier {
   /// Leaves the library as it was when the game cannot be stored.
   Future<void> add(Game game) async {
     _games.add(game);
+
     try {
       await _save();
     } catch (_) {
       _games.removeWhere((entry) => identical(entry, game));
       notifyListeners();
+
       rethrow;
     }
   }
@@ -539,6 +562,7 @@ class GameLibrary extends ChangeNotifier {
   /// Replaces the game with the same id, which keeps its suspended state attached to it.
   Future<void> update(Game game) async {
     final index = _games.indexWhere((entry) => entry.id == game.id);
+
     if (index < 0) {
       return;
     }
@@ -554,6 +578,7 @@ class GameLibrary extends ChangeNotifier {
 
   Future<void> updateSettings(String id, GameSettings settings) async {
     final index = _games.indexWhere((entry) => entry.id == id);
+
     if (index >= 0) {
       _games[index] = _games[index].copyWith(settings: settings);
       await _save();
@@ -564,6 +589,7 @@ class GameLibrary extends ChangeNotifier {
   /// installed it. Folders the user picked are kept.
   Future<void> remove(Game game) async {
     final index = _games.indexWhere((entry) => entry.id == game.id);
+
     if (index < 0) {
       return;
     }
@@ -571,30 +597,38 @@ class GameLibrary extends ChangeNotifier {
     final installId = installIdOf(game.directory);
     final folder = installId == null ? null : Directory(p.join(_file.parent.path, 'games', installId));
     final removed = installId == null ? null : Directory(p.join(_removing.path, installId));
+
     if (folder != null && folder.existsSync()) {
       await _removing.create(recursive: true);
       await folder.rename(removed!.path);
     }
 
     _games.removeAt(index);
+
     try {
       await _save();
     } catch (_) {
       _games.insert(index, game);
       notifyListeners();
+
       if (removed != null && removed.existsSync()) {
         await removed.rename(folder!.path);
       }
+
       rethrow;
     }
 
     await _deleteIfPresent(await _gameLayers(game));
+
     if (removed != null) {
       await _deleteIfPresent(removed);
     }
+
     final icon = game.icon;
+
     if (icon != null) {
       final file = File(p.join((await getApplicationSupportDirectory()).path, icon));
+
       if (file.existsSync()) {
         await file.delete();
       }
@@ -606,6 +640,7 @@ class GameLibrary extends ChangeNotifier {
   Future<void> releaseUnusedFolders() async {
     final granted = await _storage.invokeListMethod<String>('persistedFolders') ?? const [];
     final used = _games.map((game) => game.directory).toSet();
+
     for (final folder in granted.where((folder) => !used.contains(folder))) {
       await _storage.invokeMethod('releaseFolder', {'uri': folder});
     }
@@ -622,6 +657,7 @@ class GameLibrary extends ChangeNotifier {
   Future<void> _save() {
     final contents = jsonEncode(_games.map((game) => game.toJson()).toList());
     notifyListeners();
+
     // A failed write already reached its caller, so it must not block the ones after it.
     return _writes = _writes.catchError((Object _) {}).then((_) => _write(contents));
   }

@@ -8,7 +8,8 @@ namespace sogen::test
     {
         constexpr uint32_t bgra(const uint8_t alpha, const uint8_t red, const uint8_t green, const uint8_t blue)
         {
-            return (static_cast<uint32_t>(alpha) << 24) | (static_cast<uint32_t>(red) << 16) | (static_cast<uint32_t>(green) << 8) | blue;
+            return (static_cast<uint32_t>(alpha) << 24) | (static_cast<uint32_t>(red) << 16)
+                | (static_cast<uint32_t>(green) << 8) | blue;
         }
     }
 

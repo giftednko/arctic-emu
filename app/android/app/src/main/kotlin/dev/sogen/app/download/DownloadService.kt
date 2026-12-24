@@ -95,7 +95,9 @@ object Downloads {
         if (reserved != null || isRunning) {
             return false
         }
+
         reserved = installId
+
         return true
     }
 
@@ -142,16 +144,20 @@ class DownloadService : Service() {
                     intent.getStringExtra(EXTRA_INSTALL_ID).orEmpty(),
                     intent.getBooleanExtra(EXTRA_ALLOW_METERED, false),
                 )
+
                 ACTION_PAUSE -> job?.stopRequested = true
+
                 ACTION_CANCEL -> job?.apply {
                     cancelRequested = true
                     stopRequested = true
                 }
             }
+
             if (job == null) {
                 stopSelf()
             }
         }
+
         return START_NOT_STICKY
     }
 
@@ -185,6 +191,7 @@ class DownloadService : Service() {
         createChannel()
         val initial = DownloadState(installId, DownloadState.Status.RUNNING)
         Downloads.publish(initial)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification(initial), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
@@ -216,6 +223,7 @@ class DownloadService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
+
             Downloads.publish(outcome)
             Downloads.release(installId)
         }
@@ -224,19 +232,24 @@ class DownloadService : Service() {
     private fun transfer(job: Job, staging: File): DownloadState {
         var state = DownloadState(job.installId, DownloadState.Status.RUNNING)
         val connectivity = getSystemService(ConnectivityManager::class.java)
+
         return try {
             val plan = TransferPlan.parse(File(staging, PLAN_FILE).readText())
             state = state.copy(total = plan.installedBytes, required = plan.requiredBytes)
             val mayUseNetwork = { job.allowMetered || !connectivity.isActiveNetworkMetered }
+
             val fetcher = HttpChunkFetcher(CdnEndpoint.readLinks(File(staging, LINKS_FILE)), beforeAttempt = {
                 if (job.stopRequested) {
                     throw TransferStoppedException()
                 }
+
                 if (!mayUseNetwork()) {
                     throw MeteredNetworkException()
                 }
             })
+
             val depotKeys = CdnEndpoint.readDepotKeys(File(staging, LINKS_FILE))
+
             TransferEngine(
                 staging,
                 plan,
@@ -274,9 +287,11 @@ class DownloadService : Service() {
 
     private fun notifyProgress(state: DownloadState) {
         val now = System.currentTimeMillis()
+
         if (now - lastNotified < NOTIFICATION_INTERVAL_MILLISECONDS) {
             return
         }
+
         lastNotified = now
 
         val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -299,6 +314,7 @@ class DownloadService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
+
         fun action(title: String, action: String, code: Int) = Notification.Action.Builder(
             null,
             title,
@@ -306,6 +322,7 @@ class DownloadService : Service() {
         ).build()
 
         val percent = if (state.total > 0) (state.written * 100 / state.total).toInt() else 0
+
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("Downloading a game")

@@ -12,10 +12,12 @@ namespace sogen
         const char* va(const char* format, ...)
         {
             constexpr auto buffer_count = 4;
+
             thread_local std::array<std::vector<char>, buffer_count> buffers{};
             thread_local size_t current_index{0};
 
             const auto index = current_index++;
+
             current_index %= buffers.size();
 
             auto& buffer = buffers.at(index);
@@ -42,6 +44,7 @@ namespace sogen
                 {
                     break;
                 }
+
                 if (res == 0)
                 {
                     return nullptr;

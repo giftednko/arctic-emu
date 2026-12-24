@@ -11,16 +11,23 @@ namespace sogen::uefi
     {
         constexpr uint64_t sector_bytes = virtual_disk::sector_size;
         constexpr uint32_t first_data_cluster = 2;
+
         // The root directory of a volume of FAT12 or FAT16, which has a place of its own before the first cluster.
         constexpr uint32_t fixed_root = 0xFFFFFFFF;
-        // The table of a volume with fewer clusters than this has entries of 12 bits, and of one with fewer than that, 16.
+
+        // The table of a volume with fewer clusters than this has entries of 12 bits, and of one with fewer than
+        // that, 16.
         constexpr uint32_t clusters_of_fat16 = 4085;
         constexpr size_t long_name_characters = 13;
-        constexpr std::array<size_t, long_name_characters> character_places{1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+
+        constexpr std::array<size_t, long_name_characters>
+            character_places{1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+
         constexpr uint8_t last_part = 0x40;
         constexpr uint8_t lower_case_base = 0x08;
         constexpr uint8_t lower_case_extension = 0x10;
         constexpr uint8_t deleted = 0xE5;
+
         // The first letter E5 of a name, which would say that the entry is deleted.
         constexpr uint8_t letter_e5 = 0x05;
         constexpr int16_t no_time_zone = 0x7FF;
@@ -45,6 +52,7 @@ namespace sogen::uefi
         {
             T value{};
             std::memcpy(&value, bytes.data() + offset, sizeof(T));
+
             return value;
         }
 
@@ -57,8 +65,9 @@ namespace sogen::uefi
         bool is_short_name_character(const char16_t c)
         {
             constexpr std::u16string_view others{u"$%'-_@~`!(){}^#&"};
-            return (c >= u'A' && c <= u'Z') || (c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9') ||
-                   others.find(c) != std::u16string_view::npos;
+
+            return (c >= u'A' && c <= u'Z') || (c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9')
+                || others.find(c) != std::u16string_view::npos;
         }
 
         uint8_t upper(const char16_t c)
@@ -70,21 +79,25 @@ namespace sogen::uefi
         int letter_case(const std::u16string_view text)
         {
             int result{};
+
             for (const auto c : text)
             {
                 result |= c >= u'A' && c <= u'Z' ? 1 : 0;
                 result |= c >= u'a' && c <= u'z' ? 2 : 0;
             }
+
             return result;
         }
 
         uint8_t checksum_of(const fat::short_name& alias)
         {
             uint8_t checksum{};
+
             for (const auto c : alias)
             {
                 checksum = static_cast<uint8_t>(((checksum & 1) << 7) + (checksum >> 1) + c);
             }
+
             return checksum;
         }
 
@@ -92,6 +105,7 @@ namespace sogen::uefi
         {
             auto alias = get<fat::short_name>(entry, 0);
             alias[0] = alias[0] == letter_e5 ? deleted : alias[0];
+
             return alias;
         }
 
@@ -99,14 +113,21 @@ namespace sogen::uefi
         {
             const auto part = [&](const size_t first, const size_t length, const uint8_t lower_case) {
                 std::u16string text{};
+
                 for (const auto c : std::span{alias}.subspan(first, length))
                 {
-                    text += static_cast<char16_t>((case_flags & lower_case) != 0 && c >= 'A' && c <= 'Z' ? c + 0x20 : c);
+                    text += static_cast<char16_t>(
+                        (case_flags & lower_case) != 0 && c >= 'A' && c <= 'Z' ? c + 0x20 : c
+                    );
                 }
+
                 text.erase(text.find_last_not_of(u' ') + 1);
+
                 return text;
             };
+
             const auto extension = part(8, 3, lower_case_extension);
+
             return part(0, 8, lower_case_base) + (extension.empty() ? u"" : u".") + extension;
         }
 
@@ -131,6 +152,7 @@ namespace sogen::uefi
             result.minute = static_cast<uint8_t>((clock >> 5) & 0x3F);
             result.second = static_cast<uint8_t>((clock & 0x1F) * 2);
             result.time_zone = no_time_zone;
+
             return result;
         }
 
@@ -164,7 +186,12 @@ namespace sogen::uefi
         class fat_volume final : public file_volume
         {
           public:
-            fat_volume(virtual_disk& disk, const uint64_t first_sector, const uint64_t most_sectors, const bytes_view boot)
+            fat_volume(
+                virtual_disk& disk,
+                const uint64_t first_sector,
+                const uint64_t most_sectors,
+                const bytes_view boot
+            )
                 : disk_(&disk),
                   first_sector_(first_sector),
                   sectors_per_cluster_(get<uint8_t>(boot, 13)),
@@ -172,15 +199,23 @@ namespace sogen::uefi
                   tables_(get<uint8_t>(boot, 16)),
                   table_sectors_(is_fat32(boot) ? get<uint32_t>(boot, 36) : get<uint16_t>(boot, 22)),
                   root_(is_fat32(boot) ? get<uint32_t>(boot, 44) : fixed_root),
-                  root_sectors_(is_fat32(boot) ? 0 : (get<uint16_t>(boot, 17) * fat::entry_bytes + sector_bytes - 1) / sector_bytes),
+                  root_sectors_(
+                      is_fat32(boot) ? 0
+                                     : (get<uint16_t>(boot, 17) * fat::entry_bytes + sector_bytes - 1) / sector_bytes
+                  ),
                   information_(is_fat32(boot) ? get<uint16_t>(boot, 48) : 0),
                   data_start_(uint64_t{reserved_} + uint64_t{tables_} * table_sectors_ + root_sectors_)
             {
                 const auto short_count = get<uint16_t>(boot, 19);
                 const auto told = short_count != 0 ? short_count : get<uint32_t>(boot, 32);
                 const auto sectors = std::min<uint64_t>(told, most_sectors);
-                const auto by_data = sectors > this->data_start_ ? (sectors - this->data_start_) / this->sectors_per_cluster_ : 0;
+
+                const auto by_data = sectors > this->data_start_
+                    ? (sectors - this->data_start_) / this->sectors_per_cluster_
+                    : 0;
+
                 this->entry_bits_ = is_fat32(boot) ? 32 : (by_data < clusters_of_fat16 ? 12 : 16);
+
                 const auto by_table = uint64_t{this->table_sectors_} * sector_bytes * 8 / this->entry_bits_;
                 this->end_ = static_cast<uint32_t>(std::min<uint64_t>(by_data + first_data_cluster, by_table));
             }
@@ -194,29 +229,37 @@ namespace sogen::uefi
             volume_details details() const override
             {
                 volume_details details{};
+
                 for (const auto& entry : this->label_entry())
                 {
                     details.label = name_of(alias_of(entry.record), 0);
                 }
+
                 std::erase(details.label, u'.');
+
                 details.size = uint64_t{this->end_ - first_data_cluster} * this->cluster_bytes();
                 details.free = uint64_t{this->free_clusters()} * this->cluster_bytes();
                 details.block = static_cast<uint32_t>(this->cluster_bytes());
                 details.read_only = this->disk_->is_cd();
+
                 return details;
             }
 
             std::optional<volume_file> find(const volume_file& directory, const std::u16string_view name) const override
             {
                 const auto cluster = this->directory_cluster(directory);
+
                 for (auto& candidate : this->files_of(cluster))
                 {
-                    if (is_dot(candidate) || (!same_name(candidate.name, name) && !same_name(name_of(candidate.alias, 0), name)))
+                    if (is_dot(candidate)
+                        || (!same_name(candidate.name, name) && !same_name(name_of(candidate.alias, 0), name)))
                     {
                         continue;
                     }
+
                     auto path = directory.is_root() ? std::u16string{u"\\"} : directory.path + u"\\";
                     path += candidate.name;
+
                     return volume_file{
                         .path = std::move(path),
                         .directory = (get<uint8_t>(candidate.record, attributes_at) & fat::attribute_directory) != 0,
@@ -224,16 +267,19 @@ namespace sogen::uefi
                         .entry = candidate.entry,
                     };
                 }
+
                 return std::nullopt;
             }
 
             std::vector<file_details> list(const volume_file& directory) const override
             {
                 std::vector<file_details> files{};
+
                 for (const auto& file : this->files_of(this->directory_cluster(directory)))
                 {
                     files.push_back(this->describe(file.name, file.record));
                 }
+
                 return files;
             }
 
@@ -244,8 +290,10 @@ namespace sogen::uefi
                     file_details details{.attributes = file::attribute_directory};
                     details.size = details.space = this->space_of(this->root_);
                     details.created = details.accessed = details.modified = to_time((1 << 5) | 1, 0);
+
                     return details;
                 }
+
                 return this->describe(std::u16string{file.name()}, this->record_of(file));
             }
 
@@ -254,14 +302,20 @@ namespace sogen::uefi
                 this->read_chain(cluster_of(this->record_of(file)), offset, data);
             }
 
-            volume_file create(const volume_file& directory, const std::u16string_view name, const uint64_t attributes,
-                               const time& now) override
+            volume_file create(
+                const volume_file& directory,
+                const std::u16string_view name,
+                const uint64_t attributes,
+                const time& now
+            ) override
             {
                 fat::file_record record{.attributes = static_cast<uint8_t>(attributes)};
                 record.created_on = record.accessed_on = record.modified_on = date_of(now);
                 record.created_at = record.modified_at = clock_of(now);
+
                 const auto is_directory = (attributes & file::attribute_directory) != 0;
                 const auto parent = this->directory_cluster(directory);
+
                 if (!is_directory)
                 {
                     record.attributes |= fat::attribute_archive;
@@ -270,14 +324,19 @@ namespace sogen::uefi
 
                 record.cluster = this->allocate(1, 0);
                 this->clear(record.cluster, 0, this->cluster_bytes());
+
                 std::array<std::byte, 2 * fat::entry_bytes> dots{};
                 auto above = record;
+
                 above.cluster = parent == this->root_ ? 0 : parent;
+
                 constexpr fat::short_name dot{'.', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
                 constexpr fat::short_name dot_dot{'.', '.', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+
                 fat::put_entry(std::span{dots}.first(fat::entry_bytes), dot, 0, record);
                 fat::put_entry(std::span{dots}.subspan(fat::entry_bytes), dot_dot, 0, above);
                 this->write_chain(record.cluster, 0, dots);
+
                 try
                 {
                     return this->enter(directory, name, record);
@@ -292,11 +351,13 @@ namespace sogen::uefi
             void write(const volume_file& file, const uint64_t offset, const bytes_view data, const time& now) override
             {
                 auto record = this->record_of(file);
+
                 if (offset + data.size() > get<uint32_t>(record, size_at))
                 {
                     this->resize(file, offset + data.size(), now);
                     record = this->record_of(file);
                 }
+
                 this->write_chain(cluster_of(record), offset, data);
                 this->touch(file, record, now);
             }
@@ -311,15 +372,21 @@ namespace sogen::uefi
                 auto record = this->record_of(file);
                 auto first = cluster_of(record);
                 const auto old_size = get<uint32_t>(record, size_at);
+
                 const auto clusters_for = [this](const uint64_t bytes) {
                     return static_cast<uint32_t>((bytes + this->cluster_bytes() - 1) / this->cluster_bytes());
                 };
+
                 const auto runs = this->chain(first);
                 const auto has = count_of(runs);
                 const auto needs = clusters_for(size);
+
                 if (needs > has)
                 {
-                    const auto added = this->allocate(needs - has, runs.empty() ? 0 : runs.back().first + runs.back().count - 1);
+                    const auto added = this->allocate(
+                        needs - has, runs.empty() ? 0 : runs.back().first + runs.back().count - 1
+                    );
+
                     first = first == 0 ? added : first;
                 }
                 else if (needs < has)
@@ -327,6 +394,7 @@ namespace sogen::uefi
                     this->shorten(runs, needs);
                     first = needs == 0 ? 0 : first;
                 }
+
                 if (size > old_size)
                 {
                     this->clear(first, old_size, size - old_size);
@@ -335,6 +403,7 @@ namespace sogen::uefi
                 put(std::span{record}, cluster_high_at, static_cast<uint16_t>(first >> 16));
                 put(std::span{record}, cluster_low_at, static_cast<uint16_t>(first));
                 put(std::span{record}, size_at, static_cast<uint32_t>(size));
+
                 this->touch(file, record, now);
             }
 
@@ -342,28 +411,38 @@ namespace sogen::uefi
             {
                 auto record = this->record_of(file);
                 constexpr auto changeable = file::valid_attributes & ~file::attribute_directory;
+
                 const auto kept = get<uint8_t>(record, attributes_at) & ~changeable;
                 put(std::span{record}, attributes_at, static_cast<uint8_t>(kept | (wanted.attributes & changeable)));
+
                 if (wanted.created.year != 0)
                 {
                     put(std::span{record}, created_on_at, date_of(wanted.created));
                     put(std::span{record}, created_at_at, clock_of(wanted.created));
                 }
+
                 if (wanted.accessed.year != 0)
                 {
                     put(std::span{record}, accessed_on_at, date_of(wanted.accessed));
                 }
+
                 if (wanted.modified.year != 0)
                 {
                     put(std::span{record}, modified_on_at, date_of(wanted.modified));
                     put(std::span{record}, modified_at_at, clock_of(wanted.modified));
                 }
+
                 this->put_record(file, record);
             }
 
-            volume_file move(const volume_file& file, const volume_file& directory, const std::u16string_view name) override
+            volume_file move(
+                const volume_file& file,
+                const volume_file& directory,
+                const std::u16string_view name
+            ) override
             {
                 const auto bytes = this->record_of(file);
+
                 const fat::file_record record{
                     .attributes = get<uint8_t>(bytes, attributes_at),
                     .cluster = cluster_of(bytes),
@@ -374,27 +453,36 @@ namespace sogen::uefi
                     .modified_on = get<uint16_t>(bytes, modified_on_at),
                     .modified_at = get<uint16_t>(bytes, modified_at_at),
                 };
+
                 const auto moved = this->enter(directory, name, record, &file);
+
                 this->remove_entries(file);
+
                 if (file.directory && moved.entry_directory != file.entry_directory)
                 {
                     const auto above = moved.entry_directory == this->root_ ? 0 : moved.entry_directory;
                     std::array<std::byte, fat::entry_bytes> dot_dot{};
+
                     this->read_chain(record.cluster, fat::entry_bytes, dot_dot);
                     put(std::span{dot_dot}, cluster_high_at, static_cast<uint16_t>(above >> 16));
                     put(std::span{dot_dot}, cluster_low_at, static_cast<uint16_t>(above));
                     this->write_chain(record.cluster, fat::entry_bytes, dot_dot);
                 }
+
                 return moved;
             }
 
             void remove(const volume_file& file) override
             {
                 const auto first = cluster_of(this->record_of(file));
-                if (file.directory && std::ranges::any_of(this->files_of(first), [](const listed_file& entry) { return !is_dot(entry); }))
+
+                if (file.directory && std::ranges::any_of(this->files_of(first), [](const listed_file& entry) {
+                        return !is_dot(entry);
+                    }))
                 {
                     throw volume_error{access_denied};
                 }
+
                 this->remove_entries(file);
                 this->release(first);
             }
@@ -403,24 +491,35 @@ namespace sogen::uefi
             {
                 fat::short_name alias{};
                 alias.fill(' ');
-                const auto wrong = [](const char16_t c) { return c != u' ' && !is_short_name_character(c); };
+
+                const auto wrong = [](const char16_t c) {
+                    return c != u' ' && !is_short_name_character(c);
+                };
+
                 if (label.size() > alias.size() || std::ranges::any_of(label, wrong))
                 {
                     throw volume_error{invalid_parameter};
                 }
+
                 std::ranges::transform(label, alias.begin(), upper);
 
                 const auto present = this->label_entry();
+
                 if (label.empty())
                 {
                     if (!present.empty())
                     {
-                        this->remove_entries({.path = u"\\?", .entry_directory = this->root_, .entry = present.front().entry});
+                        this->remove_entries(
+                            {.path = u"\\?", .entry_directory = this->root_, .entry = present.front().entry}
+                        );
                     }
+
                     return;
                 }
+
                 std::array<std::byte, fat::entry_bytes> entry{};
                 fat::put_entry(entry, alias, 0, {.attributes = fat::attribute_volume});
+
                 const auto place = present.empty() ? this->make_room(this->root_, 1) : present.front().entry;
                 this->write_chain(this->root_, uint64_t{place} * fat::entry_bytes, entry);
             }
@@ -439,6 +538,7 @@ namespace sogen::uefi
             uint32_t information_{};
             uint32_t entry_bits_{};
             uint64_t data_start_{};
+
             // The cluster behind the last.
             uint32_t end_{};
 
@@ -453,7 +553,8 @@ namespace sogen::uefi
                 return uint64_t{this->sectors_per_cluster_} * sector_bytes;
             }
 
-            // --[ Sectors ]-----------------------------------------------------------------------------------------------
+            // --[ Sectors
+            // ]-----------------------------------------------------------------------------------------------
 
             void read_sectors(const uint64_t sector, const std::span<std::byte> data) const
             {
@@ -476,10 +577,12 @@ namespace sogen::uefi
                 return this->data_start_ + uint64_t{cluster - first_data_cluster} * this->sectors_per_cluster_;
             }
 
-            // --[ The allocation table ]----------------------------------------------------------------------------------
+            // --[ The allocation table
+            // ]----------------------------------------------------------------------------------
 
             // The table, a piece of it at a time: what is asked and changed lies close together. It is written when the
-            // next piece is needed and at the end. A piece is a sector, and three where an entry of 12 bits can lie in two.
+            // next piece is needed and at the end. A piece is a sector, and three where an entry of 12 bits can lie in
+            // two.
             class table_window
             {
               public:
@@ -505,8 +608,12 @@ namespace sogen::uefi
                 void set(const uint32_t cluster, const uint32_t value)
                 {
                     this->show(cluster);
+
                     const auto shift = this->shift_of(cluster);
-                    const auto changed = (this->unit_of(cluster) & ~(this->volume_->end_of_chain() << shift)) | (value << shift);
+
+                    const auto changed = (this->unit_of(cluster) & ~(this->volume_->end_of_chain() << shift))
+                        | (value << shift);
+
                     if (this->volume_->entry_bits_ == 32)
                     {
                         uefi::put(std::span{this->bytes_}, this->place_of(cluster), changed);
@@ -515,6 +622,7 @@ namespace sogen::uefi
                     {
                         uefi::put(std::span{this->bytes_}, this->place_of(cluster), static_cast<uint16_t>(changed));
                     }
+
                     this->changed_ = true;
                 }
 
@@ -523,8 +631,11 @@ namespace sogen::uefi
                     for (uint32_t table = 0; this->changed_ && table < this->volume_->tables_; ++table)
                     {
                         this->volume_->write_sectors(
-                            this->volume_->reserved_ + uint64_t{table} * this->volume_->table_sectors_ + *this->sector_, this->shown());
+                            this->volume_->reserved_ + uint64_t{table} * this->volume_->table_sectors_ + *this->sector_,
+                            this->shown()
+                        );
                     }
+
                     this->changed_ = false;
                 }
 
@@ -551,6 +662,7 @@ namespace sogen::uefi
                 uint32_t unit_of(const uint32_t cluster) const
                 {
                     const auto place = this->place_of(cluster);
+
                     return this->volume_->entry_bits_ == 32 ? uefi::get<uint32_t>(this->bytes_, place)
                                                             : uefi::get<uint16_t>(this->bytes_, place);
                 }
@@ -564,6 +676,7 @@ namespace sogen::uefi
                 void show(const uint32_t cluster)
                 {
                     const auto sector = cluster / this->entries_ * this->sectors_;
+
                     if (this->sector_ != sector)
                     {
                         this->write();
@@ -579,19 +692,24 @@ namespace sogen::uefi
                 std::vector<run> runs{};
                 table_window table{*this};
                 uint32_t count{};
-                for (auto cluster = first; cluster != 0 && cluster < this->end_of_chain() - 7; cluster = table.get(cluster))
+
+                for (auto cluster = first; cluster != 0 && cluster < this->end_of_chain() - 7;
+                     cluster = table.get(cluster))
                 {
                     if (cluster < first_data_cluster || cluster >= this->end_ || ++count > this->end_)
                     {
                         throw volume_error{volume_corrupted};
                     }
+
                     if (!runs.empty() && runs.back().first + runs.back().count == cluster)
                     {
                         ++runs.back().count;
                         continue;
                     }
+
                     runs.push_back({.first = cluster, .count = 1});
                 }
+
                 return runs;
             }
 
@@ -599,6 +717,7 @@ namespace sogen::uefi
             {
                 uint32_t count{};
                 std::ranges::for_each(runs, [&](const run& r) { count += r.count; });
+
                 return count;
             }
 
@@ -608,6 +727,7 @@ namespace sogen::uefi
                 {
                     return uint64_t{this->root_sectors_} * sector_bytes;
                 }
+
                 return uint64_t{count_of(this->chain(first))} * this->cluster_bytes();
             }
 
@@ -625,25 +745,34 @@ namespace sogen::uefi
             {
                 constexpr uint32_t signature = 0x61417272;
                 information info{.next = first_data_cluster};
+
                 if (this->information_ == 0)
                 {
                     return info;
                 }
+
                 this->read_sectors(this->information_, info.bytes);
+
                 info.free = get<uint32_t>(info.bytes, 488);
                 info.next = get<uint32_t>(info.bytes, 492);
                 info.valid = get<uint32_t>(info.bytes, 484) == signature;
-                info.next = info.valid && info.next >= first_data_cluster && info.next < this->end_ ? info.next : first_data_cluster;
+
+                info.next = info.valid && info.next >= first_data_cluster && info.next < this->end_
+                    ? info.next
+                    : first_data_cluster;
+
                 return info;
             }
 
             void note_free(const int64_t change, const uint32_t next) const
             {
                 auto info = this->read_information();
+
                 if (!info.valid)
                 {
                     return;
                 }
+
                 const auto known = info.free <= this->end_ - first_data_cluster;
                 put(std::span{info.bytes}, 488, known ? static_cast<uint32_t>(info.free + change) : 0xFFFFFFFFU);
                 put(std::span{info.bytes}, 492, next);
@@ -653,16 +782,20 @@ namespace sogen::uefi
             uint32_t free_clusters() const
             {
                 const auto info = this->read_information();
+
                 if (info.valid && info.free <= this->end_ - first_data_cluster)
                 {
                     return info.free;
                 }
+
                 table_window table{*this};
                 uint32_t count{};
+
                 for (auto cluster = first_data_cluster; cluster < this->end_; ++cluster)
                 {
                     count += table.get(cluster) == 0 ? 1 : 0;
                 }
+
                 return count;
             }
 
@@ -672,14 +805,17 @@ namespace sogen::uefi
                 std::vector<uint32_t> found{};
                 table_window table{*this};
                 auto cluster = this->read_information().next;
+
                 for (auto looked = first_data_cluster; looked < this->end_ && found.size() < count; ++looked)
                 {
                     if (table.get(cluster) == 0)
                     {
                         found.push_back(cluster);
                     }
+
                     cluster = cluster + 1 < this->end_ ? cluster + 1 : first_data_cluster;
                 }
+
                 if (found.size() < count)
                 {
                     throw volume_error{volume_full};
@@ -689,12 +825,15 @@ namespace sogen::uefi
                 {
                     table.set(found[i], i + 1 < found.size() ? found[i + 1] : this->end_of_chain());
                 }
+
                 if (behind != 0)
                 {
                     table.set(behind, found.front());
                 }
+
                 table.write();
                 this->note_free(-static_cast<int64_t>(count), cluster);
+
                 return found.front();
             }
 
@@ -703,6 +842,7 @@ namespace sogen::uefi
             {
                 table_window table{*this};
                 uint32_t gone{};
+
                 for (const auto& r : runs)
                 {
                     for (auto cluster = r.first; cluster < r.first + r.count; ++cluster)
@@ -712,11 +852,13 @@ namespace sogen::uefi
                             --kept;
                             continue;
                         }
+
                         table.set(cluster, kept == 1 ? this->end_of_chain() : 0);
                         gone += kept == 1 ? 0 : 1;
                         kept = 0;
                     }
                 }
+
                 table.write();
                 this->note_free(gone, this->read_information().next);
             }
@@ -729,42 +871,54 @@ namespace sogen::uefi
                 }
             }
 
-            // --[ Bytes ]-------------------------------------------------------------------------------------------------
+            // --[ Bytes
+            // ]-------------------------------------------------------------------------------------------------
 
-            // Calls a function for each stretch of sectors that bytes of a chain lie in, with the first sector, where in it
-            // the bytes begin, and how many of them there are.
+            // Calls a function for each stretch of sectors that bytes of a chain lie in, with the first sector, where
+            // in it the bytes begin, and how many of them there are.
             template <typename Function>
             void for_each_stretch(const uint32_t first, uint64_t offset, uint64_t size, const Function& function) const
             {
                 if (first == fixed_root)
                 {
                     const auto root_bytes = this->space_of(first);
+
                     if (offset > root_bytes || size > root_bytes - offset)
                     {
                         throw volume_error{volume_corrupted};
                     }
+
                     if (size != 0)
                     {
-                        function(this->data_start_ - this->root_sectors_ + offset / sector_bytes, offset % sector_bytes, size);
+                        function(
+                            this->data_start_ - this->root_sectors_ + offset / sector_bytes, offset % sector_bytes, size
+                        );
                     }
+
                     return;
                 }
+
                 for (const auto& r : this->chain(first))
                 {
                     const auto run_bytes = uint64_t{r.count} * this->cluster_bytes();
+
                     if (offset >= run_bytes)
                     {
                         offset -= run_bytes;
                         continue;
                     }
+
                     const auto here = std::min(size, run_bytes - offset);
+
                     if (here != 0)
                     {
                         function(this->sector_of(r.first) + offset / sector_bytes, offset % sector_bytes, here);
                     }
+
                     size -= here;
                     offset = 0;
                 }
+
                 if (size != 0)
                 {
                     throw volume_error{volume_corrupted};
@@ -773,40 +927,51 @@ namespace sogen::uefi
 
             void read_chain(const uint32_t first, const uint64_t offset, std::span<std::byte> data) const
             {
-                this->for_each_stretch(first, offset, data.size(), [&](const uint64_t sector, const uint64_t within, const uint64_t size) {
-                    std::vector<std::byte> sectors(static_cast<size_t>(whole_sectors(within + size)));
-                    this->read_sectors(sector, sectors);
-                    std::copy_n(sectors.begin() + static_cast<ptrdiff_t>(within), size, data.begin());
-                    data = data.subspan(static_cast<size_t>(size));
-                });
+                this->for_each_stretch(
+                    first, offset, data.size(), [&](const uint64_t sector, const uint64_t within, const uint64_t size) {
+                        std::vector<std::byte> sectors(static_cast<size_t>(whole_sectors(within + size)));
+                        this->read_sectors(sector, sectors);
+                        std::copy_n(sectors.begin() + static_cast<ptrdiff_t>(within), size, data.begin());
+                        data = data.subspan(static_cast<size_t>(size));
+                    }
+                );
             }
 
             void write_chain(const uint32_t first, const uint64_t offset, bytes_view data)
             {
-                this->for_each_stretch(first, offset, data.size(), [&](const uint64_t sector, const uint64_t within, const uint64_t size) {
-                    std::vector<std::byte> sectors(static_cast<size_t>(whole_sectors(within + size)));
-                    if (within != 0 || size % sector_bytes != 0)
-                    {
-                        this->read_sectors(sector, sectors);
+                this->for_each_stretch(
+                    first, offset, data.size(), [&](const uint64_t sector, const uint64_t within, const uint64_t size) {
+                        std::vector<std::byte> sectors(static_cast<size_t>(whole_sectors(within + size)));
+
+                        if (within != 0 || size % sector_bytes != 0)
+                        {
+                            this->read_sectors(sector, sectors);
+                        }
+
+                        std::copy_n(data.begin(), size, sectors.begin() + static_cast<ptrdiff_t>(within));
+                        this->write_sectors(sector, sectors);
+                        data = data.subspan(static_cast<size_t>(size));
                     }
-                    std::copy_n(data.begin(), size, sectors.begin() + static_cast<ptrdiff_t>(within));
-                    this->write_sectors(sector, sectors);
-                    data = data.subspan(static_cast<size_t>(size));
-                });
+                );
             }
 
-            // Zeros, written only where there is something else: free space is zeros already, and what is written stays in
-            // memory.
+            // Zeros, written only where there is something else: free space is zeros already, and what is written stays
+            // in memory.
             void clear(const uint32_t first, const uint64_t offset, const uint64_t bytes)
             {
                 this->for_each_stretch(first, offset, bytes, [&](uint64_t sector, uint64_t within, uint64_t size) {
                     std::array<std::byte, sector_bytes> present{};
+
                     for (; size != 0; ++sector, within = 0)
                     {
                         const auto here = std::min(size, sector_bytes - within);
                         size -= here;
                         this->read_sectors(sector, present);
-                        const auto part = std::span{present}.subspan(static_cast<size_t>(within), static_cast<size_t>(here));
+
+                        const auto part = std::span{present}.subspan(
+                            static_cast<size_t>(within), static_cast<size_t>(here)
+                        );
+
                         if (std::ranges::any_of(part, [](const std::byte b) { return b != std::byte{}; }))
                         {
                             std::ranges::fill(part, std::byte{});
@@ -821,7 +986,8 @@ namespace sogen::uefi
                 return (bytes + sector_bytes - 1) / sector_bytes * sector_bytes;
             }
 
-            // --[ Directories ]-------------------------------------------------------------------------------------------
+            // --[ Directories
+            // ]-------------------------------------------------------------------------------------------
 
             static bool is_dot(const listed_file& file)
             {
@@ -844,6 +1010,7 @@ namespace sogen::uefi
             {
                 std::vector<std::byte> bytes(static_cast<size_t>(this->space_of(cluster)));
                 this->read_chain(cluster, 0, bytes);
+
                 return bytes;
             }
 
@@ -855,46 +1022,64 @@ namespace sogen::uefi
                 std::u16string long_name{};
                 uint8_t next_part{};
                 uint8_t checksum{};
+
                 for (size_t offset = 0; offset < bytes.size(); offset += fat::entry_bytes)
                 {
                     const auto entry = bytes_view{bytes}.subspan(offset, fat::entry_bytes);
+
                     if (get<uint8_t>(entry, 0) == 0)
                     {
                         break;
                     }
+
                     if (is_free(entry))
                     {
                         next_part = 0;
                         long_name.clear();
+
                         continue;
                     }
+
                     if (is_long_name_entry(entry))
                     {
                         const auto order = get<uint8_t>(entry, 0);
                         const auto part = static_cast<uint8_t>(order & (last_part - 1));
+
                         if ((order & last_part) != 0)
                         {
                             long_name.assign(size_t{part} * long_name_characters, u'\0');
                             checksum = get<uint8_t>(entry, checksum_at);
                             next_part = part;
                         }
+
                         if (part == 0 || part != next_part || get<uint8_t>(entry, checksum_at) != checksum)
                         {
                             next_part = 0;
                             long_name.clear();
+
                             continue;
                         }
+
                         --next_part;
+
                         for (size_t i = 0; i < long_name_characters; ++i)
                         {
-                            long_name[size_t{next_part} * long_name_characters + i] = get<char16_t>(entry, character_places[i]);
+                            long_name[size_t{next_part} * long_name_characters + i] = get<char16_t>(
+                                entry, character_places[i]
+                            );
                         }
+
                         // The part of the number 1 is the last of them.
                         continue;
                     }
 
-                    listed_file file{.alias = alias_of(entry), .entry = static_cast<uint32_t>(offset / fat::entry_bytes)};
+                    listed_file file{
+                        .alias = alias_of(entry),
+                        .entry = static_cast<uint32_t>(offset / fat::entry_bytes),
+                    };
+
                     std::ranges::copy(entry, file.record.begin());
+
                     if (!long_name.empty() && next_part == 0 && checksum_of(get<fat::short_name>(entry, 0)) == checksum)
                     {
                         file.name = long_name.substr(0, long_name.find(u'\0'));
@@ -903,6 +1088,7 @@ namespace sogen::uefi
                     {
                         file.name = name_of(file.alias, get<uint8_t>(entry, case_flags_at));
                     }
+
                     long_name.clear();
                     function(std::move(file));
                 }
@@ -916,12 +1102,14 @@ namespace sogen::uefi
             std::vector<listed_file> files_of(const uint32_t directory) const
             {
                 std::vector<listed_file> files{};
+
                 this->for_each_entry(directory, [&](listed_file file) {
                     if (!is_label(file))
                     {
                         files.push_back(std::move(file));
                     }
                 });
+
                 return files;
             }
 
@@ -929,12 +1117,14 @@ namespace sogen::uefi
             std::vector<listed_file> label_entry() const
             {
                 std::vector<listed_file> labels{};
+
                 this->for_each_entry(this->root_, [&](listed_file file) {
                     if (is_label(file) && labels.empty())
                     {
                         labels.push_back(std::move(file));
                     }
                 });
+
                 return labels;
             }
 
@@ -942,10 +1132,12 @@ namespace sogen::uefi
             {
                 record_bytes record{};
                 this->read_chain(file.entry_directory, uint64_t{file.entry} * fat::entry_bytes, record);
+
                 if (is_free(record) || is_long_name_entry(record))
                 {
                     throw volume_error{device_error};
                 }
+
                 return record;
             }
 
@@ -957,10 +1149,14 @@ namespace sogen::uefi
             // Written to now.
             void touch(const volume_file& file, record_bytes record, const time& now)
             {
-                put(std::span{record}, attributes_at, static_cast<uint8_t>(get<uint8_t>(record, attributes_at) | fat::attribute_archive));
+                put(std::span{record},
+                    attributes_at,
+                    static_cast<uint8_t>(get<uint8_t>(record, attributes_at) | fat::attribute_archive));
+
                 put(std::span{record}, accessed_on_at, date_of(now));
                 put(std::span{record}, modified_on_at, date_of(now));
                 put(std::span{record}, modified_at_at, clock_of(now));
+
                 this->put_record(file, record);
             }
 
@@ -971,15 +1167,24 @@ namespace sogen::uefi
                 details.attributes = get<uint8_t>(record, attributes_at) & file::valid_attributes;
                 details.created = to_time(get<uint16_t>(record, created_on_at), get<uint16_t>(record, created_at_at));
                 details.accessed = to_time(get<uint16_t>(record, accessed_on_at), 0);
-                details.modified = to_time(get<uint16_t>(record, modified_on_at), get<uint16_t>(record, modified_at_at));
+
+                details.modified = to_time(
+                    get<uint16_t>(record, modified_on_at), get<uint16_t>(record, modified_at_at)
+                );
+
                 if ((details.attributes & file::attribute_directory) != 0)
                 {
                     const auto first = cluster_of(record);
                     details.size = details.space = this->space_of(first == 0 ? this->root_ : first);
+
                     return details;
                 }
+
                 details.size = get<uint32_t>(record, size_at);
-                details.space = (details.size + this->cluster_bytes() - 1) / this->cluster_bytes() * this->cluster_bytes();
+
+                details.space = (details.size + this->cluster_bytes() - 1) / this->cluster_bytes()
+                    * this->cluster_bytes();
+
                 return details;
             }
 
@@ -987,49 +1192,68 @@ namespace sogen::uefi
             uint32_t make_room(const uint32_t directory, const size_t entries)
             {
                 constexpr size_t longest = 0x10000;
+
                 const auto bytes = this->read_directory(directory);
                 const auto there = bytes.size() / fat::entry_bytes;
                 size_t free{};
                 auto ended = false;
+
                 for (size_t i = 0; i < there; ++i)
                 {
                     const auto entry = bytes_view{bytes}.subspan(i * fat::entry_bytes, fat::entry_bytes);
                     ended = ended || get<uint8_t>(entry, 0) == 0;
                     free = ended || is_free(entry) ? free + 1 : 0;
+
                     if (free == entries)
                     {
                         // What is behind the end of a directory counts for nothing, and becomes its end.
                         if (ended)
                         {
-                            this->clear(directory, (i + 1) * fat::entry_bytes, bytes.size() - (i + 1) * fat::entry_bytes);
+                            this->clear(
+                                directory, (i + 1) * fat::entry_bytes, bytes.size() - (i + 1) * fat::entry_bytes
+                            );
                         }
+
                         return static_cast<uint32_t>(i + 1 - entries);
                     }
                 }
 
                 const auto total = there + entries - free;
+
                 if (total > longest || directory == fixed_root)
                 {
                     throw volume_error{volume_full};
                 }
+
                 const auto runs = this->chain(directory);
                 const auto added_bytes = (entries - free) * fat::entry_bytes;
-                const auto clusters = static_cast<uint32_t>((added_bytes + this->cluster_bytes() - 1) / this->cluster_bytes());
+
+                const auto clusters = static_cast<uint32_t>(
+                    (added_bytes + this->cluster_bytes() - 1) / this->cluster_bytes()
+                );
+
                 const auto added = this->allocate(clusters, runs.back().first + runs.back().count - 1);
                 this->clear(added, 0, uint64_t{clusters} * this->cluster_bytes());
+
                 if (ended)
                 {
                     this->clear(directory, bytes.size() - free * fat::entry_bytes, free * fat::entry_bytes);
                 }
+
                 return static_cast<uint32_t>(there - free);
             }
 
             // A file with this name in a directory. Where it is the new name of a file, the old one is about to go.
-            volume_file enter(const volume_file& directory, const std::u16string_view name, const fat::file_record& record,
-                              const volume_file* renamed = nullptr)
+            volume_file enter(
+                const volume_file& directory,
+                const std::u16string_view name,
+                const fat::file_record& record,
+                const volume_file* renamed = nullptr
+            )
             {
                 const auto cluster = this->directory_cluster(directory);
                 std::set<fat::short_name> taken{};
+
                 for (const auto& file : this->files_of(cluster))
                 {
                     if (!renamed || renamed->entry_directory != cluster || renamed->entry != file.entry)
@@ -1037,14 +1261,17 @@ namespace sogen::uefi
                         taken.insert(file.alias);
                     }
                 }
+
                 const auto names = fat::name_file(name, taken);
                 const auto entries = fat::make_entries(name, names, record);
                 const auto count = entries.size() / fat::entry_bytes;
                 const auto place = this->make_room(cluster, count);
+
                 this->write_chain(cluster, uint64_t{place} * fat::entry_bytes, entries);
 
                 auto path = directory.is_root() ? std::u16string{u"\\"} : directory.path + u"\\";
                 path += name;
+
                 return {
                     .path = std::move(path),
                     .directory = (record.attributes & fat::attribute_directory) != 0,
@@ -1056,26 +1283,38 @@ namespace sogen::uefi
             void remove_entries(const volume_file& file)
             {
                 auto bytes = this->read_directory(file.entry_directory);
+
                 const auto entry_at = [&](const size_t index) {
                     return std::span{bytes}.subspan(index * fat::entry_bytes, fat::entry_bytes);
                 };
+
                 size_t index = file.entry;
                 const auto checksum = checksum_of(get<fat::short_name>(entry_at(index), 0));
+
                 put(entry_at(index), 0, deleted);
-                while (index != 0 && !is_free(entry_at(index - 1)) && is_long_name_entry(entry_at(index - 1)) &&
-                       get<uint8_t>(entry_at(index - 1), checksum_at) == checksum)
+
+                while (index != 0 && !is_free(entry_at(index - 1)) && is_long_name_entry(entry_at(index - 1))
+                       && get<uint8_t>(entry_at(index - 1), checksum_at) == checksum)
                 {
                     --index;
+
                     const auto last = (get<uint8_t>(entry_at(index), 0) & last_part) != 0;
+
                     put(entry_at(index), 0, deleted);
+
                     if (last)
                     {
                         break;
                     }
                 }
+
                 const auto first = index * fat::entry_bytes;
-                this->write_chain(file.entry_directory, first,
-                                  bytes_view{bytes}.subspan(first, (file.entry + 1) * fat::entry_bytes - first));
+
+                this->write_chain(
+                    file.entry_directory,
+                    first,
+                    bytes_view{bytes}.subspan(first, (file.entry + 1) * fat::entry_bytes - first)
+                );
             }
         };
     }
@@ -1091,15 +1330,22 @@ namespace sogen::uefi
 
         file_names names{};
         names.alias.fill(' ');
-        const auto fits = !base.empty() && base.size() <= 8 && extension.size() <= 3 &&
-                          std::ranges::all_of(base, is_short_name_character) && std::ranges::all_of(extension, is_short_name_character) &&
-                          letter_case(base) != 3 && letter_case(extension) != 3 && (!has_extension || !extension.empty());
+
+        const auto fits = !base.empty() && base.size() <= 8 && extension.size() <= 3
+            && std::ranges::all_of(base, is_short_name_character)
+            && std::ranges::all_of(extension, is_short_name_character) && letter_case(base) != 3
+            && letter_case(extension) != 3 && (!has_extension || !extension.empty());
+
         if (fits)
         {
             std::ranges::transform(base, names.alias.begin(), upper);
             std::ranges::transform(extension, names.alias.begin() + 8, upper);
-            names.case_flags = static_cast<uint8_t>((letter_case(base) == 2 ? lower_case_base : 0) |
-                                                    (letter_case(extension) == 2 ? lower_case_extension : 0));
+
+            names.case_flags = static_cast<uint8_t>(
+                (letter_case(base) == 2 ? lower_case_base : 0)
+                | (letter_case(extension) == 2 ? lower_case_extension : 0)
+            );
+
             if (!taken.contains(names.alias))
             {
                 return names;
@@ -1108,8 +1354,10 @@ namespace sogen::uefi
 
         names.has_long_name = true;
         names.case_flags = 0;
+
         std::array<uint8_t, 6> stem{};
         size_t stem_size{};
+
         for (const auto c : base)
         {
             if (stem_size < stem.size() && is_short_name_character(c))
@@ -1117,15 +1365,19 @@ namespace sogen::uefi
                 stem[stem_size++] = upper(c);
             }
         }
+
         for (uint32_t number = 1;; ++number)
         {
             const auto digits = std::to_string(number);
             const auto kept = std::min(stem_size, 7 - digits.size());
+
             names.alias.fill(' ');
             std::copy_n(stem.begin(), kept, names.alias.begin());
             names.alias[kept] = '~';
             std::ranges::copy(digits, names.alias.begin() + static_cast<ptrdiff_t>(kept) + 1);
+
             size_t extension_size{};
+
             for (const auto c : extension)
             {
                 if (extension_size < 3 && is_short_name_character(c))
@@ -1133,6 +1385,7 @@ namespace sogen::uefi
                     names.alias[8 + extension_size++] = upper(c);
                 }
             }
+
             if (!taken.contains(names.alias))
             {
                 return names;
@@ -1145,9 +1398,15 @@ namespace sogen::uefi
         return 1 + (names.has_long_name ? (name.size() + long_name_characters - 1) / long_name_characters : 0);
     }
 
-    void fat::put_entry(const std::span<std::byte> entry, const short_name& alias, const uint8_t case_flags, const file_record& record)
+    void fat::put_entry(
+        const std::span<std::byte> entry,
+        const short_name& alias,
+        const uint8_t case_flags,
+        const file_record& record
+    )
     {
         std::ranges::fill(entry, std::byte{});
+
         put(entry, 0, alias);
         put(entry, attributes_at, record.attributes);
         put(entry, case_flags_at, case_flags);
@@ -1161,45 +1420,61 @@ namespace sogen::uefi
         put(entry, size_at, record.size);
     }
 
-    std::vector<std::byte> fat::make_entries(const std::u16string_view name, const file_names& names, const file_record& record)
+    std::vector<std::byte> fat::make_entries(
+        const std::u16string_view name,
+        const file_names& names,
+        const file_record& record
+    )
     {
         // The entries of a long name come last part first; each holds 13 characters, and what is left of the last one
         // behind the name's end is filled with FFFF.
         const auto count = entries_of(name, names);
         std::vector<std::byte> bytes(count * entry_bytes);
         const auto parts = count - 1;
+
         for (auto part = parts; part > 0; --part)
         {
             const auto entry = std::span{bytes}.subspan((parts - part) * entry_bytes, entry_bytes);
             put(entry, 0, static_cast<uint8_t>(part | (part == parts ? last_part : 0)));
             put(entry, attributes_at, attribute_long_name);
             put(entry, checksum_at, checksum_of(names.alias));
+
             for (size_t i = 0; i < long_name_characters; ++i)
             {
                 const auto position = (part - 1) * long_name_characters + i;
-                put(entry, character_places[i], position < name.size() ? name[position] : (position == name.size() ? u'\0' : u'\xFFFF'));
+
+                put(entry,
+                    character_places[i],
+                    position < name.size() ? name[position] : (position == name.size() ? u'\0' : u'\xFFFF'));
             }
         }
+
         put_entry(std::span{bytes}.last(entry_bytes), names.alias, names.case_flags, record);
+
         return bytes;
     }
 
     bool is_fat_volume(const std::span<const std::byte> boot_sector)
     {
-        if (boot_sector.size() < sector_bytes || get<uint16_t>(boot_sector, 510) != 0xAA55 ||
-            get<uint16_t>(boot_sector, 11) != sector_bytes || !std::has_single_bit(get<uint8_t>(boot_sector, 13)) ||
-            get<uint16_t>(boot_sector, 14) == 0 || get<uint8_t>(boot_sector, 16) == 0)
+        if (boot_sector.size() < sector_bytes || get<uint16_t>(boot_sector, 510) != 0xAA55
+            || get<uint16_t>(boot_sector, 11) != sector_bytes || !std::has_single_bit(get<uint8_t>(boot_sector, 13))
+            || get<uint16_t>(boot_sector, 14) == 0 || get<uint8_t>(boot_sector, 16) == 0)
         {
             return false;
         }
+
         // NTFS begins alike, and has zeros where FAT has the size of its tables, or the entries of its root directory.
-        return fat_volume::is_fat32(boot_sector) ? get<uint32_t>(boot_sector, 36) != 0 && get<uint16_t>(boot_sector, 17) == 0 &&
-                                                       get<uint32_t>(boot_sector, 44) >= first_data_cluster
+        return fat_volume::is_fat32(boot_sector) ? get<uint32_t>(boot_sector, 36) != 0
+                && get<uint16_t>(boot_sector, 17) == 0 && get<uint32_t>(boot_sector, 44) >= first_data_cluster
                                                  : get<uint16_t>(boot_sector, 17) != 0;
     }
 
-    std::unique_ptr<file_volume> make_fat_volume(virtual_disk& disk, const uint64_t first_sector, const uint64_t sectors,
-                                                 const std::span<const std::byte> boot_sector)
+    std::unique_ptr<file_volume> make_fat_volume(
+        virtual_disk& disk,
+        const uint64_t first_sector,
+        const uint64_t sectors,
+        const std::span<const std::byte> boot_sector
+    )
     {
         return std::make_unique<fat_volume>(disk, first_sector, sectors, boot_sector);
     }

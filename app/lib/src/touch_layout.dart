@@ -104,6 +104,7 @@ class TouchControl {
     if (kind == null || button == null || label is! String || right is! bool || bottom is! bool) {
       throw const FormatException('A control has an unknown kind, button, label or corner');
     }
+
     if (keyCodes is! List<Object?> || keyCodes.any((code) => code is! int || code <= 0)) {
       throw const FormatException('A control has invalid key codes');
     }
@@ -113,6 +114,7 @@ class TouchControl {
       TouchControlKind.dpad => 4,
       TouchControlKind.mouseButton => 0,
     };
+
     if (keyCodes.length != expectedKeys) {
       throw FormatException('A ${kind.name} control needs $expectedKeys key codes');
     }
@@ -122,6 +124,7 @@ class TouchControl {
     if (!inRange(dx, 0, 10000) || !inRange(dy, 0, 10000)) {
       throw const FormatException('A control has an invalid position');
     }
+
     if (!inRange(size, minSize, maxSize) || !inRange(opacity, minOpacity, 1)) {
       throw const FormatException('A control has an invalid size or opacity');
     }
@@ -164,6 +167,7 @@ class TouchControl {
   TouchControl fitting(Size screen) {
     final extentPerSize = kind == TouchControlKind.dpad ? 2.6 : 1.0;
     final fits = screen.shortestSide / extentPerSize - 4;
+
     return size <= fits ? this : copyWith(size: fits.clamp(minSize, maxSize));
   }
 
@@ -174,6 +178,7 @@ class TouchControl {
     final half = extent / 2;
     final x = (right ? screen.width - dx : dx).clamp(half, (screen.width - half).clamp(half, double.infinity));
     final y = (bottom ? screen.height - dy : dy).clamp(half, (screen.height - half).clamp(half, double.infinity));
+
     return Offset(x, y);
   }
 
@@ -182,6 +187,7 @@ class TouchControl {
     center = Offset(center.dx.clamp(0, screen.width), center.dy.clamp(0, screen.height));
     final right = center.dx > screen.width / 2;
     final bottom = center.dy > screen.height / 2;
+
     return copyWith(
       right: right,
       bottom: bottom,
@@ -228,6 +234,7 @@ class TouchLayout {
     if (json is! List<Object?> || json.length > maxControls) {
       throw const FormatException('A layout is a list of at most $maxControls controls');
     }
+
     return TouchLayout([for (final control in json) TouchControl.fromJson(control)]);
   }
 

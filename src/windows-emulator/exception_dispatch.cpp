@@ -15,8 +15,11 @@ namespace sogen
         using exception_record = EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>;
         using exception_record_map = std::unordered_map<const exception_record*, emulator_object<exception_record>>;
 
-        emulator_object<exception_record> save_exception_record(emulator_allocator& allocator, const exception_record& record,
-                                                                exception_record_map& record_mapping)
+        emulator_object<exception_record> save_exception_record(
+            emulator_allocator& allocator,
+            const exception_record& record,
+            exception_record_map& record_mapping
+        )
         {
             const auto record_obj = allocator.reserve<exception_record>();
             record_obj.write(record);
@@ -26,7 +29,10 @@ namespace sogen
                 record_mapping.emplace(&record, record_obj);
 
                 emulator_object<exception_record> nested_record_obj{allocator.get_memory()};
-                const auto nested_record = record_mapping.find(reinterpret_cast<exception_record*>(record.ExceptionRecord));
+
+                const auto nested_record = record_mapping.find(
+                    reinterpret_cast<exception_record*>(record.ExceptionRecord)
+                );
 
                 if (nested_record != record_mapping.end())
                 {
@@ -34,8 +40,9 @@ namespace sogen
                 }
                 else
                 {
-                    nested_record_obj =
-                        save_exception_record(allocator, *reinterpret_cast<exception_record*>(record.ExceptionRecord), record_mapping);
+                    nested_record_obj = save_exception_record(
+                        allocator, *reinterpret_cast<exception_record*>(record.ExceptionRecord), record_mapping
+                    );
                 }
 
                 record_obj.access([&](exception_record& r) {
@@ -46,7 +53,10 @@ namespace sogen
             return record_obj;
         }
 
-        emulator_object<exception_record> save_exception_record(emulator_allocator& allocator, const exception_record& record)
+        emulator_object<exception_record> save_exception_record(
+            emulator_allocator& allocator,
+            const exception_record& record
+        )
         {
             exception_record_map record_mapping{};
             return save_exception_record(allocator, record, record_mapping);
@@ -59,8 +69,10 @@ namespace sogen
             default:
             case memory_operation::read:
                 return 0;
+
             case memory_operation::write:
                 return 1;
+
             case memory_operation::exec:
                 return 8;
             }
@@ -72,6 +84,7 @@ namespace sogen
             size_t total_size = 0;
 
             const exception_record* current_record = &record;
+
             while (current_record)
             {
                 if (!records.insert(current_record).second)
@@ -86,13 +99,20 @@ namespace sogen
             return total_size;
         }
 
-        void dispatch_exception_pointers(x86_64_cpu& emu, const emulator_thread& thread, const uint64_t dispatcher,
-                                         const EMU_EXCEPTION_POINTERS<EmulatorTraits<Emu64>> pointers)
+        void dispatch_exception_pointers(
+            x86_64_cpu& emu,
+            const emulator_thread& thread,
+            const uint64_t dispatcher,
+            const EMU_EXCEPTION_POINTERS<EmulatorTraits<Emu64>> pointers
+        )
         {
             constexpr auto mach_frame_size = 0x40;
             constexpr auto context_record_size = 0x4F0;
-            const auto exception_record_size =
-                calculate_exception_record_size(*reinterpret_cast<exception_record*>(pointers.ExceptionRecord));
+
+            const auto exception_record_size = calculate_exception_record_size(
+                *reinterpret_cast<exception_record*>(pointers.ExceptionRecord)
+            );
+
             const auto combined_size = align_up(exception_record_size + context_record_size, 0x10);
 
             assert(combined_size == 0x590);
@@ -115,8 +135,10 @@ namespace sogen
             context_record_obj.write(*reinterpret_cast<CONTEXT64*>(pointers.ContextRecord));
 
             emulator_allocator allocator{emu, new_sp + context_record_size, exception_record_size};
-            const auto exception_record_obj =
-                save_exception_record(allocator, *reinterpret_cast<exception_record*>(pointers.ExceptionRecord));
+
+            const auto exception_record_obj = save_exception_record(
+                allocator, *reinterpret_cast<exception_record*>(pointers.ExceptionRecord)
+            );
 
             if (exception_record_obj.value() != allocator.get_base())
             {
@@ -124,6 +146,7 @@ namespace sogen
             }
 
             const emulator_object<MACHINE_FRAME> machine_frame_obj{emu, new_sp + combined_size};
+
             machine_frame_obj.access([&](MACHINE_FRAME& frame) {
                 const auto& record = *reinterpret_cast<CONTEXT64*>(pointers.ContextRecord);
                 frame.Rip = record.Rip;
@@ -140,6 +163,7 @@ namespace sogen
             {
                 emu.reg(x86_register::rsp, new_sp);
                 emu.reg(x86_register::rip, dispatcher);
+
                 return;
             }
 
@@ -155,8 +179,13 @@ namespace sogen
         // as its RtlDispatchException(record, context) call sequence shows.
         constexpr uint64_t arm64_exception_record_offset = 0x3B0;
 
-        void dispatch_arm64_exception(windows_emulator& win_emu, arm64_cpu& cpu, const emulator_thread& thread,
-                                      const exception_record& record, const arm64_context& ctx)
+        void dispatch_arm64_exception(
+            windows_emulator& win_emu,
+            arm64_cpu& cpu,
+            const emulator_thread& thread,
+            const exception_record& record,
+            const arm64_context& ctx
+        )
         {
             static_assert(sizeof(arm64_context) <= arm64_exception_record_offset);
 
@@ -166,12 +195,14 @@ namespace sogen
             const auto new_sp = align_down(initial_sp - allocation_size, 0x10);
 
             std::vector<uint8_t> zero_memory(static_cast<size_t>(initial_sp - new_sp), 0);
+
             thread.grow_stack_for_frame(new_sp, initial_sp);
             cpu.write_memory(new_sp, zero_memory.data(), zero_memory.size());
             cpu.write_memory(new_sp, ctx);
 
             emulator_allocator allocator{cpu, new_sp + arm64_exception_record_offset, exception_record_size};
             const auto exception_record_obj = save_exception_record(allocator, record);
+
             if (exception_record_obj.value() != allocator.get_base())
             {
                 throw std::runtime_error("Bad exception record position on stack");
@@ -181,7 +212,12 @@ namespace sogen
             cpu.reg(arm64_register::pc, win_emu.process.ki_user_exception_dispatcher);
         }
 
-        void sync_wow64_cpu_reserved_context(windows_emulator& win_emu, x86_64_cpu& emu, emulator_thread& thread, const CONTEXT64& ctx)
+        void sync_wow64_cpu_reserved_context(
+            windows_emulator& win_emu,
+            x86_64_cpu& emu,
+            emulator_thread& thread,
+            const CONTEXT64& ctx
+        )
         {
             if (!win_emu.process.is_wow64_process)
             {
@@ -189,6 +225,7 @@ namespace sogen
             }
 
             const auto bitness = segment_utils::get_segment_bitness(emu, ctx.SegCs);
+
             if (!bitness || *bitness != segment_utils::segment_bitness::bit32)
             {
                 return;
@@ -235,13 +272,17 @@ namespace sogen
 
         XMM_SAVE_AREA32 xmm_state{};
         xmm_state.ControlWord = 0x037F;
+
         // FXSAVE abridged x87 tag: 0x00 = empty stack (fresh FPU). 0xFF (all valid) makes the next x87
         // FLD overflow the stack and yield the x87 indefinite (NaN).
         xmm_state.TagWord = 0x00;
         xmm_state.MxCsr = 0x1F80;
         xmm_state.MxCsr_Mask = 0xFFFFFFFF;
+
         static_assert(sizeof(xmm_state) <= sizeof(result.ExtendedRegisters));
+
         memcpy(result.ExtendedRegisters, &xmm_state, sizeof(xmm_state));
+
         return result;
     }
 
@@ -250,7 +291,11 @@ namespace sogen
         size_t breakpoint_length(const memory_manager& memory, uint64_t address, bool is_32bit);
     }
 
-    bool dispatch_debug_exception(windows_emulator& win_emu, CONTEXT64& ctx, EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>& record)
+    bool dispatch_debug_exception(
+        windows_emulator& win_emu,
+        CONTEXT64& ctx,
+        EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>& record
+    )
     {
         std::array<uint8_t, 2> ins = {0};
 
@@ -270,8 +315,12 @@ namespace sogen
         return false;
     }
 
-    void dispatch_exception(windows_emulator& win_emu, vcpu_context& vcpu, const DWORD status,
-                            const std::vector<EmulatorTraits<Emu64>::ULONG_PTR>& parameters)
+    void dispatch_exception(
+        windows_emulator& win_emu,
+        vcpu_context& vcpu,
+        const DWORD status,
+        const std::vector<EmulatorTraits<Emu64>::ULONG_PTR>& parameters
+    )
     {
         auto& thread = vcpu.thread();
         thread.next_branch_step.reset();
@@ -285,8 +334,10 @@ namespace sogen
         });
 
         // An instruction-fetch fault can happen before the execution hook records the new instruction.
-        const bool fetch_fault = (status == STATUS_ACCESS_VIOLATION || status == STATUS_GUARD_PAGE_VIOLATION) && !parameters.empty() &&
-                                 parameters.front() == map_violation_operation_to_parameter(memory_operation::exec);
+        const bool fetch_fault = (status == STATUS_ACCESS_VIOLATION || status == STATUS_GUARD_PAGE_VIOLATION)
+            && !parameters.empty()
+            && parameters.front() == map_violation_operation_to_parameter(memory_operation::exec);
+
         const bool use_cached_ip = win_emu.uses_instruction_precision() && !fetch_fault;
 
         if (auto* arm64 = dynamic_cast<arm64_cpu*>(&vcpu.cpu))
@@ -310,6 +361,7 @@ namespace sogen
             if (win_emu.debugger().is_attached())
             {
                 arm64->reg(arm64_register::pc, ctx.Pc);
+
                 if (report_exception_to_debugger(win_emu, vcpu, record, true))
                 {
                     return;
@@ -317,23 +369,28 @@ namespace sogen
             }
 
             dispatch_arm64_exception(win_emu, *arm64, thread, record, ctx);
+
             return;
         }
 
         auto& cpu = vcpu.x64_cpu();
-        // A step of the backend's own over the raising instruction ends first, so the context holds the guest's own flags.
+
+        // A step of the backend's own over the raising instruction ends first, so the context holds the guest's own
+        // flags.
         cpu.end_own_single_step();
+
         CONTEXT64 ctx{};
         ctx.ContextFlags = CONTEXT64_ALL;
         cpu_context::save(cpu, ctx);
 
         // A single step is a trap: it is raised after the instruction, which current_ip still names.
         ctx.Rip = use_cached_ip && status != STATUS_SINGLE_STEP //
-                      ? thread.current_ip
-                      : vcpu.cpu.read_instruction_pointer();
+            ? thread.current_ip
+            : vcpu.cpu.read_instruction_pointer();
 
         exception_record record{};
         memset(&record, 0, sizeof(record));
+
         record.ExceptionCode = status;
         record.ExceptionFlags = 0;
         record.ExceptionRecord = 0;
@@ -341,11 +398,15 @@ namespace sogen
 
         bool is_debug_exception = false;
         std::optional<uint64_t> trapped_rip{};
+
         if (status == STATUS_BREAKPOINT)
         {
             is_debug_exception = dispatch_debug_exception(win_emu, ctx, record);
-            const auto length =
-                is_debug_exception ? 0 : breakpoint_length(win_emu.memory, ctx.Rip, ctx.SegCs == cpu_context::wow64_code_selector);
+
+            const auto length = is_debug_exception
+                ? 0
+                : breakpoint_length(win_emu.memory, ctx.Rip, ctx.SegCs == cpu_context::wow64_code_selector);
+
             if (length != 0)
             {
                 // KiBreakpointTrap: the trapped RIP less one, a prefixed int3's or an int 3's last byte.
@@ -380,6 +441,7 @@ namespace sogen
             // WX86 variant, which a 32-bit debugger's WoW64 layer turns back into the plain one.
             auto debugger_record = record;
             const auto bitness = segment_utils::get_segment_bitness(cpu, ctx.SegCs);
+
             if (win_emu.process.is_wow64_process && bitness && *bitness == segment_utils::segment_bitness::bit32)
             {
                 if (status == STATUS_BREAKPOINT)
@@ -393,6 +455,7 @@ namespace sogen
             }
 
             cpu.reg(x86_register::rip, debugger_ip);
+
             if (report_exception_to_debugger(win_emu, vcpu, debugger_record, true))
             {
                 return;
@@ -415,8 +478,12 @@ namespace sogen
         }
     }
 
-    bool report_exception_to_debugger(windows_emulator& win_emu, vcpu_context& vcpu, const exception_record& record,
-                                      const bool first_chance)
+    bool report_exception_to_debugger(
+        windows_emulator& win_emu,
+        vcpu_context& vcpu,
+        const exception_record& record,
+        const bool first_chance
+    )
     {
         if (!win_emu.debugger().is_attached())
         {
@@ -431,13 +498,19 @@ namespace sogen
             .exception_address = record.ExceptionAddress,
             .first_chance = first_chance,
         };
+
         const auto parameter_count = std::min<size_t>(record.NumberParameters, std::size(record.ExceptionInformation));
         event.exception_parameters.assign(record.ExceptionInformation, record.ExceptionInformation + parameter_count);
 
         return win_emu.report_debug_event(std::move(event)) != static_cast<uint32_t>(DBG_EXCEPTION_NOT_HANDLED);
     }
 
-    void dispatch_exception_record(windows_emulator& win_emu, vcpu_context& vcpu, exception_record record, CONTEXT64 ctx)
+    void dispatch_exception_record(
+        windows_emulator& win_emu,
+        vcpu_context& vcpu,
+        exception_record record,
+        CONTEXT64 ctx
+    )
     {
         auto& cpu = vcpu.x64_cpu();
 
@@ -451,13 +524,15 @@ namespace sogen
         // frame, while the CONTEXT it hands the handlers keeps the raised ones. The system call runs in 64-bit code, so
         // the dispatcher is entered from there, also when a debugger that declined the exception was shown the raised
         // selector.
-        // An exception a driver raises stays in ring 0: the processor's privilege level follows the code selector, and the
-        // kernel's is already loaded there.
+        // An exception a driver raises stays in ring 0: the processor's privilege level follows the code selector, and
+        // the kernel's is already loaded there.
         const auto stack_selector = cpu.reg<uint16_t>(x86_register::ss);
+
         if (stack_selector == 0 || (stack_selector & 3) != 0)
         {
             cpu.reg<uint16_t>(x86_register::cs, cpu_context::user_code_selector);
         }
+
         cpu.reg<uint32_t>(x86_register::eflags, cpu.reg<uint32_t>(x86_register::eflags) & ~cpu_context::eflags_trap);
         sync_wow64_cpu_reserved_context(win_emu, cpu, vcpu.thread(), ctx);
 
@@ -467,7 +542,12 @@ namespace sogen
         dispatch_exception_pointers(cpu, vcpu.thread(), win_emu.process.ki_user_exception_dispatcher, pointers);
     }
 
-    void dispatch_exception_record(windows_emulator& win_emu, vcpu_context& vcpu, exception_record record, const arm64_context& ctx)
+    void dispatch_exception_record(
+        windows_emulator& win_emu,
+        vcpu_context& vcpu,
+        exception_record record,
+        const arm64_context& ctx
+    )
     {
         auto& cpu = vcpu.arm64_cpu_ref();
 
@@ -479,32 +559,58 @@ namespace sogen
         dispatch_arm64_exception(win_emu, cpu, vcpu.thread(), record, ctx);
     }
 
-    void dispatch_access_violation(windows_emulator& win_emu, vcpu_context& vcpu, const uint64_t address, const memory_operation operation)
+    void dispatch_access_violation(
+        windows_emulator& win_emu,
+        vcpu_context& vcpu,
+        const uint64_t address,
+        const memory_operation operation
+    )
     {
-        dispatch_exception(win_emu, vcpu, STATUS_ACCESS_VIOLATION,
-                           {
-                               map_violation_operation_to_parameter(operation),
-                               address,
-                           });
+        dispatch_exception(
+            win_emu,
+            vcpu,
+            STATUS_ACCESS_VIOLATION,
+            {
+                map_violation_operation_to_parameter(operation),
+                address,
+            }
+        );
     }
 
-    void dispatch_guard_page_violation(windows_emulator& win_emu, vcpu_context& vcpu, const uint64_t address,
-                                       const memory_operation operation)
+    void dispatch_guard_page_violation(
+        windows_emulator& win_emu,
+        vcpu_context& vcpu,
+        const uint64_t address,
+        const memory_operation operation
+    )
     {
-        dispatch_exception(win_emu, vcpu, STATUS_GUARD_PAGE_VIOLATION,
-                           {
-                               map_violation_operation_to_parameter(operation),
-                               address,
-                           });
+        dispatch_exception(
+            win_emu,
+            vcpu,
+            STATUS_GUARD_PAGE_VIOLATION,
+            {
+                map_violation_operation_to_parameter(operation),
+                address,
+            }
+        );
     }
 
-    void dispatch_stack_overflow(windows_emulator& win_emu, vcpu_context& vcpu, const uint64_t address, const memory_operation operation)
+    void dispatch_stack_overflow(
+        windows_emulator& win_emu,
+        vcpu_context& vcpu,
+        const uint64_t address,
+        const memory_operation operation
+    )
     {
-        dispatch_exception(win_emu, vcpu, STATUS_STACK_OVERFLOW,
-                           {
-                               map_violation_operation_to_parameter(operation),
-                               address,
-                           });
+        dispatch_exception(
+            win_emu,
+            vcpu,
+            STATUS_STACK_OVERFLOW,
+            {
+                map_violation_operation_to_parameter(operation),
+                address,
+            }
+        );
     }
 
     void dispatch_illegal_instruction_violation(windows_emulator& win_emu, vcpu_context& vcpu)
@@ -515,8 +621,9 @@ namespace sogen
     namespace
     {
         // The KiOpOneByteTable and KiOpTwoByteTable entries whose KiOp_Priv handler makes a user-mode #GP raise
-        // STATUS_PRIVILEGED_INSTRUCTION. The remaining entries serve #UD and #DE, or only act for flagged threads or with
-        // CR4.UMIP set, which sogen's guests never have, so KiPreprocessFault leaves those faults as access violations.
+        // STATUS_PRIVILEGED_INSTRUCTION. The remaining entries serve #UD and #DE, or only act for flagged threads or
+        // with CR4.UMIP set, which sogen's guests never have, so KiPreprocessFault leaves those faults as access
+        // violations.
         struct privileged_opcode
         {
             uint8_t first{};
@@ -526,31 +633,35 @@ namespace sogen
             uint8_t modrm_rm{0xFF};
         };
 
-        constexpr std::array<privileged_opcode, 6> one_byte_privileged_opcodes{{
-            {.first = 0xFA},             // CLI
-            {.first = 0xFB},             // STI
-            {.first = 0xE4, .count = 4}, // IN/OUT imm8
-            {.first = 0xEC, .count = 4}, // IN/OUT DX
-            {.first = 0x6C, .count = 4}, // INS/OUTS
-            {.first = 0xF4},             // HLT
-        }};
+        constexpr std::array<privileged_opcode, 6> one_byte_privileged_opcodes{
+            {
+                {.first = 0xFA},             // CLI
+                {.first = 0xFB},             // STI
+                {.first = 0xE4, .count = 4}, // IN/OUT imm8
+                {.first = 0xEC, .count = 4}, // IN/OUT DX
+                {.first = 0x6C, .count = 4}, // INS/OUTS
+                {.first = 0xF4},             // HLT
+            },
+        };
 
-        constexpr std::array<privileged_opcode, 14> two_byte_privileged_opcodes{{
-            {.first = 0x00, .modrm_reg = 2},                                // LLDT
-            {.first = 0x00, .modrm_reg = 3},                                // LTR
-            {.first = 0x01, .modrm_reg = 2, .modrm_mod = 0},                // LGDT
-            {.first = 0x01, .modrm_reg = 3, .modrm_mod = 0},                // LIDT
-            {.first = 0x01, .modrm_reg = 6},                                // LMSW
-            {.first = 0x01, .modrm_reg = 7, .modrm_mod = 0},                // INVLPG
-            {.first = 0x01, .modrm_reg = 7, .modrm_mod = 3, .modrm_rm = 0}, // SWAPGS
-            {.first = 0x06},                                                // CLTS
-            {.first = 0x07},                                                // SYSRET
-            {.first = 0x08},                                                // INVD
-            {.first = 0x09},                                                // WBINVD
-            {.first = 0x20, .count = 4},                                    // MOV to and from CR/DR
-            {.first = 0x30, .count = 4},                                    // WRMSR, RDTSC, RDMSR, RDPMC
-            {.first = 0x35},                                                // SYSEXIT
-        }};
+        constexpr std::array<privileged_opcode, 14> two_byte_privileged_opcodes{
+            {
+                {.first = 0x00, .modrm_reg = 2},                                // LLDT
+                {.first = 0x00, .modrm_reg = 3},                                // LTR
+                {.first = 0x01, .modrm_reg = 2, .modrm_mod = 0},                // LGDT
+                {.first = 0x01, .modrm_reg = 3, .modrm_mod = 0},                // LIDT
+                {.first = 0x01, .modrm_reg = 6},                                // LMSW
+                {.first = 0x01, .modrm_reg = 7, .modrm_mod = 0},                // INVLPG
+                {.first = 0x01, .modrm_reg = 7, .modrm_mod = 3, .modrm_rm = 0}, // SWAPGS
+                {.first = 0x06},                                                // CLTS
+                {.first = 0x07},                                                // SYSRET
+                {.first = 0x08},                                                // INVD
+                {.first = 0x09},                                                // WBINVD
+                {.first = 0x20, .count = 4},                                    // MOV to and from CR/DR
+                {.first = 0x30, .count = 4},                                    // WRMSR, RDTSC, RDMSR, RDPMC
+                {.first = 0x35},                                                // SYSEXIT
+            },
+        };
 
         // KiOpPrefixTable. KiOpIsPrefix fails the decode on a repeated prefix or a second one from the same group.
         struct instruction_prefix
@@ -560,19 +671,21 @@ namespace sogen
             uint8_t group{};
         };
 
-        constexpr std::array<instruction_prefix, 11> instruction_prefixes{{
-            {.value = 0x26, .flag = 0x001, .group = 1},
-            {.value = 0x2E, .flag = 0x002, .group = 1},
-            {.value = 0x36, .flag = 0x004, .group = 1},
-            {.value = 0x3E, .flag = 0x008, .group = 1},
-            {.value = 0x64, .flag = 0x010, .group = 1},
-            {.value = 0x65, .flag = 0x020, .group = 1},
-            {.value = 0x66, .flag = 0x040, .group = 0},
-            {.value = 0x67, .flag = 0x080, .group = 0},
-            {.value = 0xF0, .flag = 0x100, .group = 0},
-            {.value = 0xF2, .flag = 0x200, .group = 2},
-            {.value = 0xF3, .flag = 0x400, .group = 2},
-        }};
+        constexpr std::array<instruction_prefix, 11> instruction_prefixes{
+            {
+                {.value = 0x26, .flag = 0x001, .group = 1},
+                {.value = 0x2E, .flag = 0x002, .group = 1},
+                {.value = 0x36, .flag = 0x004, .group = 1},
+                {.value = 0x3E, .flag = 0x008, .group = 1},
+                {.value = 0x64, .flag = 0x010, .group = 1},
+                {.value = 0x65, .flag = 0x020, .group = 1},
+                {.value = 0x66, .flag = 0x040, .group = 0},
+                {.value = 0x67, .flag = 0x080, .group = 0},
+                {.value = 0xF0, .flag = 0x100, .group = 0},
+                {.value = 0xF2, .flag = 0x200, .group = 2},
+                {.value = 0xF3, .flag = 0x400, .group = 2},
+            },
+        };
 
         constexpr uint16_t rex_prefix_flag = 0x800;
 
@@ -592,9 +705,10 @@ namespace sogen
         bool matches_modrm(const privileged_opcode& entry, const uint8_t modrm)
         {
             const auto is_register_form = (modrm & 0xC0) == 0xC0;
-            return (entry.modrm_reg == 0xFF || entry.modrm_reg == ((modrm >> 3) & 7)) &&
-                   (entry.modrm_rm == 0xFF || entry.modrm_rm == (modrm & 7)) &&
-                   (entry.modrm_mod == 0xFF || (entry.modrm_mod == 3) == is_register_form);
+
+            return (entry.modrm_reg == 0xFF || entry.modrm_reg == ((modrm >> 3) & 7))
+                && (entry.modrm_rm == 0xFF || entry.modrm_rm == (modrm & 7))
+                && (entry.modrm_mod == 0xFF || (entry.modrm_mod == 3) == is_register_form);
         }
     }
 
@@ -639,6 +753,7 @@ namespace sogen
 
         auto opcode = byte_at(offset);
         std::span<const privileged_opcode> table = one_byte_privileged_opcodes;
+
         if (opcode == 0x0F)
         {
             opcode = byte_at(++offset);
@@ -651,6 +766,7 @@ namespace sogen
         }
 
         const auto modrm = byte_at(offset + 1);
+
         for (const auto& entry : table)
         {
             if (*opcode < entry.first || *opcode >= entry.first + entry.count)
@@ -680,11 +796,14 @@ namespace sogen
     void dispatch_general_protection_fault(windows_emulator& win_emu, vcpu_context& vcpu)
     {
         auto& cpu = vcpu.x64_cpu();
-        const auto rip = win_emu.uses_instruction_precision() ? vcpu.thread().current_ip : cpu.read_instruction_pointer();
+
+        const auto rip = win_emu.uses_instruction_precision() ? vcpu.thread().current_ip
+                                                              : cpu.read_instruction_pointer();
 
         // KiOpFetchNextByte decodes at most 16 bytes and stops at the first unreadable one.
         std::array<uint8_t, 16> instruction{};
         size_t length = 0;
+
         while (length < instruction.size() && win_emu.memory.try_read_memory(rip + length, &instruction[length], 1))
         {
             ++length;
@@ -693,6 +812,7 @@ namespace sogen
         // KiOpDecode only treats 0x40-0x4F as REX outside the 32-bit user code segment.
         const auto is_32bit = cpu.reg<uint16_t>(x86_register::cs) == 0x23;
         const auto status = get_general_protection_fault_status({instruction.data(), length}, is_32bit);
+
         if (status == STATUS_ACCESS_VIOLATION)
         {
             // KiPreprocessFault reports any other #GP as a read of the all-ones address.
@@ -733,6 +853,7 @@ namespace sogen
         constexpr uint8_t opcode_jcc_short_last = 0x7F;
         constexpr uint8_t escaped_opcode_jcc_near_first = 0x80;
         constexpr uint8_t escaped_opcode_jcc_near_last = 0x8F;
+
         constexpr uint8_t opcode_call_far = 0x9A;
         constexpr uint8_t opcode_ret_imm16 = 0xC2;
         constexpr uint8_t opcode_ret = 0xC3;
@@ -748,6 +869,7 @@ namespace sogen
         constexpr uint8_t opcode_jmp_far = 0xEA;
         constexpr uint8_t opcode_jmp_short = 0xEB;
         constexpr uint8_t opcode_group5 = 0xFF;
+
         constexpr uint8_t group5_first_branch = 2;
         constexpr uint8_t group5_last_branch = 5;
         constexpr uint8_t jcc_condition_mask = 0xF;
@@ -787,29 +909,37 @@ namespace sogen
             const auto overflow = (eflags & eflags_overflow) != 0;
 
             bool holds{};
+
             switch (static_cast<jcc_condition>(condition >> 1))
             {
             case jcc_condition::overflow:
                 holds = overflow;
                 break;
+
             case jcc_condition::below:
                 holds = carry;
                 break;
+
             case jcc_condition::equal:
                 holds = zero;
                 break;
+
             case jcc_condition::below_or_equal:
                 holds = carry || zero;
                 break;
+
             case jcc_condition::sign:
                 holds = sign;
                 break;
+
             case jcc_condition::parity:
                 holds = parity;
                 break;
+
             case jcc_condition::less:
                 holds = sign != overflow;
                 break;
+
             case jcc_condition::less_or_equal:
                 holds = zero || sign != overflow;
                 break;
@@ -818,11 +948,16 @@ namespace sogen
             return (condition & jcc_negated) != 0 ? !holds : holds;
         }
 
-        stepped_instruction read_stepped_instruction(memory_manager& memory, const uint64_t address, const bool is_32bit)
+        stepped_instruction read_stepped_instruction(
+            memory_manager& memory,
+            const uint64_t address,
+            const bool is_32bit
+        )
         {
             stepped_instruction instruction{.address = address, .is_32bit = is_32bit};
-            while (instruction.length < instruction.bytes.size() &&
-                   memory.try_read_memory(address + instruction.length, &instruction.bytes[instruction.length], 1))
+
+            while (instruction.length < instruction.bytes.size()
+                   && memory.try_read_memory(address + instruction.length, &instruction.bytes[instruction.length], 1))
             {
                 ++instruction.length;
             }
@@ -844,7 +979,10 @@ namespace sogen
         size_t breakpoint_length(const memory_manager& memory, const uint64_t address, const bool is_32bit)
         {
             uint8_t value{};
-            for (size_t offset = 0; offset < max_instruction_length && memory.try_read_memory(address + offset, &value, 1); ++offset)
+
+            for (size_t offset = 0;
+                 offset < max_instruction_length && memory.try_read_memory(address + offset, &value, 1);
+                 ++offset)
             {
                 if (is_prefix(value, is_32bit))
                 {
@@ -857,8 +995,10 @@ namespace sogen
                 }
 
                 uint8_t vector{};
-                const auto is_int_3 =
-                    value == opcode_int && memory.try_read_memory(address + offset + 1, &vector, 1) && vector == breakpoint_vector;
+
+                const auto is_int_3 = value == opcode_int && memory.try_read_memory(address + offset + 1, &vector, 1)
+                    && vector == breakpoint_vector;
+
                 return is_int_3 ? offset + 2 : 0;
             }
 
@@ -867,13 +1007,20 @@ namespace sogen
     }
 
     // A Jcc or a LOOP leaves the flags as they were, and a LOOP has counted RCX down.
-    bool is_taken_branch(const std::span<const uint8_t> instruction, const uint32_t eflags, const uint64_t rcx, const bool is_32bit)
+    bool is_taken_branch(
+        const std::span<const uint8_t> instruction,
+        const uint32_t eflags,
+        const uint64_t rcx,
+        const bool is_32bit
+    )
     {
         size_t offset = 0;
         bool address_size_override = false;
+
         for (; offset < instruction.size(); ++offset)
         {
             const auto value = instruction[offset];
+
             if (!is_prefix(value, is_32bit))
             {
                 break;
@@ -906,25 +1053,32 @@ namespace sogen
         case opcode_retf:
         case opcode_iret:
             return true;
+
         case opcode_call_far:
         case opcode_jmp_far:
             return is_32bit;
+
         case opcode_loopne:
         case opcode_loope:
         case opcode_loop:
-            return counter() != 0 && (opcode == opcode_loop || (opcode == opcode_loope) == ((eflags & eflags_zero) != 0));
+            return counter() != 0
+                && (opcode == opcode_loop || (opcode == opcode_loope) == ((eflags & eflags_zero) != 0));
+
         case opcode_jrcxz:
             return counter() == 0;
+
         case opcode_group5: {
             const auto operation = next ? (*next >> 3) & 7 : 0;
             return operation >= group5_first_branch && operation <= group5_last_branch;
         }
+
         case two_byte_escape:
-            return next && *next >= escaped_opcode_jcc_near_first && *next <= escaped_opcode_jcc_near_last &&
-                   jcc_condition_holds(*next & jcc_condition_mask, eflags);
+            return next && *next >= escaped_opcode_jcc_near_first && *next <= escaped_opcode_jcc_near_last
+                && jcc_condition_holds(*next & jcc_condition_mask, eflags);
+
         default:
-            return opcode >= opcode_jcc_short_first && opcode <= opcode_jcc_short_last &&
-                   jcc_condition_holds(opcode & jcc_condition_mask, eflags);
+            return opcode >= opcode_jcc_short_first && opcode <= opcode_jcc_short_last
+                && jcc_condition_holds(opcode & jcc_condition_mask, eflags);
         }
     }
 
@@ -932,6 +1086,7 @@ namespace sogen
     bool continue_branch_step(windows_emulator& win_emu, vcpu_context& vcpu)
     {
         auto* cpu = dynamic_cast<x86_64_cpu*>(&vcpu.cpu);
+
         if (!cpu)
         {
             return false;
@@ -941,19 +1096,26 @@ namespace sogen
         const auto stepped = std::exchange(thread.next_branch_step, std::nullopt);
         const auto dr6 = cpu->reg(x86_register::dr6);
         const auto dr7 = cpu->reg(x86_register::dr7);
-        if (!stepped || (dr7 & dr7_branch_trace) == 0 || (dr6 & dr6_single_step) == 0 || hits_an_enabled_breakpoint(dr6, dr7))
+
+        if (!stepped || (dr7 & dr7_branch_trace) == 0 || (dr6 & dr6_single_step) == 0
+            || hits_an_enabled_breakpoint(dr6, dr7))
         {
             return false;
         }
 
-        if (is_taken_branch({stepped->bytes.data(), stepped->length}, cpu->reg<uint32_t>(x86_register::eflags), cpu->reg(x86_register::rcx),
-                            stepped->is_32bit))
+        if (is_taken_branch(
+                {stepped->bytes.data(), stepped->length},
+                cpu->reg<uint32_t>(x86_register::eflags),
+                cpu->reg(x86_register::rcx),
+                stepped->is_32bit
+            ))
         {
             return false;
         }
 
         // No debug exception, and so no DR6.BS: the processor sets it only for one it raises.
         cpu->reg(x86_register::dr6, dr6 & ~dr6_single_step);
+
         // With instruction precision the execution hook takes the next instruction before it runs.
         if (!win_emu.uses_instruction_precision())
         {
@@ -963,9 +1125,15 @@ namespace sogen
         return true;
     }
 
-    void remember_branch_step(windows_emulator& win_emu, emulator_thread& thread, x86_64_cpu& cpu, const uint64_t address)
+    void remember_branch_step(
+        windows_emulator& win_emu,
+        emulator_thread& thread,
+        x86_64_cpu& cpu,
+        const uint64_t address
+    )
     {
         thread.steps_on_branches = (cpu.reg(x86_register::dr7) & dr7_branch_trace) != 0;
+
         if (!thread.steps_on_branches || (cpu.reg<uint32_t>(x86_register::eflags) & cpu_context::eflags_trap) == 0)
         {
             thread.next_branch_step.reset();
@@ -980,10 +1148,11 @@ namespace sogen
     {
         auto* x64 = dynamic_cast<x86_64_cpu*>(&vcpu.cpu);
 
-        // KxDebugTrapOrFault reports a trap flag step under DR7.LE and DR7.GE as a branch trace, with the source and the
-        // target of the last branch KiSaveDebugRegisterState read.
+        // KxDebugTrapOrFault reports a trap flag step under DR7.LE and DR7.GE as a branch trace, with the source and
+        // the target of the last branch KiSaveDebugRegisterState read.
         std::vector<EmulatorTraits<Emu64>::ULONG_PTR> parameters{};
         constexpr auto branch_trace = dr7_last_branch | dr7_branch_trace;
+
         if (raised_by_trap_flag && x64 && (x64->reg(x86_register::dr7) & branch_trace) == branch_trace)
         {
             parameters = {unrecorded_branch, unrecorded_branch};

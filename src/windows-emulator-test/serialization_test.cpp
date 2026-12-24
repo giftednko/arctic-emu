@@ -5,10 +5,24 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtCreateTimer(const syscall_context& c, emulator_object<handle> timer_handle, ACCESS_MASK desired_access,
-                                  emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes, ULONG timer_type);
-    NTSTATUS handle_NtSetTimer(const syscall_context& c, handle timer_handle, emulator_object<LARGE_INTEGER> due_time, uint64_t apc_routine,
-                               uint64_t apc_context, BOOLEAN resume_timer, LONG period, emulator_object<BOOLEAN> previous_state);
+    NTSTATUS handle_NtCreateTimer(
+        const syscall_context& c,
+        emulator_object<handle> timer_handle,
+        ACCESS_MASK desired_access,
+        emulator_object<OBJECT_ATTRIBUTES<EmulatorTraits<Emu64>>> object_attributes,
+        ULONG timer_type
+    );
+
+    NTSTATUS handle_NtSetTimer(
+        const syscall_context& c,
+        handle timer_handle,
+        emulator_object<LARGE_INTEGER> due_time,
+        uint64_t apc_routine,
+        uint64_t apc_context,
+        BOOLEAN resume_timer,
+        LONG period,
+        emulator_object<BOOLEAN> previous_state
+    );
 }
 
 namespace sogen::test
@@ -135,7 +149,9 @@ namespace sogen::test
         utils::buffer_serializer serializer2{};
         new_emu.serialize(serializer2);
 
-        dump_and_expect_equal("DeserializedEmulatorBehavesLikeSource", serializer1.get_buffer(), serializer2.get_buffer());
+        dump_and_expect_equal(
+            "DeserializedEmulatorBehavesLikeSource", serializer1.get_buffer(), serializer2.get_buffer()
+        );
     }
 
     TEST(SerializationTest, EqualMemoryRegionsSerializeToTheSameBytes)
@@ -146,12 +162,14 @@ namespace sogen::test
 
             basic_memory_region<nt_memory_permission> region{};
             std::memcpy(&region, bytes.data(), sizeof(region));
+
             region.start = 0x10000;
             region.length = 0x2000;
             region.permissions = memory_permission::read;
 
             utils::buffer_serializer buffer{};
             buffer.write_span(std::span(&region, 1));
+
             return buffer.move_buffer();
         };
 
@@ -171,11 +189,16 @@ namespace sogen::test
         }
 
         auto receiver = create_sample_emulator();
+
         if (receiver.kernel_memory.supports_kernel_space())
         {
             GTEST_SKIP() << "The GDT has its fixed place in the kernel half, which no other allocation can take";
         }
-        ASSERT_TRUE(receiver.memory.allocate_memory(gdt_base, receiver.vcpu_count() * GDT_LIMIT, memory_permission::read_write));
+
+        ASSERT_TRUE(
+            receiver.memory.allocate_memory(gdt_base, receiver.vcpu_count() * GDT_LIMIT, memory_permission::read_write)
+        );
+
         receiver.setup_process_if_necessary();
         ASSERT_NE(gdt_base, receiver.process.gdt_base);
 
@@ -209,7 +232,9 @@ namespace sogen::test
             uint64_t timestamp_counter() override
             {
                 const auto value = this->counter;
+
                 this->advance(std::exchange(this->after_next_counter_read, {}));
+
                 return value;
             }
 
@@ -223,13 +248,18 @@ namespace sogen::test
             system_time_point system{std::chrono::seconds(1'700'000'000)};
             steady_time_point steady{std::chrono::hours(1)};
             uint64_t counter{1'000'000'000'000};
-            // Time that passes once the counter is read, the last of the guest's clocks a snapshot reads: a snapshot taken
-            // then takes this long.
+
+            // Time that passes once the counter is read, the last of the guest's clocks a snapshot reads: a snapshot
+            // taken then takes this long.
             std::chrono::nanoseconds after_next_counter_read{};
         };
 
         // The KUSD is a page refreshed from the clock, as with --native-timing.
-        windows_emulator create_clocked_emulator(manual_clock*& clock, const bool sample = true, const bool keep_guest_time = true)
+        windows_emulator create_clocked_emulator(
+            manual_clock*& clock,
+            const bool sample = true,
+            const bool keep_guest_time = true
+        )
         {
             emulator_settings settings{};
             settings.use_relative_time = false;
@@ -238,8 +268,10 @@ namespace sogen::test
 
             auto owned = std::make_unique<manual_clock>();
             clock = owned.get();
+
             emulator_interfaces interfaces{};
             interfaces.clock = std::move(owned);
+
             if (sample)
             {
                 return create_sample_emulator(settings, {}, {}, std::move(interfaces));
@@ -249,7 +281,11 @@ namespace sogen::test
         }
 
         // The host's clocks some time after the save.
-        void move_past_the_save(manual_clock& clock, const windows_emulator::guest_time& saved, const std::chrono::nanoseconds time)
+        void move_past_the_save(
+            manual_clock& clock,
+            const windows_emulator::guest_time& saved,
+            const std::chrono::nanoseconds time
+        )
         {
             clock.steady = saved.steady;
             clock.system = saved.system;
@@ -260,31 +296,46 @@ namespace sogen::test
         uint64_t interrupt_time(windows_emulator& emu)
         {
             emu.process.kusd.refresh();
-            return emu.memory.read_memory<uint64_t>(kusd_mmio::address() + offsetof(KUSER_SHARED_DATA64, InterruptTime));
+
+            return emu.memory.read_memory<uint64_t>(
+                kusd_mmio::address() + offsetof(KUSER_SHARED_DATA64, InterruptTime)
+            );
         }
 
         uint64_t hundred_nanoseconds(const utils::clock::steady_time_point time)
         {
-            return std::chrono::duration_cast<std::chrono::duration<uint64_t, std::ratio<1, 10'000'000>>>(time.time_since_epoch()).count();
+            return std::chrono::duration_cast<std::chrono::duration<uint64_t, std::ratio<1, 10'000'000>>>(
+                       time.time_since_epoch()
+            )
+                .count();
         }
 
-        // A notification timer due at `due`, in 100 ns units: an absolute system time when positive, an interval when not.
+        // A notification timer due at `due`, in 100 ns units: an absolute system time when positive, an interval when
+        // not.
         handle set_timer(windows_emulator& emu, const int64_t due)
         {
             const syscall_context c{.win_emu = emu, .emu = emu.vcpu(0).cpu, .vcpu = emu.vcpu(0), .proc = emu.process};
             const auto storage = emu.memory.allocate_memory(0x1000, memory_permission::read_write);
             const emulator_object<handle> timer{emu.memory, storage};
             const emulator_object<LARGE_INTEGER> due_time{emu.memory, storage + 0x10};
+
             due_time.write({.QuadPart = due});
             EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtCreateTimer(c, timer, 0, {emu.memory}, 0));
-            EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtSetTimer(c, timer.read(), due_time, 0, 0, FALSE, 0, {emu.memory}));
+
+            EXPECT_EQ(
+                STATUS_SUCCESS, syscalls::handle_NtSetTimer(c, timer.read(), due_time, 0, 0, FALSE, 0, {emu.memory})
+            );
+
             return timer.read();
         }
 
         int64_t windows_time(const utils::clock::system_time_point time)
         {
-            return std::chrono::duration_cast<std::chrono::duration<int64_t, std::ratio<1, 10'000'000>>>(time.time_since_epoch()).count() +
-                   WINDOWS_EPOCH_DIFFERENCE;
+            return std::chrono::duration_cast<std::chrono::duration<int64_t, std::ratio<1, 10'000'000>>>(
+                       time.time_since_epoch()
+                   )
+                       .count()
+                + WINDOWS_EPOCH_DIFFERENCE;
         }
 
         bool is_signaled(windows_emulator& emu, const handle timer)
@@ -295,16 +346,18 @@ namespace sogen::test
 
     // A load continues the guest's time from the save, not from the time that passed on the host until the load: its
     // interrupt time, which timeGetTime reads (19041 kernel32 ReadInterruptTick, KUSD 0x7FFE0008), and its timestamp
-    // counter go on from the save, as a Hyper-V partition's time stands still while it is in a saved state and a restored
-    // partition's TSC continues. Destiny 2's activity host timeout (20 s) runs on timeGetTime, so a jump removes the player
-    // from the world after a load.
+    // counter go on from the save, as a Hyper-V partition's time stands still while it is in a saved state and a
+    // restored partition's TSC continues. Destiny 2's activity host timeout (20 s) runs on timeGetTime, so a jump
+    // removes the player from the world after a load.
     TEST(SerializationTest, RestoreContinuesTheTimeOfTheSave)
     {
         utils::buffer_serializer serializer{};
         windows_emulator::guest_time saved{};
+
         {
             manual_clock* clock{};
             auto emu = create_clocked_emulator(clock);
+
             emu.setup_process_if_necessary();
             saved = emu.current_guest_time();
             emu.serialize(serializer);
@@ -312,7 +365,9 @@ namespace sogen::test
 
         manual_clock* clock{};
         auto restored = create_clocked_emulator(clock, false);
+
         move_past_the_save(*clock, saved, std::chrono::seconds(350));
+
         utils::buffer_deserializer deserializer{serializer};
         restored.deserialize(deserializer);
 
@@ -330,9 +385,11 @@ namespace sogen::test
     {
         utils::buffer_serializer serializer{};
         windows_emulator::guest_time saved{};
+
         {
             manual_clock* clock{};
             auto emu = create_clocked_emulator(clock, true, false);
+
             emu.setup_process_if_necessary();
             saved = emu.current_guest_time();
             emu.serialize(serializer);
@@ -340,7 +397,9 @@ namespace sogen::test
 
         manual_clock* clock{};
         auto restored = create_clocked_emulator(clock, false, false);
+
         move_past_the_save(*clock, saved, std::chrono::seconds(350));
+
         utils::buffer_deserializer deserializer{serializer};
         restored.deserialize(deserializer);
 
@@ -348,21 +407,26 @@ namespace sogen::test
         EXPECT_EQ(saved.timestamp_counter + 350'000'000'000, restored.clock().timestamp_counter());
     }
 
-    // A process that keeps running after a save does not see the time the snapshot took to write (37 s for Destiny 2 in a
-    // world, past its 20 s activity host timeout): its time goes on from when it was saved.
+    // A process that keeps running after a save does not see the time the snapshot took to write (37 s for Destiny 2 in
+    // a world, past its 20 s activity host timeout): its time goes on from when it was saved.
     TEST(SerializationTest, WritingASnapshotTakesNoTimeFromTheProcess)
     {
         manual_clock* clock{};
         auto emu = create_clocked_emulator(clock);
+
         emu.setup_process_if_necessary();
 
-        const auto file = std::filesystem::temp_directory_path() / ("sogen-snapshot-time-" + std::to_string(getpid()) + ".snap");
+        const auto file = std::filesystem::temp_directory_path()
+            / ("sogen-snapshot-time-" + std::to_string(getpid()) + ".snap");
+
         const auto before = emu.current_guest_time();
+
         // should_commit runs after the state is written, before the file is moved into place.
         snapshot::write_emulator_snapshot(emu, file, {}, [&] {
             clock->advance(std::chrono::seconds(37));
             return true;
         });
+
         std::filesystem::remove(file);
 
         EXPECT_EQ(before.steady, emu.clock().steady_now());
@@ -373,9 +437,11 @@ namespace sogen::test
     {
         manual_clock* clock{};
         auto emu = create_clocked_emulator(clock);
+
         emu.setup_process_if_necessary();
 
         const auto before = emu.current_guest_time();
+
         clock->after_next_counter_read = std::chrono::seconds(37);
         (void)snapshot::create_emulator_snapshot(emu, {});
 
@@ -388,10 +454,13 @@ namespace sogen::test
     {
         manual_clock* clock{};
         auto emu = create_clocked_emulator(clock);
+
         emu.setup_process_if_necessary();
+
         const auto relative = set_timer(emu, -2'000'000);
 
         const auto saved = emu.current_guest_time();
+
         emu.save_snapshot();
         clock->advance(std::chrono::seconds(1));
         emu.restore_snapshot();
@@ -401,17 +470,20 @@ namespace sogen::test
         EXPECT_FALSE(is_signaled(emu, relative));
     }
 
-    // A timer due at an absolute system time follows the system time, as on Windows when the system time changes: one due
-    // while the snapshot was on disk is signaled after the load, where a timer due after an interval still waits it out.
+    // A timer due at an absolute system time follows the system time, as on Windows when the system time changes: one
+    // due while the snapshot was on disk is signaled after the load, where a timer due after an interval still waits it
+    // out.
     TEST(SerializationTest, AbsoluteTimerDueWhileTheSnapshotWasOnDiskIsSignaledAfterTheLoad)
     {
         utils::buffer_serializer serializer{};
         windows_emulator::guest_time saved{};
         handle absolute{};
         handle relative{};
+
         {
             manual_clock* clock{};
             auto emu = create_clocked_emulator(clock);
+
             emu.setup_process_if_necessary();
             absolute = set_timer(emu, windows_time(clock->system) + 2'000'000);
             relative = set_timer(emu, -2'000'000);
@@ -421,12 +493,15 @@ namespace sogen::test
 
         manual_clock* clock{};
         auto restored = create_clocked_emulator(clock, false);
+
         move_past_the_save(*clock, saved, std::chrono::seconds(1));
+
         utils::buffer_deserializer deserializer{serializer};
         restored.deserialize(deserializer);
 
         EXPECT_TRUE(is_signaled(restored, absolute));
         EXPECT_FALSE(is_signaled(restored, relative));
+
         clock->advance(std::chrono::milliseconds(200));
         EXPECT_TRUE(is_signaled(restored, relative));
     }
@@ -438,9 +513,11 @@ namespace sogen::test
         windows_emulator::guest_time saved{};
         handle absolute{};
         handle relative{};
+
         {
             manual_clock* clock{};
             auto emu = create_clocked_emulator(clock);
+
             emu.setup_process_if_necessary();
             absolute = set_timer(emu, windows_time(clock->system) + 2'000'000);
             relative = set_timer(emu, -2'000'000);
@@ -450,14 +527,17 @@ namespace sogen::test
 
         manual_clock* clock{};
         auto restored = create_clocked_emulator(clock, false);
+
         move_past_the_save(*clock, saved, {});
         clock->system -= std::chrono::seconds(1);
+
         utils::buffer_deserializer deserializer{serializer};
         restored.deserialize(deserializer);
 
         clock->advance(std::chrono::milliseconds(200));
         EXPECT_TRUE(is_signaled(restored, relative));
         EXPECT_FALSE(is_signaled(restored, absolute));
+
         clock->advance(std::chrono::seconds(1));
         EXPECT_TRUE(is_signaled(restored, absolute));
     }

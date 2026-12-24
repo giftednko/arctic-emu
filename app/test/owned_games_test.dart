@@ -46,6 +46,7 @@ void main() {
       open: (_) {
         final session = next ?? store;
         next = null;
+
         return StoreConnection(
           signIn: session.signIn,
           catalog: session,
@@ -55,9 +56,11 @@ void main() {
         );
       },
     );
+
     final accounts = await StoreAccounts.open(File(p.join(directory.path, 'accounts.json')), [
       provider,
     ], random: Random(1));
+
     return (accounts, await OwnedGames.open(File(p.join(directory.path, 'owned_games.json')), accounts));
   }
 
@@ -72,6 +75,7 @@ void main() {
     final account = accounts.signedIn.single;
 
     final cached = owned.of(account).games!.single as EpicGame;
+
     expect(
       (cached.productId, cached.title, cached.imageUrl, cached.namespace, cached.catalogItemId),
       (game.productId, game.title, game.imageUrl, game.namespace, game.catalogItemId),

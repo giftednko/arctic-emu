@@ -38,13 +38,16 @@ def constant_name(name):
 
 def parse_syscalls(path):
     names = {}
+
     with open(path, encoding="utf-8") as master:
         for line in master:
             entry = ENTRY.match(line)
+
             if not entry:
                 continue
 
             function = FUNCTION_NAME.search(entry.group(2))
+
             if not function:
                 sys.exit(f"no function name in syscalls.master line: {line.strip()}")
 
@@ -72,15 +75,20 @@ def emit(names, xnu_version):
     out.append("")
     out.append("namespace sogen")
     out.append("{")
+
     for number in sorted(names):
         out.append(f"    constexpr uint64_t {constant_name(names[number])} = {number};")
+
     out.append("")
     out.append(f"    constexpr std::array<std::string_view, {table_size}> MACOS_UNIX_SYSCALL_NAMES{{")
+
     for number in range(table_size):
         out.append(f'        "{names.get(number, "")}", // {number}')
+
     out.append("    };")
     out.append("}")
     out.append("")
+
     return "\n".join(out)
 
 
@@ -92,11 +100,13 @@ def main():
     args = parser.parse_args()
 
     names = parse_syscalls(args.syscalls_master)
+
     if not names:
         sys.exit("no syscalls found in syscalls.master")
 
     constants = [constant_name(name) for name in names.values()]
     duplicates = sorted({constant for constant in constants if constants.count(constant) > 1})
+
     if duplicates:
         sys.exit(f"syscalls share a constant name: {', '.join(duplicates)}")
 

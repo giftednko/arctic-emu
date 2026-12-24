@@ -261,7 +261,8 @@ enum
     CAPABILITY_EPT = 0x48C,
 };
 
-// What the state of the guest the processor does not keep is made of. RESUMED says whether the guest was entered before.
+// What the state of the guest the processor does not keep is made of. RESUMED says whether the guest was entered
+// before.
 enum
 {
     STATE_RAX = 0,
@@ -291,7 +292,9 @@ typedef struct
     UINT64 state[STATE_WORDS];
 
     EFI_PHYSICAL_ADDRESS pages;
+
     UINT64(EFIAPI* run)(UINT64*);
+
     DESCRIPTOR_TABLE firmware_descriptors;
     DESCRIPTOR_TABLE firmware_interrupts;
 } VMX_HOST;
@@ -302,6 +305,7 @@ static inline UINT64 field(UINT64 encoding)
 {
     UINT64 value = 0;
     __vmx_vmread(encoding, &value);
+
     return value;
 }
 
@@ -316,14 +320,22 @@ static inline UINT32 controls(UINT32 wanted, UINT32 capability)
 // A guest that is the hypervisor's own world again, as the one for SVM is, in a control structure made new: the
 // structure is cleared, so the guest is entered with VMLAUNCH. The host the processor comes back to is this
 // program; where exactly, and on which stack, the entry says when it is made.
-static inline BOOLEAN prepare_vmx_guest(const VMX_HOST* host, const UINT8* code, UINT32 pin, UINT32 processor, UINT32 processor_2,
-                                        UINT32 exit_controls)
+static inline BOOLEAN prepare_vmx_guest(
+    const VMX_HOST* host,
+    const UINT8* code,
+    UINT32 pin,
+    UINT32 processor,
+    UINT32 processor_2,
+    UINT32 exit_controls
+)
 {
     DESCRIPTOR_TABLE table;
     UINT64 address = (UINT64)host->structure;
+
     __vmx_vmclear(&address);
     g_system->BootServices->SetMem(host->structure, 0x1000, 0);
     *(UINT32*)host->structure = host->revision;
+
     if (__vmx_vmclear(&address) != 0 || __vmx_vmptrld(&address) != 0)
     {
         return FALSE;
@@ -332,10 +344,12 @@ static inline BOOLEAN prepare_vmx_guest(const VMX_HOST* host, const UINT8* code,
     const BOOLEAN real = host->true_controls;
     __vmx_vmwrite(VMCS_PIN, controls(pin, real ? 0x48D : 0x481));
     __vmx_vmwrite(VMCS_PROCESSOR, controls(processor | (processor_2 != 0 ? 1U << 31 : 0), real ? 0x48E : 0x482));
+
     if (processor_2 != 0)
     {
         __vmx_vmwrite(VMCS_PROCESSOR_2, controls(processor_2, 0x48B));
     }
+
     __vmx_vmwrite(VMCS_EXIT_CONTROLS, controls(exit_controls | (1U << 9), real ? 0x48F : 0x483));
     __vmx_vmwrite(VMCS_ENTRY_CONTROLS, controls(1U << 9, real ? 0x490 : 0x484));
     __vmx_vmwrite(VMCS_LINK, ~0ULL);
@@ -346,27 +360,38 @@ static inline BOOLEAN prepare_vmx_guest(const VMX_HOST* host, const UINT8* code,
         const BOOLEAN is_code = i == 1;
         const BOOLEAN is_table = i == 6;
         const BOOLEAN is_task = i == 7;
-        const UINT16 selector = is_code ? host->code_segment : is_task ? host->task_segment : is_table ? 0 : host->data_segment;
+
+        const UINT16 selector = is_code ? host->code_segment
+            : is_task                   ? host->task_segment
+            : is_table                  ? 0
+                                        : host->data_segment;
+
         const UINT32 access = is_code ? 0xA09B : is_task ? 0x8B : is_table ? 0x10000 : 0xC093;
+
         __vmx_vmwrite(VMCS_GUEST_SELECTOR + i * 2, selector);
         __vmx_vmwrite(VMCS_GUEST_BASE + i * 2, is_task ? host->task_base : 0);
         __vmx_vmwrite(VMCS_GUEST_LIMIT + i * 2, is_task ? 0x67 : is_table ? 0 : 0xFFFFFFFF);
         __vmx_vmwrite(VMCS_GUEST_ACCESS + i * 2, access);
+
         if (i < 6)
         {
             __vmx_vmwrite(VMCS_HOST_SELECTOR + i * 2, is_code ? host->code_segment : host->data_segment);
         }
     }
+
     __vmx_vmwrite(VMCS_HOST_SELECTOR + 12, host->task_segment);
     __vmx_vmwrite(VMCS_HOST_TR_BASE, host->task_base);
     __vmx_vmwrite(VMCS_HOST_FS_BASE, __readmsr(0xC0000100));
     __vmx_vmwrite(VMCS_HOST_GS_BASE, __readmsr(0xC0000101));
 
     _sgdt(&table);
+
     __vmx_vmwrite(VMCS_GUEST_GDTR_BASE, table.Base);
     __vmx_vmwrite(VMCS_GUEST_GDTR_LIMIT, table.Limit);
     __vmx_vmwrite(VMCS_HOST_GDTR_BASE, table.Base);
+
     __sidt(&table);
+
     __vmx_vmwrite(VMCS_GUEST_IDTR_BASE, table.Base);
     __vmx_vmwrite(VMCS_GUEST_IDTR_LIMIT, table.Limit);
     __vmx_vmwrite(VMCS_HOST_IDTR_BASE, table.Base);
@@ -381,6 +406,7 @@ static inline BOOLEAN prepare_vmx_guest(const VMX_HOST* host, const UINT8* code,
     __vmx_vmwrite(VMCS_GUEST_RFLAGS, 2);
     __vmx_vmwrite(VMCS_GUEST_RIP, (UINT64)code);
     __vmx_vmwrite(VMCS_GUEST_RSP, (UINT64)host->stack);
+
     return TRUE;
 }
 
@@ -390,17 +416,21 @@ static inline BOOLEAN vmx_is_there(VOID)
 {
     int vendor[4] = {0, 0, 0, 0};
     int features[4] = {0, 0, 0, 0};
+
     __cpuid(vendor, 0);
     __cpuid(features, 1);
+
     // "GenuineIntel"
     if (vendor[1] != 0x756E6547 || vendor[3] != 0x49656E69 || vendor[2] != 0x6C65746E || (features[2] & 0x20) == 0)
     {
         return FALSE;
     }
+
     if ((__readmsr(0x3A) & 1) == 0)
     {
         __writemsr(0x3A, __readmsr(0x3A) | 5);
     }
+
     return (__readmsr(0x3A) & 5) == 5;
 }
 
@@ -410,8 +440,10 @@ static inline BOOLEAN vmx_is_there(VOID)
 static inline BOOLEAN start_vmx(VMX_HOST* host)
 {
     EFI_BOOT_SERVICES* boot = g_system->BootServices;
+
     // mov ax, cs; ret - mov ax, ss; ret - ltr cx; ret
     static const UINT8 segments[] = {0x66, 0x8C, 0xC8, 0xC3, 0x66, 0x8C, 0xD0, 0xC3, 0x0F, 0x00, 0xD9, 0xC3};
+
     // The entry into the guest. The processor comes back at "back" on the stack it is entered from, and that the entry
     // tells the control structure; where the entry is refused, the next instruction runs.
     // push rbx, rbp, rsi, rdi, r12, r13, r14, r15, rcx; mov eax, 0x6C14; vmwrite rax, rsp; lea rdx, [back];
@@ -419,45 +451,57 @@ static inline BOOLEAN start_vmx(VMX_HOST* host)
     // jnz resume; vmlaunch; jmp refused; resume: vmresume; refused: pop rcx; mov eax, 1; jmp out; back: the guest's
     // registers into the state; xor eax, eax; out: pop ...; ret
     static const UINT8 enter[] = {
-        0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x51, 0xB8, 0x14, 0x6C, 0x00, 0x00, 0x0F, 0x79, 0xC4,
-        0x48, 0x8D, 0x15, 0x5C, 0x00, 0x00, 0x00, 0xB8, 0x16, 0x6C, 0x00, 0x00, 0x0F, 0x79, 0xC2, 0x48, 0x8B, 0x41, 0x08, 0x48, 0x85,
-        0xC0, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x51, 0x18, 0x48, 0x8B, 0x59, 0x20, 0x48, 0x8B, 0x69, 0x28, 0x48, 0x8B, 0x71, 0x30, 0x48,
-        0x8B, 0x79, 0x38, 0x4C, 0x8B, 0x41, 0x40, 0x4C, 0x8B, 0x49, 0x48, 0x4C, 0x8B, 0x51, 0x50, 0x4C, 0x8B, 0x59, 0x58, 0x4C, 0x8B,
-        0x61, 0x60, 0x4C, 0x8B, 0x69, 0x68, 0x4C, 0x8B, 0x71, 0x70, 0x4C, 0x8B, 0x79, 0x78, 0x48, 0x8B, 0x49, 0x10, 0x75, 0x05, 0x0F,
-        0x01, 0xC2, 0xEB, 0x03, 0x0F, 0x01, 0xC3, 0x59, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xEB, 0x45, 0x51, 0x48, 0x8B, 0x4C, 0x24, 0x08,
-        0x48, 0x89, 0x01, 0x48, 0x89, 0x51, 0x18, 0x48, 0x89, 0x59, 0x20, 0x48, 0x89, 0x69, 0x28, 0x48, 0x89, 0x71, 0x30, 0x48, 0x89,
-        0x79, 0x38, 0x4C, 0x89, 0x41, 0x40, 0x4C, 0x89, 0x49, 0x48, 0x4C, 0x89, 0x51, 0x50, 0x4C, 0x89, 0x59, 0x58, 0x4C, 0x89, 0x61,
-        0x60, 0x4C, 0x89, 0x69, 0x68, 0x4C, 0x89, 0x71, 0x70, 0x4C, 0x89, 0x79, 0x78, 0x5A, 0x48, 0x89, 0x51, 0x10, 0x59, 0x33, 0xC0,
-        0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D, 0x5B, 0xC3};
+        0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x51, 0xB8, 0x14, 0x6C, 0x00,
+        0x00, 0x0F, 0x79, 0xC4, 0x48, 0x8D, 0x15, 0x5C, 0x00, 0x00, 0x00, 0xB8, 0x16, 0x6C, 0x00, 0x00, 0x0F,
+        0x79, 0xC2, 0x48, 0x8B, 0x41, 0x08, 0x48, 0x85, 0xC0, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x51, 0x18, 0x48,
+        0x8B, 0x59, 0x20, 0x48, 0x8B, 0x69, 0x28, 0x48, 0x8B, 0x71, 0x30, 0x48, 0x8B, 0x79, 0x38, 0x4C, 0x8B,
+        0x41, 0x40, 0x4C, 0x8B, 0x49, 0x48, 0x4C, 0x8B, 0x51, 0x50, 0x4C, 0x8B, 0x59, 0x58, 0x4C, 0x8B, 0x61,
+        0x60, 0x4C, 0x8B, 0x69, 0x68, 0x4C, 0x8B, 0x71, 0x70, 0x4C, 0x8B, 0x79, 0x78, 0x48, 0x8B, 0x49, 0x10,
+        0x75, 0x05, 0x0F, 0x01, 0xC2, 0xEB, 0x03, 0x0F, 0x01, 0xC3, 0x59, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xEB,
+        0x45, 0x51, 0x48, 0x8B, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x01, 0x48, 0x89, 0x51, 0x18, 0x48, 0x89, 0x59,
+        0x20, 0x48, 0x89, 0x69, 0x28, 0x48, 0x89, 0x71, 0x30, 0x48, 0x89, 0x79, 0x38, 0x4C, 0x89, 0x41, 0x40,
+        0x4C, 0x89, 0x49, 0x48, 0x4C, 0x89, 0x51, 0x50, 0x4C, 0x89, 0x59, 0x58, 0x4C, 0x89, 0x61, 0x60, 0x4C,
+        0x89, 0x69, 0x68, 0x4C, 0x89, 0x71, 0x70, 0x4C, 0x89, 0x79, 0x78, 0x5A, 0x48, 0x89, 0x51, 0x10, 0x59,
+        0x33, 0xC0, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D, 0x5B, 0xC3
+    };
 
-    if (!vmx_is_there() || boot->AllocatePages(AllocateAnyPages, EfiLoaderCode, VMX_HOST_PAGES, &host->pages) != EFI_SUCCESS)
+    if (!vmx_is_there()
+        || boot->AllocatePages(AllocateAnyPages, EfiLoaderCode, VMX_HOST_PAGES, &host->pages) != EFI_SUCCESS)
     {
         return FALSE;
     }
+
     UINT8* block = (UINT8*)host->pages;
     UINT8* code = block + 0x2000;
     UINT8* descriptors = block + 0x3000;
     UINT8* task = block + 0x4000;
+
     boot->SetMem(block, VMX_HOST_PAGES * 0x1000, 0);
     boot->CopyMem(code, (VOID*)segments, sizeof(segments));
     boot->CopyMem(code + 0x10, (VOID*)enter, sizeof(enter));
+
     host->run = (UINT64(EFIAPI*)(UINT64*))(code + 0x10);
     host->structure = (UINT64*)(block + 0x1000);
     host->guest = block + 0x7000;
     host->stack = block + 0x7000;
 
     DESCRIPTOR_TABLE table;
+
     _sgdt(&host->firmware_descriptors);
     __sidt(&host->firmware_interrupts);
+
     const UINT16 used = (UINT16)(host->firmware_descriptors.Limit + 1);
     boot->CopyMem(descriptors, (VOID*)host->firmware_descriptors.Base, used);
+
     const UINT64 task_base = (UINT64)task;
+
     descriptors[used] = 0x67;
     descriptors[used + 2] = (UINT8)task_base;
     descriptors[used + 3] = (UINT8)(task_base >> 8);
     descriptors[used + 4] = (UINT8)(task_base >> 16);
     descriptors[used + 5] = 0x89;
     descriptors[used + 7] = (UINT8)(task_base >> 24);
+
     *(UINT32*)(descriptors + used + 8) = (UINT32)(task_base >> 32);
     table.Limit = (UINT16)(used + 15);
     table.Base = (UINT64)descriptors;
@@ -470,18 +514,23 @@ static inline BOOLEAN start_vmx(VMX_HOST* host)
     host->data_segment = ((UINT16(EFIAPI*)(void))(code + 4))();
     host->task_segment = used;
     host->task_base = task_base;
+
     boot->SetMem(host->state, sizeof(host->state), 0);
 
     __writecr0(__readcr0() | 0x20);
     __writecr4(__readcr4() | 0x2000);
     *(UINT32*)block = host->revision;
+
     UINT64 region = (UINT64)block;
+
     if (__vmx_on(&region) != 0)
     {
         _lgdt(&host->firmware_descriptors);
         boot->FreePages(host->pages, VMX_HOST_PAGES);
+
         return FALSE;
     }
+
     return TRUE;
 }
 
@@ -495,11 +544,19 @@ static inline VOID stop_vmx(VMX_HOST* host)
 }
 
 // A control structure made new for a guest whose code this is.
-static inline BOOLEAN new_guest(VMX_HOST* host, const UINT8* code, UINTN size, UINT32 pin, UINT32 processor, UINT32 processor_2,
-                                UINT32 exit_controls)
+static inline BOOLEAN new_guest(
+    VMX_HOST* host,
+    const UINT8* code,
+    UINTN size,
+    UINT32 pin,
+    UINT32 processor,
+    UINT32 processor_2,
+    UINT32 exit_controls
+)
 {
     g_system->BootServices->CopyMem(host->guest, (VOID*)code, size);
     g_system->BootServices->SetMem(host->state, sizeof(host->state), 0);
+
     return prepare_vmx_guest(host, host->guest, pin, processor, processor_2, exit_controls);
 }
 
@@ -512,7 +569,9 @@ static inline UINT32 enter_guest(VMX_HOST* host)
     {
         return REFUSED;
     }
+
     host->state[STATE_RESUMED] = 1;
+
     return (UINT32)field(VMCS_EXIT_REASON);
 }
 
@@ -540,12 +599,14 @@ enum
 static inline VOID handle_with_calls(VMX_HOST* host, UINT8* table)
 {
     static const UINT8 calls[] = {0x0F, 0x01, 0xC1};
+
     for (UINTN i = 0; i < HANDLED_VECTORS; ++i)
     {
         UINT8* handler = host->guest + HANDLERS + i * HANDLER_SIZE;
         g_system->BootServices->CopyMem(handler, (VOID*)calls, sizeof(calls));
         set_gate(table, i, handler, host->code_segment);
     }
+
     __vmx_vmwrite(VMCS_GUEST_IDTR_BASE, (UINT64)table);
     __vmx_vmwrite(VMCS_GUEST_IDTR_LIMIT, HANDLED_VECTORS * 16 - 1);
 }

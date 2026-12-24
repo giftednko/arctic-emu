@@ -14,12 +14,15 @@
 #ifndef POLLHUP
 #define POLLHUP 0x0010
 #endif
+
 #ifndef POLLRDNORM
 #define POLLRDNORM 0x0040
 #endif
+
 #ifndef POLLRDBAND
 #define POLLRDBAND 0x0080
 #endif
+
 #ifndef POLLWRNORM
 #define POLLWRNORM 0x0100
 #endif
@@ -63,9 +66,11 @@ namespace sogen
             address get_queue_key(const address& a)
             {
                 auto key = a;
+
                 if (a.is_ipv4())
                 {
                     const auto ip = ntohl(a.get_in_addr().sin_addr.s_addr);
+
                     if (ip == INADDR_ANY || (ip >> 24) == 127)
                     {
                         key.set_ipv4(htonl(INADDR_LOOPBACK));
@@ -75,7 +80,9 @@ namespace sogen
                 else if (a.is_ipv6())
                 {
                     const auto& bytes = a.get_in6_addr().sin6_addr.s6_addr;
-                    if (std::ranges::all_of(std::span(bytes).first<15>(), [](const auto b) { return b == 0; }) && bytes[15] <= 1)
+
+                    if (std::ranges::all_of(std::span(bytes).first<15>(), [](const auto b) { return b == 0; })
+                        && bytes[15] <= 1)
                     {
                         in6_addr loopback{};
                         loopback.s6_addr[15] = 1;
@@ -94,11 +101,12 @@ namespace sogen
                     return ntohl(a.get_in_addr().sin_addr.s_addr) == INADDR_ANY;
                 }
 
-                return a.is_ipv6() && std::ranges::all_of(a.get_in6_addr().sin6_addr.s6_addr, [](const auto b) { return b == 0; });
+                return a.is_ipv6()
+                    && std::ranges::all_of(a.get_in6_addr().sin6_addr.s6_addr, [](const auto b) { return b == 0; });
             }
 
-            // Windows reports the address of the interface that a socket on the unspecified address uses as the local end
-            // of its connections and as the source of its datagrams; a socket that only sends datagrams keeps the
+            // Windows reports the address of the interface that a socket on the unspecified address uses as the local
+            // end of its connections and as the source of its datagrams; a socket that only sends datagrams keeps the
             // unspecified address itself. Loopback is the in-process host's only interface.
             address get_interface_address(const address& a)
             {
@@ -195,12 +203,18 @@ namespace sogen
                             auto it = this->factory->state->listen_queues.find(get_queue_key(this->a));
                             return it != this->factory->state->listen_queues.end() && !it->second.empty();
                         }
+
                         if (this->pipe && in_poll)
                         {
-                            auto& q = this->is_server_side ? this->pipe->client_to_server : this->pipe->server_to_client;
-                            bool peer_closed = this->is_server_side ? this->pipe->client_closed : this->pipe->server_closed;
+                            auto& q = this->is_server_side ? this->pipe->client_to_server
+                                                           : this->pipe->server_to_client;
+
+                            bool peer_closed = this->is_server_side ? this->pipe->client_closed
+                                                                    : this->pipe->server_closed;
+
                             return !q.empty() || peer_closed;
                         }
+
                         return true;
                     }
 
@@ -227,7 +241,9 @@ namespace sogen
                     bool bind(const address& addr) override
                     {
                         const auto assigned_port = this->a.get_port();
+
                         this->a = addr;
+
                         if (addr.get_port() == 0)
                         {
                             this->a.set_port(assigned_port);
@@ -242,19 +258,26 @@ namespace sogen
 
                         auto& queues = this->factory->state->listen_queues;
                         auto it = queues.find(get_queue_key(addr));
+
                         if (it == queues.end())
                         {
                             this->error = SERR(ECONNREFUSED);
                             this->connect_error = this->error;
+
                             return false;
                         }
 
                         this->a = get_interface_address(this->a);
                         this->pipe = std::make_shared<pipe_state>();
                         this->is_server_side = false;
-                        it->second.emplace_back(pending_connection{.client_addr = this->a, .server_addr = addr, .p = this->pipe});
+
+                        it->second.emplace_back(
+                            pending_connection{.client_addr = this->a, .server_addr = addr, .p = this->pipe}
+                        );
+
                         this->error = 0;
                         this->connect_error = 0;
+
                         return true;
                     }
 
@@ -263,6 +286,7 @@ namespace sogen
                         this->listening = true;
                         this->factory->state->listen_queues.try_emplace(get_queue_key(this->a));
                         this->error = 0;
+
                         return true;
                     }
 
@@ -270,6 +294,7 @@ namespace sogen
                     {
                         auto& queues = this->factory->state->listen_queues;
                         auto it = queues.find(get_queue_key(this->a));
+
                         if (it == queues.end() || it->second.empty())
                         {
                             this->error = SERR(EWOULDBLOCK);
@@ -277,6 +302,7 @@ namespace sogen
                         }
 
                         auto pending = std::move(it->second.front());
+
                         it->second.pop_front();
 
                         auto sock = std::make_unique<static_socket>(*this->factory);
@@ -287,6 +313,7 @@ namespace sogen
 
                         out_addr = pending.client_addr;
                         this->error = 0;
+
                         return sock;
                     }
 
@@ -297,17 +324,22 @@ namespace sogen
                             this->error = SERR(ENOTCONN);
                             return -1;
                         }
+
                         auto& q = this->is_server_side ? this->pipe->server_to_client : this->pipe->client_to_server;
                         q.insert(q.end(), data.begin(), data.end());
                         this->error = 0;
+
                         return static_cast<sent_size>(data.size());
                     }
 
                     sent_size sendto(const address& destination, std::span<const std::byte> data) override
                     {
                         this->error = 0;
+
                         this->factory->state->packets[get_queue_key(destination)].emplace(
-                            get_interface_address(this->a), shared_state::packet_data{data.begin(), data.end()});
+                            get_interface_address(this->a), shared_state::packet_data{data.begin(), data.end()}
+                        );
+
                         return static_cast<sent_size>(data.size());
                     }
 
@@ -318,8 +350,12 @@ namespace sogen
                             this->error = SERR(ENOTCONN);
                             return -1;
                         }
-                        const auto& q = this->is_server_side ? this->pipe->client_to_server : this->pipe->server_to_client;
-                        const bool peer_closed = this->is_server_side ? this->pipe->client_closed : this->pipe->server_closed;
+
+                        const auto& q = this->is_server_side ? this->pipe->client_to_server
+                                                             : this->pipe->server_to_client;
+
+                        const bool peer_closed = this->is_server_side ? this->pipe->client_closed
+                                                                      : this->pipe->server_closed;
 
                         if (q.empty())
                         {
@@ -330,6 +366,7 @@ namespace sogen
                         const size_t n = std::min(data.size(), q.size());
                         std::copy_n(q.begin(), n, data.begin());
                         this->error = 0;
+
                         return static_cast<sent_size>(n);
                     }
 
@@ -340,6 +377,7 @@ namespace sogen
                             this->error = SERR(ENOTCONN);
                             return -1;
                         }
+
                         auto& q = this->is_server_side ? this->pipe->client_to_server : this->pipe->server_to_client;
                         bool peer_closed = this->is_server_side ? this->pipe->client_closed : this->pipe->server_closed;
 
@@ -350,17 +388,22 @@ namespace sogen
                                 this->error = 0;
                                 return 0;
                             }
+
                             this->error = SERR(EWOULDBLOCK);
+
                             return -1;
                         }
 
                         const size_t n = std::min(data.size(), q.size());
+
                         for (size_t i = 0; i < n; ++i)
                         {
                             data[i] = q.front();
                             q.pop_front();
                         }
+
                         this->error = 0;
+
                         return static_cast<sent_size>(n);
                     }
 
@@ -377,16 +420,19 @@ namespace sogen
                         }
 
                         const auto p = std::move(q.front());
+
                         q.pop();
 
                         memcpy(data.data(), p.second.data(), std::min(data.size(), p.second.size()));
 
                         source = p.first;
+
                         return static_cast<sent_size>(p.second.size());
                     }
                 };
 
-                std::unique_ptr<i_socket> create_socket(const int af, const int /*type*/, const int /*protocol*/) override
+                std::unique_ptr<i_socket>
+                create_socket(const int af, const int /*type*/, const int /*protocol*/) override
                 {
                     return std::make_unique<static_socket>(*this, af);
                 }
@@ -400,15 +446,18 @@ namespace sogen
                 int poll_sockets(std::span<poll_entry> entries) override
                 {
                     int ready_count = 0;
+
                     for (auto& entry : entries)
                     {
                         entry.revents = 0;
+
                         if (!entry.s)
                         {
                             continue;
                         }
 
                         auto* s = dynamic_cast<static_socket*>(entry.s);
+
                         if (!s)
                         {
                             continue;
@@ -418,7 +467,8 @@ namespace sogen
                         constexpr auto read_mask = static_cast<int16_t>(POLLIN);
                         constexpr auto write_mask = static_cast<int16_t>(POLLOUT);
 #else
-                        // POLLIN and POLLOUT are bits of their own on POSIX; Winsock defines them as the normal-data masks.
+                        // POLLIN and POLLOUT are bits of their own on POSIX; Winsock defines them as the normal-data
+                        // masks.
                         constexpr auto read_mask = static_cast<int16_t>(POLLIN | POLLRDNORM | POLLRDBAND);
                         constexpr auto write_mask = static_cast<int16_t>(POLLOUT | POLLWRNORM);
 #endif
@@ -435,6 +485,7 @@ namespace sogen
                         else if (s->pipe)
                         {
                             auto& q = s->is_server_side ? s->pipe->client_to_server : s->pipe->server_to_client;
+
                             peer_closed = s->is_server_side ? s->pipe->client_closed : s->pipe->server_closed;
                             readable = !q.empty();
                         }
@@ -460,6 +511,7 @@ namespace sogen
                         }
 
                         entry.revents = revents;
+
                         if (revents != 0)
                         {
                             ++ready_count;

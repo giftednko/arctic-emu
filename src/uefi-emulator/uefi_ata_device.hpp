@@ -8,8 +8,8 @@
 
 namespace sogen
 {
-    // What the machine wants to hear of the use of a drive: the sectors of 512 bytes a command is for, that the host does not hand out
-    // the file they are read from, and a command the drive does not have.
+    // What the machine wants to hear of the use of a drive: the sectors of 512 bytes a command is for, that the host
+    // does not hand out the file they are read from, and a command the drive does not have.
     struct disk_notes
     {
         std::function<void(uint64_t first, uint64_t count, bool writes)> uses{};
@@ -17,8 +17,8 @@ namespace sogen
         std::function<void(uint8_t code)> lacks{};
     };
 
-    // What a disk and a CD drive have in common (ATA/ATAPI Command Set - 3): the speed of the link, the mode data is moved in, the
-    // power, and how a drive tells of itself.
+    // What a disk and a CD drive have in common (ATA/ATAPI Command Set - 3): the speed of the link, the mode data is
+    // moved in, the power, and how a drive tells of itself.
     class ata_device : public sata_drive
     {
       public:
@@ -54,12 +54,14 @@ namespace sogen
         void wake();
 
         static drive_answer failure(uint8_t error, uint64_t address = 0);
+
         // The answer to a question of which kind the drive is, by its signature.
         drive_answer kind_of_drive() const;
         static drive_answer answer_with(const identity_words& words);
 
         static void put_text(std::span<uint16_t> words, std::string_view text);
         void put_modes(identity_words& words) const;
+
         // The last byte makes all of them add up to zero.
         static void seal(std::span<std::byte> page);
         static void seal(identity_words& words);
@@ -77,6 +79,7 @@ namespace sogen
       private:
         link_settings link_{};
         uint8_t generation_{};
+
         // Nothing for a drive that sleeps.
         std::optional<uint8_t> power_;
 

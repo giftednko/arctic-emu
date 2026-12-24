@@ -24,6 +24,7 @@ function toBig(value: string | undefined | null): bigint | null {
   if (!value) {
     return null;
   }
+
   try {
     return BigInt(value);
   } catch {
@@ -35,6 +36,7 @@ interface BasicBlock {
   start: string; // hex address of first instruction
   insns: dbg.Instruction[];
   succ: string[]; // successor block start addresses (within window)
+
   // layout
   x: number;
   y: number;
@@ -48,19 +50,24 @@ function buildBlocks(insns: dbg.Instruction[]): Map<string, BasicBlock> {
   }
 
   const byAddr = new Map<string, dbg.Instruction>();
+
   for (const i of insns) {
     byAddr.set(i.address, i);
   }
 
   // Leaders: entry, branch targets, instructions after a branch/return.
   const leaders = new Set<string>([insns[0].address]);
+
   for (let k = 0; k < insns.length; k++) {
     const i = insns[k];
+
     if (i.isJump || i.isReturn) {
       const next = insns[k + 1];
+
       if (next) {
         leaders.add(next.address);
       }
+
       if (i.branch && byAddr.has(i.branch)) {
         leaders.add(i.branch);
       }
@@ -69,8 +76,10 @@ function buildBlocks(insns: dbg.Instruction[]): Map<string, BasicBlock> {
 
   const blocks = new Map<string, BasicBlock>();
   let current: BasicBlock | null = null;
+
   for (let k = 0; k < insns.length; k++) {
     const i = insns[k];
+
     if (leaders.has(i.address) || current === null) {
       current = {
         start: i.address,
@@ -81,12 +90,15 @@ function buildBlocks(insns: dbg.Instruction[]): Map<string, BasicBlock> {
         w: 0,
         h: 0,
       };
+
       blocks.set(i.address, current);
     }
+
     current.insns.push(i);
 
     const next = insns[k + 1];
     const isUncond = i.isJump && i.mnemonic === "jmp";
+
     if (i.isReturn) {
       current = null;
     } else if (i.isJump) {
@@ -95,9 +107,11 @@ function buildBlocks(insns: dbg.Instruction[]): Map<string, BasicBlock> {
       } else if (i.branch && byAddr.has(i.branch)) {
         current.succ.push(i.branch);
       }
+
       if (!isUncond && next) {
         current.succ.push(next.address); // conditional fallthrough
       }
+
       current = null;
     } else if (next && leaders.has(next.address)) {
       current.succ.push(next.address);
@@ -109,6 +123,7 @@ function buildBlocks(insns: dbg.Instruction[]): Map<string, BasicBlock> {
   for (const b of blocks.values()) {
     b.succ = [...new Set(b.succ)].filter((s) => blocks.has(s));
   }
+
   return blocks;
 }
 
@@ -116,6 +131,7 @@ function buildBlocks(insns: dbg.Instruction[]): Map<string, BasicBlock> {
 function layout(blocks: Map<string, BasicBlock>, entry: string) {
   const depth = new Map<string, number>();
   const queue: string[] = [];
+
   if (blocks.has(entry)) {
     depth.set(entry, 0);
     queue.push(entry);
@@ -123,6 +139,7 @@ function layout(blocks: Map<string, BasicBlock>, entry: string) {
   while (queue.length > 0) {
     const id = queue.shift()!;
     const d = depth.get(id)!;
+
     for (const s of blocks.get(id)!.succ) {
       if (!depth.has(s)) {
         depth.set(s, d + 1);
@@ -130,7 +147,9 @@ function layout(blocks: Map<string, BasicBlock>, entry: string) {
       }
     }
   }
+
   let orphanDepth = 0;
+
   for (const id of blocks.keys()) {
     if (!depth.has(id)) {
       depth.set(id, orphanDepth++);
@@ -138,10 +157,12 @@ function layout(blocks: Map<string, BasicBlock>, entry: string) {
   }
 
   const rows = new Map<number, string[]>();
+
   for (const [id, d] of depth) {
     if (!rows.has(d)) {
       rows.set(d, []);
     }
+
     rows.get(d)!.push(id);
   }
 
@@ -158,13 +179,16 @@ function layout(blocks: Map<string, BasicBlock>, entry: string) {
   // Resolve y per depth row using cumulative max heights.
   const sortedDepths = [...rows.keys()].sort((a, b) => a - b);
   let yCursor = 0;
+
   for (const d of sortedDepths) {
     let rowH = 0;
+
     for (const id of rows.get(d)!) {
       const b = blocks.get(id)!;
       b.y = yCursor;
       rowH = Math.max(rowH, b.h);
     }
+
     yCursor += rowH + V_GAP;
   }
 }
@@ -194,11 +218,13 @@ export function CfgView({
     if (!paused || entry === BigInt(0)) {
       return;
     }
+
     let cancelled = false;
     dbg.disassemble(emulator, entry, MAX_INSNS).then((insns) => {
       if (cancelled) {
         return;
       }
+
       const map = buildBlocks(insns);
       const entryAddr = insns.length > 0 ? insns[0].address : "";
       const ripAddr = rip.toString(16);
@@ -206,15 +232,19 @@ export function CfgView({
         const keepExisting = prev.some((b) =>
           b.insns.some((i) => toBig(i.address)?.toString(16) === ripAddr),
         );
+
         if (keepExisting) {
           return prev;
         }
 
         const next = new Map<string, BasicBlock>();
+
         for (const block of map.values()) {
           next.set(block.start, block);
         }
+
         layout(next, entryAddr);
+
         return [...next.values()];
       });
     });
@@ -226,9 +256,11 @@ export function CfgView({
   const ripKey = rip.toString(16);
   const byStart = React.useMemo(() => {
     const m = new Map<string, BasicBlock>();
+
     for (const b of blocks) {
       m.set(b.start, b);
     }
+
     return m;
   }, [blocks]);
 
@@ -255,6 +287,7 @@ export function CfgView({
         setView((v) => {
           const scale = Math.min(2.5, Math.max(0.2, v.scale * factor));
           const ratio = scale / v.scale;
+
           return {
             scale,
             x: mx - (mx - v.x) * ratio,
@@ -267,6 +300,7 @@ export function CfgView({
       }}
       onMouseMove={(e) => {
         const pan = panning.current;
+
         if (pan) {
           setView((v) => ({
             ...v,
@@ -287,13 +321,16 @@ export function CfgView({
           {blocks.flatMap((b) =>
             b.succ.map((s) => {
               const t = byStart.get(s);
+
               if (!t) {
                 return null;
               }
+
               const x1 = b.x + b.w / 2;
               const y1 = b.y + b.h;
               const x2 = t.x + t.w / 2;
               const y2 = t.y;
+
               return (
                 <path
                   key={`${b.start}-${s}`}
@@ -308,12 +345,14 @@ export function CfgView({
 
           {blocks.map((b) => {
             const active = containsRip(b);
+
             return (
               <g
                 key={b.start}
                 transform={`translate(${b.x},${b.y})`}
                 onClick={() => {
                   const a = toBig(b.start);
+
                   if (a !== null) {
                     onSelect(a);
                   }
@@ -334,6 +373,7 @@ export function CfgView({
                 {b.insns.map((i, idx) => {
                   const isCurrent = toBig(i.address)?.toString(16) === ripKey;
                   const lineY = NODE_PAD + (idx + 1) * LINE_HEIGHT - 3;
+
                   return (
                     <React.Fragment key={i.address}>
                       {isCurrent && (

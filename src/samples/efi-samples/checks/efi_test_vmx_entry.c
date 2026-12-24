@@ -54,10 +54,12 @@ static UINT32 try_case(VMX_HOST* host, const CASE* one)
 {
     new_guest(host, g_calls, sizeof(g_calls), one->pin, one->processor, one->processor_2, one->exit_controls);
     fill_what_controls_need(one);
+
     if ((one->clear | one->set) != 0)
     {
         __vmx_vmwrite(one->field, (field(one->field) & ~one->clear) | one->set);
     }
+
     return enter_guest(host);
 }
 
@@ -72,6 +74,7 @@ typedef enum
 static BOOLEAN comes_to(VMX_HOST* host, const CASE* one, OUTCOME outcome)
 {
     const UINT32 reason = try_case(host, one);
+
     switch (outcome)
     {
     case ENTERS:
@@ -86,6 +89,7 @@ static BOOLEAN comes_to(VMX_HOST* host, const CASE* one, OUTCOME outcome)
 static BOOLEAN all_come_to(VMX_HOST* host, const CASE* cases, UINTN count, OUTCOME outcome)
 {
     BOOLEAN all = TRUE;
+
     for (UINTN i = 0; i < count; ++i)
     {
         if (!comes_to(host, &cases[i], outcome))
@@ -100,6 +104,7 @@ static BOOLEAN all_come_to(VMX_HOST* host, const CASE* cases, UINTN count, OUTCO
             all = FALSE;
         }
     }
+
     return all;
 }
 
@@ -132,9 +137,26 @@ static VOID check_controls(VMX_HOST* host)
         {0, 0, SECONDARY_APIC_ACCESSES, 0, 0, VMCS_APIC_ACCESS, 0, 4},
         // Posted interrupts without the acknowledge, with a vector of more than a byte, and at an odd place.
         {PIN_INTERRUPTS | (1U << 7), PROCESSOR_TPR_SHADOW, SECONDARY_VIRTUAL_INTERRUPTS, 0, 0, 0, 0, 0},
-        {PIN_INTERRUPTS | (1U << 7), PROCESSOR_TPR_SHADOW, SECONDARY_VIRTUAL_INTERRUPTS, EXIT_ACKNOWLEDGE, 0, VMCS_POSTED_VECTOR, 0, 0x100},
-        {PIN_INTERRUPTS | (1U << 7), PROCESSOR_TPR_SHADOW, SECONDARY_VIRTUAL_INTERRUPTS, EXIT_ACKNOWLEDGE, 0, VMCS_POSTED_DESCRIPTOR, 0,
-         0x20},
+        {
+            PIN_INTERRUPTS | (1U << 7),
+            PROCESSOR_TPR_SHADOW,
+            SECONDARY_VIRTUAL_INTERRUPTS,
+            EXIT_ACKNOWLEDGE,
+            0,
+            VMCS_POSTED_VECTOR,
+            0,
+            0x100,
+        },
+        {
+            PIN_INTERRUPTS | (1U << 7),
+            PROCESSOR_TPR_SHADOW,
+            SECONDARY_VIRTUAL_INTERRUPTS,
+            EXIT_ACKNOWLEDGE,
+            0,
+            VMCS_POSTED_DESCRIPTOR,
+            0,
+            0x20,
+        },
         // Virtual NMIs without the NMIs, and their window without them.
         {PIN_VIRTUAL_NMIS, 0, 0, 0, 0, 0, 0, 0},
         {PIN_NMIS, PROCESSOR_NMI_WINDOW, 0, 0, 0, 0, 0, 0},
@@ -155,9 +177,12 @@ static VOID check_controls(VMX_HOST* host)
         {0, 0, SECONDARY_SHADOW, 0, 0, VMCS_VMWRITE_BITMAP, 0, 1},
         {0, 0, SECONDARY_EPT_EXCEPTION, 0, 0, VMCS_VE_INFORMATION, 0, 0x40},
     };
-    check(all_come_to(host, execution, COUNT(execution), REFUSED_FOR_CONTROLS),
-          L"a guest is not entered with execution controls the processor does not have, that need each other, or whose addresses are "
-          L"none: error 7");
+
+    check(
+        all_come_to(host, execution, COUNT(execution), REFUSED_FOR_CONTROLS),
+        L"a guest is not entered with execution controls the processor does not have, that need each other, or whose "
+        L"addresses are none: error 7"
+    );
 
     static const CASE transitions[] = {
         {0, 0, 0, 0, 0, VMCS_EXIT_CONTROLS, 1, 0},
@@ -169,17 +194,25 @@ static VOID check_controls(VMX_HOST* host)
         // The timer kept that does not run.
         {0, 0, 0, EXIT_SAVE_TIMER, 0, 0, 0, 0},
     };
-    check(all_come_to(host, transitions, COUNT(transitions), REFUSED_FOR_CONTROLS),
-          L"nor with controls for the exit and the entry it does not have");
 
-    static const UINT32 areas[3][2] = {{VMCS_EXIT_MSR_STORE, VMCS_EXIT_MSR_STORE_COUNT},
-                                       {VMCS_EXIT_MSR_LOAD, VMCS_EXIT_MSR_LOAD_COUNT},
-                                       {VMCS_ENTRY_MSR_LOAD, VMCS_ENTRY_MSR_LOAD_COUNT}};
+    check(
+        all_come_to(host, transitions, COUNT(transitions), REFUSED_FOR_CONTROLS),
+        L"nor with controls for the exit and the entry it does not have"
+    );
+
+    static const UINT32 areas[3][2] = {
+        {VMCS_EXIT_MSR_STORE, VMCS_EXIT_MSR_STORE_COUNT},
+        {VMCS_EXIT_MSR_LOAD, VMCS_EXIT_MSR_LOAD_COUNT},
+        {VMCS_ENTRY_MSR_LOAD, VMCS_ENTRY_MSR_LOAD_COUNT},
+    };
+
     BOOLEAN areas_kept = TRUE;
+
     for (UINTN i = 0; i < 3; ++i)
     {
         static const UINT64 places[] = {8, BEYOND_WIDTH, (1ULL << 40) - 16};
         const CASE plain = {0};
+
         for (UINTN j = 0; j < COUNT(places); ++j)
         {
             new_guest(host, g_calls, sizeof(g_calls), 0, 0, 0, 0);
@@ -188,15 +221,23 @@ static VOID check_controls(VMX_HOST* host)
             new_guest(host, g_calls, sizeof(g_calls), 0, 0, 0, 0);
             __vmx_vmwrite(areas[i][0], places[j]);
             __vmx_vmwrite(areas[i][1], 2);
-            areas_kept = areas_kept && enter_guest(host) == REFUSED && field(VMCS_INSTRUCTION_ERROR) == REFUSED_FOR_CONTROLS;
+
+            areas_kept = areas_kept && enter_guest(host) == REFUSED
+                && field(VMCS_INSTRUCTION_ERROR) == REFUSED_FOR_CONTROLS;
         }
+
         areas_kept = areas_kept && try_case(host, &plain) == REASON_VMCALL;
     }
-    check(areas_kept, L"an area of registers to load or store has to be 16 bytes aligned and within the machine's addresses to its last "
-                      L"byte, once it has an entry");
+
+    check(
+        areas_kept,
+        L"an area of registers to load or store has to be 16 bytes aligned and within the machine's addresses to its "
+        L"last byte, once it has an entry"
+    );
 
     static const CASE events[] = {
-        // A kind that is none, an NMI of another vector, an exception that is none, another event than the one there is.
+        // A kind that is none, an NMI of another vector, an exception that is none, another event than the one there
+        // is.
         {0, 0, 0, 0, 0, VMCS_ENTRY_INTERRUPTION, 0, VALID | (1 << 8) | 0x20},
         {0, 0, 0, 0, 0, VMCS_ENTRY_INTERRUPTION, 0, VALID | (2 << 8) | 3},
         {0, 0, 0, 0, 0, VMCS_ENTRY_INTERRUPTION, 0, VALID | (3 << 8) | 32},
@@ -207,7 +248,9 @@ static VOID check_controls(VMX_HOST* host)
         {0, 0, 0, 0, 0, VMCS_ENTRY_INTERRUPTION, 0, VALID | (3 << 8) | 13},
         {0, 0, 0, 0, 0, VMCS_ENTRY_INTERRUPTION, 0, VALID | (1 << 12) | (3 << 8) | 6},
     };
+
     BOOLEAN refused = all_come_to(host, events, COUNT(events), REFUSED_FOR_CONTROLS);
+
     new_guest(host, g_calls, sizeof(g_calls), 0, 0, 0, 0);
     __vmx_vmwrite(VMCS_ENTRY_INTERRUPTION, VALID | 0x800 | (3 << 8) | 13);
     __vmx_vmwrite(VMCS_ENTRY_ERROR_CODE, 0x8000);
@@ -216,9 +259,12 @@ static VOID check_controls(VMX_HOST* host)
     __vmx_vmwrite(VMCS_ENTRY_INTERRUPTION, VALID | (4 << 8) | 0x40);
     __vmx_vmwrite(VMCS_ENTRY_INSTRUCTION_LENGTH, 16);
     refused = refused && enter_guest(host) == REFUSED && field(VMCS_INSTRUCTION_ERROR) == REFUSED_FOR_CONTROLS;
-    check(refused,
-          L"an event for the guest has to be one there is, with an error code exactly where it has one, and of an instruction that "
-          L"can be so long");
+
+    check(
+        refused,
+        L"an event for the guest has to be one there is, with an error code exactly where it has one, and of an "
+        L"instruction that can be so long"
+    );
 }
 
 static VOID check_host(VMX_HOST* host)
@@ -249,8 +295,11 @@ static VOID check_host(VMX_HOST* host)
         {0, 0, 0, EXIT_LOAD_EFER, 0, VMCS_HOST_EFER, 0x100, 0},
         {0, 0, 0, 0, 0, VMCS_EXIT_CONTROLS, EXIT_LONG_MODE, 0},
     };
-    check(all_come_to(host, cases, COUNT(cases), REFUSED_FOR_HOST),
-          L"a guest is not entered from a host the processor could not come back to: error 8");
+
+    check(
+        all_come_to(host, cases, COUNT(cases), REFUSED_FOR_HOST),
+        L"a guest is not entered from a host the processor could not come back to: error 8"
+    );
 }
 
 static VOID check_guest(VMX_HOST* host)
@@ -279,15 +328,20 @@ static VOID check_guest(VMX_HOST* host)
         {0, 0, 0, 0, 0, VMCS_GUEST_IDTR_LIMIT, 0, 0x10000},
         {0, 0, 0, 0, 0, VMCS_GUEST_RIP, EVERY_BIT, 1ULL << 48},
         {0, 0, 0, 0, 0, VMCS_GUEST_RIP, EVERY_BIT, 0x7FFF800000000000ULL},
-        // Flags that have to be clear or set, a virtual-8086 task in long mode, and an interrupt for a guest that takes none.
+        // Flags that have to be clear or set, a virtual-8086 task in long mode, and an interrupt for a guest that takes
+        // none.
         {0, 0, 0, 0, 0, VMCS_GUEST_RFLAGS, 2, 0},
         {0, 0, 0, 0, 0, VMCS_GUEST_RFLAGS, 0, 1 << 3},
         {0, 0, 0, 0, 0, VMCS_GUEST_RFLAGS, 0, 1ULL << 22},
         {0, 0, 0, 0, 0, VMCS_GUEST_RFLAGS, 0, 1 << 17},
         {0, 0, 0, 0, 0, VMCS_ENTRY_INTERRUPTION, 0, VALID | 0x40},
     };
-    check(all_come_to(host, registers, COUNT(registers), FAILS_FOR_GUEST),
-          L"a guest whose registers the processor cannot have is left before it has run, with reason 33 and the bit for that");
+
+    check(
+        all_come_to(host, registers, COUNT(registers), FAILS_FOR_GUEST),
+        L"a guest whose registers the processor cannot have is left before it has run, with reason 33 and the bit for "
+        L"that"
+    );
 
     // ES, CS, SS, DS, FS, GS, LDTR and TR are two apart in each run of fields.
     enum
@@ -330,8 +384,11 @@ static VOID check_guest(VMX_HOST* host)
         {0, 0, 0, 0, 0, VMCS_GUEST_ACCESS + TR, 0, 0x10000},
         {0, 0, 0, 0, 0, VMCS_GUEST_ACCESS + LDTR, EVERY_BIT, 0x83},
     };
-    check(all_come_to(host, segments, COUNT(segments), FAILS_FOR_GUEST),
-          L"and so is one whose segments are none, or none of its mode and ring");
+
+    check(
+        all_come_to(host, segments, COUNT(segments), FAILS_FOR_GUEST),
+        L"and so is one whose segments are none, or none of its mode and ring"
+    );
 
     static const CASE waiting[] = {
         {0, 0, 0, 0, 0, VMCS_GUEST_ACTIVITY, 0, 4},
@@ -341,6 +398,7 @@ static VOID check_guest(VMX_HOST* host)
         {0, 0, 0, 0, 0, VMCS_GUEST_PENDING_DEBUG, 0, 1 << 4},
         {0, 0, 0, 0, 0, VMCS_GUEST_PENDING_DEBUG, 0, 1 << 16},
     };
+
     // Two fields at once: what waits against what holds back, by the field's encoding and its value.
     static const UINT64 pairs[][6] = {
         // Both shadows at once; a halted guest behind STI or MOV SS.
@@ -357,42 +415,59 @@ static VOID check_guest(VMX_HOST* host)
         {VMCS_GUEST_RFLAGS, 0x102, VMCS_GUEST_INTERRUPTIBILITY, 2, 0, 0},
         {VMCS_GUEST_PENDING_DEBUG, 1 << 14, VMCS_GUEST_INTERRUPTIBILITY, 2, 0, 0},
     };
+
     BOOLEAN all = all_come_to(host, waiting, COUNT(waiting), FAILS_FOR_GUEST);
+
     for (UINTN i = 0; i < COUNT(pairs); ++i)
     {
         new_guest(host, g_calls, sizeof(g_calls), 0, 0, 0, 0);
+
         for (UINTN j = 0; j < 6 && pairs[i][j] != 0; j += 2)
         {
             __vmx_vmwrite(pairs[i][j], pairs[i][j + 1]);
         }
+
         all = all && enter_guest(host) == (ENTRY_FAILED | REASON_GUEST_STATE) && field(VMCS_EXIT_QUALIFICATION) == 0;
     }
-    check(all, L"and one that waits in a way there is not, or is to be handed an event that what it waits for holds back");
+
+    check(
+        all, L"and one that waits in a way there is not, or is to be handed an event that what it waits for holds back"
+    );
 
     // A virtual NMI for a guest that still handles the last; without virtual NMIs the same is no contradiction.
     new_guest(host, g_calls, sizeof(g_calls), PIN_NMIS | PIN_VIRTUAL_NMIS, 0, 0, 0);
     __vmx_vmwrite(VMCS_GUEST_INTERRUPTIBILITY, 8);
     __vmx_vmwrite(VMCS_ENTRY_INTERRUPTION, VALID | (2 << 8) | 2);
-    check(enter_guest(host) == (ENTRY_FAILED | REASON_GUEST_STATE),
-          L"a virtual NMI is not handed to a guest that still handles the last one");
+
+    check(
+        enter_guest(host) == (ENTRY_FAILED | REASON_GUEST_STATE),
+        L"a virtual NMI is not handed to a guest that still handles the last one"
+    );
 }
 
-// The end of the lower half and the last byte below the upper one: a guest can come there by running on, or its hypervisor
-// can take it there over an instruction, and it is the guest's to fault for it.
+// The end of the lower half and the last byte below the upper one: a guest can come there by running on, or its
+// hypervisor can take it there over an instruction, and it is the guest's to fault for it.
 static VOID check_place_that_is_none(VMX_HOST* host)
 {
     static const UINT64 places[] = {0x0000800000000000ULL, 0xFFFF7FFFFFFFFFFFULL};
     BOOLEAN right = TRUE;
+
     for (UINTN i = 0; i < COUNT(places); ++i)
     {
         new_guest(host, g_calls, sizeof(g_calls), 0, 0, 0, 0);
         __vmx_vmwrite(VMCS_EXCEPTIONS, 0xFFFFFFFF);
         __vmx_vmwrite(VMCS_GUEST_RIP, places[i]);
-        right = right && enter_guest(host) == REASON_EXCEPTION && field(VMCS_EXIT_INTERRUPTION) == (VALID | 0x800 | (3 << 8) | 13) &&
-                field(VMCS_EXIT_INTERRUPTION_ERROR) == 0 && field(VMCS_GUEST_RIP) == places[i];
+
+        right = right && enter_guest(host) == REASON_EXCEPTION
+            && field(VMCS_EXIT_INTERRUPTION) == (VALID | 0x800 | (3 << 8) | 13)
+            && field(VMCS_EXIT_INTERRUPTION_ERROR) == 0 && field(VMCS_GUEST_RIP) == places[i];
     }
-    check(right, L"a guest whose RIP has the same bits from 48 on is entered, also where that is no canonical address, and has the "
-                 L"general protection fault for it itself");
+
+    check(
+        right,
+        L"a guest whose RIP has the same bits from 48 on is entered, also where that is no canonical address, and has "
+        L"the general protection fault for it itself"
+    );
 }
 
 static VOID check_link(VMX_HOST* host)
@@ -401,7 +476,9 @@ static VOID check_link(VMX_HOST* host)
     UINT8* other = (UINT8*)g_page + 0x2000;
     const UINT64 links[4] = {(UINT64)other | 0x10, BEYOND_WIDTH, (UINT64)other, (UINT64)host->structure};
     BOOLEAN each = TRUE;
+
     *(UINT32*)other = host->revision ^ 0x40;
+
     for (UINTN i = 0; i < 4; ++i)
     {
         new_guest(host, g_calls, sizeof(g_calls), 0, 0, 0, 0);
@@ -410,18 +487,22 @@ static VOID check_link(VMX_HOST* host)
         qualifications[i] = field(VMCS_EXIT_QUALIFICATION);
         each = each && qualifications[i] == 4;
     }
+
     *(UINT32*)other = host->revision;
     new_guest(host, g_calls, sizeof(g_calls), 0, 0, 0, 0);
     __vmx_vmwrite(VMCS_LINK, (UINT64)other);
-    check(each && enter_guest(host) == REASON_VMCALL,
-          L"the link of a structure is to nothing or to another structure: one to an address that is none, to memory without the "
-          L"processor's revision or to the structure itself fails with the qualification for it");
+
+    check(
+        each && enter_guest(host) == REASON_VMCALL,
+        L"the link of a structure is to nothing or to another structure: one to an address that is none, to memory "
+        L"without the processor's revision or to the structure itself fails with the qualification for it"
+    );
 }
 
 static VOID check_failed_entry(VMX_HOST* host)
 {
-    // The registers the host has listed: the entry that cannot be loaded is told by its number, and what was wrong with it
-    // is what WRMSR would fault for, or a register that is never loaded this way.
+    // The registers the host has listed: the entry that cannot be loaded is told by its number, and what was wrong with
+    // it is what WRMSR would fault for, or a register that is never loaded this way.
     static const UINT64 entries[][2] = {
         {0xC0000100, 0},             // the base of FS, which the control structure has
         {0xC0000101, 0},             // and that of GS
@@ -431,38 +512,51 @@ static VOID check_failed_entry(VMX_HOST* host)
         {0xC0000082, NOT_CANONICAL}, // a place for SYSCALL that is none
         {CAPABILITY_BASIC, 0},       // a register that can only be read
     };
+
     UINT64* area = (UINT64*)(g_page + 0x3000);
     BOOLEAN each = TRUE;
+
     for (UINTN i = 0; i < COUNT(entries); ++i)
     {
         area[0] = 0xC0000103;
         area[1] = 0x77;
         area[2] = entries[i][0];
         area[3] = entries[i][1];
+
         new_guest(host, g_calls, sizeof(g_calls), 0, 0, 0, 0);
         __vmx_vmwrite(VMCS_ENTRY_MSR_LOAD, (UINT64)area);
         __vmx_vmwrite(VMCS_ENTRY_MSR_LOAD_COUNT, 2);
         each = each && enter_guest(host) == (ENTRY_FAILED | REASON_MSR_LOADING) && field(VMCS_EXIT_QUALIFICATION) == 2;
     }
-    check(each && __readmsr(0xC0000103) == 0x77,
-          L"a register of the host's list that cannot be loaded fails the entry with reason 34 and its number, behind those that were "
-          L"loaded");
+
+    check(
+        each && __readmsr(0xC0000103) == 0x77,
+        L"a register of the host's list that cannot be loaded fails the entry with reason 34 and its number, behind "
+        L"those that were loaded"
+    );
+
     __writemsr(0xC0000103, 0);
 
     // The structure stays as it was, the event to be handed in as well, and it is still one to launch.
     new_guest(host, g_calls, sizeof(g_calls), 0, 0, 0, 0);
+
     __vmx_vmwrite(VMCS_EXIT_INSTRUCTION_LENGTH, 0x55);
     __vmx_vmwrite(VMCS_ENTRY_INTERRUPTION, VALID | (3 << 8) | 6);
     __vmx_vmwrite(VMCS_GUEST_RFLAGS, 0);
-    const BOOLEAN failed = enter_guest(host) == (ENTRY_FAILED | REASON_GUEST_STATE) &&
-                           field(VMCS_ENTRY_INTERRUPTION) == (VALID | (3 << 8) | 6) && field(VMCS_GUEST_RIP) == (UINT64)host->guest &&
-                           field(VMCS_EXIT_INSTRUCTION_LENGTH) == 0x55;
+
+    const BOOLEAN failed = enter_guest(host) == (ENTRY_FAILED | REASON_GUEST_STATE)
+        && field(VMCS_ENTRY_INTERRUPTION) == (VALID | (3 << 8) | 6) && field(VMCS_GUEST_RIP) == (UINT64)host->guest
+        && field(VMCS_EXIT_INSTRUCTION_LENGTH) == 0x55;
+
     __vmx_vmwrite(VMCS_GUEST_RFLAGS, 2);
     __vmx_vmwrite(VMCS_ENTRY_INTERRUPTION, 0);
     host->state[1] = 0;
-    check(failed && enter_guest(host) == REASON_VMCALL,
-          L"an entry that failed for the guest's state leaves the structure as it was, the event to be handed in as well, and the next "
-          L"one is a VMLAUNCH still");
+
+    check(
+        failed && enter_guest(host) == REASON_VMCALL,
+        L"an entry that failed for the guest's state leaves the structure as it was, the event to be handed in as "
+        L"well, and the next one is a VMLAUNCH still"
+    );
 }
 
 static VOID check_launch_state(VMX_HOST* host)
@@ -470,36 +564,51 @@ static VOID check_launch_state(VMX_HOST* host)
     // mov eax, ss; mov ss, ax; vmlaunch; pushfq; pop rax; ret
     static const UINT8 behind_mov_ss[] = {0x8C, 0xD0, 0x8E, 0xD0, 0x0F, 0x01, 0xC2, 0x9C, 0x58, 0xC3};
     UINT8* code = (UINT8*)g_page + 0x4000;
+
     g_system->BootServices->CopyMem(code, (VOID*)behind_mov_ss, sizeof(behind_mov_ss));
 
     new_guest(host, g_calls, sizeof(g_calls), 0, 0, 0, 0);
     host->state[1] = 1;
+
     const BOOLEAN not_launched = enter_guest(host) == REFUSED && field(VMCS_INSTRUCTION_ERROR) == 5;
+
     host->state[1] = 0;
+
     const BOOLEAN launched = enter_guest(host) == REASON_VMCALL;
+
     host->state[1] = 0;
+
     const BOOLEAN twice = enter_guest(host) == REFUSED && field(VMCS_INSTRUCTION_ERROR) == 4;
+
     // The structure is launched, and what MOV SS holds back is looked at first.
     const UINT64 flags = ((UINT64(EFIAPI*)(void))code)();
     const BOOLEAN behind = (flags & 0x8D5) == 0x40 && field(VMCS_INSTRUCTION_ERROR) == 26;
     UINT64 structure = (UINT64)host->structure;
+
     __vmx_vmclear(&structure);
+
     const BOOLEAN nothing_current = __vmx_vmlaunch() == 2;
-    check(not_launched && launched && twice && nothing_current && behind,
-          L"VMRESUME wants a structure that was launched and VMLAUNCH one that was not, neither is done behind a MOV to SS, and without a "
-          L"current structure there is no error number to leave");
+
+    check(
+        not_launched && launched && twice && nothing_current && behind,
+        L"VMRESUME wants a structure that was launched and VMLAUNCH one that was not, neither is done behind a MOV to "
+        L"SS, and without a current structure there is no error number to leave"
+    );
 }
 
 VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
 {
     (VOID) image;
     (VOID) loaded;
+
     VMX_HOST host;
     EFI_PHYSICAL_ADDRESS pages = 0;
+
     if (!vmx_is_there() || !start_vmx(&host))
     {
         return;
     }
+
     g_system->BootServices->AllocatePages(AllocateAnyPages, EfiLoaderCode, 8, &pages);
     g_system->BootServices->SetMem((VOID*)pages, 8 * 0x1000, 0);
     g_page = pages;

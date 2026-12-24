@@ -27,16 +27,23 @@ namespace sogen
     // XState, and processor features derived from the CPU's identification registers.
     void apply_arm64_processor(KUSER_SHARED_DATA64& kusd, uint64_t isar0, uint64_t isar1);
 
-    // TscScale of the Hyper-V reference TSC page for a TSC running at tsc_frequency Hz: floor(counter_frequency * 2^64 / tsc_frequency).
-    uint64_t reference_tsc_scale(uint64_t tsc_frequency, uint64_t counter_frequency = HUNDRED_NANOSECONDS_IN_ONE_SECOND);
+    // TscScale of the Hyper-V reference TSC page for a TSC running at tsc_frequency Hz: floor(counter_frequency * 2^64
+    // / tsc_frequency).
+    uint64_t reference_tsc_scale(
+        uint64_t tsc_frequency,
+        uint64_t counter_frequency = HUNDRED_NANOSECONDS_IN_ONE_SECOND
+    );
 
     // Reference time for a TSC value, as Hyper-V defines it: (tsc * tsc_scale) >> 64, before the page's TscOffset.
     uint64_t reference_time(uint64_t tsc, uint64_t tsc_scale);
 
-    // A clock interrupt's next tick: one clock interval (100 ns units) after the last, or the first tick still ahead when
-    // the last was handled later than that, since the hardware keeps its cadence while a handler runs late.
-    std::chrono::steady_clock::time_point next_clock_tick(std::chrono::steady_clock::time_point last_tick,
-                                                          std::chrono::steady_clock::time_point now, ULONG clock_interval);
+    // A clock interrupt's next tick: one clock interval (100 ns units) after the last, or the first tick still ahead
+    // when the last was handled later than that, since the hardware keeps its cadence while a handler runs late.
+    std::chrono::steady_clock::time_point next_clock_tick(
+        std::chrono::steady_clock::time_point last_tick,
+        std::chrono::steady_clock::time_point now,
+        ULONG clock_interval
+    );
 
     // A TSC the guest reads natively: vCPU 0's value now and the rate the host's TSC runs at.
     struct native_tsc
@@ -49,8 +56,15 @@ namespace sogen
     {
       public:
         // Trapping every guest read keeps the times exact; otherwise the page is plain memory that refresh() updates.
-        // read_tsc reads the guest's TSC while the guest reads it natively, which a snapshot of the reference TSC page needs.
-        kusd_mmio(memory_manager& memory, utils::clock& clock, bool intercept, std::function<std::optional<native_tsc>()> read_tsc = {});
+        // read_tsc reads the guest's TSC while the guest reads it natively, which a snapshot of the reference TSC page
+        // needs.
+        kusd_mmio(
+            memory_manager& memory,
+            utils::clock& clock,
+            bool intercept,
+            std::function<std::optional<native_tsc>()> read_tsc = {}
+        );
+
         ~kusd_mmio();
 
         kusd_mmio(kusd_mmio&&) = delete;
@@ -79,11 +93,16 @@ namespace sogen
 
         static uint64_t address();
 
-        // Given the rate of a TSC the guest reads natively, QueryPerformanceCounter runs in user mode as under Hyper-V: ntdll
-        // reads a reference TSC page mapped after the KUSD instead of making a syscall.
-        // With an emulated processor, the processor features and the extended state are the ones of cpu_profile.hpp.
-        void setup(const windows_version_manager& version, const fake_environment_config& fake_env, std::optional<uint64_t> tsc_frequency,
-                   bool steady_time = false, bool emulated_processor = false);
+        // Given the rate of a TSC the guest reads natively, QueryPerformanceCounter runs in user mode as under Hyper-V:
+        // ntdll reads a reference TSC page mapped after the KUSD instead of making a syscall. With an emulated
+        // processor, the processor features and the extended state are the ones of cpu_profile.hpp.
+        void setup(
+            const windows_version_manager& version,
+            const fake_environment_config& fake_env,
+            std::optional<uint64_t> tsc_frequency,
+            bool steady_time = false,
+            bool emulated_processor = false
+        );
 
         // The reference TSC page's address, which SystemHypervisorSharedPageInformation reports; empty without one.
         std::optional<uint64_t> reference_tsc_page() const;
@@ -93,11 +112,11 @@ namespace sogen
 
         void follow_steady_clock();
 
-        // Rewrites the page's time fields as KiUpdateTime does at every clock interrupt: once clock_interval (100 ns units)
-        // has passed since the last rewrite or the clock went back, and right away without an interval. The vCPUs call it
-        // under the kernel lock and the interrupt thread without it, while the vCPUs run; the second of two calls that
-        // found the page due finds it no longer due under the KUSD's mutex. Readers retry a read that a rewrite straddled
-        // (TimeUpdateLock, High1Time and High2Time).
+        // Rewrites the page's time fields as KiUpdateTime does at every clock interrupt: once clock_interval (100 ns
+        // units) has passed since the last rewrite or the clock went back, and right away without an interval. The
+        // vCPUs call it under the kernel lock and the interrupt thread without it, while the vCPUs run; the second of
+        // two calls that found the page due finds it no longer due under the KUSD's mutex. Readers retry a read that a
+        // rewrite straddled (TimeUpdateLock, High1Time and High2Time).
         void refresh(ULONG clock_interval = 0);
 
         // Whether every guest read is trapped; refresh() leaves a trapped page alone.
@@ -106,7 +125,8 @@ namespace sogen
             return this->intercept_;
         }
 
-        // The manager of the kernel half. With it, the page is also mapped at its kernel address, where ring 0 reads it.
+        // The manager of the kernel half. With it, the page is also mapped at its kernel address, where ring 0 reads
+        // it.
         void set_kernel_memory(memory_manager& kernel_memory)
         {
             this->kernel_memory_ = &kernel_memory;
@@ -126,6 +146,7 @@ namespace sogen
 
         // TscScale of the reference TSC page; 0 while QueryPerformanceCounter goes through the syscall.
         uint64_t reference_tsc_scale_{};
+
         // TscSequence and TscOffset, which a restore changes so the reference time goes on from the saved one.
         uint32_t reference_tsc_sequence_{};
         int64_t reference_tsc_offset_{};
@@ -154,15 +175,15 @@ namespace sogen
         native_tsc read_native_tsc() const;
     };
 
-    // Whether every guest read of the KUSD traps. An unset KUSD setting keeps the page plain only where the interrupt thread
-    // keeps its time (kusd_clock). Elsewhere every read is trapped, so it reads the current time.
+    // Whether every guest read of the KUSD traps. An unset KUSD setting keeps the page plain only where the interrupt
+    // thread keeps its time (kusd_clock). Elsewhere every read is trapped, so it reads the current time.
     bool intercepts_kusd(const emulator_settings& settings, bool instruction_precision, guest_machine& emu);
 
-    // The interrupt thread's wait for its next preemption, which stop() ends early. Where the thread keeps a plain KUSD's
-    // time, the wait rewrites the page at every clock tick on the way, one clock interval after the last, as
-    // KeClockInterruptNotify has KiUpdateTime do whatever the CPUs run, whether or not a vCPU rewrote the page since. It
-    // takes no kernel lock for that: the KUSD's mutex keeps its rewrites apart from the vCPUs', which would otherwise queue
-    // behind each of them.
+    // The interrupt thread's wait for its next preemption, which stop() ends early. Where the thread keeps a plain
+    // KUSD's time, the wait rewrites the page at every clock tick on the way, one clock interval after the last, as
+    // KeClockInterruptNotify has KiUpdateTime do whatever the CPUs run, whether or not a vCPU rewrote the page since.
+    // It takes no kernel lock for that: the KUSD's mutex keeps its rewrites apart from the vCPUs', which would
+    // otherwise queue behind each of them.
     class kusd_clock
     {
       public:
@@ -183,6 +204,7 @@ namespace sogen
         std::atomic_bool stopped_{false};
         std::mutex mutex_{};
         std::condition_variable condition_{};
+
 #ifdef OS_WINDOWS
         utils::nt::handle<> timer_{};
         utils::nt::handle<> stop_event_{};

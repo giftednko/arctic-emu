@@ -25,8 +25,8 @@ namespace sogen::test
             // rescan would re-pick these identically every iteration.
             std::vector<host_reserved_range> hidden_from_full_scan{};
 
-            // A host mapping that lands after the caller's probe: the first claim overlapping it fails, and from then on both
-            // scans report it.
+            // A host mapping that lands after the caller's probe: the first claim overlapping it fails, and from then
+            // on both scans report it.
             std::optional<host_reserved_range> arriving_range{};
 
             std::vector<host_reserved_range> claimed_ranges{};
@@ -52,24 +52,31 @@ namespace sogen::test
                 return this->foreign_ranges;
             }
 
-            std::vector<host_reserved_range> reserved_host_ranges_in(const uint64_t address, const size_t size) const override
+            std::vector<host_reserved_range> reserved_host_ranges_in(
+                const uint64_t address,
+                const size_t size
+            ) const override
             {
                 std::vector<host_reserved_range> result{};
                 const auto window_end = address + size;
+
                 const auto clip = [&](const std::vector<host_reserved_range>& ranges) {
                     for (const auto& range : ranges)
                     {
                         const auto range_end = range.address + range.size;
                         const auto start = std::max(address, range.address);
                         const auto end = std::min(window_end, range_end);
+
                         if (start < end)
                         {
                             result.push_back({.address = start, .size = static_cast<size_t>(end - start)});
                         }
                     }
                 };
+
                 clip(this->foreign_ranges);
                 clip(this->hidden_from_full_scan);
+
                 return result;
             }
 
@@ -96,14 +103,15 @@ namespace sogen::test
           private:
             void collide_with_arriving_range(const uint64_t address, const size_t size)
             {
-                if (!this->arriving_range || address >= this->arriving_range->address + this->arriving_range->size ||
-                    this->arriving_range->address >= address + size)
+                if (!this->arriving_range || address >= this->arriving_range->address + this->arriving_range->size
+                    || this->arriving_range->address >= address + size)
                 {
                     return;
                 }
 
                 this->foreign_ranges.push_back(*this->arriving_range);
                 this->arriving_range.reset();
+
                 throw host_memory_collision{};
             }
 
@@ -120,6 +128,7 @@ namespace sogen::test
             {
                 this->mapped_host_address = address;
                 this->mapped_host_pointer = host_pointer;
+
                 return true;
             }
 
@@ -206,6 +215,7 @@ namespace sogen::test
 
         constexpr uint64_t base = 0x40000000;
         constexpr size_t reserved_size = 2 * ALLOCATION_GRANULARITY;
+
         ASSERT_TRUE(mm.allocate_memory(base, reserved_size, nt_memory_permission{memory_permission::read_write}, true));
 
         ASSERT_EQ(mm.find_free_allocation_base(0x1000, base + ALLOCATION_GRANULARITY), base + reserved_size);
@@ -220,8 +230,13 @@ namespace sogen::test
 
         constexpr uint64_t four_gb = 0x100000000ULL;
         constexpr size_t size = 0x9000;
-        ASSERT_TRUE(mm.allocate_memory(MIN_ALLOCATION_ADDRESS, static_cast<size_t>(four_gb - MIN_ALLOCATION_ADDRESS),
-                                       nt_memory_permission{memory_permission::read_write}, true));
+
+        ASSERT_TRUE(mm.allocate_memory(
+            MIN_ALLOCATION_ADDRESS,
+            static_cast<size_t>(four_gb - MIN_ALLOCATION_ADDRESS),
+            nt_memory_permission{memory_permission::read_write},
+            true
+        ));
 
         ASSERT_EQ(mm.find_free_allocation_base(size, DEFAULT_ALLOCATION_ADDRESS_32BIT), four_gb);
         ASSERT_EQ(mm.find_free_host_allocation_base(size, DEFAULT_ALLOCATION_ADDRESS_32BIT, four_gb - 1), 0u);
@@ -234,11 +249,15 @@ namespace sogen::test
 
         constexpr size_t size = 0x2000;
         constexpr uintptr_t address = 0x70000000;
+
         host.foreign_ranges.push_back({.address = address, .size = size});
         host.requires_host_identity = true;
         mm.reserve_host_memory_ranges();
 
-        ASSERT_EQ(mm.allocate_host_memory(size, reinterpret_cast<void*>(address), memory_permission::read_write), address);
+        ASSERT_EQ(
+            mm.allocate_host_memory(size, reinterpret_cast<void*>(address), memory_permission::read_write), address
+        );
+
         ASSERT_EQ(host.mapped_host_address, address);
         ASSERT_EQ(mm.get_region_kind(address), memory_region_kind::mmio);
 
@@ -255,7 +274,9 @@ namespace sogen::test
         constexpr size_t size = 0x2000;
         constexpr uint64_t address = DEFAULT_ALLOCATION_ADDRESS_64BIT;
         constexpr uint64_t tag = 0xAB00000000000000;
+
         void* const tagged_pointer = reinterpret_cast<void*>(address | tag);
+
         host.foreign_ranges.push_back({.address = address, .size = size});
         host.requires_host_identity = true;
         mm.reserve_host_memory_ranges();
@@ -273,7 +294,10 @@ namespace sogen::test
         memory_manager mm{host};
 
         constexpr size_t size = 0x2000;
-        const uint64_t address = mm.allocate_host_memory(size, reinterpret_cast<void*>(0x70000000), memory_permission::read_write);
+
+        const uint64_t address = mm.allocate_host_memory(
+            size, reinterpret_cast<void*>(0x70000000), memory_permission::read_write
+        );
 
         ASSERT_NE(address, 0u);
         ASSERT_EQ(host.mapped_host_address, address);
@@ -288,12 +312,20 @@ namespace sogen::test
         memory_manager mm{host};
 
         bool placed = false;
-        ASSERT_EQ(mm.allocate_placed_host_memory(0x2000, memory_permission::read_write, 0x7FFEFFFF,
-                                                 [&](void*) {
-                                                     placed = true;
-                                                     return true;
-                                                 }),
-                  0u);
+
+        ASSERT_EQ(
+            mm.allocate_placed_host_memory(
+                0x2000,
+                memory_permission::read_write,
+                0x7FFEFFFF,
+                [&](void*) {
+                    placed = true;
+                    return true;
+                }
+            ),
+            0u
+        );
+
         ASSERT_FALSE(placed);
     }
 
@@ -301,16 +333,20 @@ namespace sogen::test
     {
         fake_host_memory host{};
         host.placement_offset = 0x100000000000;
+
         memory_manager mm{host};
 
         constexpr size_t size = 0x2000;
         constexpr uint64_t highest_address = 0x7FFEFFFF;
+
         void* placed_at = nullptr;
-        const uint64_t address =
-            mm.allocate_placed_host_memory(size, memory_permission::read_write, highest_address, [&](void* host_address) {
+
+        const uint64_t address = mm.allocate_placed_host_memory(
+            size, memory_permission::read_write, highest_address, [&](void* host_address) {
                 placed_at = host_address;
                 return true;
-            });
+            }
+        );
 
         ASSERT_NE(address, 0u);
         ASSERT_LE(address + size - 1, highest_address);
@@ -325,15 +361,27 @@ namespace sogen::test
     {
         fake_host_memory host{};
         host.placement_offset = 0;
+
         memory_manager mm{host};
 
         constexpr size_t size = 0x2000;
-        ASSERT_EQ(mm.allocate_placed_host_memory(size, memory_permission::read_write, 0x7FFEFFFF, [](void*) { return false; }), 0u);
+
+        ASSERT_EQ(
+            mm.allocate_placed_host_memory(
+                size, memory_permission::read_write, 0x7FFEFFFF, [](void*) { return false; }
+            ),
+            0u
+        );
 
         ASSERT_EQ(host.claimed_ranges.size(), 1u);
         ASSERT_EQ(host.released_ranges.size(), 1u);
         ASSERT_LE(host.released_ranges.front().address, host.claimed_ranges.front().address);
-        ASSERT_GE(host.released_ranges.front().address + host.released_ranges.front().size, host.claimed_ranges.front().address + size);
+
+        ASSERT_GE(
+            host.released_ranges.front().address + host.released_ranges.front().size,
+            host.claimed_ranges.front().address + size
+        );
+
         ASSERT_FALSE(host.mapped_host_address.has_value());
     }
 
@@ -341,14 +389,23 @@ namespace sogen::test
     {
         fake_host_memory host{};
         host.placement_offset = 0x100000000000;
+
         memory_manager mm{host};
 
         constexpr uint64_t two_gb = 0x80000000;
         constexpr size_t size = 0x2000;
-        ASSERT_TRUE(mm.allocate_memory(MIN_ALLOCATION_ADDRESS, static_cast<size_t>(two_gb - MIN_ALLOCATION_ADDRESS),
-                                       nt_memory_permission{memory_permission::read_write}, true));
 
-        const auto place = [](void*) { return true; };
+        ASSERT_TRUE(mm.allocate_memory(
+            MIN_ALLOCATION_ADDRESS,
+            static_cast<size_t>(two_gb - MIN_ALLOCATION_ADDRESS),
+            nt_memory_permission{memory_permission::read_write},
+            true
+        ));
+
+        const auto place = [](void*) {
+            return true;
+        };
+
         ASSERT_EQ(mm.allocate_placed_host_memory(size, memory_permission::read_write, 0x7FFEFFFF, place), 0u);
 
         const uint64_t address = mm.allocate_placed_host_memory(size, memory_permission::read_write, 0xFFFEFFFF, place);
@@ -360,19 +417,27 @@ namespace sogen::test
     {
         fake_host_memory host{};
         host.placement_offset = 0x100000000000;
+
         memory_manager mm{host};
 
         constexpr uint64_t address = 0x40000000;
         constexpr size_t size = 0x2000;
+
         void* placed_at = nullptr;
-        ASSERT_TRUE(mm.allocate_placed_host_memory_at(address, size, memory_permission::read_write, [&](void* host_address) {
-            placed_at = host_address;
-            return true;
-        }));
+
+        ASSERT_TRUE(
+            mm.allocate_placed_host_memory_at(address, size, memory_permission::read_write, [&](void* host_address) {
+                placed_at = host_address;
+                return true;
+            })
+        );
 
         ASSERT_EQ(placed_at, reinterpret_cast<void*>(address + *host.placement_offset));
         ASSERT_EQ(host.mapped_host_address, address);
-        ASSERT_FALSE(mm.allocate_placed_host_memory_at(address, size, memory_permission::read_write, [](void*) { return true; }));
+
+        ASSERT_FALSE(mm.allocate_placed_host_memory_at(address, size, memory_permission::read_write, [](void*) {
+            return true;
+        }));
     }
 
     // Pins the windowed half of find_free_host_allocation_base's rescan: for a range the full scan
@@ -412,6 +477,7 @@ namespace sogen::test
         ASSERT_NE(naive_base, 0u);
 
         constexpr size_t large_region = size * 4096;
+
         host.foreign_ranges.push_back({.address = naive_base, .size = large_region});
 
         const uint64_t host_base = mm.find_free_host_allocation_base(size, start);
@@ -437,7 +503,9 @@ namespace sogen::test
         host.foreign_ranges.push_back({.address = reserved_base, .size = reserved_size});
         mm.reserve_host_memory_ranges();
 
-        ASSERT_TRUE(mm.allocate_mmio(mmio_base, mmio_size, [](uint64_t, void*, size_t) {}, [](uint64_t, const void*, size_t) {}));
+        ASSERT_TRUE(
+            mm.allocate_mmio(mmio_base, mmio_size, [](uint64_t, void*, size_t) {}, [](uint64_t, const void*, size_t) {})
+        );
 
         ASSERT_EQ(mm.get_region_kind(mmio_base), memory_region_kind::mmio);
         ASSERT_EQ(mm.get_region_kind(mmio_base - 1), memory_region_kind::host_reserved);
@@ -462,13 +530,16 @@ namespace sogen::test
 
         host.foreign_ranges.push_back({.address = reserved_base, .size = reserved_size});
         mm.reserve_host_memory_ranges();
+
         ASSERT_EQ(mm.get_region_kind(reserved_base), memory_region_kind::host_reserved);
 
         constexpr uint64_t commit_base = reserved_base + 0x100000;
+
         ASSERT_FALSE(mm.commit_memory(commit_base, 0x1000, nt_memory_permission{memory_permission::read_write}));
 
         const auto& regions = mm.get_reserved_regions();
         const auto entry = regions.find(reserved_base);
+
         ASSERT_NE(entry, regions.end());
         ASSERT_TRUE(entry->second.committed_regions.empty());
     }
@@ -483,6 +554,7 @@ namespace sogen::test
 
         constexpr size_t size = 0x11000;
         const uint64_t base = mm.allocate_memory(size, nt_memory_permission{memory_permission::read_write});
+
         ASSERT_NE(base, 0u);
 
         ASSERT_EQ(host.claimed_ranges.size(), 1u);
@@ -536,7 +608,10 @@ namespace sogen::test
 
         host.foreign_ranges.push_back({.address = confirmed_base, .size = size});
 
-        ASSERT_FALSE(mm.allocate_memory(confirmed_base, size, nt_memory_permission{memory_permission::read_write}, true));
+        ASSERT_FALSE(
+            mm.allocate_memory(confirmed_base, size, nt_memory_permission{memory_permission::read_write}, true)
+        );
+
         ASSERT_TRUE(host.claimed_ranges.empty());
         ASSERT_EQ(mm.get_region_kind(confirmed_base), memory_region_kind::host_reserved);
     }
@@ -551,9 +626,12 @@ namespace sogen::test
 
         const uint64_t first_pick = mm.find_free_allocation_base(size, start);
         ASSERT_NE(first_pick, 0u);
+
         host.arriving_range = host_reserved_range{.address = first_pick, .size = size};
 
-        const uint64_t base = mm.allocate_memory(size, nt_memory_permission{memory_permission::read_write}, false, start);
+        const uint64_t base = mm.allocate_memory(
+            size, nt_memory_permission{memory_permission::read_write}, false, start
+        );
 
         ASSERT_NE(base, 0u);
         ASSERT_GE(base, first_pick + size);
@@ -573,9 +651,13 @@ namespace sogen::test
 
             constexpr uint64_t base = 0x40000000;
             constexpr size_t size = 0x10000;
+
             host.arriving_range = host_reserved_range{.address = base, .size = size};
 
-            ASSERT_FALSE(mm.allocate_memory(base, size, nt_memory_permission{memory_permission::read_write}, reserve_only));
+            ASSERT_FALSE(
+                mm.allocate_memory(base, size, nt_memory_permission{memory_permission::read_write}, reserve_only)
+            );
+
             ASSERT_EQ(mm.get_region_kind(base), memory_region_kind::free);
             ASSERT_TRUE(host.claimed_ranges.empty());
         }

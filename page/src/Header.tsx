@@ -6,6 +6,7 @@ export interface HeaderProps {
 }
 
 const defaultTitle = "Sogen - Windows User Space Emulator";
+
 const defaultDescription =
   "Sogen is a high-performance Windows user space emulator that can emulate windows processes. It is ideal for security-, DRM- or malware research.";
 

@@ -16,7 +16,8 @@ namespace sogen
 
         bool operator==(const audio_format& o) const
         {
-            return sample_rate == o.sample_rate && channels == o.channels && bits_per_sample == o.bits_per_sample && is_float == o.is_float;
+            return sample_rate == o.sample_rate && channels == o.channels && bits_per_sample == o.bits_per_sample
+                && is_float == o.is_float;
         }
     };
 

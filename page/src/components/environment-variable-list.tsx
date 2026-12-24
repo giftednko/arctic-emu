@@ -32,10 +32,12 @@ export function EnvironmentVariableList(props: EnvironmentVariableListProps) {
     value: string,
   ) => {
     const nextItems = [...props.items];
+
     nextItems[index] = {
       ...nextItems[index],
       [field]: value,
     };
+
     props.onChange(nextItems);
   };
 

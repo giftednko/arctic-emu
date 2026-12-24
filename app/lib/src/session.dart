@@ -74,6 +74,7 @@ enum SessionState { idle, starting, running, exited }
 class GameSession extends ChangeNotifier {
   GameSession() {
     _subscription = _events.receiveBroadcastStream().listen((event) => _handle(event as Map<Object?, Object?>));
+
     terminal
       ..onOutput = consoleInput
       ..onResize = (columns, rows, _, _) => _methods.invokeMethod('consoleResize', {'columns': columns, 'rows': rows});
@@ -84,12 +85,14 @@ class GameSession extends ChangeNotifier {
   static const _maxOutputLines = 2000;
   static const _maxTerminalLines = 10000;
   static const _stdoutColor = -1;
+
   // The emulator logger's red, which the output view shows as an error.
   static const _errorColor = 1;
 
   late final StreamSubscription<dynamic> _subscription;
   final Map<int, GuestWindow> _windows = {};
   final List<OutputLine> _output = [];
+
   late final ByteConversionSink _console = const Utf8Decoder(allowMalformed: true)
       .startChunkedConversion(_ConsoleSink(this));
   bool _stopRequested = false;
@@ -162,6 +165,7 @@ class GameSession extends ChangeNotifier {
 
     final installId = installIdOf(game.directory);
     final installed = installId == null ? null : Directory(p.join((await installedGamesDirectory()).path, installId));
+
     // Backups leave installed games out, so a restored library can list games whose files are gone.
     if (installed != null && !installed.existsSync()) {
       return _failStart('The files of this game are missing. Remove the game and install it again.');
@@ -170,6 +174,7 @@ class GameSession extends ChangeNotifier {
     final layers = await layerDirectory(game);
     final mount = {guestGameDirectory: installed?.path ?? game.directory};
     final installScriptRegistryFiles = [if (installed != null) ?await _writeInstallScriptRegistry(game, installed)];
+
     final started =
         await _methods.invokeMethod<bool>('start', {
           'emulationRoot': emulationRoot,
@@ -198,6 +203,7 @@ class GameSession extends ChangeNotifier {
           'expandedRegistryFiles': installScriptRegistryFiles,
           'registryState': (await registryStateFile(game)).path,
         }) ??
+
         false;
 
     if (_disposed) {
@@ -205,10 +211,13 @@ class GameSession extends ChangeNotifier {
     }
 
     state = started ? SessionState.running : SessionState.idle;
+
     if (started) {
       startedAt = DateTime.now();
     }
+
     notifyListeners();
+
     return started;
   }
 
@@ -216,11 +225,13 @@ class GameSession extends ChangeNotifier {
   /// sessions start from the registry state the game saved, so its own changes to these values are kept.
   Future<String?> _writeInstallScriptRegistry(Game game, Directory installed) async {
     final script = File(p.join(installed.path, 'installscript.vdf'));
+
     if (!script.existsSync() || (await registryStateFile(game)).existsSync()) {
       return null;
     }
 
     final String? registry;
+
     try {
       registry = installScriptRegistry(
         await script.readAsString(),
@@ -230,6 +241,7 @@ class GameSession extends ChangeNotifier {
     } on FormatException {
       return null;
     }
+
     if (registry == null) {
       return null;
     }
@@ -237,6 +249,7 @@ class GameSession extends ChangeNotifier {
     final file = await startupRegistryFile(game);
     await file.parent.create(recursive: true);
     await file.writeAsString(registry);
+
     return file.path;
   }
 
@@ -266,6 +279,7 @@ class GameSession extends ChangeNotifier {
 
   void mouseButton(GuestWindow window, MouseButton button, {required bool down, required int x, required int y}) {
     _pointer = GuestCursor(window.handle, x, y);
+
     _methods.invokeMethod('mouseButton', {
       'window': window.handle,
       'button': button.index,
@@ -312,30 +326,36 @@ class GameSession extends ChangeNotifier {
           title: event['title'] as String,
           visible: event['visible'] as bool,
         );
+
       case 'windowDestroyed':
         _windows.remove(window);
         relativeMouseWindows.remove(window);
+
       case 'relativeMouse':
         if (event['relative'] as bool) {
           relativeMouseWindows.add(window!);
         } else {
           relativeMouseWindows.remove(window);
         }
+
       case 'windowResized':
         _windows[window]
           ?..width = event['width'] as int
           ..height = event['height'] as int;
+
       case 'windowVisibility':
         _windows[window]?.visible = event['visible'] as bool;
       case 'windowTitle':
         _windows[window]?.title = event['title'] as String;
       case 'snapshot':
         final saveFailure = event['error'] as String;
+
         if (saveFailure.isEmpty) {
           savedTo = event['path'] as String;
         } else {
           saveError = saveFailure;
         }
+
       case 'exit':
         _windows.clear();
         relativeMouseWindows.clear();
@@ -352,11 +372,13 @@ class GameSession extends ChangeNotifier {
     _addOutput(message, _errorColor);
     state = SessionState.exited;
     notifyListeners();
+
     return true;
   }
 
   void _addOutput(String text, int color) {
     _output.addAll(text.trimRight().split('\n').map((line) => OutputLine(line, color)));
+
     if (_output.length > _maxOutputLines) {
       _output.removeRange(0, _output.length - _maxOutputLines);
     }
@@ -381,6 +403,7 @@ class GameSession extends ChangeNotifier {
     final previousFrames = _reportedFrames;
     final elapsed = _sinceReport.elapsedMicroseconds;
     _reportedFrames = frames;
+
     _sinceReport
       ..reset()
       ..start();

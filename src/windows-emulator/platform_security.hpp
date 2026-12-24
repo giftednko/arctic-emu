@@ -21,8 +21,9 @@ namespace sogen::platform_security
     constexpr uint32_t code_integrity_options_without = 0x00000001;
 
     // SYSTEM_SECUREBOOT_POLICY_INFORMATION: Microsoft's policy, {77FA9ABD-0359-4D32-BD60-28F4E78F784B}, version 1.
-    constexpr std::array<uint8_t, 24> secure_boot_policy = {0xBD, 0x9A, 0xFA, 0x77, 0x59, 0x03, 0x32, 0x4D, 0xBD, 0x60, 0x28, 0xF4,
-                                                            0xE7, 0x8F, 0x78, 0x4B, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    constexpr std::array<uint8_t, 24> secure_boot_policy = {0xBD, 0x9A, 0xFA, 0x77, 0x59, 0x03, 0x32, 0x4D,
+                                                            0xBD, 0x60, 0x28, 0xF4, 0xE7, 0x8F, 0x78, 0x4B,
+                                                            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 
     // SYSTEM_ISOLATED_USER_MODE_INFORMATION: the secure kernel runs, HVCI is on and strict, the firmware's pages are
     // protected and the encryption key is there and stays.
@@ -40,7 +41,11 @@ namespace sogen::platform_security
         uint32_t attributes{};
     };
 
-    std::optional<firmware_variable> get_firmware_variable(bool secure, std::u16string_view name, std::span<const uint8_t> vendor);
+    std::optional<firmware_variable> get_firmware_variable(
+        bool secure,
+        std::u16string_view name,
+        std::span<const uint8_t> vendor
+    );
 
     // TPM_DEVICE_INFO: a TPM 2.0 that is hardware of the machine.
     struct tpm_device_info

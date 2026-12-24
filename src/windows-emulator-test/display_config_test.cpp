@@ -2,9 +2,14 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtUserQueryDisplayConfig(const syscall_context& c, UINT32 flags, emulator_object<UINT32> num_path_array_elements,
-                                             emulator_pointer path_array, emulator_object<UINT32> current_topology_id,
-                                             emulator_pointer reserved);
+    NTSTATUS handle_NtUserQueryDisplayConfig(
+        const syscall_context& c,
+        UINT32 flags,
+        emulator_object<UINT32> num_path_array_elements,
+        emulator_pointer path_array,
+        emulator_object<UINT32> current_topology_id,
+        emulator_pointer reserved
+    );
 }
 
 namespace sogen::test
@@ -25,7 +30,8 @@ namespace sogen::test
                 // The failed probes set the calling thread's last error.
                 this->emu.setup_process_if_necessary();
 
-                // DISPLAYCONFIG_PATH_INFO_INTERNAL is 200 bytes on Windows 10 19041-19045, whatever the emulation root is.
+                // DISPLAYCONFIG_PATH_INFO_INTERNAL is 200 bytes on Windows 10 19041-19045, whatever the emulation root
+                // is.
                 this->emu.version.set_windows_build_number(19045);
 
                 this->paths = this->emu.memory.allocate_memory(0x1000, memory_permission::read_write);
@@ -35,8 +41,14 @@ namespace sogen::test
 
             NTSTATUS query(const uint32_t flags, const uint64_t path_array, const uint64_t topology_id = 0)
             {
-                return syscalls::handle_NtUserQueryDisplayConfig(this->context, flags, {this->emu.memory, this->count}, path_array,
-                                                                 {this->emu.memory, topology_id}, 0);
+                return syscalls::handle_NtUserQueryDisplayConfig(
+                    this->context,
+                    flags,
+                    {this->emu.memory, this->count},
+                    path_array,
+                    {this->emu.memory, topology_id},
+                    0
+                );
             }
 
             uint32_t last_error()
@@ -50,8 +62,14 @@ namespace sogen::test
             }
 
             windows_emulator emu = create_sample_emulator();
+
             syscall_context context{
-                .win_emu = this->emu, .emu = this->emu.vcpu(0).cpu, .vcpu = this->emu.vcpu(0), .proc = this->emu.process};
+                .win_emu = this->emu,
+                .emu = this->emu.vcpu(0).cpu,
+                .vcpu = this->emu.vcpu(0),
+                .proc = this->emu.process,
+            };
+
             uint64_t paths{};
             uint64_t count{};
         };
@@ -69,6 +87,7 @@ namespace sogen::test
 
         std::array<uint8_t, 0x40> tail{};
         this->emu.memory.read_memory(this->paths + internal_path_size, tail.data(), tail.size());
+
         for (const auto value : tail)
         {
             EXPECT_EQ(sentinel, value);
@@ -81,21 +100,26 @@ namespace sogen::test
     {
         const auto read_only = this->emu.memory.allocate_memory(0x1000, memory_permission::read);
         const auto unmapped = this->emu.memory.find_free_allocation_base(0x10000);
+
         ASSERT_NE(0u, unmapped);
 
         for (const uint32_t build : {19045u, 26100u})
         {
             this->emu.version.set_windows_build_number(build);
+
             for (const auto array : {read_only, unmapped, uint64_t{0}})
             {
                 this->set_last_error(0);
                 this->emu.memory.write_memory(this->count, uint32_t{3});
 
-                EXPECT_EQ(STATUS_INVALID_PARAMETER, this->query(qdc_only_active_paths, array)) << build << std::hex << " " << array;
+                EXPECT_EQ(STATUS_INVALID_PARAMETER, this->query(qdc_only_active_paths, array))
+                    << build << std::hex << " " << array;
+
                 EXPECT_EQ(error_noaccess, this->last_error()) << build << std::hex << " " << array;
                 EXPECT_EQ(3u, this->emu.memory.read_memory<uint32_t>(this->count));
             }
         }
+
         EXPECT_EQ(0u, this->emu.memory.read_memory<uint64_t>(read_only));
     }
 
@@ -113,6 +137,7 @@ namespace sogen::test
     TEST_F(DisplayConfigTest, OnlyTheCurrentDatabaseQueryReportsATopology)
     {
         const auto topology_id = this->count + 0x10;
+
         this->emu.memory.set_memory(this->paths, sentinel, 0x1000);
         this->emu.memory.write_memory(this->count, uint32_t{1});
         this->emu.memory.write_memory(topology_id, uint32_t{0xFFFFFFFF});

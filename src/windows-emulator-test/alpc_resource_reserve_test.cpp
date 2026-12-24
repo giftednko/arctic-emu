@@ -4,9 +4,20 @@
 
 namespace sogen::syscalls
 {
-    NTSTATUS handle_NtAlpcCreateResourceReserve(const syscall_context& c, handle port_handle, ULONG flags, uint64_t message_size,
-                                                emulator_object<ULONG> resource_id);
-    NTSTATUS handle_NtAlpcDeleteResourceReserve(const syscall_context& c, handle port_handle, ULONG flags, ULONG resource_id);
+    NTSTATUS handle_NtAlpcCreateResourceReserve(
+        const syscall_context& c,
+        handle port_handle,
+        ULONG flags,
+        uint64_t message_size,
+        emulator_object<ULONG> resource_id
+    );
+
+    NTSTATUS handle_NtAlpcDeleteResourceReserve(
+        const syscall_context& c,
+        handle port_handle,
+        ULONG flags,
+        ULONG resource_id
+    );
 }
 
 namespace sogen::test
@@ -34,7 +45,12 @@ namespace sogen::test
 
             syscall_context context()
             {
-                return {.win_emu = *this->emu, .emu = this->emu->vcpu(0).cpu, .vcpu = this->emu->vcpu(0), .proc = this->emu->process};
+                return {
+                    .win_emu = *this->emu,
+                    .emu = this->emu->vcpu(0).cpu,
+                    .vcpu = this->emu->vcpu(0),
+                    .proc = this->emu->process,
+                };
             }
 
             // The identifier is a ULONG; the DWORD after it must stay untouched.
@@ -42,10 +58,14 @@ namespace sogen::test
             {
                 this->emu->memory.write_memory(this->storage, ULONG{0});
                 this->emu->memory.write_memory(this->storage + sizeof(ULONG), guard_value);
-                const auto status =
-                    syscalls::handle_NtAlpcCreateResourceReserve(this->context(), port, 0, size, {this->emu->memory, this->storage});
+
+                const auto status = syscalls::handle_NtAlpcCreateResourceReserve(
+                    this->context(), port, 0, size, {this->emu->memory, this->storage}
+                );
+
                 id = this->emu->memory.read_memory<ULONG>(this->storage);
                 EXPECT_EQ(guard_value, this->emu->memory.read_memory<ULONG>(this->storage + sizeof(ULONG)));
+
                 return status;
             }
 
@@ -68,6 +88,7 @@ namespace sogen::test
     {
         ULONG first{};
         ULONG second{};
+
         ASSERT_EQ(STATUS_SUCCESS, this->create(this->first_port, first));
         ASSERT_EQ(STATUS_SUCCESS, this->create(this->first_port, second));
         EXPECT_NE(0u, first & reserve_id_bit);
@@ -101,9 +122,12 @@ namespace sogen::test
 
         auto& container = *this->emu->process.ports.get(this->first_port);
         utils::buffer_serializer serializer{};
+
         container.get_internal_port()->serialize(serializer);
+
         auto& restored = *container.get_internal_port();
         restored.resource_reserves.clear();
+
         utils::buffer_deserializer deserializer{serializer};
         restored.deserialize(deserializer);
 
@@ -129,6 +153,7 @@ namespace sogen::test
     TEST_F(AlpcResourceReserveTest, ADisconnectedPortReportsTheSizeErrorFirst)
     {
         this->emu->process.ports.get(this->first_port)->get_internal_port()->disconnected = true;
+
         ULONG id{};
         EXPECT_EQ(STATUS_BUFFER_OVERFLOW, this->create(this->first_port, id, 0xFFD8));
         EXPECT_EQ(STATUS_INVALID_PARAMETER, this->create(this->first_port, id, 0x27));
@@ -137,10 +162,19 @@ namespace sogen::test
 
     TEST_F(AlpcResourceReserveTest, AnUnwritableIdentifierCreatesNoReserve)
     {
-        EXPECT_EQ(STATUS_ACCESS_VIOLATION,
-                  syscalls::handle_NtAlpcCreateResourceReserve(this->context(), this->first_port, 0, message_size, {this->emu->memory}));
-        EXPECT_FALSE(NT_SUCCESS(syscalls::handle_NtAlpcCreateResourceReserve(this->context(), this->first_port, 1, message_size,
-                                                                             {this->emu->memory, this->storage})));
+        EXPECT_EQ(
+            STATUS_ACCESS_VIOLATION,
+            syscalls::handle_NtAlpcCreateResourceReserve(
+                this->context(), this->first_port, 0, message_size, {this->emu->memory}
+            )
+        );
+
+        EXPECT_FALSE(NT_SUCCESS(
+            syscalls::handle_NtAlpcCreateResourceReserve(
+                this->context(), this->first_port, 1, message_size, {this->emu->memory, this->storage}
+            )
+        ));
+
         EXPECT_EQ(0u, this->reserve_count(this->first_port));
     }
 }

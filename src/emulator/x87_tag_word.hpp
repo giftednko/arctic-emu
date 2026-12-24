@@ -22,8 +22,10 @@ namespace sogen::x87
     // FSW.TOP, the physical register that holds ST(0).
     constexpr int status_top_shift = 11;
 
-    // An 80-bit register: a 64-bit significand whose top bit is the integer (J) bit, then the sign and a 15-bit exponent.
+    // An 80-bit register: a 64-bit significand whose top bit is the integer (J) bit, then the sign and a 15-bit
+    // exponent.
     using register_value = std::array<uint8_t, 10>;
+
     constexpr uint64_t integer_bit = 1ULL << 63;
     constexpr uint16_t exponent_mask = 0x7FFF;
 
@@ -31,6 +33,7 @@ namespace sogen::x87
     inline uint16_t abridged_tag(const uint16_t full_tag)
     {
         uint16_t abridged{};
+
         for (int i = 0; i < register_count; ++i)
         {
             if (((full_tag >> (i * full_tag_bits)) & full_tag_empty) != full_tag_empty)
@@ -47,10 +50,12 @@ namespace sogen::x87
     {
         uint64_t significand{};
         uint16_t sign_and_exponent{};
+
         memcpy(&significand, value.data(), sizeof(significand));
         memcpy(&sign_and_exponent, value.data() + sizeof(significand), sizeof(sign_and_exponent));
 
         const auto exponent = sign_and_exponent & exponent_mask;
+
         if (exponent == 0 && significand == 0)
         {
             return full_tag_zero;
@@ -70,17 +75,24 @@ namespace sogen::x87
     {
         uint16_t status{};
         cpu.read_raw_register(static_cast<int>(x86_register::fpsw), &status, sizeof(status));
+
         const auto top = (status >> status_top_shift) % register_count;
 
         uint16_t full{};
+
         for (int i = 0; i < register_count; ++i)
         {
             auto tag = full_tag_empty;
+
             if ((abridged & (1u << i)) != 0)
             {
                 register_value stack_register{};
                 const auto stack_index = (i + register_count - top) % register_count;
-                cpu.read_raw_register(static_cast<int>(x86_register::st0) + stack_index, stack_register.data(), stack_register.size());
+
+                cpu.read_raw_register(
+                    static_cast<int>(x86_register::st0) + stack_index, stack_register.data(), stack_register.size()
+                );
+
                 tag = full_tag_of(stack_register);
             }
 
@@ -95,10 +107,12 @@ namespace sogen::x87
     {
         uint16_t abridged{};
         cpu.read_raw_register(static_cast<int>(x86_register::fptag), &abridged, sizeof(abridged));
+
         const auto full = full_tag(cpu, abridged);
 
         const auto result_size = (std::min)(size, sizeof(full));
         memcpy(value, &full, result_size);
+
         return result_size;
     }
 
@@ -107,8 +121,10 @@ namespace sogen::x87
     {
         uint16_t full{};
         memcpy(&full, value, (std::min)(size, sizeof(full)));
+
         const auto abridged = abridged_tag(full);
         cpu.write_raw_register(static_cast<int>(x86_register::fptag), &abridged, sizeof(abridged));
+
         return size;
     }
 }

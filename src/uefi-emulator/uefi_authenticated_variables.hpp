@@ -12,8 +12,10 @@ namespace sogen::uefi
         // The descriptor has one or the other: a time stamp, or a nonce.
         time time_stamp{};
         bytes nonce{};
+
         // The time stamp or the nonce as the signature covers it.
         bytes freshness{};
+
         // The SignedData of who writes the variable, and with a new authority for it that one's, which comes in the
         // WIN_CERTIFICATE_UEFI_GUID the first signature covers.
         bytes signature{};
@@ -31,18 +33,20 @@ namespace sogen::uefi
     class update_signer
     {
       public:
-        // EFI_SECURITY_VIOLATION for what is no signature of this content, and EFI_INVALID_PARAMETER for one of a type the
-        // firmware does not support.
+        // EFI_SECURITY_VIOLATION for what is no signature of this content, and EFI_INVALID_PARAMETER for one of a type
+        // the firmware does not support.
         status verify(bytes signature, bytes content);
 
         // The signer's own certificate is one of these.
         bool is_one_of(const std::vector<signature>& keys) const;
+
         // One of these certificates is the signer's or stands above it.
         bool leads_to_one_of(const std::vector<signature>& keys) const;
 
-        // What a private authenticated variable is bound to: the common name of the signer and the certificate at the top
-        // of those that came with the signature, in one digest.
+        // What a private authenticated variable is bound to: the common name of the signer and the certificate at the
+        // top of those that came with the signature, in one digest.
         std::vector<uint8_t> authority() const;
+
         // EFI_VARIABLE_AUTHENTICATION_3_CERT_ID_SHA256: the digest of the signer's tbsCertificate.
         std::vector<uint8_t> identity() const;
 

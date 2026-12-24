@@ -43,8 +43,12 @@ namespace sogen
     };
 
     // Like the kernels, the signals that cannot be blocked are silently left out of the mask.
-    uint64_t posix_updated_signal_mask(uint64_t mask, posix_signal_mask_operation operation, uint64_t set,
-                                       const posix_signal_numbers& numbers);
+    uint64_t posix_updated_signal_mask(
+        uint64_t mask,
+        posix_signal_mask_operation operation,
+        uint64_t set,
+        const posix_signal_numbers& numbers
+    );
 
     struct posix_signal_stack
     {
@@ -66,6 +70,9 @@ namespace sogen
 
     constexpr int32_t POSIX_SS_ONSTACK = 1;
 
-    posix_result posix_set_signal_stack(posix_signal_stack& stack, const posix_signal_stack& requested,
-                                        const posix_signal_stack_rules& rules);
+    posix_result posix_set_signal_stack(
+        posix_signal_stack& stack,
+        const posix_signal_stack& requested,
+        const posix_signal_stack_rules& rules
+    );
 }

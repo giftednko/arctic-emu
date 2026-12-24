@@ -77,10 +77,12 @@ class SteamManifest {
   /// directory gives, so that a zip claiming little but inflating to much is refused while it inflates.
   static Uint8List _unzip(Uint8List zip) {
     final view = ByteData.sublistView(zip);
+
     int read32(int offset) {
       if (offset < 0 || offset + 4 > zip.length) {
         throw const _Malformed();
       }
+
       return view.getUint32(offset, Endian.little);
     }
 
@@ -88,6 +90,7 @@ class SteamManifest {
       if (offset < 0 || offset + 2 > zip.length) {
         throw const _Malformed();
       }
+
       return view.getUint16(offset, Endian.little);
     }
 
@@ -95,35 +98,44 @@ class SteamManifest {
     while (end >= 0 && read32(end) != _endOfCentralDirectory) {
       end--;
     }
+
     if (end < 0 || read16(end + 10) != 1) {
       throw const _Malformed();
     }
 
     final entry = read32(end + 16);
+
     if (read32(entry) != _centralDirectoryEntry) {
       throw const _Malformed();
     }
+
     final method = read16(entry + 10);
     final compressedSize = read32(entry + 20);
     final size = read32(entry + 24);
     final header = read32(entry + 42);
+
     if (read32(header) != _localFileHeader || size > _maxUnpackedBytes) {
       throw const _Malformed();
     }
 
     final start = header + 30 + read16(header + 26) + read16(header + 28);
+
     if (start + compressedSize > zip.length) {
       throw const _Malformed();
     }
+
     final data = Uint8List.sublistView(zip, start, start + compressedSize);
+
     final Uint8List content = switch (method) {
       _stored => data,
       _deflated => decodeBounded(steamService, ZLibCodec(raw: true), data, maxBytes: size),
       _ => throw const _Malformed(),
     };
+
     if (content.length != size) {
       throw const _Malformed();
     }
+
     return content;
   }
 
@@ -136,21 +148,28 @@ class SteamManifest {
       if (position + 4 > data.length) {
         throw const _Malformed();
       }
+
       final magic = view.getUint32(position, Endian.little);
       position += 4;
+
       if (magic == _endMagic) {
         break;
       }
+
       if (position + 4 > data.length) {
         throw const _Malformed();
       }
+
       final length = view.getUint32(position, Endian.little);
       position += 4;
+
       if (position + length > data.length) {
         throw const _Malformed();
       }
+
       final section = Uint8List.sublistView(data, position, position + length);
       position += length;
+
       switch (magic) {
         case _payloadMagic:
           payload = ProtoMessage.parse(section);
@@ -162,6 +181,7 @@ class SteamManifest {
           throw const _Malformed();
       }
     }
+
     if (payload == null || metadata == null) {
       throw const _Malformed();
     }
@@ -198,12 +218,15 @@ class SteamManifest {
   /// A name is base64 of the encrypted name, which ends in a zero byte. Steam wraps the base64 in line breaks.
   static String _decryptName(String stored, Uint8List depotKey) {
     final encoded = stored.replaceAll(RegExp(r'\s'), '');
+
     if (encoded.isEmpty) {
       return '';
     }
+
     try {
       final decrypted = decryptWithDepotKey(depotKey, base64.decode(encoded));
       final end = decrypted.isNotEmpty && decrypted.last == 0 ? decrypted.length - 1 : decrypted.length;
+
       return utf8.decode(Uint8List.sublistView(decrypted, 0, end));
     } on FormatException {
       throw const _Malformed();

@@ -35,8 +35,10 @@ for (const insn of await emu.debug.disassemble(BigInt(regs.rip), 5)) {
 function loadScripts(): Script[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
+
     if (raw) {
       const parsed = JSON.parse(raw) as Script[];
+
       if (Array.isArray(parsed) && parsed.length > 0) {
         return parsed;
       }
@@ -44,6 +46,7 @@ function loadScripts(): Script[] {
   } catch {
     /* ignore */
   }
+
   return [{ id: "1", name: "script", source: DEFAULT_SOURCE }];
 }
 
@@ -53,12 +56,15 @@ export interface ScriptConsoleProps {
 
 export function ScriptConsole({ emulator }: ScriptConsoleProps) {
   const [scripts, setScripts] = React.useState<Script[]>(loadScripts);
+
   const [activeId, setActiveId] = React.useState<string>(
     () => loadScripts()[0].id,
   );
+
   const [output, setOutput] = React.useState<string[]>([]);
   const [running, setRunning] = React.useState(false);
   const handleRef = React.useRef<ScriptHandle | null>(null);
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const editorRef = React.useRef<any>(null);
 
@@ -72,6 +78,7 @@ export function ScriptConsole({ emulator }: ScriptConsoleProps) {
         /* ignore quota */
       }
     }, 300);
+
     return () => clearTimeout(t);
   }, [scripts]);
 
@@ -92,18 +99,21 @@ export function ScriptConsole({ emulator }: ScriptConsoleProps) {
     if (running) {
       return;
     }
+
     const handle: ScriptHandle = { cancelled: false };
     handleRef.current = handle;
     setRunning(true);
     setOutput([`> running ${active.name}…`]);
 
     const result = await runScript(emulator, source, appendLine, handle);
+
     if (!result.ok) {
       appendLine("--- traceback ---");
       appendLine(result.error ?? "unknown error");
     } else {
       appendLine("> done");
     }
+
     setRunning(false);
     handleRef.current = null;
   };
@@ -112,9 +122,11 @@ export function ScriptConsole({ emulator }: ScriptConsoleProps) {
 
   const runSelection = () => {
     const ed = editorRef.current;
+
     if (!ed) {
       return;
     }
+
     const sel = ed.getModel()?.getValueInRange(ed.getSelection());
     execute(sel && sel.trim().length > 0 ? sel : active.source);
   };
@@ -134,12 +146,14 @@ export function ScriptConsole({ emulator }: ScriptConsoleProps) {
         source: "// new script\n",
       }),
     );
+
     setActiveId(id);
   };
 
   const deleteScript = (id: string) => {
     setScripts((prev) => {
       const next = prev.filter((s) => s.id !== id);
+
       const result =
         next.length > 0
           ? next
@@ -147,6 +161,7 @@ export function ScriptConsole({ emulator }: ScriptConsoleProps) {
       if (id === activeId) {
         setActiveId(result[0].id);
       }
+
       return result;
     });
   };

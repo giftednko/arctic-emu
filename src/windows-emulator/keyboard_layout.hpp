@@ -13,11 +13,13 @@ namespace sogen
         bool caps_lock{};
     };
 
-    inline constexpr std::array<std::array<uint8_t, 3>, 3> modifier_sides{{
-        {VK_SHIFT, VK_LSHIFT, VK_RSHIFT},
-        {VK_CONTROL, VK_LCONTROL, VK_RCONTROL},
-        {VK_MENU, VK_LMENU, VK_RMENU},
-    }};
+    inline constexpr std::array<std::array<uint8_t, 3>, 3> modifier_sides{
+        {
+            {VK_SHIFT, VK_LSHIFT, VK_RSHIFT},
+            {VK_CONTROL, VK_LCONTROL, VK_RCONTROL},
+            {VK_MENU, VK_LMENU, VK_RMENU},
+        },
+    };
 
     // Key messages name the generic modifier; the scan code (Shift) or the extended-key bit (Ctrl, Alt) in the
     // message's lParam tells which side it is.

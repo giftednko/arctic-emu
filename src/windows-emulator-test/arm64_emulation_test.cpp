@@ -9,6 +9,7 @@ namespace sogen::test
         std::optional<std::filesystem::path> get_arm64_emulator_root()
         {
             const auto* root = std::getenv("EMULATOR_ARM64_ROOT");
+
             if (!root || !*root)
             {
                 return std::nullopt;
@@ -28,15 +29,17 @@ namespace sogen::test
         {
             emulator_settings settings{};
             settings.emulation_root = root;
+
             settings.mounts = {
                 mount_spec{
-                    .host_path = std::filesystem::temp_directory_path() / ("emulator-arm64-test-file-" + std::to_string(getpid()) + ".txt"),
+                    .host_path = std::filesystem::temp_directory_path()
+                        / ("emulator-arm64-test-file-" + std::to_string(getpid()) + ".txt"),
                     .guest_path = windows_path{"C:\\a.txt"},
                     .mode = filesystem_mode::read_write,
                 },
                 mount_spec{
-                    .host_path =
-                        std::filesystem::temp_directory_path() / ("emulator-arm64-crt-static-" + std::to_string(getpid()) + ".tmp"),
+                    .host_path = std::filesystem::temp_directory_path()
+                        / ("emulator-arm64-crt-static-" + std::to_string(getpid()) + ".tmp"),
                     .guest_path = windows_path{"C:\\crt_static.tmp"},
                     .mode = filesystem_mode::read_write,
                 },
@@ -44,14 +47,19 @@ namespace sogen::test
 
             arm64_run result{};
             emulator_callbacks callbacks{};
+
             callbacks.on_stdout = [&](const std::string_view data) {
                 if (enable_verbose_logging())
                 {
                     std::cout << data;
                 }
+
                 result.output.append(data);
             };
-            callbacks.on_fast_fail = [&](const uint32_t code) { result.fast_fail_code = code; };
+
+            callbacks.on_fast_fail = [&](const uint32_t code) {
+                result.fast_fail_code = code;
+            };
 
             emulator_interfaces interfaces{};
             interfaces.ui = std::make_unique<null_ui_backend>();
@@ -59,12 +67,20 @@ namespace sogen::test
             interfaces.dns_lookup = create_sample_dns_lookup();
 
             const auto machine = get_application_machine(settings, app_settings);
-            windows_emulator emu{create_emulator_for_machine(get_machine_type(machine)), std::move(app_settings), settings,
-                                 std::move(callbacks), std::move(interfaces)};
+
+            windows_emulator emu{
+                create_emulator_for_machine(get_machine_type(machine)),
+                std::move(app_settings),
+                settings,
+                std::move(callbacks),
+                std::move(interfaces),
+            };
+
             emu.log.disable_output(!enable_verbose_logging());
             emu.start();
 
             result.exit_status = emu.process.exit_status;
+
             return result;
         }
 
@@ -76,6 +92,7 @@ namespace sogen::test
             void SetUp() override
             {
                 const auto root = get_arm64_emulator_root();
+
                 if (!root)
                 {
                     GTEST_SKIP() << "Set EMULATOR_ARM64_ROOT to an ARM64 emulation root";
@@ -120,17 +137,21 @@ namespace sogen::test
         const auto run = this->run_application({.application = "C:\\crt_static.exe", .arguments = {u"arg"}});
 
         ASSERT_EQ(run.exit_status, STATUS_SUCCESS) << run.output;
-        EXPECT_EQ(run.output, "static CRT: argc=2 argv[0]=c:\\crt_static.exe\r\n"
-                              "format: 3.142 1.234500e+03 beef\r\n"
-                              "sort: 1 3 5 7 9, found 7 at 3\r\n"
-                              "parse: 2500.0 rest=xyz scanned=17\r\n"
-                              "locale: C\r\n"
-                              "heap: ok\r\n"
-                              "file: ok\r\n"
-                              "thread errno: ok\r\n"
-                              "time: ok\r\n"
-                              "environment: ok\r\n"
-                              "atexit handler ran\r\n");
+
+        EXPECT_EQ(
+            run.output,
+            "static CRT: argc=2 argv[0]=c:\\crt_static.exe\r\n"
+            "format: 3.142 1.234500e+03 beef\r\n"
+            "sort: 1 3 5 7 9, found 7 at 3\r\n"
+            "parse: 2500.0 rest=xyz scanned=17\r\n"
+            "locale: C\r\n"
+            "heap: ok\r\n"
+            "file: ok\r\n"
+            "thread errno: ok\r\n"
+            "time: ok\r\n"
+            "environment: ok\r\n"
+            "atexit handler ran\r\n"
+        );
     }
 
     TEST_F(Arm64EmulationTest, InstrumentationCallbackResumesThroughX16)
@@ -160,7 +181,9 @@ namespace sogen::test
         const auto run = this->run_application({.application = "C:\\test-sample.exe", .arguments = {u"-fastfail"}});
 
         EXPECT_EQ(run.exit_status, STATUS_FAIL_FAST_EXCEPTION);
+
         constexpr uint32_t fast_fail_fatal_app_exit = 7;
+
         EXPECT_EQ(run.fast_fail_code, fast_fail_fatal_app_exit);
     }
 }

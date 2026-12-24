@@ -6,6 +6,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+
 #include <Windows.h>
 #include <windowsx.h>
 
@@ -72,18 +73,32 @@ namespace
 
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(20, 20, 20));
+
         write_line(dc, 10, 6, L"Left button: mark   Right button: colour   Wheel: size   Esc: quit");
-        write_line(dc, 10, 24,
-                   L"Pointer " + std::to_wstring(state.pointer.x) + L"," + std::to_wstring(state.pointer.y) + L"   Marks " +
-                       std::to_wstring(state.marks.size()) + L"   Size " + std::to_wstring(state.size));
+
+        write_line(
+            dc,
+            10,
+            24,
+            L"Pointer " + std::to_wstring(state.pointer.x) + L"," + std::to_wstring(state.pointer.y) + L"   Marks "
+                + std::to_wstring(state.marks.size()) + L"   Size " + std::to_wstring(state.size)
+        );
+
         write_line(dc, 10, 42, L"Typed: " + state.typed);
 
         for (const auto& entry : state.marks)
         {
-            fill(dc, RECT{entry.x - entry.size, entry.y - entry.size, entry.x + entry.size + 1, entry.y + entry.size + 1}, entry.color);
+            fill(
+                dc,
+                RECT{entry.x - entry.size, entry.y - entry.size, entry.x + entry.size + 1, entry.y + entry.size + 1},
+                entry.color
+            );
         }
 
-        fill(dc, RECT{client.right - 30, client.bottom - 30, client.right - 10, client.bottom - 10}, colors[state.color]);
+        fill(
+            dc, RECT{client.right - 30, client.bottom - 30, client.right - 10, client.bottom - 10}, colors[state.color]
+        );
+
         EndPaint(window, &paint);
     }
 
@@ -92,15 +107,29 @@ namespace
         switch (message)
         {
         case WM_CREATE:
-            CreateWindowExW(0, L"BUTTON", L"Clear", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, clear_button_rect.left, clear_button_rect.top,
-                            clear_button_rect.right - clear_button_rect.left, clear_button_rect.bottom - clear_button_rect.top, window,
-                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(clear_button_id)), GetModuleHandleW(nullptr), nullptr);
+            CreateWindowExW(
+                0,
+                L"BUTTON",
+                L"Clear",
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                clear_button_rect.left,
+                clear_button_rect.top,
+                clear_button_rect.right - clear_button_rect.left,
+                clear_button_rect.bottom - clear_button_rect.top,
+                window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(clear_button_id)),
+                GetModuleHandleW(nullptr),
+                nullptr
+            );
+
             return 0;
 
         case WM_MOUSEMOVE: {
             state.pointer = POINT{GET_X_LPARAM(l_param), GET_Y_LPARAM(l_param)};
+
             const RECT status{0, 0, client_width, status_height};
             InvalidateRect(window, &status, FALSE);
+
             return 0;
         }
 
@@ -108,8 +137,10 @@ namespace
             state.pointer = POINT{GET_X_LPARAM(l_param), GET_Y_LPARAM(l_param)};
             state.marks.push_back(mark{state.pointer.x, state.pointer.y, state.size, colors[state.color]});
             ++state.clicks;
+
             printf("EVENT left-down %ld %ld\n", state.pointer.x, state.pointer.y);
             InvalidateRect(window, nullptr, FALSE);
+
             return 0;
 
         case WM_LBUTTONUP:
@@ -120,21 +151,25 @@ namespace
             state.color = (state.color + 1) % std::size(colors);
             printf("EVENT right-down %d %d colour %zu\n", GET_X_LPARAM(l_param), GET_Y_LPARAM(l_param), state.color);
             InvalidateRect(window, nullptr, FALSE);
+
             return 0;
 
         case WM_MOUSEWHEEL:
             state.size = std::clamp(state.size + (GET_WHEEL_DELTA_WPARAM(w_param) > 0 ? 2 : -2), 2, 30);
             printf("EVENT wheel %d size %d\n", GET_WHEEL_DELTA_WPARAM(w_param), state.size);
             InvalidateRect(window, nullptr, FALSE);
+
             return 0;
 
         case WM_KEYDOWN:
             state.last_key = static_cast<unsigned>(w_param);
             printf("EVENT key-down 0x%02X\n", state.last_key);
+
             if (w_param == VK_ESCAPE)
             {
                 DestroyWindow(window);
             }
+
             return 0;
 
         case WM_KEYUP:
@@ -143,6 +178,7 @@ namespace
 
         case WM_CHAR:
             printf("EVENT char U+%04X\n", static_cast<unsigned>(w_param));
+
             if (w_param == L'\b')
             {
                 if (!state.typed.empty())
@@ -154,7 +190,9 @@ namespace
             {
                 state.typed.push_back(static_cast<wchar_t>(w_param));
             }
+
             InvalidateRect(window, nullptr, FALSE);
+
             return 0;
 
         case WM_COMMAND:
@@ -166,6 +204,7 @@ namespace
                 SetFocus(window);
                 InvalidateRect(window, nullptr, FALSE);
             }
+
             return 0;
 
         case WM_PAINT:
@@ -175,6 +214,7 @@ namespace
         case WM_CLOSE:
             puts("EVENT close");
             DestroyWindow(window);
+
             return 0;
 
         case WM_DESTROY:
@@ -198,6 +238,7 @@ int main(const int argc, const char* const* argv)
     window_class.hCursor = LoadCursorA(nullptr, IDC_ARROW);
     window_class.hbrBackground = reinterpret_cast<HBRUSH>(static_cast<INT_PTR>(COLOR_WINDOW + 1));
     window_class.lpszClassName = L"ArcticWindowSample";
+
     if (!RegisterClassExW(&window_class))
     {
         printf("RegisterClassExW failed: %lu\n", GetLastError());
@@ -206,10 +247,24 @@ int main(const int argc, const char* const* argv)
 
     const DWORD style = WS_OVERLAPPEDWINDOW | (argc > 1 && std::string_view{argv[1]} == "clip" ? WS_CLIPCHILDREN : 0);
     RECT frame{0, 0, client_width, client_height};
+
     AdjustWindowRect(&frame, style, FALSE);
 
-    const auto window = CreateWindowExW(0, window_class.lpszClassName, L"Arctic window sample", style, 100, 100, frame.right - frame.left,
-                                        frame.bottom - frame.top, nullptr, nullptr, window_class.hInstance, nullptr);
+    const auto window = CreateWindowExW(
+        0,
+        window_class.lpszClassName,
+        L"Arctic window sample",
+        style,
+        100,
+        100,
+        frame.right - frame.left,
+        frame.bottom - frame.top,
+        nullptr,
+        nullptr,
+        window_class.hInstance,
+        nullptr
+    );
+
     if (!window)
     {
         printf("CreateWindowExW failed: %lu\n", GetLastError());
@@ -221,12 +276,20 @@ int main(const int argc, const char* const* argv)
     puts("EVENT shown");
 
     MSG message{};
+
     while (GetMessageW(&message, nullptr, 0, 0) > 0)
     {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
 
-    printf("EVENT quit marks %zu clicks %d clears %d typed %zu\n", state.marks.size(), state.clicks, state.clears, state.typed.size());
+    printf(
+        "EVENT quit marks %zu clicks %d clears %d typed %zu\n",
+        state.marks.size(),
+        state.clicks,
+        state.clears,
+        state.typed.size()
+    );
+
     return 0;
 }

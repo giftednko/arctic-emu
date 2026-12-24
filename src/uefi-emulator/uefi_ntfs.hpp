@@ -24,5 +24,10 @@ namespace sogen::uefi::ntfs
 
     // The volume of a partition that begins `hidden_sectors` into its disk, with so many MiB free beyond the eighth
     // of the files' size that it has anyway. No more than `most_files` files and directories are taken.
-    volume make_volume(const std::filesystem::path& directory, uint64_t hidden_sectors, uint64_t free_megabytes, size_t most_files);
+    volume make_volume(
+        const std::filesystem::path& directory,
+        uint64_t hidden_sectors,
+        uint64_t free_megabytes,
+        size_t most_files
+    );
 }

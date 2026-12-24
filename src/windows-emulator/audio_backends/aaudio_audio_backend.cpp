@@ -32,6 +32,7 @@ namespace sogen
         {
             T value{};
             std::memcpy(&value, data, sizeof(value));
+
             return value;
         }
 
@@ -66,7 +67,8 @@ namespace sogen
             {
                 if (this->stream_)
                 {
-                    // AAudioStream_close waits for an in-flight data callback, which takes mutex_, so it is not held here.
+                    // AAudioStream_close waits for an in-flight data callback, which takes mutex_, so it is not held
+                    // here.
                     AAudioStream_requestStop(this->stream_);
                     AAudioStream_close(this->stream_);
                 }
@@ -80,6 +82,7 @@ namespace sogen
             bool open()
             {
                 AAudioStreamBuilder* builder{};
+
                 if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK)
                 {
                     return false;
@@ -94,7 +97,9 @@ namespace sogen
 
                 AAudioStream* stream{};
                 const auto result = AAudioStreamBuilder_openStream(builder, &stream);
+
                 AAudioStreamBuilder_delete(builder);
+
                 if (result != AAUDIO_OK)
                 {
                     return false;
@@ -107,6 +112,7 @@ namespace sogen
                 }
 
                 this->stream_ = stream;
+
                 return true;
             }
 
@@ -120,12 +126,14 @@ namespace sogen
                 const auto bytes_per_sample = static_cast<size_t>(this->format_.bits_per_sample / 8);
                 const auto* bytes = static_cast<const uint8_t*>(data);
                 std::vector<float> converted(size / bytes_per_sample);
+
                 for (size_t i = 0; i < converted.size(); ++i)
                 {
                     converted[i] = to_float_sample(this->format_, bytes + (i * bytes_per_sample));
                 }
 
                 const std::lock_guard lock{this->mutex_};
+
                 this->samples_.insert(this->samples_.end(), converted.begin(), converted.end());
             }
 
@@ -133,16 +141,25 @@ namespace sogen
             {
                 const std::lock_guard lock{this->mutex_};
                 const auto queued_samples = this->samples_.size() - this->read_offset_;
+
                 return static_cast<uint64_t>(queued_samples) * (this->format_.bits_per_sample / 8);
             }
 
           private:
-            static aaudio_data_callback_result_t data_callback(AAudioStream* stream, void* user_data, void* audio_data,
-                                                               const int32_t num_frames)
+            static aaudio_data_callback_result_t data_callback(
+                AAudioStream* stream,
+                void* user_data,
+                void* audio_data,
+                const int32_t num_frames
+            )
             {
                 auto& self = *static_cast<aaudio_audio_output*>(user_data);
-                const auto requested = static_cast<size_t>(num_frames) * static_cast<size_t>(AAudioStream_getChannelCount(stream));
+
+                const auto requested = static_cast<size_t>(num_frames)
+                    * static_cast<size_t>(AAudioStream_getChannelCount(stream));
+
                 self.fill(static_cast<float*>(audio_data), requested);
+
                 return AAUDIO_CALLBACK_RESULT_CONTINUE;
             }
 
@@ -157,6 +174,7 @@ namespace sogen
                 {
                     std::memcpy(output, this->samples_.data() + this->read_offset_, count * sizeof(float));
                 }
+
                 std::fill(output + count, output + requested, 0.0f);
                 this->read_offset_ += count;
 
@@ -167,7 +185,10 @@ namespace sogen
                 }
                 else if (this->read_offset_ > this->samples_.size() / 2)
                 {
-                    this->samples_.erase(this->samples_.begin(), this->samples_.begin() + static_cast<ptrdiff_t>(this->read_offset_));
+                    this->samples_.erase(
+                        this->samples_.begin(), this->samples_.begin() + static_cast<ptrdiff_t>(this->read_offset_)
+                    );
+
                     this->read_offset_ = 0;
                 }
             }
@@ -190,10 +211,12 @@ namespace sogen
                 }
 
                 auto output = std::make_unique<aaudio_audio_output>(format);
+
                 if (!output->open())
                 {
                     return nullptr;
                 }
+
                 return output;
             }
         };

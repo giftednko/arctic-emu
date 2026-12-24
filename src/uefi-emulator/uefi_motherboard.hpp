@@ -5,9 +5,10 @@
 
 namespace sogen
 {
-    // What the board of a PC has at old ports besides its devices: the port at which a firmware shows how far it is, which
-    // systems write to for the microsecond that takes, and the chipset's control port with the gate of address line 20 and
-    // the reset of the processor. In the namespace it holds the ports and the memory no device may be given.
+    // What the board of a PC has at old ports besides its devices: the port at which a firmware shows how far it is,
+    // which systems write to for the microsecond that takes, and the chipset's control port with the gate of address
+    // line 20 and the reset of the processor. In the namespace it holds the ports and the memory no device may be
+    // given.
     class uefi_motherboard final : public uefi_legacy_device
     {
       public:

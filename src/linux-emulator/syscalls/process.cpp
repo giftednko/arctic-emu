@@ -26,6 +26,7 @@ namespace sogen
         };
 
         constexpr int32_t LINUX_SS_AUTODISARM = static_cast<int32_t>(1U << 31);
+
         constexpr posix_signal_stack_rules SIGNAL_STACK_RULES{
             .disable_flag = LINUX_SS_DISABLE,
             .kept_flags = LINUX_SS_AUTODISARM,
@@ -92,6 +93,7 @@ namespace sogen
         void copy_utsname_field(char* dest, const char* src, size_t max_len)
         {
             memset(dest, 0, max_len);
+
             const auto len = strlen(src);
             memcpy(dest, src, std::min(len, max_len - 1));
         }
@@ -183,10 +185,12 @@ namespace sogen
         {
         case ARCH_SET_FS:
             c.emu.set_segment_base(x86_register::fs, addr);
+
             if (c.proc.active_thread)
             {
                 c.proc.active_thread->fs_base = addr;
             }
+
             write_linux_syscall_result(c, 0);
             break;
 
@@ -287,6 +291,7 @@ namespace sogen
     void sys_set_robust_list(const linux_syscall_context& c)
     {
         const auto head = get_linux_syscall_argument(c.emu, 0);
+
         // len is arg 1, we don't validate it
 
         if (c.proc.active_thread)
@@ -301,10 +306,12 @@ namespace sogen
     {
         const auto buf_addr = get_linux_syscall_argument(c.emu, 0);
         const auto buflen = static_cast<size_t>(get_linux_syscall_argument(c.emu, 1));
+
         // flags is arg 2
 
         // Fill with deterministic pseudo-random data
         std::vector<uint8_t> buffer(buflen);
+
         for (size_t i = 0; i < buflen; ++i)
         {
             buffer.at(i) = static_cast<uint8_t>((i * 131 + 0x5A + buflen) & 0xFF);
@@ -321,14 +328,15 @@ namespace sogen
         const auto oldact_addr = get_linux_syscall_argument(c.emu, 2);
         const auto sigsetsize = get_linux_syscall_argument(c.emu, 3);
 
-        if (sigsetsize != sizeof(uint64_t) || !posix_is_valid_signal(LINUX_SIGNAL_NUMBERS, signum) ||
-            (act_addr != 0 && !posix_is_catchable_signal(LINUX_SIGNAL_NUMBERS, signum)))
+        if (sigsetsize != sizeof(uint64_t) || !posix_is_valid_signal(LINUX_SIGNAL_NUMBERS, signum)
+            || (act_addr != 0 && !posix_is_catchable_signal(LINUX_SIGNAL_NUMBERS, signum)))
         {
             write_linux_syscall_result(c, -LINUX_EINVAL);
             return;
         }
 
         linux_kernel_sigaction new_action{};
+
         if (act_addr != 0 && !c.emu.try_read_memory(act_addr, &new_action, sizeof(new_action)))
         {
             write_linux_syscall_result(c, -LINUX_EFAULT);
@@ -336,6 +344,7 @@ namespace sogen
         }
 
         auto& action = c.emu_ref.signals.actions.at(static_cast<size_t>(signum));
+
         if (oldact_addr != 0 && !c.emu.try_write_memory(oldact_addr, &action, sizeof(action)))
         {
             write_linux_syscall_result(c, -LINUX_EFAULT);
@@ -359,6 +368,7 @@ namespace sogen
         const auto sigsetsize = get_linux_syscall_argument(c.emu, 3);
 
         auto* thread = c.proc.active_thread;
+
         if (sigsetsize != sizeof(uint64_t) || !thread)
         {
             write_linux_syscall_result(c, -LINUX_EINVAL);
@@ -366,9 +376,11 @@ namespace sogen
         }
 
         const auto old_mask = thread->signal_mask;
+
         if (set_addr != 0)
         {
             uint64_t set{};
+
             if (!c.emu.try_read_memory(set_addr, &set, sizeof(set)))
             {
                 write_linux_syscall_result(c, -LINUX_EFAULT);
@@ -376,6 +388,7 @@ namespace sogen
             }
 
             const auto operation = mask_operation(how);
+
             if (!operation)
             {
                 write_linux_syscall_result(c, -LINUX_EINVAL);
@@ -401,6 +414,7 @@ namespace sogen
         const auto old_stack_addr = get_linux_syscall_argument(c.emu, 1);
 
         auto* thread = c.proc.active_thread;
+
         if (!thread)
         {
             write_linux_syscall_result(c, -LINUX_EINVAL);
@@ -409,17 +423,21 @@ namespace sogen
 
         auto& stack = thread->signal_stack;
         const auto old_stack = to_linux_stack(stack);
+
         if (new_stack_addr != 0)
         {
             linux_stack requested{};
+
             if (!c.emu.try_read_memory(new_stack_addr, &requested, sizeof(requested)))
             {
                 write_linux_syscall_result(c, -LINUX_EFAULT);
                 return;
             }
 
-            const auto result =
-                posix_set_signal_stack(stack, {.base = requested.sp, .size = requested.size, .flags = requested.flags}, SIGNAL_STACK_RULES);
+            const auto result = posix_set_signal_stack(
+                stack, {.base = requested.sp, .size = requested.size, .flags = requested.flags}, SIGNAL_STACK_RULES
+            );
+
             if (std::holds_alternative<posix_errno>(result))
             {
                 write_linux_syscall_result(c, result);
@@ -459,6 +477,7 @@ namespace sogen
         // Emulate a single CPU (bit 0 set)
         const auto write_size = std::min(cpusetsize, static_cast<size_t>(128));
         std::vector<uint8_t> mask(write_size, 0);
+
         mask.front() = 1; // CPU 0
 
         c.emu.write_memory(mask_addr, mask.data(), write_size);
@@ -564,6 +583,7 @@ namespace sogen
         // This is called when the signal handler returns via the sigreturn trampoline.
         signal_dispatcher::sigreturn(c.emu_ref);
         c.mark_instruction_pointer_finalized();
+
         // Don't write a syscall result — the restored context provides all register values.
     }
 
@@ -591,6 +611,7 @@ namespace sogen
             {
                 write_linux_syscall_result(c, -LINUX_ESRCH);
             }
+
             return;
         }
 
@@ -614,8 +635,8 @@ namespace sogen
 
         (void)tgid;
 
-        const auto tid_exists =
-            (tid >= 0 && static_cast<uint32_t>(tid) == c.proc.pid) || (tid >= 0 && c.proc.threads.contains(static_cast<uint32_t>(tid)));
+        const auto tid_exists = (tid >= 0 && static_cast<uint32_t>(tid) == c.proc.pid)
+            || (tid >= 0 && c.proc.threads.contains(static_cast<uint32_t>(tid)));
 
         if (!is_valid_signal(sig))
         {
@@ -634,6 +655,7 @@ namespace sogen
             {
                 write_linux_syscall_result(c, -LINUX_ESRCH);
             }
+
             return;
         }
 
@@ -686,6 +708,7 @@ namespace sogen
         case PR_GET_NAME: {
             // Return "emulated" as the thread name
             const auto addr = get_linux_syscall_argument(c.emu, 1);
+
             // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
             const char name[] = "emulated";
             c.emu.write_memory(addr, name, sizeof(name));
@@ -745,6 +768,7 @@ namespace sogen
         // Return zeroed rusage (no resource usage to report)
         constexpr size_t RUSAGE_SIZE = 144; // sizeof(struct rusage) on x86-64
         std::vector<uint8_t> zeros(RUSAGE_SIZE, 0);
+
         c.emu.write_memory(usage_addr, zeros.data(), RUSAGE_SIZE);
         write_linux_syscall_result(c, 0);
     }
@@ -777,6 +801,7 @@ namespace sogen
         };
 
 #pragma pack(pop)
+
         // NOLINTEND(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
 
         linux_sysinfo si{};

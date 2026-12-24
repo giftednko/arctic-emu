@@ -110,10 +110,22 @@ namespace sogen
         std::function<void(std::string_view data)> on_stdout{};
         std::function<void(std::string_view data)> on_stderr{};
 
-        macos_emulator(x86_64_emulator_factory create_backend, std::filesystem::path emulation_root,
-                       const std::filesystem::path& executable, const std::vector<std::string>& argv, const std::vector<std::string>& envp);
-        macos_emulator(x86_64_emulator_factory create_backend, std::filesystem::path emulation_root, std::span<const std::byte> image,
-                       const std::string& executable_path, const std::vector<std::string>& argv, const std::vector<std::string>& envp);
+        macos_emulator(
+            x86_64_emulator_factory create_backend,
+            std::filesystem::path emulation_root,
+            const std::filesystem::path& executable,
+            const std::vector<std::string>& argv,
+            const std::vector<std::string>& envp
+        );
+
+        macos_emulator(
+            x86_64_emulator_factory create_backend,
+            std::filesystem::path emulation_root,
+            std::span<const std::byte> image,
+            const std::string& executable_path,
+            const std::vector<std::string>& argv,
+            const std::vector<std::string>& envp
+        );
 
         macos_emulator(const macos_emulator&) = delete;
         macos_emulator& operator=(const macos_emulator&) = delete;
@@ -134,20 +146,32 @@ namespace sogen
         void after_syscall(std::function<void()> operation);
 
         macos_process_image prepare_process_image(std::vector<std::byte> image);
-        void exec_image(const macos_process_image& process_image, const std::string& executable_path, const std::vector<std::string>& argv,
-                        const std::vector<std::string>& envp);
+
+        void exec_image(
+            const macos_process_image& process_image,
+            const std::string& executable_path,
+            const std::vector<std::string>& argv,
+            const std::vector<std::string>& envp
+        );
+
         uint32_t fork_process(const std::function<void(macos_emulator& child)>& prepare_child);
 
         int wait_status() const;
 
       private:
         bool should_stop_{false};
+
         std::function<void()> after_syscall_{};
 
         macos_emulator(forked_tag, macos_emulator& parent);
 
-        void load_image(const macos_process_image& process_image, const std::string& executable_path, const std::vector<std::string>& argv,
-                        const std::vector<std::string>& envp);
+        void load_image(
+            const macos_process_image& process_image,
+            const std::string& executable_path,
+            const std::vector<std::string>& argv,
+            const std::vector<std::string>& envp
+        );
+
         void setup_hooks();
     };
 }

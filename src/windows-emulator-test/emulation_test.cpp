@@ -7,16 +7,22 @@ namespace sogen::test
     {
         auto machine = create_x86_64_emulator_from_environment();
         constexpr std::array<uint8_t, 2> code{0xF7, 0xF1};
+
         memory_manager memory{*machine};
         const auto address = memory.allocate_memory(0x1000, memory_permission::all);
+
         ASSERT_NE(address, 0u);
+
         machine->write_memory(address, code.data(), code.size());
+
         auto& cpu = machine->get_cpu(0);
         cpu.reg(x86_register::rip, address);
         cpu.reg(x86_register::rax, uint64_t{10});
         cpu.reg(x86_register::rdx, uint64_t{0});
         cpu.reg(x86_register::rcx, uint64_t{0});
+
         int interrupt = -1;
+
         machine->hook_interrupt([&](cpu_interface& acting, const int vector) {
             interrupt = vector;
             acting.stop();
@@ -36,14 +42,20 @@ namespace sogen::test
         }
 
         auto machine = create_x86_64_emulator_from_environment();
+
         constexpr uint64_t address = 0x10000;
         constexpr std::array<uint8_t, 3> mov_rax_cr2{0x0F, 0x20, 0xD0};
+
         memory_manager memory{*machine};
         ASSERT_TRUE(memory.allocate_memory(address, 0x1000, memory_permission::all));
+
         machine->write_memory(address, mov_rax_cr2.data(), mov_rax_cr2.size());
+
         auto& cpu = machine->get_cpu(0);
         cpu.reg(x86_register::rip, address);
+
         int interrupt = -1;
+
         machine->hook_interrupt([&](cpu_interface& acting, const int vector) {
             interrupt = vector;
             acting.stop();
@@ -108,6 +120,7 @@ namespace sogen::test
         std::vector<std::pair<network::socket_activity, std::string>> activities{};
 
         emulator_callbacks callbacks{};
+
         callbacks.on_socket_activity = [&](const network::socket_activity activity, const network::address& address) {
             activities.emplace_back(activity, address.to_string());
         };
@@ -137,12 +150,18 @@ namespace sogen::test
     {
         const auto root = get_emulator_root();
         emulator_settings settings{.emulation_root = root};
-        const auto expected = get_application_machine(settings, application_settings{.application = "C:\\test-sample.exe"});
+
+        const auto expected = get_application_machine(
+            settings, application_settings{.application = "C:\\test-sample.exe"}
+        );
+
         const auto sample = root / "filesys" / "c" / "test-sample.exe";
+
         const std::array mounts{
             mount_spec{.host_path = sample, .guest_path = windows_path{"Z:\\mounted\\test-sample.exe"}},
             mount_spec{.host_path = sample.parent_path(), .guest_path = windows_path{"Z:\\mounted"}},
         };
+
         const application_settings app_settings{.application = "test-sample.exe", .working_directory = "Z:\\mounted"};
 
         for (const auto& mount : mounts)

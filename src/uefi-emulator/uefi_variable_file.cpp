@@ -2,8 +2,9 @@
 
 #include <fstream>
 
-// The file of the variables that are not volatile: a mark and a version, the mode of secure boot, whether the keys are the
-// maker's own and whether there were ever any, the high half of the monotonic count, the number of variables, each variable
+// The file of the variables that are not volatile: a mark and a version, the mode of secure boot, whether the keys are
+// the maker's own and whether there were ever any, the high half of the monotonic count, the number of variables, each
+// variable
 // - its numbers first, then its name, its data, its nonce and its authority -, and at the end the CRC32 of all of it.
 
 namespace sogen::uefi
@@ -49,10 +50,12 @@ namespace sogen::uefi
         std::vector<uint8_t> read_whole(const std::filesystem::path& file)
         {
             std::ifstream stream(openable(file), std::ios::binary);
+
             if (!stream)
             {
                 throw std::runtime_error("Cannot open the variables in " + to_utf8(file.u16string()));
             }
+
             return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
         }
 
@@ -63,8 +66,11 @@ namespace sogen::uefi
             {
                 throw std::runtime_error("The file of the variables is cut short");
             }
+
             const auto taken = contents.first(size);
+
             contents = contents.subspan(size);
+
             return taken;
         }
 
@@ -78,40 +84,62 @@ namespace sogen::uefi
 
             variable_key key{numbers.vendor, std::u16string(name.size() / sizeof(char16_t), u'\0')};
             std::memcpy(key.second.data(), name.data(), key.second.size() * sizeof(char16_t));
-            return {std::move(key), variable{.attributes = numbers.attributes,
-                                             .data = {data.begin(), data.end()},
-                                             .time_stamp = numbers.time_stamp,
-                                             .nonce = {nonce.begin(), nonce.end()},
-                                             .authority = {authority.begin(), authority.end()}}};
+
+            return {
+                std::move(key),
+                variable{
+                    .attributes = numbers.attributes,
+                    .data = {data.begin(), data.end()},
+                    .time_stamp = numbers.time_stamp,
+                    .nonce = {nonce.begin(), nonce.end()},
+                    .authority = {authority.begin(), authority.end()},
+                },
+            };
         }
     }
 
     std::vector<uint8_t> variable_store::file_contents() const
     {
         std::vector<uint8_t> variables{};
-        const auto flag = [](const bool value) { return static_cast<uint8_t>(value ? 1 : 0); };
-        file_header header{.mode = this->mode_,
-                           .vendor_keys = flag(this->vendor_keys_),
-                           .provisioned = flag(this->provisioned_),
-                           .high_count = this->high_count_};
+
+        const auto flag = [](const bool value) {
+            return static_cast<uint8_t>(value ? 1 : 0);
+        };
+
+        file_header header{
+            .mode = this->mode_,
+            .vendor_keys = flag(this->vendor_keys_),
+            .provisioned = flag(this->provisioned_),
+            .high_count = this->high_count_,
+        };
+
         for (const auto& [key, entry] : this->variables_)
         {
             if ((entry.attributes & variable_non_volatile) == 0)
             {
                 continue;
             }
+
             const auto name = std::as_bytes(std::span{key.second});
-            append_field(variables, record{.vendor = key.first,
-                                           .attributes = entry.attributes,
-                                           .time_stamp = entry.time_stamp,
-                                           .name_size = static_cast<uint32_t>(name.size()),
-                                           .data_size = static_cast<uint32_t>(entry.data.size()),
-                                           .nonce_size = static_cast<uint32_t>(entry.nonce.size()),
-                                           .authority_size = static_cast<uint32_t>(entry.authority.size())});
+
+            append_field(
+                variables,
+                record{
+                    .vendor = key.first,
+                    .attributes = entry.attributes,
+                    .time_stamp = entry.time_stamp,
+                    .name_size = static_cast<uint32_t>(name.size()),
+                    .data_size = static_cast<uint32_t>(entry.data.size()),
+                    .nonce_size = static_cast<uint32_t>(entry.nonce.size()),
+                    .authority_size = static_cast<uint32_t>(entry.authority.size()),
+                }
+            );
+
             append_bytes(variables, name);
             append_bytes(variables, entry.data);
             append_bytes(variables, std::as_bytes(std::span{entry.nonce}));
             append_bytes(variables, std::as_bytes(std::span{entry.authority}));
+
             ++header.count;
         }
 
@@ -119,6 +147,7 @@ namespace sogen::uefi
         append_field(contents, header);
         contents.insert(contents.end(), variables.begin(), variables.end());
         append_field(contents, crc32(std::as_bytes(std::span{contents})));
+
         return contents;
     }
 
@@ -128,7 +157,9 @@ namespace sogen::uefi
         {
             return true;
         }
+
         auto contents = this->file_contents();
+
         if (contents == this->saved_)
         {
             return true;
@@ -137,48 +168,61 @@ namespace sogen::uefi
         // The new contents take the place of the old at once: a run that is ended meanwhile leaves one of the two.
         auto unfinished = this->file_;
         unfinished += ".new";
+
         {
             std::ofstream stream(openable(unfinished), std::ios::binary | std::ios::trunc);
             stream.write(reinterpret_cast<const char*>(contents.data()), static_cast<std::streamsize>(contents.size()));
             stream.close();
+
             if (!stream)
             {
                 return false;
             }
         }
+
         std::error_code error{};
         std::filesystem::rename(openable(unfinished), openable(this->file_), error);
+
         if (error)
         {
             return false;
         }
+
         this->saved_ = std::move(contents);
+
         return true;
     }
 
     std::optional<uint32_t> variable_store::raise_high_count()
     {
         ++this->high_count_;
+
         if (this->save())
         {
             return this->high_count_;
         }
+
         --this->high_count_;
+
         return std::nullopt;
     }
 
     void variable_store::open(std::filesystem::path file)
     {
         this->file_ = std::move(file);
+
         if (!std::filesystem::exists(openable(this->file_)))
         {
             return;
         }
 
         this->saved_ = read_whole(this->file_);
+
         if (!this->restore(this->saved_))
         {
-            throw std::runtime_error(to_utf8(this->file_.u16string()) + " is no file of the firmware's variables, or a damaged one");
+            throw std::runtime_error(
+                to_utf8(this->file_.u16string()) + " is no file of the firmware's variables, or a damaged one"
+            );
         }
     }
 
@@ -186,10 +230,11 @@ namespace sogen::uefi
     {
         const auto header = read_field<file_header>(contents, 0);
         constexpr auto check_size = sizeof(uint32_t);
-        if (contents.size() < sizeof(file_header) + check_size || header.mark != file_mark || header.version != file_version ||
-            header.mode > secure_boot_mode::deployed ||
-            crc32(std::as_bytes(contents.first(contents.size() - check_size))) !=
-                read_field<uint32_t>(contents, contents.size() - check_size))
+
+        if (contents.size() < sizeof(file_header) + check_size || header.mark != file_mark
+            || header.version != file_version || header.mode > secure_boot_mode::deployed
+            || crc32(std::as_bytes(contents.first(contents.size() - check_size)))
+                != read_field<uint32_t>(contents, contents.size() - check_size))
         {
             return false;
         }
@@ -199,10 +244,12 @@ namespace sogen::uefi
         this->provisioned_ = header.provisioned != 0;
         this->high_count_ = header.high_count;
         contents = contents.subspan(sizeof(file_header), contents.size() - sizeof(file_header) - check_size);
+
         for (uint32_t i = 0; i < header.count; ++i)
         {
             this->variables_.insert(take_variable(contents));
         }
+
         return true;
     }
 }

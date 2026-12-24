@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.getcwd())
 repo_artifacts = Path(__file__).resolve().parents[2] / "build" / "release" / "artifacts"
+
 if repo_artifacts.exists():
     sys.path.insert(0, str(repo_artifacts))
 
@@ -121,6 +122,7 @@ with tempfile.TemporaryDirectory(prefix="sogen-python-") as temp_dir:
     filesys_root = Path(emulator_root) / "filesys" / "c"
     filesys_root.mkdir(parents=True, exist_ok=True)
     sample_copy = filesys_root / "test-sample.exe"
+
     if not sample_copy.exists():
         sample_copy.write_bytes(test_sample.read_bytes())
 
@@ -135,6 +137,7 @@ with tempfile.TemporaryDirectory(prefix="sogen-python-") as temp_dir:
     app.callbacks.on_stdout = lambda text: print(text, end="", flush=True)
     app.hooks.apis["Sleep"] = on_sleep
     app.start()
+
     print(
         f"\n[test.py] exit_status={app.process.exit_status}"
         f" sleep_hits={sleep_hits['count']}"
@@ -156,6 +159,7 @@ with tempfile.TemporaryDirectory(prefix="sogen-python-") as temp_dir:
     teb_app.setup_process_if_necessary()
     teb = teb_app.read_register(mod.Register.gs_base)
     assert teb != 0
+
     # NT_TIB.Self: the TEB points to itself.
     assert int.from_bytes(teb_app.read_memory(teb + 0x30, 8), "little") == teb
     teb_app = None
@@ -223,6 +227,7 @@ def on_hook_sample_pid(call, params):
     hook_pid_hits["count"] += 1
     assert call.name == "GetCurrentProcessId"
     call.return_value = EXPECTED_PID
+
     return mod.ApiContinuation.intercept
 
 
@@ -239,6 +244,7 @@ if hook_sample.exists():
     hook_app.callbacks.on_stdout = lambda text: print(text, end="", flush=True)
     hook_app.hooks.apis["GetCurrentProcessId"] = on_hook_sample_pid
     hook_app.start()
+
     print(
         f"[test.py:hook-sample] exit_status={hook_app.process.exit_status}"
         f" pid_hits={hook_pid_hits['count']}"
@@ -247,6 +253,7 @@ if hook_sample.exists():
         flush=True,
     )
     assert hook_pid_hits["count"] >= 1, "GetCurrentProcessId hook never fired"
+
     assert hook_app.process.exit_status == 0, (
         f"hook-sample exited {hook_app.process.exit_status}; intercept did not redirect to {EXPECTED_PID:#x} "
         f"(pid_hits={hook_pid_hits['count']}, stop_reason={hook_app.last_stop_reason}, "
@@ -267,9 +274,11 @@ dns_calls = {"count": 0}
 
 def on_resolve(hostname, family):
     dns_calls["count"] += 1
+
     # Pin one host, defer everything else to the default resolver.
     if hostname.lower() == "sogen.test":
         return ["127.0.0.1"]
+
     return None
 
 
@@ -284,12 +293,14 @@ socket_activity = []
 dns_app.callbacks.on_stdout = lambda text: None
 dns_app.callbacks.on_socket_activity = lambda action, address: socket_activity.append((action, address))
 dns_app.start()
+
 print(
     f"[test.py:dns] exit_status={dns_app.process.exit_status}"
     f" resolver_calls={dns_calls['count']}"
     f" stop_reason={dns_app.last_stop_reason}",
     flush=True,
 )
+
 assert dns_app.process.exit_status == 0, (
     f"dns_resolver run exited {dns_app.process.exit_status}; the kwarg must not perturb a normal run"
 )

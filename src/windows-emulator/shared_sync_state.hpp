@@ -18,7 +18,9 @@ namespace sogen
         inline bool take(uint32_t& word, uint32_t& expected, const uint32_t desired)
         {
 #ifdef __cpp_lib_atomic_ref
-            return std::atomic_ref<uint32_t>{word}.compare_exchange_strong(expected, desired, std::memory_order_acquire);
+            return std::atomic_ref<uint32_t>{word}.compare_exchange_strong(
+                expected, desired, std::memory_order_acquire
+            );
 #else
             return __atomic_compare_exchange_n(&word, &expected, desired, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE);
 #endif
@@ -45,6 +47,7 @@ namespace sogen
             uint32_t locked_count;
             uint64_t owner;
             uint32_t abandoned;
+
             // The host process of the emulator whose guest thread owns this, so a process that is killed or crashes
             // while holding a mutant does not leave every other process waiting on it forever, and a counter that
             // every acquisition raises, because a host process id can be reused by a later owner.
@@ -60,6 +63,7 @@ namespace sogen
         static std::optional<shared_sync_state> open(const std::string& name)
         {
             auto buffer = utils::shared_host_buffer::open_named(name, sizeof(layout));
+
             if (!buffer)
             {
                 return std::nullopt;
@@ -82,9 +86,11 @@ namespace sogen
             // middle of an update can be recovered instead of leaving every survivor spinning. Taking it over is
             // safe because the dead holder cannot still be writing.
             const auto self = utils::current_host_process_id();
+
             for (uint32_t holder = 0; !shared_sync_detail::take(state.lock, holder, self);)
             {
-                if (holder != 0 && !utils::host_process_alive(holder) && shared_sync_detail::take(state.lock, holder, self))
+                if (holder != 0 && !utils::host_process_alive(holder)
+                    && shared_sync_detail::take(state.lock, holder, self))
                 {
                     break;
                 }
@@ -107,8 +113,9 @@ namespace sogen
             // what Windows reports when the owning process dies. Only another process's ownership is checked, and
             // the watch is opened once per owner, so the check this is reached by on every readiness pass costs a
             // single call rather than opening and closing a process handle each time.
-            if (state.values.locked_count > 0 && state.values.owner_host_process != 0 && state.values.owner_host_process != self &&
-                !this->owner_is_alive(state.values.owner_host_process, state.values.owner_generation))
+            if (state.values.locked_count > 0 && state.values.owner_host_process != 0
+                && state.values.owner_host_process != self
+                && !this->owner_is_alive(state.values.owner_host_process, state.values.owner_generation))
             {
                 // The order matters because any of these stores can be the last one a dying process makes: abandoned
                 // first, so a free mutant is never left unreported, then the count, so a held count always still has
