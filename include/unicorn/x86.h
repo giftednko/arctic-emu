@@ -91,7 +91,8 @@ typedef struct uc_x86_msr {
 // gets a page fault there.
 #define UC_X86_KERNEL_PHYSICAL_MASK 0x0000ffffffffffffULL
 // Sogen: not a register of the processor. Writing it with uc_reg_write
-// (UC_X86_REG_MSR) seeds the sequence RDRAND and RDSEED draw from.
+// (UC_X86_REG_MSR) seeds the sequence RDRAND and RDSEED draw from. Reading it
+// gives the seed with which the sequence goes on from where it is.
 #define UC_X86_MSR_RDRAND_SEED 0x534f4701U
 
 // Callback function for tracing SYSCALL/SYSENTER (for uc_hook_intr())

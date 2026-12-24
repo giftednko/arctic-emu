@@ -202,6 +202,12 @@ static void reg_reset(struct uc_struct *uc)
 
 static int x86_msr_read(CPUX86State *env, uc_x86_msr *msr)
 {
+    // Sogen: the state of RDRAND and RDSEED, which only the host can read.
+    if (msr->rid == UC_X86_MSR_RDRAND_SEED) {
+        msr->value = env->rdrand_state;
+        return 0;
+    }
+
     uint64_t ecx = env->regs[R_ECX];
     uint64_t eax = env->regs[R_EAX];
     uint64_t edx = env->regs[R_EDX];
