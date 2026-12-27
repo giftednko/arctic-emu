@@ -76,17 +76,24 @@ namespace sogen
         return true;
     }
 
-    bool uefi_emulator::impl::has_configuration_table(const uefi::guid& id) const
+    uint64_t uefi_emulator::impl::configuration_table(const uefi::guid& id) const
     {
         for (uint64_t i = 0; i < this->configuration_table_count; ++i)
         {
-            if (this->read<uefi::guid>(this->configuration_tables + i * uefi::configuration_table::size) == id)
+            const auto entry = this->configuration_tables + i * uefi::configuration_table::size;
+
+            if (this->read<uefi::guid>(entry) == id)
             {
-                return true;
+                return this->read<uint64_t>(entry + uefi::configuration_table::vendor_table);
             }
         }
 
-        return false;
+        return 0;
+    }
+
+    bool uefi_emulator::impl::has_configuration_table(const uefi::guid& id) const
+    {
+        return this->configuration_table(id) != 0;
     }
 
     namespace
@@ -276,15 +283,15 @@ namespace sogen
         facs[acpi::facs::version] = acpi::facs::current_version;
 
         // The namespace: the PCI bus under the system bus, with what it hands its devices - the bus numbers, the
-        // ports but for the two of the configuration space, which are its own, and the memory behind the machine's -
-        // and with the ways of the devices' interrupt pins.
+        // ports but for the two of the configuration space, which are its own, the memory behind the machine's, and
+        // the places of the devices that are no functions of it - and with the ways of the devices' interrupt pins.
         constexpr uint8_t bus_numbers = 2;
         constexpr uint8_t ports = 1;
         constexpr uint8_t whole_range = 3;
 
         const auto windows = this->memory_of_bus();
 
-        const auto resources = aml::resources({
+        auto handed_on = aml::join({
             aml::word_range(bus_numbers, 0, 0, 0xFF),
             {0x47, 0x01, 0xF8, 0x0C, 0xF8, 0x0C, 0x01, 0x08},
             aml::word_range(ports, whole_range, 0, uefi::pci::address_port - 1),
@@ -296,6 +303,14 @@ namespace sogen
                 static_cast<uint32_t>(windows.back().first), static_cast<uint32_t>(windows.back().second)
             ),
         });
+
+        for (const auto& device : this->devices)
+        {
+            for (const auto& range : device->fixed_memory())
+            {
+                handed_on = aml::join({handed_on, aml::memory_range(range.first, range.first + range.size - 1)});
+            }
+        }
 
         const auto pins = this->describe_pins();
 
@@ -364,7 +379,7 @@ namespace sogen
                 aml::named("_HID", aml::integer(aml::eisa_id("PNP0A03"))),
                 aml::named("_UID", aml::integer(0)),
                 aml::named("_BBN", aml::integer(0)),
-                aml::named("_CRS", resources),
+                aml::named("_CRS", aml::resources({handed_on})),
                 pins.on_the_bus,
                 below_the_bus,
             })

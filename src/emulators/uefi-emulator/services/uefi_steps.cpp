@@ -1,4 +1,5 @@
 #include "../uefi_internal.hpp"
+#include "../security/uefi_tcg2_layout.hpp"
 
 // What the firmware does behind a call into the program, step by step.
 
@@ -45,7 +46,9 @@ namespace sogen
     {
         if (step.map_key != this->map_key)
         {
+            this->measure_action(uefi::tcg2::pcr::boot_data, uefi::tcg2::actions::has_not_left);
             this->finish_service(uefi::invalid_parameter);
+
             return;
         }
 
@@ -56,6 +59,7 @@ namespace sogen
 
     void uefi_emulator::impl::take(const exit_told& step, const steps& /*then*/, uint64_t /*returned*/)
     {
+        this->measure_action(uefi::tcg2::pcr::boot_data, uefi::tcg2::actions::has_left);
         this->leave_boot_services();
         this->observe(uefi_observation{.what = uefi_observation::kind::boot_services_exited, .actor = step.caller});
         this->finish_service(uefi::success);
@@ -82,6 +86,7 @@ namespace sogen
             this->keep_capsules();
         }
 
+        this->shut_tpm_down();
         step.turns_off ? this->fail(step.reason) : this->reset_machine(step.reason);
     }
 

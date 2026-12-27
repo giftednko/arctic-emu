@@ -8,31 +8,31 @@
 
 namespace sogen
 {
+    std::optional<std::vector<uint8_t>> read_octets(
+        const uefi_emulator::impl& firmware,
+        const uint64_t address,
+        const uint64_t size
+    )
+    {
+        if (size > firmware.ram_top)
+        {
+            return std::nullopt;
+        }
+
+        std::vector<uint8_t> data(static_cast<size_t>(size));
+
+        if (size != 0 && !firmware.try_read_memory(address, data.data(), data.size()))
+        {
+            return std::nullopt;
+        }
+
+        return data;
+    }
+
     namespace
     {
         using impl = uefi_emulator::impl;
         using call = uefi_emulator::impl::call;
-
-        std::optional<std::vector<uint8_t>> read_octets(
-            const impl& firmware,
-            const uint64_t address,
-            const uint64_t size
-        )
-        {
-            if (size > firmware.ram_top)
-            {
-                return std::nullopt;
-            }
-
-            std::vector<uint8_t> data(static_cast<size_t>(size));
-
-            if (size != 0 && !firmware.try_read_memory(address, data.data(), data.size()))
-            {
-                return std::nullopt;
-            }
-
-            return data;
-        }
 
         // Adds what a program has in its memory to a digest. False where that cannot be read, and then the digest is
         // worth nothing.

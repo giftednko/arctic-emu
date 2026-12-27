@@ -44,6 +44,12 @@ namespace sogen
             uint16_t count{};
         };
 
+        struct memory_range
+        {
+            uint32_t first{};
+            uint32_t size{};
+        };
+
         // Registers, or memory, behind one of the six base address registers of a function of the PCI bus.
         struct pci_window
         {
@@ -109,6 +115,13 @@ namespace sogen
 
         virtual void write_port(uint16_t /*port*/, size_t /*size*/, uint32_t /*value*/)
         {
+        }
+
+        // Where it answers in memory without being a function of the PCI bus. It is below that bus in the namespace,
+        // and Windows starts no device whose memory the bus above it does not say it hands on.
+        virtual std::vector<memory_range> fixed_memory() const
+        {
+            return {};
         }
 
         // What the device is on the PCI bus, if it is there: the machine keeps its configuration space, has its windows

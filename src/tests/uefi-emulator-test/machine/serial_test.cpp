@@ -2,6 +2,7 @@
 
 #include <posix_file_system.hpp>
 #include <devices/uefi_serial_line.hpp>
+#include <devices/uefi_serial_port.hpp>
 
 #include <gtest/gtest.h>
 
@@ -81,6 +82,101 @@ namespace sogen::test
 
             size_t thinks_{};
         };
+
+        // Somebody who sends bytes that count on and on for as long as they are asked for.
+        class endless_line final : public uefi_serial_line
+        {
+          public:
+            bool is_connected() override
+            {
+                return true;
+            }
+
+            bool may_send() override
+            {
+                return true;
+            }
+
+            void take(std::span<const uint8_t>) override
+            {
+            }
+
+            std::vector<uint8_t> received() override
+            {
+                std::vector<uint8_t> bytes(0x1000);
+                std::ranges::generate(bytes, [this] { return byte_at(this->sent++); });
+
+                return bytes;
+            }
+
+            static uint8_t byte_at(const size_t place)
+            {
+                return static_cast<uint8_t>(place % 251);
+            }
+
+            size_t sent{};
+        };
+
+#ifdef _WIN32
+        // A standard handle of the process leads to its console for a while.
+        class console_handle
+        {
+          public:
+            console_handle(const DWORD which, const wchar_t* name)
+                : which_(which),
+                  before_(GetStdHandle(which)),
+                  console_(CreateFileW(
+                      name,
+                      GENERIC_READ | GENERIC_WRITE,
+                      FILE_SHARE_READ | FILE_SHARE_WRITE,
+                      nullptr,
+                      OPEN_EXISTING,
+                      0,
+                      nullptr
+                  ))
+            {
+                SetStdHandle(this->which_, this->console_);
+            }
+
+            ~console_handle()
+            {
+                SetStdHandle(this->which_, this->before_);
+            }
+
+            console_handle(const console_handle&) = delete;
+            console_handle& operator=(const console_handle&) = delete;
+
+            explicit operator bool() const
+            {
+                return static_cast<bool>(this->console_);
+            }
+
+            DWORD mode() const
+            {
+                DWORD result{};
+                EXPECT_TRUE(GetConsoleMode(this->console_, &result));
+
+                return result;
+            }
+
+            void press(const WORD key, const wchar_t character, const WORD times = 1, const bool down = true)
+            {
+                INPUT_RECORD record{.EventType = KEY_EVENT};
+                record.Event.KeyEvent.bKeyDown = down;
+                record.Event.KeyEvent.wRepeatCount = times;
+                record.Event.KeyEvent.wVirtualKeyCode = key;
+                record.Event.KeyEvent.uChar.UnicodeChar = character;
+
+                DWORD written{};
+                EXPECT_TRUE(WriteConsoleInputW(this->console_, &record, 1, &written));
+            }
+
+          private:
+            DWORD which_{};
+            HANDLE before_{};
+            utils::nt::handle<utils::nt::invalid_handle> console_{};
+        };
+#endif
 
         uefi_settings settings_with(std::shared_ptr<uefi_serial_line> line, std::u16string option)
         {
@@ -172,6 +268,34 @@ namespace sogen::test
         }
     }
 
+    TEST(SerialTest, WhatTheMachineDoesNotReadWaitsAtTheHost)
+    {
+        namespace reg = uefi::uart;
+
+        const auto line = std::make_shared<endless_line>();
+        uint64_t now{};
+        uefi_serial_port port{{.now = [&now] { return now; }, .hold_line = [](uint32_t, bool) {}}, line};
+
+        constexpr uint64_t second = 1'000'000'000;
+
+        for (; now < 10 * second; now += second / 1'000)
+        {
+            port.service(now);
+        }
+
+        EXPECT_LT(line->sent, size_t{0x10000});
+
+        // The FIFO begins with the first of the bytes, and none is lost behind them.
+        for (size_t place = 0; place < 0x10000; ++place)
+        {
+            now += port.character_time();
+            port.service(now);
+
+            ASSERT_NE(port.read_port(reg::first_port + reg::line_status, 1) & reg::data_ready, 0U) << place;
+            ASSERT_EQ(port.read_port(reg::first_port + reg::data, 1), endless_line::byte_at(place)) << place;
+        }
+    }
+
     TEST(SerialTest, AMachineThatWaitsForNobodyDoesNotHang)
     {
         if (!has_samples())
@@ -238,6 +362,96 @@ namespace sogen::test
     }
 
 #ifdef _WIN32
+    TEST(SerialTest, TheKeysOfAConsoleAreThoseOfTheMachine)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        console_handle keyboard{STD_INPUT_HANDLE, L"CONIN$"};
+        const console_handle display{STD_OUTPUT_HANDLE, L"CONOUT$"};
+
+        if (!keyboard || !display)
+        {
+            GTEST_SKIP() << "The test has no console";
+        }
+
+        FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));
+
+        const auto mode = display.mode();
+        std::string typed{};
+
+        {
+            const auto line = open_serial_line("stdio");
+
+            EXPECT_NE(display.mode() & ENABLE_VIRTUAL_TERMINAL_PROCESSING, 0U);
+
+            const auto received = [&line] {
+                const auto bytes = line->received();
+                return std::string{bytes.begin(), bytes.end()};
+            };
+
+            // A character of two units, whose halves are two keys.
+            keyboard.press(VK_PACKET, 0xD83D);
+            EXPECT_EQ(received(), "");
+
+            keyboard.press(VK_PACKET, 0xDE00);
+            EXPECT_EQ(received(), "\xF0\x9F\x98\x80");
+
+            // Two times a letter, which is let go again; one that is typed by its number; and keys without a character.
+            keyboard.press('A', L'a', 2);
+            keyboard.press('A', L'a', 1, false);
+            keyboard.press(VK_OEM_1, 0xFC);
+            keyboard.press(VK_MENU, 0);
+            keyboard.press(VK_NUMPAD3, 0);
+            keyboard.press(VK_MENU, 0xE9, 1, false);
+
+            for (const auto& [key, character] : std::initializer_list<std::pair<WORD, wchar_t>>{
+                     {VK_RETURN, L'\r'}, {VK_BACK, L'\b'}, {VK_SHIFT, 0}, {VK_UP, 0},  {VK_DOWN, 0},
+                     {VK_RIGHT, 0},      {VK_LEFT, 0},     {VK_HOME, 0},  {VK_END, 0}, {VK_INSERT, 0},
+                     {VK_DELETE, 0},     {VK_PRIOR, 0},    {VK_NEXT, 0},  {VK_F1, 0},  {VK_F2, 0},
+                     {VK_F3, 0},         {VK_F4, 0},       {VK_F5, 0},    {VK_F6, 0},  {VK_F7, 0},
+                     {VK_F8, 0},         {VK_F9, 0},       {VK_F10, 0},   {VK_F11, 0}, {VK_F12, 0},
+                     {VK_ESCAPE, 0x1B},  {'Q', L'q'},
+                 })
+            {
+                keyboard.press(key, character);
+                keyboard.press(key, character, 1, false);
+            }
+
+            typed = received();
+        }
+
+        EXPECT_EQ(display.mode(), mode);
+
+        const auto line = std::make_shared<scripted_line>(
+            std::vector<std::pair<std::string, std::string>>{{"\xE2\x94\x82", typed}}
+        );
+
+        auto settings = settings_with(line, u"keys");
+        settings.serial_console = true;
+
+        const auto run = run_firmware(std::move(settings));
+        expect_all_passed(run, 1);
+
+        std::string keys{};
+
+        for (const auto character : {u'a', u'a', u'\u00FC', u'\u00E9', u'\r', u'\b'})
+        {
+            keys += key_line(0, character);
+        }
+
+        // The scan codes of the keys in the order above (UEFI 2.10, table 12.2).
+        for (uint16_t scan = 0x01; scan <= 0x17; ++scan)
+        {
+            keys += key_line(scan, 0);
+        }
+
+        keys += key_line(0, u'q');
+        EXPECT_NE(run.console.find(keys), std::string::npos) << run.console;
+    }
+
     TEST(SerialTest, AClientOfThePipeTalksToTheMachine)
     {
         if (!has_samples())

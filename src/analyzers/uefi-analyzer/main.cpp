@@ -63,6 +63,8 @@ namespace sogen
             std::filesystem::path secure_boot_keys{};
             std::filesystem::path boot_logo{};
             std::filesystem::path variable_file{};
+            bool tpm{};
+            std::filesystem::path tpm_state{};
             bool data_partition{};
             bool ntfs{};
             bool network{};
@@ -320,6 +322,7 @@ namespace sogen
             options.data_partition |= state.data_partition;
             options.ntfs |= state.ntfs;
             options.network |= state.network;
+            options.tpm |= state.tpm;
 
             if (!options.network_boot && !options.http_boot)
             {
@@ -365,7 +368,7 @@ namespace sogen
 
             const auto serial_file = file_of_serial_line(options.serial);
 
-            const std::array<std::pair<std::string_view, const std::filesystem::path&>, 7> files{
+            const std::array<std::pair<std::string_view, const std::filesystem::path&>, 8> files{
                 {
                     {"--save-state", options.saved_state},
                     {"--load-state", options.loaded_state},
@@ -373,6 +376,7 @@ namespace sogen
                     {"--dump-memory", options.memory_image},
                     {"--dump-screen", options.screen_image},
                     {"--variables", options.variable_file},
+                    {"--tpm-state", options.tpm_state},
                     {"--serial", serial_file},
                 },
             };
@@ -507,6 +511,8 @@ namespace sogen
             settings.secure_boot_keys = options.secure_boot_keys;
             settings.boot_logo = options.boot_logo;
             settings.variable_file = options.variable_file;
+            settings.tpm = options.tpm;
+            settings.tpm_state = options.tpm_state;
 
             if (!options.display.empty())
             {
@@ -1051,6 +1057,20 @@ namespace sogen
             options.variable_file,
             "The file the firmware keeps its variables in that are not volatile: the boot order, the keys of secure "
             "boot and what a system stores; it is made if it is not there"
+        );
+
+        app.add_flag(
+            "--tpm",
+            options.tpm,
+            "Give the machine a TPM 2.0, which the firmware measures its start with: the same one at every start, as "
+            "new as its maker leaves it"
+        );
+
+        app.add_option(
+            "--tpm-state",
+            options.tpm_state,
+            "The file that has what this TPM keeps without power: its seeds, its persistent keys, its NV indexes and "
+            "its clock; it is made if it is not there"
         );
 
         app.add_option(

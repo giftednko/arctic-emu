@@ -75,7 +75,7 @@ hvix64+0x25c6e0 read 0x29228086 from register 0x0 of the configuration of the SA
 
 The HAL looks for the interrupt hardware in the ACPI tables. While the tables named no interrupt controller, the kernel stopped itself in `HalpInitializeInterrupts` with `HAL_INITIALIZATION_FAILED` (0x5C). With a local APIC, an I/O APIC and the timers there, the memory manager starts, the first system thread runs `Phase1Initialization`, and the boot drivers are started.
 
-The firmware's Block I/O is gone by then, with the rest of the boot services. A machine without a disk controller ended, after a wait that was half an hour of the run, in `INACCESSIBLE_BOOT_DEVICE` (0x7B). So the machine got an AHCI controller. `storahci.sys` resets it, starts its ports, sends IDENTIFY DEVICE and reads with queued commands, each ended by the controller's interrupt on line 16 of the I/O APIC. The kernel's FAT driver mounts the partition and marks the volume as in use in its boot sector.
+The firmware's Block I/O is gone by then, with the rest of the boot services. A machine without a disk controller ended, after a long wait, in `INACCESSIBLE_BOOT_DEVICE` (0x7B). So the machine got an AHCI controller. `storahci.sys` resets it, starts its ports, sends IDENTIFY DEVICE and reads with queued commands, each ended by the controller's interrupt on line 16 of the I/O APIC. The kernel's FAT driver mounts the partition and marks the volume as in use in its boot sector.
 
 ## Stopped by the partition, not by the machine
 
@@ -135,7 +135,7 @@ The Windows key opens the Start menu. For a long time it did not, and what kept 
 
 ## Where it stands
 
-The second start is a Windows that is set up: the logon after thirty-two billion instructions, the wallpaper and the recycle bin's icon after fifty-six, and after eighty-four the taskbar with the Start button, the search box, the notification area and the clock. The first start is some three hundred billion instructions and two hours and a quarter, the second half an hour to the taskbar. The partition has 54,000 files and 6.3 GiB, on a machine of 3 GiB; its files and its registry came from two installations, so the side-by-side versions, the class registrations and the list of the built-in packages in a copy of the `SOFTWARE` hive had to be set to the ones the files have.
+The second start is a Windows that is set up: the logon after thirty-two billion instructions, the wallpaper and the recycle bin's icon after fifty-six, and after eighty-four the taskbar with the Start button, the search box, the notification area and the clock. The first start is some three hundred billion instructions and twenty-two minutes, the second six minutes to the taskbar. The partition has 54,000 files and 6.3 GiB, on a machine of 3 GiB; its files and its registry came from two installations, so the side-by-side versions, the class registrations and the list of the built-in packages in a copy of the `SOFTWARE` hive had to be set to the ones the files have.
 
 <p align="center">
   <img src="windows-11-desktop.png" alt="The Windows 11 desktop on the emulated machine's display: the wallpaper, the recycle bin's icon, and the taskbar with the Start button, the search box, the notification area and the clock" width="768">
@@ -145,7 +145,7 @@ That picture is the machine's display, 1024 by 768, as `--dump-screen` wrote it 
 
 The machine has grown since that start. It has SMBIOS tables, a real-time clock, a serial port, further disks, a CD drive and a network card with a network behind it that Arctic plays itself, and with keys of your own its secure boot verifies every image. It starts from the ISO file of a Linux, too, up to the graphical installer.
 
-What is not there, so nobody has to find out: no TPM, no USB, no sound, and one processor. The keyboard and the mouse are a PS/2 pair. The display is seen as picture files, every so many instructions or when the run is over, or in a window. And none of Windows' files are part of Arctic: the partition is a directory you fill from an installation of your own.
+What is not there, so nobody has to find out: no USB, no sound, and one processor. A TPM 2.0 is there with `--tpm`, and Windows starts its own driver on it. The keyboard and the mouse are a PS/2 pair. The display is seen as picture files, every so many instructions or when the run is over, or in a window. And none of Windows' files are part of Arctic: the partition is a directory you fill from an installation of your own.
 
 For the purpose the firmware has, this is the useful range: a bootkit is seen while the boot manager and the loader run, through the hand-over, and while the hypervisor, the kernel and the system above them run.
 

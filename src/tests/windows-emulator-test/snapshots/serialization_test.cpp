@@ -3,6 +3,10 @@
 #include <process/snapshot.hpp>
 #include <utils/io.hpp>
 
+#include <algorithm>
+#include <map>
+#include <unordered_map>
+
 namespace sogen::syscalls
 {
     NTSTATUS handle_NtCreateTimer(
@@ -152,6 +156,66 @@ namespace sogen::test
         dump_and_expect_equal(
             "DeserializedEmulatorBehavesLikeSource", serializer1.get_buffer(), serializer2.get_buffer()
         );
+    }
+
+    TEST(SerializationTest, ARestoredModuleKnowsItsImports)
+    {
+        const auto imports_of_program = [](const windows_emulator& emu) {
+            const auto& program = *emu.mod_manager.executable;
+            std::map<uint64_t, std::string> names{};
+
+            for (const auto& [address, symbol] : program.imports)
+            {
+                names[address] = program.imported_modules.at(symbol.module_index) + "!" + symbol.name;
+            }
+
+            return names;
+        };
+
+        utils::buffer_serializer serializer{};
+        std::map<uint64_t, std::string> before{};
+
+        {
+            auto emu = create_sample_emulator();
+            emu.start(100);
+
+            before = imports_of_program(emu);
+            emu.serialize(serializer);
+        }
+
+        ASSERT_FALSE(before.empty());
+
+        utils::buffer_deserializer deserializer{serializer};
+
+        auto new_emu = create_empty_emulator();
+        new_emu.deserialize(deserializer);
+
+        EXPECT_EQ(imports_of_program(new_emu), before);
+    }
+
+    TEST(SerializationTest, EqualMapsSerializeToTheSameBytes)
+    {
+        const auto serialize_map = [](const std::vector<uint64_t>& keys) {
+            std::unordered_map<uint64_t, uint64_t> map{};
+
+            for (const auto key : keys)
+            {
+                map[key] = key + 1;
+            }
+
+            utils::buffer_serializer buffer{};
+            buffer.write_map(map);
+
+            return buffer.move_buffer();
+        };
+
+        std::vector<uint64_t> keys(100);
+        std::ranges::generate(keys, [key = uint64_t{0}]() mutable { return key += 0x1000; });
+
+        const auto forwards = serialize_map(keys);
+
+        std::ranges::reverse(keys);
+        EXPECT_EQ(serialize_map(keys), forwards);
     }
 
     TEST(SerializationTest, EqualMemoryRegionsSerializeToTheSameBytes)

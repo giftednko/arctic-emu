@@ -1,4 +1,5 @@
 #include "../uefi_internal.hpp"
+#include "../security/uefi_tcg2_layout.hpp"
 #include "uefi_boot_options.hpp"
 
 #include <algorithm>
@@ -512,6 +513,19 @@ namespace sogen
         return found != this->variables.end() ? uefi::read_load_option(found->second.data) : std::nullopt;
     }
 
+    void uefi_emulator::impl::measure_boot_options()
+    {
+        constexpr auto type = uefi::tcg2::event_type::boot_variable;
+        const auto order = key_of(u"BootOrder");
+
+        this->measure_variable(uefi::tcg2::pcr::configuration, type, order);
+
+        for (const auto number : this->numbers_in(order.second))
+        {
+            this->measure_variable(uefi::tcg2::pcr::configuration, type, key_of_option(number));
+        }
+    }
+
     bool uefi_emulator::impl::start_option(const uint16_t number)
     {
         const auto name = uefi::to_utf8(key_of_option(number, names_of(this->manager.kind).option).second);
@@ -699,6 +713,7 @@ namespace sogen
                         this->set_current_option(number);
                     }
 
+                    this->measure_boot_attempt();
                     this->signal_group(uefi::guids::event_ready_to_boot);
                     this->run_notifications({boot_announced{.option = number}});
 

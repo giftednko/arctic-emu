@@ -1,4 +1,5 @@
 #include "../uefi_internal.hpp"
+#include "../security/uefi_tcg2_layout.hpp"
 
 #include <algorithm>
 #include <ranges>
@@ -373,6 +374,7 @@ namespace sogen
         this->stop_network();
         this->note_boot_time(uefi::acpi::fpdt::times::exit_over);
         this->exited_boot_services = true;
+        this->update_watches();
 
         // The task priority levels are over, with what one of them kept back: the functions that a change of the
         // addresses calls later are called whatever level the system left at.
@@ -1766,6 +1768,11 @@ namespace sogen
 
                 this->write<uint64_t>(result, handle);
 
+                if (!deferred)
+                {
+                    this->measure_image(data, handle, origin.device);
+                }
+
                 auto* loaded = this->find_image(handle);
                 loaded->deferred = deferred;
 
@@ -1983,6 +1990,7 @@ namespace sogen
                 this->signal_group(uefi::guids::event_before_exit_boot_services);
             }
 
+            this->measure_action(uefi::tcg2::pcr::boot_data, uefi::tcg2::actions::leaves_boot_services);
             this->run_notifications({exit_announced{.map_key = c.arg(1), .caller = c.caller()}});
 
             return uefi::success;
@@ -2457,6 +2465,11 @@ namespace sogen
             }
 
             const auto refused = status != uefi::success;
+
+            if (!refused)
+            {
+                this->measure_change_of(*key);
+            }
 
             this->observe(
                 uefi_observation{

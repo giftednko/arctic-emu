@@ -1496,6 +1496,42 @@ namespace sogen::test
         EXPECT_EQ(other.firmware->exit_status(), uefi::status{uefi::success}) << other.console;
     }
 
+    TEST(SnapshotTest, AMachineThatHasLeftTheBootServicesBecomesAnEarlierOne)
+    {
+        if (!has_samples())
+        {
+            GTEST_SKIP() << "The EFI samples are not built";
+        }
+
+        // What a program does to the services and to the next image is seen again, though the memory was the system's
+        // before.
+        const temporary_directory directory{"arctic-snapshot"};
+        const auto file = directory.path() / "a.state";
+        auto settings = settings_for_states("efi-hook-sample.efi");
+
+        settings.state_at = {1};
+
+        machine own{
+            settings,
+            x86_processor::intel,
+            [&](machine& saved, uint64_t) { saved.firmware->save_state(file); },
+        };
+
+        own.firmware->start();
+
+        const auto end = end_of(own);
+        const auto observations = own.firmware->observations().size();
+
+        ASSERT_NE(end.find("BootServices.LoadImage"), std::string::npos) << end;
+        ASSERT_NE(end.find("efi-test-child.efi+"), std::string::npos) << end;
+
+        own.firmware->load_state(file);
+        EXPECT_LT(own.firmware->observations().size(), observations);
+
+        own.firmware->start();
+        EXPECT_EQ(end_of(own), end);
+    }
+
     TEST(SnapshotTest, NumbersOfInstructionsCountFromTheBeginning)
     {
         if (!has_samples())

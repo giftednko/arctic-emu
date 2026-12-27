@@ -2053,7 +2053,7 @@ namespace sogen
     )
     {
         constexpr uint64_t logged_each = 8;
-        const auto count = ++this->device_accesses[{device, offset, write}];
+        const auto count = ++this->device_accesses[{offset, write, device}];
 
         if (count > logged_each && (count & (count - 1)) != 0)
         {

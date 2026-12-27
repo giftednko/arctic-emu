@@ -295,11 +295,32 @@ namespace sogen
             {
                 this->write<uint64_t>(map.size());
 
+                for (const auto* entry : entries_in_order(map))
+                {
+                    this->write(entry->first);
+                    this->write(entry->second);
+                }
+            }
+
+            // The order of an unordered map tells how it came about and not what it holds: equal maps are written
+            // alike.
+            template <typename Map>
+            static auto entries_in_order(const Map& map)
+            {
+                std::vector<const typename Map::value_type*> entries{};
+                entries.reserve(map.size());
+
                 for (const auto& entry : map)
                 {
-                    this->write(entry.first);
-                    this->write(entry.second);
+                    entries.push_back(&entry);
                 }
+
+                if constexpr (requires { typename Map::hasher; })
+                {
+                    std::ranges::sort(entries, {}, [](const auto* entry) -> const auto& { return entry->first; });
+                }
+
+                return entries;
             }
 
             const std::vector<std::byte>& get_buffer() const

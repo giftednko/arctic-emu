@@ -14,6 +14,9 @@ namespace sogen
         // Four characters without anything happening are what the receiver waits before it asks below its trigger
         // level.
         constexpr uint64_t characters_of_timeout = 4;
+
+        // With so much of the host's bytes waiting here, the rest waits there.
+        constexpr size_t enough_from_host = 0x1000;
     }
 
     uefi_serial_port::uefi_serial_port(uefi_legacy_bus bus, std::shared_ptr<uefi_serial_line> line)
@@ -314,7 +317,12 @@ namespace sogen
 
     void uefi_serial_port::listen(const uint64_t now)
     {
-        const auto bytes = this->line ? this->line->received() : std::vector<uint8_t>{};
+        if (!this->line || this->from_host.size() >= enough_from_host)
+        {
+            return;
+        }
+
+        const auto bytes = this->line->received();
 
         if (bytes.empty())
         {

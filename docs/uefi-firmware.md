@@ -8,7 +8,7 @@ arctic.exe [--esp <directory>] [--data-partition] [--ntfs] [--disk-free <MiB>] [
            [--add-disk <file>] [--new-disk <MiB>] [--dump-added-disk <file>] [--cdrom <file>]
            [--processor intel|amd] [--network-card] [--network-files <directory>] [--network-boot] [--http-boot]
            [--serial <where>] [--serial-console]
-           [--secure-boot] [--secure-boot-keys <directory>]
+           [--secure-boot] [--secure-boot-keys <directory>] [--tpm] [--tpm-state <file>]
            [--variables <file>] [--power-button <instructions>]
            [--load-options <text>] [--dump-disk <file>] [--dump-screen <file>] [--screen-every <instructions>]
            [--display <width>x<height>] [--boot-logo <file.bmp>] [--window] [--input "<when> <what>"]
@@ -196,9 +196,13 @@ com:pipe,port=\\.\pipe\debug,resets=0,reconnect`). With `--serial-console` the f
 the other end as well: what is written to the console goes there in UTF-8, with the sequences of a VT100 for the
 colours, the place and the cursor, and what is typed there are keys of the console. A key that the terminal sends as a
 sequence - an arrow, F1, Delete - is that key, in the ways of xterm, of the VT220 and of VT-UTF8, and an escape with
-nothing behind it for a twentieth of a second is the key Escape. With an end that can send - `stdio` or a pipe - the
+nothing behind it for a twentieth of a second is the key Escape. The character `0x7F` is Delete, also from a terminal
+that sends it for Backspace. For `stdio` the console of a Windows host is made such a terminal, with a Backspace that is
+one, for as long as the machine runs; that of another host has to be told to hand on each key as it is typed (`stty
+-icanon -echo`). Ctrl+C there is the host's and ends the run. With an end that can send - `stdio` or a pipe - the
 machine waits by the host's clock, as it does with a window, and what comes from the host is no two times the same
-run. A run with a file, or with no line at all, stays one that can be repeated.
+run. What the host sends faster than the machine takes it waits at the host. A run with a file, or with no line at
+all, stays one that can be repeated.
 
 The machine's clock starts at the host's time. `--clock <seconds since 1970>` starts it at a given time, and two
 runs of one program on one partition that start at the same time are the same run, instruction for instruction: a
@@ -404,7 +408,8 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   say. One that has come is told of with its time until register C is read. The alarm is an event of ACPI's fixed
   hardware too, one each time the clock raises its line. The memory has what a firmware leaves there - the memory's
   sizes, the equipment, a sum over them, no reason for a shutdown -, its battery is good, and it lasts over a reset.
-  The bit that masks the non-maskable interrupt at port `0x70` is kept; the machine has nothing it would keep away.
+  The bit at port `0x70` that masks the non-maskable interrupt is no part of the number and is not kept: the machine
+  has nothing it would keep away, and the chipset has it read as 0 at `0x74`.
 - The pair of old interrupt controllers (8259A, at `0x20` and `0xA0`, with the registers for edges and levels at
   `0x4D0`): initialized by their four words, with masks, requests and what is in service to be read, the ways to end
   an interrupt - any, one that is named, by itself, with the priorities turned -, the special mask, the poll, and the
@@ -743,6 +748,77 @@ changes, so a run that is ended leaves a whole file behind, and a damaged one is
 name. A system that goes on from a disk of `--dump-disk` wants the file of the same start: its boot entries and its
 counters are in the variables, and the rest of them is on the disk.
 
+## The TPM and the measured boot
+
+`--tpm` puts a TPM 2.0 on the machine's board, as Windows 11 asks for one: a chip of its own with registers at
+`0xFED40000`, which the firmware starts, measures the way to the system into, and describes to it. Without the option
+there is none, and nothing of it: no table, no device, no protocol.
+
+```
+arctic.exe --tpm --tpm-state tpm.bin --data-partition --disk windows.img <directory>/EFI/Microsoft/Boot/bootmgfw.efi
+```
+
+The TPM is the same one at every start, with the same endorsement key, and as new as it left its maker. What a TPM
+remembers without power is in the file of `--tpm-state`, which is made if it is not there: its seeds, the persistent
+keys, the NV indexes with their values, the authorizations and policies of the hierarchies, the banks of its PCRs, its
+clock and its counters. The file is replaced as a whole whenever one of these changes, and one that is damaged or cut
+short is refused with its name. A system that has sealed something to its TPM wants the same file at its next start, as
+it wants its disk and its variables. Whoever has the file has the TPM: nothing in it is encrypted.
+
+### What the chip does
+
+It carries out the 103 commands of the TPM 2.0 library specification, revision 1.59, that `GetCapability` names: keys
+under RSA 2048 and 3072 and on the curves P-256 and P-384, with SHA-1, SHA-256 and SHA-384, HMAC, and AES in five modes;
+sealed data, imported and duplicated keys; signatures, attestation and quotes; every kind of policy; NV memory with
+counters, bit fields and indexes that are extended; sessions with encrypted parameters, audit, the protection against
+guessing, and contexts that are saved and loaded again. Its cryptography is OpenSSL's, and the random numbers come from
+the TPM's own generator, which begins with what the chip was made with: two runs with the same `--clock` get the same
+numbers.
+
+It has both interfaces of the PC client profile (1.05) - the FIFO, with which it starts, and the buffer for commands
+and responses -, one at a time: what is written to `TPM_INTERFACE_ID` selects the one that answers after the next
+reset. It has five localities that are requested, seized and given back, and its interrupt on line 5. A command takes
+the machine's time, 20 ms if it makes or uses an asymmetric key and 0.2 ms if not, and until it is over it can be
+cancelled. The firmware tells of the chip in the ACPI table `TPM2` and as the device `MSFT0101`.
+
+The maker is called `ARCT`. Its certificates for the endorsement keys of RSA 2048, P-256 and P-384 are in the NV indexes
+`0x01C00002`, `0x01C0000A` and `0x01C00016`, where systems look for them. They are well-formed and prove nothing: the
+key they are signed with comes from a number in the source code, so that nobody can take this TPM for one of a real
+maker's.
+
+Windows 11 starts its own driver on the chip, `tpm.sys`. Its `tpmtool getdeviceinformation` says that there is a TPM 2.0 by
+the specification 1.59 and the profile 1.05, that it is initialized and ready for storage, and that it is not ready for
+attestation: the certificate of its endorsement key is from nobody that Windows trusts. What Linux makes of it is in
+"How far Linux gets".
+
+### What the firmware measures
+
+Before it hands over, the firmware extends into the PCRs what decides how the machine starts (TCG PC Client Platform
+Firmware Profile 1.05), in every bank that is active:
+
+| PCR | What goes into it |
+| --- | --- |
+| 0 | the version of the firmware and the code of its services |
+| 1 | the machine's description (SMBIOS, without serial numbers), the variables `BootOrder` and `Boot####`, and in deployed mode the modes of secure boot |
+| 2 | the drivers that are loaded, with the digest their signatures have |
+| 4 | the boot programs, with that digest, and each attempt to start one |
+| 5 | the partition table the first image comes from, and the call of `ExitBootServices` |
+| 7 | the state of secure boot, its keys and databases, and the certificate that let an image start |
+
+A separator in each of the first eight says where the system's part begins. The firmware's own events do not depend on the
+moment of the start, so a key that is sealed to these PCRs is given back at the next start of the same machine, and not
+after a change to its boot program, its keys or its firmware.
+
+What was measured is in the log, from which the PCRs can be computed again. A boot program gets it by `EFI_TCG2_PROTOCOL`,
+in the form with the digests of all banks or in the older one with SHA-1 alone; what comes behind that call is also in
+the table of the last events (`EFI_TCG2_FINAL_EVENTS_TABLE`); and a system finds the log by its address in the table
+`TPM2`. With the protocol a boot program sends commands to the chip, measures what it loads itself (`HashLogExtendEvent`,
+for a file or an image), and asks for other banks, which are there from the next start on.
+
+A start behind which another one comes - a reset, or a second run with the same file - is one more in the chip's count of
+resets, as on a PC. In a state of `--save-state` is the whole TPM, with what it has loaded: `--tpm-state` beside
+`--load-state` names the file from then on, and gets the state's content.
+
 ## Hypervisors
 
 A hypervisor is a program like any other here - an EFI image, or what a boot loader starts - that takes the
@@ -1028,7 +1104,7 @@ A program that has gone quiet is asked what it is busy with by `--sample <instru
 instructions the log says where the processor is, in which ring, whether as the guest of a hypervisor, and the
 return addresses on its stack (`after 20000018660 instructions the processor is at ntkrnlmp+0x96ec47 in ring 0, as
 the guest of the program's hypervisor, called from: ntkrnlmp+0x96d493, ...`). That is how a kernel that says
-nothing for an hour is found to be checking a registry hive of 200 MB, and not to be waiting for a device. The
+nothing for a long time is found to be checking a registry hive of 200 MB, and not to be waiting for a device. The
 instructions of `--sample`, `--watch-after` and `--max-instructions` are those the processor was given the time
 for: a processor that is halted uses the count up without running any, as the time it waits is over at once.
 
@@ -1050,8 +1126,8 @@ same with a size that goes beyond the last page there is: the service comes as f
 
 ## A machine that is put away and gone on with
 
-A system takes half an hour to its desktop, and what is of interest often begins there. A run writes its whole
-machine to a file, and another run goes on from the file as if there had been no end in between:
+A system takes minutes to its desktop, and what is of interest often begins there. A run writes its whole machine
+to a file, and another run goes on from the file as if there had been no end in between:
 
 ```
 arctic.exe --esp <directory> --disk <file> --memory 3072 --clock 1797507200 --max-instructions 70000000000
@@ -1063,10 +1139,11 @@ arctic.exe --esp <directory> --disk <file> --load-state desktop.state --input "7
 `--save-state` writes the machine when the run ends while the program could go on: after `--max-instructions`, at the
 place of `--stop-at-watch`, when the window is closed, or where the program waits for a key and no input is left. With
 `--save-state-at <instructions>` it is written when the program has run for so many, to the instruction, and the run
-goes on as it would have without that. Where the processor stands halted there, or the firmware is at work it cannot be
-put away in (below), the machine is saved at the next place it can: a program that is over before that has no state,
-and the summary says so. A run that ends there and could go on is saved where it ends. The end after
-`--max-instructions` is not to the instruction: the run goes in stretches of up to ten million, and ends between two.
+goes on as it would have without that. The run goes in stretches of up to ten million instructions. Where the
+processor stands halted at that place, or the firmware is at work it cannot be put away in (below), the machine is
+saved between two stretches behind it: a program that is over before that has no state, and the summary says so. A run
+that ends there and could go on is saved where it ends. The end after `--max-instructions` is not to the instruction,
+but between two stretches as well.
 The file is there under its name only when it is whole.
 
 A state fits no other disk than the one its machine was saved with, and what lies in the directory a disk is made from
@@ -1132,7 +1209,12 @@ gets another meaning and stays of the same type.
 
 ## What is not there
 
-- No TPM (TCG, TCG2). Of the network's protocols there are no `Arp`, `Ip4`, `Dhcp4` and `Mtftp4`, none for IPv6,
+- Of the TPM: no commands for anonymous attestation and the key exchange in two phases (`TPM2_Commit`,
+  `TPM2_EC_Ephemeral`, `TPM2_ZGen_2Phase`), for X.509 certificates it writes itself, for attached components and timers,
+  and for an update of its own firmware. Nobody is asked whether somebody sits at the machine: there is no physical
+  presence interface in the namespace, and what it would ask for is done by the firmware's protocol. `SKINIT` tells the
+  TPM nothing of the image it starts.
+- Of the network's protocols there are no `Arp`, `Ip4`, `Dhcp4` and `Mtftp4`, none for IPv6,
   and no TLS, without which `Http` refuses an address of `https://`. The machine has one address at a time. `Tcp4` can listen,
   and nobody of the network ever calls. `Udp4` joins no groups. `Dns4` keeps no answers and finds no name for an address, and
   `Http` sends no page in parts and is no server. A start by HTTP loads an EFI image and no image of a disk, and asks for no
@@ -1267,8 +1349,8 @@ enters VMX operation, and comes back into the loader, which is its guest from th
   is (IDENTIFY DEVICE, and SECURITY FREEZE LOCK, which the disk does not have) and reads with queued commands, each
   ended by the controller's interrupt. The kernel's own FAT driver mounts the partition - it reads `\`, `\windows`,
   `\windows\system32` and its `drivers` through the controller and marks the volume as in use in its boot sector - and
-  the boot device is there. The wait that ended a machine without a disk in `INACCESSIBLE_BOOT_DEVICE` (0x7B) is over,
-  and a run gets this far in a few minutes where that wait had taken half an hour.
+  the boot device is there: a machine without a disk had waited for it, and ended in `INACCESSIBLE_BOOT_DEVICE`
+  (0x7B).
 - From there on the kernel is stopped by what the partition lacks, not by the machine. With the partition as it
   was, it looks for the system's DLLs (`PsLocateSystemDlls`) and ends in `PROCESS1_INITIALIZATION_FAILED` (0x6B)
   with `0xC0000034`: there is no `ntdll.dll`. With `ntdll.dll` there it maps that and goes on to the drivers that
@@ -1288,8 +1370,8 @@ enters VMX operation, and comes back into the loader, which is its guest from th
   on: it makes the sections of the known DLLs, runs `autochk.exe`, which ends with 0, reads the store of boot
   configuration data, sets up the crash dump (a second `storahci.sys` with `Diskdump.sys`) and has the kernel
   load the window manager. A `SOFTWARE` hive of 200 MB that was last reorganized more than a week ago is copied
-  and written back whole first, which is an hour of the run: the copy on the partition was marked as reorganized
-  that day. `win32kbase.sys` loads `win32kbase_rs.sys` by itself, and where that file is missing the start-up
+  and written back whole first, which is a long part of the run: the copy on the partition was marked as
+  reorganized that day. `win32kbase.sys` loads `win32kbase_rs.sys` by itself, and where that file is missing the start-up
   ends in `WIN32K_CRITICAL_FAILURE` (0x164, 0x3E).
 - With the window manager started, the session manager starts the Windows subsystem: `csrss.exe` with
   `csrsrv.dll`, `basesrv.dll`, `winsrv.dll` and `winsrvext.dll`. Where `winsrv.dll` cannot initialize for want of
@@ -1431,7 +1513,7 @@ files of `System32`, the fonts and the sorting tables of that Windows, with the 
 the `SYSTEM` hive names under `System32\DriverStore\FileRepository`; and the manifests of that Windows' side-by-side
 store, with the winners in a copy of the `SOFTWARE` hive set to them - 40,000 files and 3.9 GiB in the end, on a
 machine of 3 GiB (`--memory 3072`). A run to where the services are up is some sixty-five billion instructions and
-twenty-five minutes.
+four minutes.
 
 For the desktop it got more: the files of `\Windows` itself, `explorer.exe` among them, with its themes,
 wallpapers and cursors, `SystemResources`, `ShellExperiences`, `ShellComponents`, `SystemApps` and
@@ -1447,9 +1529,9 @@ arctic.exe --esp <partition> --data-partition --memory 3072 --clock 1797507200 -
            --max-instructions 90000000000 --dump-screen desktop.bmp <partition>\EFI\Microsoft\Boot\bootmgfw.efi
 ```
 
-The first is two hours and a quarter, the second half an hour to the taskbar. The clock of the second is later
-than the first one's, as a second start's is. The second start with the inputs was the same with these behind
-`--max-instructions 152000000000 --screen-every 2000000000`:
+On a PC that did other things besides, the first took twenty-two minutes, and the second six to the taskbar. The clock
+of the second is later than the first one's, as a second start's is. The second start with the inputs was the same with
+these behind `--max-instructions 152000000000 --screen-every 2000000000`:
 
 ```
 --input "90000000000 move 40 30" --input "92000000000 click right" --input "96000000000 key esc"
@@ -1482,7 +1564,7 @@ services, takes the machine's time from the event timer and the power management
 finds the disk on the SATA controller and the display by the firmware's frame buffer, and calls the runtime services for the
 variables. Behind it the medium's own system comes up from the 7 GB of compressed files on the disk: systemd, the logon of
 `root` on the console after some 47 billion instructions, and after 61 billion the graphical installer, with the pointer of
-its mouse; at 75 billion it waits for the first key. That is forty minutes on a PC that did other things besides.
+its mouse; at 75 billion it waits for the first key. That is under five minutes on a PC that did other things besides.
 
 Without the medium's disk behind it, from a directory with the loader, the kernel and the first file system alone, the start
 ends in the shell of that first file system within ten billion instructions, and takes what is typed (`--input`).
@@ -1493,6 +1575,11 @@ interrupts of the SATA controller as messages, and its own driver takes the disp
 played network gives it an address, names and the answers to its pings, and `poweroff` switches the machine off. What
 it complains of are two things the machine does not have: TDX, and the ports of the chipset's bridge that are for
 general use.
+
+With `--tpm` its driver takes the chip, and systemd finds all that it asks for of a TPM (`systemd-analyze has-tpm2`). The
+PCRs that Linux reads are the ones its copy of the firmware's log gives. Behind the firmware's own events, systemd-boot has
+measured the kernel's command line into PCR 12, and the kernel's EFI stub the same line and the first file system into
+PCR 9. A secret that `systemd-creds` seals to the PCRs 0, 4 and 7 is opened again.
 
 With the same file as the CD in the CD drive (`--cdrom <file>`) the kernel starts as well, but the medium's own system
 does not find its files there: it fails to attach the drive as a loop device, and goes no further.

@@ -837,6 +837,24 @@ static VOID check_priorities(void)
     );
 }
 
+// A tick that comes while the interrupts are taken is one more of its line, and says nothing of the order.
+static BOOLEAN came_before(UINT8 earlier, UINT8 later)
+{
+    BOOLEAN has_come = FALSE;
+
+    for (UINT32 i = 0; i < g_order_length; ++i)
+    {
+        if (g_order[i] == later)
+        {
+            return has_come;
+        }
+
+        has_come = has_come || g_order[i] == earlier;
+    }
+
+    return FALSE;
+}
+
 static VOID check_rotation(void)
 {
     set_up_controllers(0x01);
@@ -849,7 +867,7 @@ static VOID check_rotation(void)
     forget_calls();
     take_interrupts(20 * MICROSECOND);
 
-    const BOOLEAN set = g_order[0] == CLOCK_LINE && g_order[1] == TIMER_LINE;
+    const BOOLEAN set = came_before(CLOCK_LINE, TIMER_LINE);
 
     __outbyte(FIRST, LOWEST_IS | 7);
     clock_read(0xC);
@@ -859,7 +877,7 @@ static VOID check_rotation(void)
     take_interrupts(20 * MICROSECOND);
     g_end = END;
 
-    const BOOLEAN first = g_order[0] == TIMER_LINE && g_order[1] == CLOCK_LINE;
+    const BOOLEAN first = came_before(TIMER_LINE, CLOCK_LINE);
 
     clock_read(0xC);
     wait(2000 * MICROSECOND);
@@ -867,7 +885,7 @@ static VOID check_rotation(void)
     take_interrupts(20 * MICROSECOND);
 
     check(
-        set && first && g_order[0] == CLOCK_LINE && g_order[1] == TIMER_LINE,
+        set && first && came_before(CLOCK_LINE, TIMER_LINE),
         L"the priorities are set by command, and turned by an end of interrupt that rotates them"
     );
 

@@ -378,15 +378,6 @@ namespace sogen::unicorn
 
             constexpr auto end = std::numeric_limits<uint64_t>::max();
 
-            // uc_emu_start installs its instruction-count hook without discarding blocks translated
-            // during uncounted runs, which would then run to their end; it only flushes on the way back.
-            if (count > 0 && !this->counted_run_)
-            {
-                uce(uc_ctl_flush_tb(this->uc_));
-            }
-
-            this->counted_run_ = count > 0;
-
             this->in_emulation_ = true;
 
             const auto res = uc_emu_start(*this, start, end, 0, count);
@@ -1148,7 +1139,6 @@ namespace sogen::unicorn
         std::vector<std::unique_ptr<detail::hook_object>> retired_hooks_{};
         std::unordered_map<emulator_hook*, std::pair<uint64_t, uint64_t>> code_hook_ranges_{};
         bool in_emulation_{};
-        bool counted_run_{};
         std::unordered_map<uint64_t, detail::mmio_callbacks> mmio_{};
         detail::address_range_set executable_{};
         bool kernel_half_{false};

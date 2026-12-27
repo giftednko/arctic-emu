@@ -104,6 +104,12 @@ namespace sogen
         // Without it they last as long as the run.
         std::filesystem::path variable_file{};
 
+        // The machine has a TPM 2.0, which the firmware measures its start with. With a file, what a TPM keeps without
+        // power is read from there, if it is there, and written to when it changes, and the machine has one in any
+        // case.
+        bool tpm{};
+        std::filesystem::path tpm_state{};
+
         // The disk's partition is one of basic data, as on a removable drive, and no EFI system partition. A
         // system has rules of its own for an EFI system partition - Windows keeps it to the system and to the
         // administrators - that a system which lives on the partition trips over.
@@ -350,6 +356,7 @@ namespace sogen
         std::string network_image{};
         bool http_boot{};
         bool serial_console{};
+        bool tpm{};
         std::string image{};
         std::u16string load_options{};
 

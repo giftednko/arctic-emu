@@ -2106,6 +2106,10 @@ namespace sogen::uefi
         constexpr guid reset_notification{0x9DA34AE0, 0xEAF9, 0x4BBF, {0x8E, 0xC3, 0xFD, 0x60, 0x22, 0x6C, 0x44, 0xBE}};
         constexpr guid rng{0x3152BCA5, 0xEADE, 0x433D, {0x86, 0x2E, 0xC0, 0x1C, 0xDC, 0x29, 0x1F, 0x44}};
         constexpr guid tcg2{0x607F766C, 0x7455, 0x42BE, {0x93, 0x0B, 0xE4, 0xD7, 0x6D, 0xB2, 0x72, 0x0F}};
+
+        constexpr guid
+            tcg2_final_events_table{0x1E2ED096, 0x30E2, 0x4254, {0xBD, 0x89, 0x86, 0x3B, 0xBE, 0xF8, 0x23, 0x25}};
+
         constexpr guid tcg{0xF541796D, 0xA62E, 0x4954, {0xA7, 0x75, 0x95, 0x84, 0xF6, 0x1B, 0x9C, 0xDD}};
 
         constexpr guid
@@ -2175,7 +2179,7 @@ namespace sogen::uefi
     // The name the specification gives a protocol or table, for the log.
     constexpr std::string_view known_name(const guid& id)
     {
-        constexpr std::array<std::pair<guid, std::string_view>, 70> names{
+        constexpr std::array<std::pair<guid, std::string_view>, 71> names{
             {
                 {guids::loaded_image, "LoadedImage"},
                 {guids::loaded_image_device_path, "LoadedImageDevicePath"},
@@ -2224,6 +2228,7 @@ namespace sogen::uefi
                 {guids::reset_notification, "ResetNotification"},
                 {guids::rng, "Rng"},
                 {guids::tcg2, "Tcg2"},
+                {guids::tcg2_final_events_table, "Tcg2FinalEventsTable"},
                 {guids::tcg, "Tcg"},
                 {guids::device_path_to_text, "DevicePathToText"},
                 {guids::device_path_from_text, "DevicePathFromText"},

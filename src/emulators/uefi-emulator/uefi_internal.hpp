@@ -7,6 +7,7 @@
 #include "devices/uefi_device.hpp"
 #include "storage/uefi_disk.hpp"
 #include "devices/uefi_interrupt_controllers.hpp"
+#include "security/uefi_measured_boot.hpp"
 #include "devices/uefi_serial_port.hpp"
 #include "network/uefi_dns_layout.hpp"
 #include "network/uefi_http_layout.hpp"
@@ -37,6 +38,7 @@
 namespace sogen
 {
     class uefi_interval_timer;
+    class uefi_tpm_device;
     class display_adapter;
     class storage_controller;
 
@@ -81,6 +83,9 @@ namespace sogen
 
         // The clock and its memory, which have a battery of their own.
         std::vector<std::byte> real_time_clock{};
+
+        // What the TPM keeps without power.
+        std::vector<uint8_t> tpm{};
         int16_t time_zone{};
         uint8_t daylight{};
 
@@ -561,6 +566,7 @@ namespace sogen
         // The code the services are called at. That of the runtime services is there as long as they are.
         struct stub_area
         {
+            uint64_t begin{};
             uint64_t next{};
             uint64_t end{};
         };
@@ -635,6 +641,9 @@ namespace sogen
 
         // Address 0 takes the table out. False where the machine has no memory left for one table more.
         bool set_configuration_table(const uefi::guid& id, uint64_t address);
+
+        // The address of a table, or 0.
+        uint64_t configuration_table(const uefi::guid& id) const;
         bool has_configuration_table(const uefi::guid& id) const;
         void build_platform_tables();
 
@@ -982,8 +991,9 @@ namespace sogen
 
         void build_devices();
 
-        // How often each register of a device was read and written, so that a loop does not fill the log.
-        std::map<std::tuple<std::string_view, uint64_t, bool>, uint64_t> device_accesses{};
+        // How often each register of a device was read and written, so that a loop does not fill the log. A loop looks
+        // for its register each time: the names are compared last.
+        std::map<std::tuple<uint64_t, bool, std::string_view>, uint64_t> device_accesses{};
 
         void note_device_access(std::string_view device, uint64_t offset, bool write, uint64_t value);
         uint32_t read_local_apic(uint64_t offset);
@@ -1060,7 +1070,56 @@ namespace sogen
         uefi_clock* real_time_clock{};
         uefi_serial_port* serial_port{};
 
+        uefi_legacy_bus connect_to_legacy_bus();
         void add_legacy_devices();
+
+        // The TPM, where the machine has one: from what it has kept over a reset, from its file, or as a new one.
+        uefi_tpm_device* tpm{};
+
+        void add_tpm(std::span<const uint8_t> kept);
+        void map_tpm();
+
+        // The measured boot: a digest for each bank of PCRs that is active, and what gets there.
+        using digest_maker = std::function<std::vector<uint8_t>(uint16_t algorithm)>;
+        using measured_digests = std::vector<std::pair<uint16_t, std::vector<uint8_t>>>;
+
+        uefi::measured_boot measurements{};
+
+        void reserve_measurement_logs();
+        void begin_measured_boot();
+        void start_tpm();
+        void shut_tpm_down();
+        uint32_t allocate_banks(uint32_t banks);
+
+        // As EFI_TCG2_PROTOCOL has them, a bit each.
+        uint32_t active_banks() const;
+        void begin_measurement_logs();
+        bool add_to_log(uefi::measurement_log& target, uefi::bytes event);
+        measured_digests digests_of(const digest_maker& make) const;
+
+        // The digests that signatures of an image have, or nothing where the file is none.
+        std::optional<measured_digests> digests_of_image(uefi::bytes file) const;
+        bool extend_pcr(uint32_t pcr, const measured_digests& digests);
+
+        // False where the log has no room for the event.
+        bool log_measurement(uint32_t pcr, uint32_t type, const measured_digests& digests, uefi::bytes event);
+        void measure(uint32_t pcr, uint32_t type, const measured_digests& digests, uefi::bytes event);
+
+        // What is measured is the event itself.
+        void measure_event(uint32_t pcr, uint32_t type, uefi::bytes event);
+        void measure_variable(uint32_t pcr, uint32_t type, const variable_key& key);
+        void measure_action(uint32_t pcr, std::string_view action);
+        void measure_separator(uint32_t pcr);
+        void measure_firmware();
+        void measure_secure_boot();
+        void measure_change_of(const variable_key& key);
+        void measure_authority(uefi::bytes signature);
+        void measure_boot_attempt();
+        void measure_machine_description();
+        void measure_boot_options();
+        void measure_partition_table(uint64_t device);
+        void measure_image(std::span<const std::byte> data, uint64_t handle, uint64_t device);
+        void build_tcg2_protocol();
 
         // The firmware's driver of the serial port.
         struct serial_driver
@@ -2112,7 +2171,9 @@ namespace sogen
 
             std::function<void(const memory_write&)> notice{};
 
-            scoped_hook hook{};
+            // Whether the memory is watched when the boot services are left, too.
+            bool stays{};
+            std::optional<scoped_hook> hook{};
         };
 
         std::map<uint64_t, write_watch> write_watches{};
@@ -2120,7 +2181,9 @@ namespace sogen
         // Whom the service that is being called writes for, or 0 for the firmware's own writes.
         uint64_t writer{};
 
-        void watch_writes(uint64_t address, uint64_t size, std::function<void(const memory_write&)> notice);
+        void watch_writes(uint64_t address, uint64_t size, std::function<void(const memory_write&)> notice, bool stays);
+        void update_watch(uint64_t address, write_watch& watch);
+        void update_watches();
         void notice_write(const memory_write& write);
         void notice_pointer(uint64_t slot, const memory_write& write);
         void notice_patch(const image& target, uint64_t address, uint64_t size, uint64_t whose);
@@ -2819,6 +2882,13 @@ namespace sogen
             return this->result;
         }
     };
+
+    // What a program names in its memory, or nothing where that is not all there.
+    std::optional<std::vector<uint8_t>> read_octets(
+        const uefi_emulator::impl& firmware,
+        uint64_t address,
+        uint64_t size
+    );
 
     namespace uefi
     {

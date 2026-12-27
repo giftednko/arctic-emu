@@ -13,6 +13,7 @@ enum
     DATA = 0x71,
     UPPER_INDEX = 0x72,
     UPPER_DATA = 0x73,
+    READABLE_INDEX = 0x74,
 
     SECONDS = 0,
     SECONDS_ALARM = 1,
@@ -638,7 +639,7 @@ static VOID check_memory(void)
     clock_write(SHUTDOWN_STATUS, 0x0A);
 
     // The highest bit of the number is the mask of the non-maskable interrupt, and no part of the number.
-    const BOOLEAN masked = clock_read(0x80 | SHUTDOWN_STATUS) == 0x0A;
+    const BOOLEAN masked = clock_read(0x80 | SHUTDOWN_STATUS) == 0x0A && __inbyte(READABLE_INDEX) == SHUTDOWN_STATUS;
 
     clock_write(SHUTDOWN_STATUS, 0);
 

@@ -102,10 +102,21 @@ namespace sogen::uefi
             bool authorized{};
             bool forbidden{};
             std::string reason{};
+            std::vector<uint8_t> authority{};
             std::vector<uint8_t> signer{};
         };
 
-        signature_finding check_signature(const signer_check& checker, const bytes data, digest_cache& digests)
+        std::vector<uint8_t> whole_entry(const signature& entry)
+        {
+            return {entry.whole.begin(), entry.whole.end()};
+        }
+
+        signature_finding check_signature(
+            const signer_check& checker,
+            const bytes data,
+            digest_cache& digests,
+            const std::vector<signature>& authorized
+        )
         {
             const auto parsed = code_signing::parse_signed_data(data);
             const auto content = parsed ? code_signing::parse_indirect_data(*parsed->content) : std::nullopt;
@@ -155,8 +166,14 @@ namespace sogen::uefi
 
             if (const auto* authority = checker.find_authority(signer, certificates))
             {
+                const auto entry = std::ranges::find_if(authorized, [&](const signature& candidate) {
+                    return candidate.type == guids::certificate_x509
+                        && code_signing::same(candidate.data, authority->raw());
+                });
+
                 found.authorized = true;
                 found.reason = describe(*authority);
+                found.authority = entry != authorized.end() ? whole_entry(*entry) : std::vector<uint8_t>{};
             }
 
             return found;
@@ -174,9 +191,13 @@ namespace sogen::uefi
                 return {.result = image_verdict::kind::forbidden, .reason = "the image's digest"};
             }
 
-            if (lists_digest(databases.authorized, digests))
+            if (const auto* entry = find_digest(databases.authorized, digests))
             {
-                return {.result = image_verdict::kind::authorized, .reason = "the image's digest"};
+                return {
+                    .result = image_verdict::kind::authorized,
+                    .reason = "the image's digest",
+                    .authority = whole_entry(*entry),
+                };
             }
 
             return {.result = image_verdict::kind::unknown};
@@ -217,7 +238,7 @@ namespace sogen::uefi
 
             for (const auto& entry : entries)
             {
-                auto found = check_signature(checker, signed_data_of(entry), digests);
+                auto found = check_signature(checker, signed_data_of(entry), digests, databases.authorized);
                 auto action = actions::signature_not_found;
 
                 if (found.forbidden)
@@ -239,6 +260,7 @@ namespace sogen::uefi
                     {
                         verdict.result = kind::authorized;
                         verdict.reason = found.reason;
+                        verdict.authority = std::move(found.authority);
                     }
                 }
 
@@ -262,12 +284,19 @@ namespace sogen::uefi
         return algorithm_of(image_digests, entry.type);
     }
 
-    bool lists_digest(const std::vector<signature>& database, code_signing::digest_cache& digests)
+    const signature* find_digest(const std::vector<signature>& database, code_signing::digest_cache& digests)
     {
-        return std::ranges::any_of(database, [&](const signature& entry) {
+        const auto found = std::ranges::find_if(database, [&](const signature& entry) {
             const auto algorithm = digest_algorithm(entry);
             return algorithm && code_signing::same(entry.data, digests.of(*algorithm));
         });
+
+        return found != database.end() ? &*found : nullptr;
+    }
+
+    bool lists_digest(const std::vector<signature>& database, code_signing::digest_cache& digests)
+    {
+        return find_digest(database, digests) != nullptr;
     }
 
     signer_check::signer_check(const image_databases& databases)

@@ -18,7 +18,8 @@ namespace sogen::uefi
     // The algorithm of a signature that is the digest of an image or of other data.
     std::optional<mbedtls_md_type_t> digest_algorithm(const signature& entry);
 
-    // Whether a database has one of the digests.
+    // The entry of a database that is one of the digests, or none.
+    const signature* find_digest(const std::vector<signature>& database, code_signing::digest_cache& digests);
     bool lists_digest(const std::vector<signature>& database, code_signing::digest_cache& digests);
 
     // Who stands behind a signature, against the databases.
@@ -87,6 +88,9 @@ namespace sogen::uefi
 
         // What authorized the image or forbids it, for the log.
         std::string reason{};
+
+        // The entry of the database that authorized it, with its owner.
+        std::vector<uint8_t> authority{};
         std::vector<image_finding> findings{};
     };
 

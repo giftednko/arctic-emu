@@ -3,6 +3,7 @@
 #include "uefi_fingerprint.hpp"
 #include "../network/uefi_network_files.hpp"
 #include "uefi_state_file.hpp"
+#include "../devices/uefi_tpm_device.hpp"
 
 #include <sogen_version.hpp>
 
@@ -31,26 +32,27 @@
         event_timer_half_, halted_, non_maskable_came_, vain_events_, handled_exceptions_,                             \
         handled_software_interrupts_, gate_faults_, interrupts_taken_, last_fault_, seen_registers_, device_accesses_, \
         register_ranges_, unanswered_, seen_ports_, devices_, device_ports_, legacy_controllers_, interval_timer_,     \
-        real_time_clock_, serial_port_, port_driver_, terminal_, terminal_handle_, pci_devices_, names_of_functions_,  \
-        pci_placement_is_stale_, hii_lists_, hii_registrations_, hii_layout_, pci_protocols_, bus_buffers_,            \
-        packet_driver_, network_stack_, frames_to_send_, opened_interface_, network_children_, child_tables_,          \
-        child_bindings_, addressing_, address_settings_, network_handle_, network_due_, data_to_recycle_, web_loader_, \
-        base_code_, opens_, handle_changes_, change_count_, tasks_, handle_order_, handles_, protocol_notifies_,       \
-        images_, boot_device_, partition_, mapped_images_, watch_hits_, samples_, imageless_pages_, imageless_since_,  \
-        looked_after_, volume_service_, unloaded_images_, image_count_, observations_, watched_slots_, write_watches_, \
-        writer_, events_, timer_handler_, timer_stub_, timer_in_service_, idle_ticks_, task_priority_,                 \
-        pending_notifications_, clock_, monotonic_count_, random_state_, run_time_, idled_, read_time_, image_table_,  \
-        image_table_room_, images_changed_, attributes_table_, runtime_memory_changed_, capsule_lists_,                \
-        kept_capsules_, reset_functions_, started_, time_zone_, daylight_, watchdog_, owed_to_host_, variables_,       \
-        variable_rules_, manager_, keys_fingerprint_, logo_fingerprint_, image_records_, image_record_table_,          \
-        hash_children_, begun_digests_, image_security_, own_file_authentication_, file_systems_, files_,              \
-        free_file_objects_, file_services_, disk_, more_disks_, block_devices_, block_services_, disk_services_,       \
-        block_services2_, disk_services2_, last_owner_read_, console_out_, text_state_, text_modes_, text_mode_,       \
-        text_display_mode_, text_cursor_, console_in_, own_image_, keyboard_handle_, key_event_, extended_key_event_,  \
-        pointer_event_, adapter_, display_handle_, graphics_protocol_, graphics_mode_, graphics_information_,          \
-        display_mode_, display_users_, unfinished_, stretch_is_over_, told_place_, in_stretch_, paused_, incomplete_,  \
-        names_from_state_, program_fingerprint_, next_state_, should_stop_, exited_boot_services_, announced_exit_,    \
-        exit_status_, stop_reason_, executed_, was_reset_, watch_hooks_
+        real_time_clock_, serial_port_, tpm_, measurements_, port_driver_, terminal_, terminal_handle_, pci_devices_,  \
+        names_of_functions_, pci_placement_is_stale_, hii_lists_, hii_registrations_, hii_layout_, pci_protocols_,     \
+        bus_buffers_, packet_driver_, network_stack_, frames_to_send_, opened_interface_, network_children_,           \
+        child_tables_, child_bindings_, addressing_, address_settings_, network_handle_, network_due_,                 \
+        data_to_recycle_, web_loader_, base_code_, opens_, handle_changes_, change_count_, tasks_, handle_order_,      \
+        handles_, protocol_notifies_, images_, boot_device_, partition_, mapped_images_, watch_hits_, samples_,        \
+        imageless_pages_, imageless_since_, looked_after_, volume_service_, unloaded_images_, image_count_,            \
+        observations_, watched_slots_, write_watches_, writer_, events_, timer_handler_, timer_stub_,                  \
+        timer_in_service_, idle_ticks_, task_priority_, pending_notifications_, clock_, monotonic_count_,              \
+        random_state_, run_time_, idled_, read_time_, image_table_, image_table_room_, images_changed_,                \
+        attributes_table_, runtime_memory_changed_, capsule_lists_, kept_capsules_, reset_functions_, started_,        \
+        time_zone_, daylight_, watchdog_, owed_to_host_, variables_, variable_rules_, manager_, keys_fingerprint_,     \
+        logo_fingerprint_, image_records_, image_record_table_, hash_children_, begun_digests_, image_security_,       \
+        own_file_authentication_, file_systems_, files_, free_file_objects_, file_services_, disk_, more_disks_,       \
+        block_devices_, block_services_, disk_services_, block_services2_, disk_services2_, last_owner_read_,          \
+        console_out_, text_state_, text_modes_, text_mode_, text_display_mode_, text_cursor_, console_in_, own_image_, \
+        keyboard_handle_, key_event_, extended_key_event_, pointer_event_, adapter_, display_handle_,                  \
+        graphics_protocol_, graphics_mode_, graphics_information_, display_mode_, display_users_, unfinished_,         \
+        stretch_is_over_, told_place_, in_stretch_, paused_, incomplete_, names_from_state_, program_fingerprint_,     \
+        next_state_, should_stop_, exited_boot_services_, announced_exit_, exit_status_, stop_reason_, executed_,      \
+        was_reset_, watch_hooks_
 
 namespace sogen::uefi
 {
@@ -589,7 +591,7 @@ namespace sogen
 
     static auto fields_of(is<uefi_state_info> auto& value)
     {
-        auto& [build, instructions, clock_start, processor, memory_size, secure_boot, data_partition, ntfs, disk_free_megabytes, display, network, serial_console, network_image, http_boot, image, load_options, network_fingerprint, image_fingerprint, keys_fingerprint, logo_fingerprint, disk_fingerprint, firmware_fingerprint] =
+        auto& [build, instructions, clock_start, processor, memory_size, secure_boot, data_partition, ntfs, disk_free_megabytes, display, network, network_image, http_boot, serial_console, tpm, image, load_options, network_fingerprint, image_fingerprint, keys_fingerprint, logo_fingerprint, disk_fingerprint, firmware_fingerprint] =
             value;
 
         return std::tie(
@@ -604,9 +606,10 @@ namespace sogen
             disk_free_megabytes,
             display,
             network,
-            serial_console,
             network_image,
             http_boot,
+            serial_console,
+            tpm,
             image,
             load_options,
             network_fingerprint,
@@ -806,6 +809,7 @@ namespace sogen
         part("the variables", this->variables, this->variable_rules);
         part("the record of the images", this->image_records, this->image_record_table);
         part("the hash protocols", this->hash_children);
+        part("the measurements", this->measurements);
 
         part(
             "the images",
@@ -996,6 +1000,7 @@ namespace sogen
             this->interval_timer,
             this->real_time_clock,
             this->serial_port,
+            this->tpm,
             this->terminal_handle,
             this->partition,
             this->volume_service,
@@ -1203,7 +1208,7 @@ namespace sogen
 
         for (const auto& [access, count] : this->device_accesses)
         {
-            const auto& [device, offset, write] = access;
+            const auto& [offset, write, device] = access;
             accesses.emplace_back(device, offset, write, count);
         }
 
@@ -1217,7 +1222,7 @@ namespace sogen
         for (auto& [device, offset, write, count] : archive::read<std::vector<named_access>>(buffer))
         {
             const auto name = this->names_from_state.insert(std::move(device)).first;
-            this->device_accesses[{*name, offset, write}] = count;
+            this->device_accesses[{offset, write, *name}] = count;
         }
     }
 
@@ -1277,6 +1282,7 @@ namespace sogen
             .network_image = this->image_on_network(),
             .http_boot = this->settings.http_boot,
             .serial_console = this->settings.serial_console,
+            .tpm = this->settings.tpm,
             .image = utf8_path_string(this->given_file().filename()),
             .load_options = this->settings.load_options,
             .network_fingerprint = uefi::fingerprint_of_files(this->settings.network_files),
@@ -1342,6 +1348,7 @@ namespace sogen
             "it was started " + with(state.serial_console, "the firmware's console on its serial port")
         );
 
+        fits(state.tpm == own.tpm, "it was started " + with(state.tpm, "a TPM"));
         fits(state.secure_boot == own.secure_boot, "it was started " + with(state.secure_boot, "secure boot"));
 
         fits(
@@ -1402,7 +1409,7 @@ namespace sogen
         }
 
         // What is written there changes what the state has to fit, and no machine goes on from it.
-        for (const auto& written : {file, this->settings.variable_file})
+        for (const auto& written : {file, this->settings.variable_file, this->settings.tpm_state})
         {
             const auto on_disk = is_on_uefi_disk(this->settings, written);
 
@@ -1546,6 +1553,11 @@ namespace sogen
             this->fail_to_keep_variables();
         }
 
+        if (this->tpm)
+        {
+            this->tpm->keep();
+        }
+
         for (const auto& loaded : this->images)
         {
             this->watch_writes_into(*loaded);
@@ -1568,6 +1580,7 @@ namespace sogen
         }
 
         this->watch_addresses();
+        this->update_watches();
 
         this->should_stop = false;
         this->paused = false;

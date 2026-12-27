@@ -90,6 +90,18 @@ namespace sogen
             buffer.read(sym.address);
         }
 
+        static void serialize(buffer_serializer& buffer, const imported_symbol& sym)
+        {
+            buffer.write(sym.name);
+            buffer.write<uint64_t>(sym.module_index);
+        }
+
+        static void deserialize(buffer_deserializer& buffer, imported_symbol& sym)
+        {
+            buffer.read(sym.name);
+            sym.module_index = static_cast<size_t>(buffer.read<uint64_t>());
+        }
+
         static void serialize(buffer_serializer& buffer, const basic_memory_region<>& region)
         {
             buffer.write(region.start);
@@ -140,6 +152,8 @@ namespace sogen
             buffer.write(mod.size_of_heap_commit);
 
             buffer.write_vector(mod.exports);
+            buffer.write_map(mod.imports);
+            buffer.write_vector(mod.imported_modules);
             buffer.write_map(mod.address_names);
             buffer.write_map(mod.symbol_address_names);
             buffer.write_optional(mod.pdb);
@@ -173,6 +187,8 @@ namespace sogen
             buffer.read(mod.size_of_heap_commit);
 
             buffer.read_vector(mod.exports);
+            buffer.read_map(mod.imports);
+            buffer.read_vector(mod.imported_modules);
             buffer.read_map(mod.address_names);
             buffer.read_map(mod.symbol_address_names);
             buffer.read_optional(mod.pdb);

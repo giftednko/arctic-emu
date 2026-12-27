@@ -27,7 +27,8 @@ namespace sogen
         virtual bool may_send() = 0;
         virtual void take(std::span<const uint8_t> bytes) = 0;
 
-        // What has come since the last time. It is asked for often, and mostly in vain.
+        // What has come since the last time, some kilobytes of it at most: the rest waits at the host until it is asked
+        // for. It is asked for often, and mostly in vain.
         virtual std::vector<uint8_t> received() = 0;
     };
 

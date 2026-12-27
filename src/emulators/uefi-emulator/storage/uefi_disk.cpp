@@ -278,6 +278,28 @@ namespace sogen::uefi
         return file;
     }
 
+    bool replace_file(const std::filesystem::path& file, const std::span<const uint8_t> contents)
+    {
+        auto unfinished = file;
+        unfinished += ".new";
+
+        {
+            std::ofstream stream(openable(unfinished), std::ios::binary | std::ios::trunc);
+            stream.write(reinterpret_cast<const char*>(contents.data()), static_cast<std::streamsize>(contents.size()));
+            stream.close();
+
+            if (!stream)
+            {
+                return false;
+            }
+        }
+
+        std::error_code error{};
+        std::filesystem::rename(openable(unfinished), openable(file), error);
+
+        return !error;
+    }
+
     bool is_below(const std::filesystem::path& directory, const std::filesystem::path& file)
     {
         const auto own_path = [](const std::filesystem::path& given) {

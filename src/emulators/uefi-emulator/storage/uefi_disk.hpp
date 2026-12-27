@@ -20,6 +20,10 @@ namespace sogen::uefi
     // the form that tells it to take the path as it is.
     std::filesystem::path openable(const std::filesystem::path& file);
 
+    // The new contents take the place of the old at once: a run that is ended meanwhile leaves one of the two. False
+    // where the file cannot be written.
+    bool replace_file(const std::filesystem::path& file, std::span<const uint8_t> contents);
+
     // Whether a file of the host is in the directory or in one below it, or would be if it were made, whatever way the
     // two paths are written and lead there.
     bool is_below(const std::filesystem::path& directory, const std::filesystem::path& file);

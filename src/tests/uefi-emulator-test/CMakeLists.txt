@@ -14,11 +14,12 @@ target_link_libraries(uefi-emulator-test PRIVATE
   gtest_main
   uefi-emulator
   code-signing
+  tpm
   backend-selection
 )
 
-# The engine itself is asked about the modes of the processor the firmware does not use (processor_modes_test.cpp) and about how
-# it counts (processor_count_test.cpp).
+# The engine itself is asked as well: about the modes of the processor the firmware does not use (processor_modes_test.cpp),
+# about how it counts (processor_count_test.cpp), and about what no program can tell from inside (engine_test.cpp).
 if(SOGEN_ENABLE_UNICORN)
   target_link_libraries(uefi-emulator-test PRIVATE unicorn)
 endif()

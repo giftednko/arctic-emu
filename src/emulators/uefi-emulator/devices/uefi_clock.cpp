@@ -686,7 +686,8 @@ namespace sogen
     void uefi_clock::write_byte(const uint16_t port, const uint8_t value)
     {
         // The highest bit of a number is the mask of the chipset's non-maskable interrupt, which has no source here:
-        // the board reports no error of its memory or its bus.
+        // the board reports no error of its memory or its bus. It is told in the chipset's alternate access mode alone,
+        // and is 0 where the number is read back (ICH9 data sheet, 13.6.1, note 2; 13.7.2 says otherwise).
         const auto number = static_cast<uint8_t>(value & ~reg::non_maskable_masked);
 
         switch (port)

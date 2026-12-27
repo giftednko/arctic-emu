@@ -42,9 +42,9 @@ namespace sogen
         }
     }
 
-    void uefi_emulator::impl::add_legacy_devices()
+    uefi_legacy_bus uefi_emulator::impl::connect_to_legacy_bus()
     {
-        const uefi_legacy_bus bus{
+        return uefi_legacy_bus{
             .now = [this] { return this->machine_time(); },
             .hold_line = [this](const uint32_t line, const bool held) { this->hold_legacy_line(line, held); },
             .line_is_heard = [this](const uint32_t line) { return this->legacy_line_is_heard(line); },
@@ -57,6 +57,11 @@ namespace sogen
                     );
                 },
         };
+    }
+
+    void uefi_emulator::impl::add_legacy_devices()
+    {
+        const auto bus = this->connect_to_legacy_bus();
 
         auto controllers = std::make_unique<uefi_interrupt_controllers>(bus, [this](const bool asks) {
             this->on_legacy_request(asks);

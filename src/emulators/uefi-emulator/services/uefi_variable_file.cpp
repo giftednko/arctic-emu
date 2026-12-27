@@ -165,25 +165,7 @@ namespace sogen::uefi
             return true;
         }
 
-        // The new contents take the place of the old at once: a run that is ended meanwhile leaves one of the two.
-        auto unfinished = this->file_;
-        unfinished += ".new";
-
-        {
-            std::ofstream stream(openable(unfinished), std::ios::binary | std::ios::trunc);
-            stream.write(reinterpret_cast<const char*>(contents.data()), static_cast<std::streamsize>(contents.size()));
-            stream.close();
-
-            if (!stream)
-            {
-                return false;
-            }
-        }
-
-        std::error_code error{};
-        std::filesystem::rename(openable(unfinished), openable(this->file_), error);
-
-        if (error)
+        if (!replace_file(this->file_, contents))
         {
             return false;
         }

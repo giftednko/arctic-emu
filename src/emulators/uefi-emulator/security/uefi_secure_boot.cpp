@@ -184,6 +184,7 @@ namespace sogen
 
         if (verdict.result == kind::authorized)
         {
+            this->measure_authority(verdict.authority);
             return uefi::success;
         }
 

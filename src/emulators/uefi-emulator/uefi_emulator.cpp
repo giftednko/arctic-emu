@@ -1,5 +1,6 @@
 #include "uefi_internal.hpp"
 #include "state/uefi_fingerprint.hpp"
+#include "devices/uefi_tpm_device.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -924,7 +925,7 @@ namespace sogen
             this->emu.write_memory(address, stub.data(), stub.size());
         }
 
-        return stub_area{.next = base, .end = end};
+        return stub_area{.begin = base, .next = base, .end = end};
     }
 
     uint64_t uefi_emulator::impl::add_service(std::string name, handler function, const bool runtime)
@@ -2458,7 +2459,9 @@ namespace sogen
             this->watch_field(address + first_slot + i * 8, std::string{table_name} + "." + std::string{names[i]});
         }
 
-        this->watch_writes(address, size, [this](const memory_write& write) {
+        // With the boot services their table and the protocols are gone, and the memory is the system's to use. The
+        // system table and the runtime services stay.
+        const auto notice = [this](const memory_write& write) {
             const auto end = write.address + write.data.size();
 
             for (auto slot = this->watched_slots.lower_bound(write.address & ~uint64_t{7});
@@ -2467,39 +2470,65 @@ namespace sogen
             {
                 this->notice_pointer(slot->first, write);
             }
-        });
+        };
+
+        this->watch_writes(address, size, notice, address == this->system_table || address == this->runtime_services);
     }
 
     void uefi_emulator::impl::watch_writes(
         const uint64_t address,
         const uint64_t size,
-        std::function<void(const memory_write&)> notice
+        std::function<void(const memory_write&)> notice,
+        const bool stays
     )
     {
-        auto* hook = this->emu.hook_memory_write(
-            address,
-            static_cast<size_t>(size),
-            [this, address](cpu_interface&, const uint64_t written, const void* data, const size_t written_size) {
-                this->write_watches.at(address).notice({
-                    .address = written,
-                    .data = {static_cast<const std::byte*>(data), written_size},
-                    .writer = this->emu.read_instruction_pointer(),
-                });
-            }
-        );
+        auto& watch = this->write_watches[address];
+        watch = {.size = size, .notice = std::move(notice), .stays = stays};
+        this->update_watch(address, watch);
+    }
 
-        this->write_watches[address] = {
-            .size = size,
-            .notice = std::move(notice),
-            .hook = scoped_hook{this->emu, hook},
-        };
+    // The system uses the memory it was started from as any other and writes there millions of times, so what is not
+    // watched any more has no hook either.
+    void uefi_emulator::impl::update_watch(const uint64_t address, write_watch& watch)
+    {
+        if (this->exited_boot_services && !watch.stays)
+        {
+            watch.hook.reset();
+        }
+        else if (!watch.hook)
+        {
+            auto* hook = this->emu.hook_memory_write(
+                address,
+                static_cast<size_t>(watch.size),
+                [this, &watch](cpu_interface&, const uint64_t written, const void* data, const size_t size) {
+                    watch.notice({
+                        .address = written,
+                        .data = {static_cast<const std::byte*>(data), size},
+                        .writer = this->emu.read_instruction_pointer(),
+                    });
+                }
+            );
+
+            watch.hook.emplace(this->emu, hook);
+        }
+    }
+
+    void uefi_emulator::impl::update_watches()
+    {
+        for (auto& [address, watch] : this->write_watches)
+        {
+            this->update_watch(address, watch);
+        }
     }
 
     void uefi_emulator::impl::watch_writes_into(const image& target)
     {
-        this->watch_writes(target.base, target.size, [this, target = &target](const memory_write& write) {
+        // Once the boot services are left the memory of a boot program is the system's to use again.
+        const auto notice = [this, target = &target](const memory_write& write) {
             this->notice_patch(*target, write.address, write.data.size(), write.writer);
-        });
+        };
+
+        this->watch_writes(target.base, target.size, notice, target.subsystem == subsystem_efi_runtime_driver);
     }
 
     void uefi_emulator::impl::notice_write(const memory_write& write)
@@ -2515,6 +2544,12 @@ namespace sogen
         for (; next != this->write_watches.end() && next->first < end; ++next)
         {
             const auto& [start, watch] = *next;
+
+            if (!watch.hook)
+            {
+                continue;
+            }
+
             const auto first = std::max(start, write.address);
             const auto last = std::min(start + watch.size, end);
 
@@ -2552,14 +2587,10 @@ namespace sogen
     void uefi_emulator::impl::notice_pointer(const uint64_t slot, const memory_write& write)
     {
         const auto& name = this->watched_slots.at(slot);
-
-        // With the boot services their table and the protocols are gone, and the memory is the system's to use. The
-        // system table and the runtime services stay.
         const auto service = !name.starts_with("SystemTable.");
         const auto value = this->value_after(slot, write);
 
-        if ((this->exited_boot_services && service && !name.starts_with("RuntimeServices."))
-            || value == this->value_after(slot, {}))
+        if (value == this->value_after(slot, {}))
         {
             return;
         }
@@ -2598,11 +2629,7 @@ namespace sogen
         const uint64_t whose
     )
     {
-        // Once the boot services are left the memory of a boot program is the system's to use again.
-        constexpr uint16_t runtime_driver = 12;
-
-        if ((this->exited_boot_services && target.subsystem != runtime_driver)
-            || this->find_image_by_address(whose) == &target)
+        if (this->find_image_by_address(whose) == &target)
         {
             return;
         }
@@ -2716,6 +2743,7 @@ namespace sogen
             .variables = this->variable_rules.file_contents(),
             .started = this->started,
             .real_time_clock = clock_state.move_buffer(),
+            .tpm = this->tpm ? this->tpm->kept() : std::vector<uint8_t>{},
             .time_zone = this->time_zone,
             .daylight = this->daylight,
             .machine_time = this->machine_time(),
@@ -3374,6 +3402,13 @@ namespace sogen
             this->real_time_clock->go_on(remains.real_time_clock);
         }
 
+        this->settings.tpm = this->settings.tpm || !this->settings.tpm_state.empty();
+
+        if (this->settings.tpm)
+        {
+            this->add_tpm(remains.tpm);
+        }
+
         this->boot_stubs = this->make_stubs(uefi::boot_services_code, stub_pages);
         this->runtime_stubs = this->make_stubs(uefi::runtime_services_code, 1);
         this->return_stub = this->add_service("return to the firmware", {}, true);
@@ -3402,7 +3437,10 @@ namespace sogen
         this->emu.load_idt(idt, static_cast<uint32_t>(idt_size - 1));
         this->build_page_tables();
         this->build_timer_interrupt(idt);
-        this->watch_writes(idt, idt_size, [this, idt](const memory_write& write) { this->notice_gates(idt, write); });
+
+        this->watch_writes(
+            idt, idt_size, [this, idt](const memory_write& write) { this->notice_gates(idt, write); }, true
+        );
 
         // A segment register has a hidden part that only a load from the table fills, and a hypervisor hands it on to
         // its guest: mov ax, data; mov ss, ax and the others; push code; lea rax, [behind]; push rax; retfq.
@@ -3425,6 +3463,12 @@ namespace sogen
         this->emu.reg<uint32_t>(x86_register::mxcsr, uefi::initial_vector_control);
 
         this->build_tables();
+
+        if (this->tpm != nullptr)
+        {
+            this->reserve_measurement_logs();
+        }
+
         this->build_platform_tables();
         this->build_machine_description();
         this->build_performance_table();
@@ -3439,6 +3483,12 @@ namespace sogen
         this->build_network();
         this->build_package_database();
         this->build_security_protocols();
+
+        if (this->tpm != nullptr)
+        {
+            this->build_tcg2_protocol();
+        }
+
         this->build_debug_tables();
 
         const auto stack = this->allocate_pages(uefi::boot_services_data, stack_pages);
@@ -3464,6 +3514,11 @@ namespace sogen
         if (is_restart || !this->settings.variable_file.empty())
         {
             this->raise_monotonic_count();
+        }
+
+        if (this->tpm != nullptr)
+        {
+            this->begin_measured_boot();
         }
 
         this->offer_drives();
@@ -3497,6 +3552,8 @@ namespace sogen
         {
             return status;
         }
+
+        this->measure_image(data, handle, entry.origin.device);
 
         auto& target = *this->find_image(handle);
 

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -13,8 +14,6 @@
 
 #ifdef _WIN32
 #include <utils/nt_handle.hpp>
-
-#include <conio.h>
 #else
 #include <cerrno>
 #include <cstring>
@@ -80,6 +79,195 @@ namespace sogen
 
 #ifdef _WIN32
 
+        // The mode the console at the standard output had before a line made a terminal of it.
+        constexpr DWORD no_mode = ~DWORD{0};
+
+        std::atomic<DWORD> mode_before{no_mode};
+
+        void put_mode_back()
+        {
+            if (const auto mode = mode_before.exchange(no_mode); mode != no_mode)
+            {
+                SetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), mode);
+            }
+        }
+
+        BOOL WINAPI put_mode_back_at_end(DWORD)
+        {
+            put_mode_back();
+            return FALSE;
+        }
+
+        // The console at the standard output, where there is one, as a terminal: it takes sequences, and the end of a
+        // line for no more than that. It is a console again behind that, also when Ctrl+C ends the program, which runs
+        // no destructor.
+        class console_screen
+        {
+          public:
+            console_screen()
+            {
+                auto* const console = GetStdHandle(STD_OUTPUT_HANDLE);
+                auto none = no_mode;
+
+                if (DWORD mode{}; GetConsoleMode(console, &mode) && mode_before.compare_exchange_strong(none, mode))
+                {
+                    SetConsoleCtrlHandler(put_mode_back_at_end, TRUE);
+                    SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN);
+                }
+            }
+
+            ~console_screen()
+            {
+                put_mode_back();
+                SetConsoleCtrlHandler(put_mode_back_at_end, FALSE);
+            }
+
+            console_screen(const console_screen&) = delete;
+            console_screen& operator=(const console_screen&) = delete;
+        };
+
+        // What xterm sends for a key that has no character.
+        std::wstring_view sequence_of_key(const WORD key)
+        {
+            switch (key)
+            {
+            case VK_UP:
+                return L"\033[A";
+            case VK_DOWN:
+                return L"\033[B";
+            case VK_RIGHT:
+                return L"\033[C";
+            case VK_LEFT:
+                return L"\033[D";
+            case VK_HOME:
+                return L"\033[H";
+            case VK_END:
+                return L"\033[F";
+            case VK_INSERT:
+                return L"\033[2~";
+            case VK_DELETE:
+                return L"\033[3~";
+            case VK_PRIOR:
+                return L"\033[5~";
+            case VK_NEXT:
+                return L"\033[6~";
+            case VK_F1:
+                return L"\033OP";
+            case VK_F2:
+                return L"\033OQ";
+            case VK_F3:
+                return L"\033OR";
+            case VK_F4:
+                return L"\033OS";
+            case VK_F5:
+                return L"\033[15~";
+            case VK_F6:
+                return L"\033[17~";
+            case VK_F7:
+                return L"\033[18~";
+            case VK_F8:
+                return L"\033[19~";
+            case VK_F9:
+                return L"\033[20~";
+            case VK_F10:
+                return L"\033[21~";
+            case VK_F11:
+                return L"\033[23~";
+            case VK_F12:
+                return L"\033[24~";
+            default:
+                return {};
+            }
+        }
+
+        // The keyboard of a console, which tells of keys, as the one of a terminal, which sends characters. The console
+        // could send the sequences itself, but then its key Backspace is the character of a terminal's key Delete.
+        class console_keyboard
+        {
+          public:
+            // What was typed since the last time, in UTF-8. None when the console is gone.
+            std::optional<std::vector<uint8_t>> typed(const HANDLE console)
+            {
+                DWORD waiting{};
+
+                if (!GetNumberOfConsoleInputEvents(console, &waiting))
+                {
+                    return std::nullopt;
+                }
+
+                while (waiting != 0 && this->text_.size() < buffer_size)
+                {
+                    std::array<INPUT_RECORD, 64> events{};
+                    DWORD count{};
+
+                    if (!ReadConsoleInputW(
+                            console, events.data(), std::min(waiting, static_cast<DWORD>(events.size())), &count
+                        ))
+                    {
+                        return std::nullopt;
+                    }
+
+                    for (const auto& event : std::span{events}.first(count))
+                    {
+                        if (event.EventType == KEY_EVENT)
+                        {
+                            this->take(event.Event.KeyEvent);
+                        }
+                    }
+
+                    waiting -= std::min(waiting, count);
+                }
+
+                return this->take_whole_characters();
+            }
+
+          private:
+            std::wstring text_{};
+
+            void take(const KEY_EVENT_RECORD& key)
+            {
+                const auto character = key.uChar.UnicodeChar;
+
+                // A character that is typed by its number comes when the key Alt is let go.
+                if (!key.bKeyDown && (key.wVirtualKeyCode != VK_MENU || character == 0))
+                {
+                    return;
+                }
+
+                const auto sent = character != 0 ? std::wstring_view{&character, 1}
+                                                 : sequence_of_key(key.wVirtualKeyCode);
+
+                for (WORD i = 0; i < key.wRepeatCount; ++i)
+                {
+                    this->text_ += sent;
+                }
+            }
+
+            // A character of two units comes as two keys, and the second one may still be on its way.
+            std::vector<uint8_t> take_whole_characters()
+            {
+                const auto is_broken = !this->text_.empty() && IS_HIGH_SURROGATE(this->text_.back());
+                const auto whole = this->text_.size() - (is_broken ? 1 : 0);
+                std::vector<uint8_t> bytes(3 * whole);
+
+                const auto size = WideCharToMultiByte(
+                    CP_UTF8,
+                    0,
+                    this->text_.data(),
+                    static_cast<int>(whole),
+                    reinterpret_cast<char*>(bytes.data()),
+                    static_cast<int>(bytes.size()),
+                    nullptr,
+                    nullptr
+                );
+
+                bytes.resize(static_cast<size_t>(size));
+                this->text_.erase(0, whole);
+
+                return bytes;
+            }
+        };
+
         class standard_line final : public uefi_serial_line
         {
           public:
@@ -114,14 +302,10 @@ namespace sogen
 
                 if (this->is_console_)
                 {
-                    std::vector<uint8_t> typed{};
+                    auto typed = this->keyboard_.typed(this->input_);
+                    this->ended_ = !typed;
 
-                    while (_kbhit() != 0)
-                    {
-                        typed.push_back(static_cast<uint8_t>(_getch()));
-                    }
-
-                    return typed;
+                    return std::move(typed).value_or(std::vector<uint8_t>{});
                 }
 
                 DWORD available = buffer_size;
@@ -151,6 +335,8 @@ namespace sogen
 
           private:
             HANDLE input_{GetStdHandle(STD_INPUT_HANDLE)};
+            console_screen screen_{};
+            console_keyboard keyboard_{};
             DWORD kind_{GetFileType(this->input_)};
 
             bool is_console_{
@@ -398,12 +584,13 @@ namespace sogen
                     this->connected_ = this->connecting_.finish(this->pipe_).has_value();
                 }
 
-                if (this->connected_ && !this->reading_.is_active())
+                // What nobody has asked for yet stays in the pipe, where it holds up the client that sends more.
+                if (this->connected_ && !this->reading_.is_active() && this->read_.empty())
                 {
                     this->read_on();
                 }
 
-                while (this->reading_.is_done())
+                if (this->reading_.is_done())
                 {
                     const auto count = this->reading_.finish(this->pipe_);
 
@@ -413,13 +600,9 @@ namespace sogen
                         return;
                     }
 
-                    this->read_.insert(
-                        this->read_.end(),
-                        this->read_buffer_.begin(),
-                        this->read_buffer_.begin() + static_cast<std::ptrdiff_t>(*count)
+                    this->read_.assign(
+                        this->read_buffer_.begin(), this->read_buffer_.begin() + static_cast<std::ptrdiff_t>(*count)
                     );
-
-                    this->read_on();
                 }
 
                 if (this->writing_.is_done())
