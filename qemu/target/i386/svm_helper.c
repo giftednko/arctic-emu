@@ -1193,12 +1193,14 @@ hwaddr svm_avic_access(CPUState *cs, hwaddr gphys, hwaddr paddr, MMUAccessType a
         cpu_vmexit(env, SVM_EXIT_AVIC_NOACCEL, (write ? AVIC_EXIT_WRITE : 0) | place, 0, env->retaddr);
     }
     if (kind == AVIC_ACTS && env->retaddr) {
+        /* The instruction that writes, for the comparison. */
+        cpu_restore_state(cs, env->retaddr, false);
         if (!(env->svm.avic_step && env->eip == env->svm.avic_step_eip)) {
             cpu_restore_state(cs, env->retaddr, true);
             env->svm.avic_step = true;
             env->svm.avic_step_eip = env->eip;
             cs->cflags_next_tb = 1 | curr_cflags();
-            uc_count_again(env->uc);
+            cpu_count_insn_again(cs);
             cpu_loop_exit_noexc(cs);
         }
         env->svm.avic_written = true;

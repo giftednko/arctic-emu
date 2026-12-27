@@ -206,6 +206,14 @@ static inline void uc_flush_tlb_pages(struct uc_struct *uc, uint64_t address,
     }
 }
 
+static inline void uc_mark_embedder_accesses(struct uc_struct *uc,
+                                             uint64_t begin, uint64_t end)
+{
+    if (uc->cpu) {
+        tlb_mark_embedder_accesses(uc->cpu, begin, end);
+    }
+}
+
 void softfloat_init(void);
 static inline void uc_common_init(struct uc_struct* uc)
 {
@@ -226,6 +234,7 @@ static inline void uc_common_init(struct uc_struct* uc)
     uc->softfloat_initialize = softfloat_init;
     uc->tcg_flush_tlb = tcg_flush_softmmu_tlb;
     uc->tcg_flush_tlb_pages = uc_flush_tlb_pages;
+    uc->tcg_mark_embedder_accesses = uc_mark_embedder_accesses;
     uc->memory_map_io = memory_map_io;
     uc->set_tlb = uc_set_tlb;
     uc->memory_mapping = find_memory_mapping;

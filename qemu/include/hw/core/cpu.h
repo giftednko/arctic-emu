@@ -266,6 +266,8 @@ struct CPUState {
     bool exit_request;
     bool in_exclusive_context;
     uint32_t cflags_next_tb;
+    /* Sogen: TranslationBlock.begins_before of the one with CF_GOES_ON */
+    uint16_t next_tb_begins_before;
     /* updates protected by BQL */
     uint32_t interrupt_request;
     int singlestep_enabled;
@@ -275,6 +277,14 @@ struct CPUState {
     sigjmp_buf jmp_env;
 
     CPUAddressSpace *cpu_ases;
+    /* Sogen: the memory that was last read by its physical address, a stretch
+       of it for each remainder of a gigabyte's number (cpu_physical_ram) */
+    struct {
+        hwaddr begin;
+        hwaddr size;
+        const uint8_t *host;
+    } ram_stretches[8];
+    uint64_t memory_map_changes;
     int num_ases;
     AddressSpace *as;
     MemoryRegion *memory;
@@ -284,6 +294,9 @@ struct CPUState {
 
     /* Accessed in parallel; all accesses must be atomic */
     struct TranslationBlock *tb_jmp_cache[TB_JMP_CACHE_SIZE];
+    /* Sogen: how often the TLB was flushed. A block that was found before the
+       last time is looked for again where it was (tb_lookup__cpu_state). */
+    uint32_t jmp_cache_flushes;
 
     QTAILQ_ENTRY(CPUState) node;
 
@@ -331,6 +344,13 @@ static inline void cpu_tb_jmp_cache_clear(CPUState *cpu)
 
     for (i = 0; i < TB_JMP_CACHE_SIZE; i++) {
         cpu->tb_jmp_cache[i] = NULL;
+    }
+}
+
+static inline void cpu_tb_jmp_cache_flush(CPUState *cpu)
+{
+    if (++cpu->jmp_cache_flushes == 0) {
+        cpu_tb_jmp_cache_clear(cpu);
     }
 }
 

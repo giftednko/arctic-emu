@@ -33,4 +33,13 @@ void tb_invalidate_phys_page_range(struct uc_struct *uc, tb_page_addr_t start, t
 void tb_invalidate_phys_range(struct uc_struct *uc, ram_addr_t start, ram_addr_t end);
 void tb_check_watchpoint(CPUState *cpu, uintptr_t retaddr);
 
+/* Whether translated code lies on the page of memory that 'addr' is in, so
+   that a write to it has to be seen. The writable TLB entries of the page
+   have TLB_NOTDIRTY for as long as that is so: the entries that are there
+   get it with the page's first block (tlb_protect_code), and those that are
+   made later at once. */
+bool tb_page_has_code(struct uc_struct *uc, tb_page_addr_t addr);
+
+void cpu_calls_embedder(CPUState *cpu, uintptr_t retaddr);
+
 #endif /* TRANSLATE_ALL_H */

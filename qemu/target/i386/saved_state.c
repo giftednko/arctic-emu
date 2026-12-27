@@ -145,7 +145,7 @@ size_t x86_save_state(struct uc_struct *uc, void *state)
     header.deliver_exception = uc->x86_deliver_exception;
     header.run_syscall = uc->x86_run_syscall;
     header.breakpoints = x86_breakpoints(env);
-    header.instructions = uc->emu_counted + uc->emu_counter;
+    header.instructions = uc->emu_counted + uc_insns_begun(uc);
     tlb_save_shape(cs, &header.tlb);
     header.translations = translations;
     memcpy(target, &header, sizeof(header));
@@ -197,6 +197,7 @@ bool x86_load_state(struct uc_struct *uc, const void *state, size_t size)
     cs->halted = header.halted;
     uc->x86_interrupt_priority = header.interrupt_priority;
     uc->x86_interrupt_wake = header.interrupt_wake;
+    cs->icount_decr_ptr->u16.high = header.interrupt_wake ? -1 : 0;
     uc->x86_deliver_exception = header.deliver_exception;
     uc->x86_run_syscall = header.run_syscall;
     /* The next run adds the count of the last one. */

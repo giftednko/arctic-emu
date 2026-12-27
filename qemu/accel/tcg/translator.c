@@ -72,8 +72,12 @@ void translator_loop(const TranslatorOps *ops, DisasContextBase *db,
     /* Unicorn: trace this block on request
      * Only hook this block if it is not broken from previous translation due to
      * full translation cache
+     * Sogen: one with CF_COUNT_EACH takes the place of a block that has
+     * called its hook, and could not begin; one with CF_GOES_ON that of a
+     * block that was left for it (cpu_calls_embedder).
      */
-    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_BLOCK, tb->pc)) {
+    if (!(tb_cflags(tb) & (CF_COUNT_EACH | CF_GOES_ON)) &&
+        HOOK_EXISTS_BOUNDED(uc, UC_HOOK_BLOCK, tb->pc)) {
         ops->pc_sync(db, cpu);
         prev_op = tcg_last_op(tcg_ctx);
         block_hook = true;

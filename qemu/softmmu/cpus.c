@@ -234,5 +234,22 @@ void resume_all_vcpus(struct uc_struct* uc)
 
 void vm_start(struct uc_struct* uc)
 {
+#if defined(TARGET_I386)
+    /* Sogen: a run within a callback of another has a count of its own, and
+       the block that called is still to be left or gone on with. */
+    CPUNegativeOffsetState *neg = cpu_neg(uc->cpu);
+    const uint32_t outer_left = neg->insns_left;
+    const uint32_t outer_unrun = neg->insns_unrun;
+
+    neg->insns_left = 0;
+    neg->insns_unrun = 0;
+    cpu_refill_insns(uc->cpu);
     resume_all_vcpus(uc);
+    uc->emu_counter = uc_insns_begun(uc);
+    uc->emu_count = 0;
+    neg->insns_left = outer_left;
+    neg->insns_unrun = outer_unrun;
+#else
+    resume_all_vcpus(uc);
+#endif
 }

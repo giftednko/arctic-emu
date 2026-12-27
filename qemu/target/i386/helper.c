@@ -430,7 +430,8 @@ static void x86_physical_access(CPUState *cs, hwaddr addr, void *data,
     JIT_CALLBACK_GUARD(uc->x86_physical(uc, addr, data, size, write, uc->x86_physical_data));
 }
 
-uint8_t x86_ldub_phys(CPUState *cs, hwaddr addr)
+static QEMU_NOINLINE uint8_t
+x86_ldub_anywhere(CPUState *cs, hwaddr addr)
 {
     X86CPU *cpu = X86_CPU(cs);
     CPUX86State *env = &cpu->env;
@@ -451,7 +452,8 @@ uint8_t x86_ldub_phys(CPUState *cs, hwaddr addr)
 #endif
 }
 
-uint32_t x86_lduw_phys(CPUState *cs, hwaddr addr)
+static QEMU_NOINLINE uint32_t
+x86_lduw_anywhere(CPUState *cs, hwaddr addr)
 {
     X86CPU *cpu = X86_CPU(cs);
     CPUX86State *env = &cpu->env;
@@ -472,7 +474,8 @@ uint32_t x86_lduw_phys(CPUState *cs, hwaddr addr)
 #endif
 }
 
-uint32_t x86_ldl_phys(CPUState *cs, hwaddr addr)
+static QEMU_NOINLINE uint32_t
+x86_ldl_anywhere(CPUState *cs, hwaddr addr)
 {
     X86CPU *cpu = X86_CPU(cs);
     CPUX86State *env = &cpu->env;
@@ -493,7 +496,8 @@ uint32_t x86_ldl_phys(CPUState *cs, hwaddr addr)
 #endif
 }
 
-uint64_t x86_ldq_phys(CPUState *cs, hwaddr addr)
+static QEMU_NOINLINE uint64_t
+x86_ldq_anywhere(CPUState *cs, hwaddr addr)
 {
     X86CPU *cpu = X86_CPU(cs);
     CPUX86State *env = &cpu->env;
@@ -512,6 +516,41 @@ uint64_t x86_ldq_phys(CPUState *cs, hwaddr addr)
 #else
     return address_space_ldq(as->uc, as, addr, attrs, NULL);
 #endif
+}
+
+// Sogen: the processor's own reads are nearly all of its page tables and of a
+// hypervisor's structures, which are memory.
+static inline const uint8_t *x86_ram(CPUState *cs, hwaddr addr, hwaddr size)
+{
+    return cs->uc->x86_physical ? NULL : cpu_physical_ram(cs, addr, size);
+}
+
+uint8_t x86_ldub_phys(CPUState *cs, hwaddr addr)
+{
+    const uint8_t *ram = x86_ram(cs, addr, 1);
+
+    return ram ? ldub_p(ram) : x86_ldub_anywhere(cs, addr);
+}
+
+uint32_t x86_lduw_phys(CPUState *cs, hwaddr addr)
+{
+    const uint8_t *ram = x86_ram(cs, addr, 2);
+
+    return ram ? lduw_p(ram) : x86_lduw_anywhere(cs, addr);
+}
+
+uint32_t x86_ldl_phys(CPUState *cs, hwaddr addr)
+{
+    const uint8_t *ram = x86_ram(cs, addr, 4);
+
+    return ram ? ldl_p(ram) : x86_ldl_anywhere(cs, addr);
+}
+
+uint64_t x86_ldq_phys(CPUState *cs, hwaddr addr)
+{
+    const uint8_t *ram = x86_ram(cs, addr, 8);
+
+    return ram ? ldq_p(ram) : x86_ldq_anywhere(cs, addr);
 }
 
 void x86_stb_phys(CPUState *cs, hwaddr addr, uint8_t val)

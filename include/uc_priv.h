@@ -276,6 +276,11 @@ static inline bool _hook_exists_bounded(struct list_item *cur, uint64_t addr)
     return false;
 }
 
+// Sogen: how many pages of memory uc_struct.mem_hook_pages tells apart, and
+// how many bits of an address a page of it leaves.
+#define UC_MEM_HOOK_PAGES (1 << 20)
+#define UC_MEM_HOOK_PAGE_BITS 12
+
 // relloc increment, KEEP THIS A POWER OF 2!
 #define MEM_BLOCK_INCR 32
 
@@ -322,6 +327,10 @@ struct uc_struct {
     uc_softfloat_initialize softfloat_initialize;
     uc_tcg_flush_tlb tcg_flush_tlb;
     uc_tcg_flush_tlb_pages tcg_flush_tlb_pages;
+    // Sogen: a hook of an access to memory from begin to end was added, or a
+    // right to one taken away.
+    void (*tcg_mark_embedder_accesses)(struct uc_struct *uc, uint64_t begin,
+                                       uint64_t end);
     uc_invalidate_tb_t uc_invalidate_tb;
     uc_invalidate_memory_t uc_invalidate_memory;
     uc_gen_tb_t uc_gen_tb;
@@ -381,6 +390,10 @@ struct uc_struct {
     struct list hooks_to_del;
     int hooks_count[UC_HOOK_MAX];
 
+    // Sogen: the pages of memory that hooks of reads and of writes look at,
+    // a bit for each remainder of a page's number (uc_mem_hook_on_page).
+    uint64_t mem_hook_pages[2][UC_MEM_HOOK_PAGES / 64];
+
     // hook to count number of instructions for uc_emu_start()
     uc_hook count_hook;
 
@@ -389,6 +402,12 @@ struct uc_struct {
     // Sogen: what emu_counter came to in the runs before this one, so that the
     // two together count the instructions all of them have run.
     uint64_t emu_counted;
+    // Sogen: x86 counts its instructions by the block and has no use for
+    // count_hook. Of the count of a run these are not in the processor's own
+    // counter yet (CPUNegativeOffsetState.insns_left), and the function says
+    // how many the run has not come to (uc_insns_begun).
+    size_t insns_more;
+    uint64_t (*insns_to_come)(struct uc_struct *uc);
 
     int size_recur_mem; // size for mem access when in a recursive call
 
@@ -481,7 +500,11 @@ struct uc_struct {
     // A hook of SYSCALL asked the processor to run the instruction itself
     // (uc_x86_run_syscall).
     bool x86_run_syscall;
+    // An interrupt line was asserted since the main loop last looked at them.
     bool x86_interrupt_wake;
+    // The addresses of the instructions that were seen to call the embedder
+    // from the middle of a block (cpu_calls_embedder).
+    GHashTable *x86_embedder_insns;
     void (*x86_set_interrupt_request)(struct uc_struct *uc, bool asserted);
     void (*x86_raise_nmi)(struct uc_struct *uc);
     void (*x86_raise_init)(struct uc_struct *uc);
@@ -513,9 +536,57 @@ struct uc_context {
     int snapshot_level;   // the memory snapshot level to restore
     bool ramblock_freed;  // wheter there was a some ramblock freed
     RAMBlock *last_block; // The last element of the ramblock list
+    uint64_t ram_end;     // Sogen: RAMList.end
     FlatView *fv;         // The current flatview of the memory
     char data[0];         // context
 };
+
+// Sogen: how many instructions the run has come to, or had when it ended.
+static inline uint64_t uc_insns_begun(struct uc_struct *uc)
+{
+    return uc->emu_counter + (uc->insns_to_come && uc->emu_count
+                                  ? uc->emu_count - uc->insns_to_come(uc)
+                                  : 0);
+}
+
+static inline bool uc_mem_hook_in_range(struct list_item *cur, uint64_t begin,
+                                        uint64_t end)
+{
+    for (; cur != NULL; cur = cur->next) {
+        struct hook *hook = (struct hook *)cur->data;
+
+        if (!hook->to_delete && (hook->begin > hook->end ||
+                                 (hook->begin <= end && hook->end >= begin))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Sogen: whether a hook of reads or one of writes looks at a page of memory.
+// The TLB asks this for every page it takes in (embedder_accesses), and for
+// those it has when such a hook is added.
+static inline bool uc_mem_hook_on_page(struct uc_struct *uc, uint64_t address,
+                                       uint64_t size, bool write)
+{
+    const uint64_t last = address + size - 1;
+    uint64_t page;
+
+    for (page = address >> UC_MEM_HOOK_PAGE_BITS;
+         page <= last >> UC_MEM_HOOK_PAGE_BITS; ++page) {
+        const unsigned bit = page % UC_MEM_HOOK_PAGES;
+
+        if (uc->mem_hook_pages[write][bit / 64] >> (bit % 64) & 1) {
+            return write ? uc_mem_hook_in_range(uc->hook[UC_HOOK_MEM_WRITE_IDX].head,
+                                                address, last)
+                         : uc_mem_hook_in_range(uc->hook[UC_HOOK_MEM_READ_IDX].head,
+                                                address, last) ||
+                               uc_mem_hook_in_range(uc->hook[UC_HOOK_MEM_READ_AFTER_IDX].head,
+                                                    address, last);
+        }
+    }
+    return false;
+}
 
 // We have to support 32bit system so we can't hold uint64_t on void*
 static inline void uc_add_exit(uc_engine *uc, uint64_t addr)
@@ -612,23 +683,6 @@ static inline uc_err break_translation_loop(uc_engine *uc)
     }
 
     return UC_ERR_OK;
-}
-
-// Sogen: counts an instruction that raises its exception before it could be
-// decoded - it cannot be fetched, or has a breakpoint on it - and so never came
-// to the hook that counts. A program whose handler begins with one would
-// otherwise take exceptions for ever in no time at all. Returns true where the
-// run ends in front of the instruction.
-bool uc_count_unfetched(uc_engine *uc);
-
-// Sogen: an instruction that was counted is left before it has done anything,
-// and is counted when it is begun again. So how many instructions a run has
-// is the same wherever it was cut into two.
-static inline void uc_count_again(uc_engine *uc)
-{
-    if (uc->count_hook && uc->emu_counter != 0) {
-        uc->emu_counter--;
-    }
 }
 
 static inline void revert_uc_emu_stop(uc_engine *uc)

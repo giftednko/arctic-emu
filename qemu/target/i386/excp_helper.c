@@ -668,7 +668,7 @@ bool x86_cpu_tlb_fill(CPUState *cs, vaddr addr, int size,
     if (handle_mmu_fault(cs, addr, size, access_type, mmu_idx)) {
         if (probe)
 	    return false;
-        if (access_type == MMU_INST_FETCH && uc_count_unfetched(env->uc)) {
+        if (access_type == MMU_INST_FETCH && cpu_count_unfetched(cs)) {
             env->cr[2] = fault_address;
             cpu_loop_exit_noexc(cs);
         }

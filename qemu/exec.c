@@ -974,12 +974,11 @@ void flatview_add_to_dispatch(struct uc_struct *uc, FlatView *fv, MemoryRegionSe
     register_subpage(uc, fv, &remain);
 }
 
+/* Sogen: the last block of the list is the smallest one, and need not be the
+ * one that lies behind the others. */
 static ram_addr_t find_ram_offset_last(struct uc_struct *uc, ram_addr_t size)
 {
-    ram_addr_t result = 0;
-    RAMBlock *block = uc->ram_list.last_block;
-
-    result = block->offset + block->max_length;
+    const ram_addr_t result = uc->ram_list.end;
 
     if (result + size > RAM_ADDR_MAX) {
         abort();
@@ -987,23 +986,29 @@ static ram_addr_t find_ram_offset_last(struct uc_struct *uc, ram_addr_t size)
     return result;
 }
 
-static int compare_ram_offsets(const void *left, const void *right)
+typedef struct RAMRange {
+    ram_addr_t begin;
+    ram_addr_t end;
+} RAMRange;
+
+static int compare_ram_ranges(const void *left, const void *right)
 {
-    ram_addr_t a = *(const ram_addr_t *)left;
-    ram_addr_t b = *(const ram_addr_t *)right;
+    ram_addr_t a = ((const RAMRange *)left)->begin;
+    ram_addr_t b = ((const RAMRange *)right)->begin;
 
     return (a > b) - (a < b);
 }
 
-/* Allocate space within the ram_addr_t space that governs the
- * dirty bitmaps.
+/* Allocate space within the ram_addr_t space, by which the translated code of
+ * a page is found.
  * Called with the ramlist lock held.
  */
 static ram_addr_t find_ram_offset(struct uc_struct *uc, ram_addr_t size)
 {
     RAMBlock *block;
+    RAMRange *ranges;
     ram_addr_t offset = RAM_ADDR_MAX, mingap = RAM_ADDR_MAX;
-    ram_addr_t *offsets;
+    ram_addr_t candidate = 0;
     size_t count = 0, index = 0;
 
     assert(size != 0); /* it would hand out same offset multiple times */
@@ -1020,39 +1025,19 @@ static ram_addr_t find_ram_offset(struct uc_struct *uc, ram_addr_t size)
     {
         ++count;
     }
-    offsets = g_new(ram_addr_t, count);
+    ranges = g_new(RAMRange, count);
     RAMBLOCK_FOREACH(block)
     {
-        offsets[index++] = block->offset;
+        ranges[index].begin = block->offset;
+        ranges[index].end = block->offset + block->max_length;
+        ++index;
     }
-    qsort(offsets, count, sizeof(*offsets), compare_ram_offsets);
+    qsort(ranges, count, sizeof(*ranges), compare_ram_ranges);
 
-    RAMBLOCK_FOREACH(block)
-    {
-        ram_addr_t candidate, next = RAM_ADDR_MAX;
-        size_t first = 0, last = count;
-
-        /* Align blocks to start on a 'long' in the bitmap
-         * which makes the bitmap sync'ing take the fast path.
-         */
-        candidate = block->offset + block->max_length;
-        candidate = ROUND_UP(candidate, BITS_PER_LONG << TARGET_PAGE_BITS);
-
-        /* Search for the closest following block
-         * and find the gap.
-         */
-        while (first < last) {
-            size_t middle = first + (last - first) / 2;
-
-            if (offsets[middle] < candidate) {
-                first = middle + 1;
-            } else {
-                last = middle;
-            }
-        }
-        if (first < count) {
-            next = offsets[first];
-        }
+    /* Sogen: the gap in front of each block, and the one behind the last. */
+    for (index = 0; index <= count; ++index) {
+        const ram_addr_t next =
+            index < count ? ranges[index].begin : RAM_ADDR_MAX;
 
         /* If it fits remember our place and remember the size
          * of gap, but keep going so that we might find a smaller
@@ -1062,8 +1047,11 @@ static ram_addr_t find_ram_offset(struct uc_struct *uc, ram_addr_t size)
             offset = candidate;
             mingap = next - candidate;
         }
+        if (index < count) {
+            candidate = ranges[index].end;
+        }
     }
-    g_free(offsets);
+    g_free(ranges);
 
     if (offset == RAM_ADDR_MAX) {
         fprintf(stderr, "Failed to find gap of requested size: %" PRIu64 "\n",
@@ -1105,6 +1093,8 @@ static void ram_block_add(struct uc_struct *uc, RAMBlock *new_block)
     RAMBlock *last_block = NULL;
 
     new_block->offset = find_ram_offset(uc, new_block->max_length);
+    uc->ram_list.end = MAX(uc->ram_list.end,
+                           new_block->offset + new_block->max_length);
 
     if (!new_block->host) {
         new_block->host = phys_mem_alloc(uc, new_block->max_length,
@@ -1343,19 +1333,26 @@ ram_addr_t qemu_ram_addr_from_host(struct uc_struct *uc, void *ptr)
     return block->offset + offset;
 }
 
-/* Generate a debug exception if a watchpoint has been hit.  */
+/* Generate a debug exception if a watchpoint has been hit.
+ * Sogen: the entry of the TLB speaks for the whole page, and most accesses to
+ * the page go beside what is watched. */
 void cpu_check_watchpoint(CPUState *cpu, vaddr addr, vaddr len,
                           MemTxAttrs attrs, int flags, uintptr_t ra)
 {
 #if ENABLE_CPU_WATCHPOINTS
     CPUWatchpoint *wp;
+    bool hit = false;
 
     QTAILQ_FOREACH(wp, &cpu->watchpoints, entry) {
         if (watchpoint_address_matches(wp, addr, len) && (wp->flags & flags) == flags) {
+            hit = true;
             wp->flags |= (flags & BP_MEM_READ) ? BP_WATCHPOINT_HIT_READ : 0;
             wp->flags |= (flags & BP_MEM_WRITE) ? BP_WATCHPOINT_HIT_WRITE : 0;
             cpu->watchpoint_hit = wp;
         }
+    }
+    if (!hit) {
+        return;
     }
 #ifdef TARGET_ARM
     /* ARM's raise_exception_ra() also takes a syndrome and target EL; use the generic exit. */
@@ -1562,7 +1559,30 @@ static void tcg_commit(MemoryListener *listener)
      */
     d = address_space_to_dispatch(cpuas->as);
     cpuas->memory_dispatch = d;
+    memset(cpuas->cpu->ram_stretches, 0, sizeof(cpuas->cpu->ram_stretches));
+    ++cpuas->cpu->memory_map_changes;
     tlb_flush(cpuas->cpu);
+}
+
+const uint8_t *cpu_find_ram(CPUState *cpu, hwaddr addr, hwaddr size)
+{
+    const unsigned slot = (addr >> 30) % ARRAY_SIZE(cpu->ram_stretches);
+    hwaddr place;
+    hwaddr whole = size;
+    MemoryRegionSection *section =
+        address_space_translate_internal(cpu->cpu_ases[0].memory_dispatch, addr,
+                                         &place, &whole, true);
+    const uint8_t *host;
+
+    if (whole < size || !memory_access_is_direct(section->mr, false)) {
+        return NULL;
+    }
+    host = qemu_map_ram_ptr(cpu->uc, section->mr->ram_block,
+                            section->offset_within_region);
+    cpu->ram_stretches[slot].begin = section->offset_within_address_space;
+    cpu->ram_stretches[slot].size = int128_get64(section->size);
+    cpu->ram_stretches[slot].host = host;
+    return host + (addr - section->offset_within_address_space);
 }
 
 static uint64_t unassigned_io_read(struct uc_struct *uc, void* opaque, hwaddr addr, unsigned size)

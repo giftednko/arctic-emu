@@ -56,6 +56,9 @@ static void x86_release(void *ctx)
     X86CPUClass *xcc = X86_CPU_GET_CLASS(cpu);
 
     release_common(ctx);
+    if (tcg_ctx->uc->x86_embedder_insns) {
+        g_hash_table_destroy(tcg_ctx->uc->x86_embedder_insns);
+    }
     for (i = 0; i < NB_MMU_MODES; i++) {
         desc = &(d[i]);
         fast = &(f[i]);
@@ -2143,20 +2146,25 @@ static int x86_cpus_init(struct uc_struct *uc, const char *cpu_model)
     return 0;
 }
 
+static void x86_wake_for_interrupt(struct uc_struct *uc)
+{
+    uc->x86_interrupt_wake = true;
+    uc->cpu->icount_decr_ptr->u16.high = -1;
+}
+
 // Sogen: the INTR line (uc_x86_interrupt_line). The processor looks at its
 // interrupt requests between translation blocks. A line that is asserted
 // while an instruction runs - by the write to a device's register, say - is
-// looked at when that instruction is over: the run leaves the chain of
-// blocks at the next instruction (see helper_check_exit_request). Leaving at
-// once would be leaving from the check behind the memory access, which runs
-// the instruction again.
+// looked at when that instruction is over: the next block does not begin
+// (gen_tb_start), and in the middle of one the instruction is known to call
+// the embedder (cpu_calls_embedder).
 static void x86_set_interrupt_request(struct uc_struct *uc, bool asserted)
 {
     CPUState *cs = uc->cpu;
 
     if (asserted) {
         cs->interrupt_request |= CPU_INTERRUPT_HARD;
-        uc->x86_interrupt_wake = true;
+        x86_wake_for_interrupt(uc);
     } else {
         cs->interrupt_request &= ~CPU_INTERRUPT_HARD;
     }
@@ -2166,14 +2174,14 @@ static void x86_set_interrupt_request(struct uc_struct *uc, bool asserted)
 static void x86_raise_nmi(struct uc_struct *uc)
 {
     uc->cpu->interrupt_request |= CPU_INTERRUPT_NMI;
-    uc->x86_interrupt_wake = true;
+    x86_wake_for_interrupt(uc);
 }
 
 // Sogen: the INIT pin (uc_x86_init), looked at as the INTR line is.
 static void x86_raise_init(struct uc_struct *uc)
 {
     uc->cpu->interrupt_request |= CPU_INTERRUPT_INIT;
-    uc->x86_interrupt_wake = true;
+    x86_wake_for_interrupt(uc);
 }
 
 static int x86_guest_mode(struct uc_struct *uc)
@@ -2243,6 +2251,7 @@ static size_t x86_processor_state(struct uc_struct *uc, void *save, const void *
 DEFAULT_VISIBILITY
 void uc_init(struct uc_struct *uc)
 {
+    uc->insns_to_come = cpu_insns_to_come;
     uc->context_save = x86_context_save;
     uc->context_restore = x86_context_restore;
     uc->x86_save_state = x86_save_state;

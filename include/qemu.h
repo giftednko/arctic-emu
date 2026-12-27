@@ -44,6 +44,7 @@ typedef struct RAMList {
     bool freed;
     RAMBlock *mru_block;
     RAMBlock *last_block;
+    ram_addr_t end; /* Sogen: behind all blocks (find_ram_offset_last) */
     QLIST_HEAD(, RAMBlock) blocks;
 } RAMList;
 

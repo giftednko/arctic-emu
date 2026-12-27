@@ -2852,6 +2852,23 @@ static void gen_ldst_i64(TCGContext *tcg_ctx, TCGOpcode opc, TCGv_i64 val, TCGv 
 // if so, we jump to the block epilogue to quit immediately.
 void check_exit_request(TCGContext *tcg_ctx)
 {
+#if defined(TARGET_I386)
+    // Sogen: the embedder may have asked for the end of the run during the
+    // access, or have written registers, which are read again behind a call.
+    // Only an instruction that is known to call it has a look
+    // (cpu_calls_embedder).
+    TCGv_ptr puc;
+    TCGv_i32 place;
+
+    if (!tcg_ctx->insn_calls_embedder) {
+        return;
+    }
+    puc = tcg_const_ptr(tcg_ctx, tcg_ctx->uc);
+    place = tcg_const_i32(tcg_ctx, EXIT_CHECK_ACCESS);
+    gen_helper_check_exit_request(tcg_ctx, puc, place);
+    tcg_temp_free_i32(tcg_ctx, place);
+    tcg_temp_free_ptr(tcg_ctx, puc);
+#else
     // Unicorn:
     //   For ARM IT block, we couldn't exit in the middle of the
     //   block and this is the our hack here.
@@ -2870,6 +2887,7 @@ void check_exit_request(TCGContext *tcg_ctx)
     gen_helper_check_exit_request(tcg_ctx, puc, tmp);
     tcg_temp_free_i32(tcg_ctx, tmp);
     tcg_temp_free_ptr(tcg_ctx, puc);
+#endif
 }
 
 static void tcg_gen_req_mo(TCGContext *tcg_ctx, TCGBar type)

@@ -66,6 +66,17 @@ void QEMU_NORETURN cpu_loop_exit(CPUState *cpu);
 void QEMU_NORETURN cpu_loop_exit_restore(CPUState *cpu, uintptr_t pc);
 void QEMU_NORETURN cpu_loop_exit_atomic(CPUState *cpu, uintptr_t pc);
 
+/* Sogen: what is with the count of the instruction in front of which a block
+   is left: it does not have it yet, it has it, or it gives it back and is
+   counted when it is begun again. */
+enum InsnCount {
+    INSN_NOT_COUNTED,
+    INSN_COUNTED,
+    INSN_COUNTED_AGAIN,
+};
+void QEMU_NORETURN cpu_leave_block(CPUState *cpu, uintptr_t retaddr,
+                                   enum InsnCount count);
+
 /**
  * cpu_loop_exit_requested:
  * @cpu: The CPU state to be tested
@@ -82,6 +93,22 @@ static inline bool cpu_loop_exit_requested(CPUState *cpu)
 {
     return (int32_t)cpu_neg(cpu)->icount_decr.u32 < 0;
 }
+
+#if defined(TARGET_I386)
+bool cpu_refill_insns(CPUState *cpu);
+bool cpu_count_insn(CPUState *cpu);
+bool cpu_count_unfetched(CPUState *cpu);
+uint64_t cpu_insns_to_come(struct uc_struct *uc);
+
+/* Sogen: an instruction that was counted is left before it has done anything,
+   with the state restored for good (cpu_restore_state), and is counted when it
+   is begun again. So how many instructions a run has is the same wherever it
+   was cut into two. */
+static inline void cpu_count_insn_again(CPUState *cpu)
+{
+    cpu_neg(cpu)->insns_unrun++;
+}
+#endif
 
 void cpu_reloading_memory_map(void);
 /**
@@ -306,6 +333,13 @@ struct TranslationBlock {
     uint16_t size;      /* size of target code for this block (1 <=
                            size <= TARGET_PAGE_SIZE) */
     uint16_t icount;
+    /* Sogen: how many of them the block takes off the count of the run when it
+       begins (exec/gen-icount.h) */
+    uint16_t counted;
+    /* Sogen: how many bytes in front of 'pc', on its page, belong to the block
+       that one with CF_GOES_ON goes on with: a write to them is one to the
+       block that runs */
+    uint16_t begins_before;
     uint32_t cflags;    /* compile flags */
 #define CF_COUNT_MASK  0x00007fff
 #define CF_LAST_IO     0x00008000 /* Last insn may be an IO access.  */
@@ -313,14 +347,19 @@ struct TranslationBlock {
 #define CF_USE_ICOUNT  0x00020000
 #define CF_INVALID     0x00040000 /* TB is stale. Set with @jmp_lock held */
 #define CF_PARALLEL    0x00080000 /* Generate code for a parallel context */
+#define CF_COUNT_EACH  0x00100000 /* Count every instruction by itself */
+#define CF_GOES_ON     0x00200000 /* Its hook was called for the block before */
 #define CF_CLUSTER_MASK 0xff000000 /* Top 8 bits are cluster ID */
 #define CF_CLUSTER_SHIFT 24
 /* cflags' mask for hashing/comparison */
 #define CF_HASH_MASK   \
-    (CF_COUNT_MASK | CF_LAST_IO | CF_USE_ICOUNT | CF_PARALLEL | CF_CLUSTER_MASK)
+    (CF_COUNT_MASK | CF_LAST_IO | CF_USE_ICOUNT | CF_PARALLEL | CF_COUNT_EACH | \
+     CF_GOES_ON | CF_CLUSTER_MASK)
 
     /* Per-vCPU dynamic tracing state used to generate this TB */
     uint32_t trace_vcpu_dstate;
+    /* Sogen: CPUState.jmp_cache_flushes when the block was found last */
+    uint32_t jmp_cache_flushes;
 
     struct tb_tc tc;
 
@@ -372,6 +411,13 @@ struct TranslationBlock {
 static inline uint32_t tb_cflags(const TranslationBlock *tb)
 {
     return tb->cflags;
+}
+
+/* Sogen: whether the block was asked for to run one instruction by itself, and
+   not as the last one of a block that goes on (CF_GOES_ON) */
+static inline bool tb_is_for_one_insn(const TranslationBlock *tb)
+{
+    return (tb_cflags(tb) & (CF_COUNT_MASK | CF_GOES_ON)) == 1;
 }
 
 /* current cflags for hashing/comparison */
@@ -467,10 +513,31 @@ tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, target_ulong addr,
                                         void **hostp);
 
 void tlb_reset_dirty(CPUState *cpu, ram_addr_t start1, ram_addr_t length);
-void tlb_reset_dirty_by_vaddr(CPUState *cpu, target_ulong start1, target_ulong length);
+void tlb_mark_embedder_accesses(CPUState *cpu, hwaddr begin, hwaddr end);
 void tlb_set_dirty(CPUState *cpu, target_ulong vaddr);
 
 /* exec.c */
+const uint8_t *cpu_find_ram(CPUState *cpu, hwaddr addr, hwaddr size);
+
+/*
+ * Sogen: where the host has 'size' bytes of memory at a physical address, to
+ * read them, or NULL if that is no memory. A page walk under a hypervisor's
+ * tables reads two dozen entries. The stretches are forgotten whenever the
+ * memory map changes (tcg_commit).
+ */
+static inline const uint8_t *cpu_physical_ram(CPUState *cpu, hwaddr addr,
+                                              hwaddr size)
+{
+    const unsigned slot = (addr >> 30) % ARRAY_SIZE(cpu->ram_stretches);
+    const hwaddr place = addr - cpu->ram_stretches[slot].begin;
+
+    if (place < cpu->ram_stretches[slot].size &&
+        size <= cpu->ram_stretches[slot].size - place) {
+        return cpu->ram_stretches[slot].host + place;
+    }
+    return cpu_find_ram(cpu, addr, size);
+}
+
 void tb_flush_jmp_cache(CPUState *cpu, target_ulong addr);
 
 MemoryRegionSection *
@@ -479,28 +546,5 @@ address_space_translate_for_iotlb(CPUState *cpu, int asidx, hwaddr addr,
                                   MemTxAttrs attrs, int *prot);
 hwaddr memory_region_section_get_iotlb(CPUState *cpu,
                                        MemoryRegionSection *section);
-
-static inline bool uc_mem_hook_installed(struct uc_struct *uc, hwaddr paddr)
-{
-    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_FETCH_UNMAPPED, paddr))
-        return true;
-    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_READ_UNMAPPED, paddr))
-        return true;
-    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_READ, paddr))
-        return true;
-    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_READ_PROT, paddr))
-        return true;
-    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_FETCH_PROT, paddr))
-        return true;
-    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_READ_AFTER, paddr))
-        return true;
-    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_WRITE, paddr))
-        return true;
-    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_WRITE_UNMAPPED, paddr))
-        return true;
-    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_WRITE_PROT, paddr))
-        return true;
-    return false;
-}
 
 #endif

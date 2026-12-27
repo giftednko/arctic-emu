@@ -46,6 +46,69 @@ typedef struct SyncClocks {
 #define MAX_DELAY_PRINT_RATE 2000000000LL
 #define MAX_NB_PRINTS 100
 
+#if defined(TARGET_I386)
+/*
+ * Sogen: the count of the instructions of a run (uc_emu_start). An
+ * instruction is counted when the processor comes to it: one that faults or
+ * is run again counts again, and one that is put off before it has done
+ * anything does not (cpu_count_insn_again). The run stops in front of the
+ * instruction that is one too many.
+ */
+
+/* Takes more of the count into insns_left. False when none is left. */
+bool cpu_refill_insns(CPUState *cpu)
+{
+    struct uc_struct *uc = cpu->uc;
+    uint32_t *left = &cpu_neg(cpu)->insns_left;
+    size_t room = INT32_MAX - *left;
+
+    if (!uc->emu_count) {
+        *left = INT32_MAX;
+    } else if (room > uc->insns_more) {
+        *left += (uint32_t)uc->insns_more;
+        uc->insns_more = 0;
+    } else {
+        *left += (uint32_t)room;
+        uc->insns_more -= room;
+    }
+    return *left != 0;
+}
+
+/* An instruction begins that no block has counted. False when it is the one
+   too many: the run has come to it and ends, and the next one counts it. */
+bool cpu_count_insn(CPUState *cpu)
+{
+    if (!cpu_neg(cpu)->insns_left && !cpu_refill_insns(cpu)) {
+        cpu->uc->emu_counter++;
+        cpu->uc->emu_counted--;
+        cpu->uc->stop_request = true;
+        cpu_exit(cpu);
+        return false;
+    }
+    cpu_neg(cpu)->insns_left--;
+    return true;
+}
+
+/* An instruction raises its exception before it could be decoded: it cannot
+   be fetched, or has a breakpoint on it. It belongs to no block, and a program
+   whose handler begins with one would take exceptions for ever in no time at
+   all. True where the run ends in front of the instruction. */
+bool cpu_count_unfetched(CPUState *cpu)
+{
+    if (!cpu->uc->emu_count) {
+        return false;
+    }
+    return cpu->uc->stop_request || !cpu_count_insn(cpu);
+}
+
+uint64_t cpu_insns_to_come(struct uc_struct *uc)
+{
+    const CPUNegativeOffsetState *neg = cpu_neg(uc->cpu);
+
+    return uc->emu_count ? uc->insns_more + neg->insns_left + neg->insns_unrun : 0;
+}
+#endif
+
 /* Execute a TB, and fix up the CPU state afterwards if necessary */
 static inline tcg_target_ulong cpu_tb_exec(CPUState *cpu, TranslationBlock *itb)
 {
@@ -54,6 +117,9 @@ static inline tcg_target_ulong cpu_tb_exec(CPUState *cpu, TranslationBlock *itb)
     TranslationBlock *last_tb;
     int tb_exit;
     uint8_t *tb_ptr = itb->tc.ptr;
+
+    // Sogen: the block begins with the PC the processor has, whoever wrote it.
+    cpu->uc->skip_sync_pc_on_exit = false;
 
     UC_TRACE_START(UC_TRACE_TB_EXEC);
     tb_exec_lock(cpu->uc);
@@ -75,7 +141,13 @@ static inline tcg_target_ulong cpu_tb_exec(CPUState *cpu, TranslationBlock *itb)
          * of the start of the TB.
          */
         CPUClass *cc = CPU_GET_CLASS(cpu);
-        if (!HOOK_EXISTS(env->uc, UC_HOOK_CODE)) {
+#if defined(TARGET_I386)
+        // Sogen: a block of a chain begins with the PC of the block before.
+        const bool pc_is_synced = false;
+#else
+        const bool pc_is_synced = HOOK_EXISTS(env->uc, UC_HOOK_CODE);
+#endif
+        if (!pc_is_synced) {
             // We should sync pc for R/W error.
             switch (env->uc->invalid_error) {
                 case UC_ERR_WRITE_PROT:
@@ -103,6 +175,13 @@ static inline tcg_target_ulong cpu_tb_exec(CPUState *cpu, TranslationBlock *itb)
 
         cpu->tcg_exit_req = 0;
     }
+#if defined(TARGET_I386)
+    cpu_neg(cpu)->insns_unrun = 0;
+    if (tb_exit == TB_EXIT_REQUESTED) {
+        /* Sogen: the block has not begun. */
+        cpu_neg(cpu)->insns_left += last_tb->counted;
+    }
+#endif
     return ret;
 }
 
@@ -262,7 +341,7 @@ static inline TranslationBlock *tb_find(CPUState *cpu,
         tb = tb_gen_code(cpu, pc, cs_base, flags, cf_mask);
         mmap_unlock();
         /* We add the TB in the virtual pc hash table for the fast lookup */
-        cpu->tb_jmp_cache[tb_jmp_cache_hash_func(cpu->uc, pc)] = tb;
+        tb_jmp_cache_set(cpu, tb_jmp_cache_hash_func(cpu->uc, pc), tb);
 
         if (uc->last_tb) {
             UC_TB_COPY(&cur_tb, tb);
@@ -505,6 +584,9 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
      * cpu->interrupt_request (see also smp_wmb in cpu_exit())
      */
     cpu_neg(cpu)->icount_decr.u16.high = 0;
+#if defined(TARGET_I386)
+    cpu->uc->x86_interrupt_wake = false;
+#endif
 
     if (unlikely(cpu->interrupt_request)) {
         int interrupt_request;
@@ -609,6 +691,24 @@ static inline void cpu_loop_exec_tb(CPUState *cpu, TranslationBlock *tb,
         return;
     }
 
+#if defined(TARGET_I386)
+    if (!cpu->uc->emu_count || cpu->uc->insns_more) {
+        cpu_refill_insns(cpu);
+        return;
+    }
+    /* Sogen: the block has more instructions than are left. Those are run one
+     * by one, without a look at the interrupts, for which nothing has
+     * changed, and the one behind them ends the run. */
+    if (!cpu_neg(cpu)->insns_left) {
+        cpu_count_insn(cpu);
+        return;
+    }
+    tb = tb_find(cpu, NULL, 0, curr_cflags() | CF_COUNT_EACH);
+    cpu_tb_exec(cpu, tb);
+    cpu->uc->last_tb = tb;
+    return;
+#endif
+
     /* Instruction counter expired.  */
     /* Refill decrementer and continue execution.  */
     insns_left = MIN(0xffff, cpu->icount_budget);
@@ -672,6 +772,13 @@ int cpu_exec(struct uc_struct *uc, CPUState *cpu)
 #endif /* buggy compiler */
 
         assert_no_pages_locked();
+        /* Sogen: an access in two halves may have been left between them, and
+           no hook of memory is called within one. */
+        uc->size_recur_mem = 0;
+#if defined(TARGET_I386)
+        cpu_neg(cpu)->insns_left += cpu_neg(cpu)->insns_unrun;
+        cpu_neg(cpu)->insns_unrun = 0;
+#endif
     }
 
     /* if an exception is pending, we execute it here */

@@ -29,6 +29,7 @@
 
 #include "exec/cputlb.h"
 #include "exec/tb-hash.h"
+#include "exec/tb-lookup.h"
 #include "translate-all.h"
 #include "qemu/bitmap.h"
 #include "qemu/timer.h"
@@ -274,19 +275,18 @@ static int encode_search(struct uc_struct *uc, TranslationBlock *tb, uint8_t *bl
     return p - block;
 }
 
-/* The cpu state corresponding to 'searched_pc' is restored.
- * When reset_icount is true, current TB will be interrupted and
- * icount should be recalculated.
+/* The place in the block of the instruction that 'searched_pc' is in the code
+ * of, with what insn_start said of the instruction, or -1.
  */
-static int cpu_restore_state_from_tb(CPUState *cpu, TranslationBlock *tb,
-                                     uintptr_t searched_pc, bool reset_icount)
+static int tb_find_insn(TranslationBlock *tb, uintptr_t searched_pc,
+                        target_ulong *data)
 {
-    target_ulong data[TARGET_INSN_START_WORDS] = { tb->pc };
     uintptr_t host_pc = (uintptr_t)tb->tc.ptr;
-    CPUArchState *env = cpu->env_ptr;
     uint8_t *p = (uint8_t *)tb->tc.ptr + tb->tc.size;
     int i, j, num_insns = tb->icount;
 
+    memset(data, 0, TARGET_INSN_START_WORDS * sizeof(*data));
+    data[0] = tb->pc;
     searched_pc -= GETPC_ADJ;
 
     if (searched_pc < host_pc) {
@@ -301,30 +301,55 @@ static int cpu_restore_state_from_tb(CPUState *cpu, TranslationBlock *tb,
         }
         host_pc += decode_sleb128(&p);
         if (host_pc > searched_pc) {
-            goto found;
+            return i;
         }
     }
     return -1;
+}
 
- found:
+#if defined(TARGET_I386)
+/* Sogen: the block is left in the middle, after so many of its instructions
+ * have begun (exec/gen-icount.h).
+ */
+static void note_insns_unrun(CPUState *cpu, TranslationBlock *tb, int begun)
+{
+    cpu_neg(cpu)->insns_unrun = tb->counted > begun ? tb->counted - begun : 0;
+}
+#endif
+
+/* The cpu state corresponding to 'searched_pc' is restored.
+ * When reset_icount is true, current TB will be interrupted and
+ * icount should be recalculated.
+ */
+static int cpu_restore_state_from_tb(CPUState *cpu, TranslationBlock *tb,
+                                     uintptr_t searched_pc, bool reset_icount)
+{
+    target_ulong data[TARGET_INSN_START_WORDS];
+    CPUArchState *env = cpu->env_ptr;
+    int i = tb_find_insn(tb, searched_pc, data);
+
+    if (i < 0) {
+        return -1;
+    }
+#if defined(TARGET_I386)
+    /* Sogen: the instruction has begun, and those behind it have not. */
+    if (reset_icount) {
+        note_insns_unrun(cpu, tb, i + 1);
+    }
+#endif
     if (reset_icount && (tb_cflags(tb) & CF_USE_ICOUNT)) {
         /* Reset the cycle counter to the start of the block
            and shift if to the number of actually executed instructions */
-        cpu_neg(cpu)->icount_decr.u16.low += num_insns - i;
+        cpu_neg(cpu)->icount_decr.u16.low += tb->icount - i;
     }
     restore_state_to_opc(env, tb, data);
 
     return 0;
 }
 
-bool cpu_restore_state(CPUState *cpu, uintptr_t host_pc, bool will_exit)
+/* The block that 'host_pc' is in the code of, or NULL. */
+static TranslationBlock *tb_of_code(TCGContext *tcg_ctx, uintptr_t host_pc)
 {
-    TCGContext *tcg_ctx = cpu->uc->tcg_ctx;
-    TranslationBlock *tb;
-    bool r = false;
-    uintptr_t check_offset;
-    struct uc_struct *uc = cpu->uc;
-
     /* The host_pc has to be in the region of current code buffer. If
      * it is not we will not be able to resolve it here. The two cases
      * where host_pc will not be correct are:
@@ -338,22 +363,28 @@ bool cpu_restore_state(CPUState *cpu, uintptr_t host_pc, bool will_exit)
      * tcg_init_ctx.code_gen_buffer check_offset will wrap to way
      * above the code_gen_buffer_size
      */
-    check_offset = host_pc - (uintptr_t) uc->tcg_ctx->code_gen_buffer;
+    uintptr_t check_offset = host_pc - (uintptr_t)tcg_ctx->code_gen_buffer;
 
-    if (check_offset < uc->tcg_ctx->code_gen_buffer_size) {
-        tb = tcg_tb_lookup(tcg_ctx, host_pc);
-        if (tb) {
-            cpu_restore_state_from_tb(cpu, tb, host_pc, will_exit);
-            if (tb_cflags(tb) & CF_NOCACHE) {
-                /* one-shot translation, invalidate it immediately */
-                tb_phys_invalidate(tcg_ctx, tb, -1);
-                tcg_tb_remove(tcg_ctx, tb);
-            }
-            r = true;
-        }
+    return check_offset < tcg_ctx->code_gen_buffer_size
+               ? tcg_tb_lookup(tcg_ctx, host_pc)
+               : NULL;
+}
+
+bool cpu_restore_state(CPUState *cpu, uintptr_t host_pc, bool will_exit)
+{
+    TCGContext *tcg_ctx = cpu->uc->tcg_ctx;
+    TranslationBlock *tb = tb_of_code(tcg_ctx, host_pc);
+
+    if (!tb) {
+        return false;
     }
-
-    return r;
+    cpu_restore_state_from_tb(cpu, tb, host_pc, will_exit);
+    if (tb_cflags(tb) & CF_NOCACHE) {
+        /* one-shot translation, invalidate it immediately */
+        tb_phys_invalidate(tcg_ctx, tb, -1);
+        tcg_tb_remove(tcg_ctx, tb);
+    }
+    return true;
 }
 
 static void page_init(struct uc_struct *uc)
@@ -419,6 +450,13 @@ static PageDesc *page_find_alloc(struct uc_struct *uc, tb_page_addr_t index, int
 static inline PageDesc *page_find(struct uc_struct *uc, tb_page_addr_t index)
 {
     return page_find_alloc(uc, index, 0);
+}
+
+bool tb_page_has_code(struct uc_struct *uc, tb_page_addr_t addr)
+{
+    PageDesc *p = page_find(uc, addr >> TARGET_PAGE_BITS);
+
+    return p && p->first_tb;
 }
 
 static void page_lock_pair(struct uc_struct *uc, PageDesc **ret_p1, tb_page_addr_t phys1,
@@ -1135,8 +1173,8 @@ static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t l
     const int fault_in_delivery = lookup_env->old_exception;
 #endif
     // Sogen: nor is the lookup an instruction that cannot be fetched.
-    const uc_hook count_hook = uc->count_hook;
-    uc->count_hook = 0;
+    const size_t emu_count = uc->emu_count;
+    uc->emu_count = 0;
 
 #ifdef TARGET_X86_64
     // Sogen: unmapping names memory by its physical address, and the kernel
@@ -1152,7 +1190,7 @@ static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t l
     if (sigsetjmp(uc->jmp_bufs[uc->nested_level - 1], 0) != 0) {
         // We a get cpu fault in get_page_addr_code, ignore it.
         uc->nested_level--;
-        uc->count_hook = count_hook;
+        uc->emu_count = emu_count;
         uc->cpu->exception_index = exception_index;
 #ifdef TARGET_X86_64
         lookup_env->cr[2] = fault_address;
@@ -1172,7 +1210,7 @@ static void uc_invalidate_tb(struct uc_struct *uc, uint64_t start_addr, size_t l
     start = get_page_addr_code(uc->cpu->env_ptr, start_addr) & (target_ulong)(-1);
 
     uc->nested_level--;
-    uc->count_hook = count_hook;
+    uc->emu_count = emu_count;
 
     // For 32bit target.
     end = (start + len) & (target_ulong)(-1);
@@ -1228,6 +1266,7 @@ static uc_err uc_gen_tb(struct uc_struct *uc, uint64_t addr, uc_tb *out_tb)
     cflags |= ((uint32_t)cpu->cluster_index) << CF_CLUSTER_SHIFT;
 
     if (unlikely(!(tb &&
+                   tb->jmp_cache_flushes == cpu->jmp_cache_flushes &&
                    tb->pc == pc &&
                    tb->cs_base == cs_base &&
                    tb->flags == flags &&
@@ -1235,14 +1274,14 @@ static uc_err uc_gen_tb(struct uc_struct *uc, uint64_t addr, uc_tb *out_tb)
                    (tb_cflags(tb) & (CF_HASH_MASK | CF_INVALID)) == cflags))) {
 
         tb = tb_htable_lookup(cpu, pc, cs_base, flags, cflags);
-        cpu->tb_jmp_cache[hash] = tb;
+        tb_jmp_cache_set(cpu, hash, tb);
 
         if (tb == NULL) {
             mmap_lock();
             tb = tb_gen_code(cpu, pc, cs_base, flags, cflags);
             mmap_unlock();
             /* We add the TB in the virtual pc hash table for the fast lookup */
-            cpu->tb_jmp_cache[hash] = tb;
+            tb_jmp_cache_set(cpu, hash, tb);
         }
     }
 
@@ -1429,6 +1468,8 @@ static void do_tb_flush(CPUState *cpu, run_on_cpu_data tb_flush_count)
 
     qht_reset_size(cpu->uc, &cpu->uc->tcg_ctx->tb_ctx.htable, CODE_GEN_HTABLE_SIZE);
     page_flush_tb(cpu->uc);
+    memset(cpu->uc->tcg_ctx->embedder_calls, 0,
+           sizeof(cpu->uc->tcg_ctx->embedder_calls));
 
     tcg_region_reset_all(cpu->uc->tcg_ctx);
     /* XXX: flush processor icache at this point if cache flush is
@@ -1635,6 +1676,7 @@ static void build_page_bitmap(struct uc_struct *uc, PageDesc *p)
             if (tb_end > TARGET_PAGE_SIZE) {
                 tb_end = TARGET_PAGE_SIZE;
              }
+            tb_start -= tb->begins_before;
         } else {
             tb_start = 0;
             tb_end = ((tb->pc + tb->size) & ~TARGET_PAGE_MASK);
@@ -1803,6 +1845,8 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
     tb->cs_base = cs_base;
     tb->flags = flags;
     tb->cflags = cflags;
+    tb->begins_before = cflags & CF_GOES_ON ?
+        MIN(cpu->next_tb_begins_before, pc & ~TARGET_PAGE_MASK) : 0;
     tb->orig_tb = NULL;
     tb->trace_vcpu_dstate = *cpu->trace_dstate;
     tcg_ctx->tb_cflags = cflags;
@@ -1894,12 +1938,6 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
         phys_page2 = get_page_addr_code(env, virt_page2);
     }
 
-    /* Undoes tlb_set_dirty in notdirty_write. */
-    if (!uc_mem_hook_installed(cpu->uc, tb->pc)) {
-        tlb_reset_dirty_by_vaddr(cpu, pc & TARGET_PAGE_MASK,
-                                (pc & ~TARGET_PAGE_MASK) + tb->size);
-    }
-
     /*
      * No explicit memory barrier is required -- tb_link_page() makes the
      * TB visible in a consistent state.
@@ -1961,6 +1999,7 @@ tb_invalidate_phys_page_range__locked(struct uc_struct *uc, struct page_collecti
                it is not a problem */
             tb_start = tb->page_addr[0] + (tb->pc & ~TARGET_PAGE_MASK);
             tb_end = tb_start + tb->size;
+            tb_start -= tb->begins_before;
         } else {
             tb_start = tb->page_addr[1];
             tb_end = tb_start + ((tb->pc + tb->size) & ~TARGET_PAGE_MASK);
@@ -1973,8 +2012,7 @@ tb_invalidate_phys_page_range__locked(struct uc_struct *uc, struct page_collecti
                 /* now we have a real cpu fault */
                 current_tb = tcg_tb_lookup(uc->tcg_ctx, retaddr);
             }
-            if (current_tb == tb &&
-                (tb_cflags(current_tb) & CF_COUNT_MASK) != 1) {
+            if (current_tb == tb && !tb_is_for_one_insn(current_tb)) {
                 /*
                  * If we are modifying the current TB, we must stop
                  * its execution. We could be more precise by checking
@@ -1992,10 +2030,10 @@ tb_invalidate_phys_page_range__locked(struct uc_struct *uc, struct page_collecti
         }
     }
 
-    /* if no code remaining, no need to continue to use slow writes */
+    /* if no code remaining, no need to continue to use slow writes: the
+       next one finds that out (notdirty_write) */
     if (!p->first_tb) {
         invalidate_page_bitmap(p);
-        tlb_unprotect_code(uc, start);
     }
 
 #ifdef TARGET_HAS_PRECISE_SMC
@@ -2003,7 +2041,7 @@ tb_invalidate_phys_page_range__locked(struct uc_struct *uc, struct page_collecti
         page_collection_unlock(pages);
         /* Force execution of one insn next time.  */
         cpu->cflags_next_tb = 1 | curr_cflags();
-        uc_count_again(uc);
+        cpu_count_insn_again(cpu);
         mmap_unlock();
         cpu_loop_exit_noexc(cpu);
     }
@@ -2199,6 +2237,106 @@ void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr)
      *  second new TB.
      */
     cpu_loop_exit_noexc(cpu);
+}
+
+/*
+ * Sogen: something was asked of the main loop, and an instruction finds that,
+ * whose code 'retaddr' is in: the processor leaves the block with the state it
+ * had in front of the instruction, or with the one the embedder has given it.
+ */
+void QEMU_NORETURN cpu_leave_block(CPUState *cpu, uintptr_t retaddr,
+                                   enum InsnCount count)
+{
+    struct uc_struct *uc = cpu->uc;
+#if defined(TARGET_I386)
+    TranslationBlock *tb = tb_of_code(uc->tcg_ctx, retaddr);
+    target_ulong data[TARGET_INSN_START_WORDS];
+
+    if (tb) {
+        note_insns_unrun(cpu, tb, tb_find_insn(tb, retaddr, data) +
+                                      (count != INSN_NOT_COUNTED));
+        if (count == INSN_COUNTED_AGAIN) {
+            cpu_count_insn_again(cpu);
+        }
+    }
+#endif
+
+    // from cpu_tb_exec
+    if (uc->nested_level == 1) {
+        // Only unlock (allow writing to JIT area) if we are the outmost uc_emu_start
+        tb_exec_unlock(uc);
+    }
+    cpu->tcg_exit_req = 0;
+
+    if (!uc->skip_sync_pc_on_exit) {
+#if defined(TARGET_I386)
+        cpu_restore_state(cpu, retaddr, false);
+#else
+        cpu_loop_exit_restore(cpu, retaddr);
+#endif
+    }
+    cpu_loop_exit(cpu);
+}
+
+/*
+ * Sogen: the instruction whose code 'retaddr' is in calls the embedder for an
+ * access to memory: a hook looks at it, or it is one to a device or to an
+ * address without memory. The embedder finds the registers as they are in
+ * front of the instruction.
+ *
+ * An x86 processor may be asked for an interrupt by it, and takes that behind
+ * the instruction. Its blocks look for what is asked of the main loop where
+ * they begin, and in the middle only behind the instructions that are known to
+ * call the embedder (DisasContext.known_to_call). One that was not known is
+ * taken back here, before anything of it is done, and its block is made again.
+ */
+void cpu_calls_embedder(CPUState *cpu, uintptr_t retaddr)
+{
+#if defined(TARGET_I386)
+    TCGContext *tcg_ctx = cpu->uc->tcg_ctx;
+    const unsigned slot = (retaddr >> 4) % ARRAY_SIZE(tcg_ctx->embedder_calls);
+    target_ulong *data = tcg_ctx->embedder_calls[slot].data;
+    TranslationBlock *tb;
+    int i;
+
+    if (tcg_ctx->embedder_calls[slot].host_pc != retaddr) {
+        tb = tb_of_code(tcg_ctx, retaddr);
+        i = tb ? tb_find_insn(tb, retaddr, data) : -1;
+        tcg_ctx->embedder_calls[slot].host_pc = retaddr;
+        tcg_ctx->embedder_calls[slot].tb = i < 0 ? NULL : tb;
+        tcg_ctx->embedder_calls[slot].insn = i;
+    }
+    tb = tcg_ctx->embedder_calls[slot].tb;
+    i = tcg_ctx->embedder_calls[slot].insn;
+    if (!tb) {
+        return;
+    }
+    restore_state_to_opc(cpu->env_ptr, tb, data);
+    if (!x86_insn_known_to_call(data)) {
+        /*
+         * The block is not left for anything the program can see: what is
+         * asked for is not looked at before the next one (cflags_next_tb),
+         * its hook was called, and it ends where it would have ended. One
+         * that was made for this instruction alone is made again as it was.
+         */
+        cpu->cflags_next_tb = curr_cflags() | (tb->icount - i);
+        if (!tb_is_for_one_insn(tb)) {
+            cpu->next_tb_begins_before = tb->begins_before + data[0] - tb->pc;
+            cpu->cflags_next_tb |= CF_GOES_ON;
+        }
+        x86_insn_calls_embedder(cpu->uc, data[0]);
+        tb_phys_invalidate(tcg_ctx, tb, -1);
+        if (tb_cflags(tb) & CF_COUNT_EACH) {
+            cpu_neg(cpu)->insns_unrun = 1;
+        } else {
+            note_insns_unrun(cpu, tb, i);
+        }
+        cpu_loop_exit_noexc(cpu);
+    }
+    note_insns_unrun(cpu, tb, i + 1);
+#else
+    cpu_restore_state(cpu, retaddr, false);
+#endif
 }
 
 static void tb_jmp_cache_clear_page(CPUState *cpu, target_ulong page_addr)

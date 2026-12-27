@@ -788,7 +788,6 @@
 #define tlb_flush_page_by_mmuidx_all_cpus_synced tlb_flush_page_by_mmuidx_all_cpus_synced_tricore
 #define tlb_flush_page_all_cpus_synced tlb_flush_page_all_cpus_synced_tricore
 #define tlb_protect_code tlb_protect_code_tricore
-#define tlb_unprotect_code tlb_unprotect_code_tricore
 #define tlb_reset_dirty tlb_reset_dirty_tricore
 #define tlb_set_dirty tlb_set_dirty_tricore
 #define tlb_set_page_with_attrs tlb_set_page_with_attrs_tricore
@@ -1291,7 +1290,11 @@
 #define gen_helper_vfp_set_fpscr gen_helper_vfp_set_fpscr_tricore
 #define gen_helper_cpsr_read gen_helper_cpsr_read_tricore
 #define gen_helper_cpsr_write gen_helper_cpsr_write_tricore
-#define tlb_reset_dirty_by_vaddr tlb_reset_dirty_by_vaddr_tricore
+#define tb_page_has_code tb_page_has_code_tricore
+#define cpu_leave_block cpu_leave_block_tricore
+#define cpu_calls_embedder cpu_calls_embedder_tricore
+#define tlb_mark_embedder_accesses tlb_mark_embedder_accesses_tricore
+#define cpu_find_ram cpu_find_ram_tricore
 #define helper_stqcx_le_parallel helper_stqcx_le_parallel_tricore
 #define helper_stqcx_be_parallel helper_stqcx_be_parallel_tricore
 #define helper_fadd helper_fadd_tricore

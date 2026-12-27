@@ -1003,7 +1003,7 @@ void vmx_iret_done(CPUX86State *env)
  */
 static bool vmx_pause_loop(CPUX86State *env)
 {
-    uint64_t now = env->uc->emu_counted + env->uc->emu_counter;
+    uint64_t now = env->uc->emu_counted + uc_insns_begun(env->uc);
     bool goes_on = env->vmx.pause_seen && now - env->vmx.pause_last <= env->vmx.ple_gap;
 
     env->vmx.pause_seen = true;
@@ -1872,6 +1872,13 @@ static void QEMU_NORETURN vmx_ept_violation(CPUX86State *env, hwaddr gphys, uint
     vmx_vmexit(env, REASON_EPT_VIOLATION, qualification, env->retaddr);
 }
 
+/* Where the entry for an address is in a table, which the entry above it
+   names, so many tables below the uppermost one. */
+static hwaddr ept_place(uint64_t above, hwaddr gphys, int depth)
+{
+    return (above & 0x000FFFFFFFFFF000ULL) + ((gphys >> (12 + 9 * (EPT_LEVELS - 1 - depth))) & 0x1FF) * 8;
+}
+
 /*
  * The flags are set by a translation that is made: accessed in every entry on
  * the way, dirty in the last one by a write (28.2.4). Where the host has the
@@ -1879,10 +1886,11 @@ static void QEMU_NORETURN vmx_ept_violation(CPUX86State *env, hwaddr gphys, uint
  * and a log that is full brings the processor out before any flag is set
  * (28.2.5).
  */
-static void vmx_set_ept_flags(CPUX86State *env, hwaddr gphys, const hwaddr *places, const uint64_t *entries, int used,
-                              bool write)
+static void vmx_set_ept_flags(CPUX86State *env, hwaddr gphys, const EPTWalk *walk, bool write)
 {
     CPUState *cs = env_cpu(env);
+    const uint64_t *entries = walk->entries;
+    const int used = walk->used;
     bool logs = env->vmx.proc2 & PROC2_PML;
     bool dirties = write && !(entries[used - 1] & EPT_DIRTY);
     bool changes = dirties;
@@ -1901,13 +1909,60 @@ static void vmx_set_ept_flags(CPUX86State *env, hwaddr gphys, const hwaddr *plac
         uint64_t with_flags = entries[i] | EPT_ACCESSED | (dirties && i == used - 1 ? EPT_DIRTY : 0);
 
         if (with_flags != entries[i]) {
-            x86_stq_phys(cs, places[i], with_flags);
+            x86_stq_phys(cs, ept_place(i ? entries[i - 1] : walk->root, gphys, i), with_flags);
         }
     }
     if (logs && dirties) {
         x86_stq_phys(cs, env->vmx.pml_address + env->vmx.pml_index * 8, gphys & ~(hwaddr)0xFFF);
         --env->vmx.pml_index;
     }
+}
+
+static const EPTWalk *vmx_ept_walk(CPUState *cs, hwaddr gphys, uint64_t access, uint64_t present, EPTAccess kind)
+{
+    X86CPU *cpu = X86_CPU(cs);
+    CPUX86State *env = &cpu->env;
+    const hwaddr page = gphys & ~(hwaddr)0xFFF;
+    const hwaddr no_page = ~(hwaddr)0;
+    EPTWalk *walk = &cpu->ept_walks[(gphys >> 12) % ARRAY_SIZE(cpu->ept_walks)];
+    uint64_t entry = env->vmx.ept_root;
+    bool is_memory = true;
+    int i;
+
+    if (cpu->ept_walks_map != cs->memory_map_changes) {
+        memset(cpu->ept_walks, -1, sizeof(cpu->ept_walks));
+        cpu->ept_walks_map = cs->memory_map_changes;
+    }
+    if (walk->page == page && walk->root == env->vmx.ept_root && walk->present == present) {
+        for (i = 0; i < walk->used && ldq_p(walk->places[i]) == walk->entries[i]; ++i) {
+        }
+        if (i == walk->used) {
+            return walk;
+        }
+    }
+
+    walk->page = no_page;
+    walk->root = env->vmx.ept_root;
+    walk->present = present;
+    i = 0;
+    do {
+        const hwaddr place = ept_place(entry, gphys, i);
+
+        walk->places[i] = cs->uc->x86_physical ? NULL : cpu_physical_ram(cs, place, sizeof(entry));
+        is_memory = is_memory && walk->places[i];
+        entry = walk->places[i] ? ldq_p(walk->places[i]) : x86_ldq_phys(cs, place);
+        walk->entries[i++] = entry;
+        if (!(entry & present)) {
+            vmx_ept_violation(env, gphys, access, 0, entry, kind);
+        }
+        if (!ept_entry_fits(entry, EPT_LEVELS - i)) {
+            env->vmx.exit_guest_physical = gphys;
+            vmx_vmexit(env, REASON_EPT_MISCONFIGURATION, 0, env->retaddr);
+        }
+    } while (i < EPT_LEVELS && !(entry & EPT_PAGE));
+    walk->used = i;
+    walk->page = is_memory ? page : no_page;
+    return walk;
 }
 
 static hwaddr vmx_ept_translate(CPUState *cs, hwaddr gphys, uint64_t access, EPTAccess kind, int *prot)
@@ -1917,36 +1972,21 @@ static hwaddr vmx_ept_translate(CPUState *cs, hwaddr gphys, uint64_t access, EPT
     uint64_t execute = ept_execute_right(env);
     uint64_t present = EPT_RIGHTS | ((env->vmx.proc2 & PROC2_MODE_EXECUTE) ? EPT_USER_EXECUTE : 0);
     uint64_t needed = (access & (VIOLATION_READ | VIOLATION_WRITE)) | ((access & VIOLATION_FETCH) ? execute : 0);
+    const EPTWalk *walk = vmx_ept_walk(cs, gphys, access, present, kind);
+    const uint64_t entry = walk->entries[walk->used - 1];
+    const uint64_t page_mask = (1ULL << (12 + 9 * (EPT_LEVELS - walk->used))) - 1;
     uint64_t rights = present;
-    hwaddr table = env->vmx.ept_root;
-    hwaddr places[EPT_LEVELS];
-    uint64_t entries[EPT_LEVELS];
-    uint64_t page_mask;
-    uint64_t entry;
-    int level = EPT_LEVELS;
-    int used = 0;
+    int i;
 
-    do {
-        --level;
-        places[used] = table + ((gphys >> (12 + 9 * level)) & 0x1FF) * 8;
-        entry = x86_ldq_phys(cs, places[used]);
-        entries[used++] = entry;
-        if (!(entry & present)) {
-            vmx_ept_violation(env, gphys, access, 0, entry, kind);
-        }
-        if (!ept_entry_fits(entry, level)) {
-            env->vmx.exit_guest_physical = gphys;
-            vmx_vmexit(env, REASON_EPT_MISCONFIGURATION, 0, env->retaddr);
-        }
-        rights &= entry;
-        table = entry & 0x000FFFFFFFFFF000ULL;
-    } while (level > 0 && !(entry & EPT_PAGE));
+    for (i = 0; i < walk->used; ++i) {
+        rights &= walk->entries[i];
+    }
 
     if ((rights & needed) != needed) {
         vmx_ept_violation(env, gphys, access, rights, entry, kind);
     }
     if (env->vmx.ept_flags) {
-        vmx_set_ept_flags(env, gphys, places, entries, used, access & VIOLATION_WRITE);
+        vmx_set_ept_flags(env, gphys, walk, access & VIOLATION_WRITE);
     }
 
     if (prot) {
@@ -1957,7 +1997,6 @@ static hwaddr vmx_ept_translate(CPUState *cs, hwaddr gphys, uint64_t access, EPT
         *prot &= ((rights & EPT_READ) ? PAGE_READ : 0) | ((rights & EPT_WRITE) && !clean ? PAGE_WRITE : 0) |
                  ((rights & execute) ? PAGE_EXEC : 0);
     }
-    page_mask = (1ULL << (12 + 9 * level)) - 1;
     return (entry & 0x000FFFFFFFFFF000ULL & ~page_mask) | (gphys & page_mask);
 }
 
@@ -2128,6 +2167,10 @@ hwaddr vmx_apic_access(CPUState *cs, hwaddr paddr, int size, MMUAccessType acces
 
         vmx_vmexit(env, REASON_APIC_ACCESS, offset | (kind << 12), env->retaddr);
     }
+    /* The instruction that writes, for the comparison. */
+    if (write) {
+        cpu_restore_state(cs, env->retaddr, false);
+    }
     if (write && !(env->vmx.apic_step && env->eip == env->vmx.apic_step_eip)) {
         cpu_restore_state(cs, env->retaddr, true);
         env->vmx.apic_step = true;
@@ -2138,7 +2181,7 @@ hwaddr vmx_apic_access(CPUState *cs, hwaddr paddr, int size, MMUAccessType acces
             env->vmx.monitor_step = true;
         }
         cs->cflags_next_tb = 1 | curr_cflags();
-        uc_count_again(env->uc);
+        cpu_count_insn_again(cs);
         cpu_loop_exit_noexc(cs);
     }
     if (write) {

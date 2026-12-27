@@ -632,6 +632,7 @@ uc_err uc_reg_write_batch(uc_engine *uc, int const *regs, void *const *vals,
     if (setpc) {
         // force to quit execution and flush TB
         uc->quit_request = true;
+        uc->skip_sync_pc_on_exit = true;
         break_translation_loop(uc);
     }
 
@@ -686,6 +687,7 @@ uc_err uc_reg_write_batch2(uc_engine *uc, int const *regs,
     if (setpc) {
         // force to quit execution and flush TB
         uc->quit_request = true;
+        uc->skip_sync_pc_on_exit = true;
         break_translation_loop(uc);
     }
 
@@ -749,6 +751,7 @@ uc_err uc_reg_write2(uc_engine *uc, int regid, const void *value, size_t *size)
     if (setpc) {
         // force to quit execution and flush TB
         uc->quit_request = true;
+        uc->skip_sync_pc_on_exit = true;
         break_translation_loop(uc);
     }
 
@@ -1071,18 +1074,6 @@ static void hook_count_cb(struct uc_struct *uc, uint64_t address, uint32_t size,
     }
 }
 
-bool uc_count_unfetched(uc_engine *uc)
-{
-    if (!uc->count_hook) {
-        return false;
-    }
-    if (uc->stop_request) {
-        return true;
-    }
-    hook_count_cb(uc, 0, 0, NULL);
-    return uc->stop_request;
-}
-
 static void clear_deleted_hooks(uc_engine *uc)
 {
     struct list_item *cur;
@@ -1109,8 +1100,15 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until,
 {
     uc_err err;
 
+    // Sogen: a run within a callback of another one has a count of its own.
+    const size_t outer_counter = uc->emu_counter;
+    const size_t outer_count = uc->emu_count;
+    const size_t outer_more = uc->insns_more;
+
     // reset the counter
-    uc->emu_counted += uc->emu_counter;
+    if (uc->nested_level == 0) {
+        uc->emu_counted += uc->emu_counter;
+    }
     uc->emu_counter = 0;
     uc->invalid_error = UC_ERR_OK;
     uc->emulation_done = false;
@@ -1222,6 +1220,7 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until,
     uc->stop_request = false;
 
     uc->emu_count = count;
+    uc->insns_more = count;
     // remove count hook if counting isn't necessary
     if (count <= 0 && uc->count_hook != 0) {
         uc_hook_del(uc, uc->count_hook);
@@ -1231,7 +1230,7 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until,
         uc->tb_flush(uc);
     }
     // set up count hook to count instructions.
-    if (count > 0 && uc->count_hook == 0) {
+    if (count > 0 && uc->count_hook == 0 && !uc->insns_to_come) {
         uc_err err;
         // callback to count instructions must be run before everything else,
         // so instead of appending, we must insert the hook at the begin
@@ -1241,6 +1240,11 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until,
                           NULL, 1, 0);
         // restore to append mode for uc_hook_add()
         uc->hook_insert = 0;
+        // Sogen: the blocks of a run that did not count do not call the hook
+        // and would run to their end.
+        if (uc->nested_level == 1) {
+            uc->tb_flush(uc);
+        }
         if (err != UC_ERR_OK) {
             uc->nested_level--;
             return err;
@@ -1260,6 +1264,12 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until,
     uc->vm_start(uc);
 
     uc->nested_level--;
+    if (uc->nested_level > 0) {
+        uc->emu_counted += uc->emu_counter;
+        uc->emu_counter = outer_counter;
+        uc->emu_count = outer_count;
+        uc->insns_more = outer_more;
+    }
 
     // emulation is done if and only if we exit the outer uc_emu_start
     // or we may lost uc_emu_stop
@@ -1289,7 +1299,7 @@ UNICORN_EXPORT
 uc_err uc_emu_counted(uc_engine *uc, size_t *instructions)
 {
     UC_INIT(uc);
-    *instructions = uc->emu_counter;
+    *instructions = uc_insns_begun(uc);
     return UC_ERR_OK;
 }
 
@@ -1868,6 +1878,7 @@ uc_err uc_mem_protect(struct uc_struct *uc, uint64_t address, uint64_t size,
                 uc->tcg_flush_tlb_pages(uc, addr, len);
             }
             uc->readonly_mem(mr, (perms & UC_PROT_WRITE) == 0);
+            uc->tcg_mark_embedder_accesses(uc, addr, addr + len - 1);
 
         } else {
             if (!split_mmio_region(uc, mr, addr, len, false)) {
@@ -2156,6 +2167,7 @@ uc_err uc_mem_protect_pages(struct uc_struct *uc, uint64_t address,
 
     // the next access to each of the pages checks the new permissions
     uc->tcg_flush_tlb_pages(uc, address, size);
+    uc->tcg_mark_embedder_accesses(uc, address, address + size - 1);
 
     restore_jit_state(uc);
     return UC_ERR_OK;
@@ -2254,6 +2266,37 @@ uc_err uc_mem_unmap(struct uc_struct *uc, uint64_t address, uint64_t size)
 
     restore_jit_state(uc);
     return UC_ERR_OK;
+}
+
+static void mark_hook_pages(uint64_t *pages, struct list_item *cur)
+{
+    for (; cur != NULL; cur = cur->next) {
+        struct hook *hook = (struct hook *)cur->data;
+        uint64_t page = hook->begin >> UC_MEM_HOOK_PAGE_BITS;
+        const uint64_t last = hook->end >> UC_MEM_HOOK_PAGE_BITS;
+
+        if (hook->to_delete) {
+            continue;
+        }
+        if (hook->begin > hook->end || last - page >= UC_MEM_HOOK_PAGES) {
+            memset(pages, 0xFF, UC_MEM_HOOK_PAGES / 8);
+            return;
+        }
+        for (; page <= last; ++page) {
+            const unsigned bit = page % UC_MEM_HOOK_PAGES;
+
+            pages[bit / 64] |= 1ULL << (bit % 64);
+        }
+    }
+}
+
+static void update_hook_pages(uc_engine *uc)
+{
+    memset(uc->mem_hook_pages, 0, sizeof(uc->mem_hook_pages));
+    mark_hook_pages(uc->mem_hook_pages[0], uc->hook[UC_HOOK_MEM_READ_IDX].head);
+    mark_hook_pages(uc->mem_hook_pages[0],
+                    uc->hook[UC_HOOK_MEM_READ_AFTER_IDX].head);
+    mark_hook_pages(uc->mem_hook_pages[1], uc->hook[UC_HOOK_MEM_WRITE_IDX].head);
 }
 
 UNICORN_EXPORT
@@ -2375,6 +2418,12 @@ uc_err uc_hook_add(uc_engine *uc, uc_hook *hh, int type, void *callback,
         i++;
     }
 
+    if (type & (UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE | UC_HOOK_MEM_READ_AFTER)) {
+        update_hook_pages(uc);
+        uc->tcg_mark_embedder_accesses(uc, begin > end ? 0 : begin,
+                                       begin > end ? UINT64_MAX : end);
+    }
+
     // we didn't use the hook
     // TODO: return an error?
     if (hook->refs == 0) {
@@ -2409,6 +2458,7 @@ uc_err uc_hook_del(uc_engine *uc, uc_hook hh)
             hook_append(&uc->hooks_to_del, hook);
         }
     }
+    update_hook_pages(uc);
 
     restore_jit_state(uc);
     return UC_ERR_OK;
@@ -2748,6 +2798,7 @@ uc_err uc_context_save(uc_engine *uc, uc_context *context)
         }
         context->ramblock_freed = uc->ram_list.freed;
         context->last_block = uc->ram_list.last_block;
+        context->ram_end = uc->ram_list.end;
         uc->tcg_flush_tlb(uc);
     }
 
@@ -3027,10 +3078,14 @@ uc_err uc_context_restore(uc_engine *uc, uc_context *context)
         uc_snapshot(uc);
         uc->ram_list.freed = context->ramblock_freed;
         uc->ram_list.last_block = context->last_block;
+        uc->ram_list.end = context->ram_end;
         uc->tcg_flush_tlb(uc);
     }
 
     if (uc->context_content & UC_CTL_CONTEXT_CPU) {
+        // Sogen: the PC is the context's now, also for a block that is left
+        // because a callback of an access has put the context back.
+        uc->skip_sync_pc_on_exit = true;
         if (!uc->context_restore) {
             memcpy(uc->cpu->env_ptr, context->data, context->context_size);
             restore_jit_state(uc);

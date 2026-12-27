@@ -788,7 +788,6 @@
 #define tlb_flush_page_by_mmuidx_all_cpus_synced tlb_flush_page_by_mmuidx_all_cpus_synced_arm
 #define tlb_flush_page_all_cpus_synced tlb_flush_page_all_cpus_synced_arm
 #define tlb_protect_code tlb_protect_code_arm
-#define tlb_unprotect_code tlb_unprotect_code_arm
 #define tlb_reset_dirty tlb_reset_dirty_arm
 #define tlb_set_dirty tlb_set_dirty_arm
 #define tlb_set_page_with_attrs tlb_set_page_with_attrs_arm
@@ -1291,7 +1290,11 @@
 #define gen_helper_vfp_set_fpscr gen_helper_vfp_set_fpscr_arm
 #define gen_helper_cpsr_read gen_helper_cpsr_read_arm
 #define gen_helper_cpsr_write gen_helper_cpsr_write_arm
-#define tlb_reset_dirty_by_vaddr tlb_reset_dirty_by_vaddr_arm
+#define tb_page_has_code tb_page_has_code_arm
+#define cpu_leave_block cpu_leave_block_arm
+#define cpu_calls_embedder cpu_calls_embedder_arm
+#define tlb_mark_embedder_accesses tlb_mark_embedder_accesses_arm
+#define cpu_find_ram cpu_find_ram_arm
 #define helper_stqcx_le_parallel helper_stqcx_le_parallel_arm
 #define helper_stqcx_be_parallel helper_stqcx_be_parallel_arm
 #define arm_cpu_exec_interrupt arm_cpu_exec_interrupt_arm

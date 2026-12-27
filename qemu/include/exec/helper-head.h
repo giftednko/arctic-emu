@@ -20,6 +20,16 @@
 
 #define HELPER(name) glue(helper_, name)
 
+/* Sogen: what translated code calls for a helper is the helper itself, whose
+ * return address is then in the block and leads to the instruction (GETPC).
+ * WebAssembly checks the signature of an indirect call: every helper has an
+ * adapter of the one signature there. */
+#ifdef __EMSCRIPTEN__
+#define HELPER_ENTRY(name) glue(adapter_, HELPER(name))
+#else
+#define HELPER_ENTRY(name) HELPER(name)
+#endif
+
 /* Trace helpers are shared, but each target emits its own adapters. */
 #ifdef UNICORN_ARCH_POSTFIX
 #define UC_TRACE_ADAPTER_GLUE_(a, b) a##b

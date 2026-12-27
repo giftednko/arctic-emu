@@ -143,6 +143,8 @@ typedef struct DisasContext {
     int vex_l;  /* vex vector length */
     int vex_v;  /* vex vvvv register, without 1's complement.  */
     int ss32;   /* 32 bit stack segment */
+    TCGOp *insn_start;
+    CCOp cc_op_at_start;
     CCOp cc_op;  /* current CC operation */
     bool cc_op_dirty;
 #ifdef TARGET_X86_64
@@ -189,6 +191,16 @@ typedef struct DisasContext {
     // Unicorn
     struct uc_struct *uc;
     target_ulong prev_pc; /* save address of the previous instruction */
+    // Sogen: the instruction calls the embedder, for a port or a hook or for
+    // memory that is a device's, and may be asked for the main loop there.
+    // That is looked at in front of the next instruction of the block. The
+    // ones that access memory are found out when they do (cpu_calls_embedder).
+    bool calls_embedder;
+    bool known_to_call;
+    /* Sogen: where the instruction before says its length, if the block is
+       not left in it. */
+    TCGOp *unread_length;
+    bool has_hook;
 } DisasContext;
 
 static void gen_eob(DisasContext *s);
@@ -572,6 +584,11 @@ static inline void gen_jmp_im(DisasContext *s, target_ulong pc)
 
     tcg_gen_movi_tl(tcg_ctx, s->tmp0, pc);
     gen_op_jmp_v(tcg_ctx, s->tmp0);
+    // Sogen: the PC of the instruction itself is for a helper that may leave
+    // the block without a return address to find the place by.
+    if (pc == s->pc_start - s->cs_base) {
+        gen_insns_unrun(tcg_ctx, s->base.tb, s->base.num_insns);
+    }
 }
 
 /* Compute SEG:REG into A0.  SEG is selected from the override segment
@@ -734,8 +751,41 @@ void gen_op_jz_ecx(DisasContext *s, MemOp size, TCGLabel *label1)
     tcg_gen_brcondi_tl(tcg_ctx, TCG_COND_EQ, s->tmp0, 0, label1);
 }
 
-static void gen_helper_in_func(TCGContext *tcg_ctx, MemOp ot, TCGv v, TCGv_i32 n)
+// Sogen: what insn_start says of an instruction besides its kind of flags.
+#define INSN_KNOWN_TO_CALL 0x100
+
+// Sogen: a helper that reads what it has written before, or that changes the
+// processor between its accesses, can not be begun again in the middle of
+// them. The instruction counts as one that is known to call the embedder,
+// which is never taken back (cpu_calls_embedder).
+static void gen_not_taken_back(DisasContext *s)
 {
+    TCGContext *tcg_ctx = s->uc->tcg_ctx;
+
+    gen_update_cc_op(s);
+    tcg_set_insn_start_param(s->insn_start, 1,
+                             s->cc_op_at_start | INSN_KNOWN_TO_CALL);
+    s->calls_embedder = true;
+    tcg_ctx->insn_calls_embedder = true;
+}
+
+// Sogen: a port is the embedder's, who finds the registers as they are in
+// front of the instruction.
+static void gen_port_access(DisasContext *s)
+{
+    TCGContext *tcg_ctx = s->uc->tcg_ctx;
+
+    gen_update_cc_op(s);
+    gen_jmp_im(s, s->pc_start - s->cs_base);
+    s->calls_embedder = true;
+    tcg_ctx->insn_calls_embedder = true;
+}
+
+static void gen_helper_in_func(DisasContext *s, MemOp ot, TCGv v, TCGv_i32 n)
+{
+    TCGContext *tcg_ctx = s->uc->tcg_ctx;
+
+    gen_port_access(s);
     switch (ot) {
     case MO_8:
         gen_helper_inb(tcg_ctx, v, tcg_ctx->cpu_env, n);
@@ -751,8 +801,11 @@ static void gen_helper_in_func(TCGContext *tcg_ctx, MemOp ot, TCGv v, TCGv_i32 n
     }
 }
 
-static void gen_helper_out_func(TCGContext *tcg_ctx, MemOp ot, TCGv_i32 v, TCGv_i32 n)
+static void gen_helper_out_func(DisasContext *s, MemOp ot, TCGv_i32 v, TCGv_i32 n)
 {
+    TCGContext *tcg_ctx = s->uc->tcg_ctx;
+
+    gen_port_access(s);
     switch (ot) {
     case MO_8:
         gen_helper_outb(tcg_ctx, tcg_ctx->cpu_env, v, n);
@@ -1261,6 +1314,20 @@ static void gen_setcc1(DisasContext *s, int b, TCGv reg)
     }
 }
 
+// Sogen: an instruction has written the flags down in another form (cc_op) in
+// front of an access to memory, which may fault or be looked at. They are the
+// ones it has begun with, and it must be the form they have now that is taken
+// for them there: insn_start names the one of the beginning. Nothing of the
+// instruction has accessed memory before.
+static void gen_flags_before_access(DisasContext *s)
+{
+    if (s->cc_op != s->cc_op_at_start) {
+        gen_update_cc_op(s);
+        tcg_set_insn_start_param(s->insn_start, 1, CC_OP_DYNAMIC
+                                 | (s->known_to_call ? INSN_KNOWN_TO_CALL : 0));
+    }
+}
+
 static inline void gen_compute_eflags_c(DisasContext *s, TCGv reg)
 {
     gen_setcc1(s, JCC_B << 1, reg);
@@ -1365,6 +1432,7 @@ static void gen_bpt_io(DisasContext *s, TCGv_i32 t_port, int ot)
         TCGv_i32 t_size = tcg_const_i32(tcg_ctx, 1 << ot);
         TCGv t_next = tcg_const_tl(tcg_ctx, s->pc - s->cs_base);
 
+        gen_insns_unrun(tcg_ctx, s->base.tb, s->base.num_insns);
         gen_helper_bpt_io(tcg_ctx, tcg_ctx->cpu_env, t_port, t_size, t_next);
         tcg_temp_free_i32(tcg_ctx, t_size);
         tcg_temp_free(tcg_ctx, t_next);
@@ -1379,6 +1447,8 @@ static inline void gen_ins(DisasContext *s, MemOp ot)
     if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
         gen_io_start(tcg_ctx);
     }
+    // The store of what the port has given must not have it read again.
+    gen_not_taken_back(s);
     gen_string_movl_A0_EDI(s);
     /* Note: we must do this dummy write first to be restartable in
        case of page fault. */
@@ -1386,7 +1456,7 @@ static inline void gen_ins(DisasContext *s, MemOp ot)
     gen_op_st_v(s, ot, s->T0, s->A0);
     tcg_gen_trunc_tl_i32(tcg_ctx, s->tmp2_i32, tcg_ctx->cpu_regs[R_EDX]);
     tcg_gen_andi_i32(tcg_ctx, s->tmp2_i32, s->tmp2_i32, 0xffff);
-    gen_helper_in_func(tcg_ctx, ot, s->T0, s->tmp2_i32);
+    gen_helper_in_func(s, ot, s->T0, s->tmp2_i32);
     gen_op_st_v(s, ot, s->T0, s->A0);
     gen_op_movl_T0_Dshift(s, ot);
     gen_op_add_reg_T0(s, s->aflag, R_EDI);
@@ -1409,7 +1479,7 @@ static inline void gen_outs(DisasContext *s, MemOp ot)
     tcg_gen_trunc_tl_i32(tcg_ctx, s->tmp2_i32, tcg_ctx->cpu_regs[R_EDX]);
     tcg_gen_andi_i32(tcg_ctx, s->tmp2_i32, s->tmp2_i32, 0xffff);
     tcg_gen_trunc_tl_i32(tcg_ctx, s->tmp3_i32, s->T0);
-    gen_helper_out_func(tcg_ctx, ot, s->tmp2_i32, s->tmp3_i32);
+    gen_helper_out_func(s, ot, s->tmp2_i32, s->tmp3_i32);
     gen_op_movl_T0_Dshift(s, ot);
     gen_op_add_reg_T0(s, s->aflag, R_ESI);
     gen_bpt_io(s, s->tmp2_i32, ot);
@@ -1544,6 +1614,8 @@ static void gen_exception(DisasContext *s, int trapno, target_ulong cur_eip)
 
     gen_update_cc_op(s);
     gen_jmp_im(s, cur_eip);
+    // Sogen: a trap has the PC of the next instruction.
+    gen_insns_unrun(tcg_ctx, s->base.tb, s->base.num_insns);
     gen_helper_raise_exception(tcg_ctx, tcg_ctx->cpu_env, tcg_const_i32(tcg_ctx, trapno));
     s->base.is_jmp = DISAS_NORETURN;
 }
@@ -2020,16 +2092,21 @@ static void gen_rotc_rm_T1(DisasContext *s, MemOp ot, int op1,
                            int is_right)
 {
     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+    TCGv flags_before = NULL, flags_after;
 
     gen_compute_eflags(s);
     // assert(s->cc_op == CC_OP_EFLAGS);
 
     /* load */
-    if (op1 == OR_TMP0)
+    if (op1 == OR_TMP0) {
+        gen_flags_before_access(s);
         gen_op_ld_v(s, ot, s->T0, s->A0);
-    else
+        flags_before = tcg_temp_new(tcg_ctx);
+        tcg_gen_mov_tl(tcg_ctx, flags_before, tcg_ctx->cpu_cc_src);
+    } else {
         gen_op_mov_v_reg(s, ot, s->T0, op1);
-    
+    }
+
     if (is_right) {
         switch (ot) {
         case MO_8:
@@ -2070,7 +2147,19 @@ static void gen_rotc_rm_T1(DisasContext *s, MemOp ot, int op1,
         }
     }
     /* store */
-    gen_op_st_rm_T0_A0(s, ot, op1);
+    if (op1 == OR_TMP0) {
+        // Sogen: the carry is an operand as well. If the store faults, the
+        // instruction is run again, with the one it has begun with.
+        flags_after = tcg_temp_new(tcg_ctx);
+        tcg_gen_mov_tl(tcg_ctx, flags_after, tcg_ctx->cpu_cc_src);
+        tcg_gen_mov_tl(tcg_ctx, tcg_ctx->cpu_cc_src, flags_before);
+        gen_op_st_rm_T0_A0(s, ot, op1);
+        tcg_gen_mov_tl(tcg_ctx, tcg_ctx->cpu_cc_src, flags_after);
+        tcg_temp_free(tcg_ctx, flags_after);
+        tcg_temp_free(tcg_ctx, flags_before);
+    } else {
+        gen_op_st_rm_T0_A0(s, ot, op1);
+    }
 }
 
 /* XXX: add faster immediate case */
@@ -2988,6 +3077,8 @@ static void gen_debug(DisasContext *s, target_ulong cur_eip)
 
     gen_update_cc_op(s);
     gen_jmp_im(s, cur_eip);
+    // Sogen: the instruction with the breakpoint is not one of the block's.
+    gen_insns_unrun(tcg_ctx, s->base.tb, s->base.num_insns - 1);
     gen_helper_debug(tcg_ctx, tcg_ctx->cpu_env);
     s->base.is_jmp = DISAS_NORETURN;
 }
@@ -3053,6 +3144,9 @@ do_gen_eob_worker(DisasContext *s, bool inhibit, bool recheck_tf, bool jr)
     }
 
     gen_end_resume(s);
+    if (recheck_tf || s->tf) {
+        gen_insns_unrun(tcg_ctx, s->base.tb, s->base.num_insns);
+    }
     if (s->base.singlestep_enabled) {
         gen_helper_debug(tcg_ctx, tcg_ctx->cpu_env);
     } else if (recheck_tf) {
@@ -5068,16 +5162,59 @@ static void gen_note_shadow(DisasContext *s, bool mov_ss)
     }
 }
 
-// Sogen: the check behind the hook of an instruction, before the instruction
-// itself: a place between two instructions (helper_check_exit_request).
-static void check_exit_request_between_instructions(TCGContext *tcg_ctx)
+// Sogen: a look at what was asked of the main loop, at one of the places of
+// helper_check_exit_request.
+static void check_exit_request_at(TCGContext *tcg_ctx, int at)
 {
     TCGv_ptr puc = tcg_const_ptr(tcg_ctx, tcg_ctx->uc);
-    TCGv_i32 place = tcg_const_i32(tcg_ctx, 2 | 4);
+    TCGv_i32 place = tcg_const_i32(tcg_ctx, at);
 
     gen_helper_check_exit_request(tcg_ctx, puc, place);
     tcg_temp_free_i32(tcg_ctx, place);
     tcg_temp_free_ptr(tcg_ctx, puc);
+}
+
+// Sogen: the same in front of an instruction behind one that calls the
+// embedder, which seldom asks for anything: the helper is called when it did.
+static void check_exit_request_behind_embedder(TCGContext *tcg_ctx)
+{
+    TCGLabel *go_on = gen_new_label(tcg_ctx);
+    TCGv_ptr stop_request = tcg_const_ptr(tcg_ctx, &tcg_ctx->uc->stop_request);
+    TCGv_i32 stops = tcg_temp_new_i32(tcg_ctx);
+    TCGv_i32 leaves = tcg_temp_new_i32(tcg_ctx);
+
+    tcg_gen_ld8u_i32(tcg_ctx, stops, stop_request, 0);
+    tcg_gen_ld_i32(tcg_ctx, leaves, tcg_ctx->cpu_env,
+                   offsetof(ArchCPU, neg.icount_decr.u32) - offsetof(ArchCPU, env));
+    tcg_gen_shri_i32(tcg_ctx, leaves, leaves, 31);
+    tcg_gen_or_i32(tcg_ctx, leaves, leaves, stops);
+    tcg_gen_brcondi_i32(tcg_ctx, TCG_COND_EQ, leaves, 0, go_on);
+    tcg_temp_free_i32(tcg_ctx, leaves);
+    tcg_temp_free_i32(tcg_ctx, stops);
+    tcg_temp_free_ptr(tcg_ctx, stop_request);
+
+    check_exit_request_at(tcg_ctx, EXIT_CHECK_STOP);
+    check_exit_request_at(tcg_ctx, EXIT_CHECK_ANY);
+    gen_set_label(tcg_ctx, go_on);
+}
+
+// Sogen: whether the code behind an operation stays in the block. A guest is
+// left by a helper, or by an access to memory.
+static bool ops_stay_in_block(TCGOp *op)
+{
+    while ((op = QTAILQ_NEXT(op, link)) != NULL) {
+        switch (op->opc) {
+        case INDEX_op_call:
+        case INDEX_op_qemu_ld_i32:
+        case INDEX_op_qemu_ld_i64:
+        case INDEX_op_qemu_st_i32:
+        case INDEX_op_qemu_st_i64:
+            return false;
+        default:
+            break;
+        }
+    }
+    return true;
 }
 
 /* convert one instruction. s->base.is_jmp is set if the translation must
@@ -5095,7 +5232,13 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
     target_ulong pc_start = s->base.pc_next;
     TCGOp *tcg_op, *prev_op = NULL;
     TCGOp *length_op = NULL;
+    TCGOp *unread_length = s->unread_length;
     bool insn_hook = false;
+    const bool behind_embedder = s->calls_embedder;
+    const bool is_counted = tb_cflags(s->base.tb) & CF_COUNT_EACH;
+
+    s->unread_length = NULL;
+    s->calls_embedder = s->known_to_call;
 
     s->pc_start = tcg_ctx->pc_start = s->pc = pc_start;
     s->prefix = 0;
@@ -5107,36 +5250,68 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         // imitate the HLT instruction
         gen_update_cc_op(s);
         gen_sync_pc(tcg_ctx, pc_start - s->cs_base);
+        // Sogen: and it is no instruction of the program's.
+        gen_insns_unrun(tcg_ctx, s->base.tb, s->base.num_insns - 1);
         gen_helper_hlt(tcg_ctx, tcg_ctx->cpu_env, tcg_const_i32(tcg_ctx, s->pc - pc_start));
         s->base.is_jmp = DISAS_NORETURN;
         return s->pc;
     }
 
+    if (behind_embedder) {
+        gen_update_cc_op(s);
+        // What was to be given back if the instruction before had not gone on.
+        gen_insns_all_run(tcg_ctx);
+        if (is_counted || s->has_hook) {
+            check_exit_request_at(tcg_ctx, EXIT_CHECK_STOP);
+        } else {
+            check_exit_request_behind_embedder(tcg_ctx);
+        }
+    }
+    if (is_counted) {
+        // The run may end here, and gen_flags_before_access may change what
+        // insn_start says of the flags.
+        gen_update_cc_op(s);
+        gen_helper_count_insn(tcg_ctx, tcg_ctx->cpu_env);
+    }
+
     // Unicorn: callback might need to access to EFLAGS,
     // or want to stop emulation immediately
-    if (HOOK_EXISTS_BOUNDED(env->uc, UC_HOOK_CODE, pc_start)) {
+    if (s->has_hook) {
         gen_update_cc_op(s);
 
         // Sync PC in advance
         gen_sync_pc(tcg_ctx, pc_start - s->cs_base);
+        gen_insns_unrun(tcg_ctx, s->base.tb, s->base.num_insns);
 
         // save the last operand
         prev_op = tcg_last_op(tcg_ctx);
         insn_hook = true;
         gen_uc_tracecode(tcg_ctx, 0xf1f1f1f1, UC_HOOK_CODE_IDX, env->uc, pc_start);
 
-        check_exit_request_between_instructions(tcg_ctx);
+        check_exit_request_at(tcg_ctx, EXIT_CHECK_ANY);
 
         // A callback may restore a different lazy-flag producer.
         set_cc_op(s, CC_OP_DYNAMIC);
+    } else if (behind_embedder) {
+        if (is_counted) {
+            check_exit_request_at(tcg_ctx, EXIT_CHECK_ANY);
+        }
+        set_cc_op(s, CC_OP_DYNAMIC);
+    } else if (s->known_to_call) {
+        gen_update_cc_op(s);
     }
 
     // Sogen: the host of a guest is told how long the instruction was that
-    // its guest was left at, and a helper cannot find that out: it is called
-    // through an adapter, and its return address is the adapter's. In the
-    // blocks of a guest every instruction says its length before it runs.
-    // The length is known once the instruction is decoded, and put in then.
+    // its guest was left at, and not every helper that leaves has a place in
+    // the block to find that out by. In the blocks of a guest every
+    // instruction says its length before it runs. The length is known once
+    // the instruction is decoded, and put in then. One that the block is left
+    // neither in nor behind need not have said it.
     if (s->flags & HF_GUEST_MASK) {
+        if (unread_length && !behind_embedder && !s->has_hook && !is_counted) {
+            tcg_op_remove(tcg_ctx, QTAILQ_NEXT(unread_length, link));
+            tcg_op_remove(tcg_ctx, unread_length);
+        }
         tcg_gen_movi_i32(tcg_ctx, s->tmp2_i32, 0);
         length_op = tcg_last_op(tcg_ctx);
         tcg_gen_st_i32(tcg_ctx, s->tmp2_i32, tcg_ctx->cpu_env,
@@ -5830,6 +6005,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                     gen_update_cc_op(s);
                     gen_jmp_im(s, pc_start - s->cs_base);
                 }
+                gen_not_taken_back(s);
                 gen_helper_lcall_protected(tcg_ctx, tcg_ctx->cpu_env, s->tmp2_i32, s->T1,
                                            tcg_const_i32(tcg_ctx, dflag - 1),
                                            tcg_const_tl(tcg_ctx, s->pc - s->cs_base));
@@ -5867,6 +6043,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                     gen_update_cc_op(s);
                     gen_jmp_im(s, pc_start - s->cs_base);
                 }
+                gen_not_taken_back(s);
                 gen_helper_ljmp_protected(tcg_ctx, tcg_ctx->cpu_env, s->tmp2_i32, s->T1,
                                           tcg_const_tl(tcg_ctx, s->pc - s->cs_base));
             } else {
@@ -6109,6 +6286,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                 if (!(s->cpuid_ext_features & CPUID_EXT_CX16)) {
                     goto illegal_op;
                 }
+                gen_not_taken_back(s);
                 gen_lea_modrm(env, s, modrm);
                 if ((s->prefix & PREFIX_LOCK) &&
                     (tb_cflags(s->base.tb) & CF_PARALLEL)) {
@@ -6123,6 +6301,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             if (!(s->cpuid_features & CPUID_CX8)) {
                 goto illegal_op;
             }
+            gen_not_taken_back(s);
             gen_lea_modrm(env, s, modrm);
             if ((s->prefix & PREFIX_LOCK) &&
                 (tb_cflags(s->base.tb) & CF_PARALLEL)) {
@@ -7438,7 +7617,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             gen_io_start(tcg_ctx);
         }
         tcg_gen_movi_i32(tcg_ctx, s->tmp2_i32, val);
-        gen_helper_in_func(tcg_ctx, ot, s->T1, s->tmp2_i32);
+        gen_helper_in_func(s, ot, s->T1, s->tmp2_i32);
         gen_op_mov_reg_v(s, ot, R_EAX, s->T1);
         gen_bpt_io(s, s->tmp2_i32, ot);
         if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
@@ -7459,7 +7638,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         }
         tcg_gen_movi_i32(tcg_ctx, s->tmp2_i32, val);
         tcg_gen_trunc_tl_i32(tcg_ctx, s->tmp3_i32, s->T1);
-        gen_helper_out_func(tcg_ctx, ot, s->tmp2_i32, s->tmp3_i32);
+        gen_helper_out_func(s, ot, s->tmp2_i32, s->tmp3_i32);
         gen_bpt_io(s, s->tmp2_i32, ot);
         if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
             gen_jmp(s, s->pc - s->cs_base);
@@ -7475,7 +7654,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             gen_io_start(tcg_ctx);
         }
         tcg_gen_trunc_tl_i32(tcg_ctx, s->tmp2_i32, s->T0);
-        gen_helper_in_func(tcg_ctx, ot, s->T1, s->tmp2_i32);
+        gen_helper_in_func(s, ot, s->T1, s->tmp2_i32);
         gen_op_mov_reg_v(s, ot, R_EAX, s->T1);
         gen_bpt_io(s, s->tmp2_i32, ot);
         if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
@@ -7495,7 +7674,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         }
         tcg_gen_trunc_tl_i32(tcg_ctx, s->tmp2_i32, s->T0);
         tcg_gen_trunc_tl_i32(tcg_ctx, s->tmp3_i32, s->T1);
-        gen_helper_out_func(tcg_ctx, ot, s->tmp2_i32, s->tmp3_i32);
+        gen_helper_out_func(s, ot, s->tmp2_i32, s->tmp3_i32);
         gen_bpt_io(s, s->tmp2_i32, ot);
         if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
             gen_jmp(s, s->pc - s->cs_base);
@@ -7570,6 +7749,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                 set_cc_op(s, CC_OP_EFLAGS);
             }
         } else {
+            gen_not_taken_back(s);
             gen_helper_iret_protected(tcg_ctx, tcg_ctx->cpu_env, tcg_const_i32(tcg_ctx, dflag - 1),
                                       tcg_const_i32(tcg_ctx, s->pc - s->cs_base));
             set_cc_op(s, CC_OP_EFLAGS);
@@ -7720,6 +7900,9 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
     case 0x19f: /* setcc Gv */
         modrm = x86_ldub_code(env, s);
         gen_setcc1(s, b, s->T0);
+        if ((modrm & 0xc0) != 0xc0) {
+            gen_flags_before_access(s);
+        }
         gen_ldst_modrm(env, s, modrm, MO_8, OR_TMP0, 1);
         break;
     case 0x140: /* cmov Gv, Ev */
@@ -7976,75 +8159,12 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         /* Delay all CC updates until after the store above.  Note that
            C is the result of the test, Z is unchanged, and the others
            are all undefined.  */
-        switch (s->cc_op) {
-        case CC_OP_MULB:
-        case CC_OP_MULW:
-        case CC_OP_MULL:
-        case CC_OP_MULQ:
-
-        case CC_OP_ADDB:
-        case CC_OP_ADDW:
-        case CC_OP_ADDL:
-        case CC_OP_ADDQ:
-
-        case CC_OP_ADCB:
-        case CC_OP_ADCW:
-        case CC_OP_ADCL:
-        case CC_OP_ADCQ:
-
-        case CC_OP_SUBB:
-        case CC_OP_SUBW:
-        case CC_OP_SUBL:
-        case CC_OP_SUBQ:
-
-        case CC_OP_SBBB:
-        case CC_OP_SBBW:
-        case CC_OP_SBBL:
-        case CC_OP_SBBQ:
-
-        case CC_OP_LOGICB:
-        case CC_OP_LOGICW:
-        case CC_OP_LOGICL:
-        case CC_OP_LOGICQ:
-
-        case CC_OP_INCB:
-        case CC_OP_INCW:
-        case CC_OP_INCL:
-        case CC_OP_INCQ:
-
-        case CC_OP_DECB:
-        case CC_OP_DECW:
-        case CC_OP_DECL:
-        case CC_OP_DECQ:
-
-        case CC_OP_SHLB:
-        case CC_OP_SHLW:
-        case CC_OP_SHLL:
-        case CC_OP_SHLQ:
-
-        case CC_OP_SARB:
-        case CC_OP_SARW:
-        case CC_OP_SARL:
-        case CC_OP_SARQ:
-
-        case CC_OP_BMILGB:
-        case CC_OP_BMILGW:
-        case CC_OP_BMILGL:
-        case CC_OP_BMILGQ:
-            /* Z was going to be computed from the non-zero status of CC_DST.
-               We can get that same Z value (and the new C value) by leaving
-               CC_DST alone, setting CC_SRC, and using a CC_OP_SAR of the
-               same width.  */
-            tcg_gen_mov_tl(tcg_ctx, tcg_ctx->cpu_cc_src, s->tmp4);
-            set_cc_op(s, ((s->cc_op - CC_OP_MULB) & 3) + CC_OP_SARB);
-            break;
-        default:
-            /* Otherwise, generate EFLAGS and replace the C bit.  */
-            gen_compute_eflags(s);
-            tcg_gen_deposit_tl(tcg_ctx, tcg_ctx->cpu_cc_src, tcg_ctx->cpu_cc_src, s->tmp4,
-                               ctz32(CC_C), 1);
-            break;
-        }
+        // Sogen: they are unchanged too. What the flags of before were made
+        // of is known only where the same block has made them, and what a
+        // program finds in them must not depend on where a block begins.
+        gen_compute_eflags(s);
+        tcg_gen_deposit_tl(tcg_ctx, tcg_ctx->cpu_cc_src, tcg_ctx->cpu_cc_src, s->tmp4,
+                           ctz32(CC_C), 1);
         break;
     case 0x1bc: /* bsf / tzcnt */
     case 0x1bd: /* bsr / lzcnt */
@@ -8350,6 +8470,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                     gen_eob(s);
                 }
             }
+            s->calls_embedder = true;
         }
         break;
     case 0x131: /* rdtsc */
@@ -8359,6 +8480,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             gen_io_start(tcg_ctx);
         }
         gen_helper_rdtsc(tcg_ctx, tcg_ctx->cpu_env);
+        s->calls_embedder = true;
         if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
             gen_jmp(s, s->pc - s->cs_base);
         }
@@ -8376,6 +8498,8 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
             gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
         } else {
             TCGv_i32 addend = tcg_const_i32(tcg_ctx, s->pc - pc_start);
+            gen_update_cc_op(s);
+            gen_jmp_im(s, pc_start - s->cs_base);
             gen_helper_sysenter(tcg_ctx, tcg_ctx->cpu_env, addend);
             gen_record_branch(s);
             gen_eob(s);
@@ -8428,6 +8552,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
         gen_update_cc_op(s);
         gen_jmp_im(s, pc_start - s->cs_base);
         gen_helper_cpuid(tcg_ctx, tcg_ctx->cpu_env);
+        s->calls_embedder = true;
         break;
     case 0xf4: /* hlt */
         if (s->cpl != 0) {
@@ -8487,6 +8612,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                 gen_svm_check_intercept(s, pc_start, SVM_EXIT_TR_WRITE);
                 gen_ldst_modrm(env, s, modrm, MO_16, OR_TMP0, 0);
                 tcg_gen_trunc_tl_i32(tcg_ctx, s->tmp2_i32, s->T0);
+                gen_not_taken_back(s);
                 gen_helper_ltr(tcg_ctx, tcg_ctx->cpu_env, s->tmp2_i32);
             }
             break;
@@ -8944,6 +9070,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
                 gen_io_start(tcg_ctx);
             }
             gen_helper_rdtscp(tcg_ctx, tcg_ctx->cpu_env);
+            s->calls_embedder = true;
             if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
                 gen_jmp(s, s->pc - s->cs_base);
             }
@@ -9853,6 +9980,9 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
 
     if (length_op) {
         length_op->args[1] = s->pc - pc_start;
+        if (ops_stay_in_block(QTAILQ_NEXT(length_op, link))) {
+            s->unread_length = length_op;
+        }
     }
 
     if (insn_hook) {
@@ -10023,7 +10153,7 @@ static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu)
      */
     /* Sogen: the monitor trap flag of a VMX host runs one instruction, and
        the last round of a repeated one ends it (vmx_run_one_instruction). */
-    dc->repz_opt = (!dc->jmp_opt || dc->base.max_insns == 1) &&
+    dc->repz_opt = (!dc->jmp_opt || tb_is_for_one_insn(dc->base.tb)) &&
                    !(tb_cflags(dc->base.tb) & CF_USE_ICOUNT);
 #if 0
     /* check addseg logic */
@@ -10049,13 +10179,37 @@ static void i386_tr_tb_start(DisasContextBase *db, CPUState *cpu)
 {
 }
 
+bool x86_insn_known_to_call(const target_ulong *data)
+{
+    return data[1] & INSN_KNOWN_TO_CALL;
+}
+
+void x86_insn_calls_embedder(struct uc_struct *uc, target_ulong pc)
+{
+    if (!uc->x86_embedder_insns) {
+        uc->x86_embedder_insns = g_hash_table_new(NULL, NULL);
+    }
+    g_hash_table_insert(uc->x86_embedder_insns, (gpointer)(uintptr_t)pc,
+                        (gpointer)1);
+}
+
 static void i386_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu)
 {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
     TCGContext *tcg_ctx = dc->uc->tcg_ctx;
 
     dc->prev_pc = dc->base.pc_next - dc->cs_base;
-    tcg_gen_insn_start(tcg_ctx, dc->base.pc_next, dc->cc_op);
+    dc->has_hook = HOOK_EXISTS_BOUNDED(dc->uc, UC_HOOK_CODE, dc->base.pc_next);
+    // The hook of an instruction would be called again if it were taken back.
+    dc->known_to_call = dc->has_hook ||
+                        (dc->uc->x86_embedder_insns &&
+                         g_hash_table_lookup(dc->uc->x86_embedder_insns,
+                                             (gpointer)(uintptr_t)dc->base.pc_next));
+    tcg_ctx->insn_calls_embedder = dc->known_to_call;
+    tcg_gen_insn_start(tcg_ctx, dc->base.pc_next,
+                       dc->cc_op | (dc->known_to_call ? INSN_KNOWN_TO_CALL : 0));
+    dc->insn_start = tcg_last_op(tcg_ctx);
+    dc->cc_op_at_start = dc->cc_op;
 }
 
 static bool i386_tr_breakpoint_check(DisasContextBase *dcbase, CPUState *cpu,
@@ -10128,8 +10282,14 @@ static void i386_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
 static void i386_sync_pc(DisasContextBase *db, CPUState *cpu)
 {
     DisasContext *dc = container_of(db, DisasContext, base);
+    TCGContext *tcg_ctx = dc->uc->tcg_ctx;
+    TCGv_i32 unrun = tcg_const_i32(tcg_ctx, 0);
 
     gen_jmp_im(dc, dc->base.pc_next - dc->cs_base);
+    // Sogen: the hook of the block is called before the block is counted.
+    tcg_gen_st_i32(tcg_ctx, unrun, tcg_ctx->cpu_env,
+                   offsetof(ArchCPU, neg.insns_unrun) - offsetof(ArchCPU, env));
+    tcg_temp_free_i32(tcg_ctx, unrun);
 }
 
 static const TranslatorOps i386_tr_ops = {
@@ -10154,7 +10314,7 @@ void gen_intermediate_code(CPUState *cpu, TranslationBlock *tb, int max_insns)
 void restore_state_to_opc(CPUX86State *env, TranslationBlock *tb,
                           target_ulong *data)
 {
-    int cc_op = data[1];
+    int cc_op = data[1] & ~INSN_KNOWN_TO_CALL;
     env->eip = data[0] - tb->cs_base;
     if (cc_op != CC_OP_DYNAMIC) {
         env->cc_op = cc_op;

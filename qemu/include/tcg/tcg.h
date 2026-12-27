@@ -285,6 +285,7 @@ typedef struct TCGPool {
 #define TCG_MAX_TEMPS 512
 #endif
 #define TCG_MAX_INSNS 512
+#define TCG_EMBEDDER_CALLS 256
 
 /* when the size of the arguments of a called function is smaller than
    this value, they are statically allocated in the TB stack frame */
@@ -686,10 +687,25 @@ struct TCGContext {
     uint16_t gen_insn_end_off[TCG_MAX_INSNS];
     target_ulong gen_insn_data[TCG_MAX_INSNS][TARGET_INSN_START_WORDS];
 
+    /* Sogen: what tb_find_insn found for the code that called the embedder
+       last. It holds until the code buffer is begun anew (do_tb_flush). */
+    struct {
+        uintptr_t host_pc;
+        TranslationBlock *tb;
+        int insn;
+        target_ulong data[TARGET_INSN_START_WORDS];
+    } embedder_calls[TCG_EMBEDDER_CALLS];
+
     /* qemu/accel/tcg/translate-all.c */
     TBContext tb_ctx;
     /* qemu/include/exec/gen-icount.h */
     TCGOp *icount_start_insn;
+    /* Sogen: x86 blocks count their instructions (exec/gen-icount.h) */
+    TCGLabel *exitreq_label;
+    TCGOp *insns_unrun_op;
+    /* Sogen: the instruction being translated is an x86 one that calls the
+       embedder (DisasContext.calls_embedder) */
+    bool insn_calls_embedder;
     /* qemu/tcg/tcg.c */
     GHashTable *helper_table;
     GHashTable *custom_helper_infos; // To support inline hooks.
@@ -936,6 +952,20 @@ static inline TCGOp *tcg_last_op(TCGContext *tcg_ctx)
 {
     return QTAILQ_LAST(&tcg_ctx->ops);
 }
+
+/* Sogen: where an x86 block looks at what was asked of the main loop
+   (helper_check_exit_request). */
+enum {
+    /* In front of an instruction that has been counted. */
+    EXIT_CHECK_ANY = 0,
+    /* Behind a memory access, for the end of the run. The instruction runs
+       again when the run goes on, so an interrupt is left to the next one, and
+       so is a stop that a device asked for, which was read or written. */
+    EXIT_CHECK_ACCESS = 2,
+    /* In front of an instruction that has not been counted, for the end of the
+       run. */
+    EXIT_CHECK_STOP = 3,
+};
 
 /* Test for whether to terminate the TB for using too many opcodes.  */
 static inline bool tcg_op_buf_full(TCGContext *tcg_ctx)
@@ -1587,12 +1617,5 @@ struct jit_code_entry {
 
 void uc_del_inline_hook(uc_engine *uc, struct hook *hk);
 void uc_add_inline_hook(uc_engine *uc, struct hook *hk, void** args, int args_len);
-
-static inline bool tcg_uc_has_hookmem(TCGContext *s)
-{
-    return HOOK_EXISTS(s->uc, UC_HOOK_MEM_READ) ||
-        HOOK_EXISTS(s->uc, UC_HOOK_MEM_READ_AFTER) ||
-        HOOK_EXISTS(s->uc, UC_HOOK_MEM_WRITE);
-}
 
 #endif /* TCG_H */

@@ -1899,6 +1899,22 @@ typedef struct CPUX86State {
  *
  * An x86 CPU.
  */
+#define EPT_LEVELS 4
+
+/*
+ * Sogen: a way through the tables of a hypervisor that was gone: where the
+ * host has the entries, and what they were. It is the way for the address as
+ * long as they still are that, so that nobody has to say when one changes.
+ */
+typedef struct EPTWalk {
+    hwaddr page;
+    hwaddr root;
+    uint64_t present;
+    int used;
+    uint64_t entries[EPT_LEVELS];
+    const uint8_t *places[EPT_LEVELS];
+} EPTWalk;
+
 struct X86CPU {
     /*< private >*/
     CPUState parent_obj;
@@ -2004,6 +2020,10 @@ struct X86CPU {
     int32_t hv_max_vps;
 
     struct X86CPUClass cc;
+
+    /* Sogen: for the memory map as it is after so many changes */
+    EPTWalk ept_walks[1024];
+    uint64_t ept_walks_map;
 };
 
 #define X86_CPU(obj) ((X86CPU *)obj)
@@ -2254,6 +2274,8 @@ static inline target_long lshift(target_long x, int n)
 
 /* translate.c */
 void tcg_x86_init(struct uc_struct *uc);
+bool x86_insn_known_to_call(const target_ulong *data);
+void x86_insn_calls_embedder(struct uc_struct *uc, target_ulong pc);
 
 typedef CPUX86State CPUArchState;
 typedef X86CPU ArchCPU;

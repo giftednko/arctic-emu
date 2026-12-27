@@ -147,19 +147,42 @@ uint64_t HELPER(ctpop_i64)(uint64_t arg)
     return ctpop64(arg);
 }
 
-void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+/* Not inlined, so that the way there needs no registers saved. */
+static QEMU_NOINLINE void *find_tb_ptr(CPUArchState *env)
 {
-    CPUState *cpu = env_cpu(env);
     TranslationBlock *tb;
     target_ulong cs_base, pc;
     uint32_t flags;
-    struct uc_struct *uc = (struct uc_struct *)cpu->uc;
 
-    tb = tb_lookup__cpu_state(cpu, &pc, &cs_base, &flags, curr_cflags());
-    if (tb == NULL) {
-        return uc->tcg_ctx->code_gen_epilogue;
+    tb = tb_lookup__cpu_state(env_cpu(env), &pc, &cs_base, &flags,
+                              curr_cflags());
+    return tb ? tb->tc.ptr : env->uc->tcg_ctx->code_gen_epilogue;
+}
+
+void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+{
+    CPUState *cpu = env_cpu(env);
+    const uint32_t cflags =
+        curr_cflags() | (uint32_t)cpu->cluster_index << CF_CLUSTER_SHIFT;
+    const TranslationBlock *tb;
+    target_ulong cs_base, pc;
+    uint32_t flags;
+
+#if defined(TARGET_I386)
+    /* Sogen: the block is over. A fault of the next one's page has nothing
+       to give back of it. */
+    cpu_neg(cpu)->insns_unrun = 0;
+#endif
+    /* Sogen: what tb_lookup__cpu_state finds at once. */
+    cpu_get_tb_cpu_state(env, &pc, &cs_base, &flags);
+    tb = cpu->tb_jmp_cache[tb_jmp_cache_hash_func(env->uc, pc)];
+    if (likely(tb && tb->pc == pc && tb->cs_base == cs_base &&
+               tb->flags == flags && tb->cflags == cflags &&
+               tb->trace_vcpu_dstate == *cpu->trace_dstate &&
+               tb->jmp_cache_flushes == cpu->jmp_cache_flushes)) {
+        return tb->tc.ptr;
     }
-    return tb->tc.ptr;
+    return find_tb_ptr(env);
 }
 
 void HELPER(exit_atomic)(CPUArchState *env)
@@ -171,43 +194,42 @@ void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot) {
     uc_engine *uc = p;
 
 #if defined(TARGET_I386)
-    // Sogen: bit 1 says that the check stands between two instructions - at
-    // the start of a block or behind the hook of an instruction - and not
-    // behind a memory access. That is where an interrupt line that was
-    // asserted meanwhile takes the run out of the chain of blocks. Bit 2 says
-    // that the hook has counted the instruction.
-    bool counted = in_delay_slot & 4;
-
-    if (in_delay_slot & 2) {
-        in_delay_slot &= ~6u;
-        if (uc->x86_interrupt_wake) {
-            uc->x86_interrupt_wake = false;
-            cpu_neg(uc->cpu)->icount_decr.u16.high = -1;
-            if (counted && !uc->stop_request) {
-                uc_count_again(uc);
-            }
+    if (in_delay_slot == EXIT_CHECK_ACCESS) {
+        if (uc->cpu->exit_request &&
+            (!uc->stop_request || !uc->stop_behind_instruction ||
+             uc->quit_request)) {
+            cpu_leave_block(uc->cpu, GETPC(), INSN_COUNTED);
         }
-    } else if (uc->stop_request && uc->stop_behind_instruction &&
-               !uc->quit_request) {
         return;
     }
+    if (in_delay_slot == EXIT_CHECK_STOP) {
+        if (uc->stop_request) {
+            cpu_leave_block(uc->cpu, GETPC(), INSN_NOT_COUNTED);
+        }
+        return;
+    }
+    /* The run ends in front of the instruction, and the next one counts it. */
+    if (uc->stop_request && uc->emu_count) {
+        uc->emu_counted--;
+    }
 #endif
-
     if (cpu_loop_exit_requested(uc->cpu) && !in_delay_slot) {
-        // There are stil something we have to before exiting to be compatible with previous behaviors
-
-        // from cpu_tb_exec
-        if (uc->nested_level == 1) {
-            // Only unlock (allow writing to JIT area) if we are the outmost uc_emu_start
-            tb_exec_unlock(uc);
-        }
-        uc->cpu->tcg_exit_req = 0;
-
-        if (uc->skip_sync_pc_on_exit) {
-            uc->skip_sync_pc_on_exit = false;
-            cpu_loop_exit(uc->cpu);
-        } else {
-            cpu_loop_exit_restore(uc->cpu, GETPC());
-        }
+        /* For an interrupt the instruction is only put off. */
+        cpu_leave_block(uc->cpu, GETPC(),
+                        uc->x86_interrupt_wake && !uc->stop_request
+                            ? INSN_COUNTED_AGAIN
+                            : INSN_COUNTED);
     }
 }
+
+#if defined(TARGET_I386)
+/* Sogen: an instruction of a block with CF_COUNT_EACH begins. */
+void HELPER(count_insn)(CPUArchState *env)
+{
+    CPUState *cpu = env_cpu(env);
+
+    if (!cpu_count_insn(cpu)) {
+        cpu_leave_block(cpu, GETPC(), INSN_COUNTED);
+    }
+}
+#endif

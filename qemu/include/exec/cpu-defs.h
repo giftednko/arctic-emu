@@ -164,6 +164,9 @@ typedef struct CPUTLBDesc {
     /* maximum number of entries observed in the window */
     size_t window_max_entries;
     size_t n_used_entries;
+    /* Sogen: how many places of the table were filled since it was flushed,
+     * as far as they are written down (tlb_filled in cputlb.c). */
+    size_t n_filled;
     /* The next index to use in the tlb victim table.  */
     size_t vindex;
     /* The tlb victim table, in two parts.  */
@@ -228,6 +231,13 @@ typedef struct CPUTLB {
 typedef struct CPUNegativeOffsetState {
     CPUTLB tlb;
     IcountDecr icount_decr;
+    /*
+     * Sogen: how many instructions the run may still begin, at most
+     * INT32_MAX of them (exec/gen-icount.h), and how many of the block had
+     * not begun when it was left in the middle.
+     */
+    uint32_t insns_left;
+    uint32_t insns_unrun;
 } CPUNegativeOffsetState;
 
 #endif

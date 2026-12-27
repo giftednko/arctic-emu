@@ -22,8 +22,6 @@
 #include "exec/exec-all.h"
 #include "exec/helper-proto.h"
 
-#include "uc_priv.h"
-
 
 static inline bool hw_local_breakpoint_enabled(unsigned long dr7, int index)
 {
@@ -289,7 +287,7 @@ void breakpoint_handler(CPUState *cs)
         QTAILQ_FOREACH(bp, &cs->breakpoints, entry) {
             if (bp->pc == env->eip) {
                 if (bp->flags & BP_CPU) {
-                    if (uc_count_unfetched(env->uc)) {
+                    if (cpu_count_unfetched(cs)) {
                         cpu_loop_exit_noexc(cs);
                     }
                     check_hw_breakpoints(env, true);

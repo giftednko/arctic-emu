@@ -788,7 +788,6 @@ tlb_flush_page_all_cpus \
 tlb_flush_page_by_mmuidx_all_cpus_synced \
 tlb_flush_page_all_cpus_synced \
 tlb_protect_code \
-tlb_unprotect_code \
 tlb_reset_dirty \
 tlb_set_dirty \
 tlb_set_page_with_attrs \
@@ -1291,7 +1290,11 @@ gen_helper_vfp_get_fpscr \
 gen_helper_vfp_set_fpscr \
 gen_helper_cpsr_read \
 gen_helper_cpsr_write \
-tlb_reset_dirty_by_vaddr \
+tb_page_has_code \
+cpu_leave_block \
+cpu_calls_embedder \
+tlb_mark_embedder_accesses \
+cpu_find_ram \
 helper_stqcx_le_parallel \
 helper_stqcx_be_parallel \
 "

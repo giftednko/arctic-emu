@@ -235,7 +235,7 @@
     }
 
 #define GEN_ADAPTER_BLANK
-#ifdef GEN_ADAPTER_DEFINE
+#if defined(GEN_ADAPTER_DEFINE) && defined(__EMSCRIPTEN__)
 #define GEN_ADAPTER_0(name, ret)                                               \
     IIF(IS_GLOB(name))(GEN_ADAPTER_BLANK, GEN_ADAPTER_0_DEFINE(name, ret))
 #define GEN_ADAPTER_1(name, ret, t1)                                           \

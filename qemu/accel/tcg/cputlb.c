@@ -80,6 +80,63 @@ static inline size_t sizeof_tlb(CPUTLBDescFast *fast)
     return fast->mask + (1 << CPU_TLB_ENTRY_BITS);
 }
 
+/*
+ * Sogen: a guest flushes its TLB far more often than it fills it, and the size
+ * of the table follows the times when it was full: a flush of the whole of it
+ * can take longer than all that runs between two. So the places that are
+ * filled are written down behind the table, for the flush and for whoever
+ * else looks for the entries that are in use. An entry is written into a place
+ * that was free by tlb_note_filled alone. When more were filled than there is
+ * room for, all of the table counts as filled.
+ */
+static inline size_t tlb_filled_room(const CPUTLBDescFast *fast)
+{
+    return (fast->mask >> CPU_TLB_ENTRY_BITS) / 8 + 1;
+}
+
+static inline uint32_t *tlb_filled(const CPUTLBDescFast *fast)
+{
+    return (uint32_t *)((uintptr_t)fast->table + fast->mask +
+                        (1 << CPU_TLB_ENTRY_BITS));
+}
+
+static inline size_t sizeof_tlb_and_filled(const CPUTLBDescFast *fast)
+{
+    return fast->mask + (1 << CPU_TLB_ENTRY_BITS) +
+           tlb_filled_room(fast) * sizeof(uint32_t);
+}
+
+static inline void tlb_note_filled(CPUTLBDesc *desc, CPUTLBDescFast *fast,
+                                   size_t index)
+{
+    if (desc->n_filled < tlb_filled_room(fast)) {
+        tlb_filled(fast)[desc->n_filled] = index;
+    }
+    desc->n_filled++;
+}
+
+/* How many places of the table an entry can be in, and the one of them with a
+   number below that. */
+static inline size_t tlb_n_places(const CPUTLBDesc *desc, CPUTLBDescFast *fast)
+{
+    return desc->n_filled <= tlb_filled_room(fast) ? desc->n_filled
+                                                   : tlb_n_entries(fast);
+}
+
+static inline CPUTLBEntry *tlb_place(const CPUTLBDesc *desc,
+                                     CPUTLBDescFast *fast, size_t number)
+{
+    return &fast->table[desc->n_filled <= tlb_filled_room(fast)
+                            ? tlb_filled(fast)[number]
+                            : number];
+}
+
+static void tlb_clear_table(CPUTLBDesc *desc, CPUTLBDescFast *fast)
+{
+    memset(fast->table, -1, sizeof_tlb(fast));
+    desc->n_filled = 0;
+}
+
 static void tlb_window_reset(CPUTLBDesc *desc, size_t max_entries)
 {
     desc->window_flushes = 0;
@@ -174,7 +231,7 @@ static void tlb_mmu_resize_locked(struct uc_struct *uc, CPUTLBDesc *desc, CPUTLB
     tlb_window_reset(desc, 0);
     /* desc->n_used_entries is cleared by the caller */
     fast->mask = (new_size - 1) << CPU_TLB_ENTRY_BITS;
-    fast->table = g_try_new(CPUTLBEntry, new_size);
+    fast->table = g_try_malloc(sizeof_tlb_and_filled(fast));
     desc->iotlb = g_try_new(CPUIOTLBEntry, new_size);
     if (desc->iotlb) {
         memset(desc->iotlb, 0, sizeof(CPUIOTLBEntry) * new_size);
@@ -197,18 +254,25 @@ static void tlb_mmu_resize_locked(struct uc_struct *uc, CPUTLBDesc *desc, CPUTLB
 
         g_free(fast->table);
         g_free(desc->iotlb);
-        fast->table = g_try_new(CPUTLBEntry, new_size);
+        fast->table = g_try_malloc(sizeof_tlb_and_filled(fast));
         desc->iotlb = g_try_new(CPUIOTLBEntry, new_size);
     }
+    tlb_clear_table(desc, fast);
 }
 
 static void tlb_mmu_flush_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast)
 {
+    const size_t n = tlb_n_places(desc, fast);
+    size_t k;
+
+    for (k = 0; k < n; k++) {
+        memset(tlb_place(desc, fast, k), -1, sizeof(CPUTLBEntry));
+    }
+    desc->n_filled = 0;
     desc->n_used_entries = 0;
     desc->large_page_addr = -1;
     desc->large_page_mask = -1;
     desc->vindex = 0;
-    memset(fast->table, -1, sizeof_tlb(fast));
     memset(desc->vtable, -1, sizeof(desc->vtable));
 }
 
@@ -228,8 +292,9 @@ static void tlb_mmu_init(CPUTLBDesc *desc, CPUTLBDescFast *fast)
     tlb_window_reset(desc, 0);
     desc->n_used_entries = 0;
     fast->mask = (n_entries - 1) << CPU_TLB_ENTRY_BITS;
-    fast->table = g_new(CPUTLBEntry, n_entries);
+    fast->table = g_malloc(sizeof_tlb_and_filled(fast));
     desc->iotlb = g_new(CPUIOTLBEntry, n_entries);
+    tlb_clear_table(desc, fast);
     tlb_mmu_flush_locked(desc, fast);
 }
 
@@ -294,7 +359,7 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
         tlb_flush_one_mmuidx_locked(env, mmu_idx);
     }
 
-    cpu_tb_jmp_cache_clear(cpu);
+    cpu_tb_jmp_cache_flush(cpu);
 
     if (to_clean == ALL_MMUIDX_BITS) {
         env_tlb(env)->c.full_flush_count = env_tlb(env)->c.full_flush_count + 1;
@@ -604,19 +669,13 @@ void tlb_flush_page_all_cpus_synced(CPUState *src, target_ulong addr)
     tlb_flush_page_by_mmuidx_all_cpus_synced(src, addr, ALL_MMUIDX_BITS);
 }
 
-/* update the TLBs so that writes to code in the virtual page 'addr'
-   can be detected */
+/* update the TLBs so that writes to the page of memory at 'ram_addr', which
+   has got its first translated code, are seen at whatever virtual address the
+   page is written */
 void tlb_protect_code(struct uc_struct *uc, ram_addr_t ram_addr)
 {
-    cpu_physical_memory_test_and_clear_dirty(ram_addr, TARGET_PAGE_SIZE,
-                                             DIRTY_MEMORY_CODE);
-}
-
-/* update the TLB so that writes in physical page 'phys_addr' are no longer
-   tested for self modifying code */
-void tlb_unprotect_code(struct uc_struct *uc, ram_addr_t ram_addr)
-{
-    cpu_physical_memory_set_dirty_flag(ram_addr, DIRTY_MEMORY_CODE);
+    tlb_reset_dirty(uc->cpu, (uintptr_t)qemu_map_ram_ptr(uc, NULL, ram_addr),
+                    TARGET_PAGE_SIZE);
 }
 
 
@@ -655,25 +714,6 @@ static void tlb_reset_dirty_range_locked(struct uc_struct *uc, CPUTLBEntry *tlb_
     }
 }
 
-static void tlb_reset_dirty_range_by_vaddr_locked(struct uc_struct *uc, CPUTLBEntry *tlb_entry,
-                                                  target_ulong start, target_ulong length)
-{
-    uintptr_t addr = tlb_entry->addr_write;
-
-    if ((addr & (TLB_INVALID_MASK | TLB_MMIO |
-                 TLB_DISCARD_WRITE | TLB_NOTDIRTY)) == 0) {
-        addr &= TARGET_PAGE_MASK;
-        if ((addr - start) < length) {
-#if TCG_OVERSIZED_GUEST
-            tlb_entry->addr_write |= TLB_NOTDIRTY;
-#else
-            tlb_entry->addr_write = tlb_entry->addr_write | TLB_NOTDIRTY;
-#endif
-        }
-    }
-}
-
-
 /*
  * Called with tlb_c.lock held.
  * Called only from the vCPU context, i.e. the TLB's owner thread.
@@ -697,41 +737,19 @@ void tlb_reset_dirty(CPUState *cpu, ram_addr_t start1, ram_addr_t length)
 
     env = cpu->env_ptr;
     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
-        unsigned int i;
-        unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
+        CPUTLBDesc *desc = &env_tlb(env)->d[mmu_idx];
+        CPUTLBDescFast *fast = &env_tlb(env)->f[mmu_idx];
+        size_t n = tlb_n_places(desc, fast);
+        size_t i;
 
         for (i = 0; i < n; i++) {
-            tlb_reset_dirty_range_locked(uc, &env_tlb(env)->f[mmu_idx].table[i],
+            tlb_reset_dirty_range_locked(uc, tlb_place(desc, fast, i),
                                          start1, length);
         }
 
         for (i = 0; i < CPU_VTLB_SIZE; i++) {
             tlb_reset_dirty_range_locked(uc, &env_tlb(env)->d[mmu_idx].vtable[i],
                                          start1, length);
-        }
-    }
-}
-
-void tlb_reset_dirty_by_vaddr(CPUState *cpu, target_ulong start1, target_ulong length)
-{
-    struct uc_struct *uc = cpu->uc;
-    CPUArchState *env;
-
-    int mmu_idx;
-
-    env = cpu->env_ptr;
-    for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
-        unsigned int i;
-        unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
-
-        for (i = 0; i < n; i++) {
-            tlb_reset_dirty_range_by_vaddr_locked(uc, &env_tlb(env)->f[mmu_idx].table[i],
-                                                  start1, length);
-        }
-
-        for (i = 0; i < CPU_VTLB_SIZE; i++) {
-            tlb_reset_dirty_range_by_vaddr_locked(uc, &env_tlb(env)->d[mmu_idx].vtable[i],
-                                                  start1, length);
         }
     }
 }
@@ -792,6 +810,69 @@ static void tlb_add_large_page(CPUArchState *env, int mmu_idx,
     }
     env_tlb(env)->d[mmu_idx].large_page_addr = lp_addr & lp_mask;
     env_tlb(env)->d[mmu_idx].large_page_mask = lp_mask;
+}
+
+/*
+ * Sogen: translated code reaches memory by itself, and calls load_helper and
+ * store_helper for the pages whose entry says so. These are the accesses to a
+ * page that the embedder has a part in: a hook looks at them, or the right to
+ * them was taken away from the page.
+ */
+static int embedder_accesses(struct uc_struct *uc, hwaddr page,
+                             const MemoryRegion *ram)
+{
+    uint32_t perms = ram ? memory_region_perms_at(ram, page) : UC_PROT_ALL;
+    int accesses = 0;
+
+    if (!(perms & UC_PROT_READ) ||
+        uc_mem_hook_on_page(uc, page, TARGET_PAGE_SIZE, false)) {
+        accesses |= BP_MEM_READ;
+    }
+    if (!(perms & UC_PROT_WRITE) ||
+        uc_mem_hook_on_page(uc, page, TARGET_PAGE_SIZE, true)) {
+        accesses |= BP_MEM_WRITE;
+    }
+    return accesses;
+}
+
+static void mark_embedder_accesses(struct uc_struct *uc, CPUTLBEntry *entry,
+                                   hwaddr begin, hwaddr end)
+{
+    MemoryRegion *mr;
+    int accesses;
+
+    if (tlb_entry_is_empty(entry) || entry->paddr > end ||
+        (entry->paddr | ~TARGET_PAGE_MASK) < begin) {
+        return;
+    }
+    mr = uc->memory_mapping(uc, entry->paddr);
+    accesses = embedder_accesses(uc, entry->paddr, mr && mr->ram ? mr : NULL);
+    if ((accesses & BP_MEM_READ) && entry->addr_read != (target_ulong)-1) {
+        entry->addr_read |= TLB_WATCHPOINT;
+    }
+    if ((accesses & BP_MEM_WRITE) && entry->addr_write != (target_ulong)-1) {
+        entry->addr_write |= TLB_WATCHPOINT;
+    }
+}
+
+/* The embedder has a part in more accesses to a range of memory than before.
+   The entries stay: a flush would show in the page tables, where the walks
+   set bits. */
+void tlb_mark_embedder_accesses(CPUState *cpu, hwaddr begin, hwaddr end)
+{
+    CPUTLB *tlb = env_tlb((CPUArchState *)cpu->env_ptr);
+    size_t k;
+    int i;
+
+    for (i = 0; i < NB_MMU_MODES; i++) {
+        for (k = 0; k < tlb_n_places(&tlb->d[i], &tlb->f[i]); k++) {
+            mark_embedder_accesses(cpu->uc, tlb_place(&tlb->d[i], &tlb->f[i], k),
+                                   begin, end);
+        }
+        for (k = 0; k < CPU_VTLB_SIZE; k++) {
+            mark_embedder_accesses(cpu->uc, &tlb->d[i].vtable[k], begin, end);
+        }
+    }
 }
 
 /* Add a new TLB entry. At most one entry for a given virtual address
@@ -862,13 +943,14 @@ void tlb_set_page_with_attrs(CPUState *cpu, target_ulong vaddr,
     if (is_ram) {
         iotlb = memory_region_get_ram_addr(section->mr) + xlat;
         /*
-         * Computing is_clean is expensive; avoid all that unless
-         * the page is actually writable.
+         * A write has to be seen while translated code lies on the page, and
+         * by a snapshot, which copies the page first (notdirty_write).
          */
         if (prot & PAGE_WRITE) {
             if (section->readonly) {
                 write_address |= TLB_DISCARD_WRITE;
-            } else if (cpu_physical_memory_is_clean(iotlb)) {
+            } else if (cpu->uc->snapshot_level ||
+                       tb_page_has_code(cpu->uc, iotlb)) {
                 write_address |= TLB_NOTDIRTY;
             }
         }
@@ -887,7 +969,9 @@ void tlb_set_page_with_attrs(CPUState *cpu, target_ulong vaddr,
     }
 
     wp_flags = cpu_watchpoint_address_matches(cpu, vaddr_page,
-                                              TARGET_PAGE_SIZE);
+                                              TARGET_PAGE_SIZE) |
+               embedder_accesses(cpu->uc, paddr_page,
+                                 is_ram ? section->mr : NULL);
 
     index = tlb_index(env, mmu_idx, vaddr_page);
     te = tlb_entry(env, mmu_idx, vaddr_page);
@@ -957,6 +1041,9 @@ void tlb_set_page_with_attrs(CPUState *cpu, target_ulong vaddr,
         }
     }
 
+    if (tlb_entry_is_empty(te)) {
+        tlb_note_filled(desc, &tlb->f[mmu_idx], index);
+    }
     copy_tlb_helper_locked(te, &tn);
     tlb_n_used_entries_inc(env, mmu_idx);
 }
@@ -1023,6 +1110,11 @@ static uint64_t io_readx(CPUArchState *env, CPUIOTLBEntry *iotlbentry,
     mr = section->mr;
     mr_offset = (iotlbentry->addr & TARGET_PAGE_MASK) + addr;
     cpu->mem_io_pc = retaddr;
+#if defined(TARGET_I386)
+    if (!cpu->uc->skip_sync_pc_on_exit) {
+        cpu_calls_embedder(cpu, retaddr);
+    }
+#endif
     if (!cpu->can_do_io) {
         cpu_io_recompile(cpu, retaddr);
     }
@@ -1060,6 +1152,11 @@ static void io_writex(CPUArchState *env, CPUIOTLBEntry *iotlbentry,
         cpu_io_recompile(cpu, retaddr);
     }
     cpu->mem_io_pc = retaddr;
+#if defined(TARGET_I386)
+    if (!cpu->uc->skip_sync_pc_on_exit) {
+        cpu_calls_embedder(cpu, retaddr);
+    }
+#endif
 
     r = memory_region_dispatch_write(uc, mr, mr_offset, val, op, iotlbentry->attrs);
     if (r != MEMTX_OK) {
@@ -1089,9 +1186,22 @@ static inline target_ulong tlb_read_ofs(CPUTLBEntry *entry, size_t ofs)
 static bool victim_tlb_hit(CPUArchState *env, size_t mmu_idx, size_t index,
                            size_t elt_ofs, target_ulong page)
 {
+#ifdef TARGET_ARM
+    struct uc_struct *uc = env->uc;
+#endif
     size_t vidx;
 
     // assert_cpu_is_self(env_cpu(env));
+    /*
+     * Sogen: which misses walk the page tables is a part of what the guest
+     * sees: the walk sets bits there, and finds what was changed without an
+     * INVLPG. A write has always walked, for its entry had TLB_NOTDIRTY, which
+     * is no match here, and a hook of the reads (embedder_accesses) is none
+     * of the guest's business.
+     */
+    if (elt_ofs == offsetof(CPUTLBEntry, addr_write)) {
+        return false;
+    }
     for (vidx = 0; vidx < CPU_VTLB_SIZE; ++vidx) {
         CPUTLBEntry *vtlb = &env_tlb(env)->d[mmu_idx].vtable[vidx];
         target_ulong cmp;
@@ -1102,10 +1212,19 @@ static bool victim_tlb_hit(CPUArchState *env, size_t mmu_idx, size_t index,
         cmp = *(target_ulong *)((uintptr_t)vtlb + elt_ofs);
 #endif
 
+        if (cmp == (page | TLB_WATCHPOINT) &&
+            !cpu_watchpoint_address_matches(env_cpu(env), page,
+                                            TARGET_PAGE_SIZE)) {
+            cmp = page;
+        }
         if (cmp == page) {
             /* Found entry in victim tlb, swap tlb and iotlb.  */
             CPUTLBEntry tmptlb, *tlb = &env_tlb(env)->f[mmu_idx].table[index];
 
+            if (tlb_entry_is_empty(tlb)) {
+                tlb_note_filled(&env_tlb(env)->d[mmu_idx],
+                                &env_tlb(env)->f[mmu_idx], index);
+            }
             copy_tlb_helper_locked(&tmptlb, tlb);
             copy_tlb_helper_locked(tlb, vtlb);
             copy_tlb_helper_locked(vtlb, &tmptlb);
@@ -1184,29 +1303,28 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
                            CPUIOTLBEntry *iotlbentry, uintptr_t retaddr,
                            CPUTLBEntry *tlbe)
 {
-#ifdef TARGET_ARM
     struct uc_struct *uc = cpu->uc;
-#endif
     ram_addr_t ram_addr = mem_vaddr + iotlbentry->addr;
-    MemoryRegion *mr = cpu->uc->memory_mapping(cpu->uc, tlbe->paddr | (mem_vaddr & ~TARGET_PAGE_MASK));
 
-    if (mr && (mr->perms & UC_PROT_EXEC) != 0) {
+    if (tb_page_has_code(uc, ram_addr)) {
         struct page_collection *pages
-            = page_collection_lock(cpu->uc, ram_addr, ram_addr + size);
-        tb_invalidate_phys_page_fast(cpu->uc, pages, ram_addr, size, retaddr);
+            = page_collection_lock(uc, ram_addr, ram_addr + size);
+        tb_invalidate_phys_page_fast(uc, pages, ram_addr, size, retaddr);
         page_collection_unlock(pages);
+        if (tb_page_has_code(uc, ram_addr)) {
+            return;
+        }
     }
 
-    /* For exec pages, this is cleared in tb_gen_code. */
-    // If we:
-    // - have memory hooks installed
-    // - or doing snapshot
-    // , then never clean the tlb
-    if (!(!mr || (tlbe->addr_write != -1 && mr->priority < cpu->uc->snapshot_level)) &&
-            !(tlbe->addr_code != -1) &&
-            !uc_mem_hook_installed(cpu->uc, tlbe->paddr | (mem_vaddr & ~TARGET_PAGE_MASK))) {
-        tlb_set_dirty(cpu, mem_vaddr);
+    /* A page that a snapshot still shares is copied by the next write. */
+    if (uc->snapshot_level) {
+        MemoryRegion *mr = uc->memory_mapping(uc, tlbe->paddr);
+
+        if (!mr || mr->priority < uc->snapshot_level) {
+            return;
+        }
     }
+    tlb_set_dirty(cpu, mem_vaddr);
 }
 
 /*
@@ -1466,6 +1584,21 @@ static void *atomic_mmu_lookup(CPUArchState *env, target_ulong addr,
 }
 
 /*
+ * Sogen: cpu_calls_embedder for an address without memory. Its entry of the
+ * TLB is never hit (address_space_translate_for_iotlb) and is made by every
+ * access, so by an instruction that is taken back twice. It is counted once:
+ * the size of the table must not tell which instructions were known to call.
+ */
+static void cpu_calls_embedder_without_memory(CPUArchState *env,
+                                              uintptr_t mmu_idx,
+                                              uintptr_t retaddr)
+{
+    tlb_n_used_entries_dec(env, mmu_idx);
+    cpu_calls_embedder(env_cpu(env), retaddr);
+    tlb_n_used_entries_inc(env, mmu_idx);
+}
+
+/*
  * Load Helpers
  *
  * We support two different access types. SOFTMMU_CODE_ACCESS is
@@ -1563,7 +1696,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
                     if (!HOOK_BOUND_CHECK(hook, paddr))
                         continue;
                     if (!synced && !uc->skip_sync_pc_on_exit && retaddr) {
-                        cpu_restore_state(uc->cpu, retaddr, false);
+                        cpu_calls_embedder_without_memory(env, mmu_idx, retaddr);
                         synced = true;
                     }
                     JIT_CALLBACK_GUARD_VAR(handled,
@@ -1584,7 +1717,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
                     if (!HOOK_BOUND_CHECK(hook, paddr))
                         continue;
                     if (!synced &&!uc->skip_sync_pc_on_exit && retaddr) {
-                        cpu_restore_state(uc->cpu, retaddr, false);
+                        cpu_calls_embedder_without_memory(env, mmu_idx, retaddr);
                         synced = true;
                     }
                     JIT_CALLBACK_GUARD_VAR(handled, 
@@ -1652,7 +1785,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
             if (!HOOK_BOUND_CHECK(hook, paddr))
                 continue;
             if (!synced && !uc->skip_sync_pc_on_exit && retaddr) {
-                cpu_restore_state(uc->cpu, retaddr, false);
+                cpu_calls_embedder(uc->cpu, retaddr);
                 synced = true;
             }
             JIT_CALLBACK_GUARD(((uc_cb_hookmem_t)hook->callback)(env->uc, UC_MEM_READ, paddr, size, 0, hook->user_data));
@@ -1684,7 +1817,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
                 if (!HOOK_BOUND_CHECK(hook, paddr))
                     continue;
                 if (!synced && !uc->skip_sync_pc_on_exit && retaddr) {
-                    cpu_restore_state(uc->cpu, retaddr, false);
+                    cpu_calls_embedder(uc->cpu, retaddr);
                     synced = true;
                 }
                 JIT_CALLBACK_GUARD_VAR(handled, 
@@ -1734,7 +1867,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
                 if (!HOOK_BOUND_CHECK(hook, paddr))
                     continue;
                 if (!synced && !uc->skip_sync_pc_on_exit && retaddr) {
-                    cpu_restore_state(uc->cpu, retaddr, false);
+                    cpu_calls_embedder(uc->cpu, retaddr);
                     synced = true;
                 }
                 JIT_CALLBACK_GUARD_VAR(handled,
@@ -1848,7 +1981,7 @@ _out:
                 if (!HOOK_BOUND_CHECK(hook, paddr))
                     continue;
                 if (!synced && !uc->skip_sync_pc_on_exit && retaddr) {
-                    cpu_restore_state(uc->cpu, retaddr, false);
+                    cpu_calls_embedder(uc->cpu, retaddr);
                     synced = true;
                 }
                 JIT_CALLBACK_GUARD(((uc_cb_hookmem_t)hook->callback)(env->uc, UC_MEM_READ_AFTER, paddr, size, res, hook->user_data));
@@ -2163,8 +2296,9 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
     size_t size = memop_size(op);
     struct hook *hook;
     bool handled;
+    bool called = false;
     MemoryRegion *mr;
-    bool synced = false;
+    bool synced = uc->skip_sync_pc_on_exit || !retaddr;
 
     /* Handle CPU specific unaligned behaviour */
     if (addr & ((1 << a_bits) - 1)) {
@@ -2195,29 +2329,46 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
                 continue;
             if (!HOOK_BOUND_CHECK(hook, paddr))
                 continue;
-            if (!synced && !uc->skip_sync_pc_on_exit && retaddr) {
-                cpu_restore_state(uc->cpu, retaddr, false);
+            if (!synced) {
+                cpu_calls_embedder(uc->cpu, retaddr);
                 synced = true;
             }
             JIT_CALLBACK_GUARD(((uc_cb_hookmem_t)hook->callback)(uc, UC_MEM_WRITE, paddr, size, val, hook->user_data));
+            called = true;
             // the last callback may already asked to stop emulation
             if (uc->stop_request)
                 break;
         }
     }
 
+    // A callback may have flushed and resized the TLB, by changing the memory.
+    if (called) {
+        index = tlb_index(env, mmu_idx, addr);
+        entry = tlb_entry(env, mmu_idx, addr);
+        if (tlb_entry_is_empty(entry) ||
+            !tlb_hit(uc, tlb_addr_write(entry) & ~TLB_INVALID_MASK, addr)) {
+            tlb_fill(env_cpu(env), addr, size, MMU_DATA_STORE,
+                     mmu_idx, retaddr);
+            index = tlb_index(env, mmu_idx, addr);
+            entry = tlb_entry(env, mmu_idx, addr);
+        }
+        tlb_addr = tlb_addr_write(entry) & ~TLB_INVALID_MASK;
+    }
+
     // Unicorn: callback on invalid memory
     if (mr == NULL) {
+        // Sogen: a store that is refused ends the run behind its instruction,
+        // whether or not there is a hook to ask.
+        if (!synced) {
+            cpu_calls_embedder_without_memory(env, mmu_idx, retaddr);
+            synced = true;
+        }
         handled = false;
         HOOK_FOREACH(uc, hook, UC_HOOK_MEM_WRITE_UNMAPPED) {
             if (hook->to_delete)
                 continue;
             if (!HOOK_BOUND_CHECK(hook, paddr))
                 continue;
-            if (!synced && !uc->skip_sync_pc_on_exit && retaddr) {
-                cpu_restore_state(uc->cpu, retaddr, false);
-                synced = true;
-            }
             JIT_CALLBACK_GUARD_VAR(handled,
                                    ((uc_cb_eventmem_t)hook->callback)(uc, UC_MEM_WRITE_UNMAPPED, paddr, size, val, hook->user_data));
             if (handled)
@@ -2261,16 +2412,16 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
     // Unicorn: callback on non-writable memory
     if (mr != NULL && !(memory_region_perms_at(mr, paddr) & UC_PROT_WRITE)) {  //non-writable
         // printf("not writable memory???\n");
+        if (!synced) {
+            cpu_calls_embedder(uc->cpu, retaddr);
+            synced = true;
+        }
         handled = false;
         HOOK_FOREACH(uc, hook, UC_HOOK_MEM_WRITE_PROT) {
             if (hook->to_delete)
                 continue;
             if (!HOOK_BOUND_CHECK(hook, paddr))
                 continue;
-            if (!synced && !uc->skip_sync_pc_on_exit && retaddr) {
-                cpu_restore_state(uc->cpu, retaddr, false);
-                synced = true;
-            }
             JIT_CALLBACK_GUARD_VAR(handled,
                                    ((uc_cb_eventmem_t)hook->callback)(uc, UC_MEM_WRITE_PROT, paddr, size, val, hook->user_data));
             if (handled)
@@ -2418,6 +2569,25 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
                                  env_tlb(env)->d[mmu_idx].iotlb[index2].attrs,
                                  BP_MEM_WRITE, retaddr);
         }
+
+#if defined(TARGET_I386)
+        /*
+         * Sogen: an instruction that is not known to call the embedder is
+         * taken back for the call (cpu_calls_embedder), which must be before
+         * any store as well: it may have read what it writes.
+         */
+        if (size2 && !uc->skip_sync_pc_on_exit && retaddr) {
+            hwaddr paddr2 = entry2->paddr;
+            MemoryRegion *mr2 = uc->memory_mapping(uc, paddr2);
+
+            if (mr2 == NULL) {
+                cpu_calls_embedder_without_memory(env, mmu_idx, retaddr);
+            } else if ((tlb_addr2 & TLB_MMIO) ||
+                       !(memory_region_perms_at(mr2, paddr2) & UC_PROT_WRITE)) {
+                cpu_calls_embedder(env_cpu(env), retaddr);
+            }
+        }
+#endif
 
         /*
          * XXX: not efficient, but simple.
@@ -2813,8 +2983,9 @@ bool tlb_load(CPUState *cpu, const struct tlb_shape *shape,
         g_free(tlb->f[i].table);
         g_free(tlb->d[i].iotlb);
         tlb->f[i].mask = (entries - 1) << CPU_TLB_ENTRY_BITS;
-        tlb->f[i].table = g_new(CPUTLBEntry, entries);
+        tlb->f[i].table = g_malloc(sizeof_tlb_and_filled(&tlb->f[i]));
         tlb->d[i].iotlb = g_new0(CPUIOTLBEntry, entries);
+        tlb_clear_table(&tlb->d[i], &tlb->f[i]);
         tlb_mmu_flush_locked(&tlb->d[i], &tlb->f[i]);
     }
 

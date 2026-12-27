@@ -253,7 +253,6 @@
 #define EPT_DIRTY (1ULL << 9)
 #define EPT_USER_EXECUTE (1ULL << 10)
 #define EPT_SUPPRESS_VE (1ULL << 63)
-#define EPT_LEVELS 4
 
 /* The qualification of an EPT violation (table 27-7). Bits 9 to 11 are those
    of a processor with advanced information for them. */
