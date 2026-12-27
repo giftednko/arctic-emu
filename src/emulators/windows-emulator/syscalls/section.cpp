@@ -552,7 +552,7 @@ namespace sogen
                 const auto reserve_only = section_entry.allocation_attributes == SEC_RESERVE;
                 std::span<const std::byte> data{};
 
-                if (const auto* memory = c.proc.section_views.storage_memory(section_entry.view_storage_id);
+                if (const auto memory = c.proc.section_views.storage_data(section_entry.view_storage_id);
                     memory && !reserve_only && range.offset < memory->size())
                 {
                     data = {
@@ -627,7 +627,7 @@ namespace sogen
                     );
                 }
 
-                const auto& shared = *views.storage_memory(section_entry.view_storage_id);
+                const auto shared = *views.storage_data(section_entry.view_storage_id);
                 utils::shared_host_buffer copy{static_cast<size_t>(range.size)};
 
                 std::memcpy(copy.data(), shared.data() + range.offset, static_cast<size_t>(range.size));

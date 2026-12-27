@@ -999,6 +999,7 @@ namespace sogen
             PFN_vkCmdSetDepthCompareOp cmd_set_depth_compare_op{};
             PFN_vkCmdSetDepthBoundsTestEnable cmd_set_depth_bounds_test_enable{};
             PFN_vkCmdSetDepthClipEnableEXT cmd_set_depth_clip_enable{};
+            PFN_vkCmdSetDepthClipNegativeOneToOneEXT cmd_set_depth_clip_negative_one_to_one{};
             PFN_vkCmdSetAlphaToCoverageEnableEXT cmd_set_alpha_to_coverage_enable{};
             PFN_vkCmdSetRasterizationSamplesEXT cmd_set_rasterization_samples{};
             PFN_vkCmdSetLineRasterizationModeEXT cmd_set_line_rasterization_mode{};
@@ -2179,6 +2180,7 @@ namespace sogen
 
             // A compute pipeline has just its compute stage.
             std::vector<pipeline_stage_params> stages{};
+            bool depth_clip_negative_one_to_one{};
             tessellation_state tessellation{};
             uint64_t flags{};
             uint32_t library_parts{};
@@ -2219,6 +2221,7 @@ namespace sogen
                 }
 
                 buffer.write_vector(this->stages);
+                buffer.write(this->depth_clip_negative_one_to_one);
                 buffer.write(this->tessellation);
                 buffer.write(this->flags);
                 buffer.write(this->library_parts);
@@ -2261,6 +2264,7 @@ namespace sogen
                     : nullptr;
 
                 buffer.read_vector(this->stages);
+                buffer.read(this->depth_clip_negative_one_to_one);
                 buffer.read(this->tessellation);
                 buffer.read(this->flags);
                 buffer.read(this->library_parts);
@@ -6971,6 +6975,9 @@ namespace sogen
                 bridged.pNext = reported->pNext;
                 bridged.extendedDynamicState3DepthClipEnable = reported->extendedDynamicState3DepthClipEnable;
 
+                bridged.extendedDynamicState3DepthClipNegativeOneToOne =
+                    reported->extendedDynamicState3DepthClipNegativeOneToOne;
+
                 bridged.extendedDynamicState3AlphaToCoverageEnable =
                     reported->extendedDynamicState3AlphaToCoverageEnable;
 
@@ -8238,6 +8245,10 @@ namespace sogen
 
             data.cmd_set_depth_clip_enable = reinterpret_cast<PFN_vkCmdSetDepthClipEnableEXT>(
                 resolve("vkCmdSetDepthClipEnableEXT")
+            );
+
+            data.cmd_set_depth_clip_negative_one_to_one = reinterpret_cast<PFN_vkCmdSetDepthClipNegativeOneToOneEXT>(
+                resolve("vkCmdSetDepthClipNegativeOneToOneEXT")
             );
 
             data.cmd_set_alpha_to_coverage_enable = reinterpret_cast<PFN_vkCmdSetAlphaToCoverageEnableEXT>(
@@ -15535,6 +15546,14 @@ namespace sogen
         VkPipelineViewportStateCreateInfo viewport_state{};
         viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
 
+        const VkPipelineViewportDepthClipControlCreateInfoEXT depth_clip_control{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT,
+            .pNext = nullptr,
+            .negativeOneToOne = VK_TRUE,
+        };
+
+        viewport_state.pNext = desc.depth_clip_negative_one_to_one ? &depth_clip_control : nullptr;
+
         const bool viewport_with_count =
             std::ranges::find(desc.dynamic_states, static_cast<uint32_t>(VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT))
             != desc.dynamic_states.end();
@@ -15769,6 +15788,7 @@ namespace sogen
             });
         }
 
+        create.depth_clip_negative_one_to_one = desc.depth_clip_negative_one_to_one;
         create.tessellation = desc.tessellation;
         create.flags = desc.flags;
         create.library_parts = desc.library_parts;
@@ -17380,6 +17400,15 @@ namespace sogen
             }
 
             dev->second.cmd_set_depth_clip_enable(handle, value);
+            break;
+
+        case gpu_bridge::dynamic_state_u32::depth_clip_negative_one_to_one:
+            if (!dev->second.cmd_set_depth_clip_negative_one_to_one)
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+
+            dev->second.cmd_set_depth_clip_negative_one_to_one(handle, value);
             break;
 
         case gpu_bridge::dynamic_state_u32::alpha_to_coverage_enable:
@@ -20888,6 +20917,7 @@ namespace sogen
                     ? ensure_pipeline_layout(device, create.pipeline_layout, *create.layout_create)
                     : 0,
                 .stages = stages,
+                .depth_clip_negative_one_to_one = create.depth_clip_negative_one_to_one,
                 .tessellation = create.tessellation,
                 .flags = create.flags,
                 .library_parts = create.library_parts,

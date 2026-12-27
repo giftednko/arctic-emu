@@ -1028,8 +1028,6 @@ namespace sogen
                                                                           : STATUS_OBJECT_TYPE_MISMATCH;
             }
 
-            const auto return_length_info = c.win_emu.memory.get_region_info(return_length.value());
-
             switch (info_class)
             {
             case ProcessExecuteFlags:
@@ -1255,27 +1253,31 @@ namespace sogen
                     std::string("Anti-debug check with ProcessDebugObjectHandle [") + proc_name + "]"
                 );
 
-                if ((process_information & 3) != 0)
+                if (process_information_length != 0 && (process_information & 3) != 0)
                 {
                     return STATUS_DATATYPE_MISALIGNMENT;
                 }
 
-                if (return_length.value() == 0)
+                if (process_information_length != sizeof(handle))
                 {
-                    return STATUS_PORT_NOT_SET;
+                    return STATUS_INFO_LENGTH_MISMATCH;
                 }
 
-                if (!return_length_info.is_reserved)
+                if (const auto status = probe_output_buffer(c, process_information, process_information_length);
+                    status != STATUS_SUCCESS)
+                {
+                    return status;
+                }
+
+                if (return_length && !return_length.try_write(static_cast<uint32_t>(sizeof(handle))))
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
 
-                return handle_query<handle>(
-                    c.emu, process_information, process_information_length, return_length, [](handle& h) {
-                        h = NULL_HANDLE;
-                        return STATUS_PORT_NOT_SET;
-                    }
-                );
+                const auto no_debug_object = NULL_HANDLE;
+                c.emu.write_memory(process_information, &no_debug_object, sizeof(no_debug_object));
+
+                return STATUS_PORT_NOT_SET;
             }
 
             case ProcessDebugFlags:

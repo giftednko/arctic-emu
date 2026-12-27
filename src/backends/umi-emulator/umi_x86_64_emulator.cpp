@@ -366,25 +366,39 @@ namespace sogen::umi
 
         constexpr size_t hook_kind_count = static_cast<size_t>(hook_record::kind::ignored) + 1;
 
-        // An immutable view of the machine's hooks: replaced as a whole when they change, so vCPUs read it without a
-        // lock.
+        // vCPUs retain immutable snapshots; only unobserved tables may change under the machine's hook mutex.
         struct hook_table
         {
             uint64_t generation{};
             std::map<uint64_t, std::shared_ptr<hook_record>> hooks{};
             std::array<hook_list, hook_kind_count> by_kind{};
+            bool indexed{};
 
-            void index()
+            void invalidate_index()
             {
                 for (auto& list : this->by_kind)
                 {
                     list.clear();
                 }
 
+                this->indexed = false;
+            }
+
+            void index()
+            {
+                if (this->indexed)
+                {
+                    return;
+                }
+
+                this->invalidate_index();
+
                 for (const auto& [id, record] : this->hooks)
                 {
                     this->by_kind[static_cast<size_t>(record->type)].push_back(record);
                 }
+
+                this->indexed = true;
             }
         };
 
@@ -1571,7 +1585,7 @@ namespace sogen::umi
         ~umi_machine() override
         {
             // Hook callbacks may own scoped hooks that remove themselves on destruction: they find an empty table.
-            std::shared_ptr<const hook_table> hooks = std::make_shared<hook_table>();
+            std::shared_ptr<hook_table> hooks = std::make_shared<hook_table>();
 
             {
                 const std::scoped_lock lock(this->hooks_mutex_);
@@ -2125,7 +2139,7 @@ namespace sogen::umi
                 removed->deleted = true;
                 affects_policy = entry->second->type != hook_record::kind::ignored;
 
-                auto table = std::make_shared<hook_table>(*this->hooks_);
+                auto table = this->writable_hooks();
                 table->hooks.erase(table->hooks.find(entry->first));
                 this->publish(std::move(table), affects_policy);
             }
@@ -2149,6 +2163,9 @@ namespace sogen::umi
         std::shared_ptr<const hook_table> hooks() const
         {
             const std::scoped_lock lock(this->hooks_mutex_);
+
+            this->hooks_->index();
+
             return this->hooks_;
         }
 
@@ -2205,15 +2222,28 @@ namespace sogen::umi
         std::vector<std::unique_ptr<umi_cpu>> cpus_{};
 
         mutable std::mutex hooks_mutex_{};
-        std::shared_ptr<const hook_table> hooks_{std::make_shared<hook_table>()};
+        std::shared_ptr<hook_table> hooks_{std::make_shared<hook_table>()};
         uint64_t next_hook_id_{1};
         std::atomic<uint64_t> hook_generation_{0};
+
+        std::shared_ptr<hook_table> writable_hooks() const
+        {
+            if (this->hooks_.use_count() == 1)
+            {
+                return this->hooks_;
+            }
+
+            auto table = std::make_shared<hook_table>();
+            table->hooks = this->hooks_->hooks;
+
+            return table;
+        }
 
         // Hooks that never fire leave the generation alone: vCPUs only need tables whose firing hooks changed.
         void publish(std::shared_ptr<hook_table> table, const bool affects_policy)
         {
             table->generation = this->hooks_->generation + (affects_policy ? 1 : 0);
-            table->index();
+            table->invalidate_index();
             this->hook_generation_.store(table->generation, std::memory_order_release);
             this->hooks_ = std::move(table);
         }
@@ -2228,7 +2258,7 @@ namespace sogen::umi
 
                 id = this->next_hook_id_++;
 
-                auto table = std::make_shared<hook_table>(*this->hooks_);
+                auto table = this->writable_hooks();
                 table->hooks.emplace(id, std::move(record));
                 this->publish(std::move(table), affects_policy);
             }
@@ -2466,8 +2496,7 @@ namespace sogen::umi
                     applied != this->applied_execution_hooks_.end()
                 )
                 {
-                    execution.emplace(record.get(), applied->second);
-                    this->applied_execution_hooks_.erase(applied);
+                    execution.insert(this->applied_execution_hooks_.extract(applied));
                 }
                 else
                 {

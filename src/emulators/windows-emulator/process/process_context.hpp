@@ -331,6 +331,9 @@ namespace sogen
 
         // What the children of the DC's window showed when the DC was handed out.
         std::vector<gdi_kept_pixels> kept_children{};
+
+        std::optional<RECT> paint_update_rect{};
+        std::optional<std::vector<RECT>> application_clip_region{};
         gdi_dc_bounds application_bounds{};
         gdi_dc_bounds window_manager_bounds{};
 
@@ -345,6 +348,8 @@ namespace sogen
             buffer.write(this->is_window_dc);
             buffer.write(this->painting);
             buffer.write_vector(this->kept_children);
+            buffer.write_optional(this->paint_update_rect);
+            buffer.write_optional(this->application_clip_region);
 
             this->application_bounds.serialize(buffer);
             this->window_manager_bounds.serialize(buffer);
@@ -361,6 +366,8 @@ namespace sogen
             buffer.read(this->is_window_dc);
             buffer.read(this->painting);
             buffer.read_vector(this->kept_children);
+            buffer.read_optional(this->paint_update_rect);
+            buffer.read_optional(this->application_clip_region);
 
             this->application_bounds.deserialize(buffer);
             this->window_manager_bounds.deserialize(buffer);

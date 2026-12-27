@@ -3611,6 +3611,12 @@ extern "C"
     }
 
     __declspec(dllexport) VKAPI_ATTR void VKAPI_CALL
+    vkCmdSetDepthClipNegativeOneToOneEXT(VkCommandBuffer commandBuffer, VkBool32 negativeOneToOne)
+    {
+        record_set_dynamic_u32(commandBuffer, gb::dynamic_state_u32::depth_clip_negative_one_to_one, negativeOneToOne);
+    }
+
+    __declspec(dllexport) VKAPI_ATTR void VKAPI_CALL
     vkCmdSetAlphaToCoverageEnableEXT(VkCommandBuffer commandBuffer, VkBool32 alphaToCoverageEnable)
     {
         record_set_dynamic_u32(commandBuffer, gb::dynamic_state_u32::alpha_to_coverage_enable, alphaToCoverageEnable);
@@ -8800,6 +8806,16 @@ extern "C"
             request.pipeline_layout = to_object_id(ci.layout);
             request.stage_count = static_cast<uint32_t>(stages.size());
 
+            if (viewport_state)
+            {
+                if (const auto* depth_clip = find_in_chain<VkPipelineViewportDepthClipControlCreateInfoEXT>(
+                        viewport_state->pNext, VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT
+                    ))
+                {
+                    request.depth_clip_negative_one_to_one = depth_clip->negativeOneToOne;
+                }
+            }
+
             if (tessellation_state)
             {
                 request.tessellation = to_wire(*tessellation_state);
@@ -10545,6 +10561,10 @@ extern "C"
             {
                 .name = "vkCmdSetDepthClipEnableEXT",
                 .func = reinterpret_cast<PFN_vkVoidFunction>(vkCmdSetDepthClipEnableEXT),
+            },
+            {
+                .name = "vkCmdSetDepthClipNegativeOneToOneEXT",
+                .func = reinterpret_cast<PFN_vkVoidFunction>(vkCmdSetDepthClipNegativeOneToOneEXT),
             },
             {
                 .name = "vkCmdSetAlphaToCoverageEnableEXT",

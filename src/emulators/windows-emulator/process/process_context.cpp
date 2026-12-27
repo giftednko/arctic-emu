@@ -1339,9 +1339,9 @@ namespace sogen
         }
 
         const auto storage = this->section_view_storage(*section_entry, can_alias_host_memory, true);
-        const auto* memory = storage ? this->section_views.storage_memory(storage) : nullptr;
+        const auto name = this->section_views.storage_name(storage);
 
-        if (!memory || memory->name().empty())
+        if (name.empty())
         {
             return std::nullopt;
         }
@@ -1351,8 +1351,8 @@ namespace sogen
         return process_shared_object{
             .kind = process_shared_object_kind::section,
             .guest_handle = section_handle.bits,
-            .memory = memory->name(),
-            .size = memory->size(),
+            .memory = std::string{name},
+            .size = this->section_views.storage_size(storage),
             .protection = section_entry->section_page_protection,
             .attributes = section_entry->allocation_attributes,
             .access = this->section_access(section_handle),
@@ -1505,10 +1505,9 @@ namespace sogen
         // another handle to it shares its views and needs no second host mapping.
         for (const auto& [index, existing] : this->sections)
         {
-            const auto* memory = existing.view_storage_id ? this->section_views.storage_memory(existing.view_storage_id)
-                                                          : nullptr;
+            const auto name = this->section_views.storage_name(existing.view_storage_id);
 
-            if (!memory || memory->name() != shared.memory)
+            if (name.empty() || name != shared.memory)
             {
                 continue;
             }

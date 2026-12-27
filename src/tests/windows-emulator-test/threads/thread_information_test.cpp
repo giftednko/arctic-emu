@@ -64,10 +64,15 @@ namespace sogen::test
                 };
             }
 
-            NTSTATUS set(const uint32_t info_class, const uint64_t buffer, const uint32_t length)
+            NTSTATUS set(
+                const uint32_t info_class,
+                const uint64_t buffer,
+                const uint32_t length,
+                const handle thread = CURRENT_THREAD
+            )
             {
                 return syscalls::handle_NtSetInformationThread(
-                    this->context(), CURRENT_THREAD, static_cast<THREADINFOCLASS>(info_class), buffer, length
+                    this->context(), thread, static_cast<THREADINFOCLASS>(info_class), buffer, length
                 );
             }
 
@@ -75,14 +80,15 @@ namespace sogen::test
                 const uint32_t info_class,
                 const uint64_t buffer,
                 const uint32_t length,
-                uint32_t& return_length
+                uint32_t& return_length,
+                const handle thread = CURRENT_THREAD
             )
             {
                 const emulator_object<uint32_t> returned{this->emu->memory, this->storage + 0x800};
                 returned.write(untouched);
 
                 const auto status = syscalls::handle_NtQueryInformationThread(
-                    this->context(), CURRENT_THREAD, info_class, buffer, length, returned
+                    this->context(), thread, info_class, buffer, length, returned
                 );
 
                 return_length = returned.read();
@@ -169,6 +175,40 @@ namespace sogen::test
         const auto misaligned = this->storage + 1;
         EXPECT_EQ(STATUS_SUCCESS, this->set(ThreadHideFromDebugger, misaligned, 0));
         EXPECT_EQ(STATUS_DATATYPE_MISALIGNMENT, this->set(ThreadHideFromDebugger, misaligned, 1));
+    }
+
+    TEST_F(ThreadInformationTest, HideFromDebuggerTakesNoData)
+    {
+        for (const uint32_t length : {1u, 4u, 8u})
+        {
+            EXPECT_EQ(STATUS_INFO_LENGTH_MISMATCH, this->set(ThreadHideFromDebugger, this->storage, length)) << length;
+        }
+
+        EXPECT_FALSE(this->emu->vcpu(0).active_thread->debugger_hide);
+
+        EXPECT_EQ(STATUS_SUCCESS, this->set(ThreadHideFromDebugger, 0, 0));
+        EXPECT_TRUE(this->emu->vcpu(0).active_thread->debugger_hide);
+    }
+
+    TEST_F(ThreadInformationTest, HideFromDebuggerAppliesToTheThreadOfTheHandle)
+    {
+        const auto other_thread = this->emu->process.threads.store(
+            emulator_thread{this->emu->memory, this->emu->process, 0, 0, 0x100000, 0, 12, false}
+        );
+
+        const emulator_object<BOOLEAN> hidden{this->emu->memory, this->storage};
+        uint32_t return_length{};
+
+        ASSERT_EQ(STATUS_SUCCESS, this->set(ThreadHideFromDebugger, 0, 0, other_thread));
+
+        ASSERT_EQ(
+            STATUS_SUCCESS,
+            this->query(ThreadHideFromDebugger, this->storage, sizeof(BOOLEAN), return_length, other_thread)
+        );
+
+        EXPECT_TRUE(hidden.read());
+        ASSERT_EQ(STATUS_SUCCESS, this->query(ThreadHideFromDebugger, this->storage, sizeof(BOOLEAN), return_length));
+        EXPECT_FALSE(hidden.read());
     }
 
     TEST_F(ThreadInformationTest, ImpersonationTokenRequiresTheLengthOfAHandle)

@@ -17,7 +17,7 @@ namespace sogen::gpu_bridge
     // Identifies a valid bridge and lets the guest detect a host that speaks a different
     // protocol revision before issuing any further commands.
     inline constexpr uint32_t protocol_magic = 0x55504753; // 'SGPU'
-    inline constexpr uint32_t protocol_version = 51;
+    inline constexpr uint32_t protocol_version = 52;
 
     // Windows IOCTL encoding: CTL_CODE(DeviceType, Function, Method, Access).
     //   value = (DeviceType << 16) | (Access << 14) | (Function << 2) | Method
@@ -256,6 +256,7 @@ namespace sogen::gpu_bridge
         rasterization_samples = 13,
         line_rasterization_mode = 14,
         attachment_feedback_loop_enable = 15,
+        depth_clip_negative_one_to_one = 16,
     };
 
     // Discriminator for cmd_set_stencil: which of the three single-value stencil dynamic states to set.
@@ -2353,7 +2354,7 @@ namespace sogen::gpu_bridge
 
         object_id pipeline_layout;
         uint32_t stage_count; // number of pipeline_shader_stage entries that follow the dynamic states
-        uint32_t reserved_stage_count;
+        uint32_t depth_clip_negative_one_to_one;
         pipeline_tessellation_state tessellation;
 
         uint32_t

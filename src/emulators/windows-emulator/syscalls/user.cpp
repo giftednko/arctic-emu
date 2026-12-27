@@ -4375,6 +4375,12 @@ namespace sogen
                 paint_struct.write(ps);
             }
 
+            if (const auto dc_state = c.proc.gdi_dc_states.find(static_cast<uint32_t>(dc));
+                dc_state != c.proc.gdi_dc_states.end())
+            {
+                dc_state->second.paint_update_rect = win->update_pending ? win->update_rect : RECT{};
+            }
+
             validate_window(*win);
             win->internal_paint_pending = false;
             begin_window_paint(c, window, dc);
