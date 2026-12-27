@@ -2211,13 +2211,16 @@ static bool x86_timer_deadline(struct uc_struct *uc, uint64_t *time_stamp)
 // Sogen: a context has the registers of what runs, and VMX operation is the
 // processor's: after a context is put back the processor is in its guest, or
 // not, as it was before. The breakpoints are objects of the host and stay
-// the processor's too: a context can come from another process.
+// the processor's too: a context can come from another process. What the page
+// tables were read for last is left out: that is up to what the TLB held.
 static uc_err x86_context_save(struct uc_struct *uc, uc_context *context)
 {
     CPUX86State *saved = (CPUX86State *)context->data;
 
     memcpy(context->data, uc->cpu->env_ptr, context->context_size);
     memset(saved->cpu_breakpoint, 0, sizeof(saved->cpu_breakpoint));
+    saved->svm.fetches = false;
+    saved->svm.from_user = false;
     saved->retaddr = 0;
     return UC_ERR_OK;
 }
