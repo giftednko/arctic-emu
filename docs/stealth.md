@@ -124,7 +124,8 @@ In the processor and the system calls:
   read-only buffer where Windows fails with an access violation, and a call that fails after Windows has probed its
   output buffer has not touched the buffer here. Pointers into the kernel half and into unmapped memory are refused.
 - A synchronous I/O request that fails still writes the I/O status block and signals the event.
-- The alignment check flag (`EFLAGS.AC`) and `xsavec`/`xsaves` are not what the processor does.
+- The calculations of the x87 unit were never held against a real processor, as those of SSE were: see "When an
+  instruction faults" in [uefi-firmware.md](uefi-firmware.md).
 - Only Unicorn has the privilege levels, the processor and the machine. The other backends keep their own model.
 
 In time:

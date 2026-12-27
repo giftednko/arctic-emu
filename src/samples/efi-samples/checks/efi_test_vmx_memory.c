@@ -99,6 +99,9 @@ static const UINT8 g_reads[] = {0x48, 0x8B, 0x01, 0x0F, 0x01, 0xC1};
 // mov [rcx], rax; vmcall
 static const UINT8 g_writes[] = {0x48, 0x89, 0x01, 0x0F, 0x01, 0xC1};
 
+// add [rcx], rax; vmcall
+static const UINT8 g_changes[] = {0x48, 0x01, 0x01, 0x0F, 0x01, 0xC1};
+
 // jmp rcx
 static const UINT8 g_jumps[] = {0xFF, 0xE1};
 
@@ -277,6 +280,30 @@ static VOID check_rights(VMX_HOST* host)
         );
 
     check(right, L"it says what the guest's own page tables allow, and the rights are those of all levels together");
+}
+
+// An instruction that reads and writes its operand comes out for the write, also where the read has no right either.
+// Whether the exit names the read too is up to the processor (27.2.1, table 27-7).
+static VOID check_changes(VMX_HOST* host)
+{
+    static const UINT64 rights[] = {0, READ, EXECUTE, READ | EXECUTE};
+    const UINT64 target = (UINT64)page_at(PAGE_TARGET);
+    BOOLEAN right = TRUE;
+
+    for (UINTN i = 0; i < sizeof(rights) / sizeof(rights[0]); ++i)
+    {
+        memory_guest(host, g_changes, sizeof(g_changes), 0);
+        set_rights(PAGE_TARGET, rights[i]);
+
+        const UINT64 qualification = READ | WRITE | (rights[i] << RIGHTS_SHIFT) | HAS_LINEAR | OF_TRANSLATION
+            | advanced(LINEAR_USER | LINEAR_WRITABLE);
+
+        right = right && run_guest(host) == REASON_EPT_VIOLATION
+            && (field(VMCS_EXIT_QUALIFICATION) | READ) == qualification && field(VMCS_GUEST_PHYSICAL) == target
+            && field(VMCS_GUEST_RIP) == (UINT64)host->guest;
+    }
+
+    check(right, L"an instruction that reads and writes a page comes out for the write, whatever else has no right");
 }
 
 static VOID check_walk(VMX_HOST* host)
@@ -1008,6 +1035,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     __writemsr(EFER, efer | EFER_NO_EXECUTE);
 
     check_rights(&host);
+    check_changes(&host);
     check_walk(&host);
     check_misconfigurations(&host);
     check_places(&host);

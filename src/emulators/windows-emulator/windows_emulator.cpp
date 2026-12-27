@@ -2890,7 +2890,8 @@ namespace sogen
                 --size;
             }
 
-            // 66 0F 38 82 /r, with a REX prefix between the operand size prefix and the opcode at most.
+            // 66 0F 38 82 /r with an operand in memory, and with a REX prefix between the operand size prefix and the
+            // opcode at most.
             size_t index = 0;
 
             if (index < size && bytes[index] == 0x66)
@@ -2902,8 +2903,8 @@ namespace sogen
                     ++index;
                 }
 
-                return index + 3 <= size && bytes[index] == 0x0F && bytes[index + 1] == 0x38
-                    && bytes[index + 2] == 0x82;
+                return index + 4 <= size && bytes[index] == 0x0F && bytes[index + 1] == 0x38 && bytes[index + 2] == 0x82
+                    && (bytes[index + 3] >> 6) != 3;
             }
 
             return false;

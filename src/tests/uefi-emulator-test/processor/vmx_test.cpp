@@ -36,7 +36,7 @@ namespace sogen::test
 
     TEST(VmxTest, AGuestsMemoryIsWhatItsHostAllows)
     {
-        expect_vmx_checks("efi-test-vmx-memory.efi", 20);
+        expect_vmx_checks("efi-test-vmx-memory.efi", 21);
     }
 
     TEST(VmxTest, TheInstructionsOfAHostRefuseWhatTheManualNames)

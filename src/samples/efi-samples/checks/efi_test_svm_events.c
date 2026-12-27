@@ -173,10 +173,25 @@ static UINT64 event_with_error(UINT32 vector, UINT64 error)
     return event(EVENT_EXCEPTION | EVENT_HAS_ERROR, vector) | error << 32;
 }
 
-// The error code of a fault at a gate: its vector, but for the bit that says whether the event came from outside.
-static BOOLEAN is_gate_error(UINT64 error, UINT32 vector)
+// The error code of a fault at the gate of an event: the vector, and whether the event came from outside (8.4.1): an
+// interrupt does, and INT n does not. For an exception the manual leaves it open.
+static BOOLEAN is_gate_error(UINT64 error, UINT64 what)
 {
-    return (error | 1) == vector * 8 + 3;
+    enum
+    {
+        EVENT_KINDS = 7U << 8,
+        FROM_OUTSIDE = 1,
+    };
+
+    const UINT64 kind = what & EVENT_KINDS;
+    const UINT64 gate = (what & 0xFF) * 8 + 2;
+
+    if (kind == EVENT_EXCEPTION)
+    {
+        return (error & ~(UINT64)FROM_OUTSIDE) == gate;
+    }
+
+    return error == (kind == EVENT_SOFTWARE ? gate : gate | FROM_OUTSIDE);
 }
 
 // 15.7.2 and 15.12: exceptions in the delivery of others, each asked for before the two are made one.
@@ -191,7 +206,8 @@ static VOID check_deliveries(SVM_HOST* host)
     put_segment(block, VMCB_IDTR, 0, 0, 0, 0);
     svm_intercept(host, EXIT_EXCEPTION + 13);
 
-    const BOOLEAN second = svm_run(host) == EXIT_EXCEPTION + 13 && is_gate_error(get64(block, VMCB_EXIT_INFO_1), 6)
+    const BOOLEAN second = svm_run(host) == EXIT_EXCEPTION + 13
+        && is_gate_error(get64(block, VMCB_EXIT_INFO_1), event(EVENT_EXCEPTION, 6))
         && get64(block, VMCB_EXIT_EVENT) == event(EVENT_EXCEPTION, 6) && svm_left_at(host, 0, 0);
 
     svm_let_through(host, EXIT_EXCEPTION + 13);
@@ -199,7 +215,7 @@ static VOID check_deliveries(SVM_HOST* host)
 
     const BOOLEAN both = svm_run(host) == EXIT_EXCEPTION + 8
         && get32(block, VMCB_EXIT_EVENT) == event(EVENT_EXCEPTION | EVENT_HAS_ERROR, 13)
-        && is_gate_error(get32(block, VMCB_EXIT_EVENT + 4), 6);
+        && is_gate_error(get32(block, VMCB_EXIT_EVENT + 4), event(EVENT_EXCEPTION, 6));
 
     svm_let_through(host, EXIT_EXCEPTION + 8);
 
@@ -306,7 +322,8 @@ static VOID check_injection(SVM_HOST* host)
 
     svm_check(
         host,
-        svm_run(host) == EXIT_EXCEPTION + 13 && is_gate_error(get64(block, VMCB_EXIT_INFO_1), 14)
+        svm_run(host) == EXIT_EXCEPTION + 13
+            && is_gate_error(get64(block, VMCB_EXIT_INFO_1), event(EVENT_EXCEPTION, 14))
             && get64(block, VMCB_EXIT_EVENT) == event_with_error(14, 7)
             && (get32(block, VMCB_EVENT) & EVENT_VALID) == 0,
         L"an event that is handed in and does not arrive is what the exit was in the delivery of, with its error code"
@@ -341,8 +358,10 @@ static VOID check_injection(SVM_HOST* host)
 
         const UINT64 exit = svm_run(host);
 
-        fine = fine && exit == gates[i].exit && is_gate_error(get64(block, VMCB_EXIT_INFO_1), gates[i].vector)
-            && get64(block, VMCB_EXIT_EVENT) == event(gates[i].kind, gates[i].vector);
+        const UINT64 handed_in = event(gates[i].kind, gates[i].vector);
+
+        fine = fine && exit == gates[i].exit && is_gate_error(get64(block, VMCB_EXIT_INFO_1), handed_in)
+            && get64(block, VMCB_EXIT_EVENT) == handed_in;
     }
 
     svm_check(
@@ -393,8 +412,7 @@ static VOID check_exceptions_of_injection(SVM_HOST* host)
         hand_in_through_absent_gate(host, events[i], stack);
         svm_run(host);
 
-        handled = handled && is_handled_with_error(host, stack)
-            && is_gate_error(get64(block, VMCB_RAX), events[i] & 0xFF);
+        handled = handled && is_handled_with_error(host, stack) && is_gate_error(get64(block, VMCB_RAX), events[i]);
     }
 
     // An exception that cannot be delivered becomes a double fault.
@@ -451,12 +469,12 @@ static VOID check_exceptions_of_injection(SVM_HOST* host)
 
         named = named && svm_run(host) == EXIT_NESTED_PAGE_FAULT
             && get32(block, VMCB_EXIT_EVENT) == event(EVENT_EXCEPTION | EVENT_HAS_ERROR, 11)
-            && is_gate_error(get32(block, VMCB_EXIT_EVENT + 4), events[i] & 0xFF);
+            && is_gate_error(get32(block, VMCB_EXIT_EVENT + 4), events[i]);
 
         *entry = mapped;
         put64(block, VMCB_EVENT, get64(block, VMCB_EXIT_EVENT));
         svm_run(host);
-        named = named && is_handled_with_error(host, stack) && is_gate_error(get64(block, VMCB_RAX), events[i] & 0xFF);
+        named = named && is_handled_with_error(host, stack) && is_gate_error(get64(block, VMCB_RAX), events[i]);
     }
 
     svm_check(

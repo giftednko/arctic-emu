@@ -819,6 +819,42 @@ A start behind which another one comes - a reset, or a second run with the same 
 resets, as on a PC. In a state of `--save-state` is the whole TPM, with what it has loaded: `--tpm-state` beside
 `--load-state` names the file from then on, and gets the state's content.
 
+## When an instruction faults
+
+An instruction that cannot be done raises the exception a processor raises for it, with the error code and the address
+that one has, and leaves the registers and the memory as they were:
+
+- **Operands.** An instruction touches the bytes its operand has and no others, so that one at the end of the last
+  page there is does not fault for what lies behind it. Where an operand lies in two pages and one of them forbids the
+  access, the fault is at the first byte in that page, and nothing was written to the other. An instruction that reads
+  its operand and writes it back faults for the write, also where it could not have read either.
+- **Alignment.** An SSE operand of 16 bytes has to be aligned, but for the instructions that are there for those that
+  are not. A program in ring 3 that asks for it (CR0.AM with RFLAGS.AC) is told of every operand that is not aligned,
+  by the exception 17. For `MOVUPS` and its kind that means a multiple of 16 bytes on AMD's processor and one of 8 on
+  Intel's. An address that is not canonical is found before all this, and a page that is not there after it.
+- **Encodings** that the manuals give no meaning are invalid opcodes: a register where the instruction wants memory,
+  memory where it wants a register, a prefix that makes no other instruction of it, and what CPUID does not name.
+- **System registers.** CR0, CR3, CR4, CR8, DR6, DR7, EFER and MXCSR take no bit that the processor does not have -
+  CR4 those of the features CPUID names -, and no value that does not go with the mode the processor is in. Those are
+  general protection faults. The bits in the lower half of CR0 that mean nothing are the exception: a program can
+  write them, and they stay as they are.
+- **SSE.** The operands come first: a flag of MXCSR for one that is invalid or denormal, or for a division by zero.
+  The flags of the result - overflow, underflow, inexact - come with the calculation. An exception that is not masked
+  leaves its flag and no result, and is the exception 19, or an invalid opcode as long as the system has not said that
+  it handles these (CR4.OSXMMEXCPT).
+- **The way to a handler.** The error code of a fault at a gate or at a segment says in its lowest bit whether the
+  program asked for the handler itself, by `INT n`, `INT3` or `INTO`, or something else did.
+
+What ring 3 can see of this was compared with a real processor, one of AMD's Zen 5: the results and the flags of the
+SSE and MMX instructions for operands with something special about them, and loads and stores of every size at every
+alignment and at the end of a page. What a kernel alone sees, and what Intel's processors do in their own way, is as
+the manuals have it.
+
+Some things are other than there. `FXSAVE`, `XSAVE`, `FNSAVE` and `FNSTENV` name the first byte of a second page that
+forbids them, where the real processor names a later one. `SGDT`, `SIDT`, `PUSHA` and `ENTER` can have written a part
+in front of such a page. No segment limits are checked outside of the descriptor tables. And the calculations of the
+x87 unit have not been compared.
+
 ## Hypervisors
 
 A hypervisor is a program like any other here - an EFI image, or what a boot loader starts - that takes the
@@ -943,10 +979,10 @@ which are invalid opcodes without them. Not there, and not in the registers:
 - a machine check during an entry, which nothing here raises; and more than one processor, so that the exit for a
   start-up interrupt never comes.
 
-Two things of the processor itself show in a hypervisor. It checks no segment limits outside of its descriptor tables,
-so that a guest of 16 or 32 bits that goes over one is not left with a general protection exception. And an
-instruction that reads and writes a page the extended page tables do not have comes out for the read, and for the
-write when the hypervisor gave it the right to read alone.
+One thing of the processor itself shows in a hypervisor: it checks no segment limits outside of its descriptor tables,
+so that a guest of 16 or 32 bits that goes over one is not left with a general protection exception. And of an
+instruction that reads its operand and writes it back an exit for the extended page tables names the write and not the
+read, which the manual leaves to the processor.
 
 This is the firmware's machine, which has physical memory for a control structure to lie in. The Windows emulator
 has that memory through the page tables it keeps for drivers, and a hypervisor that is a driver runs there as well:
@@ -1007,10 +1043,7 @@ translations is kept over a `VMRUN`, and every field of the control block is rea
 
 What the machine never does, a hypervisor never sees: no device raises an SMI or an INIT, so that their intercepts,
 and the redirection of INIT, wait for nothing; and with one processor in the machine no two processors of a guest run
-at the same time. And some things are other than on a PC. The error code of a fault at a gate or a segment never has
-its lowest bit (EXT), which says that the event on its way came from outside, and so the details of the exit lack it
-too. A SIMD instruction that raises its exception (vector 19) has written its result by then. The two things said of
-the processor under "VMX", the segment limits and the instructions that read and write a page, show here as well.
+at the same time. The segment limits the processor does not check, which "VMX" tells of, are not checked here either.
 
 ## What the firmware notices
 

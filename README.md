@@ -74,6 +74,7 @@ Arctic follows Sogen's `main` branch (last merged at `a858f5b83`, 26 December 20
   - *A network* that Arctic plays itself (`--network-card`): EFI programs open connections, look up names and fetch pages there, and the machine starts from it by PXE or HTTP.
   - *Secure boot* with keys of your own (`--secure-boot-keys`), restarts (`--restarts`), and saved machines (`--save-state-at`).
 - **Processor virtualization.** The emulated processor has VMX (Intel) or SVM (AMD), so a hypervisor - Windows' own, or a driver that is one - runs its guest.
+- **A processor that faults where a real one does.** Operands at the end of a page or at an unaligned address, exceptions of SSE, bits that a register does not have: what the engine does with them was compared with a real processor. ([docs/uefi-firmware.md](docs/uefi-firmware.md#when-an-instruction-faults))
 - **One machine, described the same everywhere.** Processor model, firmware tables, disk, volumes, network adapter and registry belong to one PC, and the program runs in ring 3 as it does on Windows. `--stealth` adds a clock that follows the executed instructions and the processes of a running desktop; `--secure-platform` adds secure boot, a TPM 2.0 and HVCI. ([docs/stealth.md](docs/stealth.md))
 - **Recorded inputs**, from lauralex's build: registry, network, SSPI, CNG, activation contexts, file-system snapshots and tokens captured on a real machine and replayed.
 

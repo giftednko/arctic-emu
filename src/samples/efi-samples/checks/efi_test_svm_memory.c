@@ -32,7 +32,7 @@ static VOID check_nested_faults(SVM_HOST* host)
     {
         const CHAR16* what;
 
-        // mov al, [rsi]; mov [rsi], al; jmp rsi
+        // mov al, [rsi]; mov [rsi], al; add [rsi], al; jmp rsi
         UINT8 code[2];
         UINT64 clear;
         UINT64 set;
@@ -41,8 +41,10 @@ static VOID check_nested_faults(SVM_HOST* host)
     } faults[] = {
         {L"a read of a page that is not there", {0x8A, 0x06}, PAGE_PRESENT, 0, 0x04, FALSE},
         {L"a write to a page that is not there", {0x88, 0x06}, PAGE_PRESENT, 0, 0x06, FALSE},
+        {L"a change of a page that is not there", {0x00, 0x06}, PAGE_PRESENT, 0, 0x06, FALSE},
         {L"a fetch from a page that is not there", {0xFF, 0xE6}, PAGE_PRESENT, 0, 0x14, TRUE},
         {L"a write to a page that is read only", {0x88, 0x06}, PAGE_WRITE, 0, 0x07, FALSE},
+        {L"a change of a page that is read only", {0x00, 0x06}, PAGE_WRITE, 0, 0x07, FALSE},
         {L"a read of a page that is not the user's", {0x8A, 0x06}, PAGE_USER, 0, 0x05, FALSE},
         {L"a fetch from a page of data", {0xFF, 0xE6}, 0, NO_EXECUTE, 0x15, TRUE},
         {L"a read through an entry with a reserved bit", {0x8A, 0x06}, 0, 1ULL << 51, 0x0D, FALSE},
