@@ -149,6 +149,13 @@ void helper_cpuid(CPUX86State *env)
     
 }
 
+// Sogen: the embedder runs long mode without paging, which no processor can
+// be in. What the guest reads is long mode as it exists: with paging on.
+static target_ulong shown_cr0(CPUX86State *env)
+{
+    return env->cr[0] | ((env->hflags & HF_LMA_MASK) ? CR0_PG_MASK : 0);
+}
+
 target_ulong helper_read_crN(CPUX86State *env, int reg)
 {
     target_ulong val;
@@ -160,13 +167,7 @@ target_ulong helper_read_crN(CPUX86State *env, int reg)
         val = env->cr[reg];
         break;
     case 0:
-        // Sogen: the embedder runs long mode without paging, which no
-        // processor can be in. What the guest reads is long mode as it
-        // exists: with paging on.
-        val = env->cr[0];
-        if (env->hflags & HF_LMA_MASK) {
-            val |= CR0_PG_MASK;
-        }
+        val = shown_cr0(env);
         break;
     case 8:
         // Sogen: there is no APIC, so the task priority is the value the
@@ -197,37 +198,83 @@ static void load_pdptes_of_guest(CPUX86State *env, int reg, target_ulong t0,
     }
 }
 
-// Sogen: process context identifiers are for long mode, which cannot be left
-// with them, and begin with the identifier 0 (Intel SDM 3A 4.10.1). A write of
-// CR3 may ask for translations to stay; here they never do.
-static target_ulong check_pcid(CPUX86State *env, int reg, target_ulong t0,
-                               uintptr_t retaddr)
+// Sogen: a bit of CR4 can be set on a processor that has what it is for.
+uint64_t x86_possible_cr4(CPUX86State *env)
 {
-    bool enabled = env->cr[4] & CR4_PCIDE_MASK;
-    bool faults = false;
+    static const struct {
+        FeatureWord word;
+        uint32_t feature;
+        uint32_t bits;
+    } features[] = {
+        {FEAT_1_EDX, CPUID_VME, CR4_VME_MASK | CR4_PVI_MASK},
+        {FEAT_1_EDX, CPUID_TSC, CR4_TSD_MASK},
+        {FEAT_1_EDX, CPUID_DE, CR4_DE_MASK},
+        {FEAT_1_EDX, CPUID_PSE, CR4_PSE_MASK},
+        {FEAT_1_EDX, CPUID_PAE, CR4_PAE_MASK},
+        {FEAT_1_EDX, CPUID_MCE, CR4_MCE_MASK},
+        {FEAT_1_EDX, CPUID_PGE, CR4_PGE_MASK},
+        {FEAT_1_EDX, CPUID_FXSR, CR4_OSFXSR_MASK},
+        {FEAT_1_EDX, CPUID_SSE, CR4_OSXMMEXCPT_MASK},
+        {FEAT_7_0_ECX, CPUID_7_0_ECX_LA57, CR4_LA57_MASK},
+        {FEAT_1_ECX, CPUID_EXT_VMX, CR4_VMXE_MASK},
+        {FEAT_7_0_EBX, CPUID_7_0_EBX_FSGSBASE, CR4_FSGSBASE_MASK},
+        {FEAT_1_ECX, CPUID_EXT_PCID, CR4_PCIDE_MASK},
+        {FEAT_1_ECX, CPUID_EXT_XSAVE, CR4_OSXSAVE_MASK},
+        {FEAT_7_0_EBX, CPUID_7_0_EBX_SMEP, CR4_SMEP_MASK},
+        {FEAT_7_0_EBX, CPUID_7_0_EBX_SMAP, CR4_SMAP_MASK},
+        {FEAT_7_0_ECX, CPUID_7_0_ECX_PKU, CR4_PKE_MASK},
+    };
+    uint64_t possible = CR4_PCE_MASK;
+    unsigned i;
+
+    for (i = 0; i < ARRAY_SIZE(features); ++i) {
+        if (env->features[features[i].word] & features[i].feature) {
+            possible |= features[i].bits;
+        }
+    }
+    return possible;
+}
+
+// Sogen: the values a control register does not take (Intel SDM 2B, MOV to a
+// control register, 3A 2.5, 4.10.1 and 10.8.5; AMD64 APM 2 3.1 and 14.6.1).
+// CR0 has paging with protection only, and does not write through with the
+// caches on. Long mode begins with PAE and outside of 64-bit code, does not
+// end in it, and keeps how its tables are made. Process context identifiers
+// are for long mode, begin with the identifier 0, and keep paging on. A bit of
+// CR4 that the embedder has set can stay, whatever the processor is for.
+bool x86_cr_write_faults(CPUX86State *env, int reg, uint64_t value)
+{
+    const bool long_mode = env->hflags & HF_LMA_MASK;
+    const bool has_pcid = env->cr[4] & CR4_PCIDE_MASK;
+    const bool pages = shown_cr0(env) & CR0_PG_MASK;
 
     switch (reg) {
     case 0:
-        faults = enabled && !(t0 & CR0_PG_MASK) && (env->cr[0] & CR0_PG_MASK);
-        break;
-    case 3:
-        if (enabled) {
-            t0 &= ~(target_ulong)CR3_KEEP_TRANSLATIONS;
+        if ((value >> 32) || ((value & CR0_PG_MASK) && !(value & CR0_PE_MASK)) ||
+            ((value & CR0_NW_MASK) && !(value & CR0_CD_MASK))) {
+            return true;
         }
-        faults = (env->hflags & HF_LMA_MASK) && (t0 >> env_archcpu(env)->phys_bits);
-        break;
+        if (!(value & CR0_PG_MASK)) {
+            return pages && (has_pcid || (env->hflags & HF_CS64_MASK));
+        }
+        return !pages && (env->efer & MSR_EFER_LME) &&
+               (!(env->cr[4] & CR4_PAE_MASK) || (env->segs[R_CS].flags & DESC_L_MASK));
+    case 3:
+        value &= has_pcid ? ~CR3_KEEP_TRANSLATIONS : ~0ULL;
+        return long_mode && (value >> env_archcpu(env)->phys_bits);
     case 4:
-        faults = (t0 & CR4_PCIDE_MASK) && !enabled &&
-                 (!(env->features[FEAT_1_ECX] & CPUID_EXT_PCID) ||
-                  !(env->hflags & HF_LMA_MASK) || (env->cr[3] & CR3_PCID_MASK));
-        break;
+        if (value & ~(x86_possible_cr4(env) | env->cr[4])) {
+            return true;
+        }
+        if ((value & CR4_PCIDE_MASK) && !has_pcid && (!long_mode || (env->cr[3] & CR3_PCID_MASK))) {
+            return true;
+        }
+        return long_mode && ((env->cr[4] & ~value & CR4_PAE_MASK) || ((env->cr[4] ^ value) & CR4_LA57_MASK));
+    case 8:
+        return value & ~0xfULL;
     default:
-        break;
+        return false;
     }
-    if (faults) {
-        raise_exception_err_ra(env, EXCP0D_GPF, 0, retaddr);
-    }
-    return t0;
 }
 
 void helper_write_crN(CPUX86State *env, int reg, target_ulong t0)
@@ -239,13 +286,11 @@ void helper_write_crN(CPUX86State *env, int reg, target_ulong t0)
             return;
         }
     }
-    // Sogen: a processor in VMX operation cannot have every CR0 and CR4, and
-    // the task priority is four bits.
+    // Sogen: a processor in VMX operation cannot have every CR0 and CR4.
     vmx_check_fixed_bits(env, reg, t0, GETPC());
-    if (reg == 8 && (t0 & ~(target_ulong)0xf)) {
+    if (x86_cr_write_faults(env, reg, t0)) {
         raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
     }
-    t0 = check_pcid(env, reg, t0, GETPC());
     if (env->vmx.guest) {
         load_pdptes_of_guest(env, reg, t0, GETPC());
     }
@@ -257,9 +302,14 @@ void helper_write_crN(CPUX86State *env, int reg, target_ulong t0)
         if ((env->hflags & HF_LMA_MASK) && !(env->cr[0] & CR0_PG_MASK)) {
             t0 &= ~(target_ulong)CR0_PG_MASK;
         }
-        cpu_x86_update_cr0(env, (uint32_t)t0);
+        // The bits that CR0 does not have stay clear, whatever is written.
+        cpu_x86_update_cr0(env, (uint32_t)t0 & CR0_BITS);
         break;
     case 3:
+        // Sogen: a write may ask for translations to stay. Here they never do.
+        if (env->cr[4] & CR4_PCIDE_MASK) {
+            t0 &= ~(target_ulong)CR3_KEEP_TRANSLATIONS;
+        }
         cpu_x86_update_cr3(env, t0);
         break;
     case 4:
@@ -291,7 +341,7 @@ void helper_lmsw(CPUX86State *env, target_ulong t0)
         cpu_x86_update_cr0(env, (uint32_t)((env->cr[0] & ~0xe) | (t0 & 0xf)));
         return;
     }
-    t0 = (env->cr[0] & ~0xe) | (t0 & 0xf);
+    t0 = (shown_cr0(env) & ~0xe) | (t0 & 0xf);
     helper_write_crN(env, 0, t0);
 }
 
@@ -328,7 +378,7 @@ void helper_invpcid(CPUX86State *env, target_ulong type, target_ulong address)
 // the byte they name.
 void helper_probe_line(CPUX86State *env, target_ulong address)
 {
-    probe_read(env, address, 1, cpu_mmu_index(env, false), GETPC());
+    x86_probe_load(env, address, 1, GETPC());
 }
 
 // Sogen: the time stamp counter as a guest reads it: at the rate its host has
@@ -569,7 +619,11 @@ static bool wrmsr_faults(CPUX86State *env, uint32_t index, uint64_t value)
     case MSR_PAT:
         return !cpu_x86_pat_valid(value);
     case MSR_EFER:
-        // An AMD processor has bits of its own in it.
+        // Long mode is chosen while there is no paging. An AMD processor has
+        // bits of its own in it.
+        if ((shown_cr0(env) & CR0_PG_MASK) && ((value ^ env->efer) & MSR_EFER_LME)) {
+            return true;
+        }
         return IS_INTEL_CPU(env) && (value & ~cpu_x86_efer_bits(env));
     case MSR_IA32_FEATURE_CONTROL:
         return (env->features[FEAT_1_ECX] & CPUID_EXT_VMX) &&

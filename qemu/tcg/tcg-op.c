@@ -2784,8 +2784,13 @@ void tcg_gen_lookup_and_goto_ptr(TCGContext *tcg_ctx)
 #endif
 }
 
-static inline MemOp tcg_canonicalize_memop(MemOp op, bool is64, bool st)
+static inline MemOp tcg_canonicalize_memop(TCGContext *s, MemOp op, bool is64,
+                                           bool st)
 {
+    if (!(op & MO_AMASK)) {
+        op |= s->data_alignment;
+    }
+
     /* Trigger the asserts within as early as possible.  */
     (void)get_alignment_bits(op);
 
@@ -2906,7 +2911,7 @@ void tcg_gen_qemu_ld_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg id
     MemOp orig_memop;
 
     tcg_gen_req_mo(tcg_ctx, TCG_MO_LD_LD | TCG_MO_ST_LD);
-    memop = tcg_canonicalize_memop(memop, 0, 0);
+    memop = tcg_canonicalize_memop(tcg_ctx, memop, 0, 0);
 
     orig_memop = memop;
     if (!TCG_TARGET_HAS_MEMORY_BSWAP && (memop & MO_BSWAP)) {
@@ -2943,7 +2948,7 @@ void tcg_gen_qemu_st_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg id
     TCGv_i32 swap = NULL;
 
     tcg_gen_req_mo(tcg_ctx, TCG_MO_LD_ST | TCG_MO_ST_ST);
-    memop = tcg_canonicalize_memop(memop, 0, 1);
+    memop = tcg_canonicalize_memop(tcg_ctx, memop, 0, 1);
 
 #if !TCG_TARGET_HAS_MEMORY_BSWAP
     if (memop & MO_BSWAP) {
@@ -2991,7 +2996,7 @@ void tcg_gen_qemu_ld_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
 #endif
 
     tcg_gen_req_mo(tcg_ctx, TCG_MO_LD_LD | TCG_MO_ST_LD);
-    memop = tcg_canonicalize_memop(memop, 1, 0);
+    memop = tcg_canonicalize_memop(tcg_ctx, memop, 1, 0);
 
     orig_memop = memop;
 #if !TCG_TARGET_HAS_MEMORY_BSWAP
@@ -3043,7 +3048,7 @@ void tcg_gen_qemu_st_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
 #endif
 
     tcg_gen_req_mo(tcg_ctx, TCG_MO_LD_ST | TCG_MO_ST_ST);
-    memop = tcg_canonicalize_memop(memop, 1, 1);
+    memop = tcg_canonicalize_memop(tcg_ctx, memop, 1, 1);
 
 #if !TCG_TARGET_HAS_MEMORY_BSWAP
     if (memop & MO_BSWAP) {
@@ -3152,7 +3157,7 @@ static void * const table_cmpxchg[16] = {
 void tcg_gen_atomic_cmpxchg_i32(TCGContext *tcg_ctx, TCGv_i32 retv, TCGv addr, TCGv_i32 cmpv,
                                 TCGv_i32 newv, TCGArg idx, MemOp memop)
 {
-    memop = tcg_canonicalize_memop(memop, 0, 0);
+    memop = tcg_canonicalize_memop(tcg_ctx, memop, 0, 0);
 
     if (!(tcg_ctx->tb_cflags & CF_PARALLEL)) {
         TCGv_i32 t1 = tcg_temp_new_i32(tcg_ctx);
@@ -3160,7 +3165,7 @@ void tcg_gen_atomic_cmpxchg_i32(TCGContext *tcg_ctx, TCGv_i32 retv, TCGv addr, T
 
         tcg_gen_ext_i32(tcg_ctx, t2, cmpv, memop & MO_SIZE);
 
-        tcg_gen_qemu_ld_i32(tcg_ctx, t1, addr, idx, memop & ~MO_SIGN);
+        tcg_gen_qemu_ld_i32(tcg_ctx, t1, addr, idx, (memop & ~MO_SIGN) | MO_RMW);
         tcg_gen_movcond_i32(tcg_ctx, TCG_COND_EQ, t2, t1, t2, newv, t1);
         tcg_gen_qemu_st_i32(tcg_ctx, t2, addr, idx, memop);
         tcg_temp_free_i32(tcg_ctx, t2);
@@ -3192,7 +3197,7 @@ void tcg_gen_atomic_cmpxchg_i32(TCGContext *tcg_ctx, TCGv_i32 retv, TCGv addr, T
 void tcg_gen_atomic_cmpxchg_i64(TCGContext *tcg_ctx, TCGv_i64 retv, TCGv addr, TCGv_i64 cmpv,
                                 TCGv_i64 newv, TCGArg idx, MemOp memop)
 {
-    memop = tcg_canonicalize_memop(memop, 1, 0);
+    memop = tcg_canonicalize_memop(tcg_ctx, memop, 1, 0);
 
     if (!(tcg_ctx->tb_cflags & CF_PARALLEL)) {
         TCGv_i64 t1 = tcg_temp_new_i64(tcg_ctx);
@@ -3200,7 +3205,7 @@ void tcg_gen_atomic_cmpxchg_i64(TCGContext *tcg_ctx, TCGv_i64 retv, TCGv addr, T
 
         tcg_gen_ext_i64(tcg_ctx, t2, cmpv, memop & MO_SIZE);
 
-        tcg_gen_qemu_ld_i64(tcg_ctx, t1, addr, idx, memop & ~MO_SIGN);
+        tcg_gen_qemu_ld_i64(tcg_ctx, t1, addr, idx, (memop & ~MO_SIGN) | MO_RMW);
         tcg_gen_movcond_i64(tcg_ctx, TCG_COND_EQ, t2, t1, t2, newv, t1);
         tcg_gen_qemu_st_i64(tcg_ctx, t2, addr, idx, memop);
         tcg_temp_free_i64(tcg_ctx, t2);
@@ -3256,9 +3261,9 @@ static void do_nonatomic_op_i32(TCGContext *tcg_ctx, TCGv_i32 ret, TCGv addr, TC
     TCGv_i32 t1 = tcg_temp_new_i32(tcg_ctx);
     TCGv_i32 t2 = tcg_temp_new_i32(tcg_ctx);
 
-    memop = tcg_canonicalize_memop(memop, 0, 0);
+    memop = tcg_canonicalize_memop(tcg_ctx, memop, 0, 0);
 
-    tcg_gen_qemu_ld_i32(tcg_ctx, t1, addr, idx, memop);
+    tcg_gen_qemu_ld_i32(tcg_ctx, t1, addr, idx, memop | MO_RMW);
     tcg_gen_ext_i32(tcg_ctx, t2, val, memop);
     gen(tcg_ctx, t2, t1, t2);
     tcg_gen_qemu_st_i32(tcg_ctx, t2, addr, idx, memop);
@@ -3273,7 +3278,7 @@ static void do_atomic_op_i32(TCGContext *tcg_ctx, TCGv_i32 ret, TCGv addr, TCGv_
 {
     gen_atomic_op_i32 gen;
 
-    memop = tcg_canonicalize_memop(memop, 0, 0);
+    memop = tcg_canonicalize_memop(tcg_ctx, memop, 0, 0);
 
     gen = table[memop & (MO_SIZE | MO_BSWAP)];
     tcg_debug_assert(gen != NULL);
@@ -3296,9 +3301,9 @@ static void do_nonatomic_op_i64(TCGContext *tcg_ctx, TCGv_i64 ret, TCGv addr, TC
     TCGv_i64 t1 = tcg_temp_new_i64(tcg_ctx);
     TCGv_i64 t2 = tcg_temp_new_i64(tcg_ctx);
 
-    memop = tcg_canonicalize_memop(memop, 1, 0);
+    memop = tcg_canonicalize_memop(tcg_ctx, memop, 1, 0);
 
-    tcg_gen_qemu_ld_i64(tcg_ctx, t1, addr, idx, memop);
+    tcg_gen_qemu_ld_i64(tcg_ctx, t1, addr, idx, memop | MO_RMW);
     tcg_gen_ext_i64(tcg_ctx, t2, val, memop);
     gen(tcg_ctx, t2, t1, t2);
     tcg_gen_qemu_st_i64(tcg_ctx, t2, addr, idx, memop);
@@ -3311,7 +3316,7 @@ static void do_nonatomic_op_i64(TCGContext *tcg_ctx, TCGv_i64 ret, TCGv addr, TC
 static void do_atomic_op_i64(TCGContext *tcg_ctx, TCGv_i64 ret, TCGv addr, TCGv_i64 val,
                              TCGArg idx, MemOp memop, void * const table[])
 {
-    memop = tcg_canonicalize_memop(memop, 1, 0);
+    memop = tcg_canonicalize_memop(tcg_ctx, memop, 1, 0);
 
     if ((memop & MO_SIZE) == MO_64) {
 #ifdef CONFIG_ATOMIC64

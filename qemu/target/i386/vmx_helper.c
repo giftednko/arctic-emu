@@ -1770,7 +1770,7 @@ void vmx_check_fixed_bits(CPUX86State *env, int reg, target_ulong value, uintptr
         fits = (value & required) == required && !((value & CR0_PG_MASK) && !(value & CR0_PE_MASK)) &&
                !((value & CR0_PG_MASK) && (env->efer & MSR_EFER_LME) && !(env->cr[4] & CR4_PAE_MASK));
     } else if (reg == 4) {
-        fits = (value & CR4_REQUIRED) == CR4_REQUIRED && !(value & ~vmx_possible_cr4(env));
+        fits = (value & CR4_REQUIRED) == CR4_REQUIRED && !(value & ~x86_possible_cr4(env));
     }
     if (!fits) {
         raise_exception_err_ra(env, EXCP0D_GPF, 0, retaddr);
@@ -2297,7 +2297,7 @@ void helper_vmxon(CPUX86State *env, target_ulong address)
     /* The firmware has to have allowed it, and locked that; and the processor
        has to be in the mode VMX operation is for, with every address line. */
     if ((env->hflags & HF_CPL_MASK) != 0 || (env->msr_ia32_feature_control & 5) != 5 ||
-        (vmx_shown_cr0(env) & CR0_REQUIRED) != CR0_REQUIRED || (env->cr[4] & ~vmx_possible_cr4(env)) || env->a20_mask != -1) {
+        (vmx_shown_cr0(env) & CR0_REQUIRED) != CR0_REQUIRED || (env->cr[4] & ~x86_possible_cr4(env)) || env->a20_mask != -1) {
         raise_exception_err_ra(env, EXCP0D_GPF, 0, retaddr);
     }
 

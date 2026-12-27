@@ -149,6 +149,8 @@ enum {
 
 enum {
     float_flag_invalid   =  1,
+    /* Sogen: an operand was denormal, and was used as what it is */
+    float_flag_denormal_operand = 2,
     float_flag_divbyzero =  4,
     float_flag_overflow  =  8,
     float_flag_underflow = 16,
@@ -174,7 +176,14 @@ typedef struct float_status {
     flag flush_to_zero;
     /* should denormalised inputs go to zero and set the input_denormal flag? */
     flag flush_inputs_to_zero;
-    flag default_nan_mode;
+    flag default_nan_mode : 1;
+    /* Sogen: is there a trap for overflow, and one for underflow? A trapped
+     * result is not used. It is inexact when it is so with an exponent
+     * without limits, any tiny one is an underflow, an exact one too, and
+     * none is flushed to zero. (Bits of one byte: the states of a processor
+     * that are kept in files have this structure in them.) */
+    flag overflow_trapped : 1;
+    flag underflow_trapped : 1;
     /* not always used -- see snan_bit_is_one() in softfloat-specialize.h */
     flag snan_bit_is_one;
 } float_status;

@@ -52,6 +52,11 @@
 #define FPUS_SE (1 << 7)
 #define FPUS_B  (1 << 15)
 
+/* Sogen: the bits MXCSR has; its masks are its exception bits this much
+   higher. */
+#define MXCSR_BITS          0xffffu
+#define SSE_MASKS_SHIFT     7
+
 #define FPUC_EM 0x3f
 
 #define floatx80_lg2 make_floatx80(0x3ffd, 0x9a209a84fbcff799LL)
@@ -98,6 +103,15 @@ static inline floatx80 helper_fldt(CPUX86State *env, target_ulong ptr,
     temp.l.lower = cpu_ldq_data_ra(env, ptr, retaddr);
     temp.l.upper = cpu_lduw_data_ra(env, ptr + 8, retaddr);
     return temp.d;
+}
+
+/* The bytes of an 80-bit number in memory. */
+#define EXTENDED_SIZE 10
+
+/* Sogen: the bytes of what FSTENV stores, and FSAVE before the registers. */
+static inline int environment_size(int data32)
+{
+    return 14 << data32;
 }
 
 static inline void helper_fstt(CPUX86State *env, floatx80 f, target_ulong ptr,
@@ -150,16 +164,19 @@ static void fpu_set_exception(CPUX86State *env, int mask)
    They are moved when the guest looks: FNSTSW, FNSTENV, FSAVE, FXSAVE, XSAVE
    and the next waiting x87 instruction for the status word; STMXCSR, the
    same saves, and every SSE instruction while an exception is unmasked for
-   MXCSR. The exception bits have the same places in both registers. The
-   denormal operand exception is not among them: softfloat does not report
-   it. */
+   MXCSR. The exception bits have the same places in both registers. A result
+   that was flushed to zero is an underflow, and inexact. The x87 does not
+   have the denormal operand exception: the routines for its numbers do not
+   report it. */
 static uint32_t x86_exception_bits(int flags)
 {
     return ((flags & float_flag_invalid) ? FPUS_IE : 0) |
+           ((flags & float_flag_denormal_operand) ? FPUS_DE : 0) |
            ((flags & float_flag_divbyzero) ? FPUS_ZE : 0) |
            ((flags & float_flag_overflow) ? FPUS_OE : 0) |
            ((flags & float_flag_underflow) ? FPUS_UE : 0) |
-           ((flags & float_flag_inexact) ? FPUS_PE : 0);
+           ((flags & float_flag_inexact) ? FPUS_PE : 0) |
+           ((flags & float_flag_output_denormal) ? FPUS_UE | FPUS_PE : 0);
 }
 
 void x86_update_fpus(CPUX86State *env)
@@ -193,23 +210,41 @@ void helper_update_mxcsr(CPUX86State *env)
     x86_update_mxcsr(env);
 }
 
-/* Runs after an SSE instruction while an exception is unmasked. The
-   instruction has stored its result by then, which a processor does not do
-   when it raises the exception. */
-void helper_sse_check_exceptions(CPUX86State *env)
+/* An SSE instruction has calculated, and its result is still to be stored: it
+   is not when an exception is raised that is unmasked. Those of the operands
+   are found before anything is calculated, so when one of them is raised none
+   of the others is told. */
+static void sse_raise_unmasked(CPUX86State *env, uint32_t unmasked,
+                               uintptr_t retaddr)
 {
-    const int flags = get_float_exception_flags(&env->sse_status);
+    const uint32_t of_operands = FPUS_IE | FPUS_DE | FPUS_ZE;
     uint32_t raised;
 
-    if (!flags) {
-        return;
+    raised = x86_exception_bits(get_float_exception_flags(&env->sse_status));
+    if (raised & unmasked & of_operands) {
+        raised &= of_operands;
     }
-
-    raised = x86_exception_bits(flags);
-    set_float_exception_flags(0, &env->sse_status);
     env->mxcsr |= raised;
-    if (raised & ~(env->mxcsr >> 7) & 0x3f) {
-        raise_exception_ra(env, EXCP13_XM, GETPC());
+
+    /* The host calculates only while this flag is set, which is as good as
+       told already when it is in MXCSR and masked. */
+    set_float_exception_flags((env->mxcsr & ~unmasked & FPUS_PE)
+                                  ? float_flag_inexact : 0,
+                              &env->sse_status);
+
+    if (raised & unmasked) {
+        raise_exception_ra(env, (env->cr[4] & CR4_OSXMMEXCPT_MASK)
+                                    ? EXCP13_XM : EXCP06_ILLOP,
+                           retaddr);
+    }
+}
+
+static inline void sse_raise_exceptions(CPUX86State *env, uintptr_t retaddr)
+{
+    const uint32_t unmasked = ~(env->mxcsr >> SSE_MASKS_SHIFT) & 0x3f;
+
+    if (unlikely(unmasked)) {
+        sse_raise_unmasked(env, unmasked, retaddr);
     }
 }
 
@@ -402,6 +437,7 @@ void helper_fldt_ST0(CPUX86State *env, target_ulong ptr)
 {
     int new_fpstt;
 
+    x86_check_alignment(env, ptr, 8, GETPC());
     new_fpstt = (env->fpstt - 1) & 7;
     env->fpregs[new_fpstt].d = helper_fldt(env, ptr, GETPC());
     env->fpstt = new_fpstt;
@@ -410,6 +446,8 @@ void helper_fldt_ST0(CPUX86State *env, target_ulong ptr)
 
 void helper_fstt_ST0(CPUX86State *env, target_ulong ptr)
 {
+    x86_check_alignment(env, ptr, 8, GETPC());
+    x86_probe_store(env, ptr, EXTENDED_SIZE, GETPC());
     helper_fstt(env, ST0, ptr, GETPC());
 }
 
@@ -750,6 +788,7 @@ void helper_fbld_ST0(CPUX86State *env, target_ulong ptr)
     unsigned int v;
     int i;
 
+    x86_check_alignment(env, ptr, 8, GETPC());
     val = 0;
     for (i = 8; i >= 0; i--) {
         v = cpu_ldub_data_ra(env, ptr + i, GETPC());
@@ -769,6 +808,8 @@ void helper_fbst_ST0(CPUX86State *env, target_ulong ptr)
     target_ulong mem_ref, mem_end;
     int64_t val;
 
+    x86_check_alignment(env, ptr, 8, GETPC());
+    x86_probe_store(env, ptr, EXTENDED_SIZE, GETPC());
     val = floatx80_to_int64(ST0, &env->fp_status);
     mem_ref = ptr;
     mem_end = mem_ref + 9;
@@ -1166,6 +1207,8 @@ static void do_fstenv(CPUX86State *env, target_ulong ptr, int data32,
 
 void helper_fstenv(CPUX86State *env, target_ulong ptr, int data32)
 {
+    x86_check_alignment(env, ptr, 2 << data32, GETPC());
+    x86_probe_store(env, ptr, environment_size(data32), GETPC());
     do_fstenv(env, ptr, data32, GETPC());
 }
 
@@ -1207,6 +1250,8 @@ static void do_fldenv(CPUX86State *env, target_ulong ptr, int data32,
 
 void helper_fldenv(CPUX86State *env, target_ulong ptr, int data32)
 {
+    x86_check_alignment(env, ptr, 2 << data32, GETPC());
+    x86_probe_load(env, ptr, environment_size(data32), GETPC());
     do_fldenv(env, ptr, data32, GETPC());
 }
 
@@ -1215,13 +1260,16 @@ void helper_fsave(CPUX86State *env, target_ulong ptr, int data32)
     floatx80 tmp;
     int i;
 
+    x86_check_alignment(env, ptr, 2 << data32, GETPC());
+    x86_probe_store(env, ptr, environment_size(data32) + 8 * EXTENDED_SIZE,
+                    GETPC());
     do_fstenv(env, ptr, data32, GETPC());
 
-    ptr += (14 << data32);
+    ptr += environment_size(data32);
     for (i = 0; i < 8; i++) {
         tmp = ST(i);
         helper_fstt(env, tmp, ptr, GETPC());
-        ptr += 10;
+        ptr += EXTENDED_SIZE;
     }
 
     do_fninit(env);
@@ -1232,13 +1280,16 @@ void helper_frstor(CPUX86State *env, target_ulong ptr, int data32)
     floatx80 tmp;
     int i;
 
+    x86_check_alignment(env, ptr, 2 << data32, GETPC());
+    x86_probe_load(env, ptr, environment_size(data32) + 8 * EXTENDED_SIZE,
+                   GETPC());
     do_fldenv(env, ptr, data32, GETPC());
-    ptr += (14 << data32);
+    ptr += environment_size(data32);
 
     for (i = 0; i < 8; i++) {
         tmp = helper_fldt(env, ptr, GETPC());
         ST(i) = tmp;
-        ptr += 10;
+        ptr += EXTENDED_SIZE;
     }
 }
 
@@ -1281,7 +1332,7 @@ static void do_xsave_mxcsr(CPUX86State *env, target_ulong ptr, uintptr_t ra)
 {
     x86_update_mxcsr(env);
     cpu_stl_data_ra(env, ptr + XO(legacy.mxcsr), env->mxcsr, ra);
-    cpu_stl_data_ra(env, ptr + XO(legacy.mxcsr_mask), 0x0000ffff, ra);
+    cpu_stl_data_ra(env, ptr + XO(legacy.mxcsr_mask), MXCSR_BITS, ra);
 }
 
 static void do_xsave_sse(CPUX86State *env, target_ulong ptr, uintptr_t ra)
@@ -1327,15 +1378,23 @@ static void do_xsave_pkru(CPUX86State *env, target_ulong ptr, uintptr_t ra)
     cpu_stq_data_ra(env, ptr, env->pkru, ra);
 }
 
+/* The operand must be 16 byte aligned. Sogen: where a program has alignment
+   checked, one that is not even aligned to 4 is found by that. */
+static void check_fxsave_operand(CPUX86State *env, target_ulong ptr,
+                                 uintptr_t ra)
+{
+    x86_check_alignment(env, ptr, 4, ra);
+    if (ptr & 0xf) {
+        raise_exception_ra(env, EXCP0D_GPF, ra);
+    }
+}
+
 void helper_fxsave(CPUX86State *env, target_ulong ptr)
 {
     uintptr_t ra = GETPC();
 
-    /* The operand must be 16 byte aligned */
-    if (ptr & 0xf) {
-        raise_exception_ra(env, EXCP0D_GPF, ra);
-    }
-
+    check_fxsave_operand(env, ptr, ra);
+    x86_probe_store(env, ptr, sizeof(X86LegacyXSaveArea), ra);
     do_xsave_fpu(env, ptr, ra);
 
     if (env->cr[4] & CR4_OSFXSR_MASK) {
@@ -1390,6 +1449,15 @@ static target_ulong component_offset(uint64_t layout, int component,
     return layout ? x86_xsave_compacted_offset(layout, component) : standard;
 }
 
+/* Sogen: how far these components reach in the area. */
+static size_t components_size(uint64_t layout, uint64_t components)
+{
+    const uint64_t all = components | XSTATE_FP_MASK;
+
+    return layout ? x86_xsave_compacted_offset(layout, 64 - clz64(all))
+                  : x86_xsave_area_size(all);
+}
+
 static void do_xsave_extended(CPUX86State *env, target_ulong ptr,
                               uint64_t components, uint64_t layout,
                               uintptr_t ra)
@@ -1415,6 +1483,7 @@ static void do_xsave(CPUX86State *env, target_ulong ptr, uint64_t rfbm,
     /* Never save anything not enabled by XCR0.  */
     rfbm &= env->xcr0;
     opt &= rfbm;
+    x86_probe_store(env, ptr, components_size(0, opt), ra);
 
     if (opt & XSTATE_FP_MASK) {
         do_xsave_fpu(env, ptr, ra);
@@ -1429,7 +1498,7 @@ static void do_xsave(CPUX86State *env, target_ulong ptr, uint64_t rfbm,
     do_xsave_extended(env, ptr, opt, 0, ra);
 
     /* Update the XSTATE_BV field.  */
-    old_bv = cpu_ldq_data_ra(env, ptr + XO(header.xstate_bv), ra);
+    old_bv = x86_ldq_rmw(env, ptr + XO(header.xstate_bv), ra);
     new_bv = (old_bv & ~rfbm) | (inuse & rfbm);
     cpu_stq_data_ra(env, ptr + XO(header.xstate_bv), new_bv, ra);
 }
@@ -1449,11 +1518,14 @@ void helper_xsaveopt(CPUX86State *env, target_ulong ptr, uint64_t rfbm)
 static void do_xsave_compacted(CPUX86State *env, target_ulong ptr,
                                uint64_t rfbm, uintptr_t ra)
 {
-    uint64_t saved;
+    uint64_t saved, layout;
 
     check_xsave_operand(env, ptr, ra);
     rfbm &= env->xcr0 | env->xss;
     saved = rfbm & get_xinuse(env);
+    layout = rfbm | XSTATE_FP_MASK;
+    x86_probe_store(env, ptr, components_size(layout, saved), ra);
+
     if (saved & XSTATE_FP_MASK) {
         do_xsave_fpu(env, ptr, ra);
     }
@@ -1461,7 +1533,7 @@ static void do_xsave_compacted(CPUX86State *env, target_ulong ptr,
         do_xsave_mxcsr(env, ptr, ra);
         do_xsave_sse(env, ptr, ra);
     }
-    do_xsave_extended(env, ptr, saved, rfbm | XSTATE_FP_MASK, ra);
+    do_xsave_extended(env, ptr, saved, layout, ra);
     cpu_stq_data_ra(env, ptr + XO(header.xstate_bv), saved, ra);
     cpu_stq_data_ra(env, ptr + XO(header.xcomp_bv), rfbm | XCOMP_BV_COMPACTED, ra);
 }
@@ -1501,9 +1573,18 @@ static void do_xrstor_fpu(CPUX86State *env, target_ulong ptr, uintptr_t ra)
     }
 }
 
-static void do_xrstor_mxcsr(CPUX86State *env, target_ulong ptr, uintptr_t ra)
+/* Sogen: MXCSR does not take the bits it does not have. */
+static uint32_t check_mxcsr(CPUX86State *env, uint32_t mxcsr, uintptr_t ra)
 {
-    cpu_set_mxcsr(env, cpu_ldl_data_ra(env, ptr + XO(legacy.mxcsr), ra));
+    if (mxcsr & ~MXCSR_BITS) {
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, ra);
+    }
+    return mxcsr;
+}
+
+static uint32_t saved_mxcsr(CPUX86State *env, target_ulong ptr, uintptr_t ra)
+{
+    return check_mxcsr(env, cpu_ldl_data_ra(env, ptr + XO(legacy.mxcsr), ra), ra);
 }
 
 static void do_xrstor_sse(CPUX86State *env, target_ulong ptr, uintptr_t ra)
@@ -1553,16 +1634,18 @@ static void do_xrstor_pkru(CPUX86State *env, target_ulong ptr, uintptr_t ra)
 void helper_fxrstor(CPUX86State *env, target_ulong ptr)
 {
     uintptr_t ra = GETPC();
+    uint32_t mxcsr = env->mxcsr;
 
-    /* The operand must be 16 byte aligned */
-    if (ptr & 0xf) {
-        raise_exception_ra(env, EXCP0D_GPF, ra);
+    check_fxsave_operand(env, ptr, ra);
+    x86_probe_load(env, ptr, sizeof(X86LegacyXSaveArea), ra);
+    if (env->cr[4] & CR4_OSFXSR_MASK) {
+        mxcsr = saved_mxcsr(env, ptr, ra);
     }
 
     do_xrstor_fpu(env, ptr, ra);
 
     if (env->cr[4] & CR4_OSFXSR_MASK) {
-        do_xrstor_mxcsr(env, ptr, ra);
+        cpu_set_mxcsr(env, mxcsr);
         /* Fast FXRSTOR leaves out the XMM registers */
         if (!(env->efer & MSR_EFER_FFXSR)
             || (env->hflags & HF_CPL_MASK)
@@ -1597,9 +1680,11 @@ static void do_xrstor(CPUX86State *env, target_ulong ptr, uint64_t rfbm,
 {
     uint64_t enabled = env->xcr0 | (supervisor ? env->xss : 0);
     uint64_t xstate_bv, xcomp_bv, layout = 0;
+    uint32_t mxcsr = 0x1f80;
 
     check_xsave_operand(env, ptr, ra);
     rfbm &= enabled;
+    x86_probe_load(env, ptr, components_size(0, 0), ra);
 
     xstate_bv = cpu_ldq_data_ra(env, ptr + XO(header.xstate_bv), ra);
     xcomp_bv = cpu_ldq_data_ra(env, ptr + XO(header.xcomp_bv), ra);
@@ -1616,6 +1701,13 @@ static void do_xrstor(CPUX86State *env, target_ulong ptr, uint64_t rfbm,
         raise_exception_err_ra(env, EXCP0D_GPF, 0, ra);
     }
 
+    /* Note that the standard form of XRSTOR loads MXCSR from memory
+       whether or not the XSTATE_BV bit is set.  */
+    if ((rfbm & XSTATE_SSE_MASK) &&
+        (!layout || (xstate_bv & XSTATE_SSE_MASK))) {
+        mxcsr = saved_mxcsr(env, ptr, ra);
+    }
+
     if (rfbm & XSTATE_FP_MASK) {
         if (xstate_bv & XSTATE_FP_MASK) {
             do_xrstor_fpu(env, ptr, ra);
@@ -1625,13 +1717,7 @@ static void do_xrstor(CPUX86State *env, target_ulong ptr, uint64_t rfbm,
         }
     }
     if (rfbm & XSTATE_SSE_MASK) {
-        /* Note that the standard form of XRSTOR loads MXCSR from memory
-           whether or not the XSTATE_BV bit is set.  */
-        if (layout && !(xstate_bv & XSTATE_SSE_MASK)) {
-            cpu_set_mxcsr(env, 0x1f80);
-        } else {
-            do_xrstor_mxcsr(env, ptr, ra);
-        }
+        cpu_set_mxcsr(env, mxcsr);
         if (xstate_bv & XSTATE_SSE_MASK) {
             do_xrstor_sse(env, ptr, ra);
         } else {
@@ -1750,20 +1836,17 @@ void helper_xsetbv(CPUX86State *env, uint32_t ecx, uint64_t mask)
 #define SSE_RC_CHOP         0x6000
 #define SSE_FZ              0x8000
 
-void update_mxcsr_status(CPUX86State *env)
+/* Sogen: how SSE calculates, which is what MXCSR says. */
+void x86_apply_mxcsr(CPUX86State *env)
 {
     uint32_t mxcsr = env->mxcsr;
     int rnd_type;
 
-    /* Sogen: MXCSR was loaded. Its exception bits are the loaded ones, and
-       the translator checks for exceptions after every SSE instruction
-       while one of them is unmasked. */
-    set_float_exception_flags(0, &env->sse_status);
-    if ((mxcsr & 0x1f80) != 0x1f80) {
-        env->hflags |= HF_SSE_EXC_MASK;
-    } else {
-        env->hflags &= ~HF_SSE_EXC_MASK;
-    }
+    set_float_traps(((mxcsr & (FPUS_OE << SSE_MASKS_SHIFT))
+                         ? 0 : float_flag_overflow) |
+                        ((mxcsr & (FPUS_UE << SSE_MASKS_SHIFT))
+                             ? 0 : float_flag_underflow),
+                    &env->sse_status);
 
     /* set rounding mode */
     switch (mxcsr & SSE_RC_MASK) {
@@ -1791,9 +1874,16 @@ void update_mxcsr_status(CPUX86State *env)
     set_flush_to_zero((mxcsr & SSE_FZ) ? 1 : 0, &env->sse_status);
 }
 
+/* Sogen: MXCSR was loaded, and its exception bits are the loaded ones. */
+void update_mxcsr_status(CPUX86State *env)
+{
+    set_float_exception_flags(0, &env->sse_status);
+    x86_apply_mxcsr(env);
+}
+
 void helper_ldmxcsr(CPUX86State *env, uint32_t val)
 {
-    cpu_set_mxcsr(env, val);
+    cpu_set_mxcsr(env, check_mxcsr(env, val, GETPC()));
 }
 
 void helper_enter_mmx(CPUX86State *env)

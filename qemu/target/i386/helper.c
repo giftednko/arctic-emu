@@ -403,6 +403,7 @@ void x86_cpu_exec_enter(CPUState *cs)
     CPUX86State *env = &cpu->env;
 
     x86_end_idle(env);
+    env->external_event = false;
     CC_SRC = env->eflags & (CC_O | CC_S | CC_Z | CC_A | CC_P | CC_C);
     env->df = 1 - (2 * ((env->eflags >> 10) & 1));
     CC_OP = CC_OP_EFLAGS;

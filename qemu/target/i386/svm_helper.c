@@ -446,22 +446,6 @@ void helper_svm_check_io(CPUX86State *env, uint32_t port, uint32_t param,
 
 /* --- Control and debug registers ------------------------------------------ */
 
-/* The bits of CR4 the processor has a feature for. */
-static uint64_t svm_cr4_bits(CPUX86State *env)
-{
-    uint64_t bits = CR4_TSD_MASK | CR4_DE_MASK | CR4_PSE_MASK | CR4_PAE_MASK | CR4_MCE_MASK | CR4_PGE_MASK |
-                    CR4_PCE_MASK | CR4_OSFXSR_MASK | CR4_OSXMMEXCPT_MASK;
-
-    bits |= (env->features[FEAT_1_EDX] & CPUID_VME) ? CR4_VME_MASK | CR4_PVI_MASK : 0;
-    bits |= (env->features[FEAT_1_ECX] & CPUID_EXT_XSAVE) ? CR4_OSXSAVE_MASK : 0;
-    bits |= (env->features[FEAT_7_0_EBX] & CPUID_7_0_EBX_FSGSBASE) ? CR4_FSGSBASE_MASK : 0;
-    bits |= (env->features[FEAT_7_0_EBX] & CPUID_7_0_EBX_SMEP) ? CR4_SMEP_MASK : 0;
-    bits |= (env->features[FEAT_7_0_EBX] & CPUID_7_0_EBX_SMAP) ? CR4_SMAP_MASK : 0;
-    bits |= (env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_PKU) ? CR4_PKE_MASK : 0;
-    bits |= (env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_LA57) ? CR4_LA57_MASK : 0;
-    return bits;
-}
-
 /* The bits of EFER that must be zero. Bits 1 to 7 read as zero whatever is
    written (3.1.7). */
 static uint64_t svm_efer_reserved(CPUX86State *env)
@@ -482,39 +466,12 @@ void svm_check_efer_write(CPUX86State *env, uint64_t value, uintptr_t retaddr)
     }
 }
 
-static bool svm_cr_write_faults(CPUX86State *env, int reg, uint64_t value)
-{
-    bool long_mode = env->hflags & HF_LMA_MASK;
-
-    switch (reg) {
-    case 0:
-        if ((value >> 32) || ((value & CR0_PG_MASK) && !(value & CR0_PE_MASK)) ||
-            ((value & CR0_NW_MASK) && !(value & CR0_CD_MASK))) {
-            return true;
-        }
-        if (!(value & CR0_PG_MASK)) {
-            return (env->hflags & HF_CS64_MASK) != 0;
-        }
-        return !(env->cr[0] & CR0_PG_MASK) && (env->efer & MSR_EFER_LME) &&
-               (!(env->cr[4] & CR4_PAE_MASK) || (env->segs[R_CS].flags & DESC_L_MASK));
-    case 3:
-        return long_mode && !svm_address_fits(env, value);
-    case 4:
-        return (value & ~svm_cr4_bits(env)) || (long_mode && !(value & CR4_PAE_MASK)) ||
-               (long_mode && ((value ^ env->cr[4]) & CR4_LA57_MASK));
-    case 8:
-        return (value & ~0xfULL) != 0;
-    default:
-        return false;
-    }
-}
-
 /* A write of a control register: what no processor of this make takes is a
    general protection fault first, and then the host is asked (15.9). LMSW
    counts as a write the selective intercept is for, whatever it writes. */
 void svm_check_cr_write(CPUX86State *env, int reg, target_ulong value, uintptr_t retaddr)
 {
-    if (cpu_has_svm(env) && svm_cr_write_faults(env, reg, value)) {
+    if (cpu_has_svm(env) && x86_cr_write_faults(env, reg, value)) {
         raise_exception_err_ra(env, EXCP0D_GPF, 0, retaddr);
     }
     if (!svm_in_guest(env)) {
@@ -1292,7 +1249,7 @@ static bool svm_guest_state_fits(CPUX86State *env, bool nested)
     bool code64 = long_mode && (code & (DESC_L_MASK >> 12));
 
     if (!(efer & MSR_EFER_SVME) || (efer & svm_efer_reserved(env)) || (cr0 >> 32) ||
-        ((cr0 & CR0_NW_MASK) && !(cr0 & CR0_CD_MASK)) || (cr4 & ~svm_cr4_bits(env)) ||
+        ((cr0 & CR0_NW_MASK) && !(cr0 & CR0_CD_MASK)) || (cr4 & ~x86_possible_cr4(env)) ||
         (x86_ldq_phys(cs, vmcb + VMCB(save.dr6)) >> 32) || (x86_ldq_phys(cs, vmcb + VMCB(save.dr7)) >> 32)) {
         return false;
     }

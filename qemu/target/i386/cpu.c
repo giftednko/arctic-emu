@@ -1252,7 +1252,7 @@ static const ExtSaveArea x86_ext_save_areas[] = {
             .size = sizeof(XSavePKRU) },
 };
 
-static uint32_t xsave_area_size(uint64_t mask)
+uint32_t x86_xsave_area_size(uint64_t mask)
 {
     int i;
     uint64_t ret = 0;
@@ -4363,7 +4363,7 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count,
         }
 
         if (count == 0) {
-            *ecx = xsave_area_size(x86_cpu_xsave_components(cpu));
+            *ecx = x86_xsave_area_size(x86_cpu_xsave_components(cpu));
             *eax = env->features[FEAT_XSAVE_COMP_LO];
             *edx = env->features[FEAT_XSAVE_COMP_HI];
             /*
@@ -4372,7 +4372,7 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count,
              * even through guest update xcr0, this will crash some legacy guest
              * (e.g., CentOS 6), So set ebx == ecx to workaroud it.
              */
-            *ebx = xsave_area_size(env->xcr0);
+            *ebx = x86_xsave_area_size(env->xcr0);
         } else if (count == 1) {
             *eax = env->features[FEAT_XSAVE];
             // Sogen: what XSAVES needs for the components that are on.
@@ -4662,7 +4662,7 @@ static void x86_cpu_reset(CPUState *dev)
     }
     cpu_set_fpuc(env, 0x37f);
 
-    env->mxcsr = 0x1f80;
+    cpu_set_mxcsr(env, 0x1f80);
     /* All units are in INIT state.  */
     env->xstate_bv = 0;
 
@@ -4694,7 +4694,7 @@ static void x86_cpu_reset(CPUState *dev)
     }
 
     if (env->features[FEAT_1_ECX] & CPUID_EXT_XSAVE) {
-        cr4 |= CR4_OSFXSR_MASK | CR4_OSXSAVE_MASK;
+        cr4 |= CR4_OSFXSR_MASK | CR4_OSXMMEXCPT_MASK | CR4_OSXSAVE_MASK;
     }
     if (env->features[FEAT_7_0_EBX] & CPUID_7_0_EBX_FSGSBASE) {
         cr4 |= CR4_FSGSBASE_MASK;
@@ -5235,6 +5235,7 @@ static void x86_cpu_common_class_init(struct uc_struct *uc, CPUClass *oc, void *
     cc->cpu_exec_exit = x86_cpu_exec_exit;
     cc->tcg_initialize = tcg_x86_init;
     cc->tlb_fill_cpu = x86_cpu_tlb_fill;
+    cc->do_unaligned_access = x86_cpu_do_unaligned_access;
 }
 
 X86CPU *cpu_x86_init(struct uc_struct *uc)

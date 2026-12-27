@@ -77,6 +77,18 @@ typedef enum MemOp {
     MO_ALIGN_32 = 5 << MO_ASHIFT,
     MO_ALIGN_64 = 6 << MO_ASHIFT,
 
+    /*
+     * Sogen: the load of an instruction that stores to the same place. An x86
+     * processor asks for both at once: a fault of the load is one of a write.
+     */
+    MO_RMW   = 1 << 7,
+
+    /*
+     * Sogen: the first half of an operand twice as large. It is not stored
+     * where the page of the other half forbids that one.
+     */
+    MO_FIRST_HALF = 1 << 8,
+
     /* Combinations of the above, for ease of use.  */
     MO_UB    = MO_8,
     MO_UW    = MO_16,

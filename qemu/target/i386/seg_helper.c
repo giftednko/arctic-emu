@@ -1311,6 +1311,7 @@ static void do_interrupt_all(X86CPU *cpu, int intno, int is_int,
         svm_begin_delivery(env, intno, is_int, error_code, is_hw);
     }
     env->monitor_armed = false;
+    env->external_event = !is_int;
 
     if (env->cr[0] & CR0_PE_MASK) {
 #ifdef TARGET_X86_64
@@ -1326,6 +1327,7 @@ static void do_interrupt_all(X86CPU *cpu, int intno, int is_int,
         do_interrupt_real(env, intno, is_int, error_code, next_eip);
     }
 
+    env->external_event = false;
     if (env->vmx.guest) {
         vmx_end_delivery(env);
     } else if (env->hflags & HF_GUEST_MASK) {
@@ -1341,6 +1343,7 @@ void x86_cpu_do_interrupt(CPUState *cs)
 
     if (cs->exception_index >= EXCP_VMEXIT) {
         assert(env->old_exception == -1);
+        env->external_event = false;
         if (env->vmx.guest) {
             do_vmx_vmexit(env, cs->exception_index - EXCP_VMEXIT - VMX_EXIT_INDEX);
         } else {
@@ -1958,6 +1961,7 @@ void helper_lcall_protected(CPUX86State *env, int new_cs, target_ulong new_eip,
 
             /* 64 bit case */
             rsp = env->regs[R_ESP];
+            x86_check_alignment(env, rsp, 8, GETPC());
             PUSHQ_AS(stack, rsp, env->segs[R_CS].selector, GETPC());
             PUSHQ_AS(stack, rsp, next_eip, GETPC());
             /* from this point, not restartable */
@@ -1972,6 +1976,7 @@ void helper_lcall_protected(CPUX86State *env, int new_cs, target_ulong new_eip,
             sp = env->regs[R_ESP];
             sp_mask = get_sp_mask(env->segs[R_SS].flags);
             ssp = env->segs[R_SS].base;
+            x86_check_alignment(env, ssp + (sp & sp_mask), 2 << shift, GETPC());
             if (shift) {
                 PUSHL_AS(stack, ssp, sp, sp_mask, env->segs[R_CS].selector,
                          GETPC());
@@ -2479,6 +2484,7 @@ static inline void helper_ret_protected(CPUX86State *env, int shift,
     }
     sp = env->regs[R_ESP];
     ssp = env->segs[R_SS].base;
+    x86_check_alignment(env, ssp + (sp & sp_mask), 2 << shift, retaddr);
     new_eflags = 0; /* avoid warning */
 #ifdef TARGET_X86_64
     if (shift == 2) {

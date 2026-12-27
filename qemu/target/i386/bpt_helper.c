@@ -347,9 +347,8 @@ static void check_general_detect(CPUX86State *env, uintptr_t retaddr)
     raise_exception(env, EXCP01_DB);
 }
 
-void helper_set_dr(CPUX86State *env, int reg, target_ulong t0)
+void x86_set_dr(CPUX86State *env, int reg, target_ulong t0)
 {
-    check_general_detect(env, GETPC());
     switch (reg) {
     case 0: case 1: case 2: case 3:
         if (hw_breakpoint_enabled(env->dr[7], reg)
@@ -362,45 +361,41 @@ void helper_set_dr(CPUX86State *env, int reg, target_ulong t0)
         }
         return;
     case 4:
-        if (env->cr[4] & CR4_DE_MASK) {
-            break;
-        }
-        /* fallthru */
     case 6:
         env->dr[6] = t0 | DR6_FIXED_1;
         return;
     case 5:
-        if (env->cr[4] & CR4_DE_MASK) {
-            break;
-        }
-        /* fallthru */
     case 7:
         cpu_x86_update_dr7(env, t0);
         return;
     }
-    raise_exception_err_ra(env, EXCP06_ILLOP, 0, GETPC());
+}
+
+/* Sogen: DR4 and DR5 are the other names of DR6 and DR7 until a system says
+   otherwise. */
+static void check_dr_access(CPUX86State *env, int reg, uintptr_t retaddr)
+{
+    if ((reg == 4 || reg == 5) && (env->cr[4] & CR4_DE_MASK)) {
+        raise_exception_ra(env, EXCP06_ILLOP, retaddr);
+    }
+    check_general_detect(env, retaddr);
+}
+
+/* Sogen: the upper halves of DR6 and DR7 are to be zero (Intel SDM 2B, MOV to
+   a debug register). */
+void helper_set_dr(CPUX86State *env, int reg, target_ulong t0)
+{
+    check_dr_access(env, reg, GETPC());
+    if (reg >= 4 && ((uint64_t)t0 >> 32)) {
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
+    }
+    x86_set_dr(env, reg, t0);
 }
 
 target_ulong helper_get_dr(CPUX86State *env, int reg)
 {
-    check_general_detect(env, GETPC());
-    switch (reg) {
-    case 0: case 1: case 2: case 3: case 6: case 7:
-        return env->dr[reg];
-    case 4:
-        if (env->cr[4] & CR4_DE_MASK) {
-            break;
-        } else {
-            return env->dr[6];
-        }
-    case 5:
-        if (env->cr[4] & CR4_DE_MASK) {
-            break;
-        } else {
-            return env->dr[7];
-        }
-    }
-    raise_exception_err_ra(env, EXCP06_ILLOP, 0, GETPC());
+    check_dr_access(env, reg, GETPC());
+    return env->dr[(reg == 4 || reg == 5) ? reg + 2 : reg];
 }
 
 /* Check if Port I/O is trapped by a breakpoint.  */

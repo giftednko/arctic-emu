@@ -481,6 +481,9 @@ void glue(helper_maskmov, SUFFIX)(CPUX86State *env, Reg *d, Reg *s,
 {
     int i;
 
+    /* Bytes that the mask leaves out have to be writable as well. */
+    x86_probe_store(env, a0, 8 << SHIFT, GETPC());
+
     for (i = 0; i < (8 << SHIFT); i++) {
         if (s->B(i) & 0x80) {
             cpu_stb_data_ra(env, a0 + i, d->B(i), GETPC());
@@ -577,47 +580,89 @@ void glue(helper_pshufhw, SUFFIX)(Reg *d, Reg *s, int order)
 
 #if SHIFT == 1
 /* FPU ops */
-/* XXX: not accurate */
+
+/* Sogen: an instruction calculates, then its exceptions are raised, and only
+ * when there was none that is unmasked does it store its result. */
+
+static inline void sse_store_dwords(Reg *d, const uint32_t *r)
+{
+    d->ZMM_L(0) = r[0];
+    d->ZMM_L(1) = r[1];
+    d->ZMM_L(2) = r[2];
+    d->ZMM_L(3) = r[3];
+}
+
+static inline void sse_store_qwords(Reg *d, const uint64_t *r)
+{
+    d->ZMM_Q(0) = r[0];
+    d->ZMM_Q(1) = r[1];
+}
 
 #define SSE_HELPER_S(name, F)                                           \
     void helper_ ## name ## ps(CPUX86State *env, Reg *d, Reg *s)        \
     {                                                                   \
-        d->ZMM_S(0) = F(32, d->ZMM_S(0), s->ZMM_S(0));                  \
-        d->ZMM_S(1) = F(32, d->ZMM_S(1), s->ZMM_S(1));                  \
-        d->ZMM_S(2) = F(32, d->ZMM_S(2), s->ZMM_S(2));                  \
-        d->ZMM_S(3) = F(32, d->ZMM_S(3), s->ZMM_S(3));                  \
+        float32 r[4];                                                   \
+                                                                        \
+        r[0] = F(32, d->ZMM_S(0), s->ZMM_S(0));                         \
+        r[1] = F(32, d->ZMM_S(1), s->ZMM_S(1));                         \
+        r[2] = F(32, d->ZMM_S(2), s->ZMM_S(2));                         \
+        r[3] = F(32, d->ZMM_S(3), s->ZMM_S(3));                         \
+        sse_raise_exceptions(env, GETPC());                             \
+        sse_store_dwords(d, r);                                         \
     }                                                                   \
                                                                         \
     void helper_ ## name ## ss(CPUX86State *env, Reg *d, Reg *s)        \
     {                                                                   \
-        d->ZMM_S(0) = F(32, d->ZMM_S(0), s->ZMM_S(0));                  \
+        const float32 r = F(32, d->ZMM_S(0), s->ZMM_S(0));              \
+                                                                        \
+        sse_raise_exceptions(env, GETPC());                             \
+        d->ZMM_S(0) = r;                                                \
     }                                                                   \
                                                                         \
     void helper_ ## name ## pd(CPUX86State *env, Reg *d, Reg *s)        \
     {                                                                   \
-        d->ZMM_D(0) = F(64, d->ZMM_D(0), s->ZMM_D(0));                  \
-        d->ZMM_D(1) = F(64, d->ZMM_D(1), s->ZMM_D(1));                  \
+        float64 r[2];                                                   \
+                                                                        \
+        r[0] = F(64, d->ZMM_D(0), s->ZMM_D(0));                         \
+        r[1] = F(64, d->ZMM_D(1), s->ZMM_D(1));                         \
+        sse_raise_exceptions(env, GETPC());                             \
+        sse_store_qwords(d, r);                                         \
     }                                                                   \
                                                                         \
     void helper_ ## name ## sd(CPUX86State *env, Reg *d, Reg *s)        \
     {                                                                   \
-        d->ZMM_D(0) = F(64, d->ZMM_D(0), s->ZMM_D(0));                  \
+        const float64 r = F(64, d->ZMM_D(0), s->ZMM_D(0));              \
+                                                                        \
+        sse_raise_exceptions(env, GETPC());                             \
+        d->ZMM_D(0) = r;                                                \
     }
+
+/* The first operand is the result when it is less, or greater. In any other
+ * case it is the second one as it is: for two zeros, and when one of them is
+ * a NaN. A denormal operand that is taken for a zero is returned as one. */
+#define SSE_MIN_MAX(size, name, relation)                               \
+    static inline float ## size sse_ ## name ## size(float ## size a,   \
+                                                     float ## size b,   \
+                                                     float_status *s)   \
+    {                                                                   \
+        a = float ## size ## _squash_input_denormal(a, s);              \
+        b = float ## size ## _squash_input_denormal(b, s);              \
+                                                                        \
+        return float ## size ## _compare(a, b, s) == relation ? a : b;  \
+    }
+
+SSE_MIN_MAX(32, min, float_relation_less)
+SSE_MIN_MAX(64, min, float_relation_less)
+SSE_MIN_MAX(32, max, float_relation_greater)
+SSE_MIN_MAX(64, max, float_relation_greater)
 
 #define FPU_ADD(size, a, b) float ## size ## _add(a, b, &env->sse_status)
 #define FPU_SUB(size, a, b) float ## size ## _sub(a, b, &env->sse_status)
 #define FPU_MUL(size, a, b) float ## size ## _mul(a, b, &env->sse_status)
 #define FPU_DIV(size, a, b) float ## size ## _div(a, b, &env->sse_status)
 #define FPU_SQRT(size, a, b) float ## size ## _sqrt(b, &env->sse_status)
-
-/* Note that the choice of comparison op here is important to get the
- * special cases right: for min and max Intel specifies that (-0,0),
- * (NaN, anything) and (anything, NaN) return the second argument.
- */
-#define FPU_MIN(size, a, b)                                     \
-    (float ## size ## _lt(a, b, &env->sse_status) ? (a) : (b))
-#define FPU_MAX(size, a, b)                                     \
-    (float ## size ## _lt(b, a, &env->sse_status) ? (a) : (b))
+#define FPU_MIN(size, a, b) sse_min ## size(a, b, &env->sse_status)
+#define FPU_MAX(size, a, b) sse_max ## size(a, b, &env->sse_status)
 
 SSE_HELPER_S(add, FPU_ADD)
 SSE_HELPER_S(sub, FPU_SUB)
@@ -631,54 +676,71 @@ SSE_HELPER_S(sqrt, FPU_SQRT)
 /* float to float conversions */
 void helper_cvtps2pd(CPUX86State *env, Reg *d, Reg *s)
 {
-    float32 s0, s1;
+    float64 r[2];
 
-    s0 = s->ZMM_S(0);
-    s1 = s->ZMM_S(1);
-    d->ZMM_D(0) = float32_to_float64(s0, &env->sse_status);
-    d->ZMM_D(1) = float32_to_float64(s1, &env->sse_status);
+    r[0] = float32_to_float64(s->ZMM_S(0), &env->sse_status);
+    r[1] = float32_to_float64(s->ZMM_S(1), &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+    sse_store_qwords(d, r);
 }
 
 void helper_cvtpd2ps(CPUX86State *env, Reg *d, Reg *s)
 {
-    d->ZMM_S(0) = float64_to_float32(s->ZMM_D(0), &env->sse_status);
-    d->ZMM_S(1) = float64_to_float32(s->ZMM_D(1), &env->sse_status);
-    d->Q(1) = 0;
+    float32 r[4] = {0};
+
+    r[0] = float64_to_float32(s->ZMM_D(0), &env->sse_status);
+    r[1] = float64_to_float32(s->ZMM_D(1), &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+    sse_store_dwords(d, r);
 }
 
 void helper_cvtss2sd(CPUX86State *env, Reg *d, Reg *s)
 {
-    d->ZMM_D(0) = float32_to_float64(s->ZMM_S(0), &env->sse_status);
+    const float64 r = float32_to_float64(s->ZMM_S(0), &env->sse_status);
+
+    sse_raise_exceptions(env, GETPC());
+    d->ZMM_D(0) = r;
 }
 
 void helper_cvtsd2ss(CPUX86State *env, Reg *d, Reg *s)
 {
-    d->ZMM_S(0) = float64_to_float32(s->ZMM_D(0), &env->sse_status);
+    const float32 r = float64_to_float32(s->ZMM_D(0), &env->sse_status);
+
+    sse_raise_exceptions(env, GETPC());
+    d->ZMM_S(0) = r;
 }
 
 /* integer to float */
 void helper_cvtdq2ps(CPUX86State *env, Reg *d, Reg *s)
 {
-    d->ZMM_S(0) = int32_to_float32(s->ZMM_L(0), &env->sse_status);
-    d->ZMM_S(1) = int32_to_float32(s->ZMM_L(1), &env->sse_status);
-    d->ZMM_S(2) = int32_to_float32(s->ZMM_L(2), &env->sse_status);
-    d->ZMM_S(3) = int32_to_float32(s->ZMM_L(3), &env->sse_status);
+    float32 r[4];
+
+    r[0] = int32_to_float32(s->ZMM_L(0), &env->sse_status);
+    r[1] = int32_to_float32(s->ZMM_L(1), &env->sse_status);
+    r[2] = int32_to_float32(s->ZMM_L(2), &env->sse_status);
+    r[3] = int32_to_float32(s->ZMM_L(3), &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+    sse_store_dwords(d, r);
 }
 
+/* Every 32-bit integer is a double: these raise nothing. */
 void helper_cvtdq2pd(CPUX86State *env, Reg *d, Reg *s)
 {
-    int32_t l0, l1;
+    float64 r[2];
 
-    l0 = (int32_t)s->ZMM_L(0);
-    l1 = (int32_t)s->ZMM_L(1);
-    d->ZMM_D(0) = int32_to_float64(l0, &env->sse_status);
-    d->ZMM_D(1) = int32_to_float64(l1, &env->sse_status);
+    r[0] = int32_to_float64(s->ZMM_L(0), &env->sse_status);
+    r[1] = int32_to_float64(s->ZMM_L(1), &env->sse_status);
+    sse_store_qwords(d, r);
 }
 
 void helper_cvtpi2ps(CPUX86State *env, ZMMReg *d, MMXReg *s)
 {
-    d->ZMM_S(0) = int32_to_float32(s->MMX_L(0), &env->sse_status);
-    d->ZMM_S(1) = int32_to_float32(s->MMX_L(1), &env->sse_status);
+    const float32 r0 = int32_to_float32(s->MMX_L(0), &env->sse_status);
+    const float32 r1 = int32_to_float32(s->MMX_L(1), &env->sse_status);
+
+    sse_raise_exceptions(env, GETPC());
+    d->ZMM_S(0) = r0;
+    d->ZMM_S(1) = r1;
 }
 
 void helper_cvtpi2pd(CPUX86State *env, ZMMReg *d, MMXReg *s)
@@ -689,7 +751,10 @@ void helper_cvtpi2pd(CPUX86State *env, ZMMReg *d, MMXReg *s)
 
 void helper_cvtsi2ss(CPUX86State *env, ZMMReg *d, uint32_t val)
 {
-    d->ZMM_S(0) = int32_to_float32(val, &env->sse_status);
+    const float32 r = int32_to_float32(val, &env->sse_status);
+
+    sse_raise_exceptions(env, GETPC());
+    d->ZMM_S(0) = r;
 }
 
 void helper_cvtsi2sd(CPUX86State *env, ZMMReg *d, uint32_t val)
@@ -700,12 +765,18 @@ void helper_cvtsi2sd(CPUX86State *env, ZMMReg *d, uint32_t val)
 #ifdef TARGET_X86_64
 void helper_cvtsq2ss(CPUX86State *env, ZMMReg *d, uint64_t val)
 {
-    d->ZMM_S(0) = int64_to_float32(val, &env->sse_status);
+    const float32 r = int64_to_float32(val, &env->sse_status);
+
+    sse_raise_exceptions(env, GETPC());
+    d->ZMM_S(0) = r;
 }
 
 void helper_cvtsq2sd(CPUX86State *env, ZMMReg *d, uint64_t val)
 {
-    d->ZMM_D(0) = int64_to_float64(val, &env->sse_status);
+    const float64 r = int64_to_float64(val, &env->sse_status);
+
+    sse_raise_exceptions(env, GETPC());
+    d->ZMM_D(0) = r;
 }
 #endif
 
@@ -742,139 +813,154 @@ WRAP_FLOATCONV(int64_t, float32_to_int64_round_to_zero, float32, INT64_MIN)
 WRAP_FLOATCONV(int64_t, float64_to_int64, float64, INT64_MIN)
 WRAP_FLOATCONV(int64_t, float64_to_int64_round_to_zero, float64, INT64_MIN)
 
-void helper_cvtps2dq(CPUX86State *env, ZMMReg *d, ZMMReg *s)
-{
-    d->ZMM_L(0) = x86_float32_to_int32(s->ZMM_S(0), &env->sse_status);
-    d->ZMM_L(1) = x86_float32_to_int32(s->ZMM_S(1), &env->sse_status);
-    d->ZMM_L(2) = x86_float32_to_int32(s->ZMM_S(2), &env->sse_status);
-    d->ZMM_L(3) = x86_float32_to_int32(s->ZMM_S(3), &env->sse_status);
-}
+/* The conversions to integers, as MXCSR rounds and towards zero */
+#define SSE_HELPER_TO_INTEGERS(cvt, how)                                \
+    void helper_ ## cvt ## ps2dq(CPUX86State *env, ZMMReg *d,           \
+                                 ZMMReg *s)                             \
+    {                                                                   \
+        float_status *status = &env->sse_status;                        \
+        uint32_t r[4];                                                  \
+                                                                        \
+        r[0] = x86_float32_to_int32 ## how(s->ZMM_S(0), status);        \
+        r[1] = x86_float32_to_int32 ## how(s->ZMM_S(1), status);        \
+        r[2] = x86_float32_to_int32 ## how(s->ZMM_S(2), status);        \
+        r[3] = x86_float32_to_int32 ## how(s->ZMM_S(3), status);        \
+        sse_raise_exceptions(env, GETPC());                             \
+        sse_store_dwords(d, r);                                         \
+    }                                                                   \
+                                                                        \
+    void helper_ ## cvt ## pd2dq(CPUX86State *env, ZMMReg *d,           \
+                                 ZMMReg *s)                             \
+    {                                                                   \
+        float_status *status = &env->sse_status;                        \
+        uint32_t r[4] = {0};                                            \
+                                                                        \
+        r[0] = x86_float64_to_int32 ## how(s->ZMM_D(0), status);        \
+        r[1] = x86_float64_to_int32 ## how(s->ZMM_D(1), status);        \
+        sse_raise_exceptions(env, GETPC());                             \
+        sse_store_dwords(d, r);                                         \
+    }                                                                   \
+                                                                        \
+    void helper_ ## cvt ## ps2pi(CPUX86State *env, MMXReg *d,           \
+                                 ZMMReg *s)                             \
+    {                                                                   \
+        float_status *status = &env->sse_status;                        \
+        const int32_t r0 = x86_float32_to_int32 ## how(s->ZMM_S(0),     \
+                                                       status);         \
+        const int32_t r1 = x86_float32_to_int32 ## how(s->ZMM_S(1),     \
+                                                       status);         \
+                                                                        \
+        sse_raise_exceptions(env, GETPC());                             \
+        d->MMX_L(0) = r0;                                               \
+        d->MMX_L(1) = r1;                                               \
+    }                                                                   \
+                                                                        \
+    void helper_ ## cvt ## pd2pi(CPUX86State *env, MMXReg *d,           \
+                                 ZMMReg *s)                             \
+    {                                                                   \
+        float_status *status = &env->sse_status;                        \
+        const int32_t r0 = x86_float64_to_int32 ## how(s->ZMM_D(0),     \
+                                                       status);         \
+        const int32_t r1 = x86_float64_to_int32 ## how(s->ZMM_D(1),     \
+                                                       status);         \
+                                                                        \
+        sse_raise_exceptions(env, GETPC());                             \
+        d->MMX_L(0) = r0;                                               \
+        d->MMX_L(1) = r1;                                               \
+    }                                                                   \
+                                                                        \
+    int32_t helper_ ## cvt ## ss2si(CPUX86State *env, ZMMReg *s)        \
+    {                                                                   \
+        const int32_t r = x86_float32_to_int32 ## how(s->ZMM_S(0),      \
+                                                      &env->sse_status);\
+                                                                        \
+        sse_raise_exceptions(env, GETPC());                             \
+        return r;                                                       \
+    }                                                                   \
+                                                                        \
+    int32_t helper_ ## cvt ## sd2si(CPUX86State *env, ZMMReg *s)        \
+    {                                                                   \
+        const int32_t r = x86_float64_to_int32 ## how(s->ZMM_D(0),      \
+                                                      &env->sse_status);\
+                                                                        \
+        sse_raise_exceptions(env, GETPC());                             \
+        return r;                                                       \
+    }
 
-void helper_cvtpd2dq(CPUX86State *env, ZMMReg *d, ZMMReg *s)
-{
-    d->ZMM_L(0) = x86_float64_to_int32(s->ZMM_D(0), &env->sse_status);
-    d->ZMM_L(1) = x86_float64_to_int32(s->ZMM_D(1), &env->sse_status);
-    d->ZMM_Q(1) = 0;
-}
-
-void helper_cvtps2pi(CPUX86State *env, MMXReg *d, ZMMReg *s)
-{
-    d->MMX_L(0) = x86_float32_to_int32(s->ZMM_S(0), &env->sse_status);
-    d->MMX_L(1) = x86_float32_to_int32(s->ZMM_S(1), &env->sse_status);
-}
-
-void helper_cvtpd2pi(CPUX86State *env, MMXReg *d, ZMMReg *s)
-{
-    d->MMX_L(0) = x86_float64_to_int32(s->ZMM_D(0), &env->sse_status);
-    d->MMX_L(1) = x86_float64_to_int32(s->ZMM_D(1), &env->sse_status);
-}
-
-int32_t helper_cvtss2si(CPUX86State *env, ZMMReg *s)
-{
-    return x86_float32_to_int32(s->ZMM_S(0), &env->sse_status);
-}
-
-int32_t helper_cvtsd2si(CPUX86State *env, ZMMReg *s)
-{
-    return x86_float64_to_int32(s->ZMM_D(0), &env->sse_status);
-}
-
-#ifdef TARGET_X86_64
-int64_t helper_cvtss2sq(CPUX86State *env, ZMMReg *s)
-{
-    return x86_float32_to_int64(s->ZMM_S(0), &env->sse_status);
-}
-
-int64_t helper_cvtsd2sq(CPUX86State *env, ZMMReg *s)
-{
-    return x86_float64_to_int64(s->ZMM_D(0), &env->sse_status);
-}
-#endif
-
-/* float to integer truncated */
-void helper_cvttps2dq(CPUX86State *env, ZMMReg *d, ZMMReg *s)
-{
-    d->ZMM_L(0) = x86_float32_to_int32_round_to_zero(s->ZMM_S(0), &env->sse_status);
-    d->ZMM_L(1) = x86_float32_to_int32_round_to_zero(s->ZMM_S(1), &env->sse_status);
-    d->ZMM_L(2) = x86_float32_to_int32_round_to_zero(s->ZMM_S(2), &env->sse_status);
-    d->ZMM_L(3) = x86_float32_to_int32_round_to_zero(s->ZMM_S(3), &env->sse_status);
-}
-
-void helper_cvttpd2dq(CPUX86State *env, ZMMReg *d, ZMMReg *s)
-{
-    d->ZMM_L(0) = x86_float64_to_int32_round_to_zero(s->ZMM_D(0), &env->sse_status);
-    d->ZMM_L(1) = x86_float64_to_int32_round_to_zero(s->ZMM_D(1), &env->sse_status);
-    d->ZMM_Q(1) = 0;
-}
-
-void helper_cvttps2pi(CPUX86State *env, MMXReg *d, ZMMReg *s)
-{
-    d->MMX_L(0) = x86_float32_to_int32_round_to_zero(s->ZMM_S(0), &env->sse_status);
-    d->MMX_L(1) = x86_float32_to_int32_round_to_zero(s->ZMM_S(1), &env->sse_status);
-}
-
-void helper_cvttpd2pi(CPUX86State *env, MMXReg *d, ZMMReg *s)
-{
-    d->MMX_L(0) = x86_float64_to_int32_round_to_zero(s->ZMM_D(0), &env->sse_status);
-    d->MMX_L(1) = x86_float64_to_int32_round_to_zero(s->ZMM_D(1), &env->sse_status);
-}
-
-int32_t helper_cvttss2si(CPUX86State *env, ZMMReg *s)
-{
-    return x86_float32_to_int32_round_to_zero(s->ZMM_S(0), &env->sse_status);
-}
-
-int32_t helper_cvttsd2si(CPUX86State *env, ZMMReg *s)
-{
-    return x86_float64_to_int32_round_to_zero(s->ZMM_D(0), &env->sse_status);
-}
+SSE_HELPER_TO_INTEGERS(cvt, )
+SSE_HELPER_TO_INTEGERS(cvtt, _round_to_zero)
 
 #ifdef TARGET_X86_64
-int64_t helper_cvttss2sq(CPUX86State *env, ZMMReg *s)
+#define SSE_HELPER_TO_INT64(cvt, how)                                   \
+    int64_t helper_ ## cvt ## ss2sq(CPUX86State *env, ZMMReg *s)        \
+    {                                                                   \
+        const int64_t r = x86_float32_to_int64 ## how(s->ZMM_S(0),      \
+                                                      &env->sse_status);\
+                                                                        \
+        sse_raise_exceptions(env, GETPC());                             \
+        return r;                                                       \
+    }                                                                   \
+                                                                        \
+    int64_t helper_ ## cvt ## sd2sq(CPUX86State *env, ZMMReg *s)        \
+    {                                                                   \
+        const int64_t r = x86_float64_to_int64 ## how(s->ZMM_D(0),      \
+                                                      &env->sse_status);\
+                                                                        \
+        sse_raise_exceptions(env, GETPC());                             \
+        return r;                                                       \
+    }
+
+SSE_HELPER_TO_INT64(cvt, )
+SSE_HELPER_TO_INT64(cvtt, _round_to_zero)
+#endif
+
+/* Sogen: an approximation raises nothing, sets no flag, rounds to nearest,
+ * and has no denormal numbers, whatever MXCSR says. A processor gives twelve
+ * bits of it, each model its own; these are all of them. */
+static const float_status approximation = {
+    .float_rounding_mode = float_round_nearest_even,
+    .flush_to_zero = 1,
+    .flush_inputs_to_zero = 1,
+};
+
+static float32 sse_reciprocal(float32 a)
 {
-    return x86_float32_to_int64_round_to_zero(s->ZMM_S(0), &env->sse_status);
+    float_status status = approximation;
+
+    return float32_div(float32_one, a, &status);
 }
 
-int64_t helper_cvttsd2sq(CPUX86State *env, ZMMReg *s)
+static float32 sse_reciprocal_sqrt(float32 a)
 {
-    return x86_float64_to_int64_round_to_zero(s->ZMM_D(0), &env->sse_status);
+    float_status status = approximation;
+
+    return float32_div(float32_one, float32_sqrt(a, &status), &status);
 }
-#endif
 
 void helper_rsqrtps(CPUX86State *env, ZMMReg *d, ZMMReg *s)
 {
-    d->ZMM_S(0) = float32_div(float32_one,
-                              float32_sqrt(s->ZMM_S(0), &env->sse_status),
-                              &env->sse_status);
-    d->ZMM_S(1) = float32_div(float32_one,
-                              float32_sqrt(s->ZMM_S(1), &env->sse_status),
-                              &env->sse_status);
-    d->ZMM_S(2) = float32_div(float32_one,
-                              float32_sqrt(s->ZMM_S(2), &env->sse_status),
-                              &env->sse_status);
-    d->ZMM_S(3) = float32_div(float32_one,
-                              float32_sqrt(s->ZMM_S(3), &env->sse_status),
-                              &env->sse_status);
+    d->ZMM_S(0) = sse_reciprocal_sqrt(s->ZMM_S(0));
+    d->ZMM_S(1) = sse_reciprocal_sqrt(s->ZMM_S(1));
+    d->ZMM_S(2) = sse_reciprocal_sqrt(s->ZMM_S(2));
+    d->ZMM_S(3) = sse_reciprocal_sqrt(s->ZMM_S(3));
 }
 
 void helper_rsqrtss(CPUX86State *env, ZMMReg *d, ZMMReg *s)
 {
-    d->ZMM_S(0) = float32_div(float32_one,
-                              float32_sqrt(s->ZMM_S(0), &env->sse_status),
-                              &env->sse_status);
+    d->ZMM_S(0) = sse_reciprocal_sqrt(s->ZMM_S(0));
 }
 
 void helper_rcpps(CPUX86State *env, ZMMReg *d, ZMMReg *s)
 {
-    d->ZMM_S(0) = float32_div(float32_one, s->ZMM_S(0), &env->sse_status);
-    d->ZMM_S(1) = float32_div(float32_one, s->ZMM_S(1), &env->sse_status);
-    d->ZMM_S(2) = float32_div(float32_one, s->ZMM_S(2), &env->sse_status);
-    d->ZMM_S(3) = float32_div(float32_one, s->ZMM_S(3), &env->sse_status);
+    d->ZMM_S(0) = sse_reciprocal(s->ZMM_S(0));
+    d->ZMM_S(1) = sse_reciprocal(s->ZMM_S(1));
+    d->ZMM_S(2) = sse_reciprocal(s->ZMM_S(2));
+    d->ZMM_S(3) = sse_reciprocal(s->ZMM_S(3));
 }
 
 void helper_rcpss(CPUX86State *env, ZMMReg *d, ZMMReg *s)
 {
-    d->ZMM_S(0) = float32_div(float32_one, s->ZMM_S(0), &env->sse_status);
+    d->ZMM_S(0) = sse_reciprocal(s->ZMM_S(0));
 }
 
 static inline uint64_t helper_extrq(uint64_t src, int shift, int len)
@@ -923,155 +1009,140 @@ void helper_insertq_i(CPUX86State *env, ZMMReg *d, int index, int length)
 
 void helper_haddps(CPUX86State *env, ZMMReg *d, ZMMReg *s)
 {
-    ZMMReg r;
+    float32 r[4];
 
-    r.ZMM_S(0) = float32_add(d->ZMM_S(0), d->ZMM_S(1), &env->sse_status);
-    r.ZMM_S(1) = float32_add(d->ZMM_S(2), d->ZMM_S(3), &env->sse_status);
-    r.ZMM_S(2) = float32_add(s->ZMM_S(0), s->ZMM_S(1), &env->sse_status);
-    r.ZMM_S(3) = float32_add(s->ZMM_S(2), s->ZMM_S(3), &env->sse_status);
-    *d = r;
+    r[0] = float32_add(d->ZMM_S(0), d->ZMM_S(1), &env->sse_status);
+    r[1] = float32_add(d->ZMM_S(2), d->ZMM_S(3), &env->sse_status);
+    r[2] = float32_add(s->ZMM_S(0), s->ZMM_S(1), &env->sse_status);
+    r[3] = float32_add(s->ZMM_S(2), s->ZMM_S(3), &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+    sse_store_dwords(d, r);
 }
 
 void helper_haddpd(CPUX86State *env, ZMMReg *d, ZMMReg *s)
 {
-    ZMMReg r;
+    float64 r[2];
 
-    r.ZMM_D(0) = float64_add(d->ZMM_D(0), d->ZMM_D(1), &env->sse_status);
-    r.ZMM_D(1) = float64_add(s->ZMM_D(0), s->ZMM_D(1), &env->sse_status);
-    *d = r;
+    r[0] = float64_add(d->ZMM_D(0), d->ZMM_D(1), &env->sse_status);
+    r[1] = float64_add(s->ZMM_D(0), s->ZMM_D(1), &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+    sse_store_qwords(d, r);
 }
 
 void helper_hsubps(CPUX86State *env, ZMMReg *d, ZMMReg *s)
 {
-    ZMMReg r;
+    float32 r[4];
 
-    r.ZMM_S(0) = float32_sub(d->ZMM_S(0), d->ZMM_S(1), &env->sse_status);
-    r.ZMM_S(1) = float32_sub(d->ZMM_S(2), d->ZMM_S(3), &env->sse_status);
-    r.ZMM_S(2) = float32_sub(s->ZMM_S(0), s->ZMM_S(1), &env->sse_status);
-    r.ZMM_S(3) = float32_sub(s->ZMM_S(2), s->ZMM_S(3), &env->sse_status);
-    *d = r;
+    r[0] = float32_sub(d->ZMM_S(0), d->ZMM_S(1), &env->sse_status);
+    r[1] = float32_sub(d->ZMM_S(2), d->ZMM_S(3), &env->sse_status);
+    r[2] = float32_sub(s->ZMM_S(0), s->ZMM_S(1), &env->sse_status);
+    r[3] = float32_sub(s->ZMM_S(2), s->ZMM_S(3), &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+    sse_store_dwords(d, r);
 }
 
 void helper_hsubpd(CPUX86State *env, ZMMReg *d, ZMMReg *s)
 {
-    ZMMReg r;
+    float64 r[2];
 
-    r.ZMM_D(0) = float64_sub(d->ZMM_D(0), d->ZMM_D(1), &env->sse_status);
-    r.ZMM_D(1) = float64_sub(s->ZMM_D(0), s->ZMM_D(1), &env->sse_status);
-    *d = r;
+    r[0] = float64_sub(d->ZMM_D(0), d->ZMM_D(1), &env->sse_status);
+    r[1] = float64_sub(s->ZMM_D(0), s->ZMM_D(1), &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+    sse_store_qwords(d, r);
 }
 
 void helper_addsubps(CPUX86State *env, ZMMReg *d, ZMMReg *s)
 {
-    d->ZMM_S(0) = float32_sub(d->ZMM_S(0), s->ZMM_S(0), &env->sse_status);
-    d->ZMM_S(1) = float32_add(d->ZMM_S(1), s->ZMM_S(1), &env->sse_status);
-    d->ZMM_S(2) = float32_sub(d->ZMM_S(2), s->ZMM_S(2), &env->sse_status);
-    d->ZMM_S(3) = float32_add(d->ZMM_S(3), s->ZMM_S(3), &env->sse_status);
+    float32 r[4];
+
+    r[0] = float32_sub(d->ZMM_S(0), s->ZMM_S(0), &env->sse_status);
+    r[1] = float32_add(d->ZMM_S(1), s->ZMM_S(1), &env->sse_status);
+    r[2] = float32_sub(d->ZMM_S(2), s->ZMM_S(2), &env->sse_status);
+    r[3] = float32_add(d->ZMM_S(3), s->ZMM_S(3), &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+    sse_store_dwords(d, r);
 }
 
 void helper_addsubpd(CPUX86State *env, ZMMReg *d, ZMMReg *s)
 {
-    d->ZMM_D(0) = float64_sub(d->ZMM_D(0), s->ZMM_D(0), &env->sse_status);
-    d->ZMM_D(1) = float64_add(d->ZMM_D(1), s->ZMM_D(1), &env->sse_status);
+    float64 r[2];
+
+    r[0] = float64_sub(d->ZMM_D(0), s->ZMM_D(0), &env->sse_status);
+    r[1] = float64_add(d->ZMM_D(1), s->ZMM_D(1), &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+    sse_store_qwords(d, r);
 }
 
-/* XXX: unordered */
-#define SSE_HELPER_CMP(name, F)                                         \
+/* What the two are to one another, and whether that is what is asked for */
+#define FPU_CMP(size, compare, test, a, b)                              \
+    ((float ## size ## _ ## compare(a, b, &env->sse_status) test) ? -1 : 0)
+
+#define SSE_HELPER_CMP(name, compare, test)                             \
     void helper_ ## name ## ps(CPUX86State *env, Reg *d, Reg *s)        \
     {                                                                   \
-        d->ZMM_L(0) = F(32, d->ZMM_S(0), s->ZMM_S(0));                  \
-        d->ZMM_L(1) = F(32, d->ZMM_S(1), s->ZMM_S(1));                  \
-        d->ZMM_L(2) = F(32, d->ZMM_S(2), s->ZMM_S(2));                  \
-        d->ZMM_L(3) = F(32, d->ZMM_S(3), s->ZMM_S(3));                  \
+        uint32_t r[4];                                                  \
+                                                                        \
+        r[0] = FPU_CMP(32, compare, test, d->ZMM_S(0), s->ZMM_S(0));    \
+        r[1] = FPU_CMP(32, compare, test, d->ZMM_S(1), s->ZMM_S(1));    \
+        r[2] = FPU_CMP(32, compare, test, d->ZMM_S(2), s->ZMM_S(2));    \
+        r[3] = FPU_CMP(32, compare, test, d->ZMM_S(3), s->ZMM_S(3));    \
+        sse_raise_exceptions(env, GETPC());                             \
+        sse_store_dwords(d, r);                                         \
     }                                                                   \
                                                                         \
     void helper_ ## name ## ss(CPUX86State *env, Reg *d, Reg *s)        \
     {                                                                   \
-        d->ZMM_L(0) = F(32, d->ZMM_S(0), s->ZMM_S(0));                  \
+        const uint32_t r = FPU_CMP(32, compare, test, d->ZMM_S(0),      \
+                                   s->ZMM_S(0));                        \
+                                                                        \
+        sse_raise_exceptions(env, GETPC());                             \
+        d->ZMM_L(0) = r;                                                \
     }                                                                   \
                                                                         \
     void helper_ ## name ## pd(CPUX86State *env, Reg *d, Reg *s)        \
     {                                                                   \
-        d->ZMM_Q(0) = F(64, d->ZMM_D(0), s->ZMM_D(0));                  \
-        d->ZMM_Q(1) = F(64, d->ZMM_D(1), s->ZMM_D(1));                  \
+        uint64_t r[2];                                                  \
+                                                                        \
+        r[0] = FPU_CMP(64, compare, test, d->ZMM_D(0), s->ZMM_D(0));    \
+        r[1] = FPU_CMP(64, compare, test, d->ZMM_D(1), s->ZMM_D(1));    \
+        sse_raise_exceptions(env, GETPC());                             \
+        sse_store_qwords(d, r);                                         \
     }                                                                   \
                                                                         \
     void helper_ ## name ## sd(CPUX86State *env, Reg *d, Reg *s)        \
     {                                                                   \
-        d->ZMM_Q(0) = F(64, d->ZMM_D(0), s->ZMM_D(0));                  \
+        const uint64_t r = FPU_CMP(64, compare, test, d->ZMM_D(0),      \
+                                   s->ZMM_D(0));                        \
+                                                                        \
+        sse_raise_exceptions(env, GETPC());                             \
+        d->ZMM_Q(0) = r;                                                \
     }
 
-#define FPU_CMPEQ(size, a, b)                                           \
-    (float ## size ## _eq_quiet(a, b, &env->sse_status) ? -1 : 0)
-#define FPU_CMPLT(size, a, b)                                           \
-    (float ## size ## _lt(a, b, &env->sse_status) ? -1 : 0)
-#define FPU_CMPLE(size, a, b)                                           \
-    (float ## size ## _le(a, b, &env->sse_status) ? -1 : 0)
-#define FPU_CMPUNORD(size, a, b)                                        \
-    (float ## size ## _unordered_quiet(a, b, &env->sse_status) ? -1 : 0)
-#define FPU_CMPNEQ(size, a, b)                                          \
-    (float ## size ## _eq_quiet(a, b, &env->sse_status) ? 0 : -1)
-#define FPU_CMPNLT(size, a, b)                                          \
-    (float ## size ## _lt(a, b, &env->sse_status) ? 0 : -1)
-#define FPU_CMPNLE(size, a, b)                                          \
-    (float ## size ## _le(a, b, &env->sse_status) ? 0 : -1)
-#define FPU_CMPORD(size, a, b)                                          \
-    (float ## size ## _unordered_quiet(a, b, &env->sse_status) ? 0 : -1)
-
-SSE_HELPER_CMP(cmpeq, FPU_CMPEQ)
-SSE_HELPER_CMP(cmplt, FPU_CMPLT)
-SSE_HELPER_CMP(cmple, FPU_CMPLE)
-SSE_HELPER_CMP(cmpunord, FPU_CMPUNORD)
-SSE_HELPER_CMP(cmpneq, FPU_CMPNEQ)
-SSE_HELPER_CMP(cmpnlt, FPU_CMPNLT)
-SSE_HELPER_CMP(cmpnle, FPU_CMPNLE)
-SSE_HELPER_CMP(cmpord, FPU_CMPORD)
+SSE_HELPER_CMP(cmpeq, compare_quiet, == float_relation_equal)
+SSE_HELPER_CMP(cmplt, compare, == float_relation_less)
+SSE_HELPER_CMP(cmple, compare, <= float_relation_equal)
+SSE_HELPER_CMP(cmpunord, compare_quiet, == float_relation_unordered)
+SSE_HELPER_CMP(cmpneq, compare_quiet, != float_relation_equal)
+SSE_HELPER_CMP(cmpnlt, compare, != float_relation_less)
+SSE_HELPER_CMP(cmpnle, compare, > float_relation_equal)
+SSE_HELPER_CMP(cmpord, compare_quiet, != float_relation_unordered)
 
 static const int comis_eflags[4] = {CC_C, CC_Z, 0, CC_Z | CC_P | CC_C};
 
-void helper_ucomiss(CPUX86State *env, Reg *d, Reg *s)
-{
-    int ret;
-    float32 s0, s1;
+#define SSE_HELPER_COMIS(name, size, compare, element)                  \
+    void helper_ ## name(CPUX86State *env, Reg *d, Reg *s)              \
+    {                                                                   \
+        const int relation = float ## size ## _ ## compare(             \
+            d->element(0), s->element(0), &env->sse_status);            \
+                                                                        \
+        sse_raise_exceptions(env, GETPC());                             \
+        CC_SRC = comis_eflags[relation + 1];                            \
+    }
 
-    s0 = d->ZMM_S(0);
-    s1 = s->ZMM_S(0);
-    ret = float32_compare_quiet(s0, s1, &env->sse_status);
-    CC_SRC = comis_eflags[ret + 1];
-}
-
-void helper_comiss(CPUX86State *env, Reg *d, Reg *s)
-{
-    int ret;
-    float32 s0, s1;
-
-    s0 = d->ZMM_S(0);
-    s1 = s->ZMM_S(0);
-    ret = float32_compare(s0, s1, &env->sse_status);
-    CC_SRC = comis_eflags[ret + 1];
-}
-
-void helper_ucomisd(CPUX86State *env, Reg *d, Reg *s)
-{
-    int ret;
-    float64 d0, d1;
-
-    d0 = d->ZMM_D(0);
-    d1 = s->ZMM_D(0);
-    ret = float64_compare_quiet(d0, d1, &env->sse_status);
-    CC_SRC = comis_eflags[ret + 1];
-}
-
-void helper_comisd(CPUX86State *env, Reg *d, Reg *s)
-{
-    int ret;
-    float64 d0, d1;
-
-    d0 = d->ZMM_D(0);
-    d1 = s->ZMM_D(0);
-    ret = float64_compare(d0, d1, &env->sse_status);
-    CC_SRC = comis_eflags[ret + 1];
-}
+SSE_HELPER_COMIS(ucomiss, 32, compare_quiet, ZMM_S)
+SSE_HELPER_COMIS(comiss, 32, compare, ZMM_S)
+SSE_HELPER_COMIS(ucomisd, 64, compare_quiet, ZMM_D)
+SSE_HELPER_COMIS(comisd, 64, compare, ZMM_D)
 
 uint32_t helper_movmskps(CPUX86State *env, Reg *s)
 {
@@ -1749,148 +1820,84 @@ void glue(helper_phminposuw, SUFFIX)(CPUX86State *env, Reg *d, Reg *s)
     d->Q(1) = 0;
 }
 
+/* What the last operand of the ROUND instructions says besides how to round */
+#define ROUND_AS_MXCSR      (1 << 2)
+#define ROUND_IS_EXACT      (1 << 3)
+
+/* The exceptions of the rounding alone are in the status this gives. */
+static float_status sse_begin_rounding(CPUX86State *env, uint32_t mode)
+{
+    static const signed char roundings[4] = {
+        float_round_nearest_even,
+        float_round_down,
+        float_round_up,
+        float_round_to_zero,
+    };
+    float_status status = env->sse_status;
+
+    set_float_exception_flags(0, &status);
+    if (!(mode & ROUND_AS_MXCSR)) {
+        set_float_rounding_mode(roundings[mode & 3], &status);
+    }
+    return status;
+}
+
+static void sse_end_rounding(CPUX86State *env, uint32_t mode,
+                             float_status *status, uintptr_t retaddr)
+{
+    int flags = get_float_exception_flags(status);
+
+    if (mode & ROUND_IS_EXACT) {
+        flags &= ~float_flag_inexact;
+    }
+    float_raise(flags, &env->sse_status);
+    sse_raise_exceptions(env, retaddr);
+}
+
 void glue(helper_roundps, SUFFIX)(CPUX86State *env, Reg *d, Reg *s,
                                   uint32_t mode)
 {
-    signed char prev_rounding_mode;
+    float_status status = sse_begin_rounding(env, mode);
+    float32 r[4];
 
-    prev_rounding_mode = env->sse_status.float_rounding_mode;
-    if (!(mode & (1 << 2))) {
-        switch (mode & 3) {
-        case 0:
-            set_float_rounding_mode(float_round_nearest_even, &env->sse_status);
-            break;
-        case 1:
-            set_float_rounding_mode(float_round_down, &env->sse_status);
-            break;
-        case 2:
-            set_float_rounding_mode(float_round_up, &env->sse_status);
-            break;
-        case 3:
-            set_float_rounding_mode(float_round_to_zero, &env->sse_status);
-            break;
-        }
-    }
-
-    d->ZMM_S(0) = float32_round_to_int(s->ZMM_S(0), &env->sse_status);
-    d->ZMM_S(1) = float32_round_to_int(s->ZMM_S(1), &env->sse_status);
-    d->ZMM_S(2) = float32_round_to_int(s->ZMM_S(2), &env->sse_status);
-    d->ZMM_S(3) = float32_round_to_int(s->ZMM_S(3), &env->sse_status);
-
-#if 0 /* TODO */
-    if (mode & (1 << 3)) {
-        set_float_exception_flags(get_float_exception_flags(&env->sse_status) &
-                                  ~float_flag_inexact,
-                                  &env->sse_status);
-    }
-#endif
-    env->sse_status.float_rounding_mode = prev_rounding_mode;
+    r[0] = float32_round_to_int(s->ZMM_S(0), &status);
+    r[1] = float32_round_to_int(s->ZMM_S(1), &status);
+    r[2] = float32_round_to_int(s->ZMM_S(2), &status);
+    r[3] = float32_round_to_int(s->ZMM_S(3), &status);
+    sse_end_rounding(env, mode, &status, GETPC());
+    sse_store_dwords(d, r);
 }
 
 void glue(helper_roundpd, SUFFIX)(CPUX86State *env, Reg *d, Reg *s,
                                   uint32_t mode)
 {
-    signed char prev_rounding_mode;
+    float_status status = sse_begin_rounding(env, mode);
+    float64 r[2];
 
-    prev_rounding_mode = env->sse_status.float_rounding_mode;
-    if (!(mode & (1 << 2))) {
-        switch (mode & 3) {
-        case 0:
-            set_float_rounding_mode(float_round_nearest_even, &env->sse_status);
-            break;
-        case 1:
-            set_float_rounding_mode(float_round_down, &env->sse_status);
-            break;
-        case 2:
-            set_float_rounding_mode(float_round_up, &env->sse_status);
-            break;
-        case 3:
-            set_float_rounding_mode(float_round_to_zero, &env->sse_status);
-            break;
-        }
-    }
-
-    d->ZMM_D(0) = float64_round_to_int(s->ZMM_D(0), &env->sse_status);
-    d->ZMM_D(1) = float64_round_to_int(s->ZMM_D(1), &env->sse_status);
-
-#if 0 /* TODO */
-    if (mode & (1 << 3)) {
-        set_float_exception_flags(get_float_exception_flags(&env->sse_status) &
-                                  ~float_flag_inexact,
-                                  &env->sse_status);
-    }
-#endif
-    env->sse_status.float_rounding_mode = prev_rounding_mode;
+    r[0] = float64_round_to_int(s->ZMM_D(0), &status);
+    r[1] = float64_round_to_int(s->ZMM_D(1), &status);
+    sse_end_rounding(env, mode, &status, GETPC());
+    sse_store_qwords(d, r);
 }
 
 void glue(helper_roundss, SUFFIX)(CPUX86State *env, Reg *d, Reg *s,
                                   uint32_t mode)
 {
-    signed char prev_rounding_mode;
+    float_status status = sse_begin_rounding(env, mode);
+    const float32 r = float32_round_to_int(s->ZMM_S(0), &status);
 
-    prev_rounding_mode = env->sse_status.float_rounding_mode;
-    if (!(mode & (1 << 2))) {
-        switch (mode & 3) {
-        case 0:
-            set_float_rounding_mode(float_round_nearest_even, &env->sse_status);
-            break;
-        case 1:
-            set_float_rounding_mode(float_round_down, &env->sse_status);
-            break;
-        case 2:
-            set_float_rounding_mode(float_round_up, &env->sse_status);
-            break;
-        case 3:
-            set_float_rounding_mode(float_round_to_zero, &env->sse_status);
-            break;
-        }
-    }
-
-    d->ZMM_S(0) = float32_round_to_int(s->ZMM_S(0), &env->sse_status);
-
-#if 0 /* TODO */
-    if (mode & (1 << 3)) {
-        set_float_exception_flags(get_float_exception_flags(&env->sse_status) &
-                                  ~float_flag_inexact,
-                                  &env->sse_status);
-    }
-#endif
-    env->sse_status.float_rounding_mode = prev_rounding_mode;
+    sse_end_rounding(env, mode, &status, GETPC());
+    d->ZMM_S(0) = r;
 }
 
 void glue(helper_roundsd, SUFFIX)(CPUX86State *env, Reg *d, Reg *s,
                                   uint32_t mode)
 {
-    signed char prev_rounding_mode;
+    float_status status = sse_begin_rounding(env, mode);
+    const float64 r = float64_round_to_int(s->ZMM_D(0), &status);
 
-    prev_rounding_mode = env->sse_status.float_rounding_mode;
-    if (!(mode & (1 << 2))) {
-        switch (mode & 3) {
-        case 0:
-            set_float_rounding_mode(float_round_nearest_even, &env->sse_status);
-            break;
-        case 1:
-            set_float_rounding_mode(float_round_down, &env->sse_status);
-            break;
-        case 2:
-            set_float_rounding_mode(float_round_up, &env->sse_status);
-            break;
-        case 3:
-            set_float_rounding_mode(float_round_to_zero, &env->sse_status);
-            break;
-        }
-    }
-
-    d->ZMM_D(0) = float64_round_to_int(s->ZMM_D(0), &env->sse_status);
-
-#if 0 /* TODO */
-    if (mode & (1 << 3)) {
-        set_float_exception_flags(get_float_exception_flags(&env->sse_status) &
-                                  ~float_flag_inexact,
-                                  &env->sse_status);
-    }
-#endif
-    env->sse_status.float_rounding_mode = prev_rounding_mode;
+    sse_end_rounding(env, mode, &status, GETPC());
+    d->ZMM_D(0) = r;
 }
 
 #define FBLENDP(d, s, m) (m ? s : d)
@@ -1898,58 +1905,56 @@ SSE_HELPER_I(helper_blendps, L, 4, FBLENDP)
 SSE_HELPER_I(helper_blendpd, Q, 2, FBLENDP)
 SSE_HELPER_I(helper_pblendw, W, 8, FBLENDP)
 
+/* Sogen: the products, then the sums of two neighbours, then the sum of those:
+ * another order rounds to another number. Each step raises its exceptions
+ * before the next one begins. */
 void glue(helper_dpps, SUFFIX)(CPUX86State *env, Reg *d, Reg *s, uint32_t mask)
 {
-    float32 iresult = float32_zero;
+    float32 products[4] = {float32_zero, float32_zero, float32_zero,
+                           float32_zero};
+    float32 left, right, sum;
+    int i;
 
-    if (mask & (1 << 4)) {
-        iresult = float32_add(iresult,
-                              float32_mul(d->ZMM_S(0), s->ZMM_S(0),
-                                          &env->sse_status),
-                              &env->sse_status);
+    for (i = 0; i < 4; ++i) {
+        if (mask & (0x10 << i)) {
+            products[i] = float32_mul(d->ZMM_S(i), s->ZMM_S(i),
+                                      &env->sse_status);
+        }
     }
-    if (mask & (1 << 5)) {
-        iresult = float32_add(iresult,
-                              float32_mul(d->ZMM_S(1), s->ZMM_S(1),
-                                          &env->sse_status),
-                              &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+
+    left = float32_add(products[0], products[1], &env->sse_status);
+    right = float32_add(products[2], products[3], &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+
+    sum = float32_add(left, right, &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+
+    for (i = 0; i < 4; ++i) {
+        d->ZMM_S(i) = (mask & (1 << i)) ? sum : float32_zero;
     }
-    if (mask & (1 << 6)) {
-        iresult = float32_add(iresult,
-                              float32_mul(d->ZMM_S(2), s->ZMM_S(2),
-                                          &env->sse_status),
-                              &env->sse_status);
-    }
-    if (mask & (1 << 7)) {
-        iresult = float32_add(iresult,
-                              float32_mul(d->ZMM_S(3), s->ZMM_S(3),
-                                          &env->sse_status),
-                              &env->sse_status);
-    }
-    d->ZMM_S(0) = (mask & (1 << 0)) ? iresult : float32_zero;
-    d->ZMM_S(1) = (mask & (1 << 1)) ? iresult : float32_zero;
-    d->ZMM_S(2) = (mask & (1 << 2)) ? iresult : float32_zero;
-    d->ZMM_S(3) = (mask & (1 << 3)) ? iresult : float32_zero;
 }
 
 void glue(helper_dppd, SUFFIX)(CPUX86State *env, Reg *d, Reg *s, uint32_t mask)
 {
-    float64 iresult = float64_zero;
+    float64 products[2] = {float64_zero, float64_zero};
+    float64 sum;
+    int i;
 
-    if (mask & (1 << 4)) {
-        iresult = float64_add(iresult,
-                              float64_mul(d->ZMM_D(0), s->ZMM_D(0),
-                                          &env->sse_status),
-                              &env->sse_status);
+    for (i = 0; i < 2; ++i) {
+        if (mask & (0x10 << i)) {
+            products[i] = float64_mul(d->ZMM_D(i), s->ZMM_D(i),
+                                      &env->sse_status);
+        }
     }
-    if (mask & (1 << 5)) {
-        iresult = float64_add(iresult,
-                              float64_mul(d->ZMM_D(1), s->ZMM_D(1),
-                                          &env->sse_status),
-                              &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+
+    sum = float64_add(products[0], products[1], &env->sse_status);
+    sse_raise_exceptions(env, GETPC());
+
+    for (i = 0; i < 2; ++i) {
+        d->ZMM_D(i) = (mask & (1 << i)) ? sum : float64_zero;
     }
-    d->ZMM_D(0) = (mask & (1 << 0)) ? iresult : float64_zero;
-    d->ZMM_D(1) = (mask & (1 << 1)) ? iresult : float64_zero;
 }
 
 void glue(helper_mpsadbw, SUFFIX)(CPUX86State *env, Reg *d, Reg *s,

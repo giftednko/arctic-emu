@@ -460,6 +460,34 @@ static int pickNaN(FloatClass a_cls, FloatClass b_cls,
 #endif
 }
 
+/*
+ * Sogen: the same for the numbers that are calculated in parts. Those of x86
+ * are of SSE, which returns the first operand that is a NaN; the rules above
+ * are of the x87, whose numbers are never taken apart that way.
+ */
+static int pick_nan_of_parts(FloatClass a_cls, FloatClass b_cls,
+                             flag aIsLargerSignificand)
+{
+#if defined(TARGET_I386)
+    return !is_nan(a_cls);
+#else
+    return pickNaN(a_cls, b_cls, aIsLargerSignificand);
+#endif
+}
+
+/*
+ * Sogen: is a result flushed to zero for what it is after rounding? The
+ * smallest normal number is then not, whatever it was rounded from.
+ */
+static inline bool flushes_after_rounding(void)
+{
+#if defined(TARGET_I386)
+    return true;
+#else
+    return false;
+#endif
+}
+
 /*----------------------------------------------------------------------------
 | Select which NaN to propagate for a three-input operation.
 | For the moment we assume that no CPU needs the 'larger significand'

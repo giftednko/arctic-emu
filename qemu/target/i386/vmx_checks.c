@@ -47,42 +47,6 @@ static uint32_t entry_allowed(CPUX86State *env)
     return ENTRY_ALLOWED | (vmx_has_mpx(env) ? ENTRY_LOAD_BNDCFGS : 0);
 }
 
-/* A bit of CR4 can be set on a processor that has what it is for. */
-uint64_t vmx_possible_cr4(CPUX86State *env)
-{
-    static const struct {
-        FeatureWord word;
-        uint32_t feature;
-        uint32_t bits;
-    } features[] = {
-        {FEAT_1_EDX, CPUID_VME, CR4_VME_MASK | CR4_PVI_MASK},
-        {FEAT_1_EDX, CPUID_TSC, CR4_TSD_MASK},
-        {FEAT_1_EDX, CPUID_DE, CR4_DE_MASK},
-        {FEAT_1_EDX, CPUID_PSE, CR4_PSE_MASK},
-        {FEAT_1_EDX, CPUID_PAE, CR4_PAE_MASK},
-        {FEAT_1_EDX, CPUID_MCE, CR4_MCE_MASK},
-        {FEAT_1_EDX, CPUID_PGE, CR4_PGE_MASK},
-        {FEAT_1_EDX, CPUID_FXSR, CR4_OSFXSR_MASK},
-        {FEAT_1_EDX, CPUID_SSE, CR4_OSXMMEXCPT_MASK},
-        {FEAT_7_0_ECX, CPUID_7_0_ECX_LA57, CR4_LA57_MASK},
-        {FEAT_7_0_EBX, CPUID_7_0_EBX_FSGSBASE, CR4_FSGSBASE_MASK},
-        {FEAT_1_ECX, CPUID_EXT_PCID, CR4_PCIDE_MASK},
-        {FEAT_1_ECX, CPUID_EXT_XSAVE, CR4_OSXSAVE_MASK},
-        {FEAT_7_0_EBX, CPUID_7_0_EBX_SMEP, CR4_SMEP_MASK},
-        {FEAT_7_0_EBX, CPUID_7_0_EBX_SMAP, CR4_SMAP_MASK},
-        {FEAT_7_0_ECX, CPUID_7_0_ECX_PKU, CR4_PKE_MASK},
-    };
-    uint64_t possible = CR4_PCE_MASK | CR4_VMXE_MASK;
-    unsigned i;
-
-    for (i = 0; i < ARRAY_SIZE(features); ++i) {
-        if (env->features[features[i].word] & features[i].feature) {
-            possible |= features[i].bits;
-        }
-    }
-    return possible;
-}
-
 /* The highest index of a field: the multiplier of the time stamp counter's. */
 #define HIGHEST_FIELD_INDEX (F_TSC_MULTIPLIER & 0x3FEU)
 
@@ -141,7 +105,7 @@ bool vmx_read_capability(CPUX86State *env, uint32_t index, uint64_t *value)
         *value = CR4_REQUIRED;
         return true;
     case 0x489:
-        *value = vmx_possible_cr4(env);
+        *value = x86_possible_cr4(env);
         return true;
     case 0x48A:
         *value = HIGHEST_FIELD_INDEX;
@@ -488,7 +452,7 @@ bool vmx_host_state_fits(CPUX86State *env, const VMXControls *controls)
     uint64_t cr4 = vmcs_get(env, F_HOST_CR4);
 
     if ((cr0 & CR0_REQUIRED) != CR0_REQUIRED || (cr0 >> 32) || (cr4 & CR4_REQUIRED) != CR4_REQUIRED ||
-        (cr4 & ~vmx_possible_cr4(env)) || !cr3_fits(vmcs_get(env, F_HOST_CR3)) ||
+        (cr4 & ~x86_possible_cr4(env)) || !cr3_fits(vmcs_get(env, F_HOST_CR3)) ||
         !x86_canonical(vmcs_get(env, F_HOST_SYSENTER_ESP)) || !x86_canonical(vmcs_get(env, F_HOST_SYSENTER_EIP))) {
         return false;
     }
@@ -523,7 +487,7 @@ static bool guest_registers_fit(CPUX86State *env, const VMXControls *controls, c
 
     if ((guest->cr0 & required) != required || (guest->cr0 >> 32) ||
         ((guest->cr0 & CR0_PG_MASK) && !(guest->cr0 & CR0_PE_MASK)) || (guest->cr4 & CR4_REQUIRED) != CR4_REQUIRED ||
-        (guest->cr4 & ~vmx_possible_cr4(env)) || !cr3_fits(vmcs_get(env, F_GUEST_CR3)) ||
+        (guest->cr4 & ~x86_possible_cr4(env)) || !cr3_fits(vmcs_get(env, F_GUEST_CR3)) ||
         !x86_canonical(vmcs_get(env, F_GUEST_SYSENTER_ESP)) || !x86_canonical(vmcs_get(env, F_GUEST_SYSENTER_EIP))) {
         return false;
     }

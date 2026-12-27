@@ -252,8 +252,11 @@ typedef enum uc_hook_idx {
 #define HOOK_FOREACH_VAR_DECLARE struct list_item *cur
 
 // for loop macro to loop over hook lists
-#define HOOK_FOREACH(uc, hh, idx)                                              \
-    for (cur = (uc)->hook[idx##_IDX].head;                                     \
+#define HOOK_FOREACH(uc, hh, idx) HOOK_FOREACH_IN_LIST(uc, hh, idx##_IDX)
+
+// Sogen: the same for a list that is chosen when the code runs
+#define HOOK_FOREACH_IN_LIST(uc, hh, list)                                     \
+    for (cur = (uc)->hook[list].head;                                          \
          cur != NULL && ((hh) = (struct hook *)cur->data); cur = cur->next)
 
 // if statement to check hook bounds

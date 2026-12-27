@@ -23,7 +23,6 @@ floatx80 cpu_set_fp80(uint64_t mant, uint16_t upper);
 
 extern void helper_wrmsr(CPUX86State *env);
 extern void helper_rdmsr(CPUX86State *env);
-extern void helper_set_dr(CPUX86State *env, int reg, target_ulong t0);
 
 static void x86_set_pc(struct uc_struct *uc, uint64_t address)
 {
@@ -95,7 +94,7 @@ static void reg_reset(struct uc_struct *uc)
     env->fpuc = 0;
     memset(env->fptags, 0, sizeof(env->fptags)); /* 0 = valid, 1 = empty */
 
-    env->mxcsr = 0;
+    cpu_set_mxcsr(env, 0x1f80);
     memset(env->xmm_regs, 0, sizeof(env->xmm_regs));
     memset(&env->xmm_t0, 0, sizeof(env->xmm_t0));
     memset(&env->mmx_t0, 0, sizeof(env->mmx_t0));
@@ -188,7 +187,7 @@ static void reg_reset(struct uc_struct *uc)
         uint32_t cr4 = 0;
 
         if (env->features[FEAT_1_ECX] & CPUID_EXT_XSAVE) {
-            cr4 |= CR4_OSFXSR_MASK | CR4_OSXSAVE_MASK;
+            cr4 |= CR4_OSFXSR_MASK | CR4_OSXMMEXCPT_MASK | CR4_OSXSAVE_MASK;
         }
         if (env->features[FEAT_7_0_EBX] & CPUID_7_0_EBX_FSGSBASE) {
             cr4 |= CR4_FSGSBASE_MASK;
@@ -1569,7 +1568,7 @@ uc_err reg_write(void *_env, int mode, unsigned int regid, const void *value,
         case UC_X86_REG_DR7:
             CHECK_REG_TYPE(uint64_t);
             // env->dr[regid - UC_X86_REG_DR0] = *(uint64_t *)value;
-            helper_set_dr(env, regid - UC_X86_REG_DR0, *(uint64_t *)value);
+            x86_set_dr(env, regid - UC_X86_REG_DR0, *(uint64_t *)value);
             break;
         case UC_X86_REG_FLAGS:
             CHECK_REG_TYPE(uint16_t);

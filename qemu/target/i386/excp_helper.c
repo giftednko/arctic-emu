@@ -184,7 +184,14 @@ static void QEMU_NORETURN raise_interrupt2(CPUX86State *env, int intno,
 
         if (env->vmx.guest) {
             error_code = vmx_nested_error_code(env, intno, error_code);
+        } else if (env->external_event && intno >= EXCP0A_TSS &&
+                   intno <= EXCP0D_GPF) {
+            // Sogen: the first bit of an error code that names a selector or
+            // a vector says that the exception was met while something else
+            // than INT n, INT3 or INTO was delivered (Intel SDM 3A 6.13).
+            error_code |= 1;
         }
+        env->external_event = false;
         // Sogen: the debug exception of an ICEBP is not one an SVM host can
         // ask for by its vector (helper_svm_software_event).
         if (env->svm.event_unchecked) {
@@ -654,6 +661,55 @@ do_check_protect_pse36:
     env->error_code = error_code;
     cs->exception_index = EXCP0E_PAGE;
     return 1;
+}
+
+/*
+ * Sogen: an operand that is not where it has to be: any operand of a program
+ * that has its alignment checked, or one of 16 bytes that its instruction
+ * wants aligned (gen_ldo_env_A0). An address that is not canonical is found
+ * before that, and a page that is not there after it. The fault is the same
+ * one in every segment, the stack's too.
+ */
+static void QEMU_NORETURN raise_misaligned(CPUX86State *env, target_ulong addr,
+                                           uintptr_t retaddr)
+{
+    bool is_checked = cpu_checks_alignment(env) && x86_canonical(addr);
+
+    raise_exception_err_ra(env, is_checked ? EXCP11_ALGN : EXCP0D_GPF, 0,
+                           retaddr);
+}
+
+void QEMU_NORETURN x86_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
+                                               MMUAccessType access_type,
+                                               int mmu_idx, uintptr_t retaddr)
+{
+    X86CPU *cpu = X86_CPU(cs);
+
+    raise_misaligned(&cpu->env, addr, retaddr);
+}
+
+/* What a helper is about to access for a program. */
+void x86_check_alignment(CPUX86State *env, target_ulong addr, int size,
+                         uintptr_t retaddr)
+{
+    if ((addr & (size - 1)) && cpu_checks_alignment(env)) {
+        raise_misaligned(env, addr, retaddr);
+    }
+}
+
+/*
+ * An operand of 16 bytes of a program that has its alignment checked. If the
+ * instruction wants it aligned, it is the fault it always is. If not, an AMD
+ * processor wants it all the same, and one of Intel's is content with 8 bytes
+ * where it looks at all (Intel SDM 3A 6.15, interrupt 17).
+ */
+void helper_check_wide_operand(CPUX86State *env, target_ulong addr,
+                               uint32_t align)
+{
+    if (align && (addr & 15)) {
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
+    }
+    x86_check_alignment(env, addr, IS_AMD_CPU(env) ? 16 : 8, GETPC());
 }
 
 bool x86_cpu_tlb_fill(CPUState *cs, vaddr addr, int size,

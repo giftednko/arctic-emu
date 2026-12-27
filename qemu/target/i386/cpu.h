@@ -166,7 +166,6 @@ typedef enum X86Seg {
 #define HF_IOBPT_SHIFT      24 /* an io breakpoint enabled */
 #define HF_MPX_EN_SHIFT     25 /* MPX Enabled (CR4+XCR0+BNDCFGx) */
 #define HF_MPX_IU_SHIFT     26 /* BND registers in-use */
-#define HF_SSE_EXC_SHIFT    27 /* Sogen: an SSE exception is unmasked in MXCSR */
 #define HF_LBR_SHIFT        30 /* Sogen: branches are recorded (DebugCtl.LBR) */
 
 #define HF_CPL_MASK          (3 << HF_CPL_SHIFT)
@@ -193,7 +192,6 @@ typedef enum X86Seg {
 #define HF_IOBPT_MASK        (1 << HF_IOBPT_SHIFT)
 #define HF_MPX_EN_MASK       (1 << HF_MPX_EN_SHIFT)
 #define HF_MPX_IU_MASK       (1 << HF_MPX_IU_SHIFT)
-#define HF_SSE_EXC_MASK      (1 << HF_SSE_EXC_SHIFT)
 #define HF_LBR_MASK          (1 << HF_LBR_SHIFT)
 
 /* hflags2 */
@@ -230,6 +228,10 @@ typedef enum X86Seg {
 #define CR0_NW_MASK  (1U << 29)
 #define CR0_CD_MASK  (1U << 30)
 #define CR0_PG_MASK  (1U << 31)
+/* Sogen: all there are */
+#define CR0_BITS     (CR0_PE_MASK | CR0_MP_MASK | CR0_EM_MASK | CR0_TS_MASK | \
+                      CR0_ET_MASK | CR0_NE_MASK | CR0_WP_MASK | CR0_AM_MASK | \
+                      CR0_NW_MASK | CR0_CD_MASK | CR0_PG_MASK)
 
 /* Sogen: what MOV to CR3 is told in the uppermost bit of its operand while
    there are process context identifiers: that translations may stay. */
@@ -1657,6 +1659,9 @@ typedef struct CPUX86State {
     /* Sogen: the line MONITOR has armed the processor for, and what it had in
        it then: a store to it, or an event, disarms the processor. */
     bool monitor_armed;
+    /* What is being delivered is not the program's own: an interrupt, or an
+       exception. One that is met meanwhile tells it in its error code. */
+    bool external_event;
     uint64_t monitor_line;
     uint64_t monitor_words[8];
 
@@ -2164,6 +2169,7 @@ int cpu_x86_signal_handler(int host_signum, void *pinfo,
 void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count,
                    uint32_t *eax, uint32_t *ebx,
                    uint32_t *ecx, uint32_t *edx);
+uint32_t x86_xsave_area_size(uint64_t components);
 uint32_t x86_xsave_compacted_offset(uint64_t components, int component);
 void cpu_clear_apic_feature(CPUX86State *env);
 void host_cpuid(uint32_t function, uint32_t count,
@@ -2171,6 +2177,16 @@ void host_cpuid(uint32_t function, uint32_t count,
 void host_vendor_fms(char *vendor, int *family, int *model, int *stepping);
 
 /* helper.c */
+void x86_probe_load(CPUX86State *env, target_ulong addr, size_t size,
+                    uintptr_t retaddr);
+void x86_probe_store(CPUX86State *env, target_ulong addr, size_t size,
+                     uintptr_t retaddr);
+uint64_t x86_ldq_rmw(CPUX86State *env, target_ulong addr, uintptr_t retaddr);
+void x86_check_alignment(CPUX86State *env, target_ulong addr, int size,
+                         uintptr_t retaddr);
+void QEMU_NORETURN x86_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
+                                               MMUAccessType access_type,
+                                               int mmu_idx, uintptr_t retaddr);
 bool x86_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
                       MMUAccessType access_type, int mmu_idx,
                       bool probe, uintptr_t retaddr);
@@ -2283,6 +2299,14 @@ typedef X86CPU ArchCPU;
 #include "exec/cpu-all.h"
 #include "svm.h"
 
+/* Sogen: has the program that runs the alignment of its data checked (Intel
+   SDM 3A 6.15, interrupt 17)? */
+static inline bool cpu_checks_alignment(const CPUX86State *env)
+{
+    return (env->eflags & AC_MASK) && (env->cr[0] & CR0_AM_MASK) &&
+           (env->hflags & HF_CPL_MASK) == 3;
+}
+
 static inline void cpu_get_tb_cpu_state(CPUX86State *env, target_ulong *pc,
                                         target_ulong *cs_base, uint32_t *flags)
 {
@@ -2290,6 +2314,12 @@ static inline void cpu_get_tb_cpu_state(CPUX86State *env, target_ulong *pc,
     *pc = *cs_base + env->eip;
     *flags = env->hflags |
         (env->eflags & (IOPL_MASK | TF_MASK | RF_MASK | VM_MASK | AC_MASK));
+
+    /* Sogen: in the code of a program the flag says that alignment is
+       checked. */
+    if ((env->hflags & HF_CPL_MASK) == 3 && !cpu_checks_alignment(env)) {
+        *flags &= ~AC_MASK;
+    }
 }
 
 void do_cpu_init(X86CPU *cpu);
@@ -2399,6 +2429,7 @@ static inline bool cpu_vmx_maybe_enabled(CPUX86State *env)
 /* fpu_helper.c */
 void update_fp_status(CPUX86State *env);
 void update_mxcsr_status(CPUX86State *env);
+void x86_apply_mxcsr(CPUX86State *env);
 /* Sogen: move the exceptions the softfloat routines collected into the x87
    status word and into MXCSR, which is where the guest reads them. */
 void x86_update_fpus(CPUX86State *env);
@@ -2463,6 +2494,10 @@ hwaddr svm_nested_address(CPUState *cs, hwaddr gphys,
                           MMUAccessType access_type, int *prot);
 hwaddr svm_avic_access(CPUState *cs, hwaddr gphys, hwaddr paddr,
                        MMUAccessType access_type, int *prot, int *page_size);
+/* Sogen: the bits CR4 can have, and whether a control register does not take
+   a value (misc_helper.c). */
+uint64_t x86_possible_cr4(CPUX86State *env);
+bool x86_cr_write_faults(CPUX86State *env, int reg, uint64_t value);
 void svm_check_cr_write(CPUX86State *env, int reg, target_ulong value,
                         uintptr_t retaddr);
 target_ulong svm_read_tpr(CPUX86State *env);
@@ -2563,6 +2598,9 @@ bool x86_load_state(struct uc_struct *uc, const void *state, size_t size);
 /* bpt_helper.c */
 uint8_t x86_breakpoints(const CPUX86State *env);
 void x86_set_breakpoints(CPUX86State *env, uint8_t wanted);
+/* Sogen: gives a debug register a value of the embedder's, which none of the
+   exceptions of an instruction are for. */
+void x86_set_dr(CPUX86State *env, int reg, target_ulong value);
 
 /* An address of 64-bit code as four levels of page tables have it. */
 static inline bool x86_canonical(uint64_t address)

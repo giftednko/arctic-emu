@@ -1598,6 +1598,199 @@ static void cpu_calls_embedder_without_memory(CPUArchState *env,
     tlb_n_used_entries_inc(env, mmu_idx);
 }
 
+/* The memory an address leads to in the page tables, or none. */
+static MemoryRegion *memory_behind(CPUArchState *env, target_ulong addr,
+                                   size_t size, MMUAccessType access_type,
+                                   uintptr_t mmu_idx, uintptr_t retaddr,
+                                   hwaddr *paddr)
+{
+    struct uc_struct *uc = env->uc;
+    const bool store = access_type == MMU_DATA_STORE;
+    const size_t tlb_off = store ? offsetof(CPUTLBEntry, addr_write)
+                                 : offsetof(CPUTLBEntry, addr_read);
+    const target_ulong page = addr & TARGET_PAGE_MASK;
+    CPUTLBEntry *entry = tlb_entry(env, mmu_idx, addr);
+
+    if (!tlb_hit_page(uc, store ? tlb_addr_write(entry) : entry->addr_read,
+                      page) &&
+        !victim_tlb_hit(env, mmu_idx, tlb_index(env, mmu_idx, addr), tlb_off,
+                        page)) {
+        tlb_fill(env_cpu(env), addr, size, access_type, mmu_idx, retaddr);
+        entry = tlb_entry(env, mmu_idx, addr);
+    }
+
+    *paddr = entry->paddr | (addr & ~TARGET_PAGE_MASK);
+    return uc->memory_mapping(uc, *paddr);
+}
+
+/* Sogen: what the hooks are asked about an access that the memory forbids, and
+   what the run ends with where none of them lets it go on. */
+typedef struct Refusal {
+    uc_mem_type type;
+    int hooks;
+    int error;
+} Refusal;
+
+static Refusal refusal_of(MMUAccessType access_type, bool mapped)
+{
+    const Refusal read_unmapped = { UC_MEM_READ_UNMAPPED,
+                                    UC_HOOK_MEM_READ_UNMAPPED_IDX,
+                                    UC_ERR_READ_UNMAPPED };
+    const Refusal read_prot = { UC_MEM_READ_PROT, UC_HOOK_MEM_READ_PROT_IDX,
+                                UC_ERR_READ_PROT };
+    const Refusal write_unmapped = { UC_MEM_WRITE_UNMAPPED,
+                                     UC_HOOK_MEM_WRITE_UNMAPPED_IDX,
+                                     UC_ERR_WRITE_UNMAPPED };
+    const Refusal write_prot = { UC_MEM_WRITE_PROT, UC_HOOK_MEM_WRITE_PROT_IDX,
+                                 UC_ERR_WRITE_PROT };
+
+    if (access_type == MMU_DATA_STORE) {
+        return mapped ? write_prot : write_unmapped;
+    }
+    return mapped ? read_prot : read_unmapped;
+}
+
+/*
+ * Sogen: a load is refused. The run ends in front of its instruction.
+ *
+ * XXX(@lazymio): We have to exit early so that the target register won't be
+ *                overwritten because qemu might generate tcg code like:
+ *                       qemu_ld_i64 x0,x1,leq,8  sync: 0  dead: 0 1
+ *                where we don't have a change to recover x0 value
+ */
+static void refuse_load(struct uc_struct *uc, hwaddr paddr, int error,
+                        uintptr_t retaddr)
+{
+    uc->invalid_addr = paddr;
+    uc->invalid_error = error;
+    if (uc->nested_level > 0 && !uc->cpu->stopped) {
+        cpu_exit(uc->cpu);
+        cpu_loop_exit_restore(uc->cpu, retaddr);
+    }
+}
+
+/*
+ * Sogen: a store is refused. An x86 processor leaves the instruction there: a
+ * helper that stores in parts would go on with the next one, and ask for it as
+ * well.
+ */
+static void refuse_store(struct uc_struct *uc, hwaddr paddr, int error,
+                         uintptr_t retaddr)
+{
+    uc->invalid_addr = paddr;
+    uc->invalid_error = error;
+    cpu_exit(uc->cpu);
+#if defined(TARGET_I386)
+    if (retaddr) {
+        cpu_leave_block(uc->cpu, retaddr, INSN_COUNTED);
+    }
+#endif
+}
+
+/*
+ * Sogen: whether the page of an address allows an access that is not made here.
+ *
+ * It is asked of every page of an access that is made in parts, before the first
+ * of them: where one of the pages forbids it, a processor makes no part of it,
+ * and has its fault at the first byte of the access in this page.
+ */
+static bool page_allows(CPUArchState *env, target_ulong addr, size_t size,
+                        uint64_t val, bool is_load, MMUAccessType access_type,
+                        uintptr_t mmu_idx, uintptr_t retaddr)
+{
+    struct uc_struct *uc = env->uc;
+    const uint32_t needed = is_load ? UC_PROT_READ : UC_PROT_WRITE;
+    hwaddr paddr;
+    MemoryRegion *mr = memory_behind(env, addr, size, access_type, mmu_idx,
+                                     retaddr, &paddr);
+    const bool mapped = mr != NULL;
+    Refusal refusal = refusal_of(access_type, mapped);
+    HOOK_FOREACH_VAR_DECLARE;
+    struct hook *hook;
+    bool handled = false;
+
+    if (mapped && (memory_region_perms_at(mr, paddr) & needed)) {
+        return true;
+    }
+
+    if (!uc->skip_sync_pc_on_exit && retaddr) {
+        if (mapped) {
+            cpu_calls_embedder(uc->cpu, retaddr);
+        } else {
+            cpu_calls_embedder_without_memory(env, mmu_idx, retaddr);
+        }
+    }
+
+    HOOK_FOREACH_IN_LIST(uc, hook, refusal.hooks) {
+        if (hook->to_delete || !HOOK_BOUND_CHECK(hook, paddr)) {
+            continue;
+        }
+
+        JIT_CALLBACK_GUARD_VAR(
+            handled, ((uc_cb_eventmem_t)hook->callback)(
+                         uc, refusal.type, paddr, size, val, hook->user_data));
+
+        /* The callback may have asked to stop the emulation. */
+        if (handled || uc->stop_request) {
+            break;
+        }
+    }
+
+    if (handled && !mapped &&
+        memory_behind(env, addr, size, access_type, mmu_idx, retaddr,
+                      &paddr) == NULL) {
+        handled = false;
+        refusal.error = UC_ERR_MAP;
+    }
+
+    if (handled) {
+        uc->invalid_error = UC_ERR_OK;
+        return true;
+    }
+
+    if (is_load) {
+        refuse_load(uc, paddr, refusal.error, retaddr);
+    } else {
+        refuse_store(uc, paddr, refusal.error, retaddr);
+    }
+    return false;
+}
+
+#if defined(TARGET_I386)
+static void probe_operand(CPUX86State *env, target_ulong addr, size_t size,
+                          bool is_load, uintptr_t retaddr)
+{
+    const MMUAccessType access_type = is_load ? MMU_DATA_LOAD : MMU_DATA_STORE;
+    const uintptr_t mmu_idx = cpu_mmu_index(env, false);
+
+    while (size > 0) {
+        const size_t rest = TARGET_PAGE_SIZE - (addr & ~TARGET_PAGE_MASK);
+        const size_t part = MIN(size, rest);
+
+        if (!page_allows(env, addr, part, 0, is_load, access_type, mmu_idx,
+                         retaddr)) {
+            return;
+        }
+
+        addr += part;
+        size -= part;
+    }
+}
+
+/* Sogen: an operand that a helper loads or stores in parts, in front of them. */
+void x86_probe_load(CPUX86State *env, target_ulong addr, size_t size,
+                    uintptr_t retaddr)
+{
+    probe_operand(env, addr, size, true, retaddr);
+}
+
+void x86_probe_store(CPUX86State *env, target_ulong addr, size_t size,
+                     uintptr_t retaddr)
+{
+    probe_operand(env, addr, size, false, retaddr);
+}
+#endif
+
 /*
  * Load Helpers
  *
@@ -1634,6 +1827,17 @@ load_memop(const void *haddr, MemOp op)
     }
 }
 
+/* What a load asks the page tables and the memory for. */
+static inline MMUAccessType load_access_type(TCGMemOpIdx oi)
+{
+#if defined(TARGET_I386)
+    if (get_memop(oi) & MO_RMW) {
+        return MMU_DATA_STORE;
+    }
+#endif
+    return MMU_DATA_LOAD;
+}
+
 static inline uint64_t
 load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
             uintptr_t retaddr, MemOp op, bool code_read,
@@ -1647,7 +1851,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
     const size_t tlb_off = code_read ?
         offsetof(CPUTLBEntry, addr_code) : offsetof(CPUTLBEntry, addr_read);
     const MMUAccessType access_type =
-        code_read ? MMU_INST_FETCH : MMU_DATA_LOAD;
+        code_read ? MMU_INST_FETCH : load_access_type(oi);
     unsigned a_bits = get_alignment_bits(get_memop(oi));
     void *haddr;
     uint64_t res;
@@ -1658,6 +1862,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
     HOOK_FOREACH_VAR_DECLARE;
     struct uc_struct *uc = env->uc;
     MemoryRegion *mr;
+    Refusal refusal;
     bool synced = false;
 
     /* Handle CPU specific unaligned behaviour */
@@ -1710,8 +1915,9 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
                 }
             } else {
                 // data reading
-                error_code = UC_ERR_READ_UNMAPPED;
-                HOOK_FOREACH(uc, hook, UC_HOOK_MEM_READ_UNMAPPED) {
+                refusal = refusal_of(access_type, false);
+                error_code = refusal.error;
+                HOOK_FOREACH_IN_LIST(uc, hook, refusal.hooks) {
                     if (hook->to_delete)
                         continue;
                     if (!HOOK_BOUND_CHECK(hook, paddr))
@@ -1721,7 +1927,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
                         synced = true;
                     }
                     JIT_CALLBACK_GUARD_VAR(handled, 
-                                           ((uc_cb_eventmem_t)hook->callback)(uc, UC_MEM_READ_UNMAPPED, paddr, size, 0, hook->user_data));
+                                           ((uc_cb_eventmem_t)hook->callback)(uc, refusal.type, paddr, size, 0, hook->user_data));
                     if (handled)
                         break;
 
@@ -1751,26 +1957,11 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
             paddr = entry->paddr | (addr & ~TARGET_PAGE_MASK);
             mr = uc->memory_mapping(uc, paddr);
             if (mr == NULL) {
-                uc->invalid_error = UC_ERR_MAP;
-                if (uc->nested_level > 0 && !uc->cpu->stopped) {
-                    cpu_exit(uc->cpu);
-                    // XXX(@lazymio): We have to exit early so that the target register won't be overwritten
-                    //                because qemu might generate tcg code like:
-                    //                       qemu_ld_i64 x0,x1,leq,8  sync: 0  dead: 0 1
-                    //                where we don't have a change to recover x0 value
-                    cpu_loop_exit_restore(uc->cpu, retaddr);
-                }
+                refuse_load(uc, paddr, UC_ERR_MAP, retaddr);
                 return 0;
             }
         } else {
-            uc->invalid_addr = paddr;
-            uc->invalid_error = error_code;
-            // printf("***** Invalid fetch (unmapped memory) at " TARGET_FMT_lx "\n", addr);
-            if (uc->nested_level > 0 && !uc->cpu->stopped) {
-                cpu_exit(uc->cpu);
-                // See comments above
-                cpu_loop_exit_restore(uc->cpu, retaddr);
-            }
+            refuse_load(uc, paddr, error_code, retaddr);
             return 0;
         }
     }
@@ -1811,7 +2002,8 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
         // callback on non-readable memory
         if (mr != NULL && !(memory_region_perms_at(mr, paddr) & UC_PROT_READ)) {  //non-readable
             handled = false;
-            HOOK_FOREACH(uc, hook, UC_HOOK_MEM_READ_PROT) {
+            refusal = refusal_of(access_type, true);
+            HOOK_FOREACH_IN_LIST(uc, hook, refusal.hooks) {
                 if (hook->to_delete)
                     continue;
                 if (!HOOK_BOUND_CHECK(hook, paddr))
@@ -1821,7 +2013,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
                     synced = true;
                 }
                 JIT_CALLBACK_GUARD_VAR(handled, 
-                                       ((uc_cb_eventmem_t)hook->callback)(uc, UC_MEM_READ_PROT, paddr, size, 0, hook->user_data));
+                                       ((uc_cb_eventmem_t)hook->callback)(uc, refusal.type, paddr, size, 0, hook->user_data));
                 if (handled)
                     break;
 
@@ -1845,14 +2037,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
                     tlb_addr &= ~TLB_INVALID_MASK;
                 }
             } else {
-                uc->invalid_addr = paddr;
-                uc->invalid_error = UC_ERR_READ_PROT;
-                // printf("***** Invalid memory read (non-readable) at " TARGET_FMT_lx "\n", addr);
-                if (uc->nested_level > 0 && !uc->cpu->stopped) {
-                    cpu_exit(uc->cpu);
-                    // See comments above
-                    cpu_loop_exit_restore(uc->cpu, retaddr);
-                }
+                refuse_load(uc, paddr, refusal.error, retaddr);
                 return 0;
             }
         }
@@ -1883,14 +2068,7 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
             if (handled) {
                 uc->invalid_error = UC_ERR_OK;
             } else {
-                uc->invalid_addr = paddr;
-                uc->invalid_error = UC_ERR_FETCH_PROT;
-                // printf("***** Invalid fetch (non-executable) at " TARGET_FMT_lx "\n", addr);
-                if (uc->nested_level > 0 && !uc->cpu->stopped) {
-                    cpu_exit(uc->cpu);
-                    // See comments above
-                    cpu_loop_exit_restore(uc->cpu, retaddr);
-                }
+                refuse_load(uc, paddr, UC_ERR_FETCH_PROT, retaddr);
                 return 0;
             }
         }
@@ -1920,7 +2098,8 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
         /* Handle I/O access.  */
         if (likely(tlb_addr & TLB_MMIO)) {
             res = io_readx(env, iotlbentry, mmu_idx, addr, retaddr,
-                            access_type, op ^ (need_swap * MO_BSWAP));
+                           code_read ? MMU_INST_FETCH : MMU_DATA_LOAD,
+                           op ^ (need_swap * MO_BSWAP));
             goto _out;
         }
 
@@ -1950,6 +2129,11 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
     do_unaligned_access:
         addr1 = addr & ~((target_ulong)size - 1);
         addr2 = addr1 + size;
+        if (!code_read && ((addr1 ^ addr2) & TARGET_PAGE_MASK) &&
+            !page_allows(env, addr2, addr + size - addr2, 0, true, access_type,
+                         mmu_idx, retaddr)) {
+            return 0;
+        }
         old_size = uc->size_recur_mem;
         uc->size_recur_mem = size;
         r1 = full_load(env, addr1, oi, retaddr);
@@ -2357,8 +2541,8 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
 
     // Unicorn: callback on invalid memory
     if (mr == NULL) {
-        // Sogen: a store that is refused ends the run behind its instruction,
-        // whether or not there is a hook to ask.
+        // Sogen: a store that is refused ends the run, whether or not there is
+        // a hook to ask.
         if (!synced) {
             cpu_calls_embedder_without_memory(env, mmu_idx, retaddr);
             synced = true;
@@ -2380,11 +2564,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
         }
 
         if (!handled) {
-            // save error & quit
-            uc->invalid_addr = paddr;
-            uc->invalid_error = UC_ERR_WRITE_UNMAPPED;
-            // printf("***** Invalid memory write at " TARGET_FMT_lx "\n", addr);
-            cpu_exit(uc->cpu);
+            refuse_store(uc, paddr, UC_ERR_WRITE_UNMAPPED, retaddr);
             return;
         } else {
             uc->invalid_error = UC_ERR_OK;
@@ -2402,15 +2582,16 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
             paddr = entry->paddr | (addr & ~TARGET_PAGE_MASK);
             mr = uc->memory_mapping(uc, paddr);
             if (mr == NULL) {
-                uc->invalid_error = UC_ERR_MAP;
-                cpu_exit(uc->cpu);
+                refuse_store(uc, paddr, UC_ERR_MAP, retaddr);
                 return;
             }
         }
     }
 
-    // Unicorn: callback on non-writable memory
-    if (mr != NULL && !(memory_region_perms_at(mr, paddr) & UC_PROT_WRITE)) {  //non-writable
+    // Unicorn: callback on non-writable memory. The parts of an access across
+    // two pages come here when both have allowed it.
+    if (mr != NULL && !uc->size_recur_mem &&
+        !(memory_region_perms_at(mr, paddr) & UC_PROT_WRITE)) {  //non-writable
         // printf("not writable memory???\n");
         if (!synced) {
             cpu_calls_embedder(uc->cpu, retaddr);
@@ -2446,10 +2627,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
             }
             uc->invalid_error = UC_ERR_OK;
         } else {
-            uc->invalid_addr = paddr;
-            uc->invalid_error = UC_ERR_WRITE_PROT;
-            // printf("***** Invalid memory write (ro) at " TARGET_FMT_lx "\n", addr);
-            cpu_exit(uc->cpu);
+            refuse_store(uc, paddr, UC_ERR_WRITE_PROT, retaddr);
             return;
         }
     }
@@ -2457,9 +2635,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
     if (uc->snapshot_level && mr->ram && mr->priority < uc->snapshot_level) {
         mr = memory_cow(uc, mr, paddr & TARGET_PAGE_MASK, TARGET_PAGE_SIZE);
         if (!mr) {
-            uc->invalid_addr = paddr;
-            uc->invalid_error = UC_ERR_NOMEM;
-            cpu_exit(uc->cpu);
+            refuse_store(uc, paddr, UC_ERR_NOMEM, retaddr);
             return;
         }
         /* refill tlb after CoW */
@@ -2468,6 +2644,29 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
         index = tlb_index(env, mmu_idx, addr);
         entry = tlb_entry(env, mmu_idx, addr);
         tlb_addr = tlb_addr_write(entry);
+    }
+
+    /*
+     * Sogen: the other half ends in the next page, which has to allow it before
+     * this one is made. Where this one ends there too, the page is asked below.
+     */
+    if ((get_memop(oi) & MO_FIRST_HALF) && !uc->size_recur_mem) {
+        const target_ulong page2 = (addr + 2 * size - 1) & TARGET_PAGE_MASK;
+        const size_t size2 = addr + 2 * size - page2;
+
+        if (page2 != (addr & TARGET_PAGE_MASK) && size2 <= size) {
+            if (!page_allows(env, page2, size2, 0, false, MMU_DATA_STORE,
+                             mmu_idx, retaddr)) {
+                return;
+            }
+
+            // A hook that has allowed it may have changed the memory.
+            memory_behind(env, addr, size, MMU_DATA_STORE, mmu_idx, retaddr,
+                          &paddr);
+            index = tlb_index(env, mmu_idx, addr);
+            entry = tlb_entry(env, mmu_idx, addr);
+            tlb_addr = tlb_addr_write(entry) & ~TLB_INVALID_MASK;
+        }
     }
 
     /* Handle anything that isn't just a straight memory access.  */
@@ -2570,22 +2769,23 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
                                  BP_MEM_WRITE, retaddr);
         }
 
+        if (size2 && page2 != (addr & TARGET_PAGE_MASK) &&
+            !page_allows(env, page2, size2,
+                         memop_big_endian(op) ? val
+                                              : val >> ((size - size2) * 8),
+                         false, MMU_DATA_STORE, mmu_idx, retaddr)) {
+            return;
+        }
+
 #if defined(TARGET_I386)
         /*
          * Sogen: an instruction that is not known to call the embedder is
          * taken back for the call (cpu_calls_embedder), which must be before
          * any store as well: it may have read what it writes.
          */
-        if (size2 && !uc->skip_sync_pc_on_exit && retaddr) {
-            hwaddr paddr2 = entry2->paddr;
-            MemoryRegion *mr2 = uc->memory_mapping(uc, paddr2);
-
-            if (mr2 == NULL) {
-                cpu_calls_embedder_without_memory(env, mmu_idx, retaddr);
-            } else if ((tlb_addr2 & TLB_MMIO) ||
-                       !(memory_region_perms_at(mr2, paddr2) & UC_PROT_WRITE)) {
-                cpu_calls_embedder(env_cpu(env), retaddr);
-            }
+        if (size2 && (tlb_addr2 & TLB_MMIO) && !uc->skip_sync_pc_on_exit &&
+            retaddr) {
+            cpu_calls_embedder(env_cpu(env), retaddr);
         }
 #endif
 

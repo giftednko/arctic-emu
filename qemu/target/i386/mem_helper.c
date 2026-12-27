@@ -27,18 +27,28 @@
 #include "tcg/tcg.h"
 
 
+/* Sogen: the load of an instruction that stores to the same place. */
+uint64_t x86_ldq_rmw(CPUX86State *env, target_ulong addr, uintptr_t retaddr)
+{
+    const TCGMemOpIdx oi =
+        make_memop_idx(MO_LEQ | MO_RMW, cpu_mmu_index(env, false));
+
+    return helper_le_ldq_mmu(env, addr, oi, retaddr);
+}
+
 void helper_cmpxchg8b_unlocked(CPUX86State *env, target_ulong a0)
 {
     uintptr_t ra = GETPC();
     uint64_t oldv, cmpv, newv;
     int eflags;
 
+    x86_check_alignment(env, a0, 8, ra);
     eflags = cpu_cc_compute_all(env, CC_OP);
 
     cmpv = deposit64(env->regs[R_EAX], 32, 32, env->regs[R_EDX]);
     newv = deposit64(env->regs[R_EBX], 32, 32, env->regs[R_ECX]);
 
-    oldv = cpu_ldq_data_ra(env, a0, ra);
+    oldv = x86_ldq_rmw(env, a0, ra);
     newv = (cmpv == oldv ? newv : oldv);
     /* always do the store */
     cpu_stq_data_ra(env, a0, newv, ra);
@@ -59,6 +69,7 @@ void helper_cmpxchg8b(CPUX86State *env, target_ulong a0)
     uint64_t oldv, cmpv, newv;
     int eflags;
 
+    x86_check_alignment(env, a0, 8, GETPC());
     eflags = cpu_cc_compute_all(env, CC_OP);
 
     cmpv = deposit64(env->regs[R_EAX], 32, 32, env->regs[R_EDX]);
@@ -101,8 +112,8 @@ void helper_cmpxchg16b_unlocked(CPUX86State *env, target_ulong a0)
     cmpv = int128_make128(env->regs[R_EAX], env->regs[R_EDX]);
     newv = int128_make128(env->regs[R_EBX], env->regs[R_ECX]);
 
-    o0 = cpu_ldq_data_ra(env, a0 + 0, ra);
-    o1 = cpu_ldq_data_ra(env, a0 + 8, ra);
+    o0 = x86_ldq_rmw(env, a0 + 0, ra);
+    o1 = x86_ldq_rmw(env, a0 + 8, ra);
 
     oldv = int128_make128(o0, o1);
     success = int128_eq(oldv, cmpv);
@@ -160,6 +171,7 @@ void helper_boundw(CPUX86State *env, target_ulong a0, int v)
 {
     int low, high;
 
+    x86_check_alignment(env, a0, 2, GETPC());
     low = cpu_ldsw_data_ra(env, a0, GETPC());
     high = cpu_ldsw_data_ra(env, a0 + 2, GETPC());
     v = (int16_t)v;
@@ -175,6 +187,7 @@ void helper_boundl(CPUX86State *env, target_ulong a0, int v)
 {
     int low, high;
 
+    x86_check_alignment(env, a0, 4, GETPC());
     low = cpu_ldl_data_ra(env, a0, GETPC());
     high = cpu_ldl_data_ra(env, a0 + 4, GETPC());
     if (v < low || v > high) {

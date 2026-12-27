@@ -630,6 +630,9 @@ struct TCGContext {
 
     TCGRegSet reserved_regs;
     uint32_t tb_cflags; /* cflags of the current TB */
+    /* Sogen: how the accesses of the current TB that do not say it are to be
+       aligned: MO_ALIGN, or 0 */
+    MemOp data_alignment;
     intptr_t current_frame_offset;
     intptr_t frame_start;
     intptr_t frame_end;

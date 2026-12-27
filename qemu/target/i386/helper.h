@@ -240,8 +240,8 @@ DEF_HELPER_FLAGS_2(pext, TCG_CALL_NO_RWG_SE, tl, tl, tl)
 /* MMX/SSE */
 
 DEF_HELPER_2(ldmxcsr, void, env, i32)
+DEF_HELPER_FLAGS_3(check_wide_operand, TCG_CALL_NO_WG, void, env, tl, i32)
 DEF_HELPER_1(update_mxcsr, void, env)
-DEF_HELPER_1(sse_check_exceptions, void, env)
 DEF_HELPER_1(enter_mmx, void, env)
 DEF_HELPER_1(emms, void, env)
 DEF_HELPER_3(movq, void, env, ptr, ptr)

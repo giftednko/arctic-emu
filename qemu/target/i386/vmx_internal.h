@@ -486,7 +486,6 @@ bool vmx_guest_state_fits(CPUX86State *env, const VMXControls *controls, uint64_
 bool vmx_ept_pointer_fits(uint64_t pointer);
 bool vmx_pdpte_fits(uint64_t entry);
 bool vmx_uses_pae(uint64_t cr0, uint64_t cr4, bool long_mode);
-uint64_t vmx_possible_cr4(CPUX86State *env);
 
 static inline bool vmx_page_address(uint64_t address)
 {

@@ -86,7 +86,14 @@ static inline void set_flush_inputs_to_zero(flag val, float_status *status)
 
 static inline void set_default_nan_mode(flag val, float_status *status)
 {
-    status->default_nan_mode = val;
+    status->default_nan_mode = val != 0;
+}
+
+/* Sogen: the traps there are, as the flags of their exceptions. */
+static inline void set_float_traps(int flags, float_status *status)
+{
+    status->overflow_trapped = (flags & float_flag_overflow) != 0;
+    status->underflow_trapped = (flags & float_flag_underflow) != 0;
 }
 
 static inline void set_snan_bit_is_one(flag val, float_status *status)

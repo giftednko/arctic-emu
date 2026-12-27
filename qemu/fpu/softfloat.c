@@ -542,6 +542,8 @@ typedef struct {
     int32_t  exp;
     FloatClass cls;
     bool sign;
+    /* Sogen: it is of a denormal number, which is a normal one here. */
+    bool denormal;
 } FloatParts;
 
 #define DECOMPOSED_BINARY_POINT    (64 - 2)
@@ -686,6 +688,7 @@ static FloatParts sf_canonicalize(FloatParts part, const FloatFmt *parm,
         } else {
             int shift = clz64(part.frac) - 1;
             part.cls = float_class_normal;
+            part.denormal = true;
             part.exp = parm->frac_shift - parm->exp_bias - shift + 1;
             part.frac <<= shift;
         }
@@ -772,7 +775,10 @@ static FloatParts round_canonical(FloatParts p, float_status *s,
                     frac = -1;
                 }
             } else if (unlikely(exp >= exp_max)) {
-                flags |= float_flag_overflow | float_flag_inexact;
+                flags |= float_flag_overflow;
+                if (!s->overflow_trapped) {
+                    flags |= float_flag_inexact;
+                }
                 if (overflow_norm) {
                     exp = exp_max - 1;
                     frac = -1;
@@ -781,15 +787,25 @@ static FloatParts round_canonical(FloatParts p, float_status *s,
                     goto do_inf;
                 }
             }
-        } else if (s->flush_to_zero) {
-            flags |= float_flag_output_denormal;
-            p.cls = float_class_zero;
-            goto do_zero;
         } else {
             bool is_tiny = (s->float_detect_tininess
                             == float_tininess_before_rounding)
                         || (exp < 0)
                         || !((frac + inc) & DECOMPOSED_OVERFLOW_BIT);
+
+            if (is_tiny && s->underflow_trapped) {
+                flags |= float_flag_underflow;
+                if (frac & round_mask) {
+                    flags |= float_flag_inexact;
+                }
+                p.cls = float_class_zero;
+                goto do_zero;
+            }
+            if (s->flush_to_zero && (is_tiny || !flushes_after_rounding())) {
+                flags |= float_flag_output_denormal;
+                p.cls = float_class_zero;
+                goto do_zero;
+            }
 
             shift64RightJamming(frac, 1 - exp, &frac);
             if (frac & round_mask) {
@@ -922,9 +938,9 @@ static FloatParts pick_nan(FloatParts a, FloatParts b, float_status *s)
     if (s->default_nan_mode) {
         return parts_default_nan(s);
     } else {
-        if (pickNaN(a.cls, b.cls,
-                    a.frac > b.frac ||
-                    (a.frac == b.frac && a.sign < b.sign))) {
+        if (pick_nan_of_parts(a.cls, b.cls,
+                              a.frac > b.frac ||
+                              (a.frac == b.frac && a.sign < b.sign))) {
             a = b;
         }
         if (is_snan(a.cls)) {
@@ -975,6 +991,18 @@ static FloatParts pick_nan_muladd(FloatParts a, FloatParts b, FloatParts c,
 }
 
 /*
+ * Sogen: an operation tells that an operand was denormal once it has found
+ * neither a NaN nor anything else that is invalid, which go before that.
+ */
+static inline void report_denormals(FloatParts a, FloatParts b,
+                                    float_status *s)
+{
+    if (a.denormal || b.denormal) {
+        float_raise(float_flag_denormal_operand, s);
+    }
+}
+
+/*
  * Returns the result of adding or subtracting the values of the
  * floating-point values `a' and `b'. The operation is performed
  * according to the IEC/IEEE Standard for Binary Floating-Point
@@ -991,6 +1019,7 @@ static FloatParts addsub_floats(FloatParts a, FloatParts b, bool subtract,
         /* Subtraction */
 
         if (a.cls == float_class_normal && b.cls == float_class_normal) {
+            report_denormals(a, b, s);
             if (a.exp > b.exp || (a.exp == b.exp && a.frac >= b.frac)) {
                 shift64RightJamming(b.frac, a.exp - b.exp, &b.frac);
                 a.frac = a.frac - b.frac;
@@ -1015,6 +1044,7 @@ static FloatParts addsub_floats(FloatParts a, FloatParts b, bool subtract,
         if (is_nan(a.cls) || is_nan(b.cls)) {
             return pick_nan(a, b, s);
         }
+        report_denormals(a, b, s);
         if (a.cls == float_class_inf) {
             if (b.cls == float_class_inf) {
                 float_raise(float_flag_invalid, s);
@@ -1036,6 +1066,7 @@ static FloatParts addsub_floats(FloatParts a, FloatParts b, bool subtract,
     } else {
         /* Addition */
         if (a.cls == float_class_normal && b.cls == float_class_normal) {
+            report_denormals(a, b, s);
             if (a.exp > b.exp) {
                 shift64RightJamming(b.frac, a.exp - b.exp, &b.frac);
             } else if (a.exp < b.exp) {
@@ -1052,6 +1083,7 @@ static FloatParts addsub_floats(FloatParts a, FloatParts b, bool subtract,
         if (is_nan(a.cls) || is_nan(b.cls)) {
             return pick_nan(a, b, s);
         }
+        report_denormals(a, b, s);
         if (a.cls == float_class_inf || b.cls == float_class_zero) {
             return a;
         }
@@ -1218,6 +1250,7 @@ static FloatParts mul_floats(FloatParts a, FloatParts b, float_status *s)
         uint64_t hi, lo;
         int exp = a.exp + b.exp;
 
+        report_denormals(a, b, s);
         mul64To128(a.frac, b.frac, &hi, &lo);
         shift128RightJamming(hi, lo, DECOMPOSED_BINARY_POINT, &hi, &lo);
         if (lo & DECOMPOSED_OVERFLOW_BIT) {
@@ -1241,6 +1274,7 @@ static FloatParts mul_floats(FloatParts a, FloatParts b, float_status *s)
         s->float_exception_flags |= float_flag_invalid;
         return parts_default_nan(s);
     }
+    report_denormals(a, b, s);
     /* Multiply by 0 or Inf */
     if (a.cls == float_class_inf || a.cls == float_class_zero) {
         a.sign = sign;
@@ -1728,6 +1762,8 @@ static FloatParts div_floats(FloatParts a, FloatParts b, float_status *s)
         uint64_t n0, n1, q, r;
         int exp = a.exp - b.exp;
 
+        report_denormals(a, b, s);
+
         /*
          * We want a 2*N / N-bit division to produce exactly an N-bit
          * result, so that we do not lose any precision and so that we
@@ -1771,6 +1807,10 @@ static FloatParts div_floats(FloatParts a, FloatParts b, float_status *s)
         (a.cls == float_class_inf || a.cls == float_class_zero)) {
         s->float_exception_flags |= float_flag_invalid;
         return parts_default_nan(s);
+    }
+    /* Sogen: a denormal number by zero is a division by zero alone. */
+    if (b.cls != float_class_zero) {
+        report_denormals(a, b, s);
     }
     /* Inf / x or 0 / x */
     if (a.cls == float_class_inf || a.cls == float_class_zero) {
@@ -1930,6 +1970,8 @@ static FloatParts float_to_float(FloatParts a, const FloatFmt *dstf,
         if (s->default_nan_mode) {
             return parts_default_nan(s);
         }
+    } else if (a.denormal) {
+        float_raise(float_flag_denormal_operand, s);
     }
     return a;
 }
@@ -2946,6 +2988,8 @@ static int compare_floats(FloatParts a, FloatParts b, bool is_quiet,
         return float_relation_unordered;
     }
 
+    report_denormals(a, b, s);
+
     if (a.cls == float_class_zero) {
         if (b.cls == float_class_zero) {
             return float_relation_equal;
@@ -3029,6 +3073,9 @@ f32_compare(float32 xa, float32 xb, bool is_quiet, float_status *s)
     }
 
     float32_input_flush2(&ua.s, &ub.s, s);
+    if (unlikely(float32_is_denormal(ua.s) || float32_is_denormal(ub.s))) {
+        goto soft;
+    }
     if (isgreaterequal(ua.h, ub.h)) {
         if (isgreater(ua.h, ub.h)) {
             return float_relation_greater;
@@ -3068,6 +3115,9 @@ f64_compare(float64 xa, float64 xb, bool is_quiet, float_status *s)
     }
 
     float64_input_flush2(&ua.s, &ub.s, s);
+    if (unlikely(float64_is_denormal(ua.s) || float64_is_denormal(ub.s))) {
+        goto soft;
+    }
     if (isgreaterequal(ua.h, ub.h)) {
         if (isgreater(ua.h, ub.h)) {
             return float_relation_greater;
@@ -3165,6 +3215,9 @@ static FloatParts sqrt_float(FloatParts a, float_status *s, const FloatFmt *p)
     }
 
     assert(a.cls == float_class_normal);
+    if (a.denormal) {
+        float_raise(float_flag_denormal_operand, s);
+    }
 
     /* We need two overflow bits at the top. Adding room for that is a
      * right shift. If the exponent is odd, we can discard the low bit

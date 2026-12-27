@@ -191,6 +191,7 @@ bool x86_load_state(struct uc_struct *uc, const void *state, size_t size)
         source += pieces[i].size;
     }
     env->retaddr = 0;
+    x86_apply_mxcsr(env);
 
     cs->interrupt_request = header.interrupt_request;
     cs->cflags_next_tb = header.next_block_flags;
