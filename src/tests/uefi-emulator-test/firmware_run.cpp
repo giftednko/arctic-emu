@@ -63,12 +63,16 @@ namespace sogen::test
     }
 
     temporary_directory::temporary_directory(const std::string_view name)
-        : path_(
-              std::filesystem::temp_directory_path()
-              / (std::string{name} + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))
-          )
     {
-        std::filesystem::create_directories(this->path_);
+        const auto parent = std::filesystem::temp_directory_path();
+        auto number = std::chrono::steady_clock::now().time_since_epoch().count();
+
+        // Test programs that run at the same time can read the same number from the clock.
+        do
+        {
+            this->path_ = parent / (std::string{name} + "-" + std::to_string(number));
+            ++number;
+        } while (!std::filesystem::create_directory(this->path_));
     }
 
     temporary_directory::~temporary_directory()
