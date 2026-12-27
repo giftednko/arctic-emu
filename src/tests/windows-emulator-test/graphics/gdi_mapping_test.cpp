@@ -15,6 +15,8 @@ namespace sogen::syscalls
         emulator_pointer result
     );
 
+    BOOL handle_NtGdiGetTransform(const syscall_context& c, hdc dc, uint32_t transform, emulator_pointer result);
+
     BOOL handle_NtGdiTransformPoints(
         const syscall_context& c,
         hdc dc,
@@ -363,6 +365,39 @@ namespace sogen::test
             apply_map_mode(static_cast<uint32_t>(gdi::k_map_mode_text));
             apply_map_mode(sequence.mode);
         }
+    }
+
+    TEST_F(GdiMappingTest, GetTransformReturnsTheForwardAndInverseMatricesOfTheGuestMapping)
+    {
+        const auto dc = this->dc_in_mode(8, {8, 2}, {-4, 8}, {6, 3}, {11, 4});
+
+        using matrix = std::array<float, 6>;
+
+        const auto query = [&](const uint32_t transform) {
+            return syscalls::handle_NtGdiGetTransform(this->context(), dc, transform, this->scratch);
+        };
+
+        const auto result = [&] {
+            return this->emu.memory.read_memory<matrix>(this->scratch);
+        };
+
+        ASSERT_TRUE(query(0x0203));
+        EXPECT_EQ((matrix{1, 0, 0, 1, 0, 0}), result());
+
+        for (const auto transform : {0x0204u, 0x0304u})
+        {
+            ASSERT_TRUE(query(transform));
+            EXPECT_EQ((matrix{-0.5f, 0, 0, 4, 14, -8}), result());
+        }
+
+        ASSERT_TRUE(query(0x0402));
+
+        const matrix inverse{-2, 0, 0, 0.25f, 28, 2};
+        EXPECT_EQ(inverse, result());
+        EXPECT_FALSE(query(0x0403));
+        EXPECT_EQ(inverse, result());
+        EXPECT_FALSE(syscalls::handle_NtGdiGetTransform(this->context(), dc, 0x0204, 0));
+        EXPECT_FALSE(syscalls::handle_NtGdiGetTransform(this->context(), 0, 0x0204, this->scratch));
     }
 
     TEST_F(GdiMappingTest, TransformPointsReproducesTheCapturedConversions)

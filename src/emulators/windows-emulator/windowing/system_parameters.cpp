@@ -221,6 +221,7 @@ namespace sogen
         buffer.write(this->mouse_mode);
         buffer.write(this->mouse_keys_num_lock_down);
         buffer.write(this->physical_modifiers);
+        buffer.write(this->caret_blink_time);
     }
 
     void accessibility_settings::deserialize(utils::buffer_deserializer& buffer)
@@ -240,6 +241,7 @@ namespace sogen
         buffer.read(this->mouse_mode);
         buffer.read(this->mouse_keys_num_lock_down);
         buffer.read(this->physical_modifiers);
+        buffer.read(this->caret_blink_time);
     }
 
     namespace system_parameters

@@ -15,15 +15,17 @@ namespace sogen::test
             interfaces.audio = this->create_audio_backend();
             interfaces.console = std::make_unique<null_console_backend>();
 
+            auto machine = create_x86_64_emulator_from_environment();
+
+            const emulator_settings settings{
+                .disable_logging = true,
+                .intercept_kusd = !machine->guest_sees_host_shared_data(),
+                .emulation_root = get_emulator_root(),
+                .load_registry = this->load_registry,
+            };
+
             this->emu = std::make_unique<windows_emulator>(
-                create_x86_64_emulator_from_environment(),
-                emulator_settings{
-                    .disable_logging = true,
-                    .emulation_root = get_emulator_root(),
-                    .load_registry = this->load_registry,
-                },
-                emulator_callbacks{},
-                std::move(interfaces)
+                std::move(machine), settings, emulator_callbacks{}, std::move(interfaces)
             );
 
             this->storage = this->emu->memory.allocate_memory(0x20000, memory_permission::read_write);

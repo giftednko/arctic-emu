@@ -3224,8 +3224,9 @@ namespace sogen
         const memory_permission permissions
     )
     {
-        const auto& buffer =
-            this->host_memory.emplace(address, utils::shared_host_buffer{static_cast<size_t>(size)}).first->second;
+        const auto& buffer = this->host_memory
+                                 .emplace(address, utils::shared_host_buffer::create_private(static_cast<size_t>(size)))
+                                 .first->second;
 
         if (!this->memory.allocate_host_memory(address, buffer.size(), buffer.data(), permissions))
         {

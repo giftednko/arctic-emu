@@ -797,6 +797,7 @@ namespace sogen
         std::optional<NTSTATUS> await_msg_ready_status{};
         std::optional<pending_io_completion_wait> await_io_completion{};
         std::optional<pending_debug_event_wait> await_debug_event{};
+        std::optional<uint64_t> await_input_idle{};
         std::optional<emulator_pointer> await_file_io{};
         bool await_console_io{};
 
@@ -881,6 +882,7 @@ namespace sogen
         std::optional<stepped_instruction> next_branch_step{};
 
         bool debugger_hide{false};
+        bool alignment_fault_fixup{};
 
         // The emulator runs every thread on the same virtual processor, or on whichever is free. The logical
         // processor a thread is on is therefore a property of the thread: the one CPUID, RDTSCP, the limit of the
@@ -901,7 +903,20 @@ namespace sogen
 
         std::map<user_timer_key, user_timer> user_timers{};
         uint64_t next_user_timer_id{1};
-        std::vector<msg> message_queue;
+
+        enum class hit_test_state : uint8_t
+        {
+            none,
+            pending,
+            active,
+        };
+
+        struct queued_message : msg
+        {
+            hit_test_state hit_test{};
+        };
+
+        std::vector<queued_message> message_queue;
         std::vector<sent_window_message> pending_sent_messages;
         std::vector<sent_window_message> active_sent_messages;
         DWORD current_message_time{};
@@ -910,6 +925,7 @@ namespace sogen
         uint32_t message_queue_status_bits{};
         uint32_t queue_status_changed_bits{};
 
+        std::optional<NTSTATUS> input_idle_result(const process_exit_status_result& process);
         void mark_as_ready(NTSTATUS status);
 
         // Ends the thread's alertable wait with STATUS_ALERTED, as KeAlertThread (KiSignalThread) or the alert test at
@@ -1042,6 +1058,8 @@ namespace sogen
             message_retrieval_mode mode = message_retrieval_mode::peek
         );
 
+        queued_message* pending_hit_test();
+        std::optional<POINT> take_caption_release(const process_context& process, hwnd window);
         void post_message(windows_emulator& win_emu, msg msg, bool try_coalesce = false);
         void post_raw_input(windows_emulator& win_emu, hwnd window, uint32_t token, const raw_input_payload& payload);
         const raw_input_payload* find_raw_input(emulator_pointer token) const;
@@ -1165,6 +1183,7 @@ namespace sogen
             buffer.write_optional(this->await_msg_ready_status);
             buffer.write_optional(this->await_io_completion);
             buffer.write_optional(this->await_debug_event);
+            buffer.write_optional(this->await_input_idle);
             buffer.write_optional(this->await_file_io);
             buffer.write(this->await_console_io);
             buffer.write(this->ended_waits);
@@ -1207,6 +1226,7 @@ namespace sogen
             buffer.write_optional(this->next_branch_step);
 
             buffer.write(this->debugger_hide);
+            buffer.write(this->alignment_fault_fixup);
 
             buffer.write_vector(this->callback_stack);
             buffer.write_optional(this->callback_return_rax);
@@ -1278,6 +1298,7 @@ namespace sogen
             buffer.read_optional(this->await_msg_ready_status);
             buffer.read_optional(this->await_io_completion, [] { return pending_io_completion_wait{}; });
             buffer.read_optional(this->await_debug_event, [] { return pending_debug_event_wait{}; });
+            buffer.read_optional(this->await_input_idle);
             buffer.read_optional(this->await_file_io);
             buffer.read(this->await_console_io);
             buffer.read(this->ended_waits);
@@ -1324,6 +1345,7 @@ namespace sogen
             buffer.read_optional(this->next_branch_step);
 
             buffer.read(this->debugger_hide);
+            buffer.read(this->alignment_fault_fixup);
 
             buffer.read_vector(this->callback_stack);
             buffer.read_optional(this->callback_return_rax);
@@ -1377,6 +1399,8 @@ namespace sogen
             UINT filter_max,
             bool remove
         );
+
+        void untrack_queued_message(const msg& message);
 
         std::optional<msg> peek_queued_message(
             const process_context& process,

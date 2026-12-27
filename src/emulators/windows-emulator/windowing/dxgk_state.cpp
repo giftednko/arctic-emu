@@ -1,7 +1,10 @@
 #include "../std_include.hpp"
 #include "dxgk_state.hpp"
+#include "gdi_clip.hpp"
 #include "../windows_emulator.hpp"
 
+#include <algorithm>
+#include <cstring>
 #include <limits>
 #include <utils/finally.hpp>
 
@@ -15,6 +18,8 @@ namespace sogen
         constexpr uint32_t max_command_size_bytes = 64 * 1024 * 1024;
         constexpr uint32_t max_list_entry_count = 64 * 1024;
         constexpr uint64_t default_allocation_size = 0x1000;
+        constexpr uint32_t dst_rect_valid = 0x40;
+        constexpr uint32_t src_rect_valid = 0x80;
 
         NTSTATUS validate_dxgk_present(
             const process_context& proc,
@@ -24,7 +29,6 @@ namespace sogen
         )
         {
             constexpr uint32_t blt = 0x1;
-            constexpr uint32_t src_rect_valid = 0x80;
             constexpr uint32_t present_count_valid = 0x1000;
             constexpr uint32_t redirected_blt = 0x10000;
 
@@ -38,17 +42,23 @@ namespace sogen
             const bool redirected_present = (present.flags & d3dkmt_present_redirected_flip) != 0
                 || (present.flags & (blt | redirected_blt)) == (blt | redirected_blt);
 
-            constexpr uint32_t supported_flags = blt | src_rect_valid | present_count_valid
+            constexpr uint32_t supported_flags = blt | dst_rect_valid | src_rect_valid | present_count_valid
                 | d3dkmt_present_redirected_flip | redirected_blt;
 
             if (!allocation || allocation->surface.pitch == 0 || !win || !win->host_surface_window
-                || !proc.is_surface_root(*win) || present.destination_handle != 0 || !redirected_present
-                || (present.flags & ~supported_flags) != 0)
+                || present.destination_handle != 0 || !redirected_present || (present.flags & ~supported_flags) != 0)
             {
                 return STATUS_SUCCESS;
             }
 
             const auto& layout = allocation->surface;
+
+            if ((present.flags & dst_rect_valid) != 0
+                && (present.destination_right <= present.destination_left
+                    || present.destination_bottom <= present.destination_top))
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
 
             RECT source{};
 
@@ -71,9 +81,7 @@ namespace sogen
                 };
             }
 
-            if (source.left < 0 || source.top < 0 || source.right <= source.left || source.bottom <= source.top
-                || static_cast<uint32_t>(source.right) > layout.width
-                || static_cast<uint32_t>(source.bottom) > layout.height)
+            if (source.right <= source.left || source.bottom <= source.top)
             {
                 return STATUS_INVALID_PARAMETER;
             }
@@ -81,6 +89,202 @@ namespace sogen
             source_rect = source;
 
             return STATUS_SUCCESS;
+        }
+
+        struct present_axis
+        {
+            static constexpr int64_t unit = 1 << 16;
+
+            int64_t source_start;
+            int64_t source_size;
+            int64_t destination_start;
+            int64_t destination_size;
+
+            static bool clip_interval(
+                int64_t& start,
+                int64_t& size,
+                const int64_t limit,
+                int64_t& other_start,
+                int64_t& other_size
+            )
+            {
+                const auto before = std::max<int64_t>(0, -start);
+                const auto after = std::max<int64_t>(0, start + size - limit);
+
+                if (before + after >= size)
+                {
+                    return false;
+                }
+
+                const auto head = (other_size * before + size - 1) / size;
+                const auto tail = other_size * after / size;
+
+                other_start += head;
+                other_size -= head + tail;
+
+                if (other_size == 0)
+                {
+                    other_size = 1;
+
+                    if (before >= after || tail == 0)
+                    {
+                        --other_start;
+                    }
+                }
+
+                start += before;
+                size -= before + after;
+
+                return true;
+            }
+
+            // DXGPRESENT::ClipRects uses 16.16 scale factors when both rectangles are supplied.
+            bool clip(const int64_t source_limit, const int64_t destination_limit, const uint32_t flags)
+            {
+                if (!(flags & dst_rect_valid))
+                {
+                    return clip_interval(source_start, source_size, source_limit, destination_start, destination_size);
+                }
+
+                if (!(flags & src_rect_valid))
+                {
+                    return clip_interval(
+                        destination_start, destination_size, destination_limit, source_start, source_size
+                    );
+                }
+
+                const auto first = std::max<int64_t>(0, source_start);
+                const auto last = std::min(source_limit, source_start + source_size);
+
+                if (first >= last || destination_start >= destination_limit
+                    || destination_start + destination_size <= 0)
+                {
+                    return false;
+                }
+
+                const auto scale = destination_size * unit / source_size;
+
+                if (!scale)
+                {
+                    return false;
+                }
+
+                const auto low = destination_start * unit + (first - source_start) * scale;
+
+                const auto high = (destination_start + destination_size) * unit
+                    - (source_start + source_size - last) * scale;
+
+                const auto begin = std::max<int64_t>(0, (low + unit - 1) >> 16);
+                const auto end = std::min(destination_limit, high >> 16);
+
+                if (begin >= end)
+                {
+                    return false;
+                }
+
+                const auto src_begin = first + (begin * unit - low + scale - 1) / scale;
+                const auto src_end = last - (high - end * unit) / scale;
+
+                source_start = src_begin;
+                source_size = src_end - src_begin;
+                destination_start = begin;
+                destination_size = end - begin;
+
+                return source_size > 0;
+            }
+
+            std::pair<int64_t, int64_t> map_dirty(const int64_t start, const int64_t end) const
+            {
+                const auto first = std::max(start, source_start);
+                const auto last = std::min(end, source_start + source_size);
+
+                if (first >= last)
+                {
+                    return {};
+                }
+
+                const auto map_edge = [&](const int64_t edge) {
+                    const auto product = (edge - source_start) * destination_size;
+                    return destination_start + product / source_size + (product % source_size != 0);
+                };
+
+                return {map_edge(first), map_edge(last)};
+            }
+
+            size_t sample(const int64_t position) const
+            {
+                return static_cast<size_t>((position - destination_start) * source_size / destination_size);
+            }
+        };
+
+        bool empty_rect(const RECT& rect)
+        {
+            return rect.left >= rect.right || rect.top >= rect.bottom;
+        }
+
+        RECT map_present_rect(const RECT& rect, const present_axis& horizontal, const present_axis& vertical)
+        {
+            const auto [left, right] = horizontal.map_dirty(rect.left, rect.right);
+            const auto [top, bottom] = vertical.map_dirty(rect.top, rect.bottom);
+
+            return {
+                .left = static_cast<LONG>(left),
+                .top = static_cast<LONG>(top),
+                .right = static_cast<LONG>(right),
+                .bottom = static_cast<LONG>(bottom),
+            };
+        }
+
+        RECT translate_and_clip_rect(const RECT& rect, const POINT origin, const uint32_t width, const uint32_t height)
+        {
+            const auto edge = [](const LONG position, const LONG offset, const uint32_t limit) {
+                return static_cast<LONG>(std::clamp<int64_t>(static_cast<int64_t>(position) + offset, 0, limit));
+            };
+
+            return {
+                .left = edge(rect.left, origin.x, width),
+                .top = edge(rect.top, origin.y, height),
+                .right = edge(rect.right, origin.x, width),
+                .bottom = edge(rect.bottom, origin.y, height),
+            };
+        }
+
+        void blit_scaled_surface(
+            gdi_bitmap_surface& surface,
+            const std::span<const uint32_t> pixels,
+            const present_axis& horizontal,
+            const present_axis& vertical,
+            const RECT& mapped
+        )
+        {
+            const auto destination = translate_and_clip_rect(mapped, POINT{}, surface.width, surface.height);
+
+            if (empty_rect(destination))
+            {
+                return;
+            }
+
+            for (auto y = destination.top; y < destination.bottom; ++y)
+            {
+                const auto* src = pixels.data() + vertical.sample(y) * static_cast<size_t>(horizontal.source_size);
+                auto* dst = surface.pixels.data() + static_cast<size_t>(y) * surface.width;
+
+                if (horizontal.source_size == horizontal.destination_size)
+                {
+                    std::copy_n(
+                        src + horizontal.sample(destination.left),
+                        destination.right - destination.left,
+                        dst + destination.left
+                    );
+
+                    continue;
+                }
+
+                for (auto x = destination.left; x < destination.right; ++x)
+                {
+                    dst[x] = src[horizontal.sample(x)];
+                }
+            }
         }
 
         void release_present_semaphore(windows_emulator& win_emu, object_reference& reference)
@@ -93,7 +297,7 @@ namespace sogen
 
                 if (released)
                 {
-                    win_emu.wake_idle_vcpus(release_semaphore_units(*entry, previous_count));
+                    win_emu.wake_idle_vcpus(release_semaphore_units(win_emu, *entry, previous_count));
                 }
             }
 
@@ -163,30 +367,36 @@ namespace sogen
 
         for (const auto fence : device.mapped().paging_fences)
         {
-            this->monitored_fences.release(win_emu.memory, fence);
+            this->release_monitored_fence(win_emu.memory, fence);
         }
 
         std::vector<uint32_t> closed_fences;
 
-        this->monitored_fences.close_if(win_emu.memory, [&](const uint32_t fence_handle, const monitored_fence& fence) {
-            if (fence.device != handle)
+        this->monitored_fences.for_each_open([&](const uint32_t fence_handle, const monitored_fence& fence) {
+            if (fence.device == handle)
             {
-                return false;
+                closed_fences.push_back(fence_handle);
             }
-
-            closed_fences.push_back(fence_handle);
-
-            return true;
         });
 
         for (const auto fence : closed_fences)
         {
-            this->complete_fence_waits(win_emu, fence);
+            this->destroy_monitored_fence(win_emu, fence);
         }
 
-        this->allocations.close_if(win_emu.memory, [handle](const uint32_t, const dxgk_allocation& allocation) { //
-            return allocation.device == handle;
+        std::vector<uint32_t> closed_allocations;
+
+        this->allocations.for_each_open([&](const uint32_t allocation_handle, const dxgk_allocation& allocation) {
+            if (allocation.device == handle)
+            {
+                closed_allocations.push_back(allocation_handle);
+            }
         });
+
+        for (const auto allocation : closed_allocations)
+        {
+            this->destroy_allocation(win_emu.memory, allocation);
+        }
 
         return true;
     }
@@ -267,7 +477,10 @@ namespace sogen
 
     uint32_t dxgk_state::create_resource()
     {
-        return ++this->next_resource_handle;
+        const auto handle = ++this->next_resource_handle;
+        this->resources_.emplace(handle, dxgk_shared_resource{.handle = handle});
+
+        return handle;
     }
 
     bool dxgk_state::has_resource(const uint32_t resource, const std::optional<uint32_t> device) const
@@ -275,6 +488,34 @@ namespace sogen
         return resource != 0 && this->allocations.any_open([device, resource](const auto& allocation) {
             return allocation.resource_handle == resource && (!device || *device == allocation.device);
         });
+    }
+
+    void dxgk_state::record_resource_private_data(
+        const uint32_t resource,
+        std::vector<uint8_t> runtime,
+        std::vector<uint8_t> driver,
+        const bool nt_security_sharing
+    )
+    {
+        auto& data = this->resources_.at(resource);
+        data.runtime_private_data = std::move(runtime);
+        data.resource_private_data = std::move(driver);
+        data.nt_security_sharing = nt_security_sharing;
+    }
+
+    void dxgk_state::record_allocation_private_data(const uint32_t allocation, std::vector<uint8_t> driver)
+    {
+        const auto* entry = this->get_allocation(allocation);
+        auto& data = this->resources_.at(entry->resource_handle);
+        const auto it = std::ranges::find(data.allocations, allocation, &dxgk_shared_resource::allocation_data::handle);
+
+        it->private_data = std::move(driver);
+    }
+
+    const dxgk_shared_resource* dxgk_state::get_resource_private_data(const uint32_t resource) const
+    {
+        const auto it = this->resources_.find(resource);
+        return it == this->resources_.end() ? nullptr : &it->second;
     }
 
     const dxgk_state::submission_buffers* dxgk_state::get_submission_buffers(const uint32_t context_handle) const
@@ -378,7 +619,7 @@ namespace sogen
     NTSTATUS dxgk_state::present(
         windows_emulator& win_emu,
         const uint32_t context_handle,
-        const present_request& request,
+        present_request request,
         const handle composition_surface
     )
     {
@@ -402,14 +643,25 @@ namespace sogen
         }
 
         const auto* surface = proc.composition_surfaces.get(composition_surface);
-        const bool matching_surface = surface && allocation && surface->binding.window == request.window_handle;
 
-        pending_present present{.request = request};
+        const bool matching_surface = surface && allocation && surface->binding.id == request.composition_binding_id
+            && surface->binding.window == request.window_handle;
+
+        const auto source_handle = request.source_handle;
+        const auto flip_fence_value = request.flip_fence_value;
+        pending_present present{.request = std::move(request)};
 
         if (matching_surface)
         {
             present.present_limit_semaphore =
                 proc.retain_object(surface->binding.present_limit_semaphore).value_or(object_reference{});
+
+            // CFlipToken::SignalGpuFenceAndPresentLimitSemaphore retires the preceding fence value only above 1.
+            if (surface->binding.flip_fence != 0 && flip_fence_value > 1)
+            {
+                present.flip_fence = {.handle = surface->binding.flip_fence, .value = flip_fence_value - 1};
+                this->monitored_fences.retain(present.flip_fence.handle);
+            }
         }
 
         if (!source || context == this->contexts.end() || context->second.queue.empty())
@@ -417,8 +669,8 @@ namespace sogen
             return execute_present(win_emu, present, allocation, source);
         }
 
-        context->second.queue.push_back({.value = present});
-        this->allocations.retain(request.source_handle);
+        context->second.queue.push_back({.value = std::move(present)});
+        this->allocations.retain(source_handle);
 
         return STATUS_SUCCESS;
     }
@@ -506,6 +758,27 @@ namespace sogen
         }
 
         this->signal_fences(win_emu, points, true, false);
+
+        return STATUS_SUCCESS;
+    }
+
+    NTSTATUS dxgk_state::wait_from_gpu(const uint32_t context_handle, std::vector<fence_point> points)
+    {
+        const auto context = this->contexts.find(context_handle);
+
+        if (context == this->contexts.end() || context->second.close_notification)
+        {
+            return STATUS_INVALID_HANDLE;
+        }
+
+        if (!this->valid_fence_points(points))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        auto& queue = context->second.queue;
+        queue.push_back({.value = fence_wait{.device = context->second.device, .fences = std::move(points)}});
+        this->retain_fences(std::get<fence_wait>(queue.back().value).fences);
 
         return STATUS_SUCCESS;
     }
@@ -678,8 +951,15 @@ namespace sogen
 
     bool dxgk_state::can_share(const uint32_t handle) const
     {
-        return this->monitored_fences.find_open(handle) || this->allocations.find_open(handle)
-            || this->has_resource(handle);
+        if (this->has_resource(handle))
+        {
+            const auto* resource = this->get_resource_private_data(handle);
+            return resource && resource->nt_security_sharing;
+        }
+
+        const auto* fence = this->monitored_fences.find_open(handle);
+
+        return fence && fence->nt_security_sharing;
     }
 
     uint32_t dxgk_state::create_monitored_fence(
@@ -687,10 +967,11 @@ namespace sogen
         const uint32_t device,
         const uint64_t initial_value,
         uint64_t& cpu_address,
-        uint64_t& gpu_address
+        uint64_t& gpu_address,
+        const bool nt_security_sharing
     )
     {
-        monitored_fence fence{.device = device};
+        monitored_fence fence{.device = device, .nt_security_sharing = nt_security_sharing};
         reserve_buffer(memory, fence.value, sizeof(initial_value));
 
         if (fence.value.address == 0)
@@ -715,11 +996,98 @@ namespace sogen
         return handle;
     }
 
-    bool dxgk_state::destroy_monitored_fence(windows_emulator& win_emu, const uint32_t fence_handle)
+    bool dxgk_state::is_monitored_fence(const uint32_t handle) const
     {
-        if (!this->monitored_fences.close(win_emu.memory, fence_handle))
+        return this->monitored_fences.find_open(handle) != nullptr;
+    }
+
+    bool dxgk_state::retain_monitored_fence(const uint32_t handle)
+    {
+        if (!this->monitored_fences.find_open(handle) && !this->monitored_fences.find_queued(handle))
         {
             return false;
+        }
+
+        this->monitored_fences.retain(handle);
+
+        return true;
+    }
+
+    void dxgk_state::release_monitored_fence(memory_manager& memory, const uint32_t handle)
+    {
+        const auto* entry = this->monitored_fences.find_queued(handle);
+
+        if (!entry)
+        {
+            return;
+        }
+
+        const auto source = entry->shared_source_handle;
+
+        this->monitored_fences.release(memory, handle);
+
+        if (source != 0 && !this->monitored_fences.find_open(handle) && !this->monitored_fences.find_queued(handle))
+        {
+            this->release_monitored_fence(memory, source);
+        }
+    }
+
+    uint32_t dxgk_state::open_shared_monitored_fence(
+        const uint32_t source_handle,
+        const uint32_t device,
+        uint64_t& cpu_address,
+        uint64_t& gpu_address
+    )
+    {
+        const auto* source = this->monitored_fences.find_open(source_handle);
+
+        if (!source)
+        {
+            source = this->monitored_fences.find_queued(source_handle);
+        }
+
+        if (!source)
+        {
+            return 0;
+        }
+
+        const monitored_fence opened{
+            .device = device,
+            .value = source->value,
+            .gpu_address = source->gpu_address,
+            .shared_source_handle = source_handle,
+            .nt_security_sharing = source->nt_security_sharing,
+        };
+
+        this->monitored_fences.retain(source_handle);
+
+        const auto handle = this->next_monitored_fence_handle;
+
+        this->next_monitored_fence_handle += 0x40;
+        this->monitored_fences.insert(handle, opened);
+        cpu_address = opened.value.address;
+        gpu_address = opened.gpu_address;
+
+        return handle;
+    }
+
+    bool dxgk_state::destroy_monitored_fence(windows_emulator& win_emu, const uint32_t fence_handle)
+    {
+        const auto* fence = this->monitored_fences.find_open(fence_handle);
+
+        if (!fence)
+        {
+            return false;
+        }
+
+        const auto source = fence->shared_source_handle;
+        const auto retained = this->monitored_fences.find_queued(fence_handle) != nullptr;
+
+        this->monitored_fences.close(win_emu.memory, fence_handle);
+
+        if (source != 0 && !retained)
+        {
+            this->release_monitored_fence(win_emu.memory, source);
         }
 
         this->complete_fence_waits(win_emu, fence_handle);
@@ -775,6 +1143,11 @@ namespace sogen
 
         this->allocations.insert(handle, resource);
 
+        if (resource_handle != 0)
+        {
+            this->resources_.at(resource_handle).allocations.push_back({.handle = handle});
+        }
+
         cleanup.cancel();
 
         return handle;
@@ -782,7 +1155,7 @@ namespace sogen
 
     void dxgk_state::dxgk_allocation::release_backing(memory_manager& memory) const
     {
-        if (this->backing_memory != 0)
+        if (this->backing_memory != 0 && this->shared_source_handle == 0)
         {
             memory.release_memory(this->backing_memory, 0);
         }
@@ -793,15 +1166,132 @@ namespace sogen
         return this->allocations.find_open(handle);
     }
 
+    bool dxgk_state::retain_allocation(const uint32_t handle)
+    {
+        if (!this->allocations.find_open(handle))
+        {
+            return false;
+        }
+
+        this->allocations.retain(handle);
+
+        return true;
+    }
+
+    void dxgk_state::release_allocation(memory_manager& memory, const uint32_t handle)
+    {
+        const auto* entry = this->allocations.find_queued(handle);
+
+        if (!entry)
+        {
+            return;
+        }
+
+        const auto source = entry->shared_source_handle;
+
+        this->allocations.release(memory, handle);
+
+        if (source != 0 && !this->allocations.find_open(handle) && !this->allocations.find_queued(handle))
+        {
+            this->release_allocation(memory, source);
+        }
+    }
+
+    uint32_t dxgk_state::open_shared_allocation(
+        const uint32_t source_handle,
+        const uint32_t device,
+        const uint32_t resource
+    )
+    {
+        const auto* source = this->allocations.find_open(source_handle);
+
+        if (!source)
+        {
+            source = this->allocations.find_queued(source_handle);
+        }
+
+        if (!source)
+        {
+            return 0;
+        }
+
+        const auto alias = dxgk_allocation{
+            .device = device,
+            .resource_handle = resource,
+            .backing_memory = source->backing_memory,
+            .backing_size = source->backing_size,
+            .surface = source->surface,
+            .shared_source_handle = source_handle,
+        };
+
+        this->allocations.retain(source_handle);
+
+        const auto handle = ++this->next_allocation_handle;
+        this->allocations.insert(handle, alias);
+        this->resources_.at(resource).allocations.push_back({.handle = handle});
+
+        return handle;
+    }
+
     bool dxgk_state::destroy_allocation(memory_manager& memory, const uint32_t handle)
     {
-        return this->allocations.close(memory, handle);
+        const auto* entry = this->allocations.find_open(handle);
+
+        if (!entry)
+        {
+            return false;
+        }
+
+        const auto source = entry->shared_source_handle;
+        const auto resource = entry->resource_handle;
+
+        this->allocations.close(memory, handle);
+
+        if (source != 0 && !this->allocations.find_queued(handle))
+        {
+            this->release_allocation(memory, source);
+        }
+
+        if (const auto it = this->resources_.find(resource); it != this->resources_.end())
+        {
+            std::erase_if(it->second.allocations, [handle](const auto& allocation) {
+                return allocation.handle == handle;
+            });
+
+            if (it->second.allocations.empty())
+            {
+                this->resources_.erase(it);
+            }
+        }
+
+        return true;
     }
 
     size_t dxgk_state::destroy_resource_allocations(memory_manager& memory, const uint32_t resource_handle)
     {
-        return this->allocations.close_if(memory, [resource_handle](const uint32_t, const dxgk_allocation& allocation) {
-            return allocation.resource_handle == resource_handle;
+        const auto it = this->resources_.find(resource_handle);
+
+        if (it == this->resources_.end())
+        {
+            return 0;
+        }
+
+        if (it->second.allocations.empty())
+        {
+            this->resources_.erase(it);
+            return 0;
+        }
+
+        std::vector<uint32_t> handles;
+        handles.reserve(it->second.allocations.size());
+
+        for (const auto& allocation : it->second.allocations)
+        {
+            handles.push_back(allocation.handle);
+        }
+
+        return std::ranges::count_if(handles, [&](const uint32_t handle) {
+            return this->destroy_allocation(memory, handle);
         });
     }
 
@@ -818,6 +1308,7 @@ namespace sogen
         buffer.write(this->next_signal_id);
         buffer.write(this->properties_set);
         buffer.write(this->allocations);
+        buffer.write_map(this->resources_);
         buffer.write(this->monitored_fences);
         buffer.write_map(this->contexts);
         buffer.write_map(this->gpu_signals);
@@ -838,6 +1329,7 @@ namespace sogen
         buffer.read(this->next_signal_id);
         buffer.read(this->properties_set);
         buffer.read(this->allocations);
+        buffer.read_map(this->resources_);
         buffer.read(this->monitored_fences);
         buffer.read_map(this->contexts);
         buffer.read_map(this->gpu_signals);
@@ -847,7 +1339,7 @@ namespace sogen
 
     void dxgk_state::monitored_fence::release_backing(memory_manager& memory) const
     {
-        if (this->value.address != 0)
+        if (this->value.address != 0 && this->shared_source_handle == 0)
         {
             memory.release_memory(this->value.address, 0);
         }
@@ -857,12 +1349,14 @@ namespace sogen
     {
         buffer.write(this->request);
         buffer.write(this->present_limit_semaphore);
+        buffer.write(this->flip_fence);
     }
 
     void dxgk_state::pending_present::deserialize(utils::buffer_deserializer& buffer)
     {
         buffer.read(this->request);
         buffer.read(this->present_limit_semaphore);
+        buffer.read(this->flip_fence);
     }
 
     void dxgk_state::queued_operation::serialize(utils::buffer_serializer& buffer) const
@@ -885,6 +1379,10 @@ namespace sogen
 
         case 2:
             buffer.read(this->value.emplace<uint64_t>());
+            break;
+
+        case 3:
+            buffer.read(this->value.emplace<fence_wait>());
             break;
 
         default:
@@ -919,7 +1417,7 @@ namespace sogen
     {
         for (const auto& point : points)
         {
-            this->monitored_fences.release(memory, point.handle);
+            this->release_monitored_fence(memory, point.handle);
         }
     }
 
@@ -949,7 +1447,7 @@ namespace sogen
                         return false;
                     }
 
-                    this->monitored_fences.release(win_emu.memory, point.handle);
+                    this->release_monitored_fence(win_emu.memory, point.handle);
 
                     return true;
                 });
@@ -981,7 +1479,7 @@ namespace sogen
 
     void dxgk_state::signal_fences(
         windows_emulator& win_emu,
-        const std::vector<fence_point>& points,
+        const std::span<const fence_point> points,
         const bool allow_rewind,
         const bool retained
     )
@@ -1038,6 +1536,18 @@ namespace sogen
         }
     }
 
+    void dxgk_state::complete_present(windows_emulator& win_emu, object_reference semaphore, const fence_point fence)
+    {
+        if (fence.handle != 0)
+        {
+            auto& dxgk = win_emu.process.dxgk;
+            dxgk.signal_fences(win_emu, std::span(&fence, 1), false, true);
+            dxgk.release_monitored_fence(win_emu.memory, fence.handle);
+        }
+
+        release_present_semaphore(win_emu, semaphore);
+    }
+
     void dxgk_state::retire_present(windows_emulator& win_emu, pending_present& present)
     {
         const auto& request = present.request;
@@ -1047,7 +1557,7 @@ namespace sogen
         auto status = validate_dxgk_present(win_emu.process, request, allocation, source);
         const auto execution_status = execute_present(win_emu, present, allocation, source);
 
-        this->allocations.release(win_emu.memory, request.source_handle);
+        this->release_allocation(win_emu.memory, request.source_handle);
 
         if (status == STATUS_SUCCESS)
         {
@@ -1060,6 +1570,127 @@ namespace sogen
         }
     }
 
+    namespace
+    {
+        bool covers_surface(const RECT& rect, const uint32_t width, const uint32_t height)
+        {
+            return rect.left == 0 && rect.top == 0 && rect.right == static_cast<LONG>(width)
+                && rect.bottom == static_cast<LONG>(height);
+        }
+
+        void record_presented_rects(gdi_window_surface& surface, const std::span<const RECT> dirty)
+        {
+            auto& presented = surface.presented_rects;
+
+            if (presented.size() == 1 && covers_surface(presented.front(), surface.width, surface.height))
+            {
+                return;
+            }
+
+            if (dirty.size() == 1
+                && (presented.empty() || covers_surface(dirty.front(), surface.width, surface.height)))
+            {
+                presented.assign(1, dirty.front());
+                return;
+            }
+
+            presented = gdi::union_regions(presented, dirty);
+        }
+
+        void composite_frame(
+            gdi_bitmap_surface& target,
+            const gdi_bitmap_surface& frame,
+            const POINT origin,
+            gdi::clip_region visible
+        )
+        {
+            visible.intersect({
+                .left = origin.x,
+                .top = origin.y,
+                .right =
+                    static_cast<LONG>(std::min<int64_t>(target.width, static_cast<int64_t>(origin.x) + frame.width)),
+                .bottom =
+                    static_cast<LONG>(std::min<int64_t>(target.height, static_cast<int64_t>(origin.y) + frame.height)),
+            });
+
+            for (const auto& rect : visible.rects())
+            {
+                const auto copy_bytes = static_cast<size_t>(rect.right - rect.left) * sizeof(uint32_t);
+
+                for (auto y = rect.top; y < rect.bottom; ++y)
+                {
+                    const auto src = static_cast<size_t>(y - origin.y) * frame.width
+                        + static_cast<size_t>(rect.left - origin.x);
+
+                    const auto dst = static_cast<size_t>(y) * target.width + static_cast<size_t>(rect.left);
+                    std::memcpy(target.pixels.data() + dst, frame.pixels.data() + src, copy_bytes);
+                }
+            }
+        }
+
+        void composite_descendants(
+            windows_emulator& emu,
+            const window& parent,
+            const POINT parent_origin,
+            gdi_bitmap_surface& target
+        )
+        {
+            struct child_layer
+            {
+                size_t depth;
+                POINT origin;
+                const window* child;
+                const gdi_window_surface* frame;
+            };
+
+            const auto& proc = emu.process;
+            std::vector<child_layer> layers;
+
+            for (const auto& [handle, frame] : proc.gdi_window_surfaces)
+            {
+                const auto* child = proc.windows.get(handle);
+
+                if (!child || child == &parent || &frame == &target || frame.presented_rects.empty())
+                {
+                    continue;
+                }
+
+                auto origin = parent_origin;
+                const auto* ancestor = child;
+
+                for (size_t depth = 1; ancestor && depth < proc.windows.size() && !proc.is_surface_root(*ancestor);
+                     ++depth)
+                {
+                    origin.x += ancestor->client_x();
+                    origin.y += ancestor->client_y();
+                    ancestor = proc.windows.get(ancestor->parent_handle);
+
+                    if (ancestor == &parent)
+                    {
+                        layers.push_back({.depth = depth, .origin = origin, .child = child, .frame = &frame});
+                        break;
+                    }
+                }
+            }
+
+            std::ranges::sort(layers, {}, &child_layer::depth);
+
+            for (const auto& layer : layers)
+            {
+                const auto visible = gdi::window_clip(
+                    emu, *layer.child, layer.origin, gdi::window_clip_mode::child_present
+                );
+
+                for (const auto& rect : layer.frame->presented_rects)
+                {
+                    auto clip = visible;
+                    clip.intersect(translate_and_clip_rect(rect, layer.origin, target.width, target.height));
+                    composite_frame(target, *layer.frame, layer.origin, std::move(clip));
+                }
+            }
+        }
+    }
+
     NTSTATUS dxgk_state::execute_present(
         windows_emulator& win_emu,
         pending_present& present,
@@ -1068,7 +1699,7 @@ namespace sogen
     )
     {
         const auto cleanup = utils::finally([&] {
-            release_present_semaphore(win_emu, present.present_limit_semaphore);
+            complete_present(win_emu, present.present_limit_semaphore, present.flip_fence);
         });
 
         if (!source)
@@ -1080,52 +1711,229 @@ namespace sogen
         const auto* win = proc.windows.get(present.request.window_handle);
         const auto& layout = allocation->surface;
 
-        gdi_bitmap_surface frame{};
-        frame.width = static_cast<uint32_t>(source->right - source->left);
-        frame.height = static_cast<uint32_t>(source->bottom - source->top);
+        POINT origin{};
+        const auto* root = gdi::resolve_surface_root(proc, *win, origin);
+
+        if (!root)
+        {
+            return STATUS_INVALID_HANDLE;
+        }
+
+        const auto& request = present.request;
+        const bool has_destination = (request.flags & dst_rect_valid) != 0;
+        const bool has_rect = (request.flags & (src_rect_valid | dst_rect_valid)) != 0;
+
+        const auto source_width = static_cast<int64_t>(source->right) - source->left;
+        const auto source_height = static_cast<int64_t>(source->bottom) - source->top;
+        const auto client_width = has_rect ? win->client_width() : source_width;
+        const auto client_height = has_rect ? win->client_height() : source_height;
+
+        present_axis horizontal{
+            .source_start = source->left,
+            .source_size = source_width,
+            .destination_start = has_destination ? request.destination_left : 0,
+            .destination_size = has_destination
+                ? static_cast<int64_t>(request.destination_right) - request.destination_left
+                : client_width,
+        };
+
+        present_axis vertical{
+            .source_start = source->top,
+            .source_size = source_height,
+            .destination_start = has_destination ? request.destination_top : 0,
+            .destination_size = has_destination
+                ? static_cast<int64_t>(request.destination_bottom) - request.destination_top
+                : client_height,
+        };
+
+        if (client_width <= 0 || client_height <= 0 || !horizontal.clip(layout.width, client_width, request.flags)
+            || !vertical.clip(layout.height, client_height, request.flags))
+        {
+            return STATUS_SUCCESS;
+        }
+
+        const ui_extent frame{
+            .width = static_cast<uint32_t>(horizontal.source_size),
+            .height = static_cast<uint32_t>(vertical.source_size),
+        };
+
+        const auto width = static_cast<uint32_t>(client_width);
+        const auto height = static_cast<uint32_t>(client_height);
+        const auto root_width = root == win ? width : static_cast<uint32_t>(root->client_width());
+        const auto root_height = root == win ? height : static_cast<uint32_t>(root->client_height());
+
+        const RECT destination{
+            .left = static_cast<LONG>(horizontal.destination_start),
+            .top = static_cast<LONG>(vertical.destination_start),
+            .right = static_cast<LONG>(horizontal.destination_start + horizontal.destination_size),
+            .bottom = static_cast<LONG>(vertical.destination_start + vertical.destination_size),
+        };
+
+        gdi::clip_region visible;
+
+        if (root != win)
+        {
+            visible = gdi::window_clip(win_emu, *win, origin, gdi::window_clip_mode::child_present);
+            visible.intersect(translate_and_clip_rect(destination, origin, root_width, root_height));
+
+            if (visible.rects().empty())
+            {
+                return STATUS_SUCCESS;
+            }
+
+            if (request.source_rects.size() > std::numeric_limits<uint32_t>::max() / visible.rects().size())
+            {
+                return STATUS_INTEGER_OVERFLOW;
+            }
+        }
+
+        // SURFOBJ stores the bitmap byte count in ULONG cjBits and the signed stride in LONG lDelta.
+        constexpr auto max_pixels = std::numeric_limits<uint32_t>::max() / sizeof(uint32_t);
+        constexpr auto max_stride_pixels = std::numeric_limits<int32_t>::max() / sizeof(uint32_t);
+
+        const auto surface_pixels = static_cast<uint64_t>(width) * height;
+        const auto root_pixels = static_cast<uint64_t>(root_width) * root_height;
+        const auto frame_pixels = static_cast<uint64_t>(frame.width) * frame.height;
+        const bool invalid_stride = width > max_stride_pixels || root_width > max_stride_pixels;
+
+        if (invalid_stride || surface_pixels > max_pixels || root_pixels > max_pixels || frame_pixels > max_pixels)
+        {
+            return STATUS_INTEGER_OVERFLOW;
+        }
+
+        auto mapped = std::move(present.request.source_rects);
+        std::span<const RECT> dirty{&destination, 1};
+
+        if (!mapped.empty())
+        {
+            for (auto& rect : mapped)
+            {
+                rect = map_present_rect(rect, horizontal, vertical);
+            }
+
+            std::erase_if(mapped, empty_rect);
+
+            if (mapped.empty())
+            {
+                return STATUS_SUCCESS;
+            }
+
+            dirty = mapped;
+        }
+
+        // A failed guest read must leave the last complete frame available for repaints.
+        auto& pixels = this->present_staging_pixels;
+        pixels.resize(static_cast<size_t>(frame_pixels));
 
         const auto row_bytes = static_cast<size_t>(frame.width) * sizeof(uint32_t);
 
-        if (row_bytes > static_cast<size_t>(std::numeric_limits<int>::max()))
-        {
-            return STATUS_INVALID_PARAMETER;
-        }
-
-        frame.pixels.resize(static_cast<size_t>(frame.width) * frame.height);
-
         for (uint32_t y = 0; y < frame.height; ++y)
         {
-            const auto offset = (static_cast<uint64_t>(source->top) + y) * layout.pitch
-                + static_cast<uint64_t>(source->left) * sizeof(uint32_t);
+            const auto offset = (static_cast<uint64_t>(vertical.source_start) + y) * layout.pitch
+                + static_cast<uint64_t>(horizontal.source_start) * sizeof(uint32_t);
 
             if (!win_emu.memory.try_read_memory(
-                    allocation->backing_memory + offset,
-                    frame.pixels.data() + static_cast<size_t>(y) * frame.width,
-                    row_bytes
+                    allocation->backing_memory + offset, pixels.data() + static_cast<size_t>(y) * frame.width, row_bytes
                 ))
             {
                 return STATUS_ACCESS_VIOLATION;
             }
         }
 
-        auto& surface = proc.gdi_window_surfaces[static_cast<uint32_t>(win->handle)];
-        surface = std::move(frame);
+        auto& window_surface = proc.gdi_window_surfaces[static_cast<uint32_t>(win->handle)];
+        const bool matches_size = frame.width == width && frame.height == height;
+
+        if (matches_size && dirty.size() == 1 && covers_surface(dirty.front(), width, height))
+        {
+            window_surface.width = width;
+            window_surface.height = height;
+            window_surface.pixels.swap(pixels);
+        }
+        else
+        {
+            if (has_rect)
+            {
+                const bool resized = window_surface.width != width || window_surface.height != height;
+
+                gdi::resize_window_surface(win_emu, *win, window_surface);
+
+                if (resized)
+                {
+                    for (auto& rect : window_surface.presented_rects)
+                    {
+                        rect = translate_and_clip_rect(rect, POINT{}, width, height);
+                    }
+
+                    std::erase_if(window_surface.presented_rects, empty_rect);
+                }
+            }
+            else if (window_surface.width != width || window_surface.height != height)
+            {
+                window_surface.width = width;
+                window_surface.height = height;
+                window_surface.pixels.assign(static_cast<size_t>(surface_pixels), 0xFF000000);
+                window_surface.presented_rects.clear();
+            }
+
+            for (const auto& rect : dirty)
+            {
+                blit_scaled_surface(window_surface, pixels, horizontal, vertical, rect);
+            }
+        }
+
+        auto& surface = proc.gdi_window_surfaces[static_cast<uint32_t>(root->handle)];
+
+        if (root != win)
+        {
+            record_presented_rects(window_surface, dirty);
+
+            bool drew_to_root = false;
+
+            for (const auto& rect : dirty)
+            {
+                auto dirty_clip = visible;
+                dirty_clip.intersect(translate_and_clip_rect(rect, origin, root_width, root_height));
+
+                if (dirty_clip.rects().empty())
+                {
+                    continue;
+                }
+
+                if (!drew_to_root)
+                {
+                    gdi::resize_window_surface(win_emu, *root, surface);
+                    drew_to_root = true;
+                }
+
+                composite_frame(surface, window_surface, origin, std::move(dirty_clip));
+            }
+
+            if (!drew_to_root)
+            {
+                return STATUS_SUCCESS;
+            }
+        }
+
+        composite_descendants(win_emu, *win, origin, surface);
 
         std::function<void()> completion;
 
-        if (present.present_limit_semaphore)
+        if (present.present_limit_semaphore || present.flip_fence.handle != 0)
         {
-            completion = win_emu.defer_guest_completion([&win_emu, reference = present.present_limit_semaphore](
-                                                            process_context&
-                                                        ) mutable { release_present_semaphore(win_emu, reference); });
+            completion = win_emu.defer_guest_completion(
+                [&win_emu, semaphore = present.present_limit_semaphore, fence = present.flip_fence](process_context&) {
+                    complete_present(win_emu, semaphore, fence);
+                }
+            );
 
             present.present_limit_semaphore = {};
+            present.flip_fence = {};
         }
 
         win_emu.ui().present_surface(
-            win->handle,
+            root->handle,
             ui_present_request{
-                .surface = make_window_surface_desc(surface, win),
+                .surface = make_window_surface_desc(surface, root),
                 .vsync = present.request.vsync,
                 .completion = std::move(completion),
             }
@@ -1187,6 +1995,15 @@ namespace sogen
             {
                 this->retire_present(win_emu, *present);
             }
+            else if (const auto* wait = std::get_if<fence_wait>(&operation))
+            {
+                if (!this->wait_satisfied(win_emu.memory, *wait, true))
+                {
+                    break;
+                }
+
+                this->release_fences(win_emu.memory, wait->fences);
+            }
             else
             {
                 this->reach_signal(win_emu, std::get<uint64_t>(operation));
@@ -1217,8 +2034,12 @@ namespace sogen
             }
             else if (auto* present = std::get_if<pending_present>(&operation.value))
             {
-                this->allocations.release(win_emu.memory, present->request.source_handle);
-                release_present_semaphore(win_emu, present->present_limit_semaphore);
+                this->release_allocation(win_emu.memory, present->request.source_handle);
+                complete_present(win_emu, present->present_limit_semaphore, present->flip_fence);
+            }
+            else if (const auto* wait = std::get_if<fence_wait>(&operation.value))
+            {
+                this->release_fences(win_emu.memory, wait->fences);
             }
             else if (auto signal = this->gpu_signals.extract(std::get<uint64_t>(operation.value)); !signal.empty())
             {

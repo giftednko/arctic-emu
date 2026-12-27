@@ -1,3 +1,5 @@
+add_custom_target(generate-flatbuffer)
+
 add_subdirectory(core/common)
 add_subdirectory(core/code-signing)
 add_subdirectory(core/version)

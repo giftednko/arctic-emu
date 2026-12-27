@@ -6,6 +6,7 @@
 #include "../registry/registry_utils.hpp"
 #include "../sxs/activation_context.hpp"
 #include "../syscalls/syscall_utils.hpp"
+#include "token.hpp"
 #include "user_profile.hpp"
 #include "../windows_emulator.hpp"
 #include "../kernel/kernel_address_space.hpp"
@@ -653,7 +654,7 @@ namespace sogen
             p.CriticalSectionTimeout.QuadPart = critical_section_timeout;
             p.ImageSubsystemMajorVersion = 6;
 
-            // TODO: p.SessionId = 1;
+            p.SessionId = token_session_id;
             p.OSPlatformId = 2;
             p.OSMajorVersion = version.get_major_version();
             p.OSMinorVersion = version.get_minor_version();
@@ -764,7 +765,7 @@ namespace sogen
                 p32.CriticalSectionTimeout.QuadPart = critical_section_timeout;
                 p32.ImageSubsystemMajorVersion = 6;
 
-                // TODO: p32.SessionId = 1;
+                p32.SessionId = token_session_id;
                 p32.OSPlatformId = 2;
                 p32.OSMajorVersion = version.get_major_version();
                 p32.OSMinorVersion = version.get_minor_version();
@@ -853,6 +854,7 @@ namespace sogen
         this->gdi_dc_save_states.clear();
         this->gdi_bitmap_surfaces.clear();
         this->gdi_fonts.clear();
+        this->gdi_font_resources.clear();
         this->gdi_regions.clear();
         this->gdi_palettes.clear();
         this->gdi_window_surfaces.clear();
@@ -1067,7 +1069,12 @@ namespace sogen
         const auto ansi_class_name = this->ansi_code_page.encode(class_name);
         const auto name_offset = std::max<uint64_t>(sizeof(USER_CLASS), user_class_extra_offset + class_extra);
         const auto cls_size = static_cast<size_t>(page_align_up(name_offset + ansi_class_name.size() + 1));
-        const auto cls_ptr = memory.allocate_memory(cls_size, memory_permission::read);
+        const auto start = this->is_wow64_process ? DEFAULT_ALLOCATION_ADDRESS_32BIT : 0;
+        const auto highest_address = this->is_wow64_process ? uint64_t{0xFFFFFFFF} : MAX_ALLOCATION_ADDRESS;
+
+        const auto cls_ptr = memory.allocate_memory(
+            cls_size, memory_permission::read, false, start, memory_region_kind::private_allocation, highest_address
+        );
 
         if (!cls_ptr)
         {
@@ -1086,6 +1093,11 @@ namespace sogen
 
     void process_context::set_mouse_capture(const hwnd window)
     {
+        if (window != this->mouse_capture_window)
+        {
+            this->moving_window.reset();
+        }
+
         this->mouse_capture_window = window;
 
         this->user_handles.get_server_info().access([&](USER_SERVERINFO& server_info) {
@@ -1575,6 +1587,7 @@ namespace sogen
         buffer.write(this->is_wow64_process);
         buffer.write(this->gdt_base);
         buffer.write(this->hard_error_mode);
+        buffer.write(this->alignment_fault_fixup);
         buffer.write(this->native_architecture);
         buffer.write(this->ntdll_image_base);
         buffer.write(this->ldr_initialize_thunk);
@@ -1595,12 +1608,14 @@ namespace sogen
         buffer.write_map(this->gdi_dc_save_states);
         buffer.write_map(this->gdi_bitmap_surfaces);
         buffer.write_map(this->gdi_fonts);
+        buffer.write(this->gdi_font_resources);
         buffer.write_map(this->gdi_regions);
         buffer.write_map(this->gdi_palettes);
         buffer.write_map(this->gdi_window_surfaces);
         buffer.write(this->dxgk);
         buffer.write_optional(this->etw_notification_event);
         buffer.write(this->mouse_capture_window);
+        buffer.write_optional(this->moving_window);
         buffer.write(this->update_locked_window);
         buffer.write(this->update_lock_thread_id);
         buffer.write(this->foreground_window);
@@ -1631,6 +1646,7 @@ namespace sogen
         buffer.write(this->default_desktop_window_handle);
         buffer.write(this->display_width);
         buffer.write(this->display_height);
+        buffer.write(this->display_refresh_rate);
         buffer.write(this->registry_display_width);
         buffer.write(this->registry_display_height);
         buffer.write(uint64_t{0x4b434e4700000019});
@@ -1745,6 +1761,7 @@ namespace sogen
         buffer.read(this->is_wow64_process);
         buffer.read(this->gdt_base);
         buffer.read(this->hard_error_mode);
+        buffer.read(this->alignment_fault_fixup);
         buffer.read(this->native_architecture);
 
         (void)windows_abi_for(this->native_architecture);
@@ -1773,12 +1790,14 @@ namespace sogen
         buffer.read_map(this->gdi_dc_save_states);
         buffer.read_map(this->gdi_bitmap_surfaces);
         buffer.read_map(this->gdi_fonts);
+        buffer.read(this->gdi_font_resources);
         buffer.read_map(this->gdi_regions);
         buffer.read_map(this->gdi_palettes);
         buffer.read_map(this->gdi_window_surfaces);
         buffer.read(this->dxgk);
         buffer.read_optional(this->etw_notification_event);
         buffer.read(this->mouse_capture_window);
+        buffer.read_optional(this->moving_window);
         buffer.read(this->update_locked_window);
         buffer.read(this->update_lock_thread_id);
         buffer.read(this->foreground_window);
@@ -1809,6 +1828,7 @@ namespace sogen
         buffer.read(this->default_desktop_window_handle);
         buffer.read(this->display_width);
         buffer.read(this->display_height);
+        buffer.read(this->display_refresh_rate);
         buffer.read(this->registry_display_width);
         buffer.read(this->registry_display_height);
 
@@ -2085,6 +2105,7 @@ namespace sogen
                     .visible = (win.style & WS_VISIBLE) != 0,
                     .enabled = (win.style & WS_DISABLED) == 0,
                     .top_level = !child,
+                    .nonclient_rendering = win.nonclient_rendering_enabled(),
                 }
             );
 
@@ -3247,7 +3268,7 @@ namespace sogen
         return STATUS_SUCCESS;
     }
 
-    void process_context::signal_cng_configuration_change()
+    void process_context::signal_cng_configuration_change(windows_emulator& win_emu)
     {
         for (const auto& reference : this->cng_notification_events)
         {
@@ -3258,7 +3279,7 @@ namespace sogen
                 throw std::runtime_error("CNG registration refers to a missing event");
             }
 
-            (void)sogen::signal_event(*event);
+            win_emu.signal_event(*event);
         }
     }
 

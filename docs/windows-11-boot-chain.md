@@ -131,7 +131,7 @@ The Windows key opens the Start menu. For a long time it did not, and what kept 
   <img src="windows-11-desktop-menu.png" alt="The Windows 11 desktop on the emulated machine's display, with the mouse's pointer on it and the desktop's menu open at the pointer: View, Sort by, Refresh, New, Display settings, Personalize, Show more options" width="768">
 </p>
 
-`--window` shows the display in a window while the run goes on, with the host's keyboard and mouse for the machine's. It is no fast machine: its processor is emulated in software, at some tens of millions of instructions a second.
+`--window` shows the display in a window while the run goes on, with the host's keyboard and mouse for the machine's. It is no fast machine: its processor is emulated in software, at some hundreds of millions of instructions a second.
 
 ## Where it stands
 

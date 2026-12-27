@@ -4578,7 +4578,7 @@ namespace sogen::whp
             bool handle_execution_hook(whp_vcpu& vcpu, const uint64_t fault_address)
             {
                 const auto page_base = align_down_to_page(fault_address);
-                const auto instruction_address = vcpu.read_instruction_pointer();
+                const auto instruction = vcpu.read_instruction_pointer();
                 std::vector<memory_execution_hook_callback> callbacks{};
 
                 {
@@ -4592,24 +4592,27 @@ namespace sogen::whp
                         return false;
                     }
 
+                    // Another vCPU's remap_page unmapped the page while this vCPU fetched the instruction it is
+                    // stepping.
+                    if (const auto& step = vcpu.pending_execution_step_;
+                        step && step->rip == instruction && step->steps_page(page_base))
+                    {
+                        return true;
+                    }
+
                     for (const auto& [_, hook] : this->memory_execution_hooks_)
                     {
-                        if (align_down_to_page(instruction_address) == page_base && hook.address
-                            && !hook.patched_breakpoint && hook.size != 0
-                            && is_within_start_and_length(instruction_address, *hook.address, hook.size))
+                        if (align_down_to_page(instruction) == page_base && hook.address && !hook.patched_breakpoint
+                            && hook.size != 0 && is_within_start_and_length(instruction, *hook.address, hook.size))
                         {
                             callbacks.push_back(hook.callback);
                         }
                     }
                 }
 
-                // The instruction the hooks run for, which starts on the page before the hooked one when it runs into
-                // it.
-                const auto instruction = vcpu.read_instruction_pointer();
-
                 for (const auto& callback : callbacks)
                 {
-                    callback(vcpu, instruction_address);
+                    callback(vcpu, instruction);
                 }
 
                 if (vcpu.stop_requested_)
@@ -4696,6 +4699,17 @@ namespace sogen::whp
 
                     resolved_address =
                         this->translate_guest_physical_address(memory_access.Gpa).value_or(memory_access.Gpa);
+
+                    if (access_type == WHvMemoryAccessExecute)
+                    {
+                        // AMD processors report the page of an instruction fetch without the offset in it.
+                        const auto instruction = vcpu.read_instruction_pointer();
+
+                        if (align_down_to_page(instruction) == align_down_to_page(resolved_address))
+                        {
+                            resolved_address = instruction;
+                        }
+                    }
                 }
 
                 if (access_type == WHvMemoryAccessExecute && this->handle_execution_hook(vcpu, resolved_address))

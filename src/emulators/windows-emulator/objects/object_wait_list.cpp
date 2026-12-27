@@ -3,6 +3,8 @@
 #include "../threads/emulator_thread.hpp"
 #include "../process/process_context.hpp"
 #include "windows_objects.hpp"
+#include "../windows_emulator.hpp"
+#include "../threads/io_completion_wait.hpp"
 
 namespace sogen
 {
@@ -24,6 +26,25 @@ namespace sogen
             }
 
             first.thread->unlink_object_wait();
+
+            return true;
+        }
+
+        bool take_wait_packet(
+            process_context& process,
+            const object_reference& reference,
+            std::vector<object_reference>& taken
+        )
+        {
+            auto* wait_packet = process.get_object_as<wait_completion_packet>(reference);
+
+            if (!wait_packet || wait_packet->queued_completion)
+            {
+                return false;
+            }
+
+            wait_packet->queued_completion = true;
+            taken.push_back(reference);
 
             return true;
         }
@@ -100,6 +121,16 @@ namespace sogen
         }
     }
 
+    void object_wait_list::link(const object_reference& wait_packet)
+    {
+        this->entries_.push_back({.wait_packet = wait_packet});
+    }
+
+    void object_wait_list::unlink(const object_reference& wait_packet)
+    {
+        std::erase_if(this->entries_, [&](const entry& e) { return e.wait_packet == wait_packet; });
+    }
+
     object_wait_list::entry object_wait_list::take_front()
     {
         const auto first = this->entries_.front();
@@ -123,6 +154,7 @@ namespace sogen
         {
             buffer.write(e.thread_id);
             buffer.write(e.index);
+            buffer.write(e.wait_packet);
         }
     }
 
@@ -137,6 +169,8 @@ namespace sogen
             entry e{};
             buffer.read(e.thread_id);
             buffer.read(e.index);
+            buffer.read(e.wait_packet);
+
             this->entries_.push_back(e);
         }
     }
@@ -148,6 +182,12 @@ namespace sogen
 
         for (auto e : this->entries_)
         {
+            if (e.wait_packet)
+            {
+                restored.push_back(e);
+                continue;
+            }
+
             auto* thread = process.find_thread_by_id(e.thread_id);
 
             if (!thread || e.index >= thread->await_objects.size())
@@ -168,7 +208,7 @@ namespace sogen
         this->entries_ = std::move(restored);
     }
 
-    event_signal signal_event(event& e)
+    event_signal signal_event(process_context& process, event& e)
     {
         if (e.set_signaled(true))
         {
@@ -176,10 +216,21 @@ namespace sogen
         }
 
         size_t readied = 0;
+        std::vector<object_reference> wait_packets{};
 
         while (e.is_signaled() && !e.waiters.empty())
         {
             const auto first = e.waiters.take_front();
+
+            if (first.wait_packet)
+            {
+                if (take_wait_packet(process, first.wait_packet, wait_packets))
+                {
+                    e.try_acquire();
+                }
+
+                continue;
+            }
 
             if (!first.thread)
             {
@@ -201,10 +252,10 @@ namespace sogen
             first.thread->satisfy_object_wait(first.index, false);
         }
 
-        return {.was_signaled = false, .readied = readied};
+        return {.was_signaled = false, .readied = readied, .wait_packets = std::move(wait_packets)};
     }
 
-    size_t release_semaphore_units(semaphore& s, const uint32_t previous_count)
+    size_t release_semaphore_units(windows_emulator& win_emu, semaphore& s, const uint32_t previous_count)
     {
         if (previous_count != 0)
         {
@@ -212,10 +263,21 @@ namespace sogen
         }
 
         size_t readied = 0;
+        std::vector<object_reference> wait_packets{};
 
         while (s.current_count > 0 && !s.waiters.empty())
         {
             const auto first = s.waiters.take_front();
+
+            if (first.wait_packet)
+            {
+                if (take_wait_packet(win_emu.process, first.wait_packet, wait_packets))
+                {
+                    --s.current_count;
+                }
+
+                continue;
+            }
 
             if (!first.thread)
             {
@@ -232,6 +294,8 @@ namespace sogen
             --s.current_count;
             first.thread->satisfy_object_wait(first.index, false);
         }
+
+        io_completion_wait::queue_wait_packet_completions(win_emu, wait_packets);
 
         return readied;
     }

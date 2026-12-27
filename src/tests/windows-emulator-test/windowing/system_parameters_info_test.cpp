@@ -2,6 +2,9 @@
 
 namespace sogen::syscalls
 {
+    uint32_t handle_NtUserGetCaretBlinkTime(const syscall_context& c);
+    BOOL handle_NtUserSetCaretBlinkTime(const syscall_context& c, uint32_t milliseconds);
+
     BOOL handle_NtUserSystemParametersInfo(
         const syscall_context& c,
         uint32_t action,
@@ -1588,6 +1591,15 @@ namespace sogen::test
         }
     }
 
+    TEST_F(SystemParametersInfoAccessibilityTest, CaretBlinkTimePreservesZeroAndInfiniteIntervals)
+    {
+        for (const auto milliseconds : {250u, 0u, 0xFFFFFFFFu})
+        {
+            ASSERT_TRUE(syscalls::handle_NtUserSetCaretBlinkTime(this->context, milliseconds));
+            EXPECT_EQ(milliseconds, syscalls::handle_NtUserGetCaretBlinkTime(this->context));
+        }
+    }
+
     TEST_F(SystemParametersInfoAccessibilityTest, SnapshotsKeepTheSettings)
     {
         constexpr std::u16string_view scheme = u"High Contrast White";
@@ -1595,6 +1607,7 @@ namespace sogen::test
 
         this->emu.memory.write_memory(text, scheme.data(), scheme.size() * sizeof(char16_t));
 
+        ASSERT_TRUE(syscalls::handle_NtUserSetCaretBlinkTime(this->context, 750));
         ASSERT_TRUE(this->set(spi_set_filterkeys, make_filter_keys(0x5C, 0, 700, 300, 200)));
         ASSERT_TRUE(this->set(spi_set_togglekeys, EMU_TOGGLEKEYS{.cbSize = 8, .dwFlags = 0x39}));
         ASSERT_TRUE(this->set(spi_set_stickykeys, EMU_STICKYKEYS{.cbSize = 8, .dwFlags = 0x1F9}));
@@ -1690,5 +1703,6 @@ namespace sogen::test
         this->emu.process.accessibility.deserialize(deserializer);
 
         EXPECT_EQ(before, reported());
+        EXPECT_EQ(750u, syscalls::handle_NtUserGetCaretBlinkTime(this->context));
     }
 }

@@ -75,6 +75,25 @@ namespace sogen
         uint64_t committed_memory = 0;
     };
 
+    struct host_memory_view
+    {
+        void* data;
+        const utils::shared_host_buffer* buffer{};
+        size_t offset{};
+
+        host_memory_view(void* pointer)
+            : data(pointer)
+        {
+        }
+
+        host_memory_view(const utils::shared_host_buffer& memory, const size_t start)
+            : data(memory.data() + start),
+              buffer(&memory),
+              offset(start)
+        {
+        }
+    };
+
     class memory_manager : public memory_interface
     {
       public:
@@ -278,7 +297,7 @@ namespace sogen
         bool allocate_host_memory_at(
             uint64_t address,
             size_t size,
-            void* host_pointer,
+            host_memory_view source,
             nt_memory_permission permissions
         );
 
@@ -286,15 +305,15 @@ namespace sogen
         bool replace_placeholder_with_host_memory(
             uint64_t address,
             size_t size,
-            void* host_pointer,
+            host_memory_view source,
             nt_memory_permission permissions
         );
 
         // Chooses a compatible guest address and aliases it onto caller-owned host memory (e.g. a host Vulkan
-        // mapping). The region is treated like MMIO: not serialized, host_pointer not owned. Returns 0 on failure.
+        // mapping). The region is treated like MMIO: not serialized, source not owned. Returns 0 on failure.
         uint64_t allocate_host_memory(
             size_t size,
-            void* host_pointer,
+            host_memory_view source,
             nt_memory_permission permissions,
             uint64_t highest_address = MAX_ALLOCATION_END_EXCL - 1
         );
@@ -577,7 +596,14 @@ namespace sogen
 
         void reserve_host_range_gaps(uint64_t address, size_t size);
         void carve_host_reserved_hole(uint64_t address, size_t size);
-        bool register_host_memory(uint64_t address, size_t size, void* host_pointer, nt_memory_permission permissions);
+
+        bool register_host_memory(
+            uint64_t address,
+            size_t size,
+            host_memory_view source,
+            nt_memory_permission permissions
+        );
+
         void release_host_claims(uint64_t released_end);
     };
 

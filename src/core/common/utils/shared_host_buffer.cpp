@@ -280,13 +280,52 @@ namespace sogen::utils
     }
 
     shared_host_buffer::shared_host_buffer(const size_t size)
-        : size_(round_up_to_page(size)),
-          data_(allocate(this->size_))
     {
-        if (!this->data_)
+        shared_host_buffer buffer{};
+        buffer.size_ = round_up_to_page(size);
+
+#ifdef _WIN32
+        const auto size64 = static_cast<uint64_t>(buffer.size_);
+
+        buffer.mapping_ = ::CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            nullptr,
+            PAGE_READWRITE,
+            static_cast<DWORD>(size64 >> 32),
+            static_cast<DWORD>(size64),
+            nullptr
+        );
+
+        if (buffer.mapping_)
+        {
+            buffer.data_ = static_cast<uint8_t*>(
+                ::MapViewOfFile(buffer.mapping_, FILE_MAP_ALL_ACCESS, 0, 0, buffer.size_)
+            );
+        }
+#else
+        buffer.data_ = allocate(buffer.size_);
+#endif
+
+        if (!buffer.data_)
         {
             throw std::bad_alloc();
         }
+
+        *this = std::move(buffer);
+    }
+
+    shared_host_buffer shared_host_buffer::create_private(const size_t size)
+    {
+        shared_host_buffer buffer{};
+        buffer.size_ = round_up_to_page(size);
+        buffer.data_ = allocate(buffer.size_);
+
+        if (!buffer.data_)
+        {
+            throw std::bad_alloc();
+        }
+
+        return buffer;
     }
 
     shared_host_buffer shared_host_buffer::create_named(const size_t size)
@@ -331,6 +370,11 @@ namespace sogen::utils
 
             buffer.mapping_ = mapping;
             buffer.data_ = static_cast<uint8_t*>(::MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, buffer.size_));
+
+            if (!buffer.data_)
+            {
+                throw std::bad_alloc();
+            }
         }
 #else
         for (size_t attempt = 0; attempt < name_attempts && !buffer.data_; ++attempt)
@@ -455,6 +499,67 @@ namespace sogen::utils
 #endif
     }
 
+#ifdef _WIN32
+    bool shared_host_buffer::map_alias(void* target, const size_t offset, const size_t size) const
+    {
+        const auto target_address = reinterpret_cast<uintptr_t>(target);
+
+        if (!this->mapping_ || !target || size == 0 || (target_address % page_size) != 0 || (offset % page_size) != 0
+            || (size % page_size) != 0 || offset >= this->size_ || size > this->size_ - offset
+            || size > std::numeric_limits<uintptr_t>::max() - target_address)
+        {
+            return false;
+        }
+
+        // Cast through void* (GetProcAddress returns FARPROC): a direct function-pointer cast trips
+        // GCC/MinGW -Wcast-function-type.
+        static const auto virtual_alloc2 = reinterpret_cast<decltype(&::VirtualAlloc2)>(
+            reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"KernelBase.dll"), "VirtualAlloc2"))
+        );
+
+        static const auto map_view_of_file3 = reinterpret_cast<decltype(&::MapViewOfFile3)>(
+            reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"KernelBase.dll"), "MapViewOfFile3"))
+        );
+
+        if (!virtual_alloc2 || !map_view_of_file3)
+        {
+            return false;
+        }
+
+        auto* placeholder = virtual_alloc2(
+            nullptr, target, size, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0
+        );
+
+        if (placeholder != target)
+        {
+            if (placeholder)
+            {
+                ::VirtualFree(placeholder, 0, MEM_RELEASE);
+            }
+
+            return false;
+        }
+
+        if (!map_view_of_file3(
+                this->mapping_, nullptr, target, offset, size, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0
+            ))
+        {
+            ::VirtualFree(placeholder, 0, MEM_RELEASE);
+            return false;
+        }
+
+        return true;
+    }
+
+    void shared_host_buffer::unmap_alias(void* target)
+    {
+        if (target)
+        {
+            ::UnmapViewOfFile(target);
+        }
+    }
+#endif
+
     shared_host_buffer::~shared_host_buffer()
     {
         this->release();
@@ -484,7 +589,7 @@ namespace sogen::utils
 
     void shared_host_buffer::clear()
     {
-        if (!this->name_.empty() || !renew(this->data_, this->size_))
+        if (this->mapping_ || !this->name_.empty() || !renew(this->data_, this->size_))
         {
             throw std::runtime_error("The host's memory cannot be cleared");
         }
@@ -492,6 +597,21 @@ namespace sogen::utils
 
     void shared_host_buffer::release()
     {
+#ifdef _WIN32
+        if (this->mapping_)
+        {
+            if (this->data_)
+            {
+                ::UnmapViewOfFile(this->data_);
+            }
+
+            ::CloseHandle(this->mapping_);
+        }
+        else if (this->data_)
+        {
+            free(this->data_, this->size_);
+        }
+#else
         if (this->name_.empty())
         {
             if (this->data_)
@@ -501,17 +621,7 @@ namespace sogen::utils
         }
         else
         {
-#ifdef _WIN32
-            if (this->data_)
-            {
-                ::UnmapViewOfFile(this->data_);
-            }
-
-            if (this->mapping_)
-            {
-                ::CloseHandle(this->mapping_);
-            }
-#elif SOGEN_NAMED_SHARED_MEMORY
+#if SOGEN_NAMED_SHARED_MEMORY
             if (this->data_)
             {
                 holder_table holders{this->data_, this->size_};
@@ -532,6 +642,7 @@ namespace sogen::utils
             }
 #endif
         }
+#endif
 
         this->data_ = nullptr;
         this->size_ = 0;

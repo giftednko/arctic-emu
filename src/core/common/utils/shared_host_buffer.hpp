@@ -17,9 +17,17 @@ namespace sogen::utils
         explicit shared_host_buffer(size_t size);
         ~shared_host_buffer();
 
+        // Memory that nothing else maps, for a holder that clears it. On Windows it has no aliases.
+        static shared_host_buffer create_private(size_t size);
+
         // Memory another host process can map by its name. The name stays valid while any process holds the memory.
         static shared_host_buffer create_named(size_t size);
         static std::optional<shared_host_buffer> open_named(const std::string& name, size_t size);
+
+#ifdef _WIN32
+        bool map_alias(void* target, size_t offset, size_t size) const;
+        static void unmap_alias(void* target);
+#endif
 
         shared_host_buffer(const shared_host_buffer&) = delete;
         shared_host_buffer& operator=(const shared_host_buffer&) = delete;
@@ -38,7 +46,7 @@ namespace sogen::utils
             return this->size_;
         }
 
-        // The memory is zero again, and the host has back what it was made of. For a buffer without a name.
+        // The memory is zero again, and the host has back what it was made of. For private memory.
         void clear();
 
         // Empty unless the buffer can be opened by another process.

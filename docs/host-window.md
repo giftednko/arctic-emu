@@ -34,26 +34,27 @@ The tests never open a host window; they give the emulator a backend of their ow
 The host window only shows pixels and reports input (`src/emulators/windows-emulator/ui_backends/sdl_ui_backend.cpp`,
 behind `ui_backend` in `src/core/emulator-platform/platform/ui_backend.hpp`). The windows, their messages and the
 drawing are the emulator's USER and GDI (`syscalls/user.cpp`, `syscalls/gdi.cpp`), run by the program's own
-`user32.dll` and `gdi32.dll`. `docs/windows-ui-emulation.md` has the state of that emulation and what it lacks:
-text is drawn with one built-in 8x8 font whatever font the program selects, there are no clipping regions, and
-only a part of the controls and of the drawing calls is there. A program that needs what is missing stops with
-the name of the system call in the log.
+`user32.dll` and `gdi32.dll`. `docs/windows-ui-emulation.md` has the history of that emulation and what it lacks:
+the clipping region a program selects into a DC is taken and has no effect, and only a part of the controls and of
+the drawing calls is there. A program that needs what is missing stops with the name of the system call in the log.
 
-A top-level window and its children share one surface, and drawing is not clipped. Three rules keep the picture
-right all the same:
+Text is drawn by FreeType with the fonts of the emulation root (`C:\Windows\Fonts`, and those its registry names):
+the font the program has selected, or the one nearest to it. In a root without fonts a built-in one of 8 by 8 pixels
+takes their place.
+
+A top-level window and its children share one surface. What a window draws stays inside it and inside the windows it
+lies in, off its children if it has `WS_CLIPCHILDREN`, and off the siblings in front of it if it has
+`WS_CLIPSIBLINGS`. Three more rules keep the picture right:
 
 - A window is shown to the host when its paint is over. What a program has drawn between `BeginPaint` and
   `EndPaint`, of the window or of one of its children, is a part of the picture, and the host would show it for
   as long as the emulated program takes to draw the rest.
 - What a window's children show is kept while the window draws and put back when it has drawn: for a paint
-  (`BeginPaint` to `EndPaint`), and from `GetDC` to `ReleaseDC` for a window with `WS_CLIPCHILDREN`. Windows keeps
-  such a window's drawing off its children; here the drawing goes over them and is undone.
+  (`BeginPaint` to `EndPaint`), and from `GetDC` to `ReleaseDC` for a window with `WS_CLIPCHILDREN`. On Windows the
+  children of a window that paints over them paint again after it.
 - Invalidating a window invalidates its children where they lie in what is invalidated, unless the window has
   `WS_CLIPCHILDREN`, as `InvalidateRect` and `RedrawWindow` do on Windows (`RDW_NOCHILDREN` and `RDW_ALLCHILDREN`
   are honoured).
-
-Not done: a window with `WS_CLIPCHILDREN` that draws through a DC it never releases draws over its children, and
-so does any window that draws over a sibling.
 
 ## Windows presented through Vulkan
 

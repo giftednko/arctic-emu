@@ -13,6 +13,7 @@ namespace sogen::syscalls
     );
 
     BOOL handle_NtGdiEqualRgn(const syscall_context& c, handle first_region, handle second_region);
+    int32_t handle_NtGdiGetRgnBox(const syscall_context& c, handle region, emulator_pointer output);
 
     uint32_t handle_NtGdiGetRegionData(
         const syscall_context& c,
@@ -211,6 +212,26 @@ namespace sogen::test
             windows_emulator emu = create_sample_emulator();
             uint64_t storage{};
         };
+    }
+
+    TEST_F(GdiRegionTest, GetRgnBoxReportsBoundsAndComplexityWithoutChangingLastError)
+    {
+        const auto first = this->create(-8, 3, 5, 6);
+        const auto second = this->create(9, -4, 20, 1);
+        const auto combined = this->create(0, 0, 0, 0);
+
+        this->reset_last_error();
+        EXPECT_EQ(SIMPLEREGION, syscalls::handle_NtGdiGetRgnBox(this->context(), first, this->storage));
+        EXPECT_EQ((box{-8, 3, 5, 6}), to_box(this->emu.memory.read_memory<RECT>(this->storage)));
+        EXPECT_EQ(NULLREGION, syscalls::handle_NtGdiGetRgnBox(this->context(), combined, this->storage));
+        EXPECT_EQ(box{}, to_box(this->emu.memory.read_memory<RECT>(this->storage)));
+        ASSERT_EQ(COMPLEXREGION, this->combine(combined, first, second, RGN_OR));
+        EXPECT_EQ(COMPLEXREGION, syscalls::handle_NtGdiGetRgnBox(this->context(), combined, this->storage));
+        EXPECT_EQ((box{-8, -4, 20, 6}), to_box(this->emu.memory.read_memory<RECT>(this->storage)));
+        EXPECT_EQ(RGN_ERROR, syscalls::handle_NtGdiGetRgnBox(this->context(), {}, this->storage));
+        EXPECT_EQ((box{-8, -4, 20, 6}), to_box(this->emu.memory.read_memory<RECT>(this->storage)));
+        EXPECT_EQ(RGN_ERROR, syscalls::handle_NtGdiGetRgnBox(this->context(), first, 0));
+        EXPECT_EQ(k_untouched_last_error, this->last_error());
     }
 
     TEST_F(GdiRegionTest, CreateRectRgnWritesNormalizedRegionAttribute)

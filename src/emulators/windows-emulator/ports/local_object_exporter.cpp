@@ -1,6 +1,7 @@
 #include "../std_include.hpp"
 #include "local_object_exporter.hpp"
 #include "nsi_service.hpp"
+#include "umpo.hpp"
 #include "../windows_emulator.hpp"
 #include <binary_writer.hpp>
 
@@ -394,13 +395,13 @@ namespace sogen
                 return STATUS_SUCCESS;
             }
 
-            // An ncalrpc tower floor of the NSI service: the interface (protocol 0x0d, its UUID and major version, then
-            // the minor version), the NDR or NDR64 transfer syntax the same way, LRPC (0x0c) and the endpoint name
-            // (0x10).
+            // An ncalrpc tower names the interface (protocol 0x0d, its UUID and major version, then the
+            // minor version), the NDR or NDR64 transfer syntax the same way, LRPC (0x0c) and the endpoint name (0x10).
             static bool is_supported_floor(
                 const uint16_t floor,
                 const std::span<const uint8_t> lhs,
-                const std::span<const uint8_t> rhs
+                const std::span<const uint8_t> rhs,
+                std::u16string_view& endpoint
             )
             {
                 constexpr uint8_t uuid_protocol = 0x0d;
@@ -431,13 +432,26 @@ namespace sogen
                 switch (floor)
                 {
                 case 0:
-                    return names_uuid(nsi_service_interface, nsi_service_interface_major_version);
+                    if (names_uuid(nsi_service_interface, nsi_service_interface_major_version))
+                    {
+                        endpoint = nsi_service_endpoint;
+                    }
+                    else if (names_uuid(game_config_store_interface, 0))
+                    {
+                        endpoint = umpo_endpoint;
+                    }
+
+                    return !endpoint.empty();
+
                 case 1:
                     return names_uuid(ndr_syntax, 2) || names_uuid(ndr64_syntax, 1);
+
                 case 2:
                     return lhs.size() == 1 && lhs[0] == lrpc_protocol && rhs.size() == sizeof(uint16_t);
+
                 case 3:
                     return lhs.size() == 1 && lhs[0] == endpoint_protocol;
+
                 default:
                     return false;
                 }
@@ -472,6 +486,7 @@ namespace sogen
                 offset += sizeof(uint16_t);
 
                 std::vector<uint8_t> tower(lookup.begin(), lookup.begin() + sizeof(uint16_t));
+                std::u16string_view endpoint_name;
 
                 for (uint16_t floor = 0; floor < floor_count; ++floor)
                 {
@@ -491,7 +506,9 @@ namespace sogen
                         return std::nullopt;
                     }
 
-                    if (!is_supported_floor(floor, lhs_data, lookup.subspan(rhs_at + sizeof(uint16_t), *rhs)))
+                    if (!is_supported_floor(
+                            floor, lhs_data, lookup.subspan(rhs_at + sizeof(uint16_t), *rhs), endpoint_name
+                        ))
                     {
                         return std::nullopt;
                     }
@@ -506,7 +523,7 @@ namespace sogen
                     {
                         std::string endpoint{};
 
-                        for (const auto character : nsi_service_endpoint)
+                        for (const auto character : endpoint_name)
                         {
                             endpoint.push_back(static_cast<char>(character));
                         }

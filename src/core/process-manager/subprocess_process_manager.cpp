@@ -1022,6 +1022,7 @@ namespace sogen
 
         this->current_process_id_ = identity.process_id;
         this->current_process_exited_ = false;
+        this->input_idle_reported_ = false;
     }
 
     std::optional<guest_id_result> subprocess_process_manager::allocate_thread_id(const uint32_t requested_id)
@@ -1035,6 +1036,15 @@ namespace sogen
             == process_error::none)
         {
             this->current_process_exited_ = true;
+        }
+    }
+
+    void subprocess_process_manager::notify_input_idle(const bool console_process)
+    {
+        if (!this->input_idle_reported_ && this->current_process_id_ != 0)
+        {
+            this->input_idle_reported_ = this->session_.mark_input_idle(this->current_process_id_, console_process)
+                == process_error::none;
         }
     }
 
@@ -1883,7 +1893,11 @@ namespace sogen
                 return process_error::none;
             }
 
-            entry->termination_code = exit_code;
+            // The first termination decides the exit code, also while the process is still shutting down.
+            if (!entry->termination_code)
+            {
+                entry->termination_code = exit_code;
+            }
         }
 
         entry->kill();

@@ -2,6 +2,7 @@
 
 #include "../memory/section_view_manager.hpp"
 #include "../windowing/display_modes.hpp"
+#include "../windowing/gdi_font_manager.hpp"
 #include "../arch/windows_abi.hpp"
 
 #include "../emulator_utils.hpp"
@@ -175,6 +176,13 @@ namespace sogen
         bool guest_top_down{};
         bool guest_owns_memory{};
 
+        bool is_dib_section{};
+
+        EMU_BITMAPINFOHEADER dib_header{};
+        std::array<uint32_t, 3> dib_bitfields{};
+        uint64_t dib_section{};
+        uint32_t dib_offset{};
+
         void serialize(utils::buffer_serializer& buffer) const
         {
             buffer.write(this->width);
@@ -185,6 +193,11 @@ namespace sogen
             buffer.write(this->guest_bpp);
             buffer.write(this->guest_top_down);
             buffer.write(this->guest_owns_memory);
+            buffer.write(this->is_dib_section);
+            buffer.write(this->dib_header);
+            buffer.write(this->dib_bitfields);
+            buffer.write(this->dib_section);
+            buffer.write(this->dib_offset);
         }
 
         void deserialize(utils::buffer_deserializer& buffer)
@@ -197,6 +210,28 @@ namespace sogen
             buffer.read(this->guest_bpp);
             buffer.read(this->guest_top_down);
             buffer.read(this->guest_owns_memory);
+            buffer.read(this->is_dib_section);
+            buffer.read(this->dib_header);
+            buffer.read(this->dib_bitfields);
+            buffer.read(this->dib_section);
+            buffer.read(this->dib_offset);
+        }
+    };
+
+    struct gdi_window_surface : gdi_bitmap_surface
+    {
+        std::vector<RECT> presented_rects{};
+
+        void serialize(utils::buffer_serializer& buffer) const // NOLINT(bugprone-derived-method-shadowing-base-method)
+        {
+            gdi_bitmap_surface::serialize(buffer);
+            buffer.write_vector(this->presented_rects);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer) // NOLINT(bugprone-derived-method-shadowing-base-method)
+        {
+            gdi_bitmap_surface::deserialize(buffer);
+            buffer.read_vector(this->presented_rects);
         }
     };
 
@@ -279,6 +314,10 @@ namespace sogen
     struct gdi_dc_state
     {
         uint32_t selected_bitmap{};
+
+        // gdi32 can update the shared font slot before the batch flush; keep the kernel selection for returning the
+        // previous font.
+        uint32_t selected_font{};
         hwnd target_window{};
         int32_t current_x{};
         int32_t current_y{};
@@ -298,6 +337,7 @@ namespace sogen
         void serialize(utils::buffer_serializer& buffer) const
         {
             buffer.write(this->selected_bitmap);
+            buffer.write(this->selected_font);
             buffer.write(this->target_window);
             buffer.write(this->current_x);
             buffer.write(this->current_y);
@@ -313,6 +353,7 @@ namespace sogen
         void deserialize(utils::buffer_deserializer& buffer)
         {
             buffer.read(this->selected_bitmap);
+            buffer.read(this->selected_font);
             buffer.read(this->target_window);
             buffer.read(this->current_x);
             buffer.read(this->current_y);
@@ -323,6 +364,24 @@ namespace sogen
 
             this->application_bounds.deserialize(buffer);
             this->window_manager_bounds.deserialize(buffer);
+        }
+    };
+
+    struct gdi_dc_save_state
+    {
+        gdi_dc_state dc_state{};
+        std::vector<std::byte> dc_attr{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            this->dc_state.serialize(buffer);
+            buffer.write_vector(this->dc_attr);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            this->dc_state.deserialize(buffer);
+            buffer.read_vector(this->dc_attr);
         }
     };
 
@@ -591,6 +650,7 @@ namespace sogen
 
         // NT bit 0 is inverted by GetErrorMode/SetErrorMode. Native default is 1.
         uint32_t hard_error_mode{1};
+        bool alignment_fault_fixup{};
 
         callbacks* callbacks_{};
         process_manager* process_manager_{};
@@ -636,17 +696,27 @@ namespace sogen
         std::map<uint32_t, gdi_dc_state> gdi_dc_states{};
 
         // Per-DC stack of states pushed by NtGdiSaveDC and popped by NtGdiRestoreDC.
-        std::map<uint32_t, std::vector<gdi_dc_state>> gdi_dc_save_states{};
+        std::map<uint32_t, std::vector<gdi_dc_save_state>> gdi_dc_save_states{};
         std::map<uint32_t, gdi_bitmap_surface> gdi_bitmap_surfaces{};
         std::map<uint32_t, EMU_LOGFONTW> gdi_fonts{};
+        gdi_font_manager gdi_font_resources{};
         std::map<uint32_t, std::vector<RECT>> gdi_regions{};
         std::map<uint32_t, std::vector<EMU_PALETTEENTRY>> gdi_palettes{};
 
         // Persistent per-top-level-window paint surface; child controls composite into it at their offset.
-        std::map<uint32_t, gdi_bitmap_surface> gdi_window_surfaces{};
+        std::map<uint32_t, gdi_window_surface> gdi_window_surfaces{};
         dxgk_state dxgk{};
         std::optional<handle> etw_notification_event{};
         hwnd mouse_capture_window{};
+
+        struct caption_move
+        {
+            POINT start;
+            POINT anchor;
+            bool maximized;
+        };
+
+        std::optional<caption_move> moving_window{};
         hwnd update_locked_window{};
         uint32_t update_lock_thread_id{};
         std::optional<ULONG> timer_resolution_request{};
@@ -822,6 +892,7 @@ namespace sogen
 
         uint32_t display_width{default_display_mode.width};
         uint32_t display_height{default_display_mode.height};
+        uint32_t display_refresh_rate{60};
         uint32_t registry_display_width{default_display_mode.width};
         uint32_t registry_display_height{default_display_mode.height};
 
@@ -895,7 +966,7 @@ namespace sogen
 
         NTSTATUS register_cng_notification(handle event_handle);
         NTSTATUS unregister_cng_notification(handle event_handle);
-        void signal_cng_configuration_change();
+        void signal_cng_configuration_change(windows_emulator& win_emu);
 
         handle_store<handle_types::file, file, true> files{};
         utils::insensitive_u16string_map<file_lock_ranges> file_locks{};

@@ -521,10 +521,12 @@ namespace sogen
 
     void uefi_emulator::impl::add_display_adapter()
     {
-        const auto& picture =
-            this->host_memory
-                .emplace(this->device_memory_base, utils::shared_host_buffer{size_t{gop::frame_buffer_size}})
-                .first->second;
+        const auto& picture = this->host_memory
+                                  .emplace(
+                                      this->device_memory_base,
+                                      utils::shared_host_buffer::create_private(size_t{gop::frame_buffer_size})
+                                  )
+                                  .first->second;
 
         auto device = std::make_unique<display_adapter>(
             this->connect_pci_device(display_adapter::pci_device, 0),

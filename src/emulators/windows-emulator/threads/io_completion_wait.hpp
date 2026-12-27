@@ -24,7 +24,9 @@ namespace sogen
 
         void release_reference(process_context& process, object_reference& retained_reference);
 
-        void cleanup_wait_packet_on_close(process_context& process, handle wait_packet_handle);
+        void link_wait_packet(process_context& process, handle wait_packet_handle);
+        void cancel_wait_packet(process_context& process, handle wait_packet_handle);
+        void queue_wait_packet_completions(windows_emulator& win_emu, std::span<const object_reference> wait_packets);
         void clear_wait_packet_completion_state(process_context& process, object_reference wait_packet_reference);
         void materialize_signaled_wait_packets(windows_emulator& win_emu, const object_reference& io_completion);
         void materialize_signaled_wait_packets(windows_emulator& win_emu, handle io_completion_handle);

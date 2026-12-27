@@ -144,6 +144,8 @@ namespace sogen
                 process->exit_code = record.exit_code;
                 process->exit_kind = record.exit_kind;
                 process->cycles = record.cycles;
+                process->input_idle = record.input_idle;
+                process->console_process = record.console_process;
 
                 response.processes.push_back(std::move(process));
             }
@@ -253,6 +255,26 @@ namespace sogen
             )
             {
                 record.process.cycles = std::max(record.process.cycles, request.update->cycles);
+            }
+        }
+        else if (
+            request.operation == ProcessProtocol::SessionOperation_InputIdle
+            || request.operation == ProcessProtocol::SessionOperation_ConsoleProcess
+        )
+        {
+            if (record.discarded || record.process.exited)
+            {
+                response.error = ProcessProtocol::ProcessError_InvalidProcess;
+                return response;
+            }
+
+            // A suspended child's image is mapped before the parent publishes the process.
+            record.process.console_process |= request.operation == ProcessProtocol::SessionOperation_ConsoleProcess;
+            record.process.input_idle |= request.operation == ProcessProtocol::SessionOperation_InputIdle;
+
+            if (!record.published)
+            {
+                return response;
             }
         }
         else if (!record.published || record.discarded)

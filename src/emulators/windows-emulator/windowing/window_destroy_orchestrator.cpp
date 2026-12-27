@@ -329,8 +329,12 @@ namespace sogen
             );
         }
 
+        // The desktop and the shell windows have no window procedure in the guest.
+        const auto* parent = this->proc_.windows.get(win.parent_handle);
+        const bool parent_takes_messages = parent && parent->wnd_proc != 0;
+
         if (is_direct_target && (win.style & WS_CHILD) != 0 && (win.ex_style & WS_EX_NOPARENTNOTIFY) == 0
-            && win.parent_handle != 0)
+            && parent_takes_messages)
         {
             uint64_t child_id{};
             win.guest.access([&](const USER_WINDOW& guest_win) { child_id = guest_win.wID; });

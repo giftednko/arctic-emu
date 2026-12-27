@@ -149,7 +149,7 @@ namespace sogen
             memory_manager& memory,
             uint64_t address,
             const view& mapped,
-            uint8_t* host_memory,
+            const utils::shared_host_buffer& host_memory,
             const std::u16string& file_name,
             std::span<const basic_memory_region<nt_memory_permission>> protections
         );

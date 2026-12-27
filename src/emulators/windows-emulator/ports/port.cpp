@@ -4,6 +4,7 @@
 #include "../threads/io_completion_wait.hpp"
 #include "../windows_emulator.hpp"
 #include "api_port.hpp"
+#include "app_virtualization.hpp"
 #include "audio_service.hpp"
 #include "core_messaging_registrar.hpp"
 #include "crypt_service.hpp"
@@ -15,6 +16,7 @@
 #include "protected_storage.hpp"
 #include "service_control.hpp"
 #include "sspi_rpc.hpp"
+#include "umpo.hpp"
 #include "binary_writer.hpp"
 
 #include <platform/unicode.hpp>
@@ -29,6 +31,12 @@ namespace sogen
         constexpr ULONG rpc_call_immediate_response_header_size = 0x18;
         constexpr ULONG rpc_call_large_response_header_size = 0x20;
         constexpr ULONG rpc_call_max_immediate_ndr_size = 0xF00;
+
+        // DCE RPC remote management interface, version 1.0 (Open Group DCE 1.1, appendix Q).
+        constexpr std::array<uint8_t, 16> rpc_management_interface =
+            {0x80, 0xbd, 0xa8, 0xaf, 0x8a, 0x7d, 0xc9, 0x11, 0xbe, 0xf4, 0x08, 0x00, 0x2b, 0x10, 0x29, 0x89};
+
+        constexpr uint32_t rpc_mgmt_is_server_listening = 2;
 
         // An RPC response whose NDR does not fit an inline message travels in an ALPC view: the message keeps a larger
         // header with the large-payload flag and the NDR size at 0x18, which LRPC_BASE_CCALL::UnpackResponse reads.
@@ -584,24 +592,6 @@ namespace sogen
           private:
             std::optional<uint32_t> stream_id_{};
         };
-
-        // Minimal RPC stub: completes the LRPC bind and answers every call with an S_OK return and no [out]
-        // data. Enough for fire-and-forget power/notification registrations (e.g. \RPC Control\umpo) that the
-        // audio stack performs during stream setup and only checks for success.
-        struct stub_rpc_port : rpc_port
-        {
-            NTSTATUS handle_rpc(
-                windows_emulator& /*win_emu*/,
-                uint32_t /*procedure_id*/,
-                const lpc_request_context& /*c*/,
-                utils::aligned_binary_writer& writer,
-                std::vector<alpc_reply_handle>& /*reply_handles*/
-            ) override
-            {
-                writer.write<uint32_t>(0); // return HRESULT S_OK
-                return STATUS_SUCCESS;
-            }
-        };
     }
 
     NTSTATUS port::create_section(const uint64_t size, uint64_t& section_handle, uint64_t& actual_size)
@@ -849,7 +839,7 @@ namespace sogen
 
     std::unique_ptr<port> create_port(const std::u16string_view port)
     {
-        if (port == u"\\Windows\\ApiPort")
+        if (port == u"\\Windows\\ApiPort" || port == u"\\Sessions\\1\\Windows\\ApiPort")
         {
             return create_api_port();
         }
@@ -900,12 +890,14 @@ namespace sogen
             return std::make_unique<noop_port>();
         }
 
-        if (port == u"\\BaseNamedObjects\\CoreMessagingRegistrar")
+        if (port == u"\\BaseNamedObjects\\CoreMessagingRegistrar"
+            || port == u"\\Sessions\\1\\BaseNamedObjects\\CoreMessagingRegistrar")
         {
             return create_core_messaging_registrar_port();
         }
 
-        if (port.starts_with(u"\\BaseNamedObjects\\[CoreUI]-"))
+        if (port.starts_with(u"\\BaseNamedObjects\\[CoreUI]-")
+            || port.starts_with(u"\\Sessions\\1\\BaseNamedObjects\\[CoreUI]-"))
         {
             return std::make_unique<core_ui_port>();
         }
@@ -928,11 +920,14 @@ namespace sogen
             return create_crypt_service_port();
         }
 
-        if (port == u"\\RPC Control\\umpo")
+        if (port == u"\\RPC Control\\" + std::u16string(umpo_endpoint))
         {
-            // User-Mode Power Orchestrator. The audio stack registers a power request here while starting a
-            // stream; without a responder the render worker retries and then stalls.
-            return std::make_unique<stub_rpc_port>();
+            return create_umpo_port();
+        }
+
+        if (auto service = create_app_virtualization_port(port))
+        {
+            return service;
         }
 
         if (const auto stream_id = parse_audio_endpoint_port_name(port))
@@ -1516,6 +1511,15 @@ namespace sogen
 
         const auto status = [&] {
             const auto _ = utils::finally([&] { this->handling_request_ = false; });
+
+            if (this->bound_interface_ == rpc_management_interface && *procedure_id == rpc_mgmt_is_server_listening)
+            {
+                writer.write<uint32_t>(0);
+                writer.write<uint32_t>(1);
+
+                return STATUS_SUCCESS;
+            }
+
             return this->handle_rpc(win_emu, *procedure_id, rpc_context, writer, reply_handles);
         }();
 

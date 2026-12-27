@@ -494,6 +494,29 @@ namespace sogen
                 return STATUS_ACCESS_DENIED;
             }
 
+            if (info_class == FileShortNameInformation)
+            {
+                if (length < sizeof(FILE_NAME_INFORMATION))
+                {
+                    return STATUS_INFO_LENGTH_MISMATCH;
+                }
+
+                if (!(f->access_mask & (DELETE | GENERIC_ALL)))
+                {
+                    return STATUS_ACCESS_DENIED;
+                }
+
+                const auto info = emulator_object<FILE_NAME_INFORMATION>{c.emu, file_information}.try_read();
+
+                if (!info)
+                {
+                    return STATUS_ACCESS_VIOLATION;
+                }
+
+                // The guest filesystem does not generate short-name aliases to remove.
+                return info->FileNameLength == 0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+            }
+
             if (info_class == FileBasicInformation)
             {
                 return STATUS_SUCCESS;
@@ -1131,6 +1154,24 @@ namespace sogen
             return convert_timespec_to_filetime(ts);
         }
 
+        LONGLONG file_allocation_size(const LONGLONG end_of_file)
+        {
+            return static_cast<LONGLONG>(align_up(end_of_file, 512));
+        }
+
+        void fill_network_open_information(
+            FILE_NETWORK_OPEN_INFORMATION& info,
+            const struct compat_stat& file_stat,
+            const bool deterministic
+        )
+        {
+            info.CreationTime = get_file_time(deterministic, file_stat.st_ctimespec);
+            info.LastAccessTime = get_file_time(deterministic, file_stat.st_atimespec);
+            info.LastWriteTime = get_file_time(deterministic, file_stat.st_mtimespec);
+            info.ChangeTime = info.LastWriteTime;
+            info.FileAttributes = file_attributes_for((file_stat.st_mode & S_IFDIR) != 0);
+        }
+
         std::vector<file_entry> scan_directory(
             const file_system& file_sys,
             const windows_path& win_path,
@@ -1416,7 +1457,8 @@ namespace sogen
                 return STATUS_INVALID_INFO_CLASS;
             }
 
-            if (info_class == FileCompressionInformation && length < sizeof(FILE_COMPRESSION_INFORMATION))
+            if ((info_class == FileCompressionInformation && length < sizeof(FILE_COMPRESSION_INFORMATION))
+                || (info_class == FileNetworkOpenInformation && length < sizeof(FILE_NETWORK_OPEN_INFORMATION)))
             {
                 return STATUS_INFO_LENGTH_MISMATCH;
             }
@@ -1677,11 +1719,28 @@ namespace sogen
                 return ret(STATUS_SUCCESS, required_length);
             }
 
-            if (info_class == FileStorageReserveIdInformation)
+            if (info_class == FileStorageReserveIdInformation || info_class == FileNetworkOpenInformation)
             {
                 if (!(f->access_mask & (FILE_READ_ATTRIBUTES | GENERIC_READ | GENERIC_ALL)))
                 {
                     return ret(STATUS_ACCESS_DENIED);
+                }
+
+                if (info_class == FileNetworkOpenInformation)
+                {
+                    const auto file_stat = f->handle.stat();
+
+                    if (!file_stat)
+                    {
+                        return ret(STATUS_INVALID_HANDLE);
+                    }
+
+                    FILE_NETWORK_OPEN_INFORMATION info{};
+                    fill_network_open_information(info, *file_stat, c.win_emu.uses_relative_time());
+                    info.EndOfFile.QuadPart = f->is_directory() ? 0LL : file_stat->st_size;
+                    info.AllocationSize.QuadPart = file_allocation_size(info.EndOfFile.QuadPart);
+
+                    return write_information(file_information, &info, sizeof(info));
                 }
 
                 const FILE_STORAGE_RESERVE_ID_INFORMATION info{StorageReserveIdNone};
@@ -1913,7 +1972,7 @@ namespace sogen
                 if (f->handle)
                 {
                     i.EndOfFile.QuadPart = f->handle.size();
-                    i.AllocationSize.QuadPart = static_cast<LONGLONG>(align_up(i.EndOfFile.QuadPart, 512));
+                    i.AllocationSize.QuadPart = file_allocation_size(i.EndOfFile.QuadPart);
                 }
 
                 if (owned)
@@ -2272,7 +2331,7 @@ namespace sogen
 
                 const auto file_size = is_directory ? 0LL : file_stat.st_size;
                 i.EndOfFile.QuadPart = file_size;
-                i.AllocationSize.QuadPart = static_cast<LONGLONG>(align_up(file_size, 512));
+                i.AllocationSize.QuadPart = file_allocation_size(file_size);
 
                 c.emu.write_memory(file_information, i);
 
@@ -4369,16 +4428,10 @@ namespace sogen
                 return STATUS_OBJECT_NAME_NOT_FOUND;
             }
 
-            const auto& file_stat = *file_stat_result;
-
             file_information.access([&](FILE_NETWORK_OPEN_INFORMATION& info) {
-                info.CreationTime = get_file_time(c.win_emu.uses_relative_time(), file_stat.st_ctimespec);
-                info.LastAccessTime = get_file_time(c.win_emu.uses_relative_time(), file_stat.st_atimespec);
-                info.LastWriteTime = get_file_time(c.win_emu.uses_relative_time(), file_stat.st_mtimespec);
-                info.AllocationSize.QuadPart = static_cast<LONGLONG>(file_stat.st_size);
-                info.EndOfFile.QuadPart = static_cast<LONGLONG>(file_stat.st_size);
-                info.ChangeTime = info.LastWriteTime;
-                info.FileAttributes = file_attributes_for((file_stat.st_mode & S_IFDIR) != 0);
+                fill_network_open_information(info, *file_stat_result, c.win_emu.uses_relative_time());
+                info.EndOfFile.QuadPart = static_cast<LONGLONG>(file_stat_result->st_size);
+                info.AllocationSize = info.EndOfFile;
             });
 
             return STATUS_SUCCESS;
@@ -5012,7 +5065,7 @@ namespace sogen
                     "NtFsControlFile on non-device handle (control code 0x%X)\n", static_cast<uint32_t>(fs_control_code)
                 );
 
-                return STATUS_INVALID_HANDLE;
+                return c.proc.files.get(file_handle) ? STATUS_INVALID_DEVICE_REQUEST : STATUS_INVALID_HANDLE;
             }
 
             if (event.bits != 0 && !event.value.is_pseudo)

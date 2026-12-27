@@ -20,6 +20,7 @@ namespace sogen::syscalls
     );
 
     NTSTATUS handle_NtClose(const syscall_context& c, handle h);
+    NTSTATUS handle_NtTerminateJobObject(const syscall_context& c, handle job_handle, NTSTATUS exit_status);
 }
 
 namespace sogen::test
@@ -31,6 +32,65 @@ namespace sogen::test
         constexpr uint64_t limit_flags_offset = 16;
         constexpr uint32_t associate_completion_port_information_class = 7;
 
+        class terminate_recording_process_manager final : public process_manager
+        {
+          public:
+            std::vector<std::pair<uint64_t, uint64_t>> terminated{};
+
+            process_create_result create_process(process_create_request) override
+            {
+                return {.error = process_error::unavailable};
+            }
+
+            process_error resume_process(managed_process) override
+            {
+                return process_error::unavailable;
+            }
+
+            process_error terminate_process(const managed_process process, const uint64_t exit_code) override
+            {
+                this->terminated.emplace_back(process.value, exit_code);
+                return process_error::none;
+            }
+
+            process_exit_status_result exit_status(managed_process) const override
+            {
+                return {.error = process_error::unavailable};
+            }
+
+            process_memory_result allocate_memory(
+                managed_process,
+                uint64_t,
+                uint64_t,
+                memory_permission,
+                bool,
+                bool
+            ) override
+            {
+                return {.error = process_error::unavailable};
+            }
+
+            process_error free_memory(managed_process, uint64_t, uint64_t, bool) override
+            {
+                return process_error::unavailable;
+            }
+
+            process_memory_result protect_memory(managed_process, uint64_t, uint64_t, memory_permission) override
+            {
+                return {.error = process_error::unavailable};
+            }
+
+            process_memory_read_result read_memory(managed_process, uint64_t, uint64_t) const override
+            {
+                return {.error = process_error::unavailable};
+            }
+
+            process_memory_result write_memory(managed_process, uint64_t, std::span<const uint8_t>) override
+            {
+                return {.error = process_error::unavailable};
+            }
+        };
+
         class JobObjectTest : public testing::Test
         {
           protected:
@@ -40,6 +100,7 @@ namespace sogen::test
                 interfaces.ui = std::make_unique<null_ui_backend>();
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
+                interfaces.processes = &this->manager;
 
                 this->emu = std::make_unique<windows_emulator>(
                     create_x86_64_emulator_from_environment(),
@@ -85,6 +146,7 @@ namespace sogen::test
                 );
             }
 
+            terminate_recording_process_manager manager{};
             std::unique_ptr<windows_emulator> emu{};
             uint64_t storage{};
             handle job{};
@@ -183,5 +245,29 @@ namespace sogen::test
         EXPECT_EQ(0x55u, ports.get(port)->queue.front().key_context);
         EXPECT_EQ(42u, ports.get(port)->queue.front().apc_context);
         EXPECT_TRUE(ports.get(other)->queue.empty());
+    }
+
+    TEST_F(JobObjectTest, TerminatingAJobEndsItsProcessesWithTheExitStatus)
+    {
+        emulator_process child{};
+        child.process.value = 42;
+
+        const auto child_handle = this->emu->process.processes.store(std::move(child));
+
+        ASSERT_EQ(
+            STATUS_SUCCESS, syscalls::handle_NtAssignProcessToJobObject(this->context(), this->job, child_handle)
+        );
+
+        ASSERT_EQ(
+            STATUS_SUCCESS, syscalls::handle_NtAssignProcessToJobObject(this->context(), this->job, CURRENT_PROCESS)
+        );
+
+        EXPECT_EQ(STATUS_SUCCESS, this->emu->synchronize([&] {
+            return syscalls::handle_NtTerminateJobObject(this->context(), this->job, 0x1234);
+        }));
+
+        EXPECT_EQ((std::vector<std::pair<uint64_t, uint64_t>>{{42, 0x1234}}), this->manager.terminated);
+        ASSERT_TRUE(this->emu->process.exit_status.has_value());
+        EXPECT_EQ(0x1234, *this->emu->process.exit_status);
     }
 }

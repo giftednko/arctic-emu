@@ -19,6 +19,51 @@ namespace sogen
     struct process_context;
     struct event;
 
+    struct dxgk_shared_resource
+    {
+        struct allocation_data
+        {
+            uint32_t handle{};
+            std::vector<uint8_t> private_data{};
+
+            void serialize(utils::buffer_serializer& buffer) const
+            {
+                buffer.write(this->handle);
+                buffer.write_vector(this->private_data);
+            }
+
+            void deserialize(utils::buffer_deserializer& buffer)
+            {
+                buffer.read(this->handle);
+                buffer.read_vector(this->private_data);
+            }
+        };
+
+        uint32_t handle{};
+        bool nt_security_sharing{};
+        std::vector<uint8_t> runtime_private_data{};
+        std::vector<uint8_t> resource_private_data{};
+        std::vector<allocation_data> allocations{};
+
+        void serialize(utils::buffer_serializer& buffer) const
+        {
+            buffer.write(this->handle);
+            buffer.write(this->nt_security_sharing);
+            buffer.write_vector(this->runtime_private_data);
+            buffer.write_vector(this->resource_private_data);
+            buffer.write_vector(this->allocations);
+        }
+
+        void deserialize(utils::buffer_deserializer& buffer)
+        {
+            buffer.read(this->handle);
+            buffer.read(this->nt_security_sharing);
+            buffer.read_vector(this->runtime_private_data);
+            buffer.read_vector(this->resource_private_data);
+            buffer.read_vector(this->allocations);
+        }
+    };
+
     class dxgk_state
     {
       public:
@@ -26,7 +71,6 @@ namespace sogen
         static constexpr uint32_t discrete_adapter_handle = 0x40000000;
         static constexpr uint32_t shared_primary_handle = 0x7000;
         static constexpr uint32_t legacy_sync_object_handle = 0x40000380;
-        static constexpr uint64_t composition_surface_binding_id = 0;
         static constexpr LUID warp_adapter_luid = {.LowPart = 0x1000, .HighPart = 0};
         static constexpr LUID discrete_adapter_luid = {.LowPart = 0x1001, .HighPart = 0};
 
@@ -94,6 +138,8 @@ namespace sogen
             uint64_t backing_size{};
             surface_layout surface{};
 
+            uint32_t shared_source_handle{};
+
             void serialize(utils::buffer_serializer& buffer) const
             {
                 buffer.write(this->device);
@@ -103,6 +149,7 @@ namespace sogen
                 buffer.write(this->surface.width);
                 buffer.write(this->surface.height);
                 buffer.write(this->surface.pitch);
+                buffer.write(this->shared_source_handle);
             }
 
             void deserialize(utils::buffer_deserializer& buffer)
@@ -114,6 +161,7 @@ namespace sogen
                 buffer.read(this->surface.width);
                 buffer.read(this->surface.height);
                 buffer.read(this->surface.pitch);
+                buffer.read(this->shared_source_handle);
             }
 
             void release_backing(memory_manager& memory) const;
@@ -169,6 +217,15 @@ namespace sogen
             int32_t source_right{};
             int32_t source_bottom{};
 
+            int32_t destination_left{};
+            int32_t destination_top{};
+            int32_t destination_right{};
+            int32_t destination_bottom{};
+
+            uint64_t composition_binding_id{};
+            uint64_t flip_fence_value{};
+            std::vector<RECT> source_rects{};
+
             void serialize(utils::buffer_serializer& buffer) const
             {
                 buffer.write(this->window_handle);
@@ -180,6 +237,13 @@ namespace sogen
                 buffer.write(this->source_top);
                 buffer.write(this->source_right);
                 buffer.write(this->source_bottom);
+                buffer.write(this->destination_left);
+                buffer.write(this->destination_top);
+                buffer.write(this->destination_right);
+                buffer.write(this->destination_bottom);
+                buffer.write(this->composition_binding_id);
+                buffer.write(this->flip_fence_value);
+                buffer.write_vector(this->source_rects);
             }
 
             void deserialize(utils::buffer_deserializer& buffer)
@@ -193,6 +257,13 @@ namespace sogen
                 buffer.read(this->source_top);
                 buffer.read(this->source_right);
                 buffer.read(this->source_bottom);
+                buffer.read(this->destination_left);
+                buffer.read(this->destination_top);
+                buffer.read(this->destination_right);
+                buffer.read(this->destination_bottom);
+                buffer.read(this->composition_binding_id);
+                buffer.read(this->flip_fence_value);
+                buffer.read_vector(this->source_rects);
             }
         };
 
@@ -229,6 +300,16 @@ namespace sogen
         uint32_t create_resource();
         bool has_resource(uint32_t resource, std::optional<uint32_t> device = {}) const;
 
+        void record_resource_private_data(
+            uint32_t resource,
+            std::vector<uint8_t> runtime,
+            std::vector<uint8_t> driver,
+            bool nt_security_sharing
+        );
+
+        void record_allocation_private_data(uint32_t allocation, std::vector<uint8_t> driver);
+        const dxgk_shared_resource* get_resource_private_data(uint32_t resource) const;
+
         const submission_buffers* get_submission_buffers(uint32_t context_handle) const;
 
         const submission_buffers& reserve_submission_buffers(
@@ -251,7 +332,7 @@ namespace sogen
         NTSTATUS present(
             windows_emulator& win_emu,
             uint32_t context_handle,
-            const present_request& request,
+            present_request request,
             handle composition_surface = {}
         );
 
@@ -265,6 +346,7 @@ namespace sogen
         );
 
         NTSTATUS signal_from_cpu(windows_emulator& win_emu, const std::vector<fence_point>& points, bool allow_rewind);
+        NTSTATUS wait_from_gpu(uint32_t context_handle, std::vector<fence_point> points);
 
         NTSTATUS wait_from_cpu(
             windows_emulator& win_emu,
@@ -289,10 +371,21 @@ namespace sogen
             uint32_t device,
             uint64_t initial_value,
             uint64_t& cpu_address,
-            uint64_t& gpu_address
+            uint64_t& gpu_address,
+            bool nt_security_sharing = false
         );
 
         bool destroy_monitored_fence(windows_emulator& win_emu, uint32_t fence_handle);
+        bool is_monitored_fence(uint32_t handle) const;
+        bool retain_monitored_fence(uint32_t handle);
+        void release_monitored_fence(memory_manager& memory, uint32_t handle);
+
+        uint32_t open_shared_monitored_fence(
+            uint32_t source_handle,
+            uint32_t device,
+            uint64_t& cpu_address,
+            uint64_t& gpu_address
+        );
 
         uint32_t create_allocation(
             memory_manager& memory,
@@ -303,6 +396,9 @@ namespace sogen
         );
 
         const dxgk_allocation* get_allocation(uint32_t handle) const;
+        bool retain_allocation(uint32_t handle);
+        void release_allocation(memory_manager& memory, uint32_t handle);
+        uint32_t open_shared_allocation(uint32_t source_handle, uint32_t device, uint32_t resource);
         bool destroy_allocation(memory_manager& memory, uint32_t handle);
         size_t destroy_resource_allocations(memory_manager& memory, uint32_t resource_handle);
 
@@ -315,6 +411,8 @@ namespace sogen
             uint32_t device{};
             dxgk_buffer value{};
             uint64_t gpu_address{};
+            uint32_t shared_source_handle{};
+            bool nt_security_sharing{};
 
             void release_backing(memory_manager& memory) const;
 
@@ -323,6 +421,8 @@ namespace sogen
                 buffer.write(this->value);
                 buffer.write(this->gpu_address);
                 buffer.write(this->device);
+                buffer.write(this->shared_source_handle);
+                buffer.write(this->nt_security_sharing);
             }
 
             void deserialize(utils::buffer_deserializer& buffer)
@@ -330,6 +430,8 @@ namespace sogen
                 buffer.read(this->value);
                 buffer.read(this->gpu_address);
                 buffer.read(this->device);
+                buffer.read(this->shared_source_handle);
+                buffer.read(this->nt_security_sharing);
             }
         };
 
@@ -365,14 +467,39 @@ namespace sogen
         {
             present_request request;
             object_reference present_limit_semaphore{};
+            fence_point flip_fence{};
 
             void serialize(utils::buffer_serializer& buffer) const;
             void deserialize(utils::buffer_deserializer& buffer);
         };
 
+        struct fence_wait
+        {
+            uint32_t device{};
+            object_reference notification{};
+            std::vector<fence_point> fences{};
+            bool wait_any{};
+
+            void serialize(utils::buffer_serializer& buffer) const
+            {
+                buffer.write(this->device);
+                buffer.write(this->notification);
+                buffer.write_vector(this->fences);
+                buffer.write(this->wait_any);
+            }
+
+            void deserialize(utils::buffer_deserializer& buffer)
+            {
+                buffer.read(this->device);
+                buffer.read(this->notification);
+                buffer.read_vector(this->fences);
+                buffer.read(this->wait_any);
+            }
+        };
+
         struct queued_operation
         {
-            std::variant<warp_submission, pending_present, uint64_t> value{warp_submission{}};
+            std::variant<warp_submission, pending_present, uint64_t, fence_wait> value{warp_submission{}};
 
             void serialize(utils::buffer_serializer& buffer) const;
             void deserialize(utils::buffer_deserializer& buffer);
@@ -433,30 +560,6 @@ namespace sogen
             }
         };
 
-        struct fence_wait
-        {
-            uint32_t device{};
-            object_reference notification{};
-            std::vector<fence_point> fences{};
-            bool wait_any{};
-
-            void serialize(utils::buffer_serializer& buffer) const
-            {
-                buffer.write(this->device);
-                buffer.write(this->notification);
-                buffer.write_vector(this->fences);
-                buffer.write(this->wait_any);
-            }
-
-            void deserialize(utils::buffer_deserializer& buffer)
-            {
-                buffer.read(this->device);
-                buffer.read(this->notification);
-                buffer.read_vector(this->fences);
-                buffer.read(this->wait_any);
-            }
-        };
-
         struct device_state
         {
             std::vector<uint32_t> paging_fences{};
@@ -483,10 +586,12 @@ namespace sogen
         std::map<uint32_t, device_state> devices{};
         std::map<uint32_t, uint32_t> paging_queues{};
         resource_table<dxgk_allocation> allocations{};
+        std::map<uint32_t, dxgk_shared_resource> resources_{};
         resource_table<monitored_fence> monitored_fences{};
         std::map<uint32_t, context> contexts{};
         std::map<uint64_t, gpu_signal> gpu_signals{};
         std::vector<fence_wait> fence_waits{};
+        std::vector<uint32_t> present_staging_pixels{};
 
         uint64_t next_signal_id{1};
 
@@ -500,7 +605,7 @@ namespace sogen
 
         void signal_fences(
             windows_emulator& win_emu,
-            const std::vector<fence_point>& points,
+            std::span<const fence_point> points,
             bool allow_rewind,
             bool retained
         );
@@ -509,9 +614,10 @@ namespace sogen
         void finish_signal(windows_emulator& win_emu, gpu_signal& signal);
         void reach_signal(windows_emulator& win_emu, uint64_t signal_id);
 
+        static void complete_present(windows_emulator& win_emu, object_reference semaphore, fence_point fence);
         void retire_present(windows_emulator& win_emu, pending_present& present);
 
-        static NTSTATUS execute_present(
+        NTSTATUS execute_present(
             windows_emulator& win_emu,
             pending_present& present,
             const dxgk_allocation* allocation,

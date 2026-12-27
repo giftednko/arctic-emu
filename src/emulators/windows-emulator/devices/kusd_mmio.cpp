@@ -5,6 +5,7 @@
 #include "../windows_emulator.hpp"
 #include "../kernel/kernel_address_space.hpp"
 #include "../hardware/cpu_profile.hpp"
+#include "../process/token.hpp"
 #include "../version/windows_version_manager.hpp"
 
 #include <address_utils.hpp>
@@ -60,6 +61,7 @@ namespace sogen
             kusd.NativeProcessorArchitecture = 0x0009;
             kusd.NtMajorVersion = version.get_major_version();
             kusd.NtMinorVersion = version.get_minor_version();
+            kusd.ActiveConsoleId = token_session_id;
             kusd.BootId = 0;
             kusd.SystemExpirationDate.QuadPart = 0;
             kusd.SuiteMask = 0;

@@ -177,7 +177,7 @@ Ctrl+Alt+Delete for the machine, which the host keeps to itself. Closing the win
 A machine with a window waits by the host's clock: a halted processor comes to its next event when that is due and not
 at once, and the firmware's `Stall`, `WaitForEvent` and the services a program asks again and again take their time as
 well, so that a click is as long for the machine as it was for the hand, and ten seconds to press a key are ten seconds. What the processor
-runs it runs at some tens of millions of instructions a second, and a system at the window answers accordingly.
+runs it runs at some hundreds of millions of instructions a second, and a system at the window answers accordingly.
 
 The machine has a serial port, COM1, and `--serial <where>` says where its line leads: a file, which takes what the
 machine sends; `stdio`, the standard output and input; or `pipe:<name>`, a named pipe of the host (`\\.\pipe\<name>`;

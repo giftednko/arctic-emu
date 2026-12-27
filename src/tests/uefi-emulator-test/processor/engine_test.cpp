@@ -51,6 +51,7 @@ namespace sogen::test
         constexpr uint64_t present = 1;
         constexpr uint64_t writable = 2;
         constexpr uint8_t debug_exception = 1;
+        constexpr uint8_t general_protection = 13;
         constexpr uint8_t page_fault = 14;
         constexpr uint8_t device_vector = 0x40;
         constexpr uint64_t flag_carry = 1;
@@ -290,6 +291,21 @@ namespace sogen::test
             void load(const std::span<const uint8_t> state)
             {
                 must(uc_x86_load_state(this->uc_, state.data(), state.size()));
+            }
+
+            std::vector<uint8_t> context() const
+            {
+                uc_context* context{};
+                must(uc_context_alloc(this->uc_, &context));
+
+                const auto result = uc_context_save(this->uc_, context);
+                const auto* bytes = reinterpret_cast<const uint8_t*>(context);
+                std::vector<uint8_t> saved(bytes, bytes + uc_context_size(this->uc_));
+
+                must(uc_context_free(context));
+                must(result);
+
+                return saved;
             }
 
             uc_err run(const size_t count = 1000)
@@ -646,6 +662,46 @@ namespace sogen::test
         EXPECT_EQ(system.get(UC_X86_REG_RFLAGS) & flag_carry, 0U);
     }
 
+    // The address of an aligned move is a multiple of 16 or the move faults before it reads anything, in the middle of
+    // a block that has been taken off the count as a whole.
+    TEST(EngineTest, AnAlignedMoveFaultsAtAnUnalignedAddressWhereItStands)
+    {
+        const auto instructions = program{}({0x39, 0xD8, 0x0F, 0x28, 0x07}) // cmp eax, ebx; movaps xmm0, [rdi]
+            ({0x0F, 0x11, 0x47, 0x15, 0x90, 0xF4});                         // movups [rdi + 21], xmm0; nop; hlt
+
+        const auto align_and_return = program{}({0x4C, 0x8B, 0x64, 0x24, 0x18}) // mov r12, [rsp + 24]
+            ({0x48, 0x83, 0xE7, 0xF0, 0x48, 0x83, 0xC4, 0x08, 0x48, 0xCF});     // and rdi, -16; add rsp, 8; iretq
+
+        const auto start = [&](machine& system) {
+            system.handle(general_protection, align_and_return);
+            system.set(UC_X86_REG_RDI, data + 8);
+            system.set(UC_X86_REG_RAX, 0x80000005);
+            system.set(UC_X86_REG_RBX, 0x7FFFFFFF);
+            system.put(data, 0x1122334455667788);
+        };
+
+        machine stepped{instructions};
+        start(stepped);
+
+        for (size_t count = 1; count <= 9; ++count)
+        {
+            must(stepped.run(1));
+
+            machine whole{instructions};
+            start(whole);
+            must(whole.run(count));
+
+            ASSERT_EQ(state_of(whole), state_of(stepped)) << "after " << count << " instructions";
+        }
+
+        constexpr uint64_t arithmetic = 0x8D5;
+        constexpr uint64_t overflow_auxiliary_and_parity = 0x814;
+
+        EXPECT_EQ(stepped.get(UC_X86_REG_R12) & arithmetic, overflow_auxiliary_and_parity);
+        EXPECT_EQ(stepped.get(UC_X86_REG_RDI), data);
+        EXPECT_EQ(stepped.at(data + 21), 0x1122334455667788U);
+    }
+
     TEST(EngineTest, AStoreBesideADataBreakpointIsNoHit)
     {
         machine system{program{}({0x89, 0x04, 0x25})(low(data + 0x200))({0xF4})}; // mov [data + 0x200], eax; hlt
@@ -726,6 +782,31 @@ namespace sogen::test
         must(system.run());
 
         EXPECT_EQ(system.save(), end);
+    }
+
+    TEST(EngineTest, AContextDoesNotShowWhichPageWasLookedUpLast)
+    {
+        constexpr auto far_code = code + 4 * page;
+        constexpr auto length = 12;
+
+        const auto load_and_leave = program{}({0x8B, 0x04, 0x25})(low(data)) // mov eax, [data]
+            ({0xE9})(low(far_code - code - length));                         // jmp far_code
+
+        const auto end = program{}({0x90, 0xF4}); // nop; hlt
+
+        machine code_last{load_and_leave};
+        code_last.write(far_code, end);
+        must(code_last.run());
+
+        // The TLB has the page of the code at the end already.
+        machine data_last{load_and_leave};
+        data_last.write(far_code, end);
+        data_last.set(UC_X86_REG_RIP, far_code);
+        must(data_last.run());
+        data_last.set(UC_X86_REG_RIP, code);
+        must(data_last.run());
+
+        EXPECT_EQ(data_last.context(), code_last.context());
     }
 }
 

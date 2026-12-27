@@ -83,7 +83,7 @@ namespace sogen::test
         ASSERT_EQ(emu.process.events.get(event_handle)->ref_count, 2u);
         EXPECT_FALSE(emu.process.events.get(event_handle)->is_signaled());
 
-        emu.process.signal_cng_configuration_change();
+        emu.process.signal_cng_configuration_change(emu);
         EXPECT_TRUE(emu.process.events.get(event_handle)->is_signaled());
 
         request.command = 0x10501;
@@ -92,7 +92,7 @@ namespace sogen::test
         EXPECT_TRUE(emu.process.cng_notification_events.empty());
 
         emu.process.events.get(event_handle)->set_signaled(false);
-        emu.process.signal_cng_configuration_change();
+        emu.process.signal_cng_configuration_change(emu);
 
         EXPECT_FALSE(emu.process.events.get(event_handle)->is_signaled());
         ASSERT_TRUE(emu.process.events.erase(event_handle));
@@ -162,7 +162,7 @@ namespace sogen::test
         ASSERT_NE(kept, nullptr);
         EXPECT_EQ(kept->ref_count, 1u);
 
-        emu.process.signal_cng_configuration_change();
+        emu.process.signal_cng_configuration_change(emu);
         EXPECT_TRUE(kept->is_signaled());
         EXPECT_EQ(emu.process.unregister_cng_notification(event_handle), STATUS_INVALID_HANDLE);
         EXPECT_EQ(emu.process.cng_notification_events.size(), 1u);
@@ -179,7 +179,7 @@ namespace sogen::test
 
         utils::buffer_serializer before{};
         emu.serialize(before);
-        emu.process.signal_cng_configuration_change();
+        emu.process.signal_cng_configuration_change(emu);
 
         ASSERT_EQ(emu.process.unregister_cng_notification(first), STATUS_SUCCESS);
 
@@ -191,7 +191,7 @@ namespace sogen::test
         EXPECT_FALSE(restored.process.events.get(first)->is_signaled());
         EXPECT_EQ(restored.process.events.get(first)->ref_count, 2u);
 
-        restored.process.signal_cng_configuration_change();
+        restored.process.signal_cng_configuration_change(restored);
         EXPECT_TRUE(restored.process.events.get(first)->is_signaled());
         EXPECT_TRUE(restored.process.events.get(second)->is_signaled());
         EXPECT_EQ(restored.process.unregister_cng_notification(first), STATUS_SUCCESS);

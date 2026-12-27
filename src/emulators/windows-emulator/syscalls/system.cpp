@@ -7,6 +7,7 @@
 #include "../process/platform_security.hpp"
 #include "../kernel/physical_memory.hpp"
 #include "../hardware/smbios.hpp"
+#include "../process/token.hpp"
 
 namespace sogen
 {
@@ -1418,7 +1419,7 @@ namespace sogen
                 .id = process_id,
                 .parent_id = populated && !c.proc.parent_process_id ? system_population::shell_process_id
                                                                     : c.proc.parent_process_id,
-                .session_id = populated ? 1u : 0u,
+                .session_id = token_session_id,
                 .name = u8_to_u16(c.win_emu.mod_manager.executable->name),
                 .threads = std::move(own_threads),
             });

@@ -1,4 +1,7 @@
 #include "../std_include.hpp"
+#include "../gdi_test_utils.hpp"
+
+#include <optional>
 
 namespace sogen::syscalls
 {
@@ -19,7 +22,6 @@ namespace sogen::test
 {
     namespace
     {
-        constexpr hdc k_dc = 0x1010;
         constexpr ULONG k_unset = 0xCCCCCCCC;
         constexpr size_t k_page_size = 0x1000;
         constexpr size_t k_text_size = 2 * k_page_size;
@@ -37,7 +39,7 @@ namespace sogen::test
 
         struct extent_request
         {
-            hdc dc = k_dc;
+            std::optional<hdc> dc{};
             bool with_text = true;
             ULONG char_count = k_char_count;
             ULONG max_extent = 2 * k_width;
@@ -48,26 +50,12 @@ namespace sogen::test
             uint64_t size_offset = k_size_offset;
         };
 
-        class GdiTextExtentTest : public testing::Test
+        class GdiTextExtentTest : public GdiFallbackTest
         {
           protected:
             void SetUp() override
             {
-                emulator_interfaces interfaces{};
-                interfaces.ui = std::make_unique<null_ui_backend>();
-                interfaces.audio = std::make_unique<null_audio_backend>();
-                interfaces.console = std::make_unique<null_console_backend>();
-
-                this->emu = std::make_unique<windows_emulator>(
-                    create_x86_64_emulator_from_environment(),
-                    emulator_settings{
-                        .disable_logging = true,
-                        .emulation_root = get_emulator_root(),
-                        .load_registry = false,
-                    },
-                    emulator_callbacks{},
-                    std::move(interfaces)
-                );
+                ASSERT_NO_FATAL_FAILURE(GdiFallbackTest::SetUp());
 
                 this->storage = this->emu->memory.allocate_memory(3 * k_page_size, memory_permission::read_write, true);
 
@@ -88,16 +76,6 @@ namespace sogen::test
                 this->emu->memory.write_memory(this->text, hello.data(), hello.size() * sizeof(char16_t));
             }
 
-            syscall_context context()
-            {
-                return {
-                    .win_emu = *this->emu,
-                    .emu = this->emu->vcpu(0).cpu,
-                    .vcpu = this->emu->vcpu(0),
-                    .proc = this->emu->process,
-                };
-            }
-
             BOOL extent(const extent_request& request)
             {
                 return this->extent_at(
@@ -116,7 +94,7 @@ namespace sogen::test
 
                 return syscalls::handle_NtGdiGetTextExtentExW(
                     this->context(),
-                    request.dc,
+                    request.dc.value_or(this->dc),
                     text_address,
                     request.char_count,
                     request.max_extent,
@@ -148,7 +126,7 @@ namespace sogen::test
                 const emulator_object<ULONG> fit_count{this->emu->memory, fit_address};
 
                 return syscalls::handle_NtGdiGetTextExtentExW(
-                    this->context(), k_dc, this->text, char_count, 2 * k_width, fit_count, extents, size, 0
+                    this->context(), this->dc, this->text, char_count, 2 * k_width, fit_count, extents, size, 0
                 );
             }
 
@@ -207,7 +185,6 @@ namespace sogen::test
                 EXPECT_EQ(k_unset, this->slot(k_size_offset + sizeof(ULONG)));
             }
 
-            std::unique_ptr<windows_emulator> emu{};
             uint64_t storage{};
             uint64_t text{};
         };
@@ -309,7 +286,7 @@ namespace sogen::test
             FALSE,
             syscalls::handle_NtGdiGetTextExtentExW(
                 this->context(),
-                k_dc,
+                this->dc,
                 this->text,
                 k_char_count,
                 2 * k_width,

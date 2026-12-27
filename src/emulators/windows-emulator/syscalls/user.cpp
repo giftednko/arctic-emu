@@ -65,6 +65,10 @@ namespace sogen
         constexpr size_t k_max_hook_text_length = 0x8000;
         constexpr int k_hcbt_createwnd = 3;
 
+        constexpr int gclp_hicon = -14;
+        constexpr int gclp_hcursor = -12;
+        constexpr int gclp_hiconsm = -34;
+
         constexpr size_t k_client_pfn_button_wndproc_index = 7;
         constexpr size_t k_client_pfn_dialog_wndproc_index = 10;
         constexpr size_t k_client_pfn_edit_wndproc_index = 11;
@@ -227,8 +231,7 @@ namespace sogen
             return name;
         }
 
-        // user32 answers GetClassLongPtr from the class object, never through a syscall, so it has to carry the
-        // registered values.
+        // user32 reads most GetClassLongPtr values directly from the guest class object.
         void publish_class_to_guest(memory_manager& memory, const process_context::class_entry& entry)
         {
             emulator_object<USER_CLASS>{memory, entry.guest_obj_addr}.access([&](USER_CLASS& cls) {
@@ -1724,6 +1727,49 @@ namespace sogen
         {
             switch (msg)
             {
+            case WM_NCHITTEST:
+                return HTCLIENT;
+
+            case WM_SYSCOMMAND:
+                if ((w_param & 0xFFF0) == SC_MOVE && c.proc.is_surface_root(win) && win.host_surface_window
+                    && !c.proc.moving_window && (win.style & (WS_DISABLED | WS_MINIMIZE)) == 0)
+                {
+                    const auto release = (w_param & 0xF) == HTCAPTION
+                        ? c.thread().take_caption_release(c.proc, win.handle)
+                        : std::nullopt;
+
+                    if (!release && (c.proc.key_state[VK_LBUTTON] & 0x80) == 0)
+                    {
+                        return 0;
+                    }
+
+                    c.win_emu.change_mouse_capture(win.handle);
+
+                    const auto position = l_param ? l_param : c.thread().current_message_position;
+
+                    const POINT anchor = position || release
+                        ? POINT{.x = static_cast<int16_t>(position), .y = static_cast<int16_t>(position >> 16)}
+                        : POINT{.x = c.proc.cursor_x, .y = c.proc.cursor_y};
+
+                    c.proc.moving_window = process_context::caption_move{
+                        .start = {.x = win.x, .y = win.y},
+                        .anchor = anchor,
+                        .maximized = (win.style & WS_MAXIMIZE) != 0,
+                    };
+
+                    c.thread().post_message(
+                        c.win_emu, {.window = win.handle, .message = WM_ENTERSIZEMOVE, .wParam = 0, .lParam = 0}
+                    );
+
+                    if (release)
+                    {
+                        c.win_emu.update_caption_move(win, *release, false);
+                        c.win_emu.change_mouse_capture(0);
+                    }
+                }
+
+                return 0;
+
             case WM_SETTEXT:
                 if (l_param == 0)
                 {
@@ -3695,7 +3741,7 @@ namespace sogen
 
             if (window == 0 || c.proc.windows.get(window))
             {
-                c.proc.set_mouse_capture(window);
+                c.win_emu.change_mouse_capture(window);
             }
 
             return previous;
@@ -3703,7 +3749,7 @@ namespace sogen
 
         BOOL handle_NtUserReleaseCapture(const syscall_context& c)
         {
-            c.proc.set_mouse_capture(0);
+            c.win_emu.change_mouse_capture(0);
             return TRUE;
         }
 
@@ -4515,6 +4561,19 @@ namespace sogen
             return TRUE;
         }
 
+        void notify_nonclient_rendering(const syscall_context& c, const window& win)
+        {
+            if (auto* thread = c.proc.find_thread_by_id(win.thread_id))
+            {
+                sogen::msg notification{};
+                notification.window = win.handle;
+                notification.message = WM_DWMNCRENDERINGCHANGED;
+                notification.wParam = win.nonclient_rendering_enabled() ? TRUE : FALSE;
+
+                thread->post_message(c.win_emu, notification);
+            }
+        }
+
         BOOL handle_NtUserGetWindowCompositionAttribute(
             const syscall_context& c,
             const hwnd window,
@@ -4538,8 +4597,9 @@ namespace sogen
 
             const auto* win = c.proc.windows.get(window);
 
-            if (!win)
+            if (!win || !c.proc.is_surface_root(*win))
             {
+                set_guest_last_error(c, 6); // ERROR_INVALID_HANDLE
                 return FALSE;
             }
 
@@ -4548,14 +4608,13 @@ namespace sogen
             case WCA_NCRENDERING_ENABLED: {
                 if (cb_data < sizeof(uint32_t))
                 {
+                    set_guest_last_error(c, 122); // ERROR_INSUFFICIENT_BUFFER
                     return FALSE;
                 }
 
-                constexpr BOOL value = TRUE;
+                const BOOL value = win->nonclient_rendering_enabled() ? TRUE : FALSE;
 
-                c.emu.write_memory(pv_data, &value, sizeof(value));
-
-                return TRUE;
+                return c.emu.try_write_memory(pv_data, &value, sizeof(value)) ? TRUE : FALSE;
             }
 
             case WCA_CLOAKED: {
@@ -4610,23 +4669,46 @@ namespace sogen
                 return FALSE;
             }
 
-            const auto* win = c.proc.windows.get(window);
+            auto* win = c.proc.windows.get(window);
 
-            if (!win)
+            if (!win || !c.proc.is_surface_root(*win))
             {
+                set_guest_last_error(c, 6); // ERROR_INVALID_HANDLE
                 return FALSE;
             }
 
-            if (attrib == WCA_NCRENDERING_ENABLED || attrib == WCA_NCRENDERING_POLICY)
+            if (attrib == WCA_NCRENDERING_ENABLED)
             {
-                // We don't track DWM state right now, so let's at least report the current hard-coded value.
-                sogen::msg queued_message{};
-                queued_message.window = window;
-                queued_message.message = WM_DWMNCRENDERINGCHANGED;
-                queued_message.wParam = 1;
-                queued_message.lParam = 0;
+                set_guest_last_error(c, 87); // ERROR_INVALID_PARAMETER
+                return FALSE;
+            }
 
-                c.vcpu.active_thread->post_message(c.win_emu, queued_message);
+            if (attrib == WCA_NCRENDERING_POLICY)
+            {
+                nonclient_rendering_policy policy{};
+
+                if (cb_data < sizeof(policy))
+                {
+                    set_guest_last_error(c, 122); // ERROR_INSUFFICIENT_BUFFER
+                    return FALSE;
+                }
+
+                if (!c.emu.try_read_memory(pv_data, &policy, sizeof(policy)))
+                {
+                    return FALSE;
+                }
+
+                const bool was_enabled = win->nonclient_rendering_enabled();
+
+                win->nonclient_policy = policy;
+
+                const bool enabled = win->nonclient_rendering_enabled();
+
+                if (enabled != was_enabled)
+                {
+                    c.win_emu.ui().set_window_nonclient_rendering(window, enabled);
+                    notify_nonclient_rendering(c, *win);
+                }
             }
 
             return TRUE;
@@ -5789,6 +5871,38 @@ namespace sogen
             return entry->atom;
         }
 
+        emulator_pointer handle_NtUserGetClassIcoCur(const syscall_context& c, const handle hWnd, const int index)
+        {
+            const auto* win = c.proc.windows.get(hWnd);
+
+            if (!win)
+            {
+                set_guest_last_error(c, 1400); // ERROR_INVALID_WINDOW_HANDLE
+                return 0;
+            }
+
+            const auto entry = c.proc.classes.find(win->class_key);
+
+            if (entry == c.proc.classes.end())
+            {
+                return 0;
+            }
+
+            const auto& cls = entry->second.wnd_class;
+
+            switch (index)
+            {
+            case gclp_hicon:
+                return cls.hIcon;
+            case gclp_hcursor:
+                return cls.hCursor;
+            case gclp_hiconsm:
+                return cls.hIconSm;
+            default:
+                return 0;
+            }
+        }
+
         int handle_NtUserGetClassName(
             const syscall_context& c,
             const hwnd win_hwnd,
@@ -6577,6 +6691,9 @@ namespace sogen
                 }
             }
 
+            // The desktop and the shell windows have no window procedure in the guest.
+            const bool parent_takes_messages = parent_win && parent_win->wnd_proc != 0;
+
             const auto class_obj_addr = cls_it->second.guest_obj_addr;
             const auto* wnd_class = &cls_it->second.wnd_class;
 
@@ -6778,6 +6895,7 @@ namespace sogen
                         .visible = (style & WS_VISIBLE) != 0,
                         .enabled = (style & WS_DISABLED) == 0,
                         .top_level = !hosted_child,
+                        .nonclient_rendering = win.nonclient_rendering_enabled(),
                     }
                 );
 
@@ -6788,15 +6906,9 @@ namespace sogen
                         invalidate_window(c, win);
                     }
                 }
-                else
+                else if (win.nonclient_rendering_enabled())
                 {
-                    sogen::msg queued_message{};
-                    queued_message.window = handle.bits;
-                    queued_message.message = WM_DWMNCRENDERINGCHANGED;
-                    queued_message.wParam = 1;
-                    queued_message.lParam = 0;
-
-                    c.vcpu.active_thread->post_message(c.win_emu, queued_message);
+                    notify_nonclient_rendering(c, win);
                 }
             }
 
@@ -6881,7 +6993,8 @@ namespace sogen
                 {.message = WM_NCCREATE, .wParam = 0, .lParam = state.create_struct_alloc.address()},
             };
 
-            const bool notify_parent = has_child_parent && (ex_style & WS_EX_NOPARENTNOTIFY) == 0;
+            const bool notify_parent = has_child_parent && parent_takes_messages
+                && (ex_style & WS_EX_NOPARENTNOTIFY) == 0;
 
             const auto parent_notify_wparam = static_cast<uint64_t>(WM_CREATE)
                 | (static_cast<uint64_t>(menu & 0xFFFF) << 16);
@@ -7639,6 +7752,25 @@ namespace sogen
                     return advance_window_destroy(c, state, state.destruction, callback_id::NtUserMessageCall);
                 }
 
+                if (msg == WM_NCLBUTTONDOWN && w_param == HTCAPTION && win->wnd_proc != 0)
+                {
+                    message_call_state state{};
+                    state.window = hwnd;
+                    state.message = WM_SYSCOMMAND;
+
+                    dispatch_window_message(
+                        c,
+                        callback_id::NtUserMessageCall,
+                        std::move(state),
+                        *win,
+                        WM_SYSCOMMAND,
+                        SC_MOVE | HTCAPTION,
+                        l_param
+                    );
+
+                    return {};
+                }
+
                 if (msg == WM_WINDOWPOSCHANGING && win->wnd_proc != 0
                     && dispatch_min_max_info_query(c, *win, l_param, result_info))
                 {
@@ -7745,6 +7877,11 @@ namespace sogen
         )
         {
             auto& state = c.get_completion_state<message_call_state>();
+
+            if (type == FNID_DEFWINDOW && msg == WM_NCLBUTTONDOWN)
+            {
+                return write_message_call_result(c, result_info, 0) ? TRUE : FALSE;
+            }
 
             if (state.dispatching_nested_send)
             {
@@ -8098,6 +8235,83 @@ namespace sogen
             return c.vcpu.active_thread ? c.vcpu.active_thread->current_message_position : 0;
         }
 
+        lparam pack_mouse_position(const LONG x, const LONG y)
+        {
+            return static_cast<uint16_t>(x) | (static_cast<uint64_t>(static_cast<uint16_t>(y)) << 16);
+        }
+
+        bool dispatch_pointer_hit_test(const syscall_context& c, const callback_id callback)
+        {
+            auto& thread = c.thread();
+
+            while (auto* click = thread.pending_hit_test())
+            {
+                if (click->hit_test == emulator_thread::hit_test_state::active)
+                {
+                    break;
+                }
+
+                const auto* win = c.proc.windows.get(click->window);
+
+                if (!win || !win->wnd_proc || c.proc.mouse_capture_window)
+                {
+                    click->hit_test = emulator_thread::hit_test_state::none;
+                    continue;
+                }
+
+                click->hit_test = emulator_thread::hit_test_state::active;
+
+                message_retrieval_state state{};
+                state.callback = message_retrieval_callback::hit_test;
+
+                const auto point = pack_mouse_position(click->pt.x, click->pt.y);
+                dispatch_window_message(c, callback, std::move(state), *win, WM_NCHITTEST, 0, point);
+
+                return true;
+            }
+
+            return false;
+        }
+
+        void complete_pointer_hit_test(const syscall_context& c)
+        {
+            auto* click = c.thread().pending_hit_test();
+
+            if (!click || click->hit_test != emulator_thread::hit_test_state::active)
+            {
+                return;
+            }
+
+            click->hit_test = emulator_thread::hit_test_state::none;
+
+            const auto hit = static_cast<int32_t>(c.get_callback_result<uint64_t>());
+
+            if (hit == HTTRANSPARENT)
+            {
+                const auto* win = c.proc.windows.get(click->window);
+
+                const auto* parent = win && !c.proc.is_surface_root(*win) ? c.proc.windows.get(win->parent_handle)
+                                                                          : nullptr;
+
+                if (parent && parent->thread_id == c.thread().id)
+                {
+                    click->window = parent->handle;
+
+                    const auto x = static_cast<int16_t>(click->lParam) + win->client_x();
+                    const auto y = static_cast<int16_t>(click->lParam >> 16) + win->client_y();
+
+                    click->lParam = pack_mouse_position(x, y);
+                    click->hit_test = emulator_thread::hit_test_state::pending;
+                }
+            }
+            else if (hit == HTCAPTION)
+            {
+                click->message = WM_NCLBUTTONDOWN;
+                click->wParam = static_cast<uint32_t>(hit);
+                click->lParam = pack_mouse_position(click->pt.x, click->pt.y);
+            }
+        }
+
         BOOL handle_NtUserGetMessage(
             const syscall_context& c,
             const emulator_object<msg> message,
@@ -8118,6 +8332,11 @@ namespace sogen
 
             auto& t = c.thread();
             c.win_emu.apply_input_activation(t);
+
+            if (dispatch_pointer_hit_test(c, callback_id::NtUserGetMessage))
+            {
+                return {};
+            }
 
             if (auto pending_msg = t.peek_pending_message(
                     c.win_emu, hwnd, msg_filter_min, msg_filter_max, message_retrieval_mode::get
@@ -8161,7 +8380,12 @@ namespace sogen
                 return hooked.message != WM_QUIT ? TRUE : FALSE;
             }
 
-            if (c.current_completion_state)
+            if (c.current_completion_state
+                && c.get_completion_state<message_retrieval_state>().callback == message_retrieval_callback::hit_test)
+            {
+                complete_pointer_hit_test(c);
+            }
+            else if (c.current_completion_state)
             {
                 complete_active_sent_window_message(c);
             }
@@ -8194,6 +8418,11 @@ namespace sogen
 
             auto& t = c.thread();
             c.win_emu.apply_input_activation(t);
+
+            if (dispatch_pointer_hit_test(c, callback_id::NtUserPeekMessage))
+            {
+                return {};
+            }
 
             const bool should_remove = (remove_message & PM_REMOVE) != 0;
             const auto mode = should_remove ? message_retrieval_mode::remove : message_retrieval_mode::peek;
@@ -8236,7 +8465,12 @@ namespace sogen
                 return TRUE;
             }
 
-            if (c.current_completion_state)
+            if (c.current_completion_state
+                && c.get_completion_state<message_retrieval_state>().callback == message_retrieval_callback::hit_test)
+            {
+                complete_pointer_hit_test(c);
+            }
+            else if (c.current_completion_state)
             {
                 complete_active_sent_window_message(c);
             }
@@ -8246,6 +8480,53 @@ namespace sogen
             }
 
             return handle_NtUserPeekMessage(c, message, hwnd, msg_filter_min, msg_filter_max, remove_message);
+        }
+
+        DWORD handle_NtUserWaitForInputIdle(
+            const syscall_context& c,
+            const uint32_t process_id,
+            const DWORD timeout,
+            const BOOL shared_wow
+        )
+        {
+            // user32 passes PROCESS_BASIC_INFORMATION.UniqueProcessId, not the caller's process handle.
+            auto* manager = c.win_emu.processes();
+
+            if (!manager || shared_wow || process_id == c.proc.process_id)
+            {
+                return std::numeric_limits<DWORD>::max();
+            }
+
+            const auto target = manager->open_process(process_id);
+
+            if (!target)
+            {
+                return std::numeric_limits<DWORD>::max();
+            }
+
+            auto& thread = c.thread();
+
+            if (const auto result = thread.input_idle_result(manager->poll_exit_status(target.process.handle)))
+            {
+                return static_cast<DWORD>(*result);
+            }
+
+            if (timeout == 0)
+            {
+                return STATUS_TIMEOUT;
+            }
+
+            thread.await_input_idle = target.process.handle.value;
+            thread.await_time_absolute = false;
+
+            if (timeout != std::numeric_limits<DWORD>::max())
+            {
+                thread.await_time = c.win_emu.clock().steady_now() + std::chrono::milliseconds{timeout};
+            }
+
+            c.win_emu.yield_thread(c.vcpu, false);
+
+            return {};
         }
 
         BOOL handle_NtUserWaitMessage(const syscall_context& c)
@@ -8658,7 +8939,11 @@ namespace sogen
         }
 
         constexpr uint32_t k_display_bits_per_pixel = 32;
-        constexpr uint32_t k_display_frequency = 60;
+        constexpr DWORD dm_bitsperpel = 0x40000;
+        constexpr DWORD dm_pelswidth = 0x80000;
+        constexpr DWORD dm_pelsheight = 0x100000;
+        constexpr DWORD dm_displayflags = 0x200000;
+        constexpr DWORD dm_displayfrequency = 0x400000;
 
         NTSTATUS handle_NtUserEnumDisplaySettings(
             const syscall_context& c,
@@ -8682,17 +8967,13 @@ namespace sogen
 
             const auto fill_mode = [&](const uint32_t width, const uint32_t height) {
                 dev_mode.access([&](EMU_DEVMODEW& dm) {
-                    // Real EnumDisplaySettings fills the whole structure. Clear it first so fields the
-                    // caller did not initialize (notably dmDisplayFlags, which holds DM_INTERLACED) do
-                    // not leak stale stack data; DXVK rejects every mode whose dmDisplayFlags reports
-                    // an interlaced mode.
                     dm = EMU_DEVMODEW{};
                     dm.dmSize = sizeof(EMU_DEVMODEW);
-                    dm.dmFields = 0x5C0000; // DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY
+                    dm.dmFields = dm_bitsperpel | dm_pelswidth | dm_pelsheight | dm_displayflags | dm_displayfrequency;
                     dm.dmPelsWidth = width;
                     dm.dmPelsHeight = height;
                     dm.dmBitsPerPel = k_display_bits_per_pixel;
-                    dm.dmDisplayFrequency = k_display_frequency;
+                    dm.dmDisplayFrequency = c.proc.display_refresh_rate;
                 });
             };
 
@@ -8740,15 +9021,10 @@ namespace sogen
             constexpr LONG disp_change_successful = 0;
             constexpr LONG disp_change_badmode = -2;
             constexpr LONG disp_change_badparam = -5;
-
             constexpr DWORD cds_updateregistry = 0x1;
             constexpr DWORD cds_test = 0x2;
             constexpr DWORD cds_noreset = 0x10000000;
-
-            constexpr DWORD dm_bitsperpel = 0x40000;
-            constexpr DWORD dm_pelswidth = 0x80000;
-            constexpr DWORD dm_pelsheight = 0x100000;
-            constexpr DWORD dm_displayfrequency = 0x400000;
+            constexpr DWORD dm_interlaced = 0x2;
 
             if (const auto name = device_name ? read_unicode_string(c.emu, device_name) : u"";
                 !name.empty() && name != u"\\\\.\\DISPLAY1")
@@ -8767,8 +9043,9 @@ namespace sogen
 
                 // A frequency of 0 or 1 asks for the display's default.
                 if (((mode.dmFields & dm_bitsperpel) != 0 && mode.dmBitsPerPel != k_display_bits_per_pixel)
+                    || ((mode.dmFields & dm_displayflags) != 0 && (mode.u2.dmDisplayFlags & dm_interlaced) != 0)
                     || ((mode.dmFields & dm_displayfrequency) != 0 && mode.dmDisplayFrequency > 1
-                        && mode.dmDisplayFrequency != k_display_frequency))
+                        && mode.dmDisplayFrequency != c.proc.display_refresh_rate))
                 {
                     return disp_change_badmode;
                 }
@@ -9960,10 +10237,7 @@ namespace sogen
             constexpr int gcl_style = -26;
             constexpr int gclp_wndproc = -24;
             constexpr int gclp_hmodule = -16;
-            constexpr int gclp_hicon = -14;
-            constexpr int gclp_hcursor = -12;
             constexpr int gclp_hbrbackground = -10;
-            constexpr int gclp_hiconsm = -34;
 
             switch (nIndex)
             {
@@ -10065,6 +10339,66 @@ namespace sogen
             );
 
             return 0;
+        }
+
+        uint16_t handle_NtUserSetWindowWord(
+            const syscall_context& c,
+            const handle window_handle,
+            const int index,
+            const uint16_t value
+        )
+        {
+            constexpr DWORD error_invalid_window_handle = 1400;
+            constexpr DWORD error_invalid_index = 1413;
+
+            auto* win = c.proc.windows.get(window_handle);
+
+            if (!win)
+            {
+                set_guest_last_error(c, error_invalid_window_handle);
+                return 0;
+            }
+
+            if (index == GWL_STYLE)
+            {
+                const auto previous = static_cast<uint16_t>(win->style);
+
+                win->style = (win->style & 0xFFFF0000u) | value;
+                win->guest.access([&](USER_WINDOW& guest) { guest.dwStyle = win->style; });
+
+                return previous;
+            }
+
+            if (index == GWLP_USERDATA)
+            {
+                uint16_t previous{};
+
+                win->guest.access([&](USER_WINDOW& guest) {
+                    previous = static_cast<uint16_t>(guest.userData);
+
+                    const auto updated = static_cast<int32_t>((guest.userData & 0xFFFF0000u) | value);
+                    guest.userData = static_cast<uint64_t>(updated);
+                });
+
+                return previous;
+            }
+
+            const auto guest = win->guest.read();
+            const auto offset = static_cast<uint32_t>(index);
+
+            if (index < 0 || offset < guest.wndExtraOffset
+                || (offset - guest.wndExtraOffset) + sizeof(value) > guest.cbWndExtra || !guest.pExtraBytes)
+            {
+                set_guest_last_error(c, error_invalid_index);
+                return 0;
+            }
+
+            const auto address = guest.pExtraBytes + (offset - guest.wndExtraOffset);
+            const auto previous = c.win_emu.memory.read_memory<uint16_t>(address);
+
+            c.win_emu.memory.write_memory(address, value);
+
+            return previous;
         }
 
         emulator_pointer handle_NtUserSetWindowLongPtr(
@@ -10838,7 +11172,7 @@ namespace sogen
             internal_path.targetId = 0;
             internal_path.targetSignalInfo.pixelRate = 148500000;
             internal_path.targetSignalInfo.hSyncFreq = {.Numerator = 67500, .Denominator = 1};
-            internal_path.targetSignalInfo.vSyncFreq = {.Numerator = 60, .Denominator = 1};
+            internal_path.targetSignalInfo.vSyncFreq = {.Numerator = c.proc.display_refresh_rate, .Denominator = 1};
             internal_path.targetSignalInfo.activeSize = {.cx = c.proc.display_width, .cy = c.proc.display_height};
             internal_path.targetSignalInfo.totalSize = {.cx = 2200, .cy = 1125};
             internal_path.targetSignalInfo.scanLineOrdering = 1; // PROGRESSIVE
@@ -12466,9 +12800,15 @@ namespace sogen
             return 500;
         }
 
-        uint32_t handle_NtUserGetCaretBlinkTime()
+        uint32_t handle_NtUserGetCaretBlinkTime(const syscall_context& c)
         {
-            return 530;
+            return c.proc.accessibility.caret_blink_time;
+        }
+
+        BOOL handle_NtUserSetCaretBlinkTime(const syscall_context& c, const uint32_t milliseconds)
+        {
+            c.proc.accessibility.caret_blink_time = milliseconds;
+            return TRUE;
         }
 
         BOOL handle_NtUserFlashWindowEx()
@@ -13787,6 +14127,30 @@ namespace sogen
             return TRUE;
         }
 
+        BOOL handle_NtUserRegisterPointerDeviceNotifications(
+            const syscall_context& c,
+            const hwnd window,
+            const BOOL /*notify_range*/
+        )
+        {
+            auto* win = c.proc.windows.get(window);
+
+            if (!win)
+            {
+                set_guest_last_error(c, 1400); // ERROR_INVALID_WINDOW_HANDLE
+                return FALSE;
+            }
+
+            if (win->pointer_device_notifications_registered)
+            {
+                return FALSE;
+            }
+
+            win->pointer_device_notifications_registered = true;
+
+            return TRUE;
+        }
+
         BOOL handle_NtUserGetGUIThreadInfo(
             const syscall_context& c,
             const uint32_t thread_id,
@@ -14072,6 +14436,13 @@ namespace sogen
             surface.width = surface_width;
             surface.height = surface_height;
             surface.pixels.assign(static_cast<size_t>(surface_width) * surface_height, 0);
+
+            if (!c.proc.is_surface_root(*win))
+            {
+                surface.presented_rects = {
+                    {.left = 0, .top = 0, .right = win->client_width(), .bottom = win->client_height()},
+                };
+            }
 
             for (uint32_t row = 0; row < surface_height; ++row)
             {

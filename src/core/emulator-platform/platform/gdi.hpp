@@ -5,51 +5,64 @@
 namespace sogen
 {
 #ifndef OS_WINDOWS
-#define ANSI_CHARSET       0
-#define DEFAULT_CHARSET    1
-#define SHIFTJIS_CHARSET   128
-#define GREEK_CHARSET      161
-#define TURKISH_CHARSET    162
-#define VIETNAMESE_CHARSET 163
-#define HEBREW_CHARSET     177
-#define ARABIC_CHARSET     178
-#define BALTIC_CHARSET     186
-#define RUSSIAN_CHARSET    204
-#define EASTEUROPE_CHARSET 238
-#define OEM_CHARSET        255
+#define ANSI_CHARSET        0
+#define DEFAULT_CHARSET     1
+#define SHIFTJIS_CHARSET    128
+#define SYMBOL_CHARSET      2
+#define HANGEUL_CHARSET     129
+#define JOHAB_CHARSET       130
+#define GB2312_CHARSET      134
+#define CHINESEBIG5_CHARSET 136
+#define THAI_CHARSET        222
+#define GREEK_CHARSET       161
+#define TURKISH_CHARSET     162
+#define VIETNAMESE_CHARSET  163
+#define HEBREW_CHARSET      177
+#define ARABIC_CHARSET      178
+#define BALTIC_CHARSET      186
+#define RUSSIAN_CHARSET     204
+#define EASTEUROPE_CHARSET  238
+#define OEM_CHARSET         255
 
-#define DEFAULT_PITCH      0
-#define FIXED_PITCH        1
-#define VARIABLE_PITCH     2
-#define FF_DONTCARE        0
-#define FF_SWISS           0x20
-#define FF_MODERN          0x30
-#define OUT_DEFAULT_PRECIS 0
-#define OUT_STRING_PRECIS  1
-#define CLIP_STROKE_PRECIS 2
-#define PROOF_QUALITY      2
-#define FW_NORMAL          400
-#define FW_BOLD            700
-#define NTM_ITALIC         0x00000001
-#define NTM_BOLD           0x00000020
-#define NTM_REGULAR        0x00000040
-#define TRUETYPE_FONTTYPE  0x00000004
-#define RDH_RECTANGLES     1
-#define RGN_ERROR          0
-#define NULLREGION         1
-#define SIMPLEREGION       2
-#define COMPLEXREGION      3
-#define RGN_AND            1
-#define RGN_OR             2
-#define RGN_XOR            3
-#define RGN_DIFF           4
-#define RGN_COPY           5
+#define DEFAULT_PITCH       0
+#define FIXED_PITCH         1
+#define VARIABLE_PITCH      2
+#define FF_DONTCARE         0
+#define FF_SWISS            0x20
+#define FF_MODERN           0x30
+#define OUT_DEFAULT_PRECIS  0
+#define OUT_STRING_PRECIS   1
+#define CLIP_STROKE_PRECIS  2
+#define PROOF_QUALITY       2
+#define FW_NORMAL           400
+#define FW_BOLD             700
+#define NTM_ITALIC          0x00000001
+#define NTM_BOLD            0x00000020
+#define NTM_REGULAR         0x00000040
+#define TRUETYPE_FONTTYPE   0x00000004
+#define RDH_RECTANGLES      1
+#define RGN_ERROR           0
+#define NULLREGION          1
+#define SIMPLEREGION        2
+#define COMPLEXREGION       3
+#define RGN_AND             1
+#define RGN_OR              2
+#define RGN_XOR             3
+#define RGN_DIFF            4
+#define RGN_COPY            5
 
     struct ABC
     {
         int abcA;
         UINT abcB;
         int abcC;
+    };
+
+    struct ABCFLOAT
+    {
+        float abcfA;
+        float abcfB;
+        float abcfC;
     };
 
     struct RGNDATAHEADER
@@ -784,6 +797,73 @@ namespace sogen
     static_assert(offsetof(EMU_D3DKMT_PRESENT, Flags) == 0x58);
     static_assert(offsetof(EMU_D3DKMT_PRESENT, BroadcastContextCount) == 0x5C);
 
+    struct EMU_D3DKMT_FLIPMODEL_PRESENTHISTORYTOKEN_PREFIX
+    {
+        UINT64 FenceValue;
+        UINT64 hLogicalSurface;
+        UINT64 dxgContext;
+        UINT32 VidPnSourceId;
+        UINT32 SwapChainIndex;
+        UINT64 PresentLimitSemaphoreId;
+        UINT32 FlipInterval;
+        UINT32 Flags;
+        int64_t hCompSurf;
+        LUID compSurfLuid;
+        UINT64 confirmationCookie;
+        UINT64 CompositionSyncKey;
+
+        RECT ScrollRect;
+        LONG ScrollOffsetX;
+        LONG ScrollOffsetY;
+
+        UINT32 PresentCount;
+        float RevealColor[4];
+        UINT32 Rotation;
+        UINT64 hSyncObject;
+        UINT64 hLayoutSyncObject;
+    };
+
+    struct EMU_D3DKMT_PRESENTHISTORYTOKEN_PREFIX
+    {
+        UINT32 Model;
+        UINT32 TokenSize;
+        UINT64 CompositionBindingId;
+        EMU_D3DKMT_FLIPMODEL_PRESENTHISTORYTOKEN_PREFIX Flip;
+    };
+
+    struct EMU_D3DKMT_PRESENT_WITH_FLIP_TOKEN
+    {
+        EMU_D3DKMT_PRESENT Present;
+        UINT32 BroadcastContext[64];
+        UINT64 PresentLimitSemaphore;
+        EMU_D3DKMT_PRESENTHISTORYTOKEN_PREFIX PresentHistoryToken;
+    };
+
+    static_assert(offsetof(EMU_D3DKMT_FLIPMODEL_PRESENTHISTORYTOKEN_PREFIX, PresentLimitSemaphoreId) == 0x20);
+    static_assert(offsetof(EMU_D3DKMT_FLIPMODEL_PRESENTHISTORYTOKEN_PREFIX, hCompSurf) == 0x30);
+    static_assert(offsetof(EMU_D3DKMT_FLIPMODEL_PRESENTHISTORYTOKEN_PREFIX, Rotation) == 0x7C);
+    static_assert(offsetof(EMU_D3DKMT_FLIPMODEL_PRESENTHISTORYTOKEN_PREFIX, hSyncObject) == 0x80);
+    static_assert(offsetof(EMU_D3DKMT_FLIPMODEL_PRESENTHISTORYTOKEN_PREFIX, hLayoutSyncObject) == 0x88);
+    static_assert(offsetof(EMU_D3DKMT_PRESENTHISTORYTOKEN_PREFIX, Flip) == 0x10);
+    static_assert(offsetof(EMU_D3DKMT_PRESENT_WITH_FLIP_TOKEN, PresentHistoryToken) == 0x168);
+
+    struct EMU_D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU
+    {
+        UINT32 hContext;
+        UINT32 ObjectCount;
+        UINT64 ObjectHandleArray;
+
+        union
+        {
+            UINT64 MonitoredFenceValueArray;
+            UINT64 FenceValue;
+            UINT64 Reserved[8];
+        } Value;
+    };
+
+    static_assert(sizeof(EMU_D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU) == 0x50);
+    static_assert(offsetof(EMU_D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU, Value) == 0x10);
+
     struct EMU_D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU
     {
         UINT32 hDevice;
@@ -868,6 +948,20 @@ namespace sogen
         UINT32 NumAllocations;
     };
 
+    struct EMU_D3DKMT_QUERYRESOURCEINFOFROMNTHANDLE
+    {
+        UINT32 hDevice;
+        UINT64 hNtHandle;
+        UINT64 pPrivateRuntimeData;
+        UINT32 PrivateRuntimeDataSize;
+        UINT32 TotalPrivateDriverDataSize;
+        UINT32 ResourcePrivateDriverDataSize;
+        UINT32 NumAllocations;
+    };
+
+    static_assert(sizeof(EMU_D3DKMT_QUERYRESOURCEINFOFROMNTHANDLE) == 40);
+    static_assert(offsetof(EMU_D3DKMT_QUERYRESOURCEINFOFROMNTHANDLE, hNtHandle) == 8);
+
     struct EMU_D3DDDI_OPENALLOCATIONINFO2
     {
         UINT32 hAllocation;
@@ -895,6 +989,60 @@ namespace sogen
         UINT32 TotalPrivateDriverDataBufferSize;
         UINT32 hResource;
     };
+
+    struct EMU_D3DKMT_OPENRESOURCEFROMNTHANDLE
+    {
+        UINT32 hDevice;
+        UINT64 hNtHandle;
+        UINT32 NumAllocations;
+        UINT64 pOpenAllocationInfo2;
+        UINT32 PrivateRuntimeDataSize;
+        UINT64 pPrivateRuntimeData;
+        UINT32 ResourcePrivateDriverDataSize;
+        UINT64 pResourcePrivateDriverData;
+        UINT32 TotalPrivateDriverDataBufferSize;
+        UINT64 pTotalPrivateDriverDataBuffer;
+        UINT32 hResource;
+        UINT32 hKeyedMutex;
+        UINT64 pKeyedMutexPrivateRuntimeData;
+        UINT32 KeyedMutexPrivateRuntimeDataSize;
+        UINT32 hSyncObject;
+    };
+
+    static_assert(sizeof(EMU_D3DKMT_OPENRESOURCEFROMNTHANDLE) == 0x68);
+    static_assert(offsetof(EMU_D3DKMT_OPENRESOURCEFROMNTHANDLE, hNtHandle) == 0x08);
+    static_assert(offsetof(EMU_D3DKMT_OPENRESOURCEFROMNTHANDLE, pOpenAllocationInfo2) == 0x18);
+    static_assert(offsetof(EMU_D3DKMT_OPENRESOURCEFROMNTHANDLE, pPrivateRuntimeData) == 0x28);
+    static_assert(offsetof(EMU_D3DKMT_OPENRESOURCEFROMNTHANDLE, pResourcePrivateDriverData) == 0x38);
+    static_assert(offsetof(EMU_D3DKMT_OPENRESOURCEFROMNTHANDLE, pTotalPrivateDriverDataBuffer) == 0x48);
+    static_assert(offsetof(EMU_D3DKMT_OPENRESOURCEFROMNTHANDLE, hResource) == 0x50);
+    static_assert(offsetof(EMU_D3DKMT_OPENRESOURCEFROMNTHANDLE, hSyncObject) == 0x64);
+
+    struct EMU_D3DKMT_OPENSYNCOBJECTFROMNTHANDLE2
+    {
+        UINT64 hNtHandle;
+        UINT32 hDevice;
+        UINT32 Flags;
+        UINT32 hSyncObject;
+        UINT32 Padding;
+
+        union
+        {
+            struct
+            {
+                UINT64 FenceValueCPUVirtualAddress;
+                UINT64 FenceValueGPUVirtualAddress;
+                UINT32 EngineAffinity;
+                UINT32 Padding;
+            } MonitoredFence;
+
+            UINT64 Reserved[8];
+        } Value;
+    };
+
+    static_assert(sizeof(EMU_D3DKMT_OPENSYNCOBJECTFROMNTHANDLE2) == 0x58);
+    static_assert(offsetof(EMU_D3DKMT_OPENSYNCOBJECTFROMNTHANDLE2, hSyncObject) == 0x10);
+    static_assert(offsetof(EMU_D3DKMT_OPENSYNCOBJECTFROMNTHANDLE2, Value) == 0x18);
 
     struct EMU_D3DKMT_LOCK
     {
@@ -927,6 +1075,21 @@ namespace sogen
         UINT32 hDevice;
         UINT32 Reason;
     };
+
+    struct EMU_D3DKMT_QUERYVIDEOMEMORYINFO
+    {
+        UINT64 hProcess;
+        UINT32 hAdapter;
+        UINT32 MemorySegmentGroup;
+        UINT64 Budget;
+        UINT64 CurrentUsage;
+        UINT64 CurrentReservation;
+        UINT64 AvailableForReservation;
+        UINT32 PhysicalAdapterIndex;
+        UINT32 Reserved;
+    };
+
+    static_assert(sizeof(EMU_D3DKMT_QUERYVIDEOMEMORYINFO) == 0x38);
 
     struct EMU_D3DKMT_MIRACAST_DISPLAY_DEVICE_CAPS
     {
@@ -986,8 +1149,12 @@ namespace sogen
         UINT32 ScanLineOrdering;
         UINT32 DisplayOrientation;
         UINT32 DisplayFixedOutput;
-        UINT32 Flags;
+
+        // WDDM 1.2 and later store the display mode flags in two DWORDs.
+        UINT32 Flags[2];
     };
+
+    static_assert(sizeof(EMU_D3DKMT_DISPLAYMODE) == 44);
 
     struct EMU_D3DKMT_GETDISPLAYMODELIST
     {

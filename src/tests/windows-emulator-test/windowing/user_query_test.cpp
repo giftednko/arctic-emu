@@ -18,6 +18,8 @@ namespace sogen::syscalls
         uint32_t size
     );
 
+    BOOL handle_NtUserRegisterPointerDeviceNotifications(const syscall_context& c, hwnd window, BOOL notify_range);
+
     uint32_t handle_NtUserGetRegisteredRawInputDevices(
         const syscall_context& c,
         emulator_pointer devices,
@@ -396,6 +398,32 @@ namespace sogen::test
         this->set_last_error(untouched_error);
         EXPECT_EQ(FALSE, this->title_bar_info(0x12345, sizeof(EMU_TITLEBARINFO)));
         EXPECT_EQ(1400u, this->last_error());
+    }
+
+    // Repeated registration returns FALSE without changing last error on Windows 11 (10.0.26300).
+    TEST_F(UserQueryTest, PointerDeviceNotificationsRegisterOncePerWindow)
+    {
+        const auto first = this->create_top_level_window();
+        const auto second = this->create_top_level_window();
+
+        EXPECT_EQ(TRUE, syscalls::handle_NtUserRegisterPointerDeviceNotifications(this->context(), first, TRUE));
+        EXPECT_EQ(FALSE, syscalls::handle_NtUserRegisterPointerDeviceNotifications(this->context(), first, FALSE));
+        EXPECT_EQ(untouched_error, this->last_error());
+        EXPECT_EQ(FALSE, syscalls::handle_NtUserRegisterPointerDeviceNotifications(this->context(), first, TRUE));
+        EXPECT_EQ(untouched_error, this->last_error());
+
+        EXPECT_EQ(TRUE, syscalls::handle_NtUserRegisterPointerDeviceNotifications(this->context(), second, FALSE));
+
+        for (const hwnd invalid : {hwnd{0}, hwnd{0x12345}})
+        {
+            this->set_last_error(untouched_error);
+
+            EXPECT_EQ(
+                FALSE, syscalls::handle_NtUserRegisterPointerDeviceNotifications(this->context(), invalid, FALSE)
+            );
+
+            EXPECT_EQ(1400u, this->last_error());
+        }
     }
 
     // The states were measured on Windows 11 for windows with the same styles.

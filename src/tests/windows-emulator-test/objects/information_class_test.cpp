@@ -343,6 +343,161 @@ namespace sogen::test
         this->emu->mod_manager.executable = nullptr;
     }
 
+    TEST(ProcessSessionInformationTest, DesktopProcessSharesTheInteractiveLogonSession)
+    {
+        auto emu = create_sample_emulator();
+        emu.setup_process_if_necessary();
+
+        const syscall_context c{.win_emu = emu, .emu = emu.vcpu(0).cpu, .vcpu = emu.vcpu(0), .proc = emu.process};
+        constexpr uint32_t size = 0x10000;
+
+        const auto buffer = emu.memory.allocate_memory(size, memory_permission::read_write);
+        const emulator_object<uint32_t> length{emu.memory, buffer + size - sizeof(uint32_t)};
+        const emulator_object<ULONG> token_length{emu.memory, length.value()};
+
+        ASSERT_EQ(
+            STATUS_SUCCESS,
+            syscalls::handle_NtQueryInformationToken(
+                c, CURRENT_PROCESS_TOKEN, TokenSessionId, buffer, sizeof(ULONG), token_length
+            )
+        );
+
+        const auto session = emu.memory.read_memory<ULONG>(buffer);
+        ASSERT_NE(0u, session);
+        EXPECT_EQ(session, emu.process.peb64.read().SessionId);
+
+        if (emu.process.peb32)
+        {
+            EXPECT_EQ(session, emu.process.peb32->read().SessionId);
+        }
+
+        emu.process.peb64.access([](PEB64& peb) { peb.SessionId = 0; });
+        emu.memory.write_memory(buffer, ULONG{0});
+
+        ASSERT_EQ(
+            STATUS_SUCCESS,
+            syscalls::handle_NtQueryInformationProcess(
+                c, CURRENT_PROCESS, ProcessSessionInformation, buffer, sizeof(ULONG), length
+            )
+        );
+
+        EXPECT_EQ(session, emu.memory.read_memory<ULONG>(buffer));
+
+        ASSERT_EQ(
+            STATUS_SUCCESS,
+            syscalls::handle_NtQuerySystemInformation(
+                c, SystemProcessInformation, buffer, size - sizeof(uint32_t), length
+            )
+        );
+
+        EXPECT_EQ(session, emu.memory.read_memory<SYSTEM_PROCESS_INFORMATION<EmulatorTraits<Emu64>>>(buffer).SessionId);
+    }
+
+    TEST_F(InformationClassTest, TheQueryingProcessIsStillActive)
+    {
+        ASSERT_EQ(
+            STATUS_SUCCESS,
+            this->query_process(
+                CURRENT_PROCESS,
+                ProcessBasicInformation,
+                {.address = this->data().address, .length = sizeof(PROCESS_BASIC_INFORMATION64)}
+            )
+        );
+
+        const emulator_object<PROCESS_BASIC_INFORMATION64> information{this->emu->memory, this->data().address};
+        EXPECT_EQ(STATUS_PENDING, information.read().ExitStatus);
+    }
+
+    TEST_F(InformationClassTest, ProcessProtectionWritesOnlyOneByteAndAcceptsLargerBuffers)
+    {
+        const auto address = this->data().address;
+        this->emu->memory.write_memory(address, untouched64);
+
+        EXPECT_EQ(
+            STATUS_INFO_LENGTH_MISMATCH,
+            this->query_process(CURRENT_PROCESS, ProcessProtectionInformation, {address, 0})
+        );
+
+        EXPECT_EQ(untouched, this->returned_length());
+        EXPECT_EQ(untouched64, this->emu->memory.read_memory<uint64_t>(address));
+
+        for (const auto length : {1u, 2u, 4u, 8u})
+        {
+            this->emu->memory.write_memory(address, untouched64);
+
+            ASSERT_EQ(
+                STATUS_SUCCESS, this->query_process(CURRENT_PROCESS, ProcessProtectionInformation, {address, length})
+            );
+
+            EXPECT_EQ(1u, this->returned_length());
+            EXPECT_EQ(untouched64 & ~0xFFull, this->emu->memory.read_memory<uint64_t>(address));
+        }
+
+        EXPECT_EQ(STATUS_ACCESS_VIOLATION, this->query_process(CURRENT_PROCESS, ProcessProtectionInformation, {0, 1}));
+        EXPECT_EQ(untouched, this->returned_length());
+    }
+
+    TEST_F(InformationClassTest, QueryProcessReportsABadCallerBufferAsAnAccessViolation)
+    {
+        mapped_module module{};
+        module.module_path = windows_path{"C:\\app.exe"};
+        this->emu->mod_manager.executable = &module;
+
+        struct process_class
+        {
+            uint32_t info_class;
+            uint32_t size;
+        };
+
+        for (const auto [info_class, size] : {
+                 process_class{ProcessBasicInformation, 48},
+                 process_class{ProcessQuotaLimits, 48},
+                 process_class{ProcessVmCounters, 96},
+                 process_class{ProcessGroupInformation, 2},
+                 process_class{ProcessDeviceMap, 36},
+                 process_class{ProcessImageFileName, 0x100},
+                 process_class{ProcessImageFileNameWin32, 0x100},
+                 process_class{ProcessDebugFlags, 4},
+                 process_class{ProcessMitigationPolicy, 8},
+             })
+        {
+            EXPECT_EQ(
+                STATUS_ACCESS_VIOLATION,
+                this->query_process(CURRENT_PROCESS, info_class, {.address = bad_pointer, .length = size})
+            ) << info_class;
+        }
+
+        EXPECT_EQ(
+            STATUS_ACCESS_VIOLATION,
+            syscalls::handle_NtQueryInformationProcess(
+                this->context(),
+                CURRENT_PROCESS,
+                ProcessDebugFlags,
+                this->data().address,
+                4,
+                {this->emu->memory, bad_pointer}
+            )
+        );
+
+        this->emu->mod_manager.executable = nullptr;
+    }
+
+    TEST_F(InformationClassTest, ProcessImageFileNameWin32DoesNotDependOnThePeb)
+    {
+        mapped_module module{};
+        module.module_path = windows_path{"C:\\app.exe"};
+        this->emu->mod_manager.executable = &module;
+
+        ASSERT_EQ(STATUS_SUCCESS, this->query_process(CURRENT_PROCESS, ProcessImageFileNameWin32, this->data()));
+
+        const auto name =
+            emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>>{this->emu->memory, this->data().address}.read();
+
+        EXPECT_EQ(module.module_path.u16string(), read_unicode_string(this->emu->memory, name));
+
+        this->emu->mod_manager.executable = nullptr;
+    }
+
     TEST_F(InformationClassTest, QueryProcessFixedSizeClassesFollowWindowsLengthAndHandleRules)
     {
         const auto read_only_buffer = this->emu->memory.allocate_memory(0x1000, memory_permission::read);

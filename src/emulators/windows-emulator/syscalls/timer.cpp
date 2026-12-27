@@ -32,10 +32,17 @@ namespace sogen
                 uint64_t previous_state;
             };
 
+            enum class timer_kind
+            {
+                basic,
+                extended,
+                any,
+            };
+
             std::pair<timer*, NTSTATUS> find_timer(
                 const syscall_context& c,
                 const handle timer_handle,
-                const bool extended
+                const timer_kind kind
             )
             {
                 const auto effective = c.proc.resolve_object_pseudo_handle(timer_handle, c.vcpu.active_thread);
@@ -48,7 +55,7 @@ namespace sogen
 
                 auto* entry = c.proc.timers.get(effective);
 
-                if (!entry || entry->extended != extended)
+                if (!entry || (kind != timer_kind::any && entry->extended != (kind == timer_kind::extended)))
                 {
                     return {nullptr, STATUS_OBJECT_TYPE_MISMATCH};
                 }
@@ -88,6 +95,45 @@ namespace sogen
                 }
 
                 return now + std::chrono::nanoseconds(ticks * 100);
+            }
+
+            NTSTATUS set_timer(
+                const syscall_context& c,
+                const handle timer_handle,
+                const timer_kind kind,
+                const emulator_object<LARGE_INTEGER> due_time,
+                const uint64_t apc_routine,
+                const LONG period,
+                const emulator_object<BOOLEAN> previous_state
+            )
+            {
+                const auto [entry, status] = find_timer(c, timer_handle, kind);
+
+                if (!entry)
+                {
+                    return status;
+                }
+
+                if (period < 0)
+                {
+                    return STATUS_INVALID_PARAMETER_6;
+                }
+
+                if (apc_routine != 0)
+                {
+                    return STATUS_NOT_SUPPORTED;
+                }
+
+                const auto due = due_time.read();
+
+                previous_state.write_if_valid(static_cast<BOOLEAN>(entry->is_signaled(c.win_emu.clock())));
+
+                entry->due_time = timer_deadline(c.win_emu.clock(), due);
+                entry->absolute = utils::is_absolute_due_time(due);
+                entry->period_nanoseconds = static_cast<int64_t>(period) * 1000000;
+                entry->signaled = false;
+
+                return STATUS_SUCCESS;
             }
         }
 
@@ -292,33 +338,7 @@ namespace sogen
             const emulator_object<BOOLEAN> previous_state
         )
         {
-            const auto [entry, status] = find_timer(c, timer_handle, false);
-
-            if (!entry)
-            {
-                return status;
-            }
-
-            if (period < 0)
-            {
-                return STATUS_INVALID_PARAMETER_6;
-            }
-
-            if (apc_routine != 0)
-            {
-                return STATUS_NOT_SUPPORTED;
-            }
-
-            const auto due = due_time.read();
-
-            previous_state.write_if_valid(static_cast<BOOLEAN>(entry->is_signaled(c.win_emu.clock())));
-
-            entry->due_time = timer_deadline(c.win_emu.clock(), due);
-            entry->absolute = utils::is_absolute_due_time(due);
-            entry->period_nanoseconds = static_cast<int64_t>(period) * 1000000;
-            entry->signaled = false;
-
-            return STATUS_SUCCESS;
+            return set_timer(c, timer_handle, timer_kind::basic, due_time, apc_routine, period, previous_state);
         }
 
         NTSTATUS handle_NtSetTimer2(
@@ -329,7 +349,7 @@ namespace sogen
             const uint64_t parameters
         )
         {
-            const auto [entry, status] = find_timer(c, timer_handle, true);
+            const auto [entry, status] = find_timer(c, timer_handle, timer_kind::extended);
 
             if (!entry)
             {
@@ -386,16 +406,30 @@ namespace sogen
                 return STATUS_INVALID_PARAMETER;
             }
 
-            return handle_NtSetTimer(
+            // SetWaitableTimer(Ex) uses this call for every timer, high-resolution ones from NtCreateTimer2 included.
+            const auto [entry, status] = find_timer(c, timer_handle, timer_kind::any);
+
+            if (!entry)
+            {
+                return status;
+            }
+
+            if (entry->extended
+                && (info.apc_routine || info.apc_context || info.wake_context || info.tolerable_delay
+                    || info.previous_state))
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
+
+            return set_timer(
                 c,
                 timer_handle,
+                timer_kind::any,
                 emulator_object<LARGE_INTEGER>{
                     c.emu,
                     timer_set_information + offsetof(timer_set_coalescable_timer_info, due_time),
                 },
                 info.apc_routine,
-                info.apc_context,
-                FALSE,
                 static_cast<LONG>(info.period),
                 emulator_object<BOOLEAN>{c.emu, info.previous_state}
             );
@@ -410,7 +444,7 @@ namespace sogen
             const emulator_object<ULONG> return_length
         )
         {
-            const auto [entry, status] = find_timer(c, timer_handle, false);
+            const auto [entry, status] = find_timer(c, timer_handle, timer_kind::basic);
 
             if (!entry)
             {
@@ -458,11 +492,17 @@ namespace sogen
             const emulator_object<BOOLEAN> current_state
         )
         {
-            const auto [entry, status] = find_timer(c, timer_handle, false);
+            // CancelWaitableTimer uses this call for every timer, high-resolution ones from NtCreateTimer2 included.
+            const auto [entry, status] = find_timer(c, timer_handle, timer_kind::any);
 
             if (!entry)
             {
                 return status;
+            }
+
+            if (entry->extended && current_state)
+            {
+                return STATUS_INVALID_PARAMETER;
             }
 
             current_state.write_if_valid(static_cast<BOOLEAN>(entry->is_signaled(c.win_emu.clock())));
@@ -473,7 +513,7 @@ namespace sogen
 
         NTSTATUS handle_NtCancelTimer2(const syscall_context& c, const handle timer_handle, uint64_t /*parameters*/)
         {
-            const auto [entry, status] = find_timer(c, timer_handle, true);
+            const auto [entry, status] = find_timer(c, timer_handle, timer_kind::extended);
 
             if (!entry)
             {
