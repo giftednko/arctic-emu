@@ -550,6 +550,9 @@ add_library(x86_64-softmmu STATIC
     qemu/target/i386/vmx_checks.c
     qemu/target/i386/vmx_helper.c
     qemu/target/i386/translate.c
+    qemu/target/i386/x87_functions.c
+    qemu/target/i386/x87_helper.c
+    qemu/target/i386/x87_number.c
     qemu/target/i386/xsave_helper.c
     qemu/target/i386/unicorn.c
 )

@@ -5,24 +5,22 @@
 #include "qemu/osdep.h"
 
 #include "cpu.h"
+#include "x87_number.h"
 
 void x86_cpu_xsave_all_areas(X86CPU *cpu, X86XSaveArea *buf)
 {
     CPUX86State *env = &cpu->env;
     X86XSaveArea *xsave = buf;
 
-    uint16_t cwd, swd, twd;
+    uint16_t twd;
     int i;
     memset(xsave, 0, sizeof(X86XSaveArea));
     twd = 0;
-    swd = env->fpus & ~(7 << 11);
-    swd |= (env->fpstt & 7) << 11;
-    cwd = env->fpuc;
     for (i = 0; i < 8; ++i) {
         twd |= (!env->fptags[i]) << i;
     }
-    xsave->legacy.fcw = cwd;
-    xsave->legacy.fsw = swd;
+    xsave->legacy.fcw = env->fpuc;
+    xsave->legacy.fsw = x87_status_word(env);
     xsave->legacy.ftw = twd;
     xsave->legacy.fpop = env->fpop;
     xsave->legacy.fpip = env->fpip;
@@ -66,14 +64,11 @@ void x86_cpu_xrstor_all_areas(X86CPU *cpu, const X86XSaveArea *buf)
     const X86XSaveArea *xsave = buf;
 
     int i;
-    uint16_t cwd, swd, twd;
-    cwd = xsave->legacy.fcw;
-    swd = xsave->legacy.fsw;
+    uint16_t twd;
     twd = xsave->legacy.ftw;
-    env->fpop = xsave->legacy.fpop;
-    env->fpstt = (swd >> 11) & 7;
-    env->fpus = swd;
-    env->fpuc = cwd;
+    env->fpop = xsave->legacy.fpop & X87_OPCODE_MASK;
+    x87_set_control_word(env, xsave->legacy.fcw);
+    x87_set_status_word(env, xsave->legacy.fsw);
     for (i = 0; i < 8; ++i) {
         env->fptags[i] = !((twd >> i) & 1);
     }

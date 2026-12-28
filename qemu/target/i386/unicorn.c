@@ -8,6 +8,7 @@
 #include "unicorn_common.h"
 #include <unicorn/x86.h> /* needed for uc_x86_mmr */
 #include "unicorn.h"
+#include "x87_number.h"
 
 #define FPST(n) (env->fpregs[(env->fpstt + (n)) & 7].d)
 
@@ -89,10 +90,11 @@ static void reg_reset(struct uc_struct *uc)
     cpu_load_eflags(env, 0, -1);
     env->cc_op = CC_OP_EFLAGS;
 
-    env->fpstt = 0; /* top of stack index */
-    env->fpus = 0;
-    env->fpuc = 0;
-    memset(env->fptags, 0, sizeof(env->fptags)); /* 0 = valid, 1 = empty */
+    // Sogen: as behind a reset: no exception has a mask, and the registers are
+    // zeros, not empty.
+    x87_set_control_word(env, 0);
+    x87_set_status_word(env, 0);
+    x87_set_tag_word(env, 0x5555);
 
     cpu_set_mxcsr(env, 0x1f80);
     memset(env->xmm_regs, 0, sizeof(env->xmm_regs));
@@ -285,12 +287,7 @@ uc_err reg_read(void *_env, int mode, unsigned int regid, void *value,
     }
     case UC_X86_REG_FPSW: {
         CHECK_REG_TYPE(uint16_t);
-        // Sogen: with the exceptions collected since the last look.
-        x86_update_fpus(env);
-        uint16_t fpus = env->fpus;
-        fpus = fpus & ~0x3800;
-        fpus |= (env->fpstt & 0x7) << 11;
-        *(uint16_t *)value = fpus;
+        *(uint16_t *)value = x87_status_word(env);
         return ret;
     }
     case UC_X86_REG_FPCW:
@@ -299,33 +296,7 @@ uc_err reg_read(void *_env, int mode, unsigned int regid, void *value,
         return ret;
     case UC_X86_REG_FPTAG: {
         CHECK_REG_TYPE(uint16_t);
-#define EXPD(fp) (fp.l.upper & 0x7fff)
-#define MANTD(fp) (fp.l.lower)
-#define MAXEXPD 0x7fff
-        int fptag, exp, i;
-        uint64_t mant;
-        CPU_LDoubleU tmp;
-        memset(&tmp, 0, sizeof(tmp));
-        fptag = 0;
-        for (i = 7; i >= 0; i--) {
-            fptag <<= 2;
-            if (env->fptags[i]) {
-                fptag |= 3;
-            } else {
-                tmp.d = env->fpregs[i].d;
-                exp = EXPD(tmp);
-                mant = MANTD(tmp);
-                if (exp == 0 && mant == 0) {
-                    /* zero */
-                    fptag |= 1;
-                } else if (exp == 0 || exp == MAXEXPD ||
-                           (mant & (1LL << 63)) == 0) {
-                    /* NaNs, infinity, denormal */
-                    fptag |= 2;
-                }
-            }
-        }
-        *(uint16_t *)value = fptag;
+        *(uint16_t *)value = x87_tag_word(env);
         return ret;
     }
     case UC_X86_REG_XMM0:
@@ -1167,26 +1138,16 @@ uc_err reg_write(void *_env, int mode, unsigned int regid, const void *value,
     }
     case UC_X86_REG_FPSW: {
         CHECK_REG_TYPE(uint16_t);
-        uint16_t fpus = *(uint16_t *)value;
-        // Sogen: the status word is what was written, nothing more.
-        x86_clear_fp_exceptions(env);
-        env->fpus = fpus & ~0x3800;
-        env->fpstt = (fpus >> 11) & 0x7;
+        x87_set_status_word(env, *(uint16_t *)value);
         return ret;
     }
     case UC_X86_REG_FPCW:
         CHECK_REG_TYPE(uint16_t);
-        cpu_set_fpuc(env, *(uint16_t *)value);
+        x87_set_control_word(env, *(uint16_t *)value);
         return ret;
     case UC_X86_REG_FPTAG: {
         CHECK_REG_TYPE(uint16_t);
-        int i;
-        uint16_t fptag = *(uint16_t *)value;
-        for (i = 0; i < 8; i++) {
-            env->fptags[i] = ((fptag & 3) == 3);
-            fptag >>= 2;
-        }
-
+        x87_set_tag_word(env, *(uint16_t *)value);
         return ret;
     }
     case UC_X86_REG_XMM0:
@@ -1240,7 +1201,7 @@ uc_err reg_write(void *_env, int mode, unsigned int regid, const void *value,
         return ret;
     case UC_X86_REG_FCS:
         CHECK_REG_TYPE(uint16_t);
-        env->fpcs = *(uint16_t *)value;
+        x87_set_pointer_selectors(env, *(uint16_t *)value, env->fpds);
         return ret;
     case UC_X86_REG_FDP:
         CHECK_REG_TYPE(uint64_t);
@@ -1248,11 +1209,11 @@ uc_err reg_write(void *_env, int mode, unsigned int regid, const void *value,
         return ret;
     case UC_X86_REG_FDS:
         CHECK_REG_TYPE(uint16_t);
-        env->fpds = *(uint16_t *)value;
+        x87_set_pointer_selectors(env, env->fpcs, *(uint16_t *)value);
         return ret;
     case UC_X86_REG_FOP:
         CHECK_REG_TYPE(uint16_t);
-        env->fpop = *(uint16_t *)value;
+        env->fpop = *(uint16_t *)value & X87_OPCODE_MASK;
         return ret;
     }
 

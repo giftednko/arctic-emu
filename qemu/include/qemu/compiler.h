@@ -87,7 +87,7 @@ static union MSVC_FLOAT_HACK __NAN = {{0x00, 0x00, 0xC0, 0x7F}};
 #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
 
 #define QEMU_FLATTEN
-#define QEMU_ALWAYS_INLINE  __declspec(inline)
+#define QEMU_ALWAYS_INLINE  __forceinline
 
 #else  // Unix compilers
 

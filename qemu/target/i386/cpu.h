@@ -732,6 +732,8 @@ typedef uint64_t FeatureWordArray[FEATURE_WORDS];
 #define CPUID_7_0_EBX_INVPCID           (1U << 10)
 /* Restricted Transactional Memory */
 #define CPUID_7_0_EBX_RTM               (1U << 11)
+/* Zero out FPU CS and FPU DS */
+#define CPUID_7_0_EBX_ZERO_FCS_FDS      (1U << 13)
 /* Memory Protection Extension */
 #define CPUID_7_0_EBX_MPX               (1U << 14)
 /* AVX-512 Foundation */
@@ -1460,17 +1462,16 @@ typedef struct CPUX86State {
     uint16_t fpuc;
     uint8_t fptags[8];   /* 0 = valid, 1 = empty */
     FPReg fpregs[8];
-    /* KVM-only so far */
+    /* Sogen: the last instruction that was not one of control: its opcode, its
+       place and that of its operand. */
     uint16_t fpop;
+    uint16_t fpop_running; /* the opcode of the one that is executed */
     uint16_t fpcs;
     uint16_t fpds;
     uint64_t fpip;
     uint64_t fpdp;
 
     /* emulator internal variables */
-    float_status fp_status;
-    floatx80 ft0;
-
     float_status mmx_status; /* for 3DNow! float ops */
     float_status sse_status;
     uint32_t mxcsr;
@@ -2283,7 +2284,6 @@ static inline target_long lshift(target_long x, int n)
 }
 
 /* float macros */
-#define FT0    (env->ft0)
 #define ST0    (env->fpregs[env->fpstt].d)
 #define ST(n)  (env->fpregs[(env->fpstt + (n)) & 7].d)
 #define ST1    ST(1)
@@ -2426,26 +2426,29 @@ static inline bool cpu_vmx_maybe_enabled(CPUX86State *env)
            ((env->cr[4] & CR4_VMXE_MASK) || (env->hflags & HF_SMM_MASK));
 }
 
+/* x87_helper.c */
+void x87_init(CPUX86State *env);
+void x87_set_control_word(CPUX86State *env, uint16_t control);
+uint16_t x87_status_word(const CPUX86State *env);
+void x87_set_status_word(CPUX86State *env, uint16_t status);
+uint16_t x87_tag_word(const CPUX86State *env);
+void x87_set_tag_word(CPUX86State *env, uint16_t tags);
+void x87_set_pointer_selectors(CPUX86State *env, uint16_t code, uint16_t data);
+floatx80 x87_load_extended(CPUX86State *env, target_ulong ptr, uintptr_t ra);
+void x87_store_extended(CPUX86State *env, floatx80 value, target_ulong ptr,
+                        uintptr_t ra);
+
 /* fpu_helper.c */
-void update_fp_status(CPUX86State *env);
 void update_mxcsr_status(CPUX86State *env);
 void x86_apply_mxcsr(CPUX86State *env);
-/* Sogen: move the exceptions the softfloat routines collected into the x87
-   status word and into MXCSR, which is where the guest reads them. */
-void x86_update_fpus(CPUX86State *env);
+/* Sogen: move the exceptions the softfloat routines collected into MXCSR, which
+   is where the guest reads them. */
 void x86_update_mxcsr(CPUX86State *env);
-void x86_clear_fp_exceptions(CPUX86State *env);
 
 static inline void cpu_set_mxcsr(CPUX86State *env, uint32_t mxcsr)
 {
     env->mxcsr = mxcsr;
     update_mxcsr_status(env);
-}
-
-static inline void cpu_set_fpuc(CPUX86State *env, uint16_t fpuc)
-{
-     env->fpuc = fpuc;
-     update_fp_status(env);
 }
 
 /* mem_helper.c */

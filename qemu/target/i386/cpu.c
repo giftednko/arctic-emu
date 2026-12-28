@@ -639,7 +639,8 @@ static CPUCacheInfo legacy_l3_cache = {
           CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ADX | \
           CPUID_7_0_EBX_PCOMMIT | CPUID_7_0_EBX_CLFLUSHOPT |            \
           CPUID_7_0_EBX_CLWB | CPUID_7_0_EBX_MPX | CPUID_7_0_EBX_FSGSBASE | \
-          CPUID_7_0_EBX_ERMS | CPUID_7_0_EBX_RDSEED | CPUID_7_0_EBX_INVPCID)
+          CPUID_7_0_EBX_ERMS | CPUID_7_0_EBX_RDSEED | CPUID_7_0_EBX_INVPCID | \
+          CPUID_7_0_EBX_ZERO_FCS_FDS)
           /* missing:
           CPUID_7_0_EBX_HLE, CPUID_7_0_EBX_AVX2,
           CPUID_7_0_EBX_RTM */
@@ -3842,7 +3843,7 @@ static X86CPUDefinition builtin_x86_defs[] = {
             CPUID_7_0_EBX_FSGSBASE | CPUID_7_0_EBX_SMEP | CPUID_7_0_EBX_ERMS |
             CPUID_7_0_EBX_MPX | CPUID_7_0_EBX_RDSEED | CPUID_7_0_EBX_ADX |
             CPUID_7_0_EBX_SMAP | CPUID_7_0_EBX_CLFLUSHOPT |
-            CPUID_7_0_EBX_INVPCID,
+            CPUID_7_0_EBX_INVPCID | CPUID_7_0_EBX_ZERO_FCS_FDS,
         .features[FEAT_XSAVE] =
             CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1 | CPUID_XSAVE_XSAVEC |
             CPUID_XSAVE_XSAVES,
@@ -4656,11 +4657,12 @@ static void x86_cpu_reset(CPUState *dev)
 
     env->eflags = 0x2;
 
-    /* FPU init */
-    for (i = 0; i < 8; i++) {
-        env->fptags[i] = 1;
-    }
-    cpu_set_fpuc(env, 0x37f);
+    /* Sogen: behind a reset the x87 unit is not as FNINIT leaves it: no
+       exception has a mask, and the registers are zeros, not empty (Intel
+       SDM 3A, table 10-1). */
+    x87_set_control_word(env, 0);
+    x87_set_status_word(env, 0);
+    x87_set_tag_word(env, 0x5555);
 
     cpu_set_mxcsr(env, 0x1f80);
     /* All units are in INIT state.  */

@@ -284,6 +284,8 @@ typedef struct TCGPool {
 #else
 #define TCG_MAX_TEMPS 512
 #endif
+/* Sogen: more than any one instruction of a guest takes. */
+#define TCG_TEMPS_OF_INSN 128
 #define TCG_MAX_INSNS 512
 #define TCG_EMBEDDER_CALLS 256
 
@@ -979,8 +981,12 @@ static inline bool tcg_op_buf_full(TCGContext *tcg_ctx)
      * branch within the TB.  We also need to be mindful of the
      * 16-bit unsigned offsets, TranslationBlock.jmp_reset_offset[]
      * and TCGContext.gen_insn_end_off[].
+     *
+     * Sogen: the table of the temporaries is a hard limit, and nothing else
+     * looks at it. What is left of it here is for one more instruction.
      */
-    return tcg_ctx->nb_ops >= 4000;
+    return tcg_ctx->nb_ops >= 4000 ||
+           tcg_ctx->nb_temps >= TCG_MAX_TEMPS - TCG_TEMPS_OF_INSN;
 }
 
 /* pool based memory allocation */

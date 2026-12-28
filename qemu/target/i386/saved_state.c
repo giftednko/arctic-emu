@@ -16,7 +16,7 @@
 #include "uc_priv.h"
 
 /* To be raised when a field gets another meaning in the same place. */
-#define SAVED_STATE_VERSION 4
+#define SAVED_STATE_VERSION 5
 
 struct piece {
     size_t offset;
@@ -154,7 +154,6 @@ size_t x86_save_state(struct uc_struct *uc, void *state)
     target += translations * sizeof(struct tlb_translation);
 
     keep_flags_as_bits(env);
-    clear_hole(&env->ft0);
     for (i = 0; i < ARRAY_SIZE(env->fpregs); ++i) {
         clear_hole(&env->fpregs[i].d);
     }
