@@ -11,7 +11,7 @@ namespace sogen::syscalls
     uint32_t handle_NtGdiGetTextCharsetInfo(
         const syscall_context& c,
         hdc dc,
-        emulator_pointer signature,
+        emulator_object<gdi_font_signature> signature,
         uint32_t flags
     );
 
@@ -180,22 +180,34 @@ namespace sogen::test
                 return syscalls::handle_NtGdiGetCharSet(this->context(), this->dc);
             }
 
+            emulator_object<gdi_font_signature> write_signature()
+            {
+                const emulator_object<gdi_font_signature> result{this->context().emu, this->scratch + 0x100};
+                result.write({.unicode_subsets = {1, 2, 3, 4}, .code_pages = {5, 6}});
+
+                return result;
+            }
+
+            static void expect_no_signature(const emulator_object<gdi_font_signature>& signature)
+            {
+                const auto written = signature.read();
+                EXPECT_EQ(written.unicode_subsets, (std::array<uint32_t, 4>{}));
+                EXPECT_EQ(written.code_pages, (std::array<uint32_t, 2>{}));
+            }
+
             void expect_charset(const uint32_t expected)
             {
                 EXPECT_EQ(this->packed_charset(), expected);
                 EXPECT_EQ(this->emu->memory.read_memory<uint32_t>(this->dc_attr() + charset_offset), expected);
                 EXPECT_EQ(this->emu->memory.read_memory<uint32_t>(this->dc_attr() + dirty_offset) & dirty_charset, 0u);
 
-                const auto signature = this->scratch + 0x100;
-                this->emu->memory.write_memory(signature, std::array<uint32_t, 6>{1, 2, 3, 4, 5, 6});
+                const auto signature = this->write_signature();
 
                 EXPECT_EQ(
                     syscalls::handle_NtGdiGetTextCharsetInfo(this->context(), this->dc, signature, 0), expected >> 16
                 );
 
-                EXPECT_EQ(
-                    (this->emu->memory.read_memory<std::array<uint32_t, 6>>(signature)), (std::array<uint32_t, 6>{})
-                );
+                this->expect_no_signature(signature);
 
                 const auto metrics = this->scratch + 0x200;
                 EXPECT_NE(syscalls::handle_NtGdiGetTextMetricsW(this->context(), this->dc, metrics, 0x3C), 0u);
@@ -340,11 +352,12 @@ namespace sogen::test
         EXPECT_EQ(syscalls::handle_NtGdiSelectFont(this->context(), 0, font), 0u);
         EXPECT_EQ(syscalls::handle_NtGdiGetCharSet(this->context(), 0), 0x00010000u);
 
-        const auto signature = this->scratch + 0x100;
-        this->emu->memory.write_memory(signature, std::array<uint32_t, 6>{1, 2, 3, 4, 5, 6});
+        const auto signature = this->write_signature();
 
         EXPECT_EQ(syscalls::handle_NtGdiGetTextCharsetInfo(this->context(), 0, signature, 0), DEFAULT_CHARSET);
-        EXPECT_EQ((this->emu->memory.read_memory<std::array<uint32_t, 6>>(signature)), (std::array<uint32_t, 6>{}));
+
+        this->expect_no_signature(signature);
+
         EXPECT_EQ(this->emu->vcpu(0).active_thread->teb64->read().LastErrorValue, 6u);
 
         if (this->emu->process.is_wow64_process)

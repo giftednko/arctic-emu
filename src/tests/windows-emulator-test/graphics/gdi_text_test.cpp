@@ -1,75 +1,18 @@
 #include "../std_include.hpp"
-#include "../gdi_font_test_utils.hpp"
+#include "../gdi_font_system_test_utils.hpp"
 
-#include <filesystem/file_system.hpp>
-#include <windowing/gdi_font_manager.hpp>
 #include <windowing/gdi_text.hpp>
-#include <registry/registry_manager.hpp>
-
-#include <fstream>
 
 namespace sogen::test
 {
     namespace
     {
-        class GdiTextTest : public testing::Test
+        class GdiTextTest : public GdiFontSystemTest
         {
           protected:
-            void SetUp() override
-            {
-                static std::atomic_uint64_t counter{};
-
-                const auto path = std::filesystem::temp_directory_path()
-                    / ("sogen-gdi-text-test-" + std::to_string(getpid()) + "-" + std::to_string(counter++));
-
-                ASSERT_TRUE(std::filesystem::create_directory(path));
-
-                this->directory = path;
-                this->font_directory = path / "filesys" / "c" / "windows" / "Fonts";
-
-                ASSERT_TRUE(std::filesystem::create_directories(this->font_directory));
-
-                this->files = std::make_unique<file_system>(path / "filesys");
-            }
-
-            void TearDown() override
-            {
-                this->fonts.clear();
-                this->files.reset();
-
-                if (!this->directory.empty())
-                {
-                    std::error_code error{};
-                    std::filesystem::remove_all(this->directory, error);
-                }
-            }
-
-            void store(const std::string_view name, const font_fixture::bytes& bytes)
-            {
-                std::ofstream output(this->font_directory / name, std::ios::binary);
-                output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-
-                ASSERT_TRUE(output.good());
-            }
-
-            EMU_LOGFONTW request(const std::u16string_view family = u"Sogen Fixture", const LONG height = -16) const
-            {
-                EMU_LOGFONTW result{};
-                result.lfHeight = height;
-                result.lfWeight = FW_NORMAL;
-                result.lfCharSet = DEFAULT_CHARSET;
-
-                utils::string::copy(result.lfFaceName, family);
-
-                return result;
-            }
-
             gdi_font_reference resolve(const EMU_LOGFONTW& font, const char32_t character = 0)
             {
-                const auto resolved = this->fonts.resolve(
-                    *this->files, this->registry, this->system_root, font, character
-                );
-
+                const auto resolved = GdiFontSystemTest::resolve(font, character);
                 EXPECT_TRUE(resolved.has_value());
 
                 return resolved.value_or(gdi_font_reference{});
@@ -101,13 +44,6 @@ namespace sogen::test
 
                 return cells;
             }
-
-            std::filesystem::path directory{};
-            std::filesystem::path font_directory{};
-            std::unique_ptr<file_system> files{};
-            registry_manager registry{};
-            gdi_font_manager fonts{};
-            windows_path system_root{"C:\\Windows"};
         };
 
         TEST_F(GdiTextTest, LaysOutMixedTextWithRealAdvances)

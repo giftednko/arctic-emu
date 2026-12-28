@@ -4,7 +4,6 @@
 #include "../emulator_utils.hpp"
 #include "../windowing/gdi_clip.hpp"
 #include "../windowing/gdi_charset.hpp"
-#include "../windowing/gdi_font_signature.hpp"
 #include "../windowing/gdi_text.hpp"
 #include "../windowing/gdi_mapping.hpp"
 #include "syscall_utils.hpp"
@@ -267,6 +266,7 @@ namespace sogen
             constexpr uint32_t k_gdi_xform_page_translation_changed = 0x2000;
 
             constexpr uint32_t k_error_invalid_handle = 6;
+            constexpr uint32_t k_error_buffer_overflow = 111;
             constexpr uint8_t k_r2_copypen = 13;
 
             constexpr uint32_t k_stock_white_brush_index = 0x00;
@@ -1025,56 +1025,6 @@ namespace sogen
                 return previous;
             }
 
-            std::optional<gdi::charset_info> get_dc_charset(const syscall_context& c, const hdc dc)
-            {
-                uint64_t dc_attr = 0;
-
-                if (!get_gdi_object_address(c, static_cast<uint32_t>(dc), k_gdi_dc_type, dc_attr))
-                {
-                    return std::nullopt;
-                }
-
-                uint64_t font = 0;
-
-                if (!c.win_emu.memory.try_read_memory(dc_attr + k_gdi_dc_attr_font_offset, &font, sizeof(font)))
-                {
-                    return std::nullopt;
-                }
-
-                const auto logfont = c.proc.gdi_fonts.find(static_cast<uint32_t>(font));
-
-                if (logfont == c.proc.gdi_fonts.end())
-                {
-                    return std::nullopt;
-                }
-
-                const auto& oem = c.proc.oem_code_page;
-
-                const auto info = gdi::resolve_charset(
-                    logfont->second.lfCharSet, c.proc.ansi_code_page.id(), oem ? oem->id() : uint16_t{437}
-                );
-
-                const auto packed = info.packed();
-                c.emu.write_memory(dc_attr + k_gdi_dc_attr_charset_offset, &packed, sizeof(packed));
-
-                const auto dirty = c.emu.read_memory<uint32_t>(dc_attr + k_gdi_dc_attr_dirty_offset)
-                    & ~k_gdi_dirty_charset;
-
-                c.emu.write_memory(dc_attr + k_gdi_dc_attr_dirty_offset, &dirty, sizeof(dirty));
-
-                return info;
-            }
-
-            gdi_text::font_source make_font_source(const syscall_context& c)
-            {
-                return {
-                    .fonts = c.proc.gdi_font_resources,
-                    .files = c.win_emu.file_sys,
-                    .registry = c.win_emu.registry,
-                    .system_root = c.win_emu.version.get_system_root(),
-                };
-            }
-
             std::optional<uint32_t> current_dc_font_handle(const syscall_context& c, const hdc dc)
             {
                 uint64_t dc_attr = 0;
@@ -1106,6 +1056,80 @@ namespace sogen
             {
                 const auto handle = current_dc_font_handle(c, dc);
                 return handle ? logfont_for_handle(c, *handle) : std::nullopt;
+            }
+
+            gdi_text::font_source make_font_source(const syscall_context& c)
+            {
+                return {
+                    .fonts = c.proc.gdi_font_resources,
+                    .files = c.win_emu.file_sys,
+                    .registry = c.win_emu.registry,
+                    .system_root = c.win_emu.version.get_system_root(),
+                };
+            }
+
+            // The font that a DC draws with and what GDI says of it, if it is one of a file and not the built-in one.
+            std::optional<gdi_font_selection> font_of_dc(const syscall_context& c, const hdc dc)
+            {
+                const auto logfont = logfont_for_dc(c, dc);
+                return logfont ? make_font_source(c).describe(*logfont) : std::nullopt;
+            }
+
+            gdi::charset_info charset_of_font(const syscall_context& c, const EMU_LOGFONTW& logfont)
+            {
+                const auto& oem = c.proc.oem_code_page;
+
+                const auto resolve = [&](const uint8_t charset) {
+                    return gdi::resolve_charset(charset, c.proc.ansi_code_page.id(), oem ? oem->id() : uint16_t{437});
+                };
+
+                const auto font = make_font_source(c).describe(logfont);
+
+                if (!font)
+                {
+                    return resolve(logfont.lfCharSet);
+                }
+
+                auto charset = font->charset;
+
+                // The font lacks what is asked for, or the program leaves the choice to GDI.
+                if (charset == DEFAULT_CHARSET)
+                {
+                    const auto system = resolve(DEFAULT_CHARSET);
+                    const auto charsets = c.proc.gdi_font_resources.charsets(font->font);
+
+                    const auto has_system_charset = std::ranges::find(charsets, system.charset) != charsets.end();
+                    charset = has_system_charset ? static_cast<uint8_t>(system.charset) : charsets.front();
+                }
+
+                // Some have no code page of their own.
+                auto result = resolve(charset);
+                result.charset = charset;
+
+                return result;
+            }
+
+            std::optional<gdi::charset_info> get_dc_charset(const syscall_context& c, const hdc dc)
+            {
+                uint64_t dc_attr = 0;
+                const auto logfont = logfont_for_dc(c, dc);
+
+                if (!logfont || !get_gdi_object_address(c, static_cast<uint32_t>(dc), k_gdi_dc_type, dc_attr))
+                {
+                    return std::nullopt;
+                }
+
+                const auto info = charset_of_font(c, *logfont);
+
+                const auto packed = info.packed();
+                c.emu.write_memory(dc_attr + k_gdi_dc_attr_charset_offset, &packed, sizeof(packed));
+
+                const auto dirty = c.emu.read_memory<uint32_t>(dc_attr + k_gdi_dc_attr_dirty_offset)
+                    & ~k_gdi_dirty_charset;
+
+                c.emu.write_memory(dc_attr + k_gdi_dc_attr_dirty_offset, &dirty, sizeof(dirty));
+
+                return info;
             }
 
             int32_t clamp_to_long(const int64_t value)
@@ -5934,22 +5958,77 @@ namespace sogen
             }
         }
 
+        namespace
+        {
+            // gdi32 looks for the file itself and passes its whole path. A font of several files is one of the kind
+            // that Windows no longer takes.
+            std::optional<windows_path> read_font_path(
+                const syscall_context& c,
+                const emulator_pointer files,
+                const uint32_t character_count,
+                const uint32_t file_count
+            )
+            {
+                constexpr uint32_t maximum_length = 1024;
+
+                if (files == 0 || file_count != 1 || character_count == 0 || character_count > maximum_length)
+                {
+                    return std::nullopt;
+                }
+
+                std::u16string name(character_count, u'\0');
+
+                if (!c.win_emu.memory.try_read_memory(files, name.data(), name.size() * sizeof(char16_t)))
+                {
+                    return std::nullopt;
+                }
+
+                windows_path path{name.c_str()};
+
+                return path.is_absolute() ? std::optional{std::move(path)} : std::nullopt;
+            }
+        }
+
         int32_t handle_NtGdiAddFontResourceW(
-            const syscall_context&,
+            const syscall_context& c,
             const emulator_pointer files,
             const uint32_t character_count,
             const uint32_t file_count,
-            const uint32_t /*flags*/,
+            const uint32_t flags,
             const uint32_t /*thread_id*/,
             const emulator_pointer /*design_vector*/
         )
         {
-            if (files == 0 || character_count == 0 || file_count == 0)
+            const auto path = read_font_path(c, files, character_count, file_count);
+
+            if (!path)
             {
                 return 0;
             }
 
-            return static_cast<int32_t>(file_count);
+            try
+            {
+                return static_cast<int32_t>(c.proc.gdi_font_resources.add_font_file(c.win_emu.file_sys, *path, flags));
+            }
+            catch (const std::exception&)
+            {
+                return 0;
+            }
+        }
+
+        BOOL handle_NtGdiRemoveFontResourceW(
+            const syscall_context& c,
+            const emulator_pointer files,
+            const uint32_t character_count,
+            const uint32_t file_count,
+            const uint32_t flags,
+            const uint32_t /*thread_id*/,
+            const emulator_pointer /*design_vector*/
+        )
+        {
+            const auto path = read_font_path(c, files, character_count, file_count);
+
+            return path && c.proc.gdi_font_resources.remove_font_file(*path, flags) ? TRUE : FALSE;
         }
 
         BOOL handle_NtGdiRemoveFontMemResourceEx(const syscall_context& c, const uint64_t font_handle)
@@ -7362,172 +7441,100 @@ namespace sogen
             return object_size;
         }
 
+        namespace
+        {
+            // The length counts the zero at the end, which Windows puts there itself.
+            std::optional<std::u16string> read_face_name(
+                const syscall_context& c,
+                const emulator_pointer name,
+                const uint32_t character_count
+            )
+            {
+                constexpr uint32_t maximum_count = 32;
+
+                if (character_count == 0 || character_count > maximum_count)
+                {
+                    return std::nullopt;
+                }
+
+                std::array<char16_t, maximum_count> buffer{};
+                const auto size = (character_count - 1) * sizeof(char16_t);
+
+                if (!c.win_emu.memory.try_read_memory(name, buffer.data(), size))
+                {
+                    return std::nullopt;
+                }
+
+                return buffer.data();
+            }
+
+            font_enum_record make_font_record(const gdi_font_list_entry& entry)
+            {
+                font_enum_record result{};
+                result.size = sizeof(result);
+                result.text_metric_offset = offsetof(font_enum_record, text_metric) - offsetof(font_enum_record, type);
+
+                result.type = entry.type;
+                result.log_font = entry.font;
+                result.text_metric = entry.metrics;
+
+                return result;
+            }
+        }
+
         BOOL handle_NtGdiEnumFonts(
             const syscall_context& c,
             const hdc dc,
-            const ULONG /*type*/,
+            const ULONG type,
             const ULONG /*win32_compat*/,
             const ULONG face_name_len,
             const emulator_pointer face_name,
             const ULONG charset,
-            const emulator_pointer count,
+            const emulator_object<uint32_t> size,
             const emulator_pointer buffer
         )
         {
-            if (dc == 0 || count == 0 || (face_name_len != 0 && face_name == 0))
+            uint64_t dc_attr = 0;
+
+            if (!get_gdi_object_address(c, static_cast<uint32_t>(dc), k_gdi_dc_type, dc_attr))
+            {
+                set_guest_last_error(c, k_error_invalid_handle);
+                return FALSE;
+            }
+
+            gdi_font_list_request request{
+                .kind = static_cast<gdi_font_list_kind>(type),
+                .charset = static_cast<uint8_t>(charset),
+            };
+
+            if (face_name != 0)
+            {
+                request.name = read_face_name(c, face_name, face_name_len);
+            }
+
+            if (!size || (face_name != 0 && !request.name))
             {
                 return FALSE;
             }
 
-            std::array<char16_t, 32> face_filter{};
+            const auto entries = make_font_source(c).list(request);
+            const auto room = buffer == 0 ? 0 : size.read() / sizeof(font_enum_record);
+            const auto count = std::min<size_t>(entries.size(), room);
 
-            if (face_name_len != 0)
+            const emulator_object<font_enum_record> records{c.emu, buffer};
+
+            for (size_t i = 0; i < count; ++i)
             {
-                const auto copied_length = std::min<size_t>(face_name_len, face_filter.size() - 1);
-                c.emu.read_memory(face_name, face_filter.data(), copied_length * sizeof(char16_t));
+                records.write(make_font_record(entries[i]), i);
             }
 
-            std::vector<font_enum_record> fonts;
+            size.write(static_cast<uint32_t>(entries.size() * sizeof(font_enum_record)));
 
-            if (face_filter.front() == u'\0'
-                || utils::string::equals_ignore_case(
-                    std::u16string_view{face_filter.data()}, std::u16string_view{u"Segoe UI"}
-                ))
+            if (buffer != 0 && count < entries.size())
             {
-                struct font_style
-                {
-                    std::u16string_view full_name;
-                    std::u16string_view style;
-                    LONG weight;
-                    bool italic;
-                    bool supports_arabic_and_hebrew;
-                };
-
-                constexpr std::array styles{
-                    font_style{
-                        .full_name = u"Segoe UI",
-                        .style = u"Regular",
-                        .weight = FW_NORMAL,
-                        .italic = false,
-                        .supports_arabic_and_hebrew = true,
-                    },
-                    font_style{
-                        .full_name = u"Segoe UI Bold",
-                        .style = u"Bold",
-                        .weight = FW_BOLD,
-                        .italic = false,
-                        .supports_arabic_and_hebrew = true,
-                    },
-                    font_style{
-                        .full_name = u"Segoe UI Bold Italic",
-                        .style = u"Bold Italic",
-                        .weight = FW_BOLD,
-                        .italic = true,
-                        .supports_arabic_and_hebrew = false,
-                    },
-                    font_style{
-                        .full_name = u"Segoe UI Italic",
-                        .style = u"Italic",
-                        .weight = FW_NORMAL,
-                        .italic = true,
-                        .supports_arabic_and_hebrew = false,
-                    },
-                };
-
-                constexpr std::array<std::pair<BYTE, std::u16string_view>, 10> scripts{
-                    std::pair{static_cast<BYTE>(ANSI_CHARSET), u"Western"sv},
-                    std::pair{static_cast<BYTE>(SHIFTJIS_CHARSET), u"Japanese"sv},
-                    std::pair{static_cast<BYTE>(HEBREW_CHARSET), u"Hebrew"sv},
-                    std::pair{static_cast<BYTE>(ARABIC_CHARSET), u"Arabic"sv},
-                    std::pair{static_cast<BYTE>(GREEK_CHARSET), u"Greek"sv},
-                    std::pair{static_cast<BYTE>(TURKISH_CHARSET), u"Turkish"sv},
-                    std::pair{static_cast<BYTE>(BALTIC_CHARSET), u"Baltic"sv},
-                    std::pair{static_cast<BYTE>(EASTEUROPE_CHARSET), u"Central European"sv},
-                    std::pair{static_cast<BYTE>(RUSSIAN_CHARSET), u"Cyrillic"sv},
-                    std::pair{static_cast<BYTE>(VIETNAMESE_CHARSET), u"Vietnamese"sv},
-                };
-
-                for (const auto& style : styles)
-                {
-                    gdi_font_signature signature{};
-
-                    for (const auto& supported_script : scripts)
-                    {
-                        const auto font_charset = supported_script.first;
-
-                        if (style.supports_arabic_and_hebrew
-                            || (font_charset != ARABIC_CHARSET && font_charset != HEBREW_CHARSET))
-                        {
-                            add_gdi_font_charset(signature, font_charset);
-                        }
-                    }
-
-                    for (const auto& [font_charset, script] : scripts)
-                    {
-                        if ((!style.supports_arabic_and_hebrew
-                             && (font_charset == ARABIC_CHARSET || font_charset == HEBREW_CHARSET))
-                            || (charset != DEFAULT_CHARSET && charset != font_charset))
-                        {
-                            continue;
-                        }
-
-                        auto& font = fonts.emplace_back();
-                        font.size = sizeof(font);
-
-                        font.text_metric_offset = offsetof(font_enum_record, text_metric)
-                            - offsetof(font_enum_record, type);
-
-                        font.type = TRUETYPE_FONTTYPE;
-                        font.log_font.elfLogFont.lfHeight = k_default_font_height;
-                        font.log_font.elfLogFont.lfWeight = style.weight;
-                        font.log_font.elfLogFont.lfItalic = style.italic ? UINT8_MAX : 0;
-                        font.log_font.elfLogFont.lfCharSet = font_charset;
-                        font.log_font.elfLogFont.lfPitchAndFamily = DEFAULT_PITCH | FF_SWISS;
-
-                        utils::string::copy(font.log_font.elfLogFont.lfFaceName, u"Segoe UI");
-                        utils::string::copy(font.log_font.elfFullName, style.full_name);
-                        utils::string::copy(font.log_font.elfStyle, style.style);
-                        utils::string::copy(font.log_font.elfScript, script);
-
-                        font.text_metric.ntmTm.tmHeight = k_default_font_height;
-                        font.text_metric.ntmTm.tmAscent = k_default_font_ascent;
-                        font.text_metric.ntmTm.tmDescent = k_default_font_descent;
-                        font.text_metric.ntmTm.tmAveCharWidth = k_default_font_width;
-                        font.text_metric.ntmTm.tmMaxCharWidth = k_default_font_width;
-                        font.text_metric.ntmTm.tmWeight = style.weight;
-                        font.text_metric.ntmTm.tmItalic = style.italic ? UINT8_MAX : 0;
-                        font.text_metric.ntmTm.tmCharSet = font_charset;
-                        font.text_metric.ntmTm.tmPitchAndFamily = DEFAULT_PITCH | FF_SWISS;
-
-                        font.text_metric.ntmTm.ntmFlags = (style.weight == FW_BOLD ? NTM_BOLD : NTM_REGULAR)
-                            | (style.italic ? NTM_ITALIC : 0);
-
-                        std::ranges::copy(signature.unicode_subsets, font.text_metric.fsUsb);
-                        std::ranges::copy(signature.code_pages, font.text_metric.fsCsb);
-                    }
-                }
+                set_guest_last_error(c, k_error_buffer_overflow);
+                return FALSE;
             }
-
-            const auto required_size = static_cast<uint32_t>(fonts.size() * sizeof(font_enum_record));
-
-            if (buffer == 0)
-            {
-                c.emu.write_memory(count, &required_size, sizeof(required_size));
-                return TRUE;
-            }
-
-            uint32_t buffer_size = 0;
-            c.emu.read_memory(count, &buffer_size, sizeof(buffer_size));
-
-            const auto written_size = std::min(buffer_size, required_size) / sizeof(font_enum_record)
-                * sizeof(font_enum_record);
-
-            if (written_size != 0)
-            {
-                c.emu.write_memory(buffer, fonts.data(), written_size);
-            }
-
-            c.emu.write_memory(count, &written_size, sizeof(written_size));
 
             return TRUE;
         }
@@ -7535,14 +7542,14 @@ namespace sogen
         uint32_t handle_NtGdiGetTextCharsetInfo(
             const syscall_context& c,
             const hdc dc,
-            const emulator_pointer sig,
+            const emulator_object<gdi_font_signature> signature,
             const uint32_t /*flags*/
         )
         {
-            if (sig != 0)
+            if (signature)
             {
-                std::array<uint8_t, 0x18> zeroed{};
-                c.emu.write_memory(sig, zeroed.data(), zeroed.size());
+                const auto font = font_of_dc(c, dc);
+                signature.write(font ? c.proc.gdi_font_resources.signature(font->font) : gdi_font_signature{});
             }
 
             const auto info = get_dc_charset(c, dc);
@@ -7607,17 +7614,10 @@ namespace sogen
 
                 result.tmFirstChar = metrics.first_character;
                 result.tmLastChar = metrics.last_character;
-                result.tmDefaultChar = static_cast<char16_t>(metrics.break_character - 1);
+                result.tmDefaultChar = metrics.default_character;
                 result.tmBreakChar = metrics.break_character;
 
                 return result;
-            }
-
-            // The font that a DC draws with, if it is one of a file and not the built-in one.
-            std::optional<gdi_font_reference> font_of_dc(const syscall_context& c, const hdc dc)
-            {
-                const auto logfont = logfont_for_dc(c, dc);
-                return logfont ? make_font_source(c).select(*logfont) : std::nullopt;
             }
 
             EMU_TEXTMETRICW dc_text_metrics(const syscall_context& c, const hdc dc)
@@ -7628,7 +7628,7 @@ namespace sogen
                 {
                     try
                     {
-                        result = text_metrics_of(c.proc.gdi_font_resources, *font);
+                        result = text_metrics_of(c.proc.gdi_font_resources, font->font);
                     }
                     catch (...)
                     {
@@ -7682,29 +7682,8 @@ namespace sogen
                 return 0;
             }
 
-            auto name = std::u16string{u"Segoe UI"};
-
-            if (const auto handle = current_dc_font_handle(c, dc))
-            {
-                if (const auto logfont = logfont_for_handle(c, *handle))
-                {
-                    try
-                    {
-                        const auto source = make_font_source(c);
-
-                        if (const auto font = source.select(*logfont))
-                        {
-                            if (const auto family = c.proc.gdi_font_resources.family_name(*font); !family.empty())
-                            {
-                                name = std::u16string{family};
-                            }
-                        }
-                    }
-                    catch (...)
-                    {
-                    }
-                }
-            }
+            const auto font = font_of_dc(c, dc);
+            auto name = font ? font->face_name : std::u16string{u"Segoe UI"};
 
             const auto required = static_cast<int32_t>(name.size() + 1);
 
@@ -7718,20 +7697,12 @@ namespace sogen
                 return 0;
             }
 
-            const auto writable_chars = std::min<int32_t>(count - 1, static_cast<int32_t>(name.size()));
+            const auto written = std::min(count, required);
+            name.resize(static_cast<size_t>(written) - 1);
 
-            if (writable_chars > 0)
-            {
-                c.emu.write_memory(face_name, name.data(), static_cast<size_t>(writable_chars) * sizeof(char16_t));
-            }
+            c.emu.write_memory(face_name, name.c_str(), static_cast<size_t>(written) * sizeof(char16_t));
 
-            const char16_t terminator = u'\0';
-
-            c.emu.write_memory(
-                face_name + static_cast<uint64_t>(writable_chars) * sizeof(char16_t), &terminator, sizeof(terminator)
-            );
-
-            return required;
+            return written;
         }
 
         uint32_t handle_NtGdiGetKerningPairs(
@@ -8325,7 +8296,14 @@ namespace sogen
                     try
                     {
                         auto& fonts = c.proc.gdi_font_resources;
-                        result = {.metrics = fonts.outline_metrics(*font), .names = fonts.names(*font)};
+                        result = {.metrics = fonts.outline_metrics(font->font), .names = fonts.names(font->font)};
+
+                        // The font with its letters on their side is another one, with its own names.
+                        if (font->face_name.starts_with(u'@'))
+                        {
+                            result.names.family.insert(0, 1, u'@');
+                            result.names.face.insert(0, 1, u'@');
+                        }
                     }
                     catch (...)
                     {
@@ -10232,8 +10210,8 @@ namespace sogen
         }
 
         // The caller sets the size: 16 bytes for GetFontRealizationInfo, 24 when it also wants the face, and 812 for
-        // the variant that lists the font files. The emulated fonts are raster fonts without font files, so everything
-        // after the common header stays zero.
+        // the variant that lists the font files. Every font is said to be one of pixels, which has no files: for one
+        // with outlines DirectWrite would ask for its file next (NtGdiGetFontFileInfo), which nothing answers yet.
         BOOL handle_NtGdiGetRealizationInfo(
             const syscall_context& c,
             const hdc dc,
@@ -10291,18 +10269,105 @@ namespace sogen
             return FALSE;
         }
 
-        // The emulated fonts are raster fonts without TrueType tables, which GetFontData reports with GDI_ERROR.
         uint32_t handle_NtGdiGetFontData(
-            const syscall_context&,
-            const hdc /*dc*/,
-            const uint32_t /*table*/,
-            const uint32_t /*offset*/,
-            const emulator_pointer /*buffer*/,
-            const uint32_t /*size*/
+            const syscall_context& c,
+            const hdc dc,
+            const uint32_t table,
+            const uint32_t offset,
+            const emulator_pointer buffer,
+            const uint32_t size
         )
         {
             constexpr uint32_t gdi_error = 0xFFFFFFFF;
-            return gdi_error;
+
+            // The built-in font has no tables, like the fonts of Windows that are made of pixels.
+            const auto font = font_of_dc(c, dc);
+
+            if (!font)
+            {
+                return gdi_error;
+            }
+
+            auto& fonts = c.proc.gdi_font_resources;
+            const auto available = fonts.read_data(font->font, table, offset, {});
+
+            if (!available || buffer == 0 || size == 0)
+            {
+                return available.value_or(gdi_error);
+            }
+
+            std::vector<std::byte> bytes(std::min(size, *available));
+            const auto count = fonts.read_data(font->font, table, offset, bytes);
+
+            if (!count || !write_guest_bytes_up_to_fault(c, buffer, bytes.data(), bytes.size()))
+            {
+                return gdi_error;
+            }
+
+            return *count;
+        }
+
+        uint32_t handle_NtGdiGetFontUnicodeRanges(
+            const syscall_context& c,
+            const hdc dc,
+            const emulator_pointer glyph_set
+        )
+        {
+            struct glyph_set_header
+            {
+                uint32_t size;
+                uint32_t flags;
+                uint32_t glyph_count;
+                uint32_t range_count;
+            };
+
+            struct glyph_range
+            {
+                char16_t first;
+                uint16_t count;
+            };
+
+            constexpr uint32_t indices_have_one_byte = 1;
+
+            if (!logfont_for_dc(c, dc))
+            {
+                return 0;
+            }
+
+            const auto font = font_of_dc(c, dc);
+
+            const auto characters = font ? c.proc.gdi_font_resources.characters(font->font)
+                                         : std::vector{gdi_character_range{.first = U' ', .last = U'~'}};
+
+            std::vector<glyph_range> ranges{};
+            uint32_t glyph_count = 0;
+
+            for (const auto& [first, last] : characters)
+            {
+                ranges.push_back({
+                    .first = static_cast<char16_t>(first),
+                    .count = static_cast<uint16_t>(last - first + 1),
+                });
+
+                glyph_count += ranges.back().count;
+            }
+
+            const auto ranges_size = ranges.size() * sizeof(glyph_range);
+
+            const glyph_set_header header{
+                .size = static_cast<uint32_t>(sizeof(glyph_set_header) + ranges_size),
+                .flags = font ? 0 : indices_have_one_byte,
+                .glyph_count = glyph_count,
+                .range_count = static_cast<uint32_t>(ranges.size()),
+            };
+
+            if (glyph_set != 0)
+            {
+                c.emu.write_memory(glyph_set, &header, sizeof(header));
+                c.emu.write_memory(glyph_set + sizeof(header), ranges.data(), ranges_size);
+            }
+
+            return header.size;
         }
 
         BOOL handle_NtGdiMoveToEx(

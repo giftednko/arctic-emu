@@ -14,13 +14,34 @@ namespace sogen::gdi_text
         const char32_t required_character
     ) const
     {
+        const auto selection = this->describe(logfont, required_character);
+        return selection ? std::optional{selection->font} : std::nullopt;
+    }
+
+    std::optional<gdi_font_selection> font_source::describe(
+        const EMU_LOGFONTW& logfont,
+        const char32_t required_character
+    ) const
+    {
         try
         {
-            return this->fonts.resolve(this->files, this->registry, this->system_root, logfont, required_character);
+            return this->fonts.select(this->files, this->registry, this->system_root, logfont, required_character);
         }
         catch (...)
         {
             return std::nullopt;
+        }
+    }
+
+    std::vector<gdi_font_list_entry> font_source::list(const gdi_font_list_request& request) const
+    {
+        try
+        {
+            return this->fonts.list(this->files, this->registry, this->system_root, request);
+        }
+        catch (...)
+        {
+            return {};
         }
     }
 

@@ -22,6 +22,7 @@ namespace sogen
 #define BALTIC_CHARSET      186
 #define RUSSIAN_CHARSET     204
 #define EASTEUROPE_CHARSET  238
+#define MAC_CHARSET         77
 #define OEM_CHARSET         255
 
 #define DEFAULT_PITCH       0
@@ -38,14 +39,24 @@ namespace sogen
 #define TMPF_TRUETYPE       0x04
 #define OUT_DEFAULT_PRECIS  0
 #define OUT_STRING_PRECIS   1
+#define OUT_STROKE_PRECIS   3
 #define CLIP_STROKE_PRECIS  2
+#define DRAFT_QUALITY       1
 #define PROOF_QUALITY       2
+#define FW_DONTCARE         0
 #define FW_NORMAL           400
 #define FW_BOLD             700
 #define NTM_ITALIC          0x00000001
 #define NTM_BOLD            0x00000020
 #define NTM_REGULAR         0x00000040
+#define NTM_NONNEGATIVE_AC  0x00010000
+#define NTM_PS_OPENTYPE     0x00020000
+#define NTM_TT_OPENTYPE     0x00040000
+#define NTM_DSIG            0x00200000
+#define DEVICE_FONTTYPE     0x00000002
 #define TRUETYPE_FONTTYPE   0x00000004
+#define FR_PRIVATE          0x10
+#define FR_NOT_ENUM         0x20
 #define RDH_RECTANGLES      1
 #define RGN_ERROR           0
 #define NULLREGION          1

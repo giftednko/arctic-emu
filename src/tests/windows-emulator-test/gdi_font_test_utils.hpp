@@ -2,10 +2,15 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <map>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -108,7 +113,96 @@ namespace sogen::test::font_fixture
         return data;
     }
 
-    // This synthetic OpenType fixture contains no bytes from a published font.
+    // A name of a font. The kinds are 1 for the family, 2 for the style, 4 for the full name and 6 for the PostScript
+    // one.
+    struct font_name
+    {
+        uint16_t kind{};
+        std::u16string text{};
+
+        // US English, for Windows.
+        uint16_t language = 0x409;
+        uint16_t platform = 3;
+    };
+
+    inline bytes make_names(const std::vector<font_name>& names)
+    {
+        constexpr size_t header_size = 6;
+        constexpr size_t record_size = 12;
+
+        const auto string_offset = header_size + record_size * names.size();
+        bytes result(string_offset);
+
+        word(result, 2, static_cast<uint16_t>(names.size()));
+        word(result, 4, static_cast<uint16_t>(string_offset));
+
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            const auto record = header_size + i * record_size;
+
+            word(result, record, names[i].platform);
+            word(result, record + 2, 1);
+            word(result, record + 4, names[i].language);
+            word(result, record + 6, names[i].kind);
+            word(result, record + 8, static_cast<uint16_t>(names[i].text.size() * 2));
+            word(result, record + 10, static_cast<uint16_t>(result.size() - string_offset));
+
+            for (const auto unit : names[i].text)
+            {
+                append_word(result, static_cast<uint16_t>(unit));
+            }
+        }
+
+        return result;
+    }
+
+    // Characters in rising order, with their glyphs.
+    using character_map = std::vector<std::pair<uint16_t, uint16_t>>;
+
+    enum class character_encoding : uint16_t
+    {
+        symbols = 0,
+        unicode = 1,
+    };
+
+    inline bytes make_characters(character_map mapping, const character_encoding encoding = character_encoding::unicode)
+    {
+        // The last segment has to end in this character.
+        mapping.emplace_back(uint16_t{0xFFFF}, uint16_t{0});
+
+        const auto segments = mapping.size();
+        const auto search_range = std::bit_floor(segments) * 2;
+
+        bytes result(12 + 16 + segments * 8);
+
+        word(result, 2, 1);
+        word(result, 4, 3);
+        word(result, 6, static_cast<uint16_t>(encoding));
+
+        dword(result, 8, 12);
+
+        word(result, 12, 4);
+        word(result, 14, static_cast<uint16_t>(16 + segments * 8));
+        word(result, 18, static_cast<uint16_t>(segments * 2));
+        word(result, 20, static_cast<uint16_t>(search_range));
+        word(result, 22, static_cast<uint16_t>(std::bit_width(segments) - 1));
+        word(result, 24, static_cast<uint16_t>(segments * 2 - search_range));
+
+        for (size_t i = 0; i < segments; ++i)
+        {
+            const auto [character, glyph] = mapping[i];
+
+            word(result, 26 + i * 2, character);
+            word(result, 28 + segments * 2 + i * 2, character);
+            word(result, 28 + segments * 4 + i * 2, static_cast<uint16_t>(glyph - character));
+        }
+
+        return result;
+    }
+
+    // This synthetic OpenType fixture contains no bytes from a published font. A table of names or of characters that
+    // is given is taken as it is. A longer OS/2 table keeps its version and what lies behind the fields of the first
+    // one.
     inline bytes make_font(
         const std::u16string& family = u"Sogen Fixture",
         const bool chinese = true,
@@ -181,36 +275,13 @@ namespace sogen::test::font_fixture
 
         dword(loca, 16, static_cast<uint32_t>(glyf.size()));
 
-        const std::vector<std::pair<uint16_t, uint16_t>> mapping = chinese
-            ? std::vector<std::pair<uint16_t, uint16_t>>{{0x41, 1}, {0x4E2D, 2}, {0x6587, 3}, {0xFFFF, 0}}
-            : std::vector<std::pair<uint16_t, uint16_t>>{{0x41, 1}, {0xFFFF, 0}};
-
-        const auto segments = mapping.size();
-        auto& cmap = tables["cmap"];
-
-        cmap.resize(12 + 16 + segments * 8);
-
-        word(cmap, 2, 1);
-        word(cmap, 4, 3);
-        word(cmap, 6, 1);
-
-        dword(cmap, 8, 12);
-
-        word(cmap, 12, 4);
-        word(cmap, 14, static_cast<uint16_t>(16 + segments * 8));
-        word(cmap, 18, static_cast<uint16_t>(segments * 2));
-        word(cmap, 20, static_cast<uint16_t>(segments * 2));
-        word(cmap, 22, static_cast<uint16_t>(chinese ? 2 : 1));
-
-        for (size_t i = 0; i < segments; ++i)
-        {
-            word(cmap, 26 + i * 2, mapping[i].first);
-            word(cmap, 28 + segments * 2 + i * 2, mapping[i].first);
-            word(cmap, 28 + segments * 4 + i * 2, static_cast<uint16_t>(mapping[i].second - mapping[i].first));
-        }
+        tables.try_emplace(
+            "cmap",
+            make_characters(chinese ? character_map{{0x41, 1}, {0x4E2D, 2}, {0x6587, 3}} : character_map{{0x41, 1}})
+        );
 
         auto& os2 = tables["OS/2"];
-        os2.resize(78);
+        os2.resize(std::max<size_t>(os2.size(), 78));
 
         word(os2, 2, 512);
         word(os2, 4, bold ? 700 : 400);
@@ -232,37 +303,15 @@ namespace sogen::test::font_fixture
         post.resize(32);
         dword(post, 0, 0x30000);
 
-        const std::array<std::pair<uint16_t, std::u16string>, 4> names{
-            {
-                {1, family},
-                {2, bold ? u"Bold" : u"Regular"},
-                {4, bold ? family + u" Bold" : family},
-                {6, u"SogenFixture"},
-            },
-        };
-
-        auto& name = tables["name"];
-        const size_t string_offset = 6 + 12 * names.size();
-
-        name.resize(string_offset);
-        word(name, 2, static_cast<uint16_t>(names.size()));
-        word(name, 4, static_cast<uint16_t>(string_offset));
-
-        for (size_t i = 0; i < names.size(); ++i)
-        {
-            const auto record = 6 + i * 12;
-            word(name, record, 3);
-            word(name, record + 2, 1);
-            word(name, record + 4, 0x409);
-            word(name, record + 6, names[i].first);
-            word(name, record + 8, static_cast<uint16_t>(names[i].second.size() * 2));
-            word(name, record + 10, static_cast<uint16_t>(name.size() - string_offset));
-
-            for (const auto ch : names[i].second)
-            {
-                append_word(name, static_cast<uint16_t>(ch));
-            }
-        }
+        tables.try_emplace(
+            "name",
+            make_names({
+                {.kind = 1, .text = family},
+                {.kind = 2, .text = bold ? u"Bold" : u"Regular"},
+                {.kind = 4, .text = bold ? family + u" Bold" : family},
+                {.kind = 6, .text = u"SogenFixture"},
+            })
+        );
 
         bytes result(12 + 16 * tables.size());
         dword(result, 0, 0x10000);
@@ -304,9 +353,129 @@ namespace sogen::test::font_fixture
         return result;
     }
 
-    inline bytes make_collection(std::vector<bytes> fonts)
+    inline size_t table_offset(const bytes& font, const std::string_view tag)
     {
-        bytes result(12 + fonts.size() * 4);
+        constexpr size_t first_record = 12;
+        constexpr size_t record_size = 16;
+
+        for (auto record = first_record; record + record_size <= font.size(); record += record_size)
+        {
+            const auto* name = reinterpret_cast<const char*>(&font[record]);
+
+            if (std::string_view{name, tag.size()} == tag)
+            {
+                return read_dword(font, record + 8);
+            }
+        }
+
+        throw std::runtime_error("The font has no such table");
+    }
+
+    inline void store_words(
+        bytes& font,
+        const std::string_view table,
+        size_t offset,
+        const std::initializer_list<int> values
+    )
+    {
+        offset += table_offset(font, table);
+
+        for (const auto value : values)
+        {
+            word(font, offset, static_cast<uint16_t>(value));
+            offset += sizeof(uint16_t);
+        }
+    }
+
+    // A font as a test wants it. What it leaves out is the same for all of them.
+    struct font_traits
+    {
+        std::u16string family = u"Sogen Fixture";
+        std::u16string style = u"Regular";
+
+        // By default the family with its style, or the family alone for a regular one.
+        std::u16string full_name{};
+
+        int weight = 400;
+        bool is_bold{};
+        bool is_italic{};
+        bool is_monospaced{};
+
+        // An old font does not name its code pages.
+        std::optional<std::array<uint32_t, 2>> code_pages{};
+
+        // Every one of them looks like an A.
+        std::vector<uint16_t> characters{u'A'};
+        character_encoding encoding = character_encoding::unicode;
+
+        // To be added, or taken instead of those that are made here.
+        std::map<std::string, bytes> tables{};
+    };
+
+    inline bytes make_font(const font_traits& traits)
+    {
+        auto tables = traits.tables;
+
+        if (traits.code_pages)
+        {
+            constexpr size_t windows_table_size = 96;
+            constexpr uint16_t version = 4;
+
+            auto& windows = tables["OS/2"];
+            windows.resize(windows_table_size);
+
+            word(windows, 0, version);
+            dword(windows, 78, traits.code_pages->front());
+            dword(windows, 82, traits.code_pages->back());
+        }
+
+        character_map mapping{};
+
+        for (const auto character : traits.characters)
+        {
+            mapping.emplace_back(character, uint16_t{1});
+        }
+
+        tables.try_emplace("cmap", make_characters(std::move(mapping), traits.encoding));
+
+        const auto is_regular = traits.style == u"Regular";
+        const auto usual_name = is_regular ? traits.family : traits.family + u" " + traits.style;
+
+        tables.try_emplace(
+            "name",
+            make_names({
+                {.kind = 1, .text = traits.family},
+                {.kind = 2, .text = traits.style},
+                {.kind = 4, .text = traits.full_name.empty() ? usual_name : traits.full_name},
+                {.kind = 6, .text = u"SogenFixture"},
+            })
+        );
+
+        auto font = make_font(traits.family, false, false, std::move(tables));
+
+        const auto slant = traits.is_italic ? 0x01 : 0;
+        const auto style = traits.is_bold ? 0x20 : (traits.is_italic ? 0 : 0x40);
+
+        store_words(font, "OS/2", 4, {traits.weight});
+        store_words(font, "OS/2", 62, {style | slant, traits.characters.front(), traits.characters.back()});
+        store_words(font, "post", 12, {0, traits.is_monospaced ? 1 : 0});
+
+        return font;
+    }
+
+    // One that is signed says so behind the places of its fonts.
+    inline bytes make_collection(std::vector<bytes> fonts, const bool is_signed = false)
+    {
+        constexpr uint32_t signature_tag = 0x44534947;
+
+        const auto places_end = 12 + fonts.size() * 4;
+        bytes result(places_end + (is_signed ? 12 : 0));
+
+        if (is_signed)
+        {
+            dword(result, places_end, signature_tag);
+        }
+
         dword(result, 0, 0x74746366);
         dword(result, 4, 0x10000);
         dword(result, 8, static_cast<uint32_t>(fonts.size()));

@@ -2873,15 +2873,31 @@ namespace sogen
             ULONG face_name_len,
             emulator_pointer face_name,
             ULONG charset,
-            emulator_pointer count,
+            emulator_object<uint32_t> size,
             emulator_pointer buffer
         );
 
-        uint32_t handle_NtGdiGetTextCharsetInfo(const syscall_context& c, hdc dc, emulator_pointer sig, uint32_t flags);
+        uint32_t handle_NtGdiGetTextCharsetInfo(
+            const syscall_context& c,
+            hdc dc,
+            emulator_object<gdi_font_signature> signature,
+            uint32_t flags
+        );
+
         uint32_t handle_NtGdiQueryFontAssocInfo(const syscall_context& c, hdc dc);
         uint32_t handle_NtGdiGetPublicFontTableChangeCookie();
 
         int32_t handle_NtGdiAddFontResourceW(
+            const syscall_context& c,
+            emulator_pointer files,
+            uint32_t character_count,
+            uint32_t file_count,
+            uint32_t flags,
+            uint32_t thread_id,
+            emulator_pointer design_vector
+        );
+
+        BOOL handle_NtGdiRemoveFontResourceW(
             const syscall_context& c,
             emulator_pointer files,
             uint32_t character_count,
@@ -3146,6 +3162,7 @@ namespace sogen
             uint32_t size
         );
 
+        uint32_t handle_NtGdiGetFontUnicodeRanges(const syscall_context& c, hdc dc, emulator_pointer glyph_set);
         NTSTATUS handle_NtGdiGetEntry(const syscall_context& c, uint32_t handle_value, emulator_pointer entry_ptr);
         int32_t handle_NtGdiSetIcmMode();
         NTSTATUS handle_NtGdiSetLayout();
@@ -4708,6 +4725,7 @@ namespace sogen
         add_handler(NtGdiQueryFontAssocInfo);
         add_handler(NtGdiGetPublicFontTableChangeCookie);
         add_handler(NtGdiAddFontResourceW);
+        add_handler(NtGdiRemoveFontResourceW);
         add_handler(NtGdiGetTextMetricsW);
         add_handler(NtGdiGetTextFaceW);
         add_handler(NtGdiGetKerningPairs);
@@ -4744,6 +4762,7 @@ namespace sogen
         add_handler(NtGdiGetRealizationInfo);
         add_handler(NtGdiFontIsLinked);
         add_handler(NtGdiGetFontData);
+        add_handler(NtGdiGetFontUnicodeRanges);
         add_handler(NtGdiGetEntry);
         add_handler(NtGdiInit2);
         add_handler(NtGdiMoveToEx);

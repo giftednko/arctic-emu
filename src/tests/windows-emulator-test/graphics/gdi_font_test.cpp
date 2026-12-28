@@ -1,14 +1,10 @@
 #include "../std_include.hpp"
-#include "../gdi_font_test_utils.hpp"
-
-#include <filesystem/file_system.hpp>
-#include <windowing/gdi_font_manager.hpp>
-#include <registry/registry_manager.hpp>
-
-#include <fstream>
+#include "../gdi_font_system_test_utils.hpp"
 
 namespace sogen::test
 {
+    using font_fixture::store_words;
+
     namespace
     {
         // What a font says of its sizes, in its own units.
@@ -67,40 +63,6 @@ namespace sogen::test
             return {width, height};
         }
 
-        size_t table_offset(const font_fixture::bytes& font, const std::string_view tag)
-        {
-            constexpr size_t first_record = 12;
-            constexpr size_t record_size = 16;
-
-            for (auto record = first_record; record + record_size <= font.size(); record += record_size)
-            {
-                const auto* name = reinterpret_cast<const char*>(&font[record]);
-
-                if (std::string_view{name, tag.size()} == tag)
-                {
-                    return font_fixture::read_dword(font, record + 8);
-                }
-            }
-
-            throw std::runtime_error("The font has no such table");
-        }
-
-        void store_words(
-            font_fixture::bytes& font,
-            const std::string_view table,
-            size_t offset,
-            const std::initializer_list<int> values
-        )
-        {
-            offset += table_offset(font, table);
-
-            for (const auto value : values)
-            {
-                font_fixture::word(font, offset, static_cast<uint16_t>(value));
-                offset += sizeof(uint16_t);
-            }
-        }
-
         font_fixture::bytes make_font_with(const std::u16string& family, const font_numbers& numbers)
         {
             auto font = font_fixture::make_font(family);
@@ -117,63 +79,9 @@ namespace sogen::test
             return font;
         }
 
-        class GdiFontTest : public testing::Test
+        class GdiFontTest : public GdiFontSystemTest
         {
           protected:
-            void SetUp() override
-            {
-                static std::atomic_uint64_t counter{};
-
-                const auto path = std::filesystem::temp_directory_path()
-                    / ("sogen-font-test-" + std::to_string(getpid()) + "-" + std::to_string(counter++));
-
-                ASSERT_TRUE(std::filesystem::create_directory(path));
-
-                this->directory = path;
-                this->font_directory = path / "filesys" / "c" / "windows" / "Fonts";
-
-                ASSERT_TRUE(std::filesystem::create_directories(this->font_directory));
-
-                this->files = std::make_unique<file_system>(path / "filesys");
-            }
-
-            void TearDown() override
-            {
-                this->fonts.clear();
-                this->files.reset();
-
-                if (!this->directory.empty())
-                {
-                    std::error_code error{};
-                    std::filesystem::remove_all(this->directory, error);
-                }
-            }
-
-            void store(const std::string_view name, const font_fixture::bytes& bytes)
-            {
-                std::ofstream output(this->font_directory / name, std::ios::binary);
-                output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-
-                ASSERT_TRUE(output.good());
-            }
-
-            static EMU_LOGFONTW request(const std::u16string_view family = u"Sogen Fixture", const LONG height = -16)
-            {
-                EMU_LOGFONTW result{};
-                result.lfHeight = height;
-                result.lfWeight = FW_NORMAL;
-                result.lfCharSet = DEFAULT_CHARSET;
-
-                utils::string::copy(result.lfFaceName, family);
-
-                return result;
-            }
-
-            std::optional<gdi_font_reference> resolve(const EMU_LOGFONTW& font, const char32_t character = 0)
-            {
-                return this->fonts.resolve(*this->files, this->registry, windows_path{"C:\\Windows"}, font, character);
-            }
-
             void expect_sizes(const std::u16string& family, const std::span<const measured_size> sizes)
             {
                 for (const auto& size : sizes)
@@ -197,24 +105,12 @@ namespace sogen::test
                     EXPECT_EQ(metrics.maximum_width, size.maximum_width);
                 }
             }
-
-            std::filesystem::path directory{};
-            std::filesystem::path font_directory{};
-            std::unique_ptr<file_system> files{};
-            registry_manager registry{};
-            gdi_font_manager fonts{};
         };
     }
 
-    TEST_F(GdiFontTest, MemoryFontsOverrideInstalledFacesUntilRemoved)
+    TEST_F(GdiFontTest, AFontFromMemoryIsTakenUntilItIsRemoved)
     {
         this->store("fixture.ttf", font_fixture::make_font(u"Sogen Fixture", false));
-
-        const auto request = GdiFontTest::request();
-        const auto installed = this->resolve(request);
-
-        ASSERT_TRUE(installed);
-        EXPECT_EQ(this->fonts.glyph_index(*installed, U'\x4E2D'), 0u);
 
         uint32_t count{};
 
@@ -225,9 +121,15 @@ namespace sogen::test
         ASSERT_NE(handle, 0u);
         EXPECT_EQ(count, 2u);
 
-        const auto selected = this->resolve(request);
-        ASSERT_TRUE(selected);
-        EXPECT_EQ(this->fonts.glyph_index(*selected, U'\x4E2D'), 2u);
+        // Windows takes a font of the system before one of a program that suits as well.
+        const auto installed = this->resolve(request());
+        ASSERT_TRUE(installed);
+        EXPECT_EQ(this->fonts.glyph_index(*installed, U'\x4E2D'), 0u);
+
+        const auto added = this->resolve(request(u"Second Face"));
+        ASSERT_TRUE(added);
+        EXPECT_EQ(this->fonts.family_name(*added), u"Second Face");
+        EXPECT_EQ(this->fonts.glyph_index(*added, U'\x4E2D'), 2u);
 
         utils::buffer_serializer saved{};
         this->fonts.serialize(saved);
@@ -235,10 +137,10 @@ namespace sogen::test
         utils::buffer_deserializer input{saved};
         this->fonts.deserialize(input);
 
-        EXPECT_EQ(this->resolve(request), selected);
+        EXPECT_EQ(this->resolve(request(u"Second Face")), added);
         EXPECT_TRUE(this->fonts.remove_memory_font(handle));
         EXPECT_FALSE(this->fonts.remove_memory_font(handle));
-        EXPECT_EQ(this->resolve(request), installed);
+        EXPECT_EQ(this->resolve(request(u"Second Face")), installed);
     }
 
     TEST_F(GdiFontTest, ReadsCmapMetricsAndDistinctOwnedBitmaps)
@@ -699,6 +601,85 @@ namespace sogen::test
         EXPECT_EQ(this->fonts.family_name(*fallback), chinese_name);
     }
 
+    TEST_F(GdiFontTest, AFontOfACollectionIsReadFromItsPlaceInTheFile)
+    {
+        const auto collection = font_fixture::make_collection(
+            {font_fixture::make_font(), font_fixture::make_font(u"Second Face")}
+        );
+
+        this->store("both.ttc", collection);
+
+        const auto font = this->resolve(request(u"Second Face"));
+        ASSERT_TRUE(font);
+
+        // The places of the fonts lie behind a header of 12 bytes.
+        const auto place = font_fixture::read_dword(collection, 16);
+
+        constexpr uint32_t from_the_font_on = 0;
+        constexpr uint32_t whole_collection = 0x66637474;
+
+        for (const auto& [table, start] : {std::pair{from_the_font_on, place}, {whole_collection, 0u}})
+        {
+            std::array<std::byte, 8> part{};
+
+            EXPECT_EQ(this->fonts.read_data(*font, table, 0, {}), collection.size() - start);
+            EXPECT_EQ(this->fonts.read_data(*font, table, 4, part), part.size());
+            EXPECT_TRUE(std::ranges::equal(part, std::span{collection}.subspan(start + 4, part.size())));
+        }
+
+        // In 32 bits this one would lead back to the start of the file.
+        EXPECT_FALSE(this->fonts.read_data(*font, from_the_font_on, 0u - place, {}));
+    }
+
+    // Windows says of all fonts of symbols that they have the characters of code page 1252 and 224 of their own.
+    TEST_F(GdiFontTest, AFontOfSymbolsIsAskedByTheCharactersOfItsCodePage)
+    {
+        this->store(
+            "signs.ttf",
+            font_fixture::make_font(
+                font_fixture::font_traits{
+                    .characters = {0xF041, 0xF080, 0xF0E9},
+                    .encoding = font_fixture::character_encoding::symbols,
+                }
+            )
+        );
+
+        const auto font = this->resolve(request());
+        ASSERT_TRUE(font);
+
+        // The euro sign is the character 0x80 of the code page.
+        for (const auto character : {U'A', U'\x20AC', U'\x00E9', U'\xF041', U'\xF080'})
+        {
+            EXPECT_EQ(this->fonts.glyph_index(*font, character), 1u) << static_cast<uint32_t>(character);
+        }
+
+        for (const auto character : {U'B', U'\x0080', U'\x0100', U'\xF042'})
+        {
+            EXPECT_EQ(this->fonts.glyph_index(*font, character), 0u) << static_cast<uint32_t>(character);
+        }
+
+        // For a letter that it has no other font has to stand in.
+        this->store("letters.ttf", font_fixture::make_font(u"Letters"));
+        this->fonts.clear();
+
+        const auto lender = this->resolve(request(), U'A');
+        ASSERT_TRUE(lender);
+        EXPECT_EQ(this->fonts.family_name(*lender), u"Sogen Fixture");
+
+        const auto characters = this->fonts.characters(*lender);
+        size_t count{};
+
+        for (const auto& [first, last] : characters)
+        {
+            count += last - first + 1;
+        }
+
+        EXPECT_EQ(characters.size(), 23u);
+        EXPECT_EQ(count, 480u);
+        EXPECT_EQ(characters.back().first, U'\xF020');
+        EXPECT_EQ(characters.back().last, U'\xF0FF');
+    }
+
     TEST_F(GdiFontTest, UnmatchedFontsAreNotFrozenIntoSnapshots)
     {
         this->store("fixture.ttf", font_fixture::make_font(u"Sogen Fixture", false));
@@ -774,8 +755,10 @@ namespace sogen::test
         EXPECT_THROW(this->fonts.rasterize(*font, 65535), std::invalid_argument);
         EXPECT_THROW(this->resolve(request(u"Sogen Fixture", std::numeric_limits<LONG>::min())), std::invalid_argument);
 
+        constexpr uint32_t too_many_files = 8193;
+
         utils::buffer_serializer corrupt{};
-        corrupt.write(uint32_t{129});
+        corrupt.write(too_many_files);
 
         utils::buffer_deserializer input{corrupt};
         EXPECT_THROW(this->fonts.deserialize(input), std::length_error);

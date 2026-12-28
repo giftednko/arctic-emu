@@ -1,14 +1,11 @@
 #include "../std_include.hpp"
+#include "freetype_handles.hpp"
+#include "gdi_font_choice.hpp"
 #include "gdi_font_manager.hpp"
 #include "gdi_font_tables.hpp"
 #include "../filesystem/file_system.hpp"
-#include "../emulator_utils.hpp"
-#include "../registry/registry_utils.hpp"
 
-#include <ft2build.h>
-#include FT_FREETYPE_H
 #include FT_TRUETYPE_TAGS_H
-#include FT_SFNT_NAMES_H
 #include FT_TRUETYPE_IDS_H
 #include FT_TRUETYPE_TABLES_H
 #include FT_SYNTHESIS_H
@@ -22,96 +19,21 @@ namespace sogen
     namespace
     {
         constexpr size_t maximum_file_bytes = gdi_font_manager::maximum_file_bytes;
-        constexpr size_t maximum_total_bytes = 256u << 20;
-        constexpr size_t maximum_files = 128;
-        constexpr size_t maximum_faces = 64;
+
+        // What a program can add to the fonts of the system.
+        constexpr size_t maximum_added_bytes = 256u << 20;
+        constexpr size_t maximum_added_files = 128;
+
+        constexpr size_t maximum_files = 8192;
+        constexpr FT_Long maximum_faces = 64;
         constexpr uint32_t maximum_pixels = 4096;
         constexpr size_t maximum_bitmap_bytes = 4u << 20;
         constexpr size_t maximum_cache_bytes = 16u << 20;
         constexpr size_t maximum_cache_entries = 2048;
         constexpr size_t maximum_selections = 65536;
-        constexpr size_t maximum_font_probes = 512;
-        constexpr size_t maximum_probe_ranges = 2048;
 
-        constexpr std::u16string_view substitutes_key =
-            uR"(\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes)";
-
-        constexpr std::u16string_view fonts_key =
-            uR"(\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\Fonts)";
-
-        std::u16string normalized(std::u16string name)
-        {
-            for (auto& ch : name)
-            {
-                if (ch >= u'A' && ch <= u'Z')
-                {
-                    ch = static_cast<char16_t>(ch + (u'a' - u'A'));
-                }
-            }
-
-            return name;
-        }
-
-        struct library_deleter
-        {
-            void operator()(FT_Library library) const
-            {
-                FT_Done_FreeType(library);
-            }
-        };
-
-        struct face_deleter
-        {
-            void operator()(FT_Face face) const
-            {
-                FT_Done_Face(face);
-            }
-        };
-
-        using library_pointer = std::unique_ptr<std::remove_pointer_t<FT_Library>, library_deleter>;
-        using face_pointer = std::unique_ptr<std::remove_pointer_t<FT_Face>, face_deleter>;
-
-        void require_ft(const FT_Error error)
-        {
-            if (error != 0)
-            {
-                throw std::runtime_error("FreeType error " + std::to_string(error));
-            }
-        }
-
-        bool is_bold(FT_Face face)
-        {
-            return (face->style_flags & FT_STYLE_FLAG_BOLD) != 0;
-        }
-
-        bool is_italic(FT_Face face)
-        {
-            return (face->style_flags & FT_STYLE_FLAG_ITALIC) != 0;
-        }
-
-        // Below this weight GDI makes the regular face of a family bolder, even if the family has a bold one.
-        bool wants_bold_face(const EMU_LOGFONTW& request)
-        {
-            constexpr LONG least_weight = 612;
-            return request.lfWeight >= least_weight;
-        }
-
-        bool wants_bolder(const EMU_LOGFONTW& request, FT_Face face)
-        {
-            constexpr LONG greatest_difference_left_alone = 150;
-            const auto difference = request.lfWeight - gdi_font_tables::weight_of(face);
-
-            return !is_bold(face) && difference > greatest_difference_left_alone;
-        }
-
-        // How far the style of a face is from what is asked for: 0 is the same.
-        unsigned style_distance(const EMU_LOGFONTW& request, FT_Face face)
-        {
-            const auto weight = wants_bold_face(request) != is_bold(face) ? 2u : 0u;
-            const auto slant = (request.lfItalic != 0) != is_italic(face) ? 1u : 0u;
-
-            return weight + slant;
-        }
+        // The flags that tell apart two files of the same name that a program has added.
+        constexpr uint32_t resource_flags = FR_PRIVATE | FR_NOT_ENUM;
 
         // GDI makes a letter a pixel wider and moves the next one by as much. For every fifty pixels of the size it
         // adds half a pixel to the width and three eighths to the height, but nothing to the distance.
@@ -126,7 +48,7 @@ namespace sogen
 
             if (glyph->outline.n_points != 0)
             {
-                require_ft(FT_Outline_EmboldenXY(&glyph->outline, added_width, added_height));
+                freetype::require(FT_Outline_EmboldenXY(&glyph->outline, added_width, added_height));
 
                 glyph->metrics.width += added_width;
                 glyph->metrics.height += added_height;
@@ -241,12 +163,17 @@ namespace sogen
 
         struct physical_face
         {
-            face_pointer handle{};
+            freetype::face_pointer handle{};
             std::vector<vdmx_record> vdmx{};
             bool has_hdmx{};
-            std::u16string family{};
-            std::set<std::u16string> names{};
-            gdi_font_tables::character_range characters{};
+            gdi_font_description description{};
+        };
+
+        enum class font_origin : uint8_t
+        {
+            system,  // The file belongs to the system, and a program uses it.
+            memory,  // The program has given the bytes.
+            program, // The program has named the file.
         };
 
         struct font_file
@@ -254,70 +181,37 @@ namespace sogen
             windows_path path{};
             std::vector<std::byte> bytes{};
             std::vector<physical_face> faces{};
+            font_origin origin{};
+
+            // For a file that the program has named: how, and how often.
+            uint32_t flags{};
+            uint32_t use_count{};
         };
 
-        struct font_probe_face
+        physical_face open_face(FT_Library library, const std::span<const std::byte> bytes, const FT_Long index)
         {
-            std::set<std::u16string> names{};
-            std::vector<std::pair<FT_ULong, FT_ULong>> ranges{};
-            bool complete{};
+            FT_Face raw{};
 
-            bool may_cover(const char32_t character) const
-            {
-                if (!this->complete || character == 0)
-                {
-                    return true;
-                }
+            freetype::require(FT_New_Memory_Face(
+                library, reinterpret_cast<const FT_Byte*>(bytes.data()), static_cast<FT_Long>(bytes.size()), index, &raw
+            ));
 
-                const auto next = std::ranges::upper_bound(
-                    this->ranges, static_cast<FT_ULong>(character), {}, &std::pair<FT_ULong, FT_ULong>::first
-                );
+            physical_face face{.handle = freetype::face_pointer{raw}};
+            face.description = describe_font(raw);
+            face.vdmx = read_vdmx(raw);
 
-                return next != this->ranges.begin() && std::prev(next)->second >= character;
-            }
-        };
+            FT_ULong hdmx_size{};
+            face.has_hdmx = FT_Load_Sfnt_Table(raw, TTAG_hdmx, 0, nullptr, &hdmx_size) == 0 && hdmx_size >= 8;
 
-        std::vector<font_probe_face> probe_font(font_file& file)
-        {
-            std::vector<font_probe_face> result{};
-            result.reserve(file.faces.size());
-
-            size_t remaining_ranges = maximum_probe_ranges;
-
-            for (auto& face : file.faces)
-            {
-                auto& info = result.emplace_back();
-                info.names = std::move(face.names);
-
-                FT_UInt glyph = 0;
-                auto character = FT_Get_First_Char(face.handle.get(), &glyph);
-
-                while (glyph != 0)
-                {
-                    if (!info.ranges.empty() && character - info.ranges.back().second == 1)
-                    {
-                        info.ranges.back().second = character;
-                    }
-                    else if (remaining_ranges != 0)
-                    {
-                        info.ranges.emplace_back(character, character);
-                        --remaining_ranges;
-                    }
-                    else
-                    {
-                        break;
-                    }
-
-                    character = FT_Get_Next_Char(face.handle.get(), character, &glyph);
-                }
-
-                info.complete = glyph == 0;
-            }
-
-            return result;
+            return face;
         }
 
-        std::unique_ptr<font_file> parse_file(FT_Library library, windows_path path, std::vector<std::byte> bytes)
+        std::unique_ptr<font_file> parse_file(
+            FT_Library library,
+            const font_origin origin,
+            windows_path path,
+            std::vector<std::byte> bytes
+        )
         {
             if (bytes.empty() || bytes.size() > maximum_file_bytes)
             {
@@ -325,95 +219,18 @@ namespace sogen
             }
 
             auto result = std::make_unique<font_file>();
+            result->origin = origin;
             result->path = std::move(path);
             result->bytes = std::move(bytes);
 
-            FT_Face raw = nullptr;
-
-            require_ft(FT_New_Memory_Face(
-                library,
-                reinterpret_cast<const FT_Byte*>(result->bytes.data()),
-                static_cast<FT_Long>(result->bytes.size()),
-                0,
-                &raw
-            ));
-
-            face_pointer first{raw};
-
-            if (!FT_IS_SFNT(raw) || !FT_IS_SCALABLE(raw) || raw->num_faces <= 0
-                || raw->num_faces > static_cast<FT_Long>(maximum_faces))
+            for (FT_Long index = 0, count = 1; index < count; ++index)
             {
-                throw std::invalid_argument("Unsupported font collection");
-            }
+                auto face = open_face(library, result->bytes, index);
+                count = face.handle->num_faces;
 
-            const auto count = static_cast<uint32_t>(raw->num_faces);
-
-            for (uint32_t index = 0; index < count; ++index)
-            {
-                physical_face face{};
-
-                if (index == 0)
+                if (count > maximum_faces)
                 {
-                    face.handle = std::move(first);
-                }
-                else
-                {
-                    raw = nullptr;
-
-                    require_ft(FT_New_Memory_Face(
-                        library,
-                        reinterpret_cast<const FT_Byte*>(result->bytes.data()),
-                        static_cast<FT_Long>(result->bytes.size()),
-                        static_cast<FT_Long>(index),
-                        &raw
-                    ));
-
-                    face.handle.reset(raw);
-                }
-
-                raw = face.handle.get();
-
-                if (!FT_IS_SFNT(raw) || !FT_IS_SCALABLE(raw) || raw->num_glyphs <= 0 || raw->num_glyphs > 65535
-                    || raw->units_per_EM == 0)
-                {
-                    throw std::invalid_argument("Unsupported font face");
-                }
-
-                require_ft(FT_Select_Charmap(raw, FT_ENCODING_UNICODE));
-                face.characters = gdi_font_tables::characters_of(raw);
-                face.vdmx = read_vdmx(raw);
-
-                FT_ULong hdmx_size{};
-                face.has_hdmx = FT_Load_Sfnt_Table(raw, TTAG_hdmx, 0, nullptr, &hdmx_size) == 0 && hdmx_size >= 8;
-
-                const auto names = FT_Get_Sfnt_Name_Count(raw);
-
-                for (FT_UInt i = 0; i < std::min<FT_UInt>(names, 4096); ++i)
-                {
-                    FT_SfntName record{};
-
-                    if (FT_Get_Sfnt_Name(raw, i, &record) == 0
-                        && (record.name_id == 1 || record.name_id == 4 || record.name_id == 16))
-                    {
-                        auto name = gdi_font_tables::text_of(record);
-
-                        if (!name.empty())
-                        {
-                            if (face.family.empty() && (record.name_id == 1 || record.name_id == 16))
-                            {
-                                face.family = name;
-                            }
-
-                            face.names.insert(normalized(std::move(name)));
-                        }
-                    }
-                }
-
-                if (face.family.empty() && raw->family_name != nullptr
-                    && std::char_traits<char>::length(raw->family_name) <= 1024)
-                {
-                    face.family = u8_to_u16(raw->family_name);
-                    face.names.insert(normalized(face.family));
+                    throw std::invalid_argument("Unsupported font collection");
                 }
 
                 result->faces.push_back(std::move(face));
@@ -454,39 +271,6 @@ namespace sogen
             }
 
             return bytes;
-        }
-
-        std::u16string substitute(registry_manager& registry, std::u16string family)
-        {
-            const auto key = registry.get_key(utils::path_key{std::filesystem::path{substitutes_key}});
-
-            if (!key)
-            {
-                return family;
-            }
-
-            std::set<std::u16string> visited{};
-
-            for (size_t i = 0; i < 16 && visited.insert(normalized(family)).second; ++i)
-            {
-                const auto value = registry.get_value(*key, u16_to_u8(family));
-
-                if (!value || value->data.size() > 514)
-                {
-                    return family;
-                }
-
-                const auto next = registry_utils::decode_registry_string(*value);
-
-                if (!next || next->empty() || next->size() > 256)
-                {
-                    return family;
-                }
-
-                family = *next;
-            }
-
-            return family;
         }
 
         // Both give the size of the font in 64ths of a pixel.
@@ -570,8 +354,8 @@ namespace sogen
                 .pixel_height = static_cast<uint32_t>(divide_rounded(em_height, 64)),
                 .width_26_6 = static_cast<uint32_t>(em_width),
                 .height_26_6 = static_cast<uint32_t>(em_height),
-                .embolden = wants_bolder(request, face),
-                .oblique = request.lfItalic != 0 && !is_italic(face),
+                .embolden = makes_bolder(request, physical.description),
+                .oblique = request.lfItalic != 0 && !physical.description.is_italic,
             };
         }
 
@@ -652,6 +436,7 @@ namespace sogen
             int32_t weight{};
             bool italic{};
             uint8_t charset{};
+            uint8_t pitch_and_family{};
             uint32_t character{};
 
             auto operator<=>(const selection_key&) const = default;
@@ -666,6 +451,7 @@ namespace sogen
                 buffer.write(this->weight);
                 buffer.write(this->italic);
                 buffer.write(this->charset);
+                buffer.write(this->pitch_and_family);
                 buffer.write(this->character);
             }
 
@@ -679,6 +465,7 @@ namespace sogen
                 buffer.read(this->weight);
                 buffer.read(this->italic);
                 buffer.read(this->charset);
+                buffer.read(this->pitch_and_family);
                 buffer.read(this->character);
             }
         };
@@ -691,34 +478,209 @@ namespace sogen
             std::list<glyph_key>::iterator position{};
         };
 
-        library_pointer library{};
+        freetype::library_pointer library{};
+
+        // Their numbers grow, so that they are in the order in which they were added.
         std::map<uint32_t, std::unique_ptr<font_file>> files{};
-        std::map<selection_key, gdi_font_reference> selections{};
+
+        // By the root of the system. They are read again after a snapshot has been loaded.
+        std::map<std::u16string, gdi_font_catalog> catalogs{};
+
+        std::map<selection_key, gdi_font_selection> selections{};
         std::set<selection_key> selection_misses{};
-        std::map<std::u16string, std::vector<std::u16string>> directory_names{};
-        std::map<std::u16string, std::vector<font_probe_face>> font_probes{};
         std::list<glyph_key> recent{};
         std::map<glyph_key, cached_glyph> glyphs{};
-        size_t file_bytes{};
         size_t cache_bytes{};
 
         implementation()
         {
             FT_Library raw = nullptr;
-            require_ft(FT_Init_FreeType(&raw));
+            freetype::require(FT_Init_FreeType(&raw));
             this->library.reset(raw);
         }
 
-        uint32_t available_id() const
+        void add(const uint32_t id, std::unique_ptr<font_file> file)
         {
-            uint32_t id = 1;
+            size_t count = 1;
+            auto bytes = file->bytes.size();
 
-            while (this->files.contains(id))
+            for (const auto& other : this->files | std::views::values)
             {
-                ++id;
+                if (other->origin != font_origin::system)
+                {
+                    ++count;
+                    bytes += other->bytes.size();
+                }
             }
 
+            if (file->origin != font_origin::system && (count > maximum_added_files || bytes > maximum_added_bytes))
+            {
+                throw std::length_error("Font resource limit exceeded");
+            }
+
+            this->files.emplace(id, std::move(file));
+        }
+
+        uint32_t add(std::unique_ptr<font_file> file)
+        {
+            const auto id = this->files.empty() ? 1 : this->files.rbegin()->first + 1;
+            this->add(id, std::move(file));
+
             return id;
+        }
+
+        void remove(const uint32_t id)
+        {
+            this->files.erase(id);
+            this->forget_selections();
+
+            this->glyphs.clear();
+            this->recent.clear();
+            this->cache_bytes = 0;
+        }
+
+        void forget_selections()
+        {
+            this->selections.clear();
+            this->selection_misses.clear();
+        }
+
+        // The number of a file, or 0.
+        uint32_t find(const font_origin origin, const windows_path& path, const uint32_t flags = 0) const
+        {
+            const auto file = std::ranges::find_if(this->files, [&](const auto& entry) {
+                return entry.second->origin == origin && entry.second->path == path && entry.second->flags == flags;
+            });
+
+            return file != this->files.end() ? file->first : 0;
+        }
+
+        gdi_font_catalog& catalog(file_system& source, registry_manager& registry, const windows_path& system_root)
+        {
+            const auto key = system_root.u16string();
+            const auto known = this->catalogs.find(key);
+
+            if (known != this->catalogs.end())
+            {
+                return known->second;
+            }
+
+            auto catalog = read_font_catalog(this->library.get(), source, registry, system_root);
+
+            return this->catalogs.emplace(key, std::move(catalog)).first->second;
+        }
+
+        // Every font that the program can use, the public ones before its own.
+        std::vector<gdi_available_font> available_fonts(const gdi_font_catalog& catalog) const
+        {
+            std::vector<gdi_available_font> result{};
+
+            for (const auto& font : catalog.fonts)
+            {
+                result.push_back({.description = &font.description, .path = &font.path, .face = font.face});
+            }
+
+            const auto add = [&](const auto& is_wanted) {
+                for (const auto& [id, file] : this->files)
+                {
+                    for (uint32_t face = 0; is_wanted(*file) && face < file->faces.size(); ++face)
+                    {
+                        result.push_back({
+                            .description = &file->faces[face].description,
+                            .file = id,
+                            .face = face,
+                            .is_listed = file->origin != font_origin::memory && (file->flags & FR_NOT_ENUM) == 0,
+                            .is_private = file->origin == font_origin::memory || (file->flags & FR_PRIVATE) != 0,
+                        });
+                    }
+                }
+            };
+
+            const auto is_private = [](const font_file& file) {
+                return (file.flags & FR_PRIVATE) != 0;
+            };
+
+            // A snapshot can bring along a file of the system that this system lacks.
+            add([&](const font_file& file) {
+                return file.origin != font_origin::memory && !is_private(file) && !catalog.has_file(file.path);
+            });
+
+            add([&](const font_file& file) { return file.origin == font_origin::memory || is_private(file); });
+
+            return result;
+        }
+
+        // The number of the file of a system font, which is read now if no program has used it yet. 0 if it is gone.
+        uint32_t load_system_font(file_system& source, const windows_path& path)
+        {
+            if (const auto id = this->find(font_origin::system, path))
+            {
+                return id;
+            }
+
+            auto bytes = read_font(source, path);
+
+            if (bytes.empty())
+            {
+                return 0;
+            }
+
+            std::unique_ptr<font_file> file{};
+
+            try
+            {
+                file = parse_file(this->library.get(), font_origin::system, path, std::move(bytes));
+            }
+            catch (const std::exception&)
+            {
+                return 0;
+            }
+
+            return this->add(std::move(file));
+        }
+
+        std::optional<gdi_font_selection> select(
+            file_system& source,
+            gdi_font_catalog& catalog,
+            const EMU_LOGFONTW& request,
+            const char32_t character
+        )
+        {
+            while (true)
+            {
+                const auto fonts = this->available_fonts(catalog);
+
+                const auto choice = character != 0 ? choose_font_with(character, fonts, catalog, request)
+                                                   : choose_font(fonts, catalog, request);
+
+                if (!choice)
+                {
+                    return std::nullopt;
+                }
+
+                const auto& font = choice->font;
+                const auto file = font.path ? this->load_system_font(source, *font.path) : font.file;
+                const auto entry = this->files.find(file);
+
+                if (entry != this->files.end() && font.face < entry->second->faces.size())
+                {
+                    return gdi_font_selection{
+                        .font = sized_reference(file, font.face, entry->second->faces[font.face], request),
+                        .face_name = choice->name,
+                        .charset = choice->charset,
+                    };
+                }
+
+                if (!font.path)
+                {
+                    return std::nullopt;
+                }
+
+                // The file has changed since the catalog was made.
+                std::erase_if(catalog.fonts, [lost = *font.path](const gdi_installed_font& installed) {
+                    return installed.path == lost;
+                });
+            }
         }
 
         const physical_face& face(const gdi_font_reference& ref)
@@ -739,7 +701,7 @@ namespace sogen
             size.width = static_cast<FT_Long>(ref.width_26_6);
             size.height = static_cast<FT_Long>(ref.height_26_6);
 
-            require_ft(FT_Request_Size(result.handle.get(), &size));
+            freetype::require(FT_Request_Size(result.handle.get(), &size));
 
             return result;
         }
@@ -757,7 +719,7 @@ namespace sogen
             // FreeType's auto-hinter and subpixel hinting bypass hdmx. Use classic grid fitting
             // for these faces while keeping grayscale rasterization in FT_Render_Glyph.
             const auto hinting = physical.has_hdmx ? FT_LOAD_TARGET_MONO | FT_LOAD_NO_AUTOHINT : FT_LOAD_TARGET_NORMAL;
-            require_ft(FT_Load_Glyph(current, index, FT_LOAD_NO_BITMAP | hinting));
+            freetype::require(FT_Load_Glyph(current, index, FT_LOAD_NO_BITMAP | hinting));
 
             if (current->glyph->format != FT_GLYPH_FORMAT_OUTLINE)
             {
@@ -795,121 +757,6 @@ namespace sogen
 
             return current->glyph;
         }
-
-        static std::optional<gdi_font_reference> choose(
-            const font_file& file,
-            const uint32_t id,
-            const std::u16string& family,
-            const EMU_LOGFONTW& request,
-            const char32_t character,
-            const bool exact
-        )
-        {
-            std::optional<gdi_font_reference> result{};
-            unsigned best = std::numeric_limits<unsigned>::max();
-
-            for (uint32_t i = 0; i < file.faces.size(); ++i)
-            {
-                const auto& face = file.faces[i];
-
-                if ((exact && !face.names.contains(family))
-                    || (character != 0 && FT_Get_Char_Index(face.handle.get(), static_cast<FT_ULong>(character)) == 0))
-                {
-                    continue;
-                }
-
-                const auto score = style_distance(request, face.handle.get());
-
-                if (score < best)
-                {
-                    result = sized_reference(id, i, face, request);
-                    best = score;
-                }
-            }
-
-            return result;
-        }
-
-        std::optional<gdi_font_reference> candidate(
-            file_system& source,
-            const windows_path& path,
-            const std::u16string& family,
-            const EMU_LOGFONTW& request,
-            const char32_t character,
-            const bool exact
-        )
-        {
-            for (const auto& [id, file] : this->files)
-            {
-                if (file->path == path)
-                {
-                    return choose(*file, id, family, request, character, exact);
-                }
-            }
-
-            const auto path_key = path.u16string();
-            const auto probe = this->font_probes.find(path_key);
-
-            if (probe != this->font_probes.end()
-                && std::ranges::none_of(probe->second, [&](const font_probe_face& face) {
-                       return (!exact || face.names.contains(family)) && face.may_cover(character);
-                   }))
-            {
-                return std::nullopt;
-            }
-
-            auto bytes = read_font(source, path);
-
-            if (bytes.empty())
-            {
-                return std::nullopt;
-            }
-
-            std::unique_ptr<font_file> file{};
-
-            try
-            {
-                file = parse_file(this->library.get(), path, std::move(bytes));
-            }
-            catch (const std::runtime_error&)
-            {
-                return std::nullopt;
-            }
-            catch (const std::invalid_argument&)
-            {
-                return std::nullopt;
-            }
-
-            const auto id = this->available_id();
-            const auto selected = choose(*file, id, family, request, character, exact);
-
-            if (!selected)
-            {
-                if (probe == this->font_probes.end() && this->font_probes.size() < maximum_font_probes)
-                {
-                    this->font_probes.emplace(path_key, probe_font(*file));
-                }
-
-                return std::nullopt;
-            }
-
-            if (this->files.size() >= maximum_files || file->bytes.size() > maximum_total_bytes - this->file_bytes)
-            {
-                throw std::length_error("Font resource limit exceeded");
-            }
-
-            if (probe != this->font_probes.end())
-            {
-                this->font_probes.erase(probe);
-            }
-
-            const auto size = file->bytes.size();
-
-            this->files.emplace(id, std::move(file));
-            this->file_bytes += size;
-
-            return selected;
-        }
     };
 
     gdi_font_manager::gdi_font_manager() = default;
@@ -931,21 +778,12 @@ namespace sogen
     {
         auto& state = this->get();
 
-        if (state.files.size() >= maximum_files || bytes.size() > maximum_total_bytes - state.file_bytes)
-        {
-            return 0;
-        }
-
-        auto file = parse_file(state.library.get(), {}, std::move(bytes));
-        const auto id = state.available_id();
-        const auto size = file->bytes.size();
-
+        auto file = parse_file(state.library.get(), font_origin::memory, {}, std::move(bytes));
         count = static_cast<uint32_t>(file->faces.size());
 
-        state.files.emplace(id, std::move(file));
-        state.file_bytes += size;
-        state.selections.clear();
-        state.selection_misses.clear();
+        const auto id = state.add(std::move(file));
+
+        state.forget_selections();
 
         return id;
     }
@@ -955,23 +793,74 @@ namespace sogen
         auto& state = this->get();
         const auto found = state.files.find(handle);
 
-        if (found == state.files.end() || !found->second->path.empty())
+        if (found == state.files.end() || found->second->origin != font_origin::memory)
         {
             return false;
         }
 
-        state.file_bytes -= found->second->bytes.size();
-        state.files.erase(found);
-        state.selections.clear();
-        state.selection_misses.clear();
-        state.glyphs.clear();
-        state.recent.clear();
-        state.cache_bytes = 0;
+        state.remove(handle);
 
         return true;
     }
 
-    std::optional<gdi_font_reference> gdi_font_manager::resolve(
+    uint32_t gdi_font_manager::add_font_file(file_system& files, const windows_path& path, uint32_t flags)
+    {
+        flags &= resource_flags;
+
+        auto& state = this->get();
+
+        if (const auto id = state.find(font_origin::program, path, flags))
+        {
+            auto& file = *state.files.at(id);
+            ++file.use_count;
+
+            return static_cast<uint32_t>(file.faces.size());
+        }
+
+        auto file = parse_file(state.library.get(), font_origin::program, path, read_font(files, path));
+        file->flags = flags;
+        file->use_count = 1;
+
+        const auto count = static_cast<uint32_t>(file->faces.size());
+
+        state.add(std::move(file));
+        state.forget_selections();
+
+        return count;
+    }
+
+    bool gdi_font_manager::remove_font_file(const windows_path& path, const uint32_t flags)
+    {
+        auto& state = this->get();
+        const auto id = state.find(font_origin::program, path, flags & resource_flags);
+
+        if (id == 0)
+        {
+            return false;
+        }
+
+        if (--state.files.at(id)->use_count == 0)
+        {
+            state.remove(id);
+        }
+
+        return true;
+    }
+
+    std::vector<gdi_font_list_entry> gdi_font_manager::list(
+        file_system& files,
+        registry_manager& registry,
+        const windows_path& system_root,
+        const gdi_font_list_request& request
+    )
+    {
+        auto& state = this->get();
+        const auto& catalog = state.catalog(files, registry, system_root);
+
+        return list_fonts(state.available_fonts(catalog), catalog, request);
+    }
+
+    std::optional<gdi_font_selection> gdi_font_manager::select(
         file_system& files,
         registry_manager& registry,
         const windows_path& system_root,
@@ -987,28 +876,23 @@ namespace sogen
             throw std::invalid_argument("Invalid font request");
         }
 
-        auto& state = this->get();
-
-        const auto requested = std::u16string{
-            utils::string::to_string_view(std::span<const char16_t>{request.lfFaceName}),
-        };
-
-        const auto family = normalized(substitute(registry, requested));
-
         const implementation::selection_key key{
             .system_root = system_root.u16string(),
-            .family = family,
+            .family = std::u16string{utils::string::to_string_view(std::span<const char16_t>{request.lfFaceName})},
             .height = request.lfHeight,
             .width = request.lfWidth,
             .weight = request.lfWeight,
             .italic = request.lfItalic != 0,
             .charset = request.lfCharSet,
+            .pitch_and_family = request.lfPitchAndFamily,
             .character = static_cast<uint32_t>(required_character),
         };
 
-        if (const auto selected = state.selections.find(key); selected != state.selections.end())
+        auto& state = this->get();
+
+        if (const auto known = state.selections.find(key); known != state.selections.end())
         {
-            return selected->second;
+            return known->second;
         }
 
         if (state.selection_misses.contains(key))
@@ -1016,194 +900,31 @@ namespace sogen
             return std::nullopt;
         }
 
-        const auto remember = [&](std::optional<gdi_font_reference> ref) {
-            if (ref && state.selections.size() < maximum_selections)
-            {
-                state.selections.emplace(key, *ref);
-            }
+        auto selection = state.select(files, state.catalog(files, registry, system_root), request, required_character);
 
-            return ref;
-        };
-
-        std::optional<gdi_font_reference> closest{};
-        unsigned closest_score = std::numeric_limits<unsigned>::max();
-
-        const auto consider = [&](const gdi_font_reference& ref) {
-            const auto& face = state.files.at(ref.file)->faces.at(ref.face);
-            const auto score = style_distance(request, face.handle.get());
-
-            if (score < closest_score)
-            {
-                closest = ref;
-                closest_score = score;
-            }
-
-            return score == 0;
-        };
-
-        for (const auto& [id, file] : state.files)
+        if (selection && state.selections.size() < maximum_selections)
         {
-            if (!file->path.empty())
-            {
-                continue;
-            }
-
-            if (auto selected = implementation::choose(*file, id, family, request, required_character, true);
-                selected && consider(*selected))
-            {
-                return remember(selected);
-            }
+            state.selections.emplace(key, *selection);
         }
 
-        if (closest)
-        {
-            return remember(closest);
-        }
-
-        for (const auto& [id, file] : state.files)
-        {
-            if (auto selected = implementation::choose(*file, id, family, request, required_character, true);
-                selected && consider(*selected))
-            {
-                return remember(selected);
-            }
-        }
-
-        const auto folder = system_root / "Fonts";
-        std::vector<windows_path> candidates{};
-
-        const auto add = [&](windows_path path) {
-            if (std::ranges::find(candidates, path) == candidates.end())
-            {
-                candidates.push_back(std::move(path));
-            }
-        };
-
-        if (const auto fonts = registry.get_key(utils::path_key{std::filesystem::path{fonts_key}}))
-        {
-            for (size_t i = 0; i < std::min<size_t>(registry.get_value_count(*fonts), 4096); ++i)
-            {
-                const auto value = registry.get_value(*fonts, i);
-
-                if (!value || value->data.size() > 2050 || family.empty()
-                    || normalized(u8_to_u16(value->name)).find(family) == std::u16string::npos)
-                {
-                    continue;
-                }
-
-                auto path = registry_utils::decode_registry_string(*value);
-
-                if (!path || path->empty() || path->size() > 1024)
-                {
-                    continue;
-                }
-
-                const auto lower = normalized(*path);
-
-                for (const auto prefix : {u"%systemroot%"sv, u"%windir%"sv})
-                {
-                    if (lower.starts_with(prefix))
-                    {
-                        *path = system_root.u16string() + path->substr(prefix.size());
-                        break;
-                    }
-                }
-
-                const windows_path candidate{*path};
-                add(candidate.is_absolute() ? candidate : folder / candidate);
-            }
-        }
-
-        auto listing = state.directory_names.find(folder.u16string());
-
-        if (listing == state.directory_names.end())
-        {
-            auto names = files.list_directory_names(folder);
-
-            if (names.size() > 4096)
-            {
-                throw std::length_error("Font directory limit exceeded");
-            }
-
-            std::ranges::sort(names, {}, [](const auto& name) { return normalized(name); });
-            listing = state.directory_names.emplace(folder.u16string(), std::move(names)).first;
-        }
-
-        for (const auto& name : listing->second)
-        {
-            const auto lower = normalized(name);
-
-            if (lower.ends_with(u".ttf") || lower.ends_with(u".ttc") || lower.ends_with(u".otf"))
-            {
-                add(folder / windows_path{name});
-            }
-        }
-
-        if (!family.empty())
-        {
-            for (const auto& path : candidates)
-            {
-                if (auto selected = state.candidate(files, path, family, request, required_character, true);
-                    selected && consider(*selected))
-                {
-                    return remember(selected);
-                }
-            }
-        }
-
-        if (closest)
-        {
-            return remember(closest);
-        }
-
-        const auto* const western_regular = request.lfItalic != 0 ? u"segoeuii.ttf" : u"segoeui.ttf";
-        const auto* const western_bold = request.lfItalic != 0 ? u"segoeuiz.ttf" : u"segoeuib.ttf";
-        const auto* const western = wants_bold_face(request) ? western_bold : western_regular;
-        const auto* const cjk = wants_bold_face(request) ? u"msyhbd.ttc" : u"msyh.ttc";
-
-        const auto preferred = required_character >= 0x2E80 || request.lfCharSet == GB2312_CHARSET
-            ? std::vector<std::u16string>{cjk, u"msyh.ttc", u"simsun.ttc", u"simhei.ttf", western}
-            : std::vector<std::u16string>{western, u"segoeui.ttf", cjk, u"msyh.ttc", u"simsun.ttc", u"simhei.ttf"};
-
-        std::vector<windows_path> fallback{};
-        fallback.reserve(preferred.size() + state.files.size() + candidates.size());
-
-        for (const auto& name : preferred)
-        {
-            fallback.push_back(folder / windows_path{name});
-        }
-
-        for (const auto& [id, file] : state.files)
-        {
-            (void)id;
-
-            if (!file->path.empty())
-            {
-                fallback.push_back(file->path);
-            }
-        }
-
-        fallback.insert(fallback.end(), candidates.begin(), candidates.end());
-
-        std::set<std::u16string> visited{};
-
-        for (const auto& path : fallback)
-        {
-            if (visited.insert(path.u16string()).second)
-            {
-                if (auto selected = state.candidate(files, path, family, request, required_character, false))
-                {
-                    return remember(selected);
-                }
-            }
-        }
-
-        if (state.selection_misses.size() < maximum_selections)
+        if (!selection && state.selection_misses.size() < maximum_selections)
         {
             state.selection_misses.insert(key);
         }
 
-        return std::nullopt;
+        return selection;
+    }
+
+    std::optional<gdi_font_reference> gdi_font_manager::resolve(
+        file_system& files,
+        registry_manager& registry,
+        const windows_path& system_root,
+        const EMU_LOGFONTW& request,
+        const char32_t required_character
+    )
+    {
+        const auto selection = this->select(files, registry, system_root, request, required_character);
+        return selection ? std::optional{selection->font} : std::nullopt;
     }
 
     uint32_t gdi_font_manager::glyph_index(const gdi_font_reference& font, const char32_t character)
@@ -1213,7 +934,7 @@ namespace sogen
             return 0;
         }
 
-        return FT_Get_Char_Index(this->get().face(font).handle.get(), static_cast<FT_ULong>(character));
+        return gdi_font_tables::glyph_of(this->get().face(font).handle.get(), character);
     }
 
     gdi_font_metrics gdi_font_manager::metrics(const gdi_font_reference& font)
@@ -1237,18 +958,22 @@ namespace sogen
 
         const auto added_width = font.embolden ? 1 : 0;
 
+        const auto& description = physical.description;
+        const auto& listed = description.listed_metrics.ntmTm;
+
         return {
             .ascent = ascent,
             .descent = descent,
             .height = ascent + descent + scale_y(line.external_leading),
             .average_width = scale_x(gdi_font_tables::average_width(face)) + added_width,
             .maximum_width = scale_x(face->bbox.xMax - face->bbox.xMin) + added_width,
-            .weight = font.embolden ? FW_BOLD : gdi_font_tables::weight_of(face),
-            .italic = font.oblique || is_italic(face),
-            .pitch_and_family = gdi_font_tables::pitch_and_family(face),
-            .first_character = physical.characters.first,
-            .last_character = physical.characters.last,
-            .break_character = gdi_font_tables::break_character(face),
+            .weight = font.embolden ? FW_BOLD : description.weight,
+            .italic = font.oblique || description.is_italic,
+            .pitch_and_family = listed.tmPitchAndFamily,
+            .first_character = listed.tmFirstChar,
+            .last_character = listed.tmLastChar,
+            .default_character = listed.tmDefaultChar,
+            .break_character = listed.tmBreakChar,
         };
     }
 
@@ -1287,7 +1012,7 @@ namespace sogen
             throw std::length_error("Glyph bitmap limit exceeded");
         }
 
-        require_ft(FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL));
+        freetype::require(FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL));
 
         const auto& bitmap = slot->bitmap;
         const auto size = static_cast<uint64_t>(bitmap.width) * bitmap.rows;
@@ -1398,7 +1123,38 @@ namespace sogen
 
     std::u16string gdi_font_manager::family_name(const gdi_font_reference& font)
     {
-        return this->get().face(font).family;
+        return this->get().face(font).description.family;
+    }
+
+    gdi_font_signature gdi_font_manager::signature(const gdi_font_reference& font)
+    {
+        const auto& listed = this->get().face(font).description.listed_metrics;
+
+        gdi_font_signature result{};
+        std::ranges::copy(listed.fsUsb, result.unicode_subsets.begin());
+        std::ranges::copy(listed.fsCsb, result.code_pages.begin());
+
+        return result;
+    }
+
+    std::vector<uint8_t> gdi_font_manager::charsets(const gdi_font_reference& font)
+    {
+        return this->get().face(font).description.charsets;
+    }
+
+    std::vector<gdi_character_range> gdi_font_manager::characters(const gdi_font_reference& font)
+    {
+        return this->get().face(font).description.listed_characters;
+    }
+
+    std::optional<uint32_t> gdi_font_manager::read_data(
+        const gdi_font_reference& font,
+        const uint32_t table,
+        const uint32_t offset,
+        const std::span<std::byte> buffer
+    )
+    {
+        return gdi_font_tables::read_data(this->get().face(font).handle.get(), table, offset, buffer);
     }
 
     void gdi_font_manager::clear()
@@ -1419,16 +1175,22 @@ namespace sogen
         for (const auto& [id, file] : this->impl_->files)
         {
             buffer.write(id);
+            buffer.write(file->origin);
+            buffer.write(file->flags);
+            buffer.write(file->use_count);
+
             write_text(buffer, file->path.u16string());
             buffer.write_vector(file->bytes);
         }
 
         buffer.write(static_cast<uint32_t>(this->impl_->selections.size()));
 
-        for (const auto& [key, ref] : this->impl_->selections)
+        for (const auto& [key, selection] : this->impl_->selections)
         {
             key.serialize(buffer);
-            write_reference(buffer, ref);
+            write_reference(buffer, selection.font);
+            write_text(buffer, selection.face_name);
+            buffer.write(selection.charset);
         }
     }
 
@@ -1446,12 +1208,15 @@ namespace sogen
         {
             auto& state = restored.get();
             const auto id = buffer.read<uint32_t>();
+            const auto origin = buffer.read<font_origin>();
+            const auto flags = buffer.read<uint32_t>();
+            const auto use_count = buffer.read<uint32_t>();
             const windows_path path{read_text(buffer)};
             const auto length = buffer.read<uint64_t>();
 
-            if ((!path.empty() && !path.is_absolute()) || id == 0 || id > maximum_files || state.files.contains(id)
-                || length == 0 || length > maximum_file_bytes || length > maximum_total_bytes - state.file_bytes
-                || length > buffer.get_remaining_size())
+            if (origin > font_origin::program || path.is_absolute() == (origin == font_origin::memory)
+                || (use_count == 0) == (origin == font_origin::program) || id == 0 || state.files.contains(id)
+                || length == 0 || length > maximum_file_bytes || length > buffer.get_remaining_size())
             {
                 throw std::invalid_argument("Invalid saved font resource");
             }
@@ -1459,9 +1224,11 @@ namespace sogen
             std::vector<std::byte> bytes(static_cast<size_t>(length));
             buffer.read(bytes.data(), bytes.size());
 
-            auto file = parse_file(state.library.get(), path, std::move(bytes));
-            state.file_bytes += file->bytes.size();
-            state.files.emplace(id, std::move(file));
+            auto file = parse_file(state.library.get(), origin, path, std::move(bytes));
+            file->flags = flags;
+            file->use_count = use_count;
+
+            state.add(id, std::move(file));
         }
 
         const auto selections = buffer.read<uint32_t>();
@@ -1487,6 +1254,8 @@ namespace sogen
             }
 
             const auto ref = read_reference(buffer);
+            auto face_name = read_text(buffer);
+            const auto charset = buffer.read<uint8_t>();
             auto& state = restored.get();
             const auto& face = state.face(ref);
             EMU_LOGFONTW request{};
@@ -1497,12 +1266,14 @@ namespace sogen
             request.lfItalic = key.italic ? 1 : 0;
 
             if (sized_reference(ref.file, ref.face, face, request) != ref
-                || (character != 0 && FT_Get_Char_Index(face.handle.get(), character) == 0))
+                || (character != 0 && gdi_font_tables::glyph_of(face.handle.get(), character) == 0))
             {
                 throw std::invalid_argument("Inconsistent saved font selection");
             }
 
-            if (!state.selections.emplace(std::move(key), ref).second)
+            gdi_font_selection selection{.font = ref, .face_name = std::move(face_name), .charset = charset};
+
+            if (!state.selections.emplace(std::move(key), std::move(selection)).second)
             {
                 throw std::invalid_argument("Duplicate saved font selection");
             }

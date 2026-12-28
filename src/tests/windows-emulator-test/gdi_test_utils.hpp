@@ -95,10 +95,8 @@ namespace sogen::test
             };
         }
 
+        std::filesystem::path directory{};
         std::unique_ptr<windows_emulator> emu{};
         hdc dc{};
-
-      private:
-        std::filesystem::path directory{};
     };
 }

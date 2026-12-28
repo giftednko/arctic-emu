@@ -3544,6 +3544,115 @@ namespace
         }
     }
 
+    int CALLBACK collect_font(const LOGFONTW* font, const TEXTMETRICW*, const DWORD type, const LPARAM fonts)
+    {
+        if ((type & TRUETYPE_FONTTYPE) != 0)
+        {
+            reinterpret_cast<std::vector<LOGFONTW>*>(fonts)->push_back(*font);
+        }
+
+        return 1;
+    }
+
+    std::vector<LOGFONTW> list_fonts(const HDC dc, const wchar_t* family)
+    {
+        LOGFONTW wanted{};
+        wanted.lfCharSet = DEFAULT_CHARSET;
+        wcscpy_s(wanted.lfFaceName, family);
+
+        std::vector<LOGFONTW> fonts{};
+        EnumFontFamiliesExW(dc, &wanted, collect_font, reinterpret_cast<LPARAM>(&fonts), 0);
+
+        return fonts;
+    }
+
+    bool is_font_available(const HDC dc, const LOGFONTW& listed)
+    {
+        const auto font = CreateFontIndirectW(&listed);
+        const auto previous = SelectObject(dc, font);
+
+        wchar_t name[LF_FULLFACESIZE]{};
+        GetTextFaceW(dc, LF_FULLFACESIZE, name);
+
+        TEXTMETRICW metrics{};
+        GetTextMetricsW(dc, &metrics);
+
+        SelectObject(dc, previous);
+        DeleteObject(font);
+
+        // The list has room for this much of a name.
+        const auto listed_name = std::wstring_view{name}.substr(0, LF_FACESIZE - 1);
+
+        return listed_name == listed.lfFaceName && metrics.tmCharSet == listed.lfCharSet
+            && metrics.tmWeight == listed.lfWeight && (metrics.tmItalic != 0) == (listed.lfItalic != 0);
+    }
+
+    bool test_font_list()
+    {
+        const auto dc = CreateCompatibleDC(nullptr);
+        const auto delete_dc = sogen::utils::finally([&] { DeleteDC(dc); });
+
+        const auto fonts = list_fonts(dc, L"");
+
+        if (fonts.empty())
+        {
+            puts("No font is listed");
+            return false;
+        }
+
+        for (const auto& font : fonts)
+        {
+            if (!is_font_available(dc, font))
+            {
+                printf("Another font is taken for %ls with character set %u\n", font.lfFaceName, font.lfCharSet);
+                return false;
+            }
+        }
+
+        const auto is_installed = GetFileAttributesW(L"C:\\Windows\\Fonts\\consola.ttf") != INVALID_FILE_ATTRIBUTES;
+        const auto is_listed = !list_fonts(dc, L"Consolas").empty();
+
+        if (is_installed != is_listed)
+        {
+            puts("The list does not have the fonts of the system");
+            return false;
+        }
+
+        return true;
+    }
+
+    bool test_added_font()
+    {
+        const auto* font = L"C:\\Windows\\Fonts\\segoeui.ttf";
+        const auto* other_file = L"C:\\Windows\\System32\\ntdll.dll";
+
+        if (AddFontResourceExW(font, FR_PRIVATE, nullptr) != 1)
+        {
+            puts("The font was not added");
+            return false;
+        }
+
+        if (!RemoveFontResourceExW(font, FR_PRIVATE, nullptr))
+        {
+            puts("The font was not removed");
+            return false;
+        }
+
+        if (RemoveFontResourceExW(font, FR_PRIVATE, nullptr))
+        {
+            puts("The font was removed twice");
+            return false;
+        }
+
+        if (AddFontResourceExW(other_file, FR_PRIVATE, nullptr) != 0)
+        {
+            puts("A file that is no font was added");
+            return false;
+        }
+
+        return true;
+    }
+
     bool test_dialog_table()
     {
         alignas(DWORD) static const std::array<uint8_t, 28> template_bytes = {
@@ -3970,6 +4079,8 @@ int main(const int argc, const char* argv[])
     RUN_TEST(test_actctx, "Activation Context")
     RUN_TEST(test_mmio, "MMIO")
     RUN_TEST(test_gdi, "GDI")
+    RUN_TEST(test_font_list, "Font List")
+    RUN_TEST(test_added_font, "Added Font")
     RUN_TEST(test_dialog_table, "Dialog Table")
     RUN_TEST(test_bcrypt_hash, "BCrypt Hash")
     RUN_TEST(test_bcrypt_random, "BCrypt Random")

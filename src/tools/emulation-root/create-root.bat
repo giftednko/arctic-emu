@@ -368,10 +368,26 @@ CALL :collect_file %SYSDIR%, ntoskrnl.exe, %EMU_SYSDIR%
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0fetch-kernel-symbols.ps1" "%EMU_ROOT%"
 
 CALL :collect_file "%WINDIR%\Cursors", aero_arrow.cur, %EMU_CURSORDIR%
-CALL :collect_file "%WINDIR%\Fonts", marlett.ttf, %EMU_FONTDIR%
 
-REM DirectWrite cannot reach the font cache service in the emulator and reads these files instead.
-FOR %%F IN ("%WINDIR%\Fonts\segoeui*.ttf" "%WINDIR%\Fonts\consola*.ttf" "%WINDIR%\Fonts\cour*.ttf" "%WINDIR%\Fonts\msyh*.ttc" "%WINDIR%\Fonts\simsun.ttc" "%WINDIR%\Fonts\simhei.ttf") DO CALL :collect_file "%WINDIR%\Fonts", %%~nxF, %EMU_FONTDIR%
+REM The fonts that most programs ask for, and those that GDI falls back on for every script. DirectWrite reads the files
+REM too, because it cannot reach the font cache service in the emulator.
+CALL :collect_file "%WINDIR%\Fonts", marlett.ttf, %EMU_FONTDIR%
+CALL :collect_fonts segoeui*.ttf
+CALL :collect_fonts arial*.ttf
+CALL :collect_fonts times*.ttf
+CALL :collect_fonts cour*.ttf
+CALL :collect_fonts consola*.ttf
+CALL :collect_fonts tahoma*.ttf
+CALL :collect_fonts verdana*.ttf
+CALL :collect_fonts calibri*.ttf
+CALL :collect_fonts micross.ttf
+CALL :collect_fonts symbol.ttf
+CALL :collect_fonts wingding.ttf
+CALL :collect_fonts msgothic.ttc
+CALL :collect_fonts msyh*.ttc
+CALL :collect_fonts simsun.ttc
+CALL :collect_fonts simhei.ttf
+CALL :collect_fonts leel*.ttf
 
 CALL :collect_winsxs_directories %SXS_NATIVE%_microsoft.windows.common-controls_*
 CALL :collect_winsxs_directories x86_microsoft.windows.common-controls_*
@@ -444,6 +460,10 @@ EXIT /B
 :collect_matching
 FOR %%F IN ("%WINDIR%\System32\%~1") DO CALL :collect_file %SYSDIR%, %%~nxF, %EMU_SYSDIR%
 FOR %%F IN ("%WINDIR%\SysWOW64\%~1") DO CALL :collect_file %SYSDIR_WOW64%, %%~nxF, %EMU_SYSDIR_WOW64%
+EXIT /B
+
+:collect_fonts
+FOR %%F IN ("%WINDIR%\Fonts\%~1") DO CALL :collect_file "%WINDIR%\Fonts", %%~nxF, %EMU_FONTDIR%
 EXIT /B
 
 :collect_winsxs_directories

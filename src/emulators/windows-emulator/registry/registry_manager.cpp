@@ -1640,6 +1640,24 @@ namespace sogen
 
     void registry_manager::for_each_value(const registry_key& key, const value_visitor& visit)
     {
+        // Here the order is the recorded one.
+        if (this->profile_)
+        {
+            const auto count = this->get_value_count(key);
+
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto value = this->get_value(key, i);
+
+                if (value && !visit(*value))
+                {
+                    return;
+                }
+            }
+
+            return;
+        }
+
         const auto overlay_entry = this->overlay_values_.find(registry_manager::get_full_key_path(key));
         const auto* bucket = overlay_entry == this->overlay_values_.end() ? nullptr : &overlay_entry->second;
 

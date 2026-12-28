@@ -34,6 +34,14 @@ namespace sogen
                 const EMU_LOGFONTW& logfont,
                 char32_t required_character = 0
             ) const;
+
+            // The same with what GDI says of the font.
+            std::optional<gdi_font_selection> describe(
+                const EMU_LOGFONTW& logfont,
+                char32_t required_character = 0
+            ) const;
+
+            std::vector<gdi_font_list_entry> list(const gdi_font_list_request& request) const;
         };
 
         struct cell

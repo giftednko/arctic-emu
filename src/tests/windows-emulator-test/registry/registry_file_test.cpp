@@ -2030,6 +2030,44 @@ namespace sogen::test
         EXPECT_THROW(registry_manager{truncated}, std::invalid_argument);
     }
 
+    TEST(RegistryProfileTest, ValuesAreWalkedThroughInTheOrderInWhichTheyWereRecorded)
+    {
+        const std::vector<std::string> order{"Zebra", "Apple", "Mango"};
+
+        registry_profile_key recorded{
+            .path = R"(\Registry\Machine\Software)",
+            .complete_values = true,
+            .value_order = order,
+        };
+
+        for (const auto& name : order)
+        {
+            recorded.values.push_back({.name = name, .type = REG_SZ});
+        }
+
+        registry_profile profile{.user_sid = "S-1-1-0"};
+        profile.keys.push_back(recorded);
+
+        registry_manager registry(profile);
+        const auto key = registry.get_key(utils::path_key{recorded.path});
+
+        ASSERT_TRUE(key);
+
+        const auto walk_through = [&](const size_t maximum_count) {
+            std::vector<std::string> names{};
+
+            registry.for_each_value(*key, [&](const registry_value& value) {
+                names.emplace_back(value.name);
+                return names.size() < maximum_count;
+            });
+
+            return names;
+        };
+
+        EXPECT_EQ(walk_through(order.size() + 1), order);
+        EXPECT_EQ(walk_through(2), (std::vector<std::string>{"Zebra", "Apple"}));
+    }
+
     TEST_F(RegistrySyscallTest, FullInformationReportsTheHiveKeyClassC1)
     {
         handle profile{};
