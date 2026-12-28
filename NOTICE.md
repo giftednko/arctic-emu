@@ -21,6 +21,7 @@ released under the same license; see [LICENSE](LICENSE).
 - 21 December 2026: Sogen 7a481e4e2 merged in, by giftednko.
 - 27 December 2026: Sogen a858f5b83 merged in, by giftednko.
 - 27 December 2026: Sogen 25649d800 merged in, by giftednko.
+- 28 December 2026: a new x87 unit in the engine, compared with a real processor, by giftednko.
 
 This repository begins with the state of 15 December 2026; its Git history records the changes from then on. To list
 the files that differ from the Sogen version merged last, 25649d800:

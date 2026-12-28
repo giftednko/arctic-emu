@@ -3444,23 +3444,23 @@ namespace sogen
         );
 
         // A segment register has a hidden part that only a load from the table fills, and a hypervisor hands it on to
-        // its guest: mov ax, data; mov ss, ax and the others; push code; lea rax, [behind]; push rax; retfq.
-        constexpr std::array<uint8_t, 27> loads_segments{
-            0x66, 0xB8,          data_selector, 0x00, 0x8E, 0xD0, 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xE0, 0x8E, 0xE8,
-            0x6A, code_selector, 0x48,          0x8D, 0x05, 0x03, 0x00, 0x00, 0x00, 0x50, 0x48, 0xCB, 0xCC,
+        // its guest. After a reset the registers of the x87 unit are not empty, and no exception of it has a mask (UEFI
+        // 2.10, 2.3.4): fninit; mov ax, data; mov ss, ax and the others; push code; lea rax, [behind]; push rax; retfq.
+        constexpr std::array<uint8_t, 29> first_steps{
+            0xDB, 0xE3, 0x66,          0xB8, data_selector, 0x00, 0x8E, 0xD0, 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xE0, 0x8E,
+            0xE8, 0x6A, code_selector, 0x48, 0x8D,          0x05, 0x03, 0x00, 0x00, 0x00, 0x50, 0x48, 0xCB, 0xCC,
         };
 
-        constexpr size_t instructions = 10;
+        constexpr size_t instructions = 11;
         constexpr uint64_t code_offset = 0x100;
 
         this->emu.reg<uint16_t>(x86_register::cs, code_selector);
-        this->emu.write_memory(gdt + code_offset, loads_segments.data(), loads_segments.size());
+        this->emu.write_memory(gdt + code_offset, first_steps.data(), first_steps.size());
         this->emu.reg(x86_register::rsp, gdt + uefi::page_size);
         this->emu.reg(x86_register::rip, gdt + code_offset);
         this->emu.start(instructions);
         this->emu.reg(x86_register::rax, uint64_t{0});
 
-        this->emu.reg<uint16_t>(x86_register::fpcw, uefi::initial_float_control);
         this->emu.reg<uint32_t>(x86_register::mxcsr, uefi::initial_vector_control);
 
         this->build_tables();

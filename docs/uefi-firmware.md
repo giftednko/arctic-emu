@@ -842,18 +842,26 @@ that one has, and leaves the registers and the memory as they were:
   The flags of the result - overflow, underflow, inexact - come with the calculation. An exception that is not masked
   leaves its flag and no result, and is the exception 19, or an invalid opcode as long as the system has not said that
   it handles these (CR4.OSXMMEXCPT).
+- **The x87 unit.** A result is calculated exactly and rounded once, to the precision and in the direction that the
+  control word asks for, and C1 tells whether it went up. An exception that is not masked keeps the operands, or for
+  an overflow and an underflow gives a result whose exponent is moved by 24576, and keeps the result out of memory. It
+  stays in the status word, and is the exception 16 at the next instruction that waits, one of MMX included. An empty
+  register and a stack without room are invalid operations. The environment names the last instruction, its operand and
+  its opcode: on Intel's processor without selectors, and with the opcode only of one that left such an exception, and
+  on AMD's with both, but in `FXSAVE` and `XSAVE` only while an exception waits.
 - **The way to a handler.** The error code of a fault at a gate or at a segment says in its lowest bit whether the
   program asked for the handler itself, by `INT n`, `INT3` or `INTO`, or something else did.
 
 What ring 3 can see of this was compared with a real processor, one of AMD's Zen 5: the results and the flags of the
-SSE and MMX instructions for operands with something special about them, and loads and stores of every size at every
-alignment and at the end of a page. What a kernel alone sees, and what Intel's processors do in their own way, is as
-the manuals have it.
+SSE and MMX instructions for operands with something special about them, loads and stores of every size at every
+alignment and at the end of a page, and the x87 unit with every encoding it has and in two million calculations. What
+a kernel alone sees, and what Intel's processors do in their own way, is as the manuals have it.
 
 Some things are other than there. `FXSAVE`, `XSAVE`, `FNSAVE` and `FNSTENV` name the first byte of a second page that
 forbids them, where the real processor names a later one. `SGDT`, `SIDT`, `PUSHA` and `ENTER` can have written a part
-in front of such a page. No segment limits are checked outside of the descriptor tables. And the calculations of the
-x87 unit have not been compared.
+in front of such a page. No segment limits are checked outside of the descriptor tables. And the functions of the x87
+unit - the sine, the tangent, the logarithm and the others - give the nearest number, where the real processor is one
+unit in the last place away from it in one to ten cases of a hundred.
 
 ## Hypervisors
 

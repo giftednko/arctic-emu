@@ -1980,9 +1980,7 @@ namespace sogen::uefi
     constexpr uint64_t tpl_notify = 16;
     constexpr uint64_t tpl_high_level = 31;
 
-    // The control word of the x87 and of the vector unit an image starts with (UEFI 2.10, 2.3.4): every exception
-    // masked.
-    constexpr uint16_t initial_float_control = 0x037F;
+    // The control word of the vector unit an image starts with (UEFI 2.10, 2.3.4): every exception masked.
     constexpr uint32_t initial_vector_control = 0x1F80;
 
     // OpenProtocol

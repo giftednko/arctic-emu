@@ -124,7 +124,8 @@ In the processor and the system calls:
   read-only buffer where Windows fails with an access violation, and a call that fails after Windows has probed its
   output buffer has not touched the buffer here. Pointers into the kernel half and into unmapped memory are refused.
 - A synchronous I/O request that fails still writes the I/O status block and signals the event.
-- The calculations of the x87 unit were never held against a real processor, as those of SSE were: see "When an
+- `FSIN`, `FPTAN`, `FYL2X` and the other functions of the x87 unit always give the nearest number. A real processor
+  is one unit in the last place away from it now and then, and which model it is decides where: see "When an
   instruction faults" in [uefi-firmware.md](uefi-firmware.md).
 - Only Unicorn has the privilege levels, the processor and the machine. The other backends keep their own model.
 
