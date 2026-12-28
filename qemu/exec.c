@@ -1339,7 +1339,9 @@ ram_addr_t qemu_ram_addr_from_host(struct uc_struct *uc, void *ptr)
 void cpu_check_watchpoint(CPUState *cpu, vaddr addr, vaddr len,
                           MemTxAttrs attrs, int flags, uintptr_t ra)
 {
-#if ENABLE_CPU_WATCHPOINTS
+#if defined(TARGET_I386)
+    x86_check_data_breakpoints(cpu->env_ptr, addr, len, flags, ra);
+#elif ENABLE_CPU_WATCHPOINTS
     CPUWatchpoint *wp;
     bool hit = false;
 

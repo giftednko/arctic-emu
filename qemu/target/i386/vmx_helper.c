@@ -377,6 +377,7 @@ static void vmx_leave_guest(CPUX86State *env)
     env->vmx.monitor_step = false;
     env->vmx.monitor_pending = false;
     env->vmx.pending_debug = 0;
+    x86_forget_breakpoints(env);
     env->vmx.nmi_unblocked = false;
     env->vmx.injected = 0;
     env->vmx.tsc_offset = 0;
@@ -541,7 +542,7 @@ static uint32_t vmx_saved_flags(CPUX86State *env, uint32_t reason)
     return of_access && !vmx_delivering(env) ? flags | RF_MASK : flags;
 }
 
-static bool vmx_behind_mov_ss(CPUX86State *env)
+bool x86_behind_mov_ss(const CPUX86State *env)
 {
     return (env->hflags & HF_INHIBIT_IRQ_MASK) && env->vmx.mov_ss;
 }
@@ -551,6 +552,15 @@ static uint32_t vmx_interruptibility(CPUX86State *env)
     uint32_t shadow = (env->hflags & HF_INHIBIT_IRQ_MASK) ? (env->vmx.mov_ss ? BLOCKING_BY_MOV_SS : BLOCKING_BY_STI) : 0;
 
     return shadow | (vmx_nmi_blocked(env) ? BLOCKING_BY_NMI : 0);
+}
+
+/* The breakpoints on data that the instruction before has met, as a debug
+   exception that waits says them. */
+static uint32_t vmx_trapping_breakpoints(CPUX86State *env)
+{
+    const uint32_t met = env->trapping_breakpoints;
+
+    return met ? met | PENDING_ENABLED : 0;
 }
 
 /* The debug exceptions that still wait go with the exits that come before
@@ -566,7 +576,8 @@ static uint32_t vmx_saved_pending_debug(CPUX86State *env, uint32_t reason)
     case REASON_APIC_WRITE:
         return env->vmx.pending_debug;
     default:
-        return vmx_behind_mov_ss(env) ? env->vmx.pending_debug : 0;
+        return x86_behind_mov_ss(env) ?
+               env->vmx.pending_debug | vmx_trapping_breakpoints(env) : 0;
     }
 }
 
@@ -1305,7 +1316,7 @@ static VMXEvent vmx_next_event(CPUX86State *env, int request)
     if (env->vmx.monitor_pending && !shut_down) {
         return EVENT_MONITOR_TRAP;
     }
-    if ((env->vmx.pending_debug & PENDING_VALID) && !shut_down && !vmx_behind_mov_ss(env)) {
+    if ((env->vmx.pending_debug & PENDING_VALID) && !shut_down && !x86_behind_mov_ss(env)) {
         return EVENT_DEBUG_EXCEPTION;
     }
     if (vmx_timer_expired(env)) {
@@ -1314,7 +1325,7 @@ static VMXEvent vmx_next_event(CPUX86State *env, int request)
     if (vmx_window_open(env, true)) {
         return EVENT_NMI_WINDOW;
     }
-    if ((request & CPU_INTERRUPT_NMI) && !(env->hflags2 & HF2_NMI_MASK) && !vmx_behind_mov_ss(env)) {
+    if ((request & CPU_INTERRUPT_NMI) && !(env->hflags2 & HF2_NMI_MASK) && !x86_behind_mov_ss(env)) {
         return EVENT_NMI;
     }
     if (!shut_down) {
@@ -2829,7 +2840,7 @@ void helper_vmentry(CPUX86State *env, int resume, int next_eip_addend)
     controls.proc2 = (controls.proc & PROC_SECONDARY) ? (uint32_t)vmcs_get(env, F_PROC_CONTROLS2) : 0;
     controls.exit = (uint32_t)vmcs_get(env, F_EXIT_CONTROLS);
     controls.entry = (uint32_t)vmcs_get(env, F_ENTRY_CONTROLS);
-    if (!vmx_entry_checks(env, &controls, resume, vmx_behind_mov_ss(env))) {
+    if (!vmx_entry_checks(env, &controls, resume, x86_behind_mov_ss(env))) {
         vmx_entry_refused(env);
         return;
     }

@@ -592,6 +592,7 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
     cpu_neg(cpu)->icount_decr.u16.high = 0;
 #if defined(TARGET_I386)
     cpu->uc->x86_interrupt_wake = false;
+    x86_end_insn(cpu->env_ptr);
 #endif
 
     if (unlikely(cpu->interrupt_request)) {
@@ -601,6 +602,12 @@ static inline bool cpu_handle_interrupt(CPUState *cpu,
             /* Mask out external interrupts for this step. */
             interrupt_request &= ~CPU_INTERRUPT_SSTEP_MASK;
         }
+#if defined(TARGET_I386)
+        if ((interrupt_request & CPU_INTERRUPT_DEBUG) &&
+            !x86_breakpoints_trap(cpu->env_ptr)) {
+            interrupt_request &= ~CPU_INTERRUPT_DEBUG;
+        }
+#endif
         if (interrupt_request & CPU_INTERRUPT_DEBUG) {
             cpu->interrupt_request &= ~CPU_INTERRUPT_DEBUG;
             cpu->exception_index = EXCP_DEBUG;
@@ -784,6 +791,8 @@ int cpu_exec(struct uc_struct *uc, CPUState *cpu)
 #if defined(TARGET_I386)
         cpu_neg(cpu)->insns_left += cpu_neg(cpu)->insns_unrun;
         cpu_neg(cpu)->insns_unrun = 0;
+        /* The instruction was left before it was over. */
+        X86_CPU(cpu)->env.met_breakpoints = 0;
 #endif
     }
 

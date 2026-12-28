@@ -16,7 +16,7 @@
 #include "uc_priv.h"
 
 /* To be raised when a field gets another meaning in the same place. */
-#define SAVED_STATE_VERSION 5
+#define SAVED_STATE_VERSION 6
 
 struct piece {
     size_t offset;
@@ -56,6 +56,7 @@ struct saved_header {
     uint8_t interrupt_wake;
     uint8_t deliver_exception;
     uint8_t run_syscall;
+    uint8_t skip_syscall_trap;
     uint8_t halted;
     /* The debug registers that have a breakpoint or a watchpoint set. */
     uint8_t breakpoints;
@@ -144,6 +145,7 @@ size_t x86_save_state(struct uc_struct *uc, void *state)
     header.interrupt_wake = uc->x86_interrupt_wake;
     header.deliver_exception = uc->x86_deliver_exception;
     header.run_syscall = uc->x86_run_syscall;
+    header.skip_syscall_trap = uc->x86_skip_syscall_trap;
     header.breakpoints = x86_breakpoints(env);
     header.instructions = uc->emu_counted + uc_insns_begun(uc);
     tlb_save_shape(cs, &header.tlb);
@@ -200,6 +202,7 @@ bool x86_load_state(struct uc_struct *uc, const void *state, size_t size)
     cs->icount_decr_ptr->u16.high = header.interrupt_wake ? -1 : 0;
     uc->x86_deliver_exception = header.deliver_exception;
     uc->x86_run_syscall = header.run_syscall;
+    uc->x86_skip_syscall_trap = header.skip_syscall_trap;
     /* The next run adds the count of the last one. */
     uc->emu_counted = header.instructions - uc->emu_counter;
 

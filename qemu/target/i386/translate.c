@@ -1448,12 +1448,9 @@ static void gen_bpt_io(DisasContext *s, TCGv_i32 t_port, int ot)
 
     if (s->flags & HF_IOBPT_MASK) {
         TCGv_i32 t_size = tcg_const_i32(tcg_ctx, 1 << ot);
-        TCGv t_next = tcg_const_tl(tcg_ctx, s->pc - s->cs_base);
 
-        gen_insns_unrun(tcg_ctx, s->base.tb, s->base.num_insns);
-        gen_helper_bpt_io(tcg_ctx, tcg_ctx->cpu_env, t_port, t_size, t_next);
+        gen_helper_bpt_io(tcg_ctx, tcg_ctx->cpu_env, t_port, t_size);
         tcg_temp_free_i32(tcg_ctx, t_size);
-        tcg_temp_free(tcg_ctx, t_next);
     }
 }
 
@@ -1506,6 +1503,26 @@ static inline void gen_outs(DisasContext *s, MemOp ot)
     }
 }
 
+// Sogen: a breakpoint that the last round has met is a trap behind the
+// instruction, which begins once more otherwise to find its count at zero.
+static void gen_trap_of_last_round(DisasContext *s, TCGLabel *behind)
+{
+    TCGContext *tcg_ctx = s->uc->tcg_ctx;
+    TCGLabel *goes_on;
+
+    // A round that can meet one is known to call the embedder by then.
+    if (s->repz_opt || !s->calls_embedder) {
+        return;
+    }
+
+    goes_on = gen_new_label(tcg_ctx);
+    gen_op_jnz_ecx(s, s->aflag, goes_on);
+    tcg_gen_ld_i32(tcg_ctx, s->tmp2_i32, tcg_ctx->cpu_env,
+                   offsetof(CPUX86State, met_breakpoints));
+    tcg_gen_brcondi_i32(tcg_ctx, TCG_COND_NE, s->tmp2_i32, 0, behind);
+    gen_set_label(tcg_ctx, goes_on);
+}
+
 // Sogen: from its first round to its last a repeated string instruction has the
 // resume flag set, so that an interrupt or a trap between two rounds comes back
 // to an instruction whose breakpoint has been met (Intel SDM 3B 17.3.1.1).
@@ -1541,6 +1558,7 @@ static inline void gen_repz_ ## op(DisasContext *s, MemOp ot,              \
        before rep string_insn */                                              \
     if (s->repz_opt)                                                          \
         gen_op_jz_ecx(s, s->aflag, l2);                                       \
+    gen_trap_of_last_round(s, l2);                                            \
     gen_next_round(s, cur_eip);                                               \
 }
 
@@ -1559,6 +1577,7 @@ static inline void gen_repz_ ## op(DisasContext *s, MemOp ot,              \
     gen_jcc1(s, (JCC_Z << 1) | (nz ^ 1), l2);                                 \
     if (s->repz_opt)                                                          \
         gen_op_jz_ecx(s, s->aflag, l2);                                       \
+    gen_trap_of_last_round(s, l2);                                            \
     gen_next_round(s, cur_eip);                                               \
 }
 
@@ -3119,9 +3138,10 @@ do_gen_eob_worker(DisasContext *s, bool inhibit, bool recheck_tf, bool jr)
     } else if (s->tf) {
         gen_helper_single_step(tcg_ctx, tcg_ctx->cpu_env);
         tcg_gen_exit_tb(tcg_ctx, NULL, 0);
-    } else if (jr) {
+    } else if (jr && !(s->flags & HF_INHIBIT_IRQ_MASK)) {
         tcg_gen_lookup_and_goto_ptr(tcg_ctx);
     } else {
+        // Sogen: what was held back for one instruction is looked at behind it.
         tcg_gen_exit_tb(tcg_ctx, NULL, 0);
     }
     s->base.is_jmp = DISAS_NORETURN;
@@ -5916,9 +5936,7 @@ static void gen_vmx_descriptor_operand(CPUX86State *env, DisasContext *s,
 // Sogen: what holds the next interrupt back is MOV or POP to SS, or STI.
 static void gen_note_shadow(DisasContext *s, bool mov_ss)
 {
-    if (s->cpuid_ext_features & CPUID_EXT_VMX) {
-        gen_store_u32(s, mov_ss, offsetof(CPUX86State, vmx.mov_ss));
-    }
+    gen_store_u32(s, mov_ss, offsetof(CPUX86State, vmx.mov_ss));
 }
 
 // Sogen: a look at what was asked of the main loop, at one of the places of
@@ -6008,6 +6026,10 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
     if (uc_addr_is_exit(env->uc, s->pc)) {
         // imitate the HLT instruction
         gen_update_cc_op(s);
+        if (behind_embedder) {
+            // Sogen: the trap of the last instruction is part of the run.
+            check_exit_request_at(tcg_ctx, EXIT_CHECK_STOP);
+        }
         gen_sync_pc(tcg_ctx, pc_start - s->cs_base);
         // Sogen: and it is no instruction of the program's.
         gen_insns_unrun(tcg_ctx, s->base.tb, s->base.num_insns - 1);

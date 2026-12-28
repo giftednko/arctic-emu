@@ -968,7 +968,7 @@ enum {
        so is a stop that a device asked for, which was read or written. */
     EXIT_CHECK_ACCESS = 2,
     /* In front of an instruction that has not been counted, for the end of the
-       run. */
+       run and for the trap of a breakpoint that the one before has met. */
     EXIT_CHECK_STOP = 3,
 };
 

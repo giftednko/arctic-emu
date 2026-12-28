@@ -73,6 +73,8 @@ static void reg_reset(struct uc_struct *uc)
 {
     CPUArchState *env = uc->cpu->env_ptr;
 
+    x86_set_breakpoints(env, 0);
+    x86_forget_breakpoints(env);
     memset(env->regs, 0, sizeof(env->regs));
     memset(env->segs, 0, sizeof(env->segs));
     memset(env->cr, 0, sizeof(env->cr));
@@ -1278,7 +1280,7 @@ uc_err reg_write(void *_env, int mode, unsigned int regid, const void *value,
         case UC_X86_REG_DR6:
         case UC_X86_REG_DR7:
             CHECK_REG_TYPE(uint32_t);
-            env->dr[regid - UC_X86_REG_DR0] = *(uint32_t *)value;
+            x86_set_dr(env, regid - UC_X86_REG_DR0, *(uint32_t *)value);
             break;
         case UC_X86_REG_FLAGS:
             CHECK_REG_TYPE(uint16_t);
@@ -2106,7 +2108,7 @@ static int x86_cpus_init(struct uc_struct *uc, const char *cpu_model)
     return 0;
 }
 
-static void x86_wake_for_interrupt(struct uc_struct *uc)
+void x86_wake_for_interrupt(struct uc_struct *uc)
 {
     uc->x86_interrupt_wake = true;
     uc->cpu->icount_decr_ptr->u16.high = -1;
@@ -2144,6 +2146,21 @@ static void x86_raise_init(struct uc_struct *uc)
     x86_wake_for_interrupt(uc);
 }
 
+static bool x86_enter_64bit_code(struct uc_struct *uc, uint16_t selector)
+{
+    CPUX86State *env = uc->cpu->env_ptr;
+
+    if (!(env->hflags & HF_LMA_MASK)) {
+        return false;
+    }
+
+    cpu_x86_load_seg_cache(env, R_CS, selector, 0, 0xffffffff,
+                           DESC_G_MASK | DESC_P_MASK | DESC_S_MASK |
+                           ((selector & 3) << DESC_DPL_SHIFT) | DESC_CS_MASK |
+                           DESC_R_MASK | DESC_A_MASK | DESC_L_MASK);
+    return true;
+}
+
 static int x86_guest_mode(struct uc_struct *uc)
 {
     CPUX86State *env = uc->cpu->env_ptr;
@@ -2170,29 +2187,59 @@ static bool x86_timer_deadline(struct uc_struct *uc, uint64_t *time_stamp)
 
 // Sogen: a context has the registers of what runs, and VMX operation is the
 // processor's: after a context is put back the processor is in its guest, or
-// not, as it was before. The breakpoints are objects of the host and stay
-// the processor's too: a context can come from another process. What the page
-// tables were read for last is left out: that is up to what the TLB held.
+// not, as it was before. The breakpoints are objects of the host, which are
+// made anew for the debug registers that come back: every thread has its own,
+// and a context can come from another process. A context has no instruction
+// that is not over. What the page tables were read for last is left out: that
+// is up to what the TLB held.
 static uc_err x86_context_save(struct uc_struct *uc, uc_context *context)
 {
     CPUX86State *saved = (CPUX86State *)context->data;
 
     memcpy(context->data, uc->cpu->env_ptr, context->context_size);
     memset(saved->cpu_breakpoint, 0, sizeof(saved->cpu_breakpoint));
+    saved->met_breakpoints = 0;
+    saved->in_context = true;
     saved->svm.fetches = false;
     saved->svm.from_user = false;
     saved->retaddr = 0;
     return UC_ERR_OK;
 }
 
+// Sogen: whether two states of the processor have the same breakpoints set,
+// which costs the translated blocks where it is not so.
+static bool same_breakpoints(const CPUX86State *env, const CPUX86State *other)
+{
+    return env->dr[7] == other->dr[7] &&
+           !memcmp(env->dr, other->dr, DR7_MAX_BP * sizeof(env->dr[0])) &&
+           !((env->hflags2 ^ other->hflags2) & HF2_GIF_MASK);
+}
+
 static uc_err x86_context_restore(struct uc_struct *uc, uc_context *context)
 {
-    CPUX86State *env = uc->cpu->env_ptr;
+    CPUState *cs = uc->cpu;
+    CPUX86State *env = cs->env_ptr;
     struct CPUBreakpoint *breakpoints[ARRAY_SIZE(env->cpu_breakpoint)];
+    const bool same = same_breakpoints(env, (CPUX86State *)context->data);
 
+    if (!same) {
+        x86_set_breakpoints(env, 0);
+    }
     memcpy(breakpoints, env->cpu_breakpoint, sizeof(breakpoints));
     memcpy(env, context->data, context->context_size);
     memcpy(env->cpu_breakpoint, breakpoints, sizeof(breakpoints));
+    env->in_context = false;
+    if (!same) {
+        x86_set_breakpoints(env, (1 << DR7_MAX_BP) - 1);
+    }
+
+    // The trap of a breakpoint that waits is the program's as well.
+    if (env->trapping_breakpoints) {
+        cs->interrupt_request |= CPU_INTERRUPT_DEBUG;
+        x86_wake_for_interrupt(uc);
+    } else {
+        cs->interrupt_request &= ~CPU_INTERRUPT_DEBUG;
+    }
     vmx_apply_processor_state(env);
     return UC_ERR_OK;
 }
@@ -2226,6 +2273,7 @@ void uc_init(struct uc_struct *uc)
     uc->x86_raise_nmi = x86_raise_nmi;
     uc->x86_raise_init = x86_raise_init;
     uc->x86_guest_mode = x86_guest_mode;
+    uc->x86_enter_64bit_code = x86_enter_64bit_code;
     uc->reg_read = reg_read;
     uc->reg_write = reg_write;
     uc->reg_reset = reg_reset;

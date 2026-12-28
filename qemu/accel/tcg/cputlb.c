@@ -2086,8 +2086,9 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
 
         iotlbentry = &env_tlb(env)->d[mmu_idx].iotlb[index];
 
-        /* Handle watchpoints.  */
-        if (unlikely(tlb_addr & TLB_WATCHPOINT)) {
+        /* Handle watchpoints. The parts of an access that is not aligned were
+           looked at together.  */
+        if (unlikely(tlb_addr & TLB_WATCHPOINT) && !uc->size_recur_mem) {
             /* On watchpoint hit, this will longjmp out.  */
             cpu_check_watchpoint(env_cpu(env), addr, size,
                                  iotlbentry->attrs, BP_MEM_READ, retaddr);
@@ -2127,6 +2128,11 @@ load_helper(CPUArchState *env, target_ulong addr, TCGMemOpIdx oi,
         unsigned shift;
         int old_size;
     do_unaligned_access:
+        /* Sogen: the two loads below read more than the access does. */
+        if (!code_read) {
+            cpu_check_watchpoint(env_cpu(env), addr, size,
+                                 MEMTXATTRS_UNSPECIFIED, BP_MEM_READ, retaddr);
+        }
         addr1 = addr & ~((target_ulong)size - 1);
         addr2 = addr1 + size;
         if (!code_read && ((addr1 ^ addr2) & TARGET_PAGE_MASK) &&
@@ -2681,8 +2687,9 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
 
         iotlbentry = &env_tlb(env)->d[mmu_idx].iotlb[index];
 
-        /* Handle watchpoints.  */
-        if (unlikely(tlb_addr & TLB_WATCHPOINT)) {
+        /* Handle watchpoints. The parts of an access that is not aligned were
+           looked at together.  */
+        if (unlikely(tlb_addr & TLB_WATCHPOINT) && !uc->size_recur_mem) {
             /* On watchpoint hit, this will longjmp out.  */
             cpu_check_watchpoint(env_cpu(env), addr, size,
                                  iotlbentry->attrs, BP_MEM_WRITE, retaddr);
@@ -2748,7 +2755,6 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
             if (!victim_tlb_hit(env, mmu_idx, index2, tlb_off, page2)) {
                 tlb_fill(env_cpu(env), page2, size2, MMU_DATA_STORE,
                          mmu_idx, retaddr);
-                index2 = tlb_index(env, mmu_idx, page2);
                 entry2 = tlb_entry(env, mmu_idx, page2);
             }
             tlb_addr2 = tlb_addr_write(entry2);
@@ -2758,16 +2764,8 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
          * Handle watchpoints.  Since this may trap, all checks
          * must happen before any store.
          */
-        if (unlikely(tlb_addr & TLB_WATCHPOINT)) {
-            cpu_check_watchpoint(env_cpu(env), addr, size - size2,
-                                 env_tlb(env)->d[mmu_idx].iotlb[index].attrs,
-                                 BP_MEM_WRITE, retaddr);
-        }
-        if (unlikely(tlb_addr2 & TLB_WATCHPOINT)) {
-            cpu_check_watchpoint(env_cpu(env), page2, size2,
-                                 env_tlb(env)->d[mmu_idx].iotlb[index2].attrs,
-                                 BP_MEM_WRITE, retaddr);
-        }
+        cpu_check_watchpoint(env_cpu(env), addr, size, MEMTXATTRS_UNSPECIFIED,
+                             BP_MEM_WRITE, retaddr);
 
         if (size2 && page2 != (addr & TARGET_PAGE_MASK) &&
             !page_allows(env, page2, size2,

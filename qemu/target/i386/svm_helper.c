@@ -1385,6 +1385,7 @@ static void svm_enter_host(CPUX86State *env)
     env->hflags2 &= ~(HF2_GIF_MASK | HF2_HIF_MASK | HF2_VINTR_MASK | HF2_NPT_MASK);
     env->tsc_offset = 0;
     env->monitor_armed = false;
+    x86_forget_breakpoints(env);
     memset(&env->svm, 0, sizeof(env->svm));
     cs->interrupt_request &= ~CPU_INTERRUPT_VIRQ;
     cs->halted = 0;

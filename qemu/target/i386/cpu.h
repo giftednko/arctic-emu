@@ -1576,6 +1576,14 @@ typedef struct CPUX86State {
         struct CPUBreakpoint *cpu_breakpoint[4];
         struct CPUWatchpoint *cpu_watchpoint[4];
     }; /* break/watchpoints for dr[0..3] */
+    /* Sogen: the breakpoints on data and on ports that were met, by their bits
+       in DR6: those of the instruction under way, which may still fault, and
+       those of one that is over, whose trap comes next (meet_breakpoints). */
+    uint32_t met_breakpoints;
+    uint32_t trapping_breakpoints;
+    /* Sogen: these are the registers of a saved context, which has no processor
+       around it to set breakpoints in (x86_context_save). */
+    bool in_context;
     int old_exception;  /* exception in flight */
 
     uint64_t vm_vmcb;
@@ -2221,6 +2229,13 @@ void cpu_x86_update_cr3(CPUX86State *env, target_ulong new_cr3);
 void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4);
 void cpu_x86_update_dr7(CPUX86State *env, uint32_t new_dr7);
 void x86_renew_breakpoints(CPUX86State *env);
+void x86_check_data_breakpoints(CPUX86State *env, target_ulong addr,
+                                target_ulong size, int access,
+                                uintptr_t retaddr);
+bool x86_end_insn(CPUX86State *env);
+void x86_forget_breakpoints(CPUX86State *env);
+bool x86_breakpoints_trap(CPUX86State *env);
+bool x86_behind_mov_ss(const CPUX86State *env);
 void x86_shut_down(CPUX86State *env);
 void x86_begin_idle(CPUX86State *env);
 void x86_end_idle(CPUX86State *env);
@@ -2601,6 +2616,7 @@ bool x86_load_state(struct uc_struct *uc, const void *state, size_t size);
 /* bpt_helper.c */
 uint8_t x86_breakpoints(const CPUX86State *env);
 void x86_set_breakpoints(CPUX86State *env, uint8_t wanted);
+void x86_wake_for_interrupt(struct uc_struct *uc);
 /* Sogen: gives a debug register a value of the embedder's, which none of the
    exceptions of an instruction are for. */
 void x86_set_dr(CPUX86State *env, int reg, target_ulong value);

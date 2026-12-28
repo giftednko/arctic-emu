@@ -154,6 +154,13 @@ static QEMU_NOINLINE void *find_tb_ptr(CPUArchState *env)
     target_ulong cs_base, pc;
     uint32_t flags;
 
+#if defined(TARGET_I386)
+    /* Sogen: what the last instruction has asked for comes before a fault of
+       the page where the next one is. */
+    if (cpu_loop_exit_requested(env_cpu(env))) {
+        return env->uc->tcg_ctx->code_gen_epilogue;
+    }
+#endif
     tb = tb_lookup__cpu_state(env_cpu(env), &pc, &cs_base, &flags,
                               curr_cflags());
     return tb ? tb->tc.ptr : env->uc->tcg_ctx->code_gen_epilogue;
@@ -203,7 +210,7 @@ void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot) {
         return;
     }
     if (in_delay_slot == EXIT_CHECK_STOP) {
-        if (uc->stop_request) {
+        if (x86_end_insn(uc->cpu->env_ptr) || uc->stop_request) {
             cpu_leave_block(uc->cpu, GETPC(), INSN_NOT_COUNTED);
         }
         return;

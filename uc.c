@@ -1979,6 +1979,31 @@ uc_err uc_x86_run_syscall(uc_engine *uc)
 }
 
 UNICORN_EXPORT
+uc_err uc_x86_skip_syscall_trap(uc_engine *uc)
+{
+    UC_INIT(uc);
+
+    if (!uc->x86_set_interrupt_request) {
+        return UC_ERR_ARCH;
+    }
+
+    uc->x86_skip_syscall_trap = true;
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
+uc_err uc_x86_enter_64bit_code(uc_engine *uc, uint16_t selector)
+{
+    UC_INIT(uc);
+
+    if (!uc->x86_enter_64bit_code || !uc->x86_enter_64bit_code(uc, selector)) {
+        return UC_ERR_ARCH;
+    }
+
+    return UC_ERR_OK;
+}
+
+UNICORN_EXPORT
 uc_err uc_x86_physical_memory(uc_engine *uc, uc_cb_x86_physical_t access,
                               uc_cb_x86_translate_t translate,
                               void *user_data)

@@ -216,6 +216,12 @@ static void QEMU_NORETURN raise_interrupt2(CPUX86State *env, int intno,
         vmx_check_software_exception(env, intno, next_eip_addend);
     }
 
+    // Sogen: a trap that MOV to SS has held back does not outlive an exception,
+    // and comes behind the delivery of an INT n (Intel SDM 3C 26.7.3).
+    if (!is_int) {
+        env->trapping_breakpoints = 0;
+    }
+
     cs->exception_index = intno;
     env->error_code = error_code;
     env->exception_is_int = is_int;

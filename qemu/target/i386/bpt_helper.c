@@ -50,6 +50,16 @@ static inline int hw_breakpoint_len(unsigned long dr7, int index)
     return (len == 2) ? 8 : len + 1;
 }
 
+/* Sogen: the processor leaves out the bits of the address that are below the
+   length of the breakpoint (Intel SDM 3B 17.2.5). */
+static inline target_ulong hw_breakpoint_start(const CPUX86State *env,
+                                               int index)
+{
+    int len = hw_breakpoint_len(env->dr[7], index);
+
+    return env->dr[index] & ~(target_ulong)(len - 1);
+}
+
 static int hw_breakpoint_insert(CPUX86State *env, int index)
 {
     CPUState *cs = env_cpu(env);
@@ -60,6 +70,11 @@ static int hw_breakpoint_insert(CPUX86State *env, int index)
     // Sogen: a breakpoint that is met while SVM's global interrupt flag is off
     // is no exception, and none later (AMD64 APM 2, table 15-10).
     if (!(env->hflags2 & HF2_GIF_MASK)) {
+        return 0;
+    }
+
+    // Sogen: those of a saved context are set when it comes back.
+    if (env->in_context && hw_breakpoint_type(dr7, index) != DR7_TYPE_IO_RW) {
         return 0;
     }
 
@@ -78,7 +93,7 @@ static int hw_breakpoint_insert(CPUX86State *env, int index)
 
     case DR7_TYPE_DATA_WR:
         if (hw_breakpoint_enabled(dr7, index)) {
-            err = cpu_watchpoint_insert(cs, drN,
+            err = cpu_watchpoint_insert(cs, hw_breakpoint_start(env, index),
                                         hw_breakpoint_len(dr7, index),
                                         BP_CPU | BP_MEM_WRITE,
                                         &env->cpu_watchpoint[index]);
@@ -87,7 +102,7 @@ static int hw_breakpoint_insert(CPUX86State *env, int index)
 
     case DR7_TYPE_DATA_RW:
         if (hw_breakpoint_enabled(dr7, index)) {
-            err = cpu_watchpoint_insert(cs, drN,
+            err = cpu_watchpoint_insert(cs, hw_breakpoint_start(env, index),
                                         hw_breakpoint_len(dr7, index),
                                         BP_CPU | BP_MEM_ACCESS,
                                         &env->cpu_watchpoint[index]);
@@ -209,46 +224,99 @@ void x86_renew_breakpoints(CPUX86State *env)
     }
 }
 
-static bool check_hw_breakpoints(CPUX86State *env, bool force_dr6_update)
+/*
+ * Sogen: a breakpoint on data or on a port is a trap behind the instruction
+ * that meets it (Intel SDM 3B 17.3.1.2). What an instruction has met is noted
+ * and is nothing before the instruction is over: one that faults, or that is
+ * begun again, has met no breakpoint. The processor does not go on with the
+ * next instruction then, as for an interrupt, and takes the trap.
+ */
+static void meet_breakpoints(CPUX86State *env, uint32_t breakpoints)
 {
-    target_ulong dr6;
-    int reg;
-    bool hit_enabled = false;
+    env->met_breakpoints |= breakpoints;
+    env_cpu(env)->interrupt_request |= CPU_INTERRUPT_DEBUG;
+    x86_wake_for_interrupt(env->uc);
+}
 
-    dr6 = env->dr[6] & ~0xf;
-    for (reg = 0; reg < DR7_MAX_BP; reg++) {
-        bool bp_match = false;
-        bool wp_match = false;
+static bool meets_data_breakpoint(const CPUX86State *env, int index,
+                                  target_ulong addr, target_ulong size,
+                                  int access)
+{
+    const CPUWatchpoint *wp = env->cpu_watchpoint[index];
+    int type = hw_breakpoint_type(env->dr[7], index);
 
-        switch (hw_breakpoint_type(env->dr[7], reg)) {
-        case DR7_TYPE_BP_INST:
-            if (env->dr[reg] == env->eip) {
-                bp_match = true;
-            }
-            break;
-        case DR7_TYPE_DATA_WR:
-        case DR7_TYPE_DATA_RW:
-            if (env->cpu_watchpoint[reg] &&
-                env->cpu_watchpoint[reg]->flags & BP_WATCHPOINT_HIT) {
-                wp_match = true;
-            }
-            break;
-        case DR7_TYPE_IO_RW:
-            break;
-        }
-        if (bp_match || wp_match) {
-            dr6 |= 1ULL << reg;
-            if (hw_breakpoint_enabled(env->dr[7], reg)) {
-                hit_enabled = true;
-            }
+    if (!wp || (type != DR7_TYPE_DATA_WR && type != DR7_TYPE_DATA_RW)) {
+        return false;
+    }
+    return (wp->flags & access) &&
+           (addr - wp->vaddr < wp->len || wp->vaddr - addr < size);
+}
+
+/* An access of the instruction that the code at 'retaddr' is of, in front of
+   it. */
+void x86_check_data_breakpoints(CPUX86State *env, target_ulong addr,
+                                target_ulong size, int access,
+                                uintptr_t retaddr)
+{
+    uint32_t met = 0;
+    int i;
+
+    for (i = 0; i < DR7_MAX_BP; i++) {
+        if (meets_data_breakpoint(env, i, addr, size, access)) {
+            met |= 1U << i;
         }
     }
-
-    if (hit_enabled || force_dr6_update) {
-        env->dr[6] = dr6;
+    if (!met) {
+        return;
     }
 
-    return hit_enabled;
+    /* The block has to look for the trap behind this instruction. */
+    if (retaddr && !env->uc->skip_sync_pc_on_exit) {
+        cpu_calls_embedder(env_cpu(env), retaddr);
+    }
+    meet_breakpoints(env, met);
+}
+
+/* The instruction is over. Says whether what it has met is to trap. */
+bool x86_end_insn(CPUX86State *env)
+{
+    env->trapping_breakpoints |= env->met_breakpoints;
+    env->met_breakpoints = 0;
+    return env->trapping_breakpoints != 0;
+}
+
+void x86_forget_breakpoints(CPUX86State *env)
+{
+    env->met_breakpoints = 0;
+    env->trapping_breakpoints = 0;
+    env_cpu(env)->interrupt_request &= ~CPU_INTERRUPT_DEBUG;
+}
+
+/* Whether the trap is taken now, between two instructions. MOV to SS holds it
+   back until the next one is over (Intel SDM 3A 6.8.3). */
+bool x86_breakpoints_trap(CPUX86State *env)
+{
+    if (!env->trapping_breakpoints) {
+        x86_forget_breakpoints(env);
+        return false;
+    }
+    return !(env->hflags & HF_INHIBIT_IRQ_MASK);
+}
+
+/* The breakpoints on the instruction that is next, by their bits in DR6. */
+static uint32_t execution_breakpoints(const CPUX86State *env)
+{
+    target_ulong pc = env->segs[R_CS].base + env->eip;
+    uint32_t met = 0;
+    int i;
+
+    for (i = 0; i < DR7_MAX_BP; i++) {
+        if (hw_breakpoint_type(env->dr[7], i) == DR7_TYPE_BP_INST &&
+            env->dr[i] == pc) {
+            met |= 1U << i;
+        }
+    }
+    return met;
 }
 
 // Sogen: a debug exception of a VMX guest may be its host's, or have to wait
@@ -265,6 +333,27 @@ static void tell_vmx_host(CPUX86State *env, target_ulong old_dr6,
     }
 }
 
+/* Sogen: the debug exception behind an instruction. It tells every trap of the
+   instruction at once: the breakpoints, and what 'cause' has in the other bits
+   of DR6. */
+static void QEMU_NORETURN raise_debug_trap(CPUX86State *env, uint32_t cause)
+{
+    target_ulong old_dr6 = env->dr[6];
+
+    x86_end_insn(env);
+    env->dr[6] = (old_dr6 & ~(target_ulong)0xf) | env->trapping_breakpoints |
+                 cause;
+    x86_forget_breakpoints(env);
+
+    /* Between two rounds of a repeated instruction an AMD processor pushes the
+       flags without the resume flag for it. */
+    if (IS_AMD_CPU(env)) {
+        env->eflags &= ~RF_MASK;
+    }
+    tell_vmx_host(env, old_dr6, cause, true);
+    raise_exception(env, EXCP01_DB);
+}
+
 void breakpoint_handler(CPUState *cs)
 {
     X86CPU *cpu = X86_CPU(cs);
@@ -272,30 +361,31 @@ void breakpoint_handler(CPUState *cs)
     CPUBreakpoint *bp;
 
     target_ulong old_dr6 = env->dr[6];
+    target_ulong pc = env->segs[R_CS].base + env->eip;
 
-    if (cs->watchpoint_hit) {
-        if (cs->watchpoint_hit->flags & BP_CPU) {
-            cs->watchpoint_hit = NULL;
-            if (check_hw_breakpoints(env, false)) {
-                tell_vmx_host(env, old_dr6, 0, true);
-                raise_exception(env, EXCP01_DB);
-            } else {
-                cpu_loop_exit_noexc(cs);
-            }
-        }
-    } else {
-        QTAILQ_FOREACH(bp, &cs->breakpoints, entry) {
-            if (bp->pc == env->eip) {
-                if (bp->flags & BP_CPU) {
-                    if (cpu_count_unfetched(cs)) {
-                        cpu_loop_exit_noexc(cs);
-                    }
-                    check_hw_breakpoints(env, true);
-                    tell_vmx_host(env, old_dr6, 0, false);
-                    raise_exception(env, EXCP01_DB);
+    if (x86_breakpoints_trap(env)) {
+        raise_debug_trap(env, 0);
+    }
+
+    QTAILQ_FOREACH(bp, &cs->breakpoints, entry) {
+        if (bp->pc == pc) {
+            if (bp->flags & BP_CPU) {
+                /* Behind MOV to SS an Intel processor does not look at the
+                   breakpoints on the instruction, as if the resume flag were
+                   set (Intel SDM 3B 17.3.1.1). */
+                if (!IS_AMD_CPU(env) && x86_behind_mov_ss(env)) {
+                    env->eflags |= RF_MASK;
+                    cpu_loop_exit_noexc(cs);
                 }
-                break;
+                if (cpu_count_unfetched(cs)) {
+                    cpu_loop_exit_noexc(cs);
+                }
+                env->dr[6] = (old_dr6 & ~(target_ulong)0xf) |
+                             execution_breakpoints(env);
+                tell_vmx_host(env, old_dr6, 0, false);
+                raise_exception(env, EXCP01_DB);
             }
+            break;
         }
     }
 }
@@ -305,24 +395,24 @@ void breakpoint_handler(CPUState *cs)
 // 3B 17.4.3).
 void helper_single_step(CPUX86State *env)
 {
-    target_ulong old_dr6 = env->dr[6];
     bool branched = env->branch_taken;
 
     env->branch_taken = false;
     if ((env->debugctl & DEBUGCTL_BTF) && !branched) {
         return;
     }
-    check_hw_breakpoints(env, true);
-    env->dr[6] |= DR6_BS;
-    tell_vmx_host(env, old_dr6, DR6_BS, true);
-    raise_exception(env, EXCP01_DB);
+    raise_debug_trap(env, DR6_BS);
 }
 
 void helper_rechecking_single_step(CPUX86State *env)
 {
+    struct uc_struct *uc = env->uc;
+    bool skipped = uc->x86_skip_syscall_trap;
+
+    uc->x86_skip_syscall_trap = false;
     // Sogen: SYSCALL and SYSRET, whose trap this is, are branches. One that has
     // cleared the trap flag leaves nothing for a later trap.
-    env->branch_taken = (env->eflags & TF_MASK) != 0;
+    env->branch_taken = (env->eflags & TF_MASK) != 0 && !skipped;
     if (env->branch_taken) {
         helper_single_step(env);
     }
@@ -399,8 +489,7 @@ target_ulong helper_get_dr(CPUX86State *env, int reg)
 }
 
 /* Check if Port I/O is trapped by a breakpoint.  */
-void helper_bpt_io(CPUX86State *env, uint32_t port,
-                   uint32_t size, target_ulong next_eip)
+void helper_bpt_io(CPUX86State *env, uint32_t port, uint32_t size)
 {
     target_ulong dr7 = env->dr[7];
     int i, hit = 0;
@@ -409,19 +498,15 @@ void helper_bpt_io(CPUX86State *env, uint32_t port,
         if (hw_breakpoint_type(dr7, i) == DR7_TYPE_IO_RW
             && hw_breakpoint_enabled(dr7, i)) {
             int bpt_len = hw_breakpoint_len(dr7, i);
-            if (port + size - 1 >= env->dr[i]
-                && port <= env->dr[i] + bpt_len - 1) {
+            target_ulong start = hw_breakpoint_start(env, i);
+
+            if (port + size - 1 >= start && port <= start + bpt_len - 1) {
                 hit |= 1 << i;
             }
         }
     }
 
     if (hit) {
-        target_ulong old_dr6 = env->dr[6];
-
-        env->dr[6] = (env->dr[6] & ~0xf) | hit;
-        env->eip = next_eip;
-        tell_vmx_host(env, old_dr6, 0, true);
-        raise_exception(env, EXCP01_DB);
+        meet_breakpoints(env, hit);
     }
 }

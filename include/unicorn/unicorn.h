@@ -1418,6 +1418,32 @@ UNICORN_EXPORT
 uc_err uc_x86_run_syscall(uc_engine *uc);
 
 /*
+ Sogen: from a hook of the SYSCALL instruction of an x86 processor: the trap
+ flag does not trap right behind the instruction this time. It does where the
+ system call returns as SYSRET does. A call that returns as IRET does - to a
+ frame with a trap flag of its own - traps behind the instruction it goes on
+ with, and one that is to be made again, or that waits, is not over.
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_skip_syscall_trap(uc_engine *uc);
+
+/*
+ Sogen: loads CS as SYSRET does for 64-bit code. Writing UC_X86_REG_CS changes
+ the selector alone, so a processor that has run 32-bit code would go on with
+ it. For a hook behind which the processor looks where it is, such as one of an
+ interrupt, and for a processor that does not run.
+
+ @selector: selector of the code, whose RPL is its privilege level
+
+ @return UC_ERR_OK on success, UC_ERR_ARCH for a processor that is not x86 or
+         not in long mode.
+*/
+UNICORN_EXPORT
+uc_err uc_x86_enter_64bit_code(uc_engine *uc, uint16_t selector);
+
+/*
  Sogen: whether an x86 processor runs the guest of a hypervisor.
 
  @mode: receives a value of uc_x86_guest.

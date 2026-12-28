@@ -503,6 +503,8 @@ struct uc_struct {
     // A hook of SYSCALL asked the processor to run the instruction itself
     // (uc_x86_run_syscall).
     bool x86_run_syscall;
+    // A hook of SYSCALL asked for no trap behind it (uc_x86_skip_syscall_trap).
+    bool x86_skip_syscall_trap;
     // An interrupt line was asserted since the main loop last looked at them.
     bool x86_interrupt_wake;
     // The addresses of the instructions that were seen to call the embedder
@@ -512,6 +514,7 @@ struct uc_struct {
     void (*x86_raise_nmi)(struct uc_struct *uc);
     void (*x86_raise_init)(struct uc_struct *uc);
     int (*x86_guest_mode)(struct uc_struct *uc);
+    bool (*x86_enter_64bit_code)(struct uc_struct *uc, uint16_t selector);
 
     // Sogen: physical memory that is the embedder's, and the state of one
     // of several processors (uc_x86_physical_memory, uc_x86_processor_state).

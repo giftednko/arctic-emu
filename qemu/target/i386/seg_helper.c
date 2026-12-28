@@ -1067,6 +1067,7 @@ void helper_syscall(CPUX86State *env, int next_eip_addend)
     uc_engine *uc = env->uc;
     bool synced = false;
 
+    uc->x86_skip_syscall_trap = false;
     HOOK_FOREACH_VAR_DECLARE;
     HOOK_FOREACH(env->uc, hook, UC_HOOK_INSN) {
         if (hook->to_delete)
@@ -1309,6 +1310,8 @@ static void do_interrupt_all(X86CPU *cpu, int intno, int is_int,
         vmx_begin_delivery(env, intno, is_int, error_code, next_eip, is_hw);
     } else if (env->hflags & HF_GUEST_MASK) {
         svm_begin_delivery(env, intno, is_int, error_code, is_hw);
+    } else {
+        env->hflags &= ~HF_INHIBIT_IRQ_MASK;
     }
     env->monitor_armed = false;
     env->external_event = !is_int;

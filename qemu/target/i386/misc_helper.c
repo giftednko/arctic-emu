@@ -1267,6 +1267,9 @@ void helper_debug(CPUX86State *env)
 {
     CPUState *cs = env_cpu(env);
 
+    /* Sogen: the instruction in front of the one with the breakpoint is over,
+       and what it has met comes first. */
+    x86_end_insn(env);
     cs->exception_index = EXCP_DEBUG;
     cpu_loop_exit(cs);
 }
