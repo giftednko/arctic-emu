@@ -599,11 +599,9 @@ The remaining design direction is to continue moving Win32 behavior out of host 
 
 ## Next steps
 
-1. Draw the message-box icon (`NtUserDrawIconEx`) — needs an icon-identity/pixel-data approach first
-   (see update (8)); the dialog background fill is already done.
-2. Keep builtin control paint on the real callback/user32 path; do not reintroduce manual
+1. Keep builtin control paint on the real callback/user32 path; do not reintroduce manual
    `Button` / `Static` drawing fallbacks.
-3. Replace the temporary 8x8 `debug_font` with real `HFONT`-aware font/text handling (batched text
+2. Replace the temporary 8x8 `debug_font` with real `HFONT`-aware font/text handling (batched text
    plumbing is already in place; the gap is glyph rasterization at the selected size/face).
 
 ## Non-goals for this checkpoint
