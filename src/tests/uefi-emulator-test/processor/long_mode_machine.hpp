@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -327,6 +328,35 @@ namespace sogen::test::long_mode
             must(result);
 
             return saved;
+        }
+
+        // The registers of a thread, which an embedder keeps while another one runs.
+        using kept_context = std::unique_ptr<uc_context, uc_err (*)(uc_context*)>;
+
+        kept_context keep_context() const
+        {
+            uc_context* context{};
+            must(uc_context_alloc(this->uc_, &context));
+
+            kept_context kept{context, &uc_context_free};
+
+            must(uc_context_save(this->uc_, context));
+
+            return kept;
+        }
+
+        void restore(const kept_context& context)
+        {
+            must(uc_context_restore(this->uc_, context.get()));
+        }
+
+        void answer_system_calls(void (*answer)(uc_engine*, void*))
+        {
+            uc_hook handle{};
+
+            must(uc_hook_add(
+                this->uc_, &handle, UC_HOOK_INSN, reinterpret_cast<void*>(answer), this, 1, 0, UC_X86_INS_SYSCALL
+            ));
         }
 
         uc_err run(const size_t count = 1000)

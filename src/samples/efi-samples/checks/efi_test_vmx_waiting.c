@@ -529,6 +529,62 @@ static VOID check_pending_debug(VMX_HOST* host)
     );
 }
 
+// A guest with a breakpoint on the accesses to a word, which its RCX leads to.
+static VOID watching_guest(VMX_HOST* host, const UINT8* code, UINTN size, const UINT16* word)
+{
+    enum
+    {
+        ACCESS_OF_TWO_BYTES = 0x70402,
+    };
+
+    waiting_guest(host, code, size, 0, 0, 0);
+
+    __vmx_vmwrite(VMCS_ENTRY_CONTROLS, field(VMCS_ENTRY_CONTROLS) | ENTRY_LOAD_DEBUG);
+    __vmx_vmwrite(VMCS_GUEST_DR7, ACCESS_OF_TWO_BYTES);
+
+    host->state[STATE_RCX] = (UINT64)word;
+    __writedr(0, (UINT64)word);
+}
+
+static VOID check_data_breakpoint(VMX_HOST* host)
+{
+    // mov ax, [rcx]; vmcall
+    static const UINT8 reads[] = {0x66, 0x8B, 0x01, 0x0F, 0x01, 0xC1};
+
+    // mov ss, [rcx]; vmcall
+    static const UINT8 loads[] = {0x8E, 0x11, 0x0F, 0x01, 0xC1};
+
+    static const UINT16 no_selector = 0;
+    const UINT64 status = __readdr(6);
+
+    watching_guest(host, reads, sizeof(reads), &no_selector);
+    __vmx_vmwrite(VMCS_EXCEPTIONS, 1U << 1);
+
+    BOOLEAN right = enter_guest(host) == REASON_EXCEPTION && field(VMCS_EXIT_INTERRUPTION) == TRAP_EXCEPTION
+        && field(VMCS_EXIT_QUALIFICATION) == PENDING_BREAKPOINT_0 && is_at(host, 3, ACTIVE) && __readdr(6) == status
+        && field(VMCS_GUEST_PENDING_DEBUG) == 0;
+
+    watching_guest(host, reads, sizeof(reads), &no_selector);
+
+    right = right && is_handling(host, enter_guest(host), 1) && interrupted_at(host) == 3
+        && (__readdr(6) & 0xF) == PENDING_BREAKPOINT_0;
+
+    __writedr(6, status);
+    watching_guest(host, loads, sizeof(loads), &no_selector);
+
+    right = right && enter_guest(host) == REASON_VMCALL && is_at(host, 2, ACTIVE)
+        && field(VMCS_GUEST_PENDING_DEBUG) == (PENDING_ENABLED | PENDING_BREAKPOINT_0)
+        && field(VMCS_GUEST_INTERRUPTIBILITY) == BLOCKED_BY_MOV_SS;
+
+    __writedr(0, 0);
+
+    check(
+        right,
+        L"a breakpoint on data is an exit or the guest's exception behind the instruction, and one that a MOV to SS "
+        L"has met is saved as waiting by the exit of the next"
+    );
+}
+
 static VOID check_end_of_nmi(VMX_HOST* host)
 {
     enum
@@ -691,6 +747,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     check_monitor_trap(&host);
     check_repeated_string(&host);
     check_pending_debug(&host);
+    check_data_breakpoint(&host);
     check_end_of_nmi(&host);
     check_threshold(&host);
     check_faults_for_ever(&host);

@@ -1,6 +1,7 @@
 #include "../std_include.hpp"
 #include "syscall_dispatcher.hpp"
 #include "syscall_utils.hpp"
+#include "../threads/cpu_context.hpp"
 
 #include <utils/string.hpp>
 
@@ -31,6 +32,34 @@ namespace sogen
           private:
             std::optional<scoped_kernel_access> access_{};
         };
+
+        // The trap flag traps right behind a system call that returns as SYSRET does. NtContinue goes on as IRET does,
+        // and its trap comes behind the next instruction. A call that is made again is not over, and one that waits is
+        // over when the thread goes on.
+        void place_step_trap(const syscall_context& c)
+        {
+            auto* cpu = dynamic_cast<x86_64_cpu*>(&c.emu);
+
+            if (!cpu || (cpu->reg<uint32_t>(x86_register::eflags) & cpu_context::eflags_trap) == 0)
+            {
+                return;
+            }
+
+            const bool returns_right_away = !c.retrigger_syscall && !c.returns_to_context;
+
+            if (returns_right_away && !c.vcpu.switch_thread)
+            {
+                return;
+            }
+
+            cpu->skip_system_call_trap();
+
+            if (returns_right_away)
+            {
+                const auto length = c.win_emu.abi().syscall_abi().syscall_instruction_size();
+                c.thread().stepped_system_call_end = cpu->read_instruction_pointer() + length;
+            }
+        }
     }
 
     static void serialize(utils::buffer_serializer& buffer, const syscall_handler_entry& obj)
@@ -222,6 +251,8 @@ namespace sogen
 
                 entry->second.handler(c);
             }
+
+            place_step_trap(c);
 
             if (!c.retrigger_syscall && c.write_status && !c.run_callback && emu.read_instruction_pointer() == address
                 && win_emu.drivers.intercepts_syscalls())

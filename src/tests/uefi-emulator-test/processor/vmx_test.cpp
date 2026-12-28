@@ -31,7 +31,7 @@ namespace sogen::test
 
     TEST(VmxTest, AGuestThatWaitsIsWokenByWhatTheManualNames)
     {
-        expect_vmx_checks("efi-test-vmx-waiting.efi", 16);
+        expect_vmx_checks("efi-test-vmx-waiting.efi", 17);
     }
 
     TEST(VmxTest, AGuestsMemoryIsWhatItsHostAllows)

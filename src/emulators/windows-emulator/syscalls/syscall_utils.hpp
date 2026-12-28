@@ -61,6 +61,9 @@ namespace sogen
         mutable bool write_status{true};
         mutable bool retrigger_syscall{false};
 
+        // The call goes on with a whole context, as IRET does, and not behind the system call instruction.
+        mutable bool returns_to_context{false};
+
         mutable bool run_callback{false};
         bool is_callback_completion{false};
         completion_state* current_completion_state{};

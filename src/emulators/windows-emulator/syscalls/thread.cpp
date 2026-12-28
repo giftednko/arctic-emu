@@ -2035,6 +2035,7 @@ namespace sogen
             {
                 const auto context = c.emu.read_memory<CONTEXT64>(thread_context);
                 cpu_context::restore(c.x64_cpu(), context, c.proc.is_wow64_process);
+                c.returns_to_context = true;
                 remember_branch_step_after_context_write(c, c.thread(), context);
             }
 
@@ -2117,6 +2118,22 @@ namespace sogen
         void load_context(const syscall_context& c, const CONTEXT64& context)
         {
             cpu_context::restore(dynamic_cast<x86_64_cpu&>(c.emu), context, c.proc.is_wow64_process);
+        }
+
+        // A thread that has written its own context goes on with it by SYSRET, which has the address in RCX and the
+        // flags in R11.
+        void load_return_registers(const syscall_context& c, const CONTEXT64& context)
+        {
+            auto& cpu = c.x64_cpu();
+            auto address = cpu.read_instruction_pointer();
+
+            if ((context.ContextFlags & CONTEXT_CONTROL_64) != CONTEXT_CONTROL_64)
+            {
+                address += c.win_emu.abi().syscall_abi().syscall_instruction_size();
+            }
+
+            cpu.reg(x86_register::rcx, address);
+            cpu.reg(x86_register::r11, cpu.reg(x86_register::rflags));
         }
 
         void load_context(const syscall_context& c, const arm64_context& context)
@@ -2408,6 +2425,10 @@ namespace sogen
                 if (thread != c.vcpu.active_thread)
                 {
                     keep_trap_frame(c, *thread, context);
+                }
+                else
+                {
+                    load_return_registers(c, context);
                 }
 
                 remember_branch_step_after_context_write(c, *thread, context);

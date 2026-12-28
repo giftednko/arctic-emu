@@ -536,6 +536,12 @@ namespace sogen::test
         EnabledFixupIn32BitCodeLeavesTheInstructionUnpatchedAndDispatchesAnAccessViolation
     )
     {
+        // Windows puts the exception of 32-bit code on the stack the low half of the stack pointer names.
+        constexpr uint64_t low_stack = 0x3000'0000;
+        constexpr size_t low_stack_size = 0x10000;
+
+        ASSERT_TRUE(emu.memory.allocate_memory(low_stack, low_stack_size, memory_permission::read_write));
+
         const auto& instruction = GetParam().instruction;
         emu.memory.write_memory(code, instruction.data(), instruction.size());
 
@@ -544,17 +550,18 @@ namespace sogen::test
 
         auto& vcpu = emu.vcpu(0);
         auto& cpu = vcpu.x64_cpu();
-        const auto& thread = vcpu.thread();
 
-        cpu.reg(x86_register::rsp, thread.stack_base + thread.stack_size - 0x28);
+        cpu.reg(x86_register::rsp, low_stack + low_stack_size - 0x28);
         cpu.reg(x86_register::rip, code);
         cpu.reg(x86_register::cs, uint16_t{0x23});
 
         dispatch_general_protection_fault(emu, vcpu);
 
-        ASSERT_EQ(emu.process.ki_user_exception_dispatcher, cpu.reg(x86_register::rax));
+        // The program is a 64-bit one, whose handlers are entered as such.
+        ASSERT_EQ(emu.process.ki_user_exception_dispatcher, cpu.reg(x86_register::rip));
+        EXPECT_EQ(0x33u, cpu.reg<uint16_t>(x86_register::cs));
 
-        const auto sp = cpu.reg(x86_register::rbx);
+        const auto sp = cpu.reg(x86_register::rsp);
         const auto context = emu.memory.read_memory<CONTEXT64>(sp);
 
         const auto record = emu.memory.read_memory<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>>(

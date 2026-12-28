@@ -105,6 +105,13 @@ namespace sogen
     void dispatch_general_protection_fault(windows_emulator& win_emu, vcpu_context& vcpu);
     void dispatch_integer_division_by_zero(windows_emulator& win_emu, vcpu_context& vcpu);
     void dispatch_single_step(windows_emulator& win_emu, vcpu_context& vcpu, bool raised_by_trap_flag = false);
+
+    // The debug exception an x86-64 program has raised with its trap flag or its debug registers.
+    void handle_debug_exception(windows_emulator& win_emu, vcpu_context& vcpu);
+
+    // The trap of the trap flag behind a system call that ends only now, because the thread had to wait in it.
+    void raise_step_behind_system_call(windows_emulator& win_emu, vcpu_context& vcpu);
+
     bool is_taken_branch(std::span<const uint8_t> instruction, uint32_t eflags, uint64_t rcx, bool is_32bit);
     bool continue_branch_step(windows_emulator& win_emu, vcpu_context& vcpu);
     void remember_branch_step(windows_emulator& win_emu, emulator_thread& thread, x86_64_cpu& cpu, uint64_t address);

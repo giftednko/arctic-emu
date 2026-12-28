@@ -15,6 +15,22 @@ namespace sogen
         using exception_record = EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>;
         using exception_record_map = std::unordered_map<const exception_record*, emulator_object<exception_record>>;
 
+        // The processor pushes the flags as they are for a trap, which comes behind its instruction. For a fault it
+        // sets the resume flag in them.
+        bool is_raised_by_a_trap(const DWORD status)
+        {
+            switch (status)
+            {
+            case STATUS_BREAKPOINT:
+            case STATUS_SINGLE_STEP:
+            case STATUS_ASSERTION_FAILURE:
+                return true;
+
+            default:
+                return false;
+            }
+        }
+
         emulator_object<exception_record> save_exception_record(
             emulator_allocator& allocator,
             const exception_record& record,
@@ -99,13 +115,47 @@ namespace sogen
             return total_size;
         }
 
-        void dispatch_exception_pointers(
-            x86_64_cpu& emu,
-            const emulator_thread& thread,
-            const uint64_t dispatcher,
+        bool runs_32bit_code(x86_64_cpu& emu, const uint16_t code_selector)
+        {
+            const auto bitness = segment_utils::get_segment_bitness(emu, code_selector);
+            return bitness && *bitness == segment_utils::segment_bitness::bit32;
+        }
+
+        // KiDispatchException copies the frame to a program's stack as a store of the program itself.
+        bool can_take_frame(memory_manager& memory, const uint64_t address, const uint64_t end)
+        {
+            if (end < address)
+            {
+                return false;
+            }
+
+            for (auto current = address; current < end;)
+            {
+                const auto region = memory.get_region_info(current);
+
+                if (!region.is_committed || !is_writable(region.permissions.common))
+                {
+                    return false;
+                }
+
+                current = region.start + region.length;
+            }
+
+            return true;
+        }
+
+        // Enters KiUserExceptionDispatcher, unless the stack cannot take what it is given.
+        bool enter_exception_dispatcher(
+            windows_emulator& win_emu,
+            vcpu_context& vcpu,
             const EMU_EXCEPTION_POINTERS<EmulatorTraits<Emu64>> pointers
         )
         {
+            auto& emu = vcpu.x64_cpu();
+            const auto& thread = vcpu.thread();
+            const auto dispatcher = win_emu.process.ki_user_exception_dispatcher;
+            const auto in_32bit_code = runs_32bit_code(emu, emu.reg<uint16_t>(x86_register::cs));
+
             constexpr auto mach_frame_size = 0x40;
             constexpr auto context_record_size = 0x4F0;
 
@@ -119,16 +169,22 @@ namespace sogen
 
             const auto allocation_size = combined_size + mach_frame_size;
 
-            const auto initial_sp = emu.reg(x86_register::rsp);
+            const auto initial_sp = reinterpret_cast<const CONTEXT64*>(pointers.ContextRecord)->Rsp;
             const auto new_sp = align_down(initial_sp - allocation_size, 0x100);
 
             const auto total_size = initial_sp - new_sp;
             assert(total_size >= allocation_size);
 
+            thread.grow_stack_for_frame(new_sp, initial_sp);
+
+            if (!win_emu.drivers.in_kernel(thread.id) && !can_take_frame(win_emu.memory, new_sp, initial_sp))
+            {
+                return false;
+            }
+
             std::vector<uint8_t> zero_memory{};
             zero_memory.resize(static_cast<size_t>(total_size), 0);
 
-            thread.grow_stack_for_frame(new_sp, initial_sp);
             emu.write_memory(new_sp, zero_memory.data(), zero_memory.size());
 
             const emulator_object<CONTEXT64> context_record_obj{emu, new_sp};
@@ -156,15 +212,18 @@ namespace sogen
                 frame.EFlags = record.EFlags;
             });
 
-            const auto cs_selector = emu.reg<uint16_t>(x86_register::cs);
-            const auto bitness = segment_utils::get_segment_bitness(emu, cs_selector);
-
-            if (!bitness || *bitness != segment_utils::segment_bitness::bit32)
+            if (!in_32bit_code || !win_emu.process.is_wow64_process)
             {
+                // The dispatcher is 64-bit code, also when a 64-bit program has gone to 32-bit code of its own.
+                if (in_32bit_code)
+                {
+                    emu.enter_64bit_code(cpu_context::user_code_selector);
+                }
+
                 emu.reg(x86_register::rsp, new_sp);
                 emu.reg(x86_register::rip, dispatcher);
 
-                return;
+                return true;
             }
 
             emu.reg(x86_register::rax, dispatcher);
@@ -173,6 +232,8 @@ namespace sogen
             emu.reg(x86_register::rdx, static_cast<uint64_t>(wow64::heaven_gate::kUserStackSelector));
             emu.reg(x86_register::rsp, wow64::heaven_gate::kStackTop);
             emu.reg(x86_register::rip, wow64::heaven_gate::kCodeBase);
+
+            return true;
         }
 
         // ARM64 KiUserExceptionDispatcher finds the CONTEXT at SP and the EXCEPTION_RECORD at SP + 0x3B0,
@@ -219,14 +280,7 @@ namespace sogen
             const CONTEXT64& ctx
         )
         {
-            if (!win_emu.process.is_wow64_process)
-            {
-                return;
-            }
-
-            const auto bitness = segment_utils::get_segment_bitness(emu, ctx.SegCs);
-
-            if (!bitness || *bitness != segment_utils::segment_bitness::bit32)
+            if (!win_emu.process.is_wow64_process || !runs_32bit_code(emu, ctx.SegCs))
             {
                 return;
             }
@@ -237,6 +291,50 @@ namespace sogen
                 cpu.Flags |= WOW64_CPURESERVED_FLAG_RESET_STATE;
                 cpu.Context = make_wow64_context(ctx);
             });
+        }
+
+        // What KiDispatchException makes of an exception of 32-bit code: half of its stack pointer, and names of their
+        // own for a breakpoint and a step, which WoW64 turns back.
+        void adapt_exception_of_32bit_code(exception_record& record, CONTEXT64& ctx)
+        {
+            ctx.Rsp = static_cast<uint32_t>(ctx.Rsp);
+
+            if (record.ExceptionCode == static_cast<DWORD>(STATUS_BREAKPOINT))
+            {
+                record.ExceptionCode = static_cast<DWORD>(STATUS_WX86_BREAKPOINT);
+            }
+            else if (record.ExceptionCode == static_cast<DWORD>(STATUS_SINGLE_STEP))
+            {
+                record.ExceptionCode = static_cast<DWORD>(STATUS_WX86_SINGLE_STEP);
+            }
+        }
+
+        // The second chance of an exception ends the program, if no debugger takes it. It comes at once where the
+        // program's stack cannot take what its handlers are told.
+        bool give_exception_to_program(
+            windows_emulator& win_emu,
+            vcpu_context& vcpu,
+            exception_record& record,
+            CONTEXT64& ctx
+        )
+        {
+            EMU_EXCEPTION_POINTERS<EmulatorTraits<Emu64>> pointers{};
+            pointers.ContextRecord = reinterpret_cast<EmulatorTraits<Emu64>::PVOID>(&ctx);
+            pointers.ExceptionRecord = reinterpret_cast<EmulatorTraits<Emu64>::PVOID>(&record);
+
+            sync_wow64_cpu_reserved_context(win_emu, vcpu.x64_cpu(), vcpu.thread(), ctx);
+
+            if (enter_exception_dispatcher(win_emu, vcpu, pointers))
+            {
+                return true;
+            }
+
+            if (!report_exception_to_debugger(win_emu, vcpu, record, false))
+            {
+                win_emu.terminate_current_process(vcpu, static_cast<NTSTATUS>(record.ExceptionCode));
+            }
+
+            return false;
         }
     }
 
@@ -288,6 +386,7 @@ namespace sogen
     namespace
     {
         size_t breakpoint_length(const memory_manager& memory, uint64_t address, bool is_32bit);
+        size_t overflow_trap_length(const memory_manager& memory, uint64_t address, bool is_32bit);
     }
 
     bool dispatch_debug_exception(
@@ -387,6 +486,18 @@ namespace sogen
             ? thread.current_ip
             : vcpu.cpu.read_instruction_pointer();
 
+        const bool is_32bit = ctx.SegCs == cpu_context::wow64_code_selector;
+
+        // A division that overflows has the status of an INTO, and is a fault.
+        const auto overflow_trap = status == STATUS_INTEGER_OVERFLOW //
+            ? overflow_trap_length(win_emu.memory, ctx.Rip, is_32bit)
+            : 0;
+
+        if (overflow_trap == 0 && !is_raised_by_a_trap(status))
+        {
+            ctx.EFlags |= cpu_context::eflags_resume;
+        }
+
         exception_record record{};
         memset(&record, 0, sizeof(record));
 
@@ -402,9 +513,7 @@ namespace sogen
         {
             is_debug_exception = dispatch_debug_exception(win_emu, ctx, record);
 
-            const auto length = is_debug_exception
-                ? 0
-                : breakpoint_length(win_emu.memory, ctx.Rip, ctx.SegCs == cpu_context::wow64_code_selector);
+            const auto length = is_debug_exception ? 0 : breakpoint_length(win_emu.memory, ctx.Rip, is_32bit);
 
             if (length != 0)
             {
@@ -431,42 +540,33 @@ namespace sogen
 
         record.ExceptionAddress = is_debug_exception ? ctx.Rip + 1 : ctx.Rip;
 
+        if (overflow_trap != 0)
+        {
+            // KiOverflowTrap: the context is as the trap left it, behind the INTO, and the address is one less.
+            ctx.Rip += overflow_trap;
+            record.ExceptionAddress = ctx.Rip - 1;
+        }
+
+        if (is_32bit)
+        {
+            adapt_exception_of_32bit_code(record, ctx);
+        }
+
         if (win_emu.debugger().is_attached())
         {
             // A debugger sees a breakpoint with the RIP it trapped with, past the int3, so continuing it moves on.
-            const auto debugger_ip = trapped_rip.value_or(ctx.Rip);
+            cpu.reg(x86_register::rip, trapped_rip.value_or(ctx.Rip));
 
-            // Like KiDispatchException, a breakpoint or single step in WoW64's 32-bit code reaches the debugger as its
-            // WX86 variant, which a 32-bit debugger's WoW64 layer turns back into the plain one.
-            auto debugger_record = record;
-            const auto bitness = segment_utils::get_segment_bitness(cpu, ctx.SegCs);
-
-            if (win_emu.process.is_wow64_process && bitness && *bitness == segment_utils::segment_bitness::bit32)
-            {
-                if (status == STATUS_BREAKPOINT)
-                {
-                    debugger_record.ExceptionCode = STATUS_WX86_BREAKPOINT;
-                }
-                else if (status == STATUS_SINGLE_STEP)
-                {
-                    debugger_record.ExceptionCode = STATUS_WX86_SINGLE_STEP;
-                }
-            }
-
-            cpu.reg(x86_register::rip, debugger_ip);
-
-            if (report_exception_to_debugger(win_emu, vcpu, debugger_record, true))
+            if (report_exception_to_debugger(win_emu, vcpu, record, true))
             {
                 return;
             }
         }
 
-        sync_wow64_cpu_reserved_context(win_emu, cpu, thread, ctx);
-
-        EMU_EXCEPTION_POINTERS<EmulatorTraits<Emu64>> pointers{};
-        pointers.ContextRecord = reinterpret_cast<EmulatorTraits<Emu64>::PVOID>(&ctx);
-        pointers.ExceptionRecord = reinterpret_cast<EmulatorTraits<Emu64>::PVOID>(&record);
-        dispatch_exception_pointers(cpu, thread, win_emu.process.ki_user_exception_dispatcher, pointers);
+        if (!give_exception_to_program(win_emu, vcpu, record, ctx))
+        {
+            return;
+        }
 
         // Preserve the fault context first, then instrument the native user return.
         // The callback's R10 resumes KiUserExceptionDispatcher, not the faulting PC.
@@ -533,12 +633,8 @@ namespace sogen
         }
 
         cpu.reg<uint32_t>(x86_register::eflags, cpu.reg<uint32_t>(x86_register::eflags) & ~cpu_context::eflags_trap);
-        sync_wow64_cpu_reserved_context(win_emu, cpu, vcpu.thread(), ctx);
 
-        EMU_EXCEPTION_POINTERS<EmulatorTraits<Emu64>> pointers{};
-        pointers.ContextRecord = reinterpret_cast<EmulatorTraits<Emu64>::PVOID>(&ctx);
-        pointers.ExceptionRecord = reinterpret_cast<EmulatorTraits<Emu64>::PVOID>(&record);
-        dispatch_exception_pointers(cpu, vcpu.thread(), win_emu.process.ki_user_exception_dispatcher, pointers);
+        give_exception_to_program(win_emu, vcpu, record, ctx);
     }
 
     void dispatch_exception_record(
@@ -1052,36 +1148,69 @@ namespace sogen
 
         constexpr uint8_t opcode_int3 = 0xCC;
         constexpr uint8_t opcode_int = 0xCD;
+        constexpr uint8_t opcode_into = 0xCE;
         constexpr uint8_t breakpoint_vector = 3;
         constexpr size_t max_instruction_length = 15;
 
-        size_t breakpoint_length(const memory_manager& memory, const uint64_t address, const bool is_32bit)
+        struct placed_opcode
         {
             uint8_t value{};
+            size_t offset{};
+        };
 
-            for (size_t offset = 0;
-                 offset < max_instruction_length && memory.try_read_memory(address + offset, &value, 1);
-                 ++offset)
+        // The first byte of an instruction behind its prefixes.
+        std::optional<placed_opcode> find_opcode(
+            const memory_manager& memory,
+            const uint64_t address,
+            const bool is_32bit
+        )
+        {
+            placed_opcode opcode{};
+
+            for (; opcode.offset < max_instruction_length; ++opcode.offset)
             {
-                if (is_prefix(value, is_32bit))
+                if (!memory.try_read_memory(address + opcode.offset, &opcode.value, 1))
                 {
-                    continue;
+                    return {};
                 }
 
-                if (value == opcode_int3)
+                if (!is_prefix(opcode.value, is_32bit))
                 {
-                    return offset + 1;
+                    return opcode;
                 }
-
-                uint8_t vector{};
-
-                const auto is_int_3 = value == opcode_int && memory.try_read_memory(address + offset + 1, &vector, 1)
-                    && vector == breakpoint_vector;
-
-                return is_int_3 ? offset + 2 : 0;
             }
 
-            return 0;
+            return {};
+        }
+
+        size_t breakpoint_length(const memory_manager& memory, const uint64_t address, const bool is_32bit)
+        {
+            const auto opcode = find_opcode(memory, address, is_32bit);
+
+            if (!opcode)
+            {
+                return 0;
+            }
+
+            if (opcode->value == opcode_int3)
+            {
+                return opcode->offset + 1;
+            }
+
+            uint8_t vector{};
+
+            const auto is_int_3 = opcode->value == opcode_int
+                && memory.try_read_memory(address + opcode->offset + 1, &vector, 1) && vector == breakpoint_vector;
+
+            return is_int_3 ? opcode->offset + 2 : 0;
+        }
+
+        // Only 32-bit code has an INTO.
+        size_t overflow_trap_length(const memory_manager& memory, const uint64_t address, const bool is_32bit)
+        {
+            const auto opcode = is_32bit ? find_opcode(memory, address, is_32bit) : std::nullopt;
+
+            return opcode && opcode->value == opcode_into ? opcode->offset + 1 : 0;
         }
     }
 
@@ -1245,6 +1374,34 @@ namespace sogen
         {
             x64->reg(x86_register::dr6, uint64_t{0});
         }
+    }
+
+    void handle_debug_exception(windows_emulator& win_emu, vcpu_context& vcpu)
+    {
+        if (continue_branch_step(win_emu, vcpu))
+        {
+            return;
+        }
+
+        auto& cpu = vcpu.x64_cpu();
+        const auto eflags = cpu.reg<uint32_t>(x86_register::eflags);
+        const bool raised_by_trap_flag = (eflags & cpu_context::eflags_trap) != 0;
+
+        if (raised_by_trap_flag)
+        {
+            cpu.reg(x86_register::eflags, eflags & ~cpu_context::eflags_trap);
+        }
+
+        win_emu.callbacks.on_suspicious_activity("Singlestep");
+        dispatch_single_step(win_emu, vcpu, raised_by_trap_flag);
+    }
+
+    void raise_step_behind_system_call(windows_emulator& win_emu, vcpu_context& vcpu)
+    {
+        auto& cpu = vcpu.x64_cpu();
+
+        cpu.reg(x86_register::dr6, cpu.reg(x86_register::dr6) | dr6_single_step);
+        handle_debug_exception(win_emu, vcpu);
     }
 
     void dispatch_breakpoint(windows_emulator& win_emu, vcpu_context& vcpu)

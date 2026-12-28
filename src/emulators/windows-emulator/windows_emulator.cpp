@@ -1998,6 +1998,24 @@ namespace sogen
         return true;
     }
 
+    void windows_emulator::return_to_user_mode(vcpu_context& vcpu)
+    {
+        auto& thread = vcpu.thread();
+
+        // What the thread's trap frame held is now what the processor reads.
+        thread.trap_frame.reset();
+
+        const auto stepped_over = std::exchange(thread.stepped_system_call_end, std::nullopt);
+
+        // An APC or a context write that has sent the thread elsewhere meanwhile leaves no trap behind the call.
+        if (stepped_over && *stepped_over == vcpu.cpu.read_instruction_pointer())
+        {
+            const scoped_dispatch dispatch(*this, vcpu);
+
+            raise_step_behind_system_call(*this, vcpu);
+        }
+    }
+
     void windows_emulator::vcpu_worker(vcpu_context& vcpu)
     {
         vcpu.runner = std::this_thread::get_id();
@@ -2035,8 +2053,7 @@ namespace sogen
                 break;
             }
 
-            // Returning to user mode replaces what the thread's trap frame held with what the processor reads.
-            vcpu.thread().trap_frame.reset();
+            this->return_to_user_mode(vcpu);
 
             // Guest code executes with the kernel lock released; hook callbacks
             // (syscalls, exceptions, exec hooks) re-acquire it on VM exit.
@@ -2650,7 +2667,8 @@ namespace sogen
                 dispatch_access_violation(*this, vcpu, address, operation);
             }
 
-            return memory_violation_continuation::resume;
+            // A program that has ended with the exception is where it was, and so is the memory it wanted.
+            return this->should_stop ? memory_violation_continuation::restart : memory_violation_continuation::resume;
         });
 
         if (this->uses_instruction_precision())
@@ -3214,7 +3232,6 @@ namespace sogen
 
             this->callbacks.on_exception();
 
-            const auto eflags = acting.reg<uint32_t>(x86_register::eflags);
             const auto software = (raw_interrupt & software_interrupt_flag) != 0;
             const auto interrupt = raw_interrupt & interrupt_vector_mask;
             const auto error_code = software ? 0 : (raw_interrupt >> interrupt_error_shift) & 0xFFFF;
@@ -3356,19 +3373,7 @@ namespace sogen
             }
 
             case 1:
-                if (continue_branch_step(*this, vcpu))
-                {
-                    return;
-                }
-
-                if ((eflags & cpu_context::eflags_trap) != 0)
-                {
-                    acting.reg(x86_register::eflags, eflags & ~cpu_context::eflags_trap);
-                }
-
-                this->callbacks.on_suspicious_activity("Singlestep");
-                dispatch_single_step(*this, vcpu, (eflags & cpu_context::eflags_trap) != 0);
-
+                handle_debug_exception(*this, vcpu);
                 return;
 
             case 3:
@@ -3919,8 +3924,7 @@ namespace sogen
                 }
             }
 
-            // Returning to user mode replaces what the thread's trap frame held with what the processor reads.
-            vcpu.thread().trap_frame.reset();
+            this->return_to_user_mode(vcpu);
 
             // Guest code executes with the kernel lock released; hook callbacks
             // (syscalls, exceptions, exec hooks) re-acquire it on VM exit.

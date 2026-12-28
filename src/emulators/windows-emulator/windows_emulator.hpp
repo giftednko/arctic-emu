@@ -1244,6 +1244,7 @@ namespace sogen
         void handle_arm64_breakpoint(vcpu_context& vcpu);
         void setup_process();
         void vcpu_worker(vcpu_context& vcpu);
+        void return_to_user_mode(vcpu_context& vcpu);
         void on_instruction_execution(vcpu_context& vcpu, uint64_t address, bool track_sections);
         void on_basic_block_execution(vcpu_context& vcpu, const basic_block& block);
 

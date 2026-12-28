@@ -838,6 +838,10 @@ namespace sogen
         bool instrumentation_return_pending{false};
         std::optional<instrumentation_return_context> unentered_instrumentation_return{};
 
+        // Where the system call ends that the thread waits in and steps over with its trap flag: the trap comes there
+        // when the wait is over.
+        std::optional<uint64_t> stepped_system_call_end{};
+
         // Original kernel pending state, owned by an external queue generation.
         uint64_t kernel_apc_pending_cookie{0};
         std::vector<pending_apc> pending_apcs{};
@@ -1197,6 +1201,7 @@ namespace sogen
             buffer.write(this->apc_alertable);
             buffer.write(this->instrumentation_return_pending);
             buffer.write_optional(this->unentered_instrumentation_return);
+            buffer.write_optional(this->stepped_system_call_end);
             buffer.write_vector(this->pending_apcs);
 
             buffer.write_optional(this->pending_status);
@@ -1309,6 +1314,7 @@ namespace sogen
             buffer.read(this->apc_alertable);
             buffer.read(this->instrumentation_return_pending);
             buffer.read_optional(this->unentered_instrumentation_return);
+            buffer.read_optional(this->stepped_system_call_end);
             buffer.read_vector(this->pending_apcs);
 
             buffer.read_optional(this->pending_status);

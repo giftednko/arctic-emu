@@ -62,6 +62,12 @@ Always, on the Unicorn backend:
 - **The processor's exceptions arrive as Windows delivers them**: a quotient overflow is `STATUS_INTEGER_OVERFLOW`,
   `int 2c` an assertion failure, `icebp` a single step, a non-canonical address an access violation without an
   address, and an address in the kernel half an access violation at that address. `int 2e` is the legacy system call.
+  The flags a handler finds have the resume flag for a fault and not for a trap. An exception in 32-bit code that a
+  64-bit program has gone to arrives as there, and one for which the program's stack has no room ends the program with
+  the status of the exception.
+- **A program can debug itself.** A hardware breakpoint on data is a single step behind the instruction that has
+  touched it, with its bit in `Dr6`, and each thread has the breakpoints of its own context. A step over a system call
+  ends right behind it, also when the call has to wait, and `NtContinue` with the trap flag goes on by one instruction.
 - **The kernel half of the address space is there**, for ring 0 only. The descriptor tables, the kernel's image, the
   drivers, their pool and the kernel stacks are at kernel addresses of the kind a Windows 11 machine has. From ring 3
   they fault like kernel memory, and a system call that is handed a kernel pointer fails as on Windows.

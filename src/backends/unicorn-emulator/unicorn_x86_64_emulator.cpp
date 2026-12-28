@@ -126,6 +126,16 @@ namespace sogen::unicorn
                 uce(uc_x86_run_syscall(*this));
             }
 
+            void skip_system_call_trap() override
+            {
+                uce(uc_x86_skip_syscall_trap(*this));
+            }
+
+            void enter_64bit_code(const uint16_t selector) override
+            {
+                uce(uc_x86_enter_64bit_code(*this, selector));
+            }
+
             std::optional<uint64_t> translate_access(const uint64_t address, const memory_operation operation) override
             {
                 uint64_t physical{};

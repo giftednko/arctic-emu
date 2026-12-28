@@ -28,6 +28,9 @@ namespace sogen
         // EFLAGS_TF_MASK: the trap flag, which KiDispatchException clears before the dispatcher runs.
         constexpr uint32_t eflags_trap = 0x100;
 
+        // EFLAGS_RF_MASK: the resume flag, with which an instruction runs past a breakpoint on it.
+        constexpr uint32_t eflags_resume = 0x10000;
+
         // Bit 1 of EFlags, which the processor always holds set; a trap frame holds it clear.
         constexpr uint32_t eflags_always_one = 0x2;
 

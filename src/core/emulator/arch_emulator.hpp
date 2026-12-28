@@ -208,6 +208,20 @@ namespace sogen
         {
         }
 
+        // From a hook of the system call instruction: the trap flag does not trap right behind the instruction. It
+        // does when the call returns as SYSRET does. One that returns as IRET does, to a frame with a trap flag of its
+        // own, traps behind the instruction it goes on with, and one that is made again, or that waits, is not over.
+        virtual void skip_system_call_trap()
+        {
+        }
+
+        // Loads CS as the kernel's return to 64-bit code does. Behind a write of the register alone, a processor of the
+        // translator that has run 32-bit code goes on with it.
+        virtual void enter_64bit_code(const uint16_t selector)
+        {
+            this->reg<uint16_t>(x86_register::cs, selector);
+        }
+
         // Where an access of the processor to a linear address ends up in memory, by the page tables it has loaded and
         // by those of a hypervisor under them. None where the access is a fault.
         virtual std::optional<uint64_t> translate_access(uint64_t /*address*/, memory_operation /*operation*/)

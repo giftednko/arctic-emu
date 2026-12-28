@@ -256,6 +256,17 @@ static VOID check_gate_to_no_address(UINT8* pages)
     );
 }
 
+static BOOLEAN is_made_by_amd(VOID)
+{
+    // "Auth", which "AuthenticAMD" begins with.
+    const int amd = 0x68747541;
+    int values[4];
+
+    __cpuid(values, 0);
+
+    return values[1] == amd;
+}
+
 static BOOLEAN event_was(UINTN index, UINT64 place, BOOLEAN resumes)
 {
     return index < g_events && g_event_places[index] == place
@@ -263,7 +274,8 @@ static BOOLEAN event_was(UINTN index, UINT64 place, BOOLEAN resumes)
 }
 
 // Intel 64 and IA-32 Architectures Software Developer's Manual, volume 3B, 17.3.1.1; AMD64 Architecture Programmer's
-// Manual, volume 2, 3.1.6.
+// Manual, volume 2, 3.1.6, which says nothing of a trap between two rounds: a processor of the Zen 5 family pushes the
+// flag clear there.
 static VOID check_resume_flag(UINT8* pages)
 {
     enum
@@ -344,11 +356,13 @@ static VOID check_resume_flag(UINT8* pages)
     __writedr(6, 0xFFFF0FF0ULL);
 
     const UINT64 string = (UINT64)(code + STEPPED);
+    const BOOLEAN between_rounds = !is_made_by_amd();
 
     check(
-        event_was(0, string, TRUE) && event_was(1, string, TRUE) && event_was(2, string + 2, FALSE)
+        event_was(0, string, between_rounds) && event_was(1, string, between_rounds) && event_was(2, string + 2, FALSE)
             && event_was(3, string + 3, FALSE),
-        L"a step behind any round of a repeated string instruction but the last pushes it set, and any other step clear"
+        L"a step behind any round of a repeated string instruction but the last pushes it as this make of processor "
+        L"does, and any other step clear"
     );
 
     for (UINTN i = 0; i < 3; ++i)

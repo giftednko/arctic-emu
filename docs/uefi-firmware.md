@@ -543,19 +543,27 @@ error of the run. Each image has five minutes of the machine's time to stop the 
   segment names, with the frame it pushes, the error code where the exception has one, and for a page fault the
   address in CR2. The resume flag in the frame is set for a fault, clear for what an instruction asks for, and set
   for what comes between two rounds of a repeated string instruction, so that a breakpoint on an instruction is met
-  once. A vector the table has no gate for is the processor's general protection fault, with the vector
-  in its error code; where that was an `INT n`, the fault is at the instruction and not behind it. A gate that leads
-  to an address that is not canonical, or in 32-bit code behind the end of its segment, is the same fault, and names
-  no gate. An instruction the processor does not have is its invalid opcode exception, and goes the same way. An
-  interrupt waits while the program has interrupts off, behind the instruction after `STI`, while the task priority in
-  CR8 is not below its own, and for the end of the one in service; one the processor sends itself is there with the
-  next instruction. `HLT` waits for the next interrupt. A non-maskable interrupt - one the processor sends itself
-  through the APIC's interrupt command, or a line of the I/O APIC that is set up for it - asks neither the interrupt
-  flag nor the task priority, and the next one waits for the `IRET` of its handler.
+  once - but for a debug exception there on AMD's processor, which clears it. A vector the table has no gate for is
+  the processor's general protection fault, with the vector in its error code; where that was an `INT n`, the fault is
+  at the instruction and not behind it. A gate that leads to an address that is not canonical, or in 32-bit code
+  behind the end of its segment, is the same fault, and names no gate. An instruction the processor does not have is
+  its invalid opcode exception, and goes the same way. An interrupt waits while the program has interrupts off, behind
+  the instruction after `STI`, while the task priority in CR8 is not below its own, and for the end of the one in
+  service; one the processor sends itself is there with the next instruction. `HLT` waits for the next interrupt. A
+  non-maskable interrupt - one the processor sends itself through the APIC's interrupt command, or a line of the I/O
+  APIC that is set up for it - asks neither the interrupt flag nor the task priority, and the next one waits for the
+  `IRET` of its handler.
 - The trap flag as a debugger uses it: a debug exception behind every instruction, or, with DebugCtl.BTF set, behind
   every branch that is taken, `SYSCALL` and `SYSRET` among them. The exception clears that bit, an `INT 1` does not.
   The way into a handler is no such branch, because a handler begins with the trap flag clear. The last branch is
   recorded by the AMD processor alone (DebugCtl.LBR); the Intel processor keeps the bit and records nothing.
+- The breakpoints of the debug registers. One on an instruction is a fault in front of it, and the resume flag goes
+  past it. One on data, or on a port with CR4.DE set, is a trap: the instruction is done and memory is written, DR6
+  has a bit for every breakpoint it has met, and BS as well where the trap flag was set, and there is one exception
+  for all of them. What counts is the bytes that were really read or written, at any alignment and over the end of a
+  page too. A repeated instruction traps behind each round that has touched one. An instruction that faults meets
+  none, and behind `MOV SS` and `POP SS` the trap waits for the end of the next instruction, together with what that
+  one meets. A breakpoint on the instruction behind them is lost on Intel's processor and not on AMD's.
 - The rings of a system: code in ring 3, on pages and a stack that the page tables call the user's, with the way
   back through a gate onto the stack the task state segment names. With supervisor mode access prevention on,
   what ring 0 may not touch is still the user's own, also for the instructions that are the supervisor's by habit:
@@ -854,8 +862,9 @@ that one has, and leaves the registers and the memory as they were:
 
 What ring 3 can see of this was compared with a real processor, one of AMD's Zen 5: the results and the flags of the
 SSE and MMX instructions for operands with something special about them, loads and stores of every size at every
-alignment and at the end of a page, and the x87 unit with every encoding it has and in two million calculations. What
-a kernel alone sees, and what Intel's processors do in their own way, is as the manuals have it.
+alignment and at the end of a page, the x87 unit with every encoding it has and in two million calculations, and the
+breakpoints of the debug registers and the trap flag in 92 cases. What a kernel alone sees, and what Intel's
+processors do in their own way, is as the manuals have it.
 
 Some things are other than there. `FXSAVE`, `XSAVE`, `FNSAVE` and `FNSTENV` name the first byte of a second page that
 forbids them, where the real processor names a later one. `SGDT`, `SIDT`, `PUSHA` and `ENTER` can have written a part

@@ -163,6 +163,40 @@ static VOID check_exceptions(SVM_HOST* host)
     );
 }
 
+// 13.1.1.2 and 15.12.2: a breakpoint on data is met by the instruction, and DR6 is written before the exit.
+static VOID check_data_breakpoint(SVM_HOST* host)
+{
+    enum
+    {
+        ACCESS_OF_FOUR_BYTES = 0xF0402,
+        CAUSES = 0xF00F,
+        FIRST_BREAKPOINT = 1,
+    };
+
+    // mov ecx, [rsi]; nop
+    static const UINT8 reads[] = {0x8B, 0x0E, 0x90};
+    UINT8* block = host->block;
+
+    svm_prepare(host, reads, sizeof(reads));
+    svm_intercept(host, EXIT_EXCEPTION + 1);
+    put64(block, VMCB_DR7, ACCESS_OF_FOUR_BYTES);
+    put32(host->spare, 0, 0x11223344);
+
+    host->registers->rsi = (UINT64)host->spare;
+    __writedr(0, (UINT64)host->spare);
+
+    const UINT64 exit = svm_run(host);
+
+    __writedr(0, 0);
+
+    svm_check(
+        host,
+        exit == EXIT_EXCEPTION + 1 && svm_left_at(host, sizeof(reads) - 1, 0) && host->registers->rcx == 0x11223344
+            && (get64(block, VMCB_DR6) & CAUSES) == FIRST_BREAKPOINT,
+        L"a breakpoint on data comes out behind the instruction that has read it, with DR6 saying which"
+    );
+}
+
 static UINT64 event(UINT32 kind, UINT32 vector)
 {
     return EVENT_VALID | kind | vector;
@@ -1197,6 +1231,7 @@ VOID run_checks(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL* loaded)
     }
 
     check_exceptions(&g_host);
+    check_data_breakpoint(&g_host);
     check_deliveries(&g_host);
     check_injection(&g_host);
     check_exceptions_of_injection(&g_host);
