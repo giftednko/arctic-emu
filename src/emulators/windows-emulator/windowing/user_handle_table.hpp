@@ -2,6 +2,7 @@
 
 #include "../emulator_utils.hpp"
 #include "../objects/handles.hpp"
+#include "system_parameters.hpp"
 
 #include <algorithm>
 #include <array>
@@ -43,8 +44,6 @@ namespace sogen
 
             srv_obj.access([&](USER_SERVERINFO& srv) {
                 srv.cHandleEntries = MAX_HANDLES - 1; //
-                srv.defaultFontHeightScale = -11;
-                srv.defaultFontWidthScale = 0;
                 srv.dpi96DialogBaseUnitWidth = 8;
                 srv.dpi96DialogBaseUnitHeight = 16;
 
@@ -52,6 +51,7 @@ namespace sogen
                 srv.keyStateGeneration = 1;
                 srv.asyncKeyStateGeneration = 1;
                 srv.systemDpi = 96;
+                srv.messageFont = system_parameters::ui_font(srv.systemDpi);
                 srv.systemMetrics[0] = 1920;  // SM_CXSCREEN
                 srv.systemMetrics[1] = 1080;  // SM_CYSCREEN
                 srv.systemMetrics[2] = 17;    // SM_CXVSCROLL

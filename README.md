@@ -64,7 +64,7 @@ For Windows programs and drivers Arctic needs an emulation root, which a script 
 
 ## What Arctic adds to Sogen
 
-Arctic follows Sogen's `main` branch (last merged at `477662a7f`, 28 December 2026) and keeps everything Sogen does. On top of it:
+Arctic follows Sogen's `main` branch (last merged at `f326d8a2d`, 28 December 2026) and keeps everything Sogen does. On top of it:
 
 - **Windows kernel drivers.** A `.sys` driver is loaded next to the program that talks to it and runs on the CPU in ring 0, in the kernel half of the address space. The exports of `ntoskrnl.exe` and `hal.dll` are implemented in C++, and the kernel's image, page tables, objects, handle tables, threads and file objects are where a driver looks for them. Requests reach the driver as IRPs. ([docs/kernel-drivers.md](docs/kernel-drivers.md))
 - **An emulated UEFI firmware.** `arctic.exe boot.efi` runs EFI applications, drivers, boot loaders and bootkits, and lists what they did to the firmware - services replaced, images patched, sectors written -, whichever way they did it. ([docs/uefi-firmware.md](docs/uefi-firmware.md))
