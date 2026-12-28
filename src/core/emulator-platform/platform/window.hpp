@@ -14,12 +14,6 @@ namespace sogen
     typedef DWORD COLORREF;
     typedef ULONG FLONG;
 
-    typedef struct tagPOINT
-    {
-        LONG x;
-        LONG y;
-    } POINT;
-
     typedef struct _POINTL
     {
         LONG x;

@@ -64,6 +64,12 @@ namespace sogen
 
 #define CHAR          BYTE
 
+    typedef struct tagPOINT
+    {
+        LONG x;
+        LONG y;
+    } POINT;
+
     typedef struct _RECT
     {
         LONG left;

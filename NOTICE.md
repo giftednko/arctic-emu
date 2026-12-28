@@ -26,6 +26,7 @@ released under the same license; see [LICENSE](LICENSE).
 - 28 December 2026: breakpoints of the debug registers on data, and the traps and faults of a program that debugs
   itself, compared with a real processor and with Windows, by giftednko.
 - 28 December 2026: Sogen f326d8a2d merged in, by giftednko.
+- 28 December 2026: fonts have the sizes, the weights and the names they have on Windows, by giftednko.
 
 This repository begins with the state of 15 December 2026; its Git history records the changes from then on. To list
 the files that differ from the Sogen version merged last, f326d8a2d:

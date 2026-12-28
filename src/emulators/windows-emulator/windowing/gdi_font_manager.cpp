@@ -1,5 +1,6 @@
 #include "../std_include.hpp"
 #include "gdi_font_manager.hpp"
+#include "gdi_font_tables.hpp"
 #include "../filesystem/file_system.hpp"
 #include "../emulator_utils.hpp"
 #include "../registry/registry_utils.hpp"
@@ -8,6 +9,7 @@
 #include FT_FREETYPE_H
 #include FT_TRUETYPE_TAGS_H
 #include FT_SFNT_NAMES_H
+#include FT_TRUETYPE_IDS_H
 #include FT_TRUETYPE_TABLES_H
 #include FT_SYNTHESIS_H
 #include FT_OUTLINE_H
@@ -77,50 +79,70 @@ namespace sogen
             }
         }
 
-        int32_t pixels(const FT_Pos value)
+        bool is_bold(FT_Face face)
         {
-            return static_cast<int32_t>((value >= 0 ? value + 32 : value - 32) / 64);
+            return (face->style_flags & FT_STYLE_FLAG_BOLD) != 0;
         }
 
-        std::u16string sfnt_name(const FT_SfntName& name)
+        bool is_italic(FT_Face face)
         {
-            std::u16string result{};
+            return (face->style_flags & FT_STYLE_FLAG_ITALIC) != 0;
+        }
 
-            if (name.string_len > 1024)
+        // Below this weight GDI makes the regular face of a family bolder, even if the family has a bold one.
+        bool wants_bold_face(const EMU_LOGFONTW& request)
+        {
+            constexpr LONG least_weight = 612;
+            return request.lfWeight >= least_weight;
+        }
+
+        bool wants_bolder(const EMU_LOGFONTW& request, FT_Face face)
+        {
+            constexpr LONG greatest_difference_left_alone = 150;
+            const auto difference = request.lfWeight - gdi_font_tables::weight_of(face);
+
+            return !is_bold(face) && difference > greatest_difference_left_alone;
+        }
+
+        // How far the style of a face is from what is asked for: 0 is the same.
+        unsigned style_distance(const EMU_LOGFONTW& request, FT_Face face)
+        {
+            const auto weight = wants_bold_face(request) != is_bold(face) ? 2u : 0u;
+            const auto slant = (request.lfItalic != 0) != is_italic(face) ? 1u : 0u;
+
+            return weight + slant;
+        }
+
+        // GDI makes a letter a pixel wider and moves the next one by as much. For every fifty pixels of the size it
+        // adds half a pixel to the width and three eighths to the height, but nothing to the distance.
+        void make_bolder(FT_GlyphSlot glyph, const uint32_t pixel_height)
+        {
+            constexpr FT_Pos pixel = 64;
+
+            const auto steps = static_cast<FT_Pos>((pixel_height - 1) / 50);
+
+            const auto added_width = pixel + steps * pixel / 2;
+            const auto added_height = steps * pixel * 3 / 8;
+
+            if (glyph->outline.n_points != 0)
             {
-                return result;
+                require_ft(FT_Outline_EmboldenXY(&glyph->outline, added_width, added_height));
+
+                glyph->metrics.width += added_width;
+                glyph->metrics.height += added_height;
+                glyph->metrics.horiBearingY += added_height;
             }
 
-            if (name.platform_id == 0
-                || (name.platform_id == 3
-                    && (name.encoding_id == 0 || name.encoding_id == 1 || name.encoding_id == 10)))
+            if (glyph->advance.x != 0)
             {
-                if (name.string_len % 2 != 0)
-                {
-                    return result;
-                }
-
-                for (FT_UInt i = 0; i < name.string_len; i += 2)
-                {
-                    result.push_back(
-                        static_cast<char16_t>((static_cast<uint16_t>(name.string[i]) << 8) | name.string[i + 1])
-                    );
-                }
+                glyph->advance.x += pixel;
+                glyph->metrics.horiAdvance += pixel;
             }
-            else if (name.platform_id == 1 && name.encoding_id == 0)
-            {
-                for (FT_UInt i = 0; i < name.string_len; ++i)
-                {
-                    if (name.string[i] >= 128)
-                    {
-                        return {};
-                    }
+        }
 
-                    result.push_back(static_cast<char16_t>(name.string[i]));
-                }
-            }
-
-            return result;
+        int64_t divide_rounded(const int64_t value, const int64_t divisor)
+        {
+            return (value + divisor / 2) / divisor;
         }
 
         struct vdmx_record
@@ -224,6 +246,7 @@ namespace sogen
             bool has_hdmx{};
             std::u16string family{};
             std::set<std::u16string> names{};
+            gdi_font_tables::character_range characters{};
         };
 
         struct font_file
@@ -357,6 +380,7 @@ namespace sogen
                 }
 
                 require_ft(FT_Select_Charmap(raw, FT_ENCODING_UNICODE));
+                face.characters = gdi_font_tables::characters_of(raw);
                 face.vdmx = read_vdmx(raw);
 
                 FT_ULong hdmx_size{};
@@ -371,7 +395,7 @@ namespace sogen
                     if (FT_Get_Sfnt_Name(raw, i, &record) == 0
                         && (record.name_id == 1 || record.name_id == 4 || record.name_id == 16))
                     {
-                        auto name = sfnt_name(record);
+                        auto name = gdi_font_tables::text_of(record);
 
                         if (!name.empty())
                         {
@@ -465,6 +489,56 @@ namespace sogen
             return family;
         }
 
+        // Both give the size of the font in 64ths of a pixel.
+        int64_t em_height_for_line(const physical_face& physical, const int64_t height)
+        {
+            auto* const face = physical.handle.get();
+            const auto line = gdi_font_tables::line_of(face).height();
+
+            if (line <= 0)
+            {
+                throw std::invalid_argument("Invalid font height");
+            }
+
+            uint16_t previous_ppem{};
+
+            for (const auto& record : physical.vdmx)
+            {
+                const auto record_height = record.ascent + record.descent;
+
+                if (record_height == height)
+                {
+                    return int64_t{record.ppem} * 64;
+                }
+
+                if (record_height > height)
+                {
+                    if (previous_ppem && record.ppem == previous_ppem + 1)
+                    {
+                        return int64_t{previous_ppem} * 64;
+                    }
+
+                    break;
+                }
+
+                previous_ppem = record.ppem;
+            }
+
+            return std::max<int64_t>(64, divide_rounded(height * face->units_per_EM * 64, line));
+        }
+
+        int64_t em_width_for_letters(FT_Face face, const int64_t width)
+        {
+            const auto average = gdi_font_tables::average_width(face);
+
+            if (average <= 0)
+            {
+                throw std::invalid_argument("Invalid font width");
+            }
+
+            return std::max<int64_t>(64, divide_rounded(width * face->units_per_EM * 64, average));
+        }
+
         gdi_font_reference sized_reference(
             const uint32_t file,
             const uint32_t index,
@@ -481,61 +555,10 @@ namespace sogen
                 throw std::invalid_argument("Font size exceeds limit");
             }
 
-            auto em_height = height;
+            const auto em_height = request.lfHeight > 0 ? em_height_for_line(physical, height) : height * 64;
+            const auto em_width = width != 0 ? em_width_for_letters(face, width) : 0;
 
-            if (request.lfHeight > 0)
-            {
-                const auto cell = static_cast<int64_t>(face->ascender) - face->descender;
-
-                if (cell <= 0)
-                {
-                    throw std::invalid_argument("Invalid font height");
-                }
-
-                em_height = std::max<int64_t>(1, height * face->units_per_EM / cell);
-
-                uint16_t previous_ppem{};
-
-                for (const auto& record : physical.vdmx)
-                {
-                    const auto cell_height = record.ascent + record.descent;
-
-                    if (cell_height == height)
-                    {
-                        em_height = record.ppem;
-                        break;
-                    }
-
-                    if (cell_height > height)
-                    {
-                        if (previous_ppem && record.ppem == previous_ppem + 1)
-                        {
-                            em_height = previous_ppem;
-                        }
-
-                        break;
-                    }
-
-                    previous_ppem = record.ppem;
-                }
-            }
-
-            int64_t em_width = 0;
-
-            if (width != 0)
-            {
-                const auto* os2 = static_cast<const TT_OS2*>(FT_Get_Sfnt_Table(face, ft_sfnt_os2));
-                const auto average = os2 && os2->xAvgCharWidth > 0 ? os2->xAvgCharWidth : face->max_advance_width;
-
-                if (average <= 0)
-                {
-                    throw std::invalid_argument("Invalid font width");
-                }
-
-                em_width = std::max<int64_t>(1, width * face->units_per_EM / average);
-            }
-
-            if (em_height > maximum_pixels || em_width > maximum_pixels)
+            if (em_height > maximum_pixels * 64 || em_width > maximum_pixels * 64)
             {
                 throw std::invalid_argument("Scaled font size exceeds limit");
             }
@@ -543,10 +566,12 @@ namespace sogen
             return {
                 .file = file,
                 .face = index,
-                .pixel_width = static_cast<uint32_t>(em_width),
-                .pixel_height = static_cast<uint32_t>(em_height),
-                .embolden = request.lfWeight >= FW_BOLD && (face->style_flags & FT_STYLE_FLAG_BOLD) == 0,
-                .oblique = request.lfItalic != 0 && (face->style_flags & FT_STYLE_FLAG_ITALIC) == 0,
+                .pixel_width = static_cast<uint32_t>(divide_rounded(em_width, 64)),
+                .pixel_height = static_cast<uint32_t>(divide_rounded(em_height, 64)),
+                .width_26_6 = static_cast<uint32_t>(em_width),
+                .height_26_6 = static_cast<uint32_t>(em_height),
+                .embolden = wants_bolder(request, face),
+                .oblique = request.lfItalic != 0 && !is_italic(face),
             };
         }
 
@@ -594,6 +619,8 @@ namespace sogen
             buffer.write(ref.face);
             buffer.write(ref.pixel_width);
             buffer.write(ref.pixel_height);
+            buffer.write(ref.width_26_6);
+            buffer.write(ref.height_26_6);
             buffer.write(ref.embolden);
             buffer.write(ref.oblique);
         }
@@ -605,6 +632,8 @@ namespace sogen
             buffer.read(result.face);
             buffer.read(result.pixel_width);
             buffer.read(result.pixel_height);
+            buffer.read(result.width_26_6);
+            buffer.read(result.height_26_6);
             buffer.read(result.embolden);
             buffer.read(result.oblique);
 
@@ -697,13 +726,20 @@ namespace sogen
             const auto file = this->files.find(ref.file);
 
             if (file == this->files.end() || ref.face >= file->second->faces.size() || ref.pixel_height == 0
-                || ref.pixel_height > maximum_pixels || ref.pixel_width > maximum_pixels)
+                || ref.height_26_6 == 0 || ref.height_26_6 > maximum_pixels * 64
+                || ref.width_26_6 > maximum_pixels * 64)
             {
                 throw std::invalid_argument("Invalid font reference");
             }
 
             const auto& result = file->second->faces[ref.face];
-            require_ft(FT_Set_Pixel_Sizes(result.handle.get(), ref.pixel_width, ref.pixel_height));
+
+            FT_Size_RequestRec size{};
+            size.type = FT_SIZE_REQUEST_TYPE_NOMINAL;
+            size.width = static_cast<FT_Long>(ref.width_26_6);
+            size.height = static_cast<FT_Long>(ref.height_26_6);
+
+            require_ft(FT_Request_Size(result.handle.get(), &size));
 
             return result;
         }
@@ -730,7 +766,7 @@ namespace sogen
 
             if (ref.embolden)
             {
-                FT_GlyphSlot_Embolden(current->glyph);
+                make_bolder(current->glyph, ref.pixel_height);
             }
 
             if (ref.oblique)
@@ -782,10 +818,7 @@ namespace sogen
                     continue;
                 }
 
-                const auto flags = face.handle->style_flags;
-
-                const unsigned score = ((request.lfWeight >= FW_BOLD) != ((flags & FT_STYLE_FLAG_BOLD) != 0) ? 2u : 0u)
-                    + ((request.lfItalic != 0) != ((flags & FT_STYLE_FLAG_ITALIC) != 0) ? 1u : 0u);
+                const auto score = style_distance(request, face.handle.get());
 
                 if (score < best)
                 {
@@ -996,10 +1029,8 @@ namespace sogen
         unsigned closest_score = std::numeric_limits<unsigned>::max();
 
         const auto consider = [&](const gdi_font_reference& ref) {
-            const auto flags = state.files.at(ref.file)->faces.at(ref.face).handle->style_flags;
-
-            const unsigned score = ((request.lfWeight >= FW_BOLD) != ((flags & FT_STYLE_FLAG_BOLD) != 0) ? 2u : 0u)
-                + ((request.lfItalic != 0) != ((flags & FT_STYLE_FLAG_ITALIC) != 0) ? 1u : 0u);
+            const auto& face = state.files.at(ref.file)->faces.at(ref.face);
+            const auto score = style_distance(request, face.handle.get());
 
             if (score < closest_score)
             {
@@ -1127,8 +1158,8 @@ namespace sogen
 
         const auto* const western_regular = request.lfItalic != 0 ? u"segoeuii.ttf" : u"segoeui.ttf";
         const auto* const western_bold = request.lfItalic != 0 ? u"segoeuiz.ttf" : u"segoeuib.ttf";
-        const auto* const western = request.lfWeight >= FW_BOLD ? western_bold : western_regular;
-        const auto* const cjk = request.lfWeight >= FW_BOLD ? u"msyhbd.ttc" : u"msyh.ttc";
+        const auto* const western = wants_bold_face(request) ? western_bold : western_regular;
+        const auto* const cjk = wants_bold_face(request) ? u"msyhbd.ttc" : u"msyh.ttc";
 
         const auto preferred = required_character >= 0x2E80 || request.lfCharSet == GB2312_CHARSET
             ? std::vector<std::u16string>{cjk, u"msyh.ttc", u"simsun.ttc", u"simhei.ttf", western}
@@ -1189,30 +1220,35 @@ namespace sogen
     {
         const auto& physical = this->get().face(font);
         auto* const face = physical.handle.get();
-        const auto* os2 = static_cast<const TT_OS2*>(FT_Get_Sfnt_Table(face, ft_sfnt_os2));
-        const auto average = os2 && os2->xAvgCharWidth > 0 ? os2->xAvgCharWidth : face->max_advance_width;
 
-        const auto scale_y = [face](const FT_Short units) {
-            return pixels(FT_MulFix(units, face->size->metrics.y_scale));
+        const auto scale_x = [face](const int64_t units) {
+            return gdi_font_tables::to_pixels(units, face->size->metrics.x_scale);
         };
 
-        const bool has_typo = os2 && os2->version != 0xFFFF && os2->sTypoAscender > os2->sTypoDescender;
+        const auto scale_y = [face](const int64_t units) {
+            return gdi_font_tables::to_pixels(units, face->size->metrics.y_scale);
+        };
+
+        const auto line = gdi_font_tables::line_of(face);
         const auto record = std::ranges::lower_bound(physical.vdmx, font.pixel_height, {}, &vdmx_record::ppem);
-        const bool use_vdmx = record != physical.vdmx.end() && record->ppem == font.pixel_height;
-        const auto ascent = use_vdmx ? record->ascent : pixels(face->size->metrics.ascender);
-        const auto descent = use_vdmx ? record->descent : -pixels(face->size->metrics.descender);
+        const bool use_vdmx = record != physical.vdmx.end() && record->ppem * 64u == font.height_26_6;
+        const auto ascent = use_vdmx ? record->ascent : scale_y(line.ascent);
+        const auto descent = use_vdmx ? record->descent : scale_y(line.descent);
+
+        const auto added_width = font.embolden ? 1 : 0;
 
         return {
             .ascent = ascent,
             .descent = descent,
-            .height = use_vdmx ? ascent + descent : pixels(face->size->metrics.height),
-            .average_width = pixels(FT_MulFix(average, face->size->metrics.x_scale)),
-            .maximum_width = pixels(face->size->metrics.max_advance),
-            .fixed_pitch = FT_IS_FIXED_WIDTH(face) != 0,
-            .units_per_em = face->units_per_EM,
-            .typo_ascent = scale_y(has_typo ? os2->sTypoAscender : face->ascender),
-            .typo_descent = scale_y(has_typo ? os2->sTypoDescender : face->descender),
-            .typo_line_gap = has_typo ? scale_y(os2->sTypoLineGap) : 0,
+            .height = ascent + descent + scale_y(line.external_leading),
+            .average_width = scale_x(gdi_font_tables::average_width(face)) + added_width,
+            .maximum_width = scale_x(face->bbox.xMax - face->bbox.xMin) + added_width,
+            .weight = font.embolden ? FW_BOLD : gdi_font_tables::weight_of(face),
+            .italic = font.oblique || is_italic(face),
+            .pitch_and_family = gdi_font_tables::pitch_and_family(face),
+            .first_character = physical.characters.first,
+            .last_character = physical.characters.last,
+            .break_character = gdi_font_tables::break_character(face),
         };
     }
 
@@ -1328,6 +1364,36 @@ namespace sogen
         state.cache_bytes += result->coverage.size();
 
         return result;
+    }
+
+    EMU_OUTLINETEXTMETRICW gdi_font_manager::outline_metrics(const gdi_font_reference& font)
+    {
+        constexpr UINT selection_italic = 0x01;
+        constexpr UINT selection_bold = 0x20;
+        constexpr UINT selection_regular = 0x40;
+
+        auto result = gdi_font_tables::outline_metrics(this->get().face(font).handle.get());
+
+        if (font.embolden || font.oblique)
+        {
+            result.otmfsSelection &= ~selection_regular;
+            result.otmfsSelection |= font.embolden ? selection_bold : 0;
+            result.otmfsSelection |= font.oblique ? selection_italic : 0;
+        }
+
+        return result;
+    }
+
+    gdi_font_names gdi_font_manager::names(const gdi_font_reference& font)
+    {
+        auto* const face = this->get().face(font).handle.get();
+
+        return {
+            .family = gdi_font_tables::name_of(face, TT_NAME_ID_FONT_FAMILY),
+            .face = gdi_font_tables::name_of(face, TT_NAME_ID_FULL_NAME),
+            .style = gdi_font_tables::name_of(face, TT_NAME_ID_FONT_SUBFAMILY),
+            .full = gdi_font_tables::name_of(face, TT_NAME_ID_UNIQUE_ID),
+        };
     }
 
     std::u16string gdi_font_manager::family_name(const gdi_font_reference& font)

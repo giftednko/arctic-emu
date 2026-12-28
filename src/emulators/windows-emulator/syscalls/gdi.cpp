@@ -306,8 +306,6 @@ namespace sogen
             constexpr uint32_t k_bi_rgb = 0;
             constexpr uint32_t k_bi_bitfields = 3;
 
-            constexpr uint32_t k_textmetric_size = 0x3C;
-
             constexpr uint32_t k_default_font_height = 16;
             constexpr uint32_t k_default_font_ascent = 12;
             constexpr uint32_t k_default_font_descent = 4;
@@ -7565,72 +7563,89 @@ namespace sogen
 
         namespace
         {
-            static_assert(offsetof(EMU_NEWTEXTMETRICW, ntmFlags) == k_textmetric_size);
-
-            struct dc_font_metrics
+            // GDI says of a style that a font has it with a byte full of ones.
+            BYTE style_flag(const bool is_set)
             {
-                EMU_NEWTEXTMETRICW text{};
-                uint32_t units_per_em{2048};
-                int32_t typo_ascent{k_default_font_ascent};
-                int32_t typo_descent{-static_cast<int32_t>(k_default_font_descent)};
-                int32_t typo_line_gap{};
-            };
+                return is_set ? UINT8_MAX : 0;
+            }
 
-            dc_font_metrics dc_text_metrics(const syscall_context& c, const hdc dc)
+            EMU_TEXTMETRICW built_in_text_metrics()
             {
-                dc_font_metrics result{};
-                auto& tm = result.text;
+                EMU_TEXTMETRICW result{};
+                result.tmHeight = k_default_font_height;
+                result.tmAscent = k_default_font_ascent;
+                result.tmDescent = k_default_font_descent;
+                result.tmAveCharWidth = k_default_font_width;
+                result.tmMaxCharWidth = k_default_font_width;
+                result.tmWeight = k_default_font_weight;
 
-                tm.tmHeight = k_default_font_height;
-                tm.tmAscent = k_default_font_ascent;
-                tm.tmDescent = k_default_font_descent;
-                tm.tmAveCharWidth = k_default_font_width;
-                tm.tmMaxCharWidth = k_default_font_width;
-                tm.tmWeight = k_default_font_weight;
-                tm.tmFirstChar = u' ';
-                tm.tmLastChar = u'~';
-                tm.tmDefaultChar = u'?';
-                tm.tmBreakChar = u' ';
+                result.tmFirstChar = u' ';
+                result.tmLastChar = u'~';
+                result.tmDefaultChar = u'?';
+                result.tmBreakChar = u' ';
 
-                const auto charset = get_dc_charset(c, dc);
-                tm.tmCharSet = charset ? charset->charset : DEFAULT_CHARSET;
+                return result;
+            }
 
+            EMU_TEXTMETRICW text_metrics_of(gdi_font_manager& fonts, const gdi_font_reference& font)
+            {
+                const auto metrics = fonts.metrics(font);
+                const auto line = metrics.ascent + metrics.descent;
+
+                EMU_TEXTMETRICW result{};
+                result.tmHeight = line;
+                result.tmAscent = metrics.ascent;
+                result.tmDescent = metrics.descent;
+                result.tmInternalLeading = std::max(0, line - static_cast<int32_t>(font.pixel_height));
+                result.tmExternalLeading = std::max(0, metrics.height - line);
+                result.tmAveCharWidth = metrics.average_width;
+                result.tmMaxCharWidth = metrics.maximum_width;
+
+                result.tmWeight = metrics.weight;
+                result.tmItalic = style_flag(metrics.italic);
+                result.tmPitchAndFamily = metrics.pitch_and_family;
+
+                result.tmFirstChar = metrics.first_character;
+                result.tmLastChar = metrics.last_character;
+                result.tmDefaultChar = static_cast<char16_t>(metrics.break_character - 1);
+                result.tmBreakChar = metrics.break_character;
+
+                return result;
+            }
+
+            // The font that a DC draws with, if it is one of a file and not the built-in one.
+            std::optional<gdi_font_reference> font_of_dc(const syscall_context& c, const hdc dc)
+            {
                 const auto logfont = logfont_for_dc(c, dc);
+                return logfont ? make_font_source(c).select(*logfont) : std::nullopt;
+            }
 
-                if (!logfont)
-                {
-                    return result;
-                }
+            EMU_TEXTMETRICW dc_text_metrics(const syscall_context& c, const hdc dc)
+            {
+                auto result = built_in_text_metrics();
 
-                if (const auto font = make_font_source(c).select(*logfont))
+                if (const auto font = font_of_dc(c, dc))
                 {
                     try
                     {
-                        const auto metrics = c.proc.gdi_font_resources.metrics(*font);
-                        result.units_per_em = metrics.units_per_em;
-                        result.typo_ascent = metrics.typo_ascent;
-                        result.typo_descent = metrics.typo_descent;
-                        result.typo_line_gap = metrics.typo_line_gap;
-
-                        tm.tmHeight = metrics.ascent + metrics.descent;
-                        tm.tmAscent = metrics.ascent;
-                        tm.tmDescent = metrics.descent;
-
-                        tm.tmInternalLeading = std::max(
-                            0, metrics.ascent + metrics.descent - static_cast<int32_t>(font->pixel_height)
-                        );
-
-                        tm.tmExternalLeading = std::max(0, metrics.height - metrics.ascent - metrics.descent);
-                        tm.tmAveCharWidth = metrics.average_width;
-                        tm.tmMaxCharWidth = metrics.maximum_width;
-                        tm.tmWeight = logfont->lfWeight;
-                        tm.tmItalic = logfont->lfItalic;
+                        result = text_metrics_of(c.proc.gdi_font_resources, *font);
                     }
                     catch (...)
                     {
-                        return result;
+                        result = built_in_text_metrics();
                     }
                 }
+
+                if (const auto logfont = logfont_for_dc(c, dc))
+                {
+                    result.tmUnderlined = style_flag(logfont->lfUnderline != 0);
+                    result.tmStruckOut = style_flag(logfont->lfStrikeOut != 0);
+                }
+
+                const auto charset = get_dc_charset(c, dc);
+                result.tmCharSet = charset ? charset->charset : DEFAULT_CHARSET;
+                result.tmDigitizedAspectX = k_default_dpi;
+                result.tmDigitizedAspectY = k_default_dpi;
 
                 return result;
             }
@@ -7643,13 +7658,13 @@ namespace sogen
             const uint32_t cj
         )
         {
-            if (dc == 0 || ptm == 0 || cj < k_textmetric_size)
+            if (dc == 0 || ptm == 0 || cj < sizeof(EMU_TEXTMETRICW))
             {
                 return 0;
             }
 
-            const auto tm = dc_text_metrics(c, dc).text;
-            c.emu.write_memory(ptm, &tm, k_textmetric_size);
+            const auto metrics = dc_text_metrics(c, dc);
+            c.emu.write_memory(ptm, &metrics, sizeof(metrics));
 
             return 1;
         }
@@ -8276,12 +8291,60 @@ namespace sogen
             return required_size;
         }
 
+        namespace
+        {
+            struct outline_description
+            {
+                EMU_OUTLINETEXTMETRICW metrics{};
+                gdi_font_names names{};
+            };
+
+            outline_description built_in_outline()
+            {
+                outline_description result{};
+                result.names = {.family = u"Segoe UI", .face = u"Segoe UI", .style = u"Regular", .full = u"Segoe UI"};
+
+                result.metrics.otmEMSquare = 2048;
+                result.metrics.otmAscent = k_default_font_ascent;
+                result.metrics.otmDescent = -static_cast<int>(k_default_font_descent);
+                result.metrics.otmrcFontBox.top = k_default_font_ascent;
+                result.metrics.otmrcFontBox.right = k_default_font_width;
+                result.metrics.otmrcFontBox.bottom = -static_cast<LONG>(k_default_font_descent);
+                result.metrics.otmMacAscent = k_default_font_ascent;
+                result.metrics.otmMacDescent = -static_cast<int>(k_default_font_descent);
+
+                return result;
+            }
+
+            outline_description dc_outline(const syscall_context& c, const hdc dc)
+            {
+                auto result = built_in_outline();
+
+                if (const auto font = font_of_dc(c, dc))
+                {
+                    try
+                    {
+                        auto& fonts = c.proc.gdi_font_resources;
+                        result = {.metrics = fonts.outline_metrics(*font), .names = fonts.names(*font)};
+                    }
+                    catch (...)
+                    {
+                        result = built_in_outline();
+                    }
+                }
+
+                result.metrics.otmTextMetrics = dc_text_metrics(c, dc);
+
+                return result;
+            }
+        }
+
         uint32_t handle_NtGdiGetOutlineTextMetricsInternalW(
             const syscall_context& c,
             const hdc dc,
             const uint32_t cj_copy,
             const emulator_pointer metrics,
-            const emulator_pointer unknown
+            const emulator_pointer ansi_size
         )
         {
             if (dc == 0)
@@ -8289,118 +8352,49 @@ namespace sogen
                 return 0;
             }
 
-            static constexpr uint32_t k_outline_text_metric_fixed_size = 0xE8;
-            static constexpr uint32_t k_outline_text_metric_text_metric_offset = 0x04;
-            static constexpr std::u16string_view k_family_name = u"Segoe UI";
-            static constexpr std::u16string_view k_face_name = u"Segoe UI";
-            static constexpr std::u16string_view k_style_name = u"Normal";
-            static constexpr std::u16string_view k_full_name = u"Segoe UI Regular";
+            auto [outline, names] = dc_outline(c, dc);
 
-            const auto string_bytes = [](const std::u16string_view str) {
-                return static_cast<uint32_t>((str.size() + 1) * sizeof(char16_t));
+            const std::array<std::pair<uint64_t&, std::u16string_view>, 4> strings{
+                {
+                    {outline.otmpFamilyName, names.family},
+                    {outline.otmpFaceName, names.face},
+                    {outline.otmpStyleName, names.style},
+                    {outline.otmpFullName, names.full},
+                },
             };
 
-            const auto ansi_string_bytes = [](const std::u16string_view str) {
-                return static_cast<uint32_t>(str.size() + 1);
-            };
+            std::u16string texts{};
 
-            const auto required_size = k_outline_text_metric_fixed_size + string_bytes(k_family_name)
-                + string_bytes(k_face_name) + string_bytes(k_style_name) + string_bytes(k_full_name);
-
-            const auto required_size_a = k_outline_text_metric_fixed_size + ansi_string_bytes(k_family_name)
-                + ansi_string_bytes(k_face_name) + ansi_string_bytes(k_style_name) + ansi_string_bytes(k_full_name);
-
-            if (unknown != 0)
+            for (const auto& [place, text] : strings)
             {
-                const auto required_size_a64 = static_cast<uint64_t>(required_size_a);
-                c.emu.write_memory(unknown, &required_size_a64, sizeof(required_size_a64));
+                place = sizeof(outline) + texts.size() * sizeof(char16_t);
+
+                texts += text;
+                texts += u'\0';
+            }
+
+            outline.otmSize = static_cast<UINT>(sizeof(outline) + texts.size() * sizeof(char16_t));
+
+            if (ansi_size != 0)
+            {
+                const auto size = static_cast<uint64_t>(sizeof(outline) + texts.size());
+                c.emu.write_memory(ansi_size, &size, sizeof(size));
             }
 
             if (metrics == 0 || cj_copy == 0)
             {
-                return required_size;
+                return outline.otmSize;
             }
 
-            if (cj_copy < required_size)
+            if (cj_copy < outline.otmSize)
             {
                 return 0;
             }
 
-            std::vector<uint8_t> zeroed(required_size);
-            c.emu.write_memory(metrics, zeroed.data(), zeroed.size());
+            c.emu.write_memory(metrics, &outline, sizeof(outline));
+            c.emu.write_memory(metrics + sizeof(outline), texts.data(), texts.size() * sizeof(char16_t));
 
-            const auto write_u32 = [&](const uint32_t offset, const uint32_t value) {
-                c.emu.write_memory(metrics + offset, &value, sizeof(value));
-            };
-
-            const auto write_i32 = [&](const uint32_t offset, const int32_t value) {
-                c.emu.write_memory(metrics + offset, &value, sizeof(value));
-            };
-
-            const auto write_offset = [&](const uint32_t pointer_offset, const uint32_t string_offset_value) {
-                const auto value64 = static_cast<uint64_t>(string_offset_value);
-                c.emu.write_memory(metrics + pointer_offset, &value64, sizeof(value64));
-            };
-
-            write_u32(0x00, required_size);
-
-            const auto font_metrics = dc_text_metrics(c, dc);
-            const auto& tm = font_metrics.text;
-
-            c.emu.write_memory(metrics + k_outline_text_metric_text_metric_offset, &tm, k_textmetric_size);
-
-            write_u32(0x60, font_metrics.units_per_em);
-
-            write_i32(0x64, font_metrics.typo_ascent);
-            write_i32(0x68, font_metrics.typo_descent);
-            write_i32(0x6C, font_metrics.typo_line_gap);
-            write_i32(0x70, tm.tmAscent);
-            write_i32(0x74, tm.tmHeight / 2);
-            write_i32(0x78, 0);
-            write_i32(0x7C, tm.tmAscent);
-            write_i32(0x80, tm.tmMaxCharWidth);
-            write_i32(0x84, -tm.tmDescent);
-            write_i32(0x88, tm.tmAscent);
-            write_i32(0x8C, -tm.tmDescent);
-            write_i32(0x90, tm.tmExternalLeading);
-
-            write_u32(0x94, 8);
-
-            write_i32(0x98, tm.tmAveCharWidth / 2);
-            write_i32(0x9C, tm.tmHeight / 2);
-            write_i32(0xA0, 0);
-            write_i32(0xA4, -tm.tmDescent / 2);
-            write_i32(0xA8, tm.tmAveCharWidth / 2);
-            write_i32(0xAC, tm.tmHeight / 2);
-            write_i32(0xB0, 0);
-            write_i32(0xB4, tm.tmAscent / 2);
-
-            write_u32(0xB8, 1);
-
-            write_i32(0xBC, tm.tmHeight / 3);
-            write_i32(0xC0, 1);
-            write_i32(0xC4, -1);
-
-            auto string_offset = k_outline_text_metric_fixed_size;
-
-            const auto write_string = [&](const uint32_t pointer_offset, const std::u16string_view str) {
-                const auto string_ptr = metrics + string_offset;
-
-                write_offset(pointer_offset, string_offset);
-                c.emu.write_memory(string_ptr, str.data(), str.size() * sizeof(char16_t));
-
-                constexpr char16_t terminator = u'\0';
-
-                c.emu.write_memory(string_ptr + str.size() * sizeof(char16_t), &terminator, sizeof(terminator));
-                string_offset += string_bytes(str);
-            };
-
-            write_string(0xC8, k_family_name);
-            write_string(0xD0, k_face_name);
-            write_string(0xD8, k_style_name);
-            write_string(0xE0, k_full_name);
-
-            return required_size;
+            return outline.otmSize;
         }
 
         NTSTATUS handle_NtGdiExtCreateRegion()

@@ -28,8 +28,14 @@ namespace sogen
 #define FIXED_PITCH         1
 #define VARIABLE_PITCH      2
 #define FF_DONTCARE         0
+#define FF_ROMAN            0x10
 #define FF_SWISS            0x20
 #define FF_MODERN           0x30
+#define FF_SCRIPT           0x40
+#define FF_DECORATIVE       0x50
+#define TMPF_FIXED_PITCH    0x01
+#define TMPF_VECTOR         0x02
+#define TMPF_TRUETYPE       0x04
 #define OUT_DEFAULT_PRECIS  0
 #define OUT_STRING_PRECIS   1
 #define CLIP_STROKE_PRECIS  2
@@ -104,6 +110,79 @@ namespace sogen
     };
 
     static_assert(sizeof(EMU_ENUMLOGFONTEXW) == 0x15C);
+
+    struct EMU_TEXTMETRICW
+    {
+        LONG tmHeight;
+        LONG tmAscent;
+        LONG tmDescent;
+        LONG tmInternalLeading;
+        LONG tmExternalLeading;
+        LONG tmAveCharWidth;
+        LONG tmMaxCharWidth;
+        LONG tmWeight;
+        LONG tmOverhang;
+        LONG tmDigitizedAspectX;
+        LONG tmDigitizedAspectY;
+        char16_t tmFirstChar;
+        char16_t tmLastChar;
+        char16_t tmDefaultChar;
+        char16_t tmBreakChar;
+        BYTE tmItalic;
+        BYTE tmUnderlined;
+        BYTE tmStruckOut;
+        BYTE tmPitchAndFamily;
+        BYTE tmCharSet;
+    };
+
+    static_assert(sizeof(EMU_TEXTMETRICW) == 0x3C);
+
+    struct EMU_OUTLINETEXTMETRICW
+    {
+        UINT otmSize;
+        EMU_TEXTMETRICW otmTextMetrics;
+        BYTE otmFiller;
+        BYTE otmPanoseNumber[10];
+
+        UINT otmfsSelection;
+        UINT otmfsType;
+        int otmsCharSlopeRise;
+        int otmsCharSlopeRun;
+
+        int otmItalicAngle;
+        UINT otmEMSquare;
+        int otmAscent;
+        int otmDescent;
+        UINT otmLineGap;
+
+        UINT otmsCapEmHeight;
+        UINT otmsXHeight;
+        RECT otmrcFontBox;
+
+        int otmMacAscent;
+        int otmMacDescent;
+        UINT otmMacLineGap;
+
+        UINT otmusMinimumPPEM;
+
+        POINT otmptSubscriptSize;
+        POINT otmptSubscriptOffset;
+        POINT otmptSuperscriptSize;
+        POINT otmptSuperscriptOffset;
+
+        UINT otmsStrikeoutSize;
+        int otmsStrikeoutPosition;
+        int otmsUnderscoreSize;
+        int otmsUnderscorePosition;
+
+        // Where the names lie, counted from the start of the structure.
+        uint64_t otmpFamilyName;
+        uint64_t otmpFaceName;
+        uint64_t otmpStyleName;
+        uint64_t otmpFullName;
+    };
+
+    static_assert(sizeof(EMU_OUTLINETEXTMETRICW) == 0xE8);
 
     struct EMU_NEWTEXTMETRICW
     {
