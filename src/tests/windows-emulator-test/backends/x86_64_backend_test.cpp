@@ -524,7 +524,9 @@ namespace sogen::test
         std::vector<int> interrupts{};
 
         // Backends disagree on whether rip is left at the instruction or after it, so the hook moves it explicitly.
-        machine->hook_interrupt([&](cpu_interface& raw, const int interrupt) {
+        machine->hook_interrupt([&](cpu_interface& raw, const int raw_interrupt) {
+            const auto interrupt = raw_interrupt & interrupt_vector_mask;
+
             interrupts.push_back(interrupt);
             dynamic_cast<x86_64_cpu&>(raw).reg(x86_register::rip, code_address + (interrupt == 3 ? 1 : 3));
         });
