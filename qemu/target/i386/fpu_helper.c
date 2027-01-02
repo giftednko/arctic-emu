@@ -245,6 +245,13 @@ static uint64_t get_xinuse(CPUX86State *env)
     if ((env->hflags & HF_MPX_IU_MASK) == 0) {
        inuse &= ~XSTATE_BNDREGS_MASK;
     }
+
+    /* Sogen: BNDCFGU and BNDSTATUS are in their initial state while they are
+       zero, which they stay unless a program turns MPX on. */
+    if (env->bndcs_regs.cfgu == 0 && env->bndcs_regs.sts == 0) {
+        inuse &= ~XSTATE_BNDCSR_MASK;
+    }
+
     return inuse;
 }
 
