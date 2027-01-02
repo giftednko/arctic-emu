@@ -2677,10 +2677,16 @@ namespace sogen
             const uint64_t apc_argument3
         )
         {
-            constexpr uint32_t valid_flags = pending_apc::special_flag | pending_apc::callback_data_flag;
+            constexpr uint32_t known_flags = pending_apc::special_flag | pending_apc::callback_data_flag;
             const auto is_special = (apc_flags & pending_apc::special_flag) != 0;
 
-            if ((apc_flags & ~valid_flags) != 0 || (is_special && reserve_handle.bits != 0))
+            if (const auto unknown_flags = apc_flags & ~known_flags)
+            {
+                c.win_emu.log.warn("Unknown APC flags: %X\n", unknown_flags);
+                return STATUS_INVALID_PARAMETER;
+            }
+
+            if (is_special && reserve_handle.bits != 0)
             {
                 return STATUS_INVALID_PARAMETER;
             }

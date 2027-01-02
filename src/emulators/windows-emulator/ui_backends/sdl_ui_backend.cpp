@@ -696,9 +696,6 @@ namespace sogen
                 case SDL_SCANCODE_BACKSLASH:
                     return {.scan_code = 0x2B};
 
-                case SDL_SCANCODE_NONUSHASH:
-                    return {.scan_code = 0x2B};
-
                 case SDL_SCANCODE_SEMICOLON:
                     return {.scan_code = 0x27};
 

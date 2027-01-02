@@ -35,7 +35,9 @@ namespace sogen
         constexpr ULONG k_thread_state_message_time = 0x9;
 
         constexpr uint32_t k_ismex_send = 0x1;
+        constexpr uint32_t k_ismex_notify = 0x2;
         constexpr uint32_t k_ismex_replied = 0x8;
+
         constexpr size_t k_win32_thread_info_slab_size = 0x2000;
         constexpr uint64_t k_win32_thread_info_bias = 0x800;
         constexpr uint32_t k_client_setup_callback_id = 0x54;
@@ -70,6 +72,7 @@ namespace sogen
         constexpr int gclp_hcursor = -12;
         constexpr int gclp_hiconsm = -34;
 
+        constexpr size_t k_client_pfn_scrollbar_wndproc_index = 0;
         constexpr size_t k_client_pfn_button_wndproc_index = 7;
         constexpr size_t k_client_pfn_dialog_wndproc_index = 10;
         constexpr size_t k_client_pfn_edit_wndproc_index = 11;
@@ -254,7 +257,7 @@ namespace sogen
             const auto normalized = normalize_builtin_window_class_name(class_name);
 
             return normalized == builtin_dialog_class_name || normalized == u"Button" || normalized == u"Edit"
-                || normalized == u"Static";
+                || normalized == u"Static" || normalized == u"ScrollBar";
         }
 
         uint16_t get_builtin_window_fnid(const std::u16string_view class_name)
@@ -279,6 +282,11 @@ namespace sogen
             if (normalized == u"Static")
             {
                 return 0x02A8;
+            }
+
+            if (normalized == u"ScrollBar")
+            {
+                return FNID_SCROLLBAR;
             }
 
             return 0;
@@ -370,6 +378,15 @@ namespace sogen
                         wnd_proc = server_info.apfnClientA[k_client_pfn_dialog_wndproc_index];
                     }
                 }
+                else if (normalized_name == u"ScrollBar")
+                {
+                    wnd_proc = server_info.apfnClientW[k_client_pfn_scrollbar_wndproc_index];
+
+                    if (wnd_proc == 0)
+                    {
+                        wnd_proc = server_info.apfnClientA[k_client_pfn_scrollbar_wndproc_index];
+                    }
+                }
             });
 
             if (normalized_name == u"Button" || normalized_name == u"Edit" || normalized_name == u"Static")
@@ -379,6 +396,10 @@ namespace sogen
             else if (normalized_name == builtin_dialog_class_name)
             {
                 wnd_extra = 30; // DLGWINDOWEXTRA
+            }
+            else if (normalized_name == u"ScrollBar")
+            {
+                wnd_extra = 80;
             }
 
             if (wnd_proc == 0 && normalized_name == builtin_dialog_class_name)
@@ -3238,7 +3259,14 @@ namespace sogen
                     return 0;
                 }
 
-                return k_ismex_send | (thread->active_sent_messages.back().replied ? k_ismex_replied : 0);
+                const auto& message = thread->active_sent_messages.back();
+
+                if (message.sender_thread_id == 0)
+                {
+                    return k_ismex_notify;
+                }
+
+                return k_ismex_send | (message.replied ? k_ismex_replied : 0);
             }
 
             if (routine == k_thread_state_message_time)
@@ -6977,7 +7005,8 @@ namespace sogen
                 }
 
                 guest_win.windowBand = 1; // ZBID_DESKTOP
-                guest_win.dpiContext = USER_DEFAULT_WINDOW_DPI_CONTEXT;
+                guest_win.dpi = USER_DEFAULT_WINDOW_DPI;
+                guest_win.dpiContext = USER_DEFAULT_DPI_CONTEXT;
 
                 // user32's window procedures set the FNID themselves and refuse a window that carries another one, e.g.
                 // the list box procedure of a ComboLBox window rejects FNID_COMBOLBOX, so only a synthesised class
@@ -7755,7 +7784,11 @@ namespace sogen
                 auto message = thread.pending_sent_messages.front();
 
                 thread.pending_sent_messages.erase(thread.pending_sent_messages.begin());
-                thread.publish_client_thread_info();
+
+                if (thread.pending_sent_messages.empty())
+                {
+                    thread.clear_queue_status_changed(QS_SENDMESSAGE);
+                }
 
                 auto* win = c.proc.windows.get(message.window);
 
@@ -7964,14 +7997,30 @@ namespace sogen
                 return handle_default_window_proc_message(c, *win, msg, w_param, l_param, ansi);
             }
 
-            if (win->thread_id != c.vcpu.active_thread->id)
+            // xxxSendMessageCallback defers this combination even on the owning thread.
+            send_message_callback_info info{};
+
+            const bool deferred_notification = type == FNID_SENDMESSAGECALLBACK && result_info != 0
+                && c.win_emu.memory.try_read_memory(result_info, &info, sizeof(info)) && info.callback == 0
+                && info.data == 1;
+
+            if (win->thread_id != c.thread().id || deferred_notification)
             {
-                // TODO: This is a bit incorrect. We're supposed to wait until the message is received, but this is fine
-                // for a first
-                //       minimal version.
+                auto* target = c.proc.find_thread_by_id(win->thread_id);
+
+                if (!target)
+                {
+                    return FALSE;
+                }
+
+                const bool wait_for_reply = type == FNID_SENDMESSAGE || type == FNID_SENDMESSAGEFF;
+
                 if (type == FNID_SENDMESSAGECALLBACK)
                 {
-                    if (auto* t = c.proc.find_thread_by_id(win->thread_id))
+                    // TODO: This is a bit incorrect. We're supposed to wait until the message is received, but this is
+                    // fine for a first
+                    //       minimal version.
+                    if (!deferred_notification)
                     {
                         sogen::msg queued_message{};
                         queued_message.window = hwnd;
@@ -7979,42 +8028,58 @@ namespace sogen
                         queued_message.wParam = w_param;
                         queued_message.lParam = l_param;
 
-                        t->post_message(c.win_emu, queued_message);
+                        target->post_message(c.win_emu, queued_message);
 
                         return TRUE;
                     }
                 }
-
-                if (type == FNID_SENDMESSAGE || type == FNID_SENDMESSAGEFF)
+                else if (!wait_for_reply)
                 {
-                    if (auto* target = c.proc.find_thread_by_id(win->thread_id); target && !target->is_terminated())
-                    {
-                        const auto depth = c.thread().callback_stack.size();
-                        const auto& abi = c.win_emu.abi();
+                    c.win_emu.log.warn(
+                        "Unsupported deferred NtUserMessageCall type: 0x%X\n", static_cast<unsigned int>(type)
+                    );
 
-                        c.thread().sent_message_waits.push_back({
-                            .callback_depth = depth,
-                            .syscall_ip = abi.instruction_pointer(c.emu),
-                            .syscall_number = abi.return_value(c.emu),
-                        });
-
-                        target->pending_sent_messages.push_back({
-                            .sender_thread_id = c.thread().id,
-                            .sender_callback_depth = depth,
-                            .window = hwnd,
-                            .message = msg,
-                            .w_param = w_param,
-                            .l_param = l_param,
-                            .ansi = ansi,
-                        });
-
-                        target->mark_queue_status_changed(QS_SENDMESSAGE);
-                        c.win_emu.wake_idle_vcpu();
-                        c.win_emu.yield_thread(c.vcpu, false);
-                    }
+                    return FALSE;
                 }
 
-                return 0;
+                if (target->is_terminated())
+                {
+                    return FALSE;
+                }
+
+                sent_window_message message{
+                    .window = hwnd,
+                    .message = msg,
+                    .w_param = w_param,
+                    .l_param = l_param,
+                    .ansi = ansi,
+                };
+
+                if (wait_for_reply)
+                {
+                    message.sender_thread_id = c.thread().id;
+                    message.sender_callback_depth = c.thread().callback_stack.size();
+
+                    const auto& abi = c.win_emu.abi();
+
+                    c.thread().sent_message_waits.push_back({
+                        .callback_depth = message.sender_callback_depth,
+                        .syscall_ip = abi.instruction_pointer(c.emu),
+                        .syscall_number = abi.return_value(c.emu),
+                    });
+                }
+
+                target->pending_sent_messages.push_back(message);
+                target->mark_queue_status_changed(QS_SENDMESSAGE);
+                c.win_emu.wake_idle_vcpu();
+
+                if (wait_for_reply)
+                {
+                    c.win_emu.yield_thread(c.vcpu, false);
+                    return 0;
+                }
+
+                return TRUE;
             }
 
             const auto prepared = prepare_message_text(c, *win, msg, w_param, l_param, ansi);
@@ -8583,9 +8648,27 @@ namespace sogen
             const UINT remove_message
         )
         {
-            if (dispatch_pending_sent_window_message(c, callback_id::NtUserPeekMessage))
+            const auto queue_mask = remove_message >> 16;
+            auto& t = c.thread();
+
+            if (!t.pending_sent_messages.empty())
             {
-                return {};
+                if (queue_mask && !(queue_mask & QS_SENDMESSAGE))
+                {
+                    t.acknowledge_message_retrieval_changes(msg_filter_min, msg_filter_max, queue_mask);
+
+                    if (!(remove_message & PM_NOYIELD))
+                    {
+                        dispatch_pending_sent_window_message(c, callback_id::NtUserPeekMessage);
+                    }
+
+                    return FALSE;
+                }
+
+                if (dispatch_pending_sent_window_message(c, callback_id::NtUserPeekMessage))
+                {
+                    return {};
+                }
             }
 
             if (dispatch_low_level_hook(c, callback_id::NtUserPeekMessage))
@@ -8593,7 +8676,6 @@ namespace sogen
                 return {};
             }
 
-            auto& t = c.thread();
             c.win_emu.apply_input_activation(t);
 
             if (dispatch_pointer_hit_test(c, callback_id::NtUserPeekMessage))
@@ -8605,7 +8687,7 @@ namespace sogen
             const auto mode = should_remove ? message_retrieval_mode::remove : message_retrieval_mode::peek;
 
             std::optional<msg> pending_msg = t.peek_pending_message(
-                c.win_emu, hwnd, msg_filter_min, msg_filter_max, mode
+                c.win_emu, hwnd, msg_filter_min, msg_filter_max, queue_mask, mode
             );
 
             if (pending_msg)
@@ -8650,6 +8732,14 @@ namespace sogen
             else if (c.current_completion_state)
             {
                 complete_active_sent_window_message(c);
+
+                const auto queue_mask = remove_message >> 16;
+
+                if (queue_mask && !(queue_mask & QS_SENDMESSAGE))
+                {
+                    dispatch_pending_sent_window_message(c, callback_id::NtUserPeekMessage);
+                    return FALSE;
+                }
             }
             else
             {
@@ -8715,7 +8805,7 @@ namespace sogen
 
             auto& t = c.thread();
 
-            if (!t.pending_sent_messages.empty() || t.peek_pending_message(c.win_emu))
+            if (!t.pending_sent_messages.empty() || t.has_pending_message(c.win_emu))
             {
                 return TRUE;
             }
@@ -11691,7 +11781,7 @@ namespace sogen
             const auto current_bits = thread->get_message_queue_status(c.win_emu) & flags;
             const auto changed_bits = thread->queue_status_changed_bits & flags;
 
-            return current_bits | (changed_bits << 16);
+            return changed_bits | (current_bits << 16);
         }
 
         uint32_t handle_NtUserGetQueueStatus(const syscall_context& c, const UINT flags)
@@ -14478,9 +14568,49 @@ namespace sogen
             return TRUE;
         }
 
+        BOOL handle_NtUserSetGestureConfig(
+            const syscall_context& c,
+            const hwnd window,
+            DWORD,
+            const DWORD count,
+            const emulator_pointer configs,
+            const DWORD size
+        )
+        {
+            if (!c.proc.windows.get(window))
+            {
+                set_guest_last_error(c, 1400); // ERROR_INVALID_WINDOW_HANDLE
+                return FALSE;
+            }
+
+            constexpr size_t config_size = 3 * sizeof(DWORD);
+            constexpr size_t max_configs = 256;
+
+            if (!configs || size != config_size || count == 0 || count > max_configs)
+            {
+                set_guest_last_error(c, 87); // ERROR_INVALID_PARAMETER
+                return FALSE;
+            }
+
+            std::array<uint8_t, max_configs * config_size> buffer{};
+
+            if (!c.win_emu.memory.try_read_memory(configs, buffer.data(), count * config_size))
+            {
+                set_guest_last_error(c, 998); // ERROR_NOACCESS
+                return FALSE;
+            }
+
+            return TRUE;
+        }
+
         BOOL handle_NtUserSetLayeredWindowAttributes()
         {
             return TRUE;
+        }
+
+        BOOL handle_NtUserGetLayeredWindowAttributes()
+        {
+            return FALSE;
         }
 
         BOOL handle_NtUserUpdateLayeredWindow(

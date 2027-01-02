@@ -64,7 +64,7 @@ For Windows programs and drivers Arctic needs an emulation root, which a script 
 
 ## What Arctic adds to Sogen
 
-Arctic follows Sogen's `main` branch (last merged at `f326d8a2d`, 28 December 2026) and keeps everything Sogen does. On top of it:
+Arctic follows Sogen's `main` branch (last merged at `764754d60`, 2 January 2027) and keeps everything Sogen does. On top of it:
 
 - **Windows kernel drivers.** A `.sys` driver is loaded next to the program that talks to it and runs on the CPU in ring 0, in the kernel half of the address space. The exports of `ntoskrnl.exe` and `hal.dll` are implemented in C++, and the kernel's image, page tables, objects, handle tables, threads and file objects are where a driver looks for them. Requests reach the driver as IRPs. ([docs/kernel-drivers.md](docs/kernel-drivers.md))
 - **An emulated UEFI firmware.** `arctic.exe boot.efi` runs EFI applications, drivers, boot loaders and bootkits, and lists what they did to the firmware - services replaced, images patched, sectors written -, whichever way they did it. ([docs/uefi-firmware.md](docs/uefi-firmware.md))
@@ -75,6 +75,7 @@ Arctic follows Sogen's `main` branch (last merged at `f326d8a2d`, 28 December 20
   - *Secure boot* with keys of your own (`--secure-boot-keys`), restarts (`--restarts`), and saved machines (`--save-state-at`).
 - **Processor virtualization.** The emulated processor has VMX (Intel) or SVM (AMD), so a hypervisor - Windows' own, or a driver that is one - runs its guest.
 - **A processor that calculates and faults as a real one does.** The numbers and the exceptions of SSE and of the x87 unit, operands at the end of a page or at an unaligned address, bits that a register does not have, the breakpoints and the steps of a debugger: what the engine does with them was compared with a real processor, for the x87 unit in two million calculations. ([docs/uefi-firmware.md](docs/uefi-firmware.md#when-an-instruction-faults))
+- **A kernel that leaves what Windows leaves.** The frame of an exception or an APC on the program's stack, and the registers behind a system call, in a callback and at the start of a thread: what Windows 11 does with them was read in its kernel and measured on a PC. ([docs/stealth.md](docs/stealth.md))
 - **One machine, described the same everywhere.** Processor model, firmware tables, disk, volumes, network adapter and registry belong to one PC, and the program runs in ring 3 as it does on Windows. `--stealth` adds a clock that follows the executed instructions and the processes of a running desktop; `--secure-platform` adds secure boot, a TPM 2.0 and HVCI. ([docs/stealth.md](docs/stealth.md))
 - **The fonts of the system.** A program lists the fonts that are there, gets for a name the one that Windows gives, and is told the same sizes, widths and character sets of it. The rules were measured on Windows 11: [docs/fonts.md](docs/fonts.md) has them, and what is still missing.
 - **Recorded inputs**, from lauralex's build: registry, network, SSPI, CNG, activation contexts, file-system snapshots and tokens captured on a real machine and replayed.
@@ -105,7 +106,7 @@ Built in C++ and powered by the CPU backend of your choice:
 
 ## Debugging
 
-Debug with the tools you already know, like IDA Pro or GDB, over the GDB protocol. The debugger runs at the emulator level, outside the process, so it stays invisible to anti-debug checks.
+Debug with the tools you already know, like IDA Pro or GDB, over the GDB protocol. The debugger is part of the emulator and is not attached to the program, so checks for an attached debugger do not find it.
 
 ## GUI Apps and Games
 
@@ -121,7 +122,7 @@ Each backend trades off three properties:
 
 | Backend | Description | Security | Speed | Analysis |
 | --- | --- | --- | --- | --- |
-| [Unicorn](https://github.com/unicorn-engine/unicorn) | CPU emulator built on QEMU's code translation. Available on all platforms. | 🟢 Software-isolated | 🔴 Emulated | 🟢 Fine-grained hooks |
+| [Unicorn](https://github.com/unicorn-engine/unicorn) | CPU emulator built on QEMU's code translation. Available on all platforms except Windows ARM64. | 🟢 Software-isolated | 🔴 Emulated | 🟢 Fine-grained hooks |
 | [icicle](https://github.com/icicle-emu/icicle-emu) | Rust CPU emulator with a JIT, designed for fuzzing. Available on all platforms in Rust-enabled builds. | 🟢 Software-isolated | 🔴 JIT-emulated | 🟢 Fine-grained hooks |
 | [WHP](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/hypervisor-platform) (Hyper-V) | Windows Hypervisor Platform: runs guest code in a Hyper-V partition. Available on Windows. | 🟢 Hardware-isolated | 🟢 Native | 🔴 Selective hooks |
 | [KVM](docs/kvm-backend.md) | Linux kernel hypervisor: runs guest code in a virtual machine. Available on x86-64 Linux. | 🟢 Hardware-isolated | 🟢 Native | 🔴 Syscall and CPU traps |

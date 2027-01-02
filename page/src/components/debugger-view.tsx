@@ -87,7 +87,7 @@ function DisasmRow({
       style={style}
       className={cn(
         "flex items-center gap-2 px-1 font-mono text-xs whitespace-pre",
-        isCurrent && "bg-primary/20",
+        isCurrent && "bg-primary/15",
       )}
     >
       <button

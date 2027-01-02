@@ -32,8 +32,11 @@ namespace sogen
         bool silent{false};
         bool buffer_stdout{false};
         bool instruction_summary{false};
+
         bool skip_syscalls{false};
+        bool skip_modules{false};
         bool skip_generic_activity{false};
+
         bool reproducible{false};
         bool stealth{false};
         bool secure_platform{false};

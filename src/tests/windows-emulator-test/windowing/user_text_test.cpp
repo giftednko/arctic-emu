@@ -189,7 +189,7 @@ namespace sogen::test
                 );
             }
 
-            emulator_thread& dispatch_cross_thread_message(
+            emulator_thread& queue_cross_thread_message(
                 const UINT message,
                 const uint64_t capacity,
                 const uint64_t buffer,
@@ -208,12 +208,20 @@ namespace sogen::test
                 this->guest_window().thread_id = target->id;
                 this->emu->synchronize([&] { (void)this->call_message(message, capacity, buffer, ansi); });
                 vcpu.active_thread = target;
-                (void)syscalls::handle_NtUserPeekMessage(this->context(), {this->emu->memory, 0}, 0, 0, 0, PM_NOREMOVE);
 
                 return sender;
             }
 
-            void complete_cross_thread_message(const uint64_t result)
+            BOOL peek_message(const emulator_pointer output = 0, const UINT flags = PM_NOREMOVE)
+            {
+                return syscalls::handle_NtUserPeekMessage(this->context(), {this->emu->memory, output}, 0, 0, 0, flags);
+            }
+
+            BOOL complete_cross_thread_message(
+                const uint64_t result,
+                const emulator_pointer output = 0,
+                const UINT flags = PM_NOREMOVE
+            )
             {
                 auto frame = this->finish_callback();
                 auto c = this->context();
@@ -222,7 +230,7 @@ namespace sogen::test
                 c.current_completion_state = frame.state.get();
                 c.previous_callback_result.value = result;
 
-                (void)syscalls::completion_NtUserPeekMessage(c, {this->emu->memory, 0}, 0, 0, 0, PM_NOREMOVE);
+                return syscalls::completion_NtUserPeekMessage(c, {this->emu->memory, output}, 0, 0, 0, flags);
             }
 
             text_callback_args callback_arguments()
@@ -420,8 +428,9 @@ namespace sogen::test
         const auto output = this->allocate_buffer();
         this->emu->memory.write_memory(output, std::array<char16_t, 5>{u'#', u'#', u'#', u'#', u'#'});
 
-        auto& sender = this->dispatch_cross_thread_message(WM_GETTEXT, 5, output, FALSE);
+        auto& sender = this->queue_cross_thread_message(WM_GETTEXT, 5, output, FALSE);
 
+        this->peek_message();
         ASSERT_FALSE(this->context().thread().callback_stack.empty());
 
         const auto args = this->callback_arguments();
@@ -445,14 +454,44 @@ namespace sogen::test
     {
         this->use_custom_procedure(true);
 
-        auto& sender = this->dispatch_cross_thread_message(WM_GETTEXTLENGTH, 0, 0, TRUE);
+        auto& sender = this->queue_cross_thread_message(WM_GETTEXTLENGTH, 0, 0, TRUE);
 
+        this->peek_message();
         ASSERT_FALSE(this->context().thread().callback_stack.empty());
 
         this->complete_cross_thread_message(3);
 
         ASSERT_TRUE(sender.current_sent_message_wait());
         EXPECT_EQ(sender.current_sent_message_wait()->result, 6u);
+    }
+
+    TEST_F(UserTextTest, PostedMessagePeekReturnsFalseAfterDispatchingAnExcludedSend)
+    {
+        constexpr UINT flags = PM_REMOVE | ((QS_POSTMESSAGE | QS_TIMER | QS_HOTKEY) << 16);
+        constexpr UINT posted_message = 0x8000;
+
+        this->use_custom_procedure(true);
+
+        auto& sender = this->queue_cross_thread_message(WM_GETTEXTLENGTH, 0, 0, FALSE);
+        auto& receiver = this->context().thread();
+
+        receiver.post_message(*this->emu, {.window = 0, .message = posted_message, .wParam = 0, .lParam = 0});
+
+        const emulator_object<msg> output{this->emu->memory, this->allocate_buffer()};
+        output.write({});
+
+        ASSERT_FALSE(this->peek_message(output.value(), flags | PM_NOYIELD));
+        ASSERT_TRUE(receiver.callback_stack.empty());
+
+        EXPECT_FALSE(this->peek_message(output.value(), flags));
+        ASSERT_FALSE(receiver.callback_stack.empty());
+        EXPECT_FALSE(this->complete_cross_thread_message(3, output.value(), flags));
+
+        ASSERT_TRUE(sender.current_sent_message_wait());
+        EXPECT_EQ(sender.current_sent_message_wait()->result, 3u);
+        EXPECT_EQ(output.read().message, 0u);
+        ASSERT_TRUE(this->peek_message(output.value(), flags));
+        EXPECT_EQ(output.read().message, posted_message);
     }
 
     TEST_F(UserTextTest, AnsiCallerReceivesCompleteCharactersAndByteCount)

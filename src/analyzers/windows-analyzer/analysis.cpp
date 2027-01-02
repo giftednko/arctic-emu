@@ -219,6 +219,20 @@ namespace sogen
                 }
             };
 
+            const auto push_ansi_args = [&](const std::initializer_list<size_t> indices) {
+                for (const auto index : indices)
+                {
+                    push_detail(read_arg_as_string(*c.win_emu, index));
+                }
+            };
+
+            const auto push_wide_args = [&](const std::initializer_list<size_t> indices) {
+                for (const auto index : indices)
+                {
+                    push_detail(read_arg_as_string<char16_t>(*c.win_emu, index));
+                }
+            };
+
             if (function == "GetEnvironmentVariableA"      //
                 || function == "ExpandEnvironmentStringsA" //
                 || function == "LoadLibraryA")
@@ -243,6 +257,38 @@ namespace sogen
             {
                 push_detail(read_module_name(*c.win_emu, 0));
                 push_detail(read_arg_as_string(*c.win_emu, 1));
+            }
+            else if (function == "CreateFileA" || function == "DeleteFileA")
+            {
+                push_ansi_args({0});
+            }
+            else if (function == "CreateFileW" || function == "DeleteFileW")
+            {
+                push_wide_args({0});
+            }
+            else if (function == "MoveFileExA" || function == "CreateProcessA")
+            {
+                push_ansi_args({0, 1});
+            }
+            else if (function == "MoveFileExW" || function == "CreateProcessW")
+            {
+                push_wide_args({0, 1});
+            }
+            else if (function == "CreateServiceA")
+            {
+                push_ansi_args({1, 7});
+            }
+            else if (function == "CreateServiceW")
+            {
+                push_wide_args({1, 7});
+            }
+            else if (function == "InternetOpenUrlA")
+            {
+                push_ansi_args({1});
+            }
+            else if (function == "InternetOpenUrlW")
+            {
+                push_wide_args({1});
             }
             else if (function == "WinVerifyTrust")
             {
@@ -493,6 +539,11 @@ namespace sogen
 
         void handle_module_load(const analysis_context& c, const mapped_module& mod)
         {
+            if (c.settings->skip_modules)
+            {
+                return;
+            }
+
             c.emit_observation<module_load_event>([&](auto& event) {
                 event.path = mod.module_path.string();
                 event.image_base = mod.image_base;
@@ -501,6 +552,11 @@ namespace sogen
 
         void handle_module_unload(const analysis_context& c, const mapped_module& mod)
         {
+            if (c.settings->skip_modules)
+            {
+                return;
+            }
+
             c.emit_observation<module_unload_event>([&](auto& event) {
                 event.path = mod.module_path.string();
                 event.image_base = mod.image_base;
@@ -999,9 +1055,12 @@ namespace sogen
                 max = std::max(import_thunk, max);
             }
 
+            const size_t pointer_size = c.win_emu->process.is_wow64_process ? sizeof(uint32_t) : sizeof(uint64_t);
+            const auto import_table_size = max - min + pointer_size;
+
             c.win_emu->emu().hook_memory_write(
                 min,
-                max - min,
+                import_table_size,
                 c.win_emu->dispatch_memory_access(
                     [&c](cpu_interface&, const uint64_t address, const void* value, size_t size) {
                         const auto& watched_module = *c.win_emu->mod_manager.executable;
@@ -1031,38 +1090,41 @@ namespace sogen
 
             c.win_emu->emu().hook_memory_read(
                 min,
-                max - min,
-                c.win_emu->dispatch_memory_access([&c](cpu_interface&, const uint64_t address, const void*, size_t) {
-                    const auto rip = c.win_emu->active_cpu().read_instruction_pointer();
-                    const auto& watched_module = *c.win_emu->mod_manager.executable;
+                import_table_size,
+                c.win_emu->dispatch_memory_access(
+                    [&c, pointer_size](cpu_interface&, const uint64_t address, const void*, size_t) {
+                        const auto rip = c.win_emu->active_cpu().read_instruction_pointer();
+                        const auto& watched_module = *c.win_emu->mod_manager.executable;
 
-                    const auto accessor_module = get_module_if_interesting(
-                        c.win_emu->mod_manager, c.settings->modules, rip
-                    );
+                        const auto accessor_module = get_module_if_interesting(
+                            c.win_emu->mod_manager, c.settings->modules, rip
+                        );
 
-                    if (!accessor_module.has_value())
-                    {
-                        return;
+                        if (!accessor_module.has_value())
+                        {
+                            return;
+                        }
+
+                        const auto sym = watched_module.imports.find(address);
+
+                        if (sym == watched_module.imports.end())
+                        {
+                            return;
+                        }
+
+                        accessed_import access{};
+                        c.win_emu->memory.read_memory(address, &access.address, pointer_size);
+
+                        access.access_context = c.make_execution_context();
+                        access.import_name = sym->second.name;
+                        access.import_module = watched_module.imported_modules.at(sym->second.module_index);
+
+                        const auto& t = c.win_emu->current_thread();
+                        access.access_inst_count = t.executed_instructions;
+
+                        c.accessed_imports.push_back(std::move(access));
                     }
-
-                    const auto sym = watched_module.imports.find(address);
-
-                    if (sym == watched_module.imports.end())
-                    {
-                        return;
-                    }
-
-                    accessed_import access{};
-                    access.address = c.win_emu->memory.read_memory<uint64_t>(address);
-                    access.access_context = c.make_execution_context();
-                    access.import_name = sym->second.name;
-                    access.import_module = watched_module.imported_modules.at(sym->second.module_index);
-
-                    const auto& t = c.win_emu->current_thread();
-                    access.access_inst_count = t.executed_instructions;
-
-                    c.accessed_imports.push_back(std::move(access));
-                })
+                )
             );
         }
     }

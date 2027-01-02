@@ -10,6 +10,7 @@
 #include "../syscalls/syscall_utils.hpp"
 #include "../kernel/driver_device.hpp"
 #include "../windowing/window_hooks.hpp"
+#include <limits>
 
 namespace sogen
 {
@@ -797,8 +798,16 @@ namespace sogen
             }
         }
 
-        uint32_t get_message_queue_status_bits(const msg& queued_message)
+        uint32_t get_message_queue_status_bits(const emulator_thread::queued_message& queued_message)
         {
+            const uint32_t posted = QS_POSTMESSAGE | QS_ALLPOSTMESSAGE
+                | (queued_message.message == WM_HOTKEY ? QS_HOTKEY : 0);
+
+            if (!queued_message.generated)
+            {
+                return posted;
+            }
+
             switch (queued_message.message)
             {
             case WM_TIMER:
@@ -808,18 +817,10 @@ namespace sogen
             case WM_PAINT:
                 return QS_PAINT;
 
-            case WM_HOTKEY:
-                return QS_HOTKEY;
-
             case WM_KEYDOWN:
             case WM_KEYUP:
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
-            case WM_CHAR:
-            case WM_DEADCHAR:
-            case WM_SYSCHAR:
-            case WM_SYSDEADCHAR:
-            case WM_UNICHAR:
                 return QS_KEY;
 
             case WM_INPUT:
@@ -859,8 +860,88 @@ namespace sogen
                 return QS_MOUSEBUTTON;
 
             default:
-                return QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
+                return posted;
             }
+        }
+
+        UINT get_message_retrieval_mask(UINT mask)
+        {
+            if (!mask)
+            {
+                return QS_ALLEVENTS | QS_ALLPOSTMESSAGE;
+            }
+
+            constexpr UINT posted = QS_POSTMESSAGE | QS_TIMER | QS_HOTKEY;
+
+            if (mask & posted)
+            {
+                mask |= posted;
+            }
+
+            if (mask & QS_INPUT)
+            {
+                mask |= QS_INPUT;
+            }
+
+            return mask & ~QS_SENDMESSAGE;
+        }
+
+        constexpr UINT message_filter_upper_bound(const UINT last)
+        {
+            return last != 0 ? last : std::numeric_limits<UINT>::max();
+        }
+
+        constexpr bool message_matches_filter(const UINT message, const UINT first, const UINT last)
+        {
+            return first <= message && message <= message_filter_upper_bound(last);
+        }
+
+        UINT get_filter_queue_status_bits(const UINT first, const UINT last, const UINT mask)
+        {
+            if (!first && !last)
+            {
+                return mask;
+            }
+
+            const auto upper_bound = message_filter_upper_bound(last);
+
+            const auto overlaps = [=](const UINT low, const UINT high) {
+                return first <= high && upper_bound >= low;
+            };
+
+            UINT bits = QS_POSTMESSAGE | QS_HOTKEY;
+
+            if (overlaps(WM_KEYDOWN, WM_UNICHAR))
+            {
+                bits |= QS_KEY;
+            }
+
+            if (overlaps(WM_MOUSEMOVE, WM_MOUSEMOVE) || overlaps(WM_NCMOUSEMOVE, WM_NCMOUSEMOVE))
+            {
+                bits |= QS_MOUSEMOVE;
+            }
+
+            if (overlaps(WM_LBUTTONDOWN, WM_MOUSEHWHEEL) || overlaps(WM_NCLBUTTONDOWN, WM_NCMBUTTONDBLCLK))
+            {
+                bits |= QS_MOUSEBUTTON;
+            }
+
+            if (overlaps(WM_INPUT, WM_INPUT))
+            {
+                bits |= QS_RAWINPUT;
+            }
+
+            if (overlaps(WM_PAINT, WM_PAINT))
+            {
+                bits |= QS_PAINT;
+            }
+
+            if (overlaps(WM_TIMER, WM_TIMER) || overlaps(WM_SYSTIMER, WM_SYSTIMER))
+            {
+                bits |= QS_TIMER;
+            }
+
+            return mask & bits;
         }
 
         template <typename F>
@@ -1231,7 +1312,7 @@ namespace sogen
         if (this->newest_hook(k_wh_getmessage))
         {
             const auto& wait = *this->await_msg;
-            return this->peek_pending_message(win_emu, wait.hwnd_filter, wait.filter_min, wait.filter_max).has_value();
+            return this->has_pending_message(win_emu, wait.hwnd_filter, wait.filter_min, wait.filter_max);
         }
 
         return false;
@@ -1290,6 +1371,7 @@ namespace sogen
         this->await_objects = {};
         this->await_msg = {};
         this->await_msg_mask = {};
+        this->await_msg_mode = {};
         this->await_msg_ready_status = {};
         this->await_io_completion = {};
         this->await_debug_event = {};
@@ -1455,8 +1537,7 @@ namespace sogen
                 continue;
             }
 
-            if ((filter_min != 0 || filter_max != 0)
-                && (timer_message.message < filter_min || timer_message.message > filter_max))
+            if (!message_matches_filter(timer_message.message, filter_min, filter_max))
             {
                 continue;
             }
@@ -1501,6 +1582,18 @@ namespace sogen
         return status;
     }
 
+    void emulator_thread::acknowledge_message_retrieval_changes(
+        const UINT filter_min,
+        const UINT filter_max,
+        const UINT queue_mask
+    )
+    {
+        if (const auto changed = this->queue_status_changed_bits & get_message_retrieval_mask(queue_mask))
+        {
+            this->clear_queue_status_changed(get_filter_queue_status_bits(filter_min, filter_max, changed));
+        }
+    }
+
     namespace
     {
         bool window_matches_filter(const process_context& process, const hwnd target, const hwnd filter)
@@ -1528,7 +1621,7 @@ namespace sogen
         }
     }
 
-    void emulator_thread::untrack_queued_message(const msg& message)
+    void emulator_thread::untrack_queued_message(const queued_message& message)
     {
         for_each_queue_status_bit(
             get_message_queue_status_bits(message), [this](const uint32_t bit, const size_t index) {
@@ -1536,6 +1629,7 @@ namespace sogen
                 {
                     this->message_queue_status_bit_counts[index] = 0;
                     this->message_queue_status_bits &= ~bit;
+                    this->queue_status_changed_bits &= ~bit;
                 }
                 else
                 {
@@ -1547,8 +1641,9 @@ namespace sogen
 
     std::optional<POINT> emulator_thread::take_caption_release(const process_context& process, const hwnd window)
     {
-        const auto button = std::ranges::find_if(this->message_queue, [&](const msg& entry) {
-            return (entry.message == WM_LBUTTONUP || entry.message == WM_LBUTTONDOWN
+        const auto button = std::ranges::find_if(this->message_queue, [&](const queued_message& entry) {
+            return entry.generated
+                && (entry.message == WM_LBUTTONUP || entry.message == WM_LBUTTONDOWN
                     || entry.message == WM_NCLBUTTONDOWN)
                 && window_matches_filter(process, entry.window, window);
         });
@@ -1560,8 +1655,8 @@ namespace sogen
 
         const auto point = button->pt;
 
-        const auto end = std::remove_if(this->message_queue.begin(), button, [&](const msg& entry) {
-            if (entry.message != WM_MOUSEMOVE || !(entry.wParam & MK_LBUTTON)
+        const auto end = std::remove_if(this->message_queue.begin(), button, [&](const queued_message& entry) {
+            if (!entry.generated || entry.message != WM_MOUSEMOVE || !(entry.wParam & MK_LBUTTON)
                 || !window_matches_filter(process, entry.window, window))
             {
                 return false;
@@ -1579,11 +1674,12 @@ namespace sogen
         return point;
     }
 
-    std::optional<msg> emulator_thread::peek_queued_message(
+    std::optional<emulator_thread::queued_message> emulator_thread::peek_queued_message(
         const process_context& process,
         const hwnd hwnd_filter,
         const UINT filter_min,
         const UINT filter_max,
+        const UINT queue_mask,
         const bool remove
     )
     {
@@ -1606,12 +1702,19 @@ namespace sogen
                 continue;
             }
 
-            if ((filter_min != 0 || filter_max != 0) && (it->message < filter_min || it->message > filter_max))
+            if (!message_matches_filter(it->message, filter_min, filter_max))
             {
                 continue;
             }
 
-            auto msg = *it;
+            const auto msg = *it;
+
+            const auto queue_status = get_message_queue_status_bits(msg) & ~QS_ALLPOSTMESSAGE;
+
+            if ((queue_status & queue_mask) == 0)
+            {
+                continue;
+            }
 
             if (remove)
             {
@@ -1626,21 +1729,22 @@ namespace sogen
         return std::nullopt;
     }
 
-    std::optional<msg> emulator_thread::select_pending_message(
+    std::optional<emulator_thread::queued_message> emulator_thread::select_pending_message(
         windows_emulator& win_emu,
         hwnd hwnd_filter,
         UINT filter_min,
         UINT filter_max,
+        UINT queue_mask,
         bool remove
     )
     {
         if (auto queued_message =
-                this->peek_queued_message(win_emu.process, hwnd_filter, filter_min, filter_max, remove))
+                this->peek_queued_message(win_emu.process, hwnd_filter, filter_min, filter_max, queue_mask, remove))
         {
             return queued_message;
         }
 
-        if ((filter_min == 0 && filter_max == 0) || (filter_min <= WM_PAINT && WM_PAINT <= filter_max))
+        if ((queue_mask & QS_PAINT) && message_matches_filter(WM_PAINT, filter_min, filter_max))
         {
             for (auto& [index, win] : win_emu.process.windows)
             {
@@ -1664,7 +1768,7 @@ namespace sogen
 
                 win.internal_paint_pending = false;
 
-                return msg{
+                const msg paint{
                     .window = win.handle,
                     .message = WM_PAINT,
                     .wParam = 0,
@@ -1672,15 +1776,29 @@ namespace sogen
                     .time = get_current_message_time(win_emu.clock()),
                     .pt = {.x = win_emu.process.cursor_x, .y = win_emu.process.cursor_y},
                 };
+
+                return queued_message{paint, true};
             }
         }
 
-        if (this->synthesize_due_user_timer(win_emu, hwnd_filter, filter_min, filter_max))
+        if ((queue_mask & QS_TIMER) && this->synthesize_due_user_timer(win_emu, hwnd_filter, filter_min, filter_max))
         {
-            return this->peek_queued_message(win_emu.process, hwnd_filter, filter_min, filter_max, remove);
+            return this->peek_queued_message(win_emu.process, hwnd_filter, filter_min, filter_max, queue_mask, remove);
         }
 
         return std::nullopt;
+    }
+
+    bool emulator_thread::has_pending_message(
+        windows_emulator& win_emu,
+        hwnd hwnd_filter,
+        UINT filter_min,
+        UINT filter_max
+    )
+    {
+        return this
+            ->select_pending_message(win_emu, hwnd_filter, filter_min, filter_max, get_message_retrieval_mask(0), false)
+            .has_value();
     }
 
     std::optional<msg> emulator_thread::peek_pending_message(
@@ -1691,8 +1809,23 @@ namespace sogen
         message_retrieval_mode mode
     )
     {
+        return this->peek_pending_message(win_emu, hwnd_filter, filter_min, filter_max, 0, mode);
+    }
+
+    std::optional<msg> emulator_thread::peek_pending_message(
+        windows_emulator& win_emu,
+        hwnd hwnd_filter,
+        UINT filter_min,
+        UINT filter_max,
+        UINT queue_mask,
+        message_retrieval_mode mode
+    )
+    {
+        const auto mask = get_message_retrieval_mask(queue_mask);
         const bool remove = mode != message_retrieval_mode::peek;
-        const auto message = this->select_pending_message(win_emu, hwnd_filter, filter_min, filter_max, remove);
+        const auto message = this->select_pending_message(win_emu, hwnd_filter, filter_min, filter_max, mask, remove);
+
+        this->acknowledge_message_retrieval_changes(filter_min, filter_max, queue_mask);
 
         // Native Windows keeps this token through dispatch, but invalidates it on the next removal,
         // except when GetMessage retrieves WM_QUIT.
@@ -1700,7 +1833,7 @@ namespace sogen
         {
             this->last_raw_input_.reset();
 
-            if (message->message == WM_INPUT)
+            if (message->generated && message->message == WM_INPUT)
             {
                 const auto input = this->queued_raw_inputs_.extract(message->lParam);
 
@@ -1723,7 +1856,7 @@ namespace sogen
 
         const auto& tail_msg = message_queue.back();
 
-        if (tail_msg.message != msg.message || tail_msg.window != msg.window)
+        if (!tail_msg.generated || tail_msg.message != msg.message || tail_msg.window != msg.window)
         {
             return false;
         }
@@ -1761,16 +1894,17 @@ namespace sogen
         return nullptr;
     }
 
-    void emulator_thread::post_message(windows_emulator& win_emu, msg msg, const bool try_coalesce)
+    void emulator_thread::post_message(windows_emulator& win_emu, msg msg, const bool generated)
     {
         msg.time = get_current_message_time(win_emu.clock());
         msg.pt = {.x = win_emu.process.cursor_x, .y = win_emu.process.cursor_y};
 
-        const auto bits = get_message_queue_status_bits(msg);
+        const queued_message entry{msg, generated};
+        const auto bits = get_message_queue_status_bits(entry);
 
-        if (try_coalesce && this->can_coalesce_message(msg))
+        if (generated && this->can_coalesce_message(msg))
         {
-            message_queue.back() = {msg};
+            message_queue.back() = entry;
             this->mark_queue_status_changed(bits);
 
             return;
@@ -1781,7 +1915,7 @@ namespace sogen
         });
 
         this->message_queue_status_bits |= bits;
-        message_queue.push_back({msg});
+        message_queue.push_back(entry);
         this->mark_queue_status_changed(bits);
         win_emu.wake_idle_vcpu();
     }
@@ -1800,7 +1934,9 @@ namespace sogen
 
         if (this->queued_raw_inputs_.try_emplace(token, payload).second)
         {
-            this->post_message(win_emu, {.window = window, .message = WM_INPUT, .wParam = RIM_INPUT, .lParam = token});
+            this->post_message(
+                win_emu, {.window = window, .message = WM_INPUT, .wParam = RIM_INPUT, .lParam = token}, true
+            );
         }
     }
 
@@ -2007,12 +2143,15 @@ namespace sogen
             info.flags = (info.flags & ~k_client_thread_info_sending_message)
                 | (this->active_sent_messages.empty() ? 0 : k_client_thread_info_sending_message);
 
-            info.change_bits = static_cast<uint16_t>(this->queue_status_changed_bits);
+            info.change_bits = this->queue_status_changed_bits;
 
-            info.wake_bits = static_cast<uint16_t>(
-                this->message_queue_status_bits | (this->pending_sent_messages.empty() ? 0 : QS_SENDMESSAGE)
-            );
+            info.wake_bits = this->message_queue_status_bits
+                | (this->pending_sent_messages.empty() ? 0 : QS_SENDMESSAGE);
 
+            // TODO: Keep this zero until the client queue bits reflect pending paint and due timers. With a recent
+            // GetTickCount value, user32 can skip the PeekMessage syscall that synthesizes those messages. A timer
+            // can also become due while the guest is running, so armed timers need a way to force a queue scan.
+            info.last_message_read = 0;
             info.focus_window = this->focus_window;
             info.active_window = this->active_window;
         });
@@ -2028,7 +2167,7 @@ namespace sogen
                 continue;
             }
 
-            if (it->message == WM_INPUT)
+            if (it->generated && it->message == WM_INPUT)
             {
                 this->queued_raw_inputs_.erase(it->lParam);
             }
@@ -2215,7 +2354,14 @@ namespace sogen
             if (this->await_msg_mask.has_value())
             {
                 const auto current_message_bits = this->get_message_queue_status(win_emu);
-                message_ready = (current_message_bits & *this->await_msg_mask) != 0;
+                auto eligible = this->await_msg_mode == message_wait_mode::changed ? 0u : current_message_bits;
+
+                if (this->await_msg_mode != message_wait_mode::current)
+                {
+                    eligible |= this->queue_status_changed_bits;
+                }
+
+                message_ready = (eligible & *this->await_msg_mask) != 0;
             }
 
             if (this->await_msg_mask.has_value() && message_ready && (this->await_any || this->await_objects.empty()))
@@ -2711,11 +2857,6 @@ namespace sogen
 
     void emulator_thread::satisfy_object_wait(const uint32_t index, const bool abandoned)
     {
-        if (this->await_msg_mask.has_value())
-        {
-            this->mark_queue_status_changed(QS_POSTMESSAGE | QS_ALLPOSTMESSAGE);
-        }
-
         this->mark_as_ready(static_cast<NTSTATUS>((abandoned ? STATUS_ABANDONED_WAIT_0 : STATUS_WAIT_0) + index));
     }
 

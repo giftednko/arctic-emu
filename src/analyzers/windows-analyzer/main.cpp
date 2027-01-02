@@ -248,6 +248,7 @@ namespace sogen
                 add_flag("--concise", options.concise_logging);
                 add_flag("--verbose", options.verbose_logging);
                 add_flag("--watch-rdtsc", options.watch_rdtsc);
+                add_flag("--skip-modules", options.skip_modules);
 
                 const auto add_output = [&](const std::string_view option, std::filesystem::path path) {
                     if (!path.empty())
@@ -1572,11 +1573,6 @@ namespace sogen
             const auto concise_logging = options.concise_logging;
             const auto win_emu = setup_emulator(options, args, emulator_interfaces{.processes = manager.get()});
 
-            if (options.network == network::network_mode::live)
-            {
-                win_emu->log.warn("Network mode is live: the guest can use the host network\n");
-            }
-
             if (registry_state)
             {
                 registry_state->load(win_emu->registry);
@@ -2022,6 +2018,7 @@ namespace sogen
             );
 
             app.add_flag("--skip-syscalls", options.skip_syscalls, "Skip the logging of regular syscalls");
+            app.add_flag("--skip-modules", options.skip_modules, "Skip the logging of module loads and unloads");
 
             auto* const reproducible_option = app.add_flag(
                 "--reproducible",

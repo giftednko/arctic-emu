@@ -1608,6 +1608,7 @@ namespace sogen
         )
         {
             constexpr DWORD mwmo_waitall = 0x0001;
+            constexpr DWORD mwmo_inputavailable = 0x0004;
             constexpr DWORD wait_failed = 0xFFFFFFFF;
             constexpr DWORD infinite_timeout = 0xFFFFFFFF;
 
@@ -1658,6 +1659,9 @@ namespace sogen
             if (wake_mask != 0)
             {
                 t.await_msg_mask = wake_mask;
+
+                t.await_msg_mode = (flags & mwmo_inputavailable) ? message_wait_mode::changed_or_current
+                                                                 : message_wait_mode::changed;
             }
 
             if (restarted_deadline)

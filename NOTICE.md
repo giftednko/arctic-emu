@@ -27,14 +27,17 @@ released under the same license; see [LICENSE](LICENSE).
   itself, compared with a real processor and with Windows, by giftednko.
 - 28 December 2026: Sogen f326d8a2d merged in, by giftednko.
 - 28 December 2026: fonts have the sizes, the weights and the names they have on Windows, by giftednko.
+- 2 January 2027: what the kernel leaves on a program's stack and in its registers is what Windows leaves there, by
+  giftednko.
+- 2 January 2027: Sogen 764754d60 merged in, by giftednko.
 
 This repository begins with the state of 15 December 2026; its Git history records the changes from then on. To list
-the files that differ from the Sogen version merged last, f326d8a2d:
+the files that differ from the Sogen version merged last, 764754d60:
 
 ```bash
 git remote add upstream https://github.com/momo5502/sogen.git
 git fetch upstream
-git diff --stat f326d8a2d71ebaa9cee6ca5180eac9dddd46f0d1 HEAD
+git diff --stat 764754d60c7335ad17e0e929b0d0c322621d71be HEAD
 ```
 
 ## Third-party code

@@ -166,9 +166,9 @@ namespace sogen
 
     struct pending_apc
     {
-        // QUEUE_USER_APC_FLAGS as NtQueueApcThreadEx2 has them; not every header knows the second.
-        static constexpr uint32_t special_flag = 0x1;
-        static constexpr uint32_t callback_data_flag = 0x10000;
+        // QUEUE_USER_APC_FLAGS as NtQueueApcThreadEx2 has them.
+        static constexpr uint32_t special_flag = QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC;
+        static constexpr uint32_t callback_data_flag = apc_callback_data_context;
 
         uint32_t flags{};
         uint64_t apc_routine{};
@@ -664,6 +664,13 @@ namespace sogen
         overflow,
     };
 
+    enum class message_wait_mode : uint8_t
+    {
+        current,
+        changed,
+        changed_or_current,
+    };
+
     enum class message_retrieval_mode
     {
         peek,
@@ -809,6 +816,7 @@ namespace sogen
         bool await_time_absolute{};
         std::optional<pending_msg> await_msg{};
         std::optional<DWORD> await_msg_mask{};
+        message_wait_mode await_msg_mode{};
         std::optional<NTSTATUS> await_msg_ready_status{};
         std::optional<pending_io_completion_wait> await_io_completion{};
         std::optional<pending_debug_event_wait> await_debug_event{};
@@ -944,6 +952,7 @@ namespace sogen
 
         struct queued_message : msg
         {
+            bool generated{};
             hit_test_state hit_test{};
         };
 
@@ -1085,18 +1094,35 @@ namespace sogen
         );
 
         uint32_t get_message_queue_status(windows_emulator& win_emu);
+        void acknowledge_message_retrieval_changes(UINT filter_min, UINT filter_max, UINT queue_mask);
 
-        std::optional<msg> peek_pending_message(
+        bool has_pending_message(
             windows_emulator& win_emu,
             hwnd hwnd_filter = 0,
             UINT filter_min = 0,
-            UINT filter_max = 0,
-            message_retrieval_mode mode = message_retrieval_mode::peek
+            UINT filter_max = 0
+        );
+
+        std::optional<msg> peek_pending_message(
+            windows_emulator& win_emu,
+            hwnd hwnd_filter,
+            UINT filter_min,
+            UINT filter_max,
+            message_retrieval_mode mode
+        );
+
+        std::optional<msg> peek_pending_message(
+            windows_emulator& win_emu,
+            hwnd hwnd_filter,
+            UINT filter_min,
+            UINT filter_max,
+            UINT queue_mask,
+            message_retrieval_mode mode
         );
 
         queued_message* pending_hit_test();
         std::optional<POINT> take_caption_release(const process_context& process, hwnd window);
-        void post_message(windows_emulator& win_emu, msg msg, bool try_coalesce = false);
+        void post_message(windows_emulator& win_emu, msg msg, bool generated = false);
         void post_raw_input(windows_emulator& win_emu, hwnd window, uint32_t token, const raw_input_payload& payload);
         const raw_input_payload* find_raw_input(emulator_pointer token) const;
         void clear_raw_input();
@@ -1219,6 +1245,7 @@ namespace sogen
             buffer.write(this->await_time_absolute);
             buffer.write_optional(this->await_msg);
             buffer.write_optional(this->await_msg_mask);
+            buffer.write(this->await_msg_mode);
             buffer.write_optional(this->await_msg_ready_status);
             buffer.write_optional(this->await_io_completion);
             buffer.write_optional(this->await_debug_event);
@@ -1338,6 +1365,7 @@ namespace sogen
             buffer.read(this->await_time_absolute);
             buffer.read_optional(this->await_msg, [this] { return pending_msg{*this->memory_ptr}; });
             buffer.read_optional(this->await_msg_mask);
+            buffer.read(this->await_msg_mode);
             buffer.read_optional(this->await_msg_ready_status);
             buffer.read_optional(this->await_io_completion, [] { return pending_io_completion_wait{}; });
             buffer.read_optional(this->await_debug_event, [] { return pending_debug_event_wait{}; });
@@ -1439,21 +1467,23 @@ namespace sogen
 
         bool can_coalesce_message(const msg& msg) const;
 
-        std::optional<msg> select_pending_message(
+        std::optional<queued_message> select_pending_message(
             windows_emulator& win_emu,
             hwnd hwnd_filter,
             UINT filter_min,
             UINT filter_max,
+            UINT queue_mask,
             bool remove
         );
 
-        void untrack_queued_message(const msg& message);
+        void untrack_queued_message(const queued_message& message);
 
-        std::optional<msg> peek_queued_message(
+        std::optional<queued_message> peek_queued_message(
             const process_context& process,
             hwnd hwnd_filter,
             UINT filter_min,
             UINT filter_max,
+            UINT queue_mask,
             bool remove
         );
 

@@ -13,7 +13,6 @@ namespace sogen
         constexpr size_t k_ntdll_probe_size = 128;
         constexpr size_t k_expected_pfn_pointer_count = 3;
         constexpr size_t k_client_pfn_array_size = FNID_ARRAY_SIZE * sizeof(uint64_t);
-        constexpr size_t k_client_worker_pfn_array_size = 0x90;
 
         struct client_pfn_arrays
         {
@@ -265,8 +264,13 @@ namespace sogen
                          )
                     && try_copy_client_pfn_array(memory, arrays.wide, server_info.apfnClientW, k_client_pfn_array_size)
                     && try_copy_client_pfn_array(
-                             memory, arrays.worker, server_info.apfnClientWorker, k_client_worker_pfn_array_size
+                             memory, arrays.worker, server_info.clientWorkerNtDll, sizeof(server_info.clientWorkerNtDll)
                     );
+
+                if (copied)
+                {
+                    std::copy_n(server_info.clientWorkerNtDll, CLIENT_WORKER_PFN_COUNT, server_info.apfnClientWorker);
+                }
             });
 
             if (!copied)
