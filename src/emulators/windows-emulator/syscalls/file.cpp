@@ -2419,7 +2419,7 @@ namespace sogen
             const emulator_object<IO_STATUS_BLOCK<EmulatorTraits<Emu64>>> io_status_block
         )
         {
-            auto* cpu = dynamic_cast<x86_64_cpu*>(&c.emu);
+            auto* cpu = c.vcpu.x64;
 
             if (!c.proc.is_wow64_process || !io_status_block || !cpu)
             {

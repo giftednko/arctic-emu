@@ -1,4 +1,5 @@
-#include "../emulation_test_utils.hpp"
+#include "../std_include.hpp"
+#include "../self_debugging_program.hpp"
 #include <syscalls/syscall_utils.hpp>
 
 namespace sogen::syscalls
@@ -33,6 +34,54 @@ namespace sogen::test
 
             emu.emu().write_memory(code, bytes.data(), bytes.size());
             emu.vcpu(0).x64_cpu().reg(x86_register::rip, code);
+        }
+
+        // A thread that gives its processor up again and again.
+        void add_yielding_thread(self_debugging_program& program)
+        {
+            constexpr uint64_t place = code_address + 0x100;
+            constexpr uint64_t stack_size = 0x10000;
+
+            const code_bytes back_to_begin{0xEB, 0xF4};
+
+            const auto loop = joined({program.load_service("NtYieldExecution"), system_call, back_to_begin});
+            program.emu.memory.write_memory(place, loop.data(), loop.size());
+
+            auto& process = program.emu.process;
+
+            const auto thread = process.create_thread(
+                program.emu.memory, process.rtl_user_thread_start, 0, stack_size, THREAD_CREATE_FLAGS_SKIP_LOADER_INIT
+            );
+
+            auto context = program.context_of(thread);
+            context.Rip = place;
+            program.set_context_of(thread, context);
+        }
+    }
+
+    TEST(IdleYieldTest, AThreadThatGivesItsProcessorUpIsToldWhetherAnotherTookIt)
+    {
+        constexpr NTSTATUS no_yield_performed = 0x40000024;
+        constexpr LONGLONG no_time = 0;
+
+        for (const auto* service : {"NtYieldExecution", "NtDelayExecution"})
+        {
+            self_debugging_program program{};
+            const auto call = joined({program.load_service(service), system_call});
+
+            const auto run_call = [&] {
+                program.emu.memory.write_memory(program.data, no_time);
+                program.begin(call);
+                program.cpu().reg(x86_register::rcx, uint64_t{FALSE});
+                program.cpu().reg(x86_register::rdx, program.data);
+
+                return static_cast<NTSTATUS>(program.run_to(code_address + call.size()).Rax);
+            };
+
+            EXPECT_EQ(no_yield_performed, run_call()) << service << " without another thread";
+
+            add_yielding_thread(program);
+            EXPECT_EQ(STATUS_SUCCESS, run_call()) << service << " with another thread";
         }
     }
 

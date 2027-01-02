@@ -168,6 +168,24 @@ namespace sogen::test
         );
     }
 
+    // The due times count the 100 ns since 1601, and go on for 29,000 years. Programs use the farthest ones for
+    // "never".
+    TEST(ExecutionClockTest, ADueTimeCenturiesAwayIsOverOrStillToCome)
+    {
+        constexpr auto decades = std::chrono::hours(24 * 365 * 100);
+
+        uint64_t instructions{};
+        utils::execution_clock clock(instructions, profile);
+
+        const auto due_from_now = [&clock](const LONGLONG due) {
+            return utils::convert_delay_interval_to_time_point(clock, {.QuadPart = due}) - clock.steady_now();
+        };
+
+        EXPECT_LT(due_from_now(1), -decades);
+        EXPECT_GT(due_from_now(std::numeric_limits<LONGLONG>::max()), decades);
+        EXPECT_GT(due_from_now(-std::numeric_limits<LONGLONG>::max()), decades);
+    }
+
     TEST(ExecutionClockTest, IdleDeadlineDoesNotCountAsExecutedInstructions)
     {
         auto emu = create_sample_emulator(clock_settings());

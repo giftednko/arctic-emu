@@ -281,4 +281,19 @@ namespace sogen::test
         EXPECT_TRUE(this->emu.memory.is_guard_page(guarded));
         EXPECT_EQ(unwritten, this->emu.memory.read_memory<uint32_t>(this->return_length));
     }
+
+    // The emulated processor is one whose speculation reads what its page tables forbid: the kernel is left out of
+    // those that programs run on. What Windows 11 (26100) answers on it.
+    TEST_F(SystemInformationProbeTest, TheKernelIsHiddenFromProgramsOnThisProcessor)
+    {
+        constexpr uint32_t kernel_va_shadow_information = 196;
+
+        ASSERT_EQ(
+            STATUS_SUCCESS,
+            this->query(kernel_va_shadow_information, this->buffer, sizeof(uint32_t), this->return_length)
+        );
+
+        EXPECT_EQ(0x2B7Du, this->emu.memory.read_memory<uint32_t>(this->buffer));
+        EXPECT_EQ(sizeof(uint32_t), this->emu.memory.read_memory<uint32_t>(this->return_length));
+    }
 }

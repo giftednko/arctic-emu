@@ -1,12 +1,30 @@
 #include "time.hpp"
-#include "execution_clock.hpp"
+
+#include <algorithm>
 #include <cstring>
+#include <limits>
+#include <ratio>
 
 namespace sogen
 {
 
     namespace utils
     {
+        namespace
+        {
+            using windows_ticks = std::chrono::duration<int64_t, std::ratio<1, HUNDRED_NANOSECONDS_IN_ONE_SECOND>>;
+
+            // A due time can be 29,000 years away, and the steady clock holds 292. What is farther away than half of
+            // them has long been, or never comes.
+            clock::steady_time_point move_by(const clock::steady_time_point now, const windows_ticks distance)
+            {
+                constexpr auto farthest = std::chrono::floor<windows_ticks>(clock::steady_duration::max() / 2);
+                const auto bounded = std::clamp(distance, -farthest, farthest);
+
+                return now + std::chrono::duration_cast<clock::steady_duration>(bounded);
+            }
+        }
+
         std::chrono::steady_clock::time_point convert_delay_interval_to_time_point(
             clock& c,
             const LARGE_INTEGER delay_interval,
@@ -18,38 +36,21 @@ namespace sogen
                 return std::chrono::steady_clock::time_point::min();
             }
 
-            if (delay_interval.QuadPart <= 0)
+            if (!is_absolute_due_time(delay_interval))
             {
-                const auto relative_time = -delay_interval.QuadPart;
-                const auto relative_ticks_in_ms = relative_time / 10;
-                const auto relative_fraction_ns = (relative_time % 10) * 100;
+                constexpr int64_t longest_interval = std::numeric_limits<int64_t>::max();
+                const int64_t interval = std::max<int64_t>(delay_interval.QuadPart, -longest_interval);
 
-                const auto relative_duration = std::chrono::microseconds(relative_ticks_in_ms)
-                    + std::chrono::nanoseconds(relative_fraction_ns);
-
-                return c.steady_now() + relative_duration;
+                return move_by(c.steady_now(), windows_ticks{-interval});
             }
 
-            const auto delay_seconds_since_1601 = delay_interval.QuadPart / HUNDRED_NANOSECONDS_IN_ONE_SECOND;
-            const auto delay_fraction_ns = (delay_interval.QuadPart % HUNDRED_NANOSECONDS_IN_ONE_SECOND) * 100;
+            const auto now = c.system_now().time_since_epoch();
+            const auto now_in_ticks = std::chrono::floor<windows_ticks>(now);
+            const auto rest_of_tick = std::chrono::duration_cast<clock::steady_duration>(now - now_in_ticks);
 
-            const auto delay_seconds_since_1970 = delay_seconds_since_1601 - EPOCH_DIFFERENCE_1601_TO_1970_SECONDS;
+            const windows_ticks due_since_1970{delay_interval.QuadPart - WINDOWS_EPOCH_DIFFERENCE};
 
-            const auto target_time = std::chrono::system_clock::from_time_t(delay_seconds_since_1970)
-                + std::chrono::nanoseconds(delay_fraction_ns);
-
-            const auto now_system = c.system_now();
-
-            if (dynamic_cast<execution_clock*>(&c))
-            {
-                return c.steady_now() + std::chrono::duration_cast<clock::steady_duration>(target_time - now_system);
-            }
-
-            const auto duration_until_target = std::chrono::duration_cast<std::chrono::microseconds>(
-                target_time - now_system
-            );
-
-            return c.steady_now() + duration_until_target;
+            return move_by(c.steady_now(), due_since_1970 - now_in_ticks) - rest_of_tick;
         }
 
         KSYSTEM_TIME convert_to_ksystem_time(const std::chrono::system_clock::time_point& tp)

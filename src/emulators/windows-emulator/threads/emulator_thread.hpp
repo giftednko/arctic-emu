@@ -149,29 +149,27 @@ namespace sogen
     struct instrumentation_return_context
     {
         uint64_t continuation{};
-        uint64_t rcx{};
-        uint64_t r10{};
         uint64_t callback{};
 
         void serialize(utils::buffer_serializer& buffer) const
         {
             buffer.write(this->continuation);
-            buffer.write(this->rcx);
-            buffer.write(this->r10);
             buffer.write(this->callback);
         }
 
         void deserialize(utils::buffer_deserializer& buffer)
         {
             buffer.read(this->continuation);
-            buffer.read(this->rcx);
-            buffer.read(this->r10);
             buffer.read(this->callback);
         }
     };
 
     struct pending_apc
     {
+        // QUEUE_USER_APC_FLAGS as NtQueueApcThreadEx2 has them; not every header knows the second.
+        static constexpr uint32_t special_flag = 0x1;
+        static constexpr uint32_t callback_data_flag = 0x10000;
+
         uint32_t flags{};
         uint64_t apc_routine{};
         uint64_t apc_argument1{};
@@ -189,6 +187,12 @@ namespace sogen
         bool restamp_io_status_block{false};
         int32_t io_status{};
         uint32_t io_information{};
+
+        // The thread takes a special user APC where it next returns to user mode, whether or not it lets APCs in.
+        bool is_special() const
+        {
+            return (this->flags & special_flag) != 0;
+        }
 
         void serialize(utils::buffer_serializer& buffer) const
         {
@@ -478,6 +482,9 @@ namespace sogen
         uint64_t dr6{};
         uint64_t dr7{};
 
+        // KeContextFromKframes takes these registers from the trap frame.
+        void show_in(CONTEXT64& context) const;
+
         void serialize(utils::buffer_serializer& buffer) const
         {
             buffer.write(this->eflags);
@@ -549,12 +556,20 @@ namespace sogen
         uint64_t rdx{};
         uint64_t r8{};
         uint64_t r9{};
+
         uint16_t cs{};
         uint16_t ss{};
         uint16_t ds{};
         uint16_t es{};
         uint16_t fs{};
         uint16_t gs{};
+
+        uint32_t eflags{};
+        uint32_t mxcsr{};
+
+        // XMM6 to XMM15, which a system call keeps.
+        std::array<std::array<uint64_t, 2>, 10> vectors{};
+
         std::optional<arm64_context> arm64_registers{};
         std::unique_ptr<completion_state> state{};
 
@@ -842,8 +857,20 @@ namespace sogen
         // when the wait is over.
         std::optional<uint64_t> stepped_system_call_end{};
 
+        // The thread has given the processor up in a system call that has done its work, and this is what the call
+        // returns. Its registers are loaded when it goes on, wherever another thread may have sent it meanwhile.
+        std::optional<uint64_t> system_call_result{};
+
+        // The thread has offered its processor to the others, and its call's result says whether one of them took it.
+        bool offers_processor{false};
+
+        // The context the thread has just given to NtContinueEx, to be used again for the next APC.
+        std::optional<uint64_t> continued_context{};
+
         // Original kernel pending state, owned by an external queue generation.
         uint64_t kernel_apc_pending_cookie{0};
+
+        // The special ones first and the newest of them in front, as KiInsertQueueApc puts them.
         std::vector<pending_apc> pending_apcs{};
 
         std::optional<NTSTATUS> pending_status{};
@@ -1008,6 +1035,11 @@ namespace sogen
             return this->apc_alertable && !this->pending_apcs.empty();
         }
 
+        bool has_special_apc() const
+        {
+            return !this->pending_apcs.empty() && this->pending_apcs.front().is_special();
+        }
+
         // In an alertable wait KeAlertThread ends (KTHREAD.State Waiting, Alertable): one of the waits is_thread_ready
         // checks, still in progress, that the thread yielded for alertably and is not suspended in.
         bool is_in_alertable_wait() const
@@ -1137,6 +1169,9 @@ namespace sogen
 
         void setup_if_necessary(cpu_interface& emu, const process_context& context);
 
+        // What ends a wait is the result of the system call that the thread waits in.
+        void take_wait_status(cpu_interface& emu, const windows_arch_abi& abi, NTSTATUS status);
+
         void serialize_object(utils::buffer_serializer& buffer) const override
         {
             if (this->captured_impersonation_level)
@@ -1202,6 +1237,9 @@ namespace sogen
             buffer.write(this->instrumentation_return_pending);
             buffer.write_optional(this->unentered_instrumentation_return);
             buffer.write_optional(this->stepped_system_call_end);
+            buffer.write_optional(this->system_call_result);
+            buffer.write(this->offers_processor);
+            buffer.write_optional(this->continued_context);
             buffer.write_vector(this->pending_apcs);
 
             buffer.write_optional(this->pending_status);
@@ -1315,6 +1353,9 @@ namespace sogen
             buffer.read(this->instrumentation_return_pending);
             buffer.read_optional(this->unentered_instrumentation_return);
             buffer.read_optional(this->stepped_system_call_end);
+            buffer.read_optional(this->system_call_result);
+            buffer.read(this->offers_processor);
+            buffer.read_optional(this->continued_context);
             buffer.read_vector(this->pending_apcs);
 
             buffer.read_optional(this->pending_status);

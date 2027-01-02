@@ -5,6 +5,7 @@
 
 #include "../syscalls/syscall_utils.hpp"
 #include "../registry/registry_utils.hpp"
+#include "../threads/user_mode_return.hpp"
 
 #include <utils/io.hpp>
 
@@ -13,6 +14,8 @@ namespace sogen
 
     namespace
     {
+        constexpr uint64_t system_call_length = 2;
+
         std::u16string to_lower(const std::u16string_view text)
         {
             std::u16string result(text);
@@ -212,7 +215,7 @@ namespace sogen
             return;
         }
 
-        if (this->win_emu.process.is_wow64_process || !dynamic_cast<x86_64_cpu*>(&this->win_emu.vcpu(0).cpu))
+        if (this->win_emu.process.is_wow64_process || !this->win_emu.vcpu(0).x64)
         {
             this->log().error(
                 "Kernel drivers need a native x64 process; %zu driver(s) not loaded\n", this->pending_paths.size()
@@ -1236,8 +1239,8 @@ namespace sogen
 
     void driver_manager::impl::resume_at(x86_64_cpu& cpu, const uint64_t address)
     {
-        // The backend skips the 2-byte syscall instruction after a trap, so land just before the target.
-        cpu.reg(x86_register::rip, address - 2);
+        // The backend skips the syscall instruction after a trap, so land just before the target.
+        cpu.reg(x86_register::rip, address - system_call_length);
     }
 
     void driver_manager::impl::call(
@@ -1350,6 +1353,10 @@ namespace sogen
 
         cpu.restore_registers(entry.registers);
 
+        const auto left_at = cpu.read_instruction_pointer();
+        const auto service_number = cpu.reg<uint32_t>(x86_register::eax);
+        const auto comes_from_program = entry.outermost && (cpu.reg<uint16_t>(x86_register::cs) & 3) == 3;
+
         if (!entry.outermost)
         {
             cpu.reg(x86_register::cr8, level);
@@ -1377,7 +1384,16 @@ namespace sogen
 
         if (stack.size() == depth)
         {
-            resume_at(cpu, this->resume_override.value_or(entry.resume_address));
+            const auto resume_address = this->resume_override.value_or(entry.resume_address);
+            resume_at(cpu, resume_address);
+
+            // The program goes on behind a system call that the driver had a part in.
+            if (comes_from_program && resume_address == left_at + system_call_length)
+            {
+                user_mode_return::take_special_apcs(this->win_emu, vcpu);
+                user_mode_return::finish_system_call(vcpu, resume_address, service_number);
+                user_mode_return::instrument_return(this->win_emu, vcpu);
+            }
         }
 
         this->resume_override.reset();

@@ -272,6 +272,10 @@ namespace sogen
     struct vcpu_context
     {
         guest_cpu& cpu;
+
+        // The same processor, or null for an ARM64 one. Every system call needs it, and a cast is slow.
+        x86_64_cpu* const x64{dynamic_cast<x86_64_cpu*>(&cpu)};
+
         emulator_thread* active_thread{};
         std::atomic_bool switch_thread{false};
         std::atomic<std::thread::id> runner{};
@@ -308,14 +312,12 @@ namespace sogen
 
         x86_64_cpu& x64_cpu() const
         {
-            auto* x64 = dynamic_cast<x86_64_cpu*>(&this->cpu);
-
-            if (!x64)
+            if (!this->x64)
             {
                 throw std::runtime_error("This operation is only implemented for x86-64 guest CPUs");
             }
 
-            return *x64;
+            return *this->x64;
         }
 
         arm64_cpu& arm64_cpu_ref() const
@@ -826,6 +828,9 @@ namespace sogen
         void wake_idle_vcpu();
         void wake_idle_vcpus(size_t count);
 
+        // Has the vCPU that runs the thread come to its scheduling, or the first one if none does.
+        void wake_thread(emulator_thread& thread);
+
         // Completes the wait-any waits the signal satisfies right away, as KeSetEvent does, so that a reset following
         // before the waiters run cannot take the wake back. Returns whether the event was signaled before.
         bool signal_event(event& e);
@@ -1149,7 +1154,6 @@ namespace sogen
         bool reports_module_to_debugger(const mapped_module& mod) const;
         std::pair<int32_t, int32_t> cursor_after_pointer_event(const ui_event& event) const;
         std::pair<emulator_thread*, const user_low_level_hook*> find_low_level_hook(uint64_t handle);
-        void wake_thread(emulator_thread& thread);
 
         bool use_relative_time_{false}; // TODO: Get rid of that
         bool instruction_precision_{true};

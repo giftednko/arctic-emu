@@ -15,6 +15,8 @@
 #include <utils/string.hpp>
 
 #include "threads/exception_dispatch.hpp"
+#include "threads/user_mode_return.hpp"
+#include "threads/user_apc_delivery.hpp"
 #include "apiset/apiset.hpp"
 #include "syscalls/syscall_dispatcher.hpp"
 #include "module/module_mapping.hpp"
@@ -667,180 +669,6 @@ namespace sogen
             }
         }
 
-        bool dispatch_next_apc(windows_emulator& win_emu, vcpu_context& vcpu, emulator_thread& thread)
-        {
-            assert(vcpu.active_thread == &thread);
-
-            auto& apcs = thread.pending_apcs;
-
-            if (apcs.empty())
-            {
-                return false;
-            }
-
-            thread.setup_if_necessary(vcpu.cpu, win_emu.process);
-
-            auto& cpu = vcpu.cpu;
-
-            win_emu.callbacks.on_generic_activity("APC Dispatch");
-
-            while (!apcs.empty() && apcs.front().external_cookie)
-            {
-                const auto cookie = apcs.front().external_cookie;
-
-                if (apcs.front().external_preparation_started)
-                {
-                    throw std::runtime_error("External APC preparation already started; owner recovery is required");
-                }
-
-                apcs.front().external_preparation_started = true;
-
-                if (!win_emu.callbacks.on_external_apc_prepare)
-                {
-                    throw std::runtime_error("External APC preparation handler is unavailable");
-                }
-
-                const auto slots = win_emu.callbacks.on_external_apc_prepare(thread.id, cookie);
-
-                // The handler may queue another APC and reallocate the vector.
-                // It may not retire or replace the current ownership token.
-                if (apcs.empty() || apcs.front().external_cookie != cookie
-                    || !apcs.front().external_preparation_started)
-                {
-                    throw std::runtime_error("External APC ownership changed during preparation");
-                }
-
-                apcs.front() = pending_apc{
-                    .apc_routine = slots[0],
-                    .apc_argument1 = slots[1],
-                    .apc_argument2 = slots[2],
-                    .apc_argument3 = slots[3],
-                };
-
-                if (!slots[0])
-                {
-                    apcs.erase(apcs.begin());
-                }
-            }
-
-            if (apcs.empty())
-            {
-                return false;
-            }
-
-            const auto next_apx = apcs.front();
-
-            apcs.erase(apcs.begin());
-
-            if (next_apx.restamp_io_status_block && next_apx.apc_argument2)
-            {
-                // Stamp the WoW64 32-bit I/O status block (Status @0, Information @4) here, immediately
-                // before the completion routine runs. This mirrors the real kernel, which writes the
-                // IO_STATUS_BLOCK as it dispatches the completion APC rather than when the I/O is first
-                // queued -- so any value the guest left in that buffer while the async request was pending
-                // (e.g. reusing it for an intervening synchronous call) is correctly superseded.
-                const auto status32 = static_cast<uint32_t>(next_apx.io_status);
-                cpu.write_memory(next_apx.apc_argument2, &status32, sizeof(status32));
-
-                cpu.write_memory(
-                    next_apx.apc_argument2 + sizeof(status32), &next_apx.io_information, sizeof(next_apx.io_information)
-                );
-            }
-
-            if (auto* arm64 = dynamic_cast<arm64_cpu*>(&cpu))
-            {
-                // KiUserApcDispatcher frame: routine, three arguments, flags (bit 0: test alert), then CONTEXT at
-                // +0x30.
-                struct
-                {
-                    uint64_t routine{};
-                    std::array<uint64_t, 3> arguments{};
-                    uint32_t flags{};
-                    uint32_t reserved{};
-                    uint64_t padding{};
-                    arm64_context context{};
-                } arm64_layout;
-
-                static_assert(offsetof(decltype(arm64_layout), context) == 0x30);
-
-                arm64_layout.routine = next_apx.apc_routine;
-                arm64_layout.arguments = {next_apx.apc_argument1, next_apx.apc_argument2, next_apx.apc_argument3};
-                arm64_layout.flags = 1;
-                arm64_layout.context.ContextFlags = arm64_context_all;
-
-                cpu_context::save(*arm64, arm64_layout.context);
-
-                const auto initial_sp = arm64->read_stack_pointer();
-                const auto new_sp = align_down(initial_sp - sizeof(arm64_layout), 0x10);
-
-                thread.grow_stack_for_frame(new_sp, initial_sp);
-
-                arm64->write_memory(new_sp, arm64_layout);
-                arm64->reg(arm64_register::sp, new_sp);
-                arm64->reg(arm64_register::pc, win_emu.process.ki_user_apc_dispatcher);
-
-                return true;
-            }
-
-            auto& emu = vcpu.x64_cpu();
-
-            // KiInitializeUserApc's frame. KiUserApcDispatcher's unwind data reads the interrupted RIP and RSP from the
-            // machine frame, which sits right under the interrupted stack.
-            struct
-            {
-                CONTEXT64 context{};
-                CONTEXT_EX context_ex{};
-                KCONTINUE_ARGUMENT continue_argument{};
-                uint64_t padding{};
-                std::array<uint64_t, 4> callback_data{};
-                MACHINE_FRAME machine_frame{};
-            } stack_layout;
-
-            constexpr auto machine_frame_offset = offsetof(decltype(stack_layout), machine_frame);
-
-            static_assert(offsetof(decltype(stack_layout), continue_argument) == 0x4F0);
-            static_assert(machine_frame_offset == 0x530);
-
-            stack_layout.context.P1Home = next_apx.apc_argument1;
-            stack_layout.context.P2Home = next_apx.apc_argument2;
-            stack_layout.context.P3Home = next_apx.apc_argument3;
-            stack_layout.context.P4Home = next_apx.apc_routine;
-
-            stack_layout.continue_argument.ContinueFlags |= KCONTINUE_FLAG_TEST_ALERT;
-
-            auto& ctx = stack_layout.context;
-            ctx.ContextFlags = CONTEXT64_ALL;
-            cpu_context::save(emu, ctx);
-
-            if (const auto& pending = thread.unentered_instrumentation_return; pending
-                && pending->callback == win_emu.process.instrumentation_callback && ctx.Rip == pending->callback
-                && ctx.Rcx == pending->callback && ctx.R10 == pending->continuation)
-            {
-                // Deferred kernel marks belong to the same return until its first user instruction entry.
-                ctx.Rip = pending->continuation;
-                ctx.Rcx = pending->rcx;
-                ctx.R10 = pending->r10;
-            }
-
-            thread.unentered_instrumentation_return.reset();
-
-            stack_layout.machine_frame.Rip = ctx.Rip;
-            stack_layout.machine_frame.Rsp = ctx.Rsp;
-
-            const auto initial_sp = emu.reg(x86_register::rsp);
-            const auto new_sp = align_down(initial_sp - sizeof(MACHINE_FRAME), 0x10) - machine_frame_offset;
-
-            thread.grow_stack_for_frame(new_sp, initial_sp);
-
-            // The layout's tail padding would reach past the machine frame into the interrupted stack.
-            emu.write_memory(new_sp, &stack_layout, machine_frame_offset + sizeof(MACHINE_FRAME));
-
-            emu.reg(x86_register::rsp, new_sp);
-            emu.reg(x86_register::rip, win_emu.process.ki_user_apc_dispatcher);
-
-            return true;
-        }
-
         vcpu_context* find_vcpu_running_thread(windows_emulator& win_emu, const emulator_thread& thread)
         {
             // Only the vCPU that loaded the thread last can hold it (vcpu_context::set_active_thread). A thread made
@@ -861,6 +689,63 @@ namespace sogen
             }
 
             return nullptr;
+        }
+
+        // KeAlertThread's end of an alertable wait: an APC ends NtRemoveIoCompletionEx's with KeRemoveQueueEx's one
+        // entry, STATUS_USER_APC, whose count the call stores under try.
+        void end_wait_with_apc(windows_emulator& win_emu, emulator_thread& thread)
+        {
+            const auto waits = thread.await_time || !thread.await_objects.empty() || thread.waiting_for_alert
+                || thread.await_msg_mask || thread.await_io_completion;
+
+            // Alert tests/continuations and completed calls retain their result.
+            // Only an actual alertable wait is interrupted with STATUS_USER_APC.
+            if (!thread.apc_alertable || !waits)
+            {
+                return;
+            }
+
+            auto status = STATUS_USER_APC;
+
+            if (const auto& io_wait = thread.await_io_completion;
+                io_wait && io_wait->type == io_completion_wait_type::remove_multiple && !io_wait->worker_factory)
+            {
+                const auto stored = io_completion_wait::write_status_entry_count(
+                    win_emu.memory, &thread, io_wait->entries_removed_ptr
+                );
+
+                if (stored != STATUS_SUCCESS)
+                {
+                    status = stored;
+                }
+            }
+
+            thread.mark_as_ready(status);
+        }
+
+        void take_kernel_apc_mark(emulator_thread& thread)
+        {
+            const auto cookie = std::exchange(thread.kernel_apc_pending_cookie, uint64_t{0});
+
+            if (cookie == 0)
+            {
+                return;
+            }
+
+            const auto first = std::ranges::find_if_not(thread.pending_apcs, &pending_apc::is_special);
+
+            if (first == thread.pending_apcs.end() || first->external_cookie != cookie)
+            {
+                throw std::runtime_error("Kernel APC delivery generation changed before user return");
+            }
+        }
+
+        // A special user APC comes where the thread returns to user mode. A call that is made again is not at its end,
+        // and what a thread does in a driver is not over either.
+        bool returns_to_special_apc(windows_emulator& win_emu, const emulator_thread& thread)
+        {
+            return thread.has_special_apc() && !thread.retriggered_syscall_ip.has_value()
+                && !win_emu.drivers.in_kernel(thread.id);
         }
 
         bool switch_to_thread(
@@ -908,6 +793,8 @@ namespace sogen
             const auto can_restart_message_wait = !is_ready && thread.message_wait_return_register.has_value()
                 && (win_emu.has_low_level_hook_work(thread.id) || thread.needs_message_wait_restart(win_emu));
 
+            const auto keeps_processor = vcpu.active_thread == &thread;
+
             if (!is_ready && !force && !can_dispatch_apcs && !can_restart_message_wait)
             {
                 return false;
@@ -929,70 +816,48 @@ namespace sogen
             }
 
             thread.setup_if_necessary(emu, context);
-            win_emu.callbacks.on_thread_resume(thread.id);
+            user_mode_return::enter_new_thread(win_emu, vcpu, thread);
 
-            bool delivered_apc = false;
+            if (std::exchange(thread.offers_processor, false) && keeps_processor)
+            {
+                thread.take_wait_status(emu, win_emu.abi(), STATUS_NO_YIELD_PERFORMED);
+            }
+
+            win_emu.callbacks.on_thread_resume(thread.id);
 
             if (const auto* wait = thread.current_sent_message_wait(); is_ready && wait)
             {
                 win_emu.abi().instruction_pointer(emu, wait->syscall_ip);
                 win_emu.abi().return_value(emu, wait->syscall_number);
+
+                user_mode_return::repeat_system_call(thread);
             }
             else if (can_dispatch_apcs && !has_pending_status)
             {
-                // Alert tests/continuations and completed calls retain their result.
-                // Only an actual alertable wait is interrupted with STATUS_USER_APC.
-                if (thread.apc_alertable
-                    && (thread.await_time || !thread.await_objects.empty() || thread.waiting_for_alert
-                        || thread.await_msg_mask || thread.await_io_completion))
+                end_wait_with_apc(win_emu, thread);
+                take_kernel_apc_mark(thread);
+
+                deliver_user_apcs(win_emu, vcpu, thread, true);
+                user_mode_return::leave_system_call(win_emu, vcpu, thread);
+            }
+            else if (is_ready)
+            {
+                if (returns_to_special_apc(win_emu, thread))
                 {
-                    // An APC ends NtRemoveIoCompletionEx's alertable wait with KeRemoveQueueEx's one entry,
-                    // STATUS_USER_APC, whose count the call stores under try.
-                    auto status = STATUS_USER_APC;
-
-                    if (const auto& io_wait = thread.await_io_completion; io_wait
-                        && io_wait->type == io_completion_wait_type::remove_multiple && !io_wait->worker_factory)
-                    {
-                        if (const auto stored = io_completion_wait::write_status_entry_count(
-                                win_emu.memory, &thread, io_wait->entries_removed_ptr
-                            );
-                            stored != STATUS_SUCCESS)
-                        {
-                            status = stored;
-                        }
-                    }
-
-                    thread.mark_as_ready(status);
+                    deliver_user_apcs(win_emu, vcpu, thread, false);
                 }
 
-                if (thread.kernel_apc_pending_cookie
-                    && thread.pending_apcs.front().external_cookie != thread.kernel_apc_pending_cookie)
-                {
-                    throw std::runtime_error("Kernel APC delivery generation changed before user return");
-                }
-
-                thread.kernel_apc_pending_cookie = 0;
-                delivered_apc = dispatch_next_apc(win_emu, vcpu, thread);
+                user_mode_return::leave_system_call(win_emu, vcpu, thread);
             }
             else if (can_restart_message_wait)
             {
                 // Guest callbacks run through the message syscall when it executes again.
                 thread.restart_message_wait(emu, win_emu.abi());
+
+                user_mode_return::repeat_system_call(thread);
             }
 
-            // KiInitializeUserApc instruments the dispatcher return after saving the interrupted context.
-            if (delivered_apc || (is_ready && thread.instrumentation_return_pending))
-            {
-                thread.instrumentation_return_pending = false;
-
-                if (auto* x64 = dynamic_cast<x86_64_cpu*>(&emu); x64 && context.instrumentation_callback)
-                {
-                    x64->reg(x86_register::r10, x64->reg<uint64_t>(x86_register::rip));
-                    x64->reg(x86_register::rip, context.instrumentation_callback);
-                    x64->reg(x86_register::rcx, context.instrumentation_callback);
-                }
-            }
-
+            thread.continued_context.reset();
             thread.apc_alertable = false;
 
             return true;
@@ -1034,6 +899,13 @@ namespace sogen
 
             // The timers of drivers fire when they are due, whether or not a thread is in the kernel then.
             win_emu.drivers.fire_due_timers();
+
+            // The thread that runs takes a special user APC at once.
+            if (auto* running = vcpu.active_thread;
+                running && returns_to_special_apc(win_emu, *running) && switch_to_thread(win_emu, vcpu, *running))
+            {
+                return true;
+            }
 
             auto& threads = win_emu.process.threads;
 
@@ -1854,8 +1726,7 @@ namespace sogen
         // hypervisor's own.
         bool serves_guest(const vcpu_context& vcpu)
         {
-            auto* x64 = dynamic_cast<x86_64_cpu*>(&vcpu.cpu);
-            return x64 && x64->serves_guest();
+            return vcpu.x64 && vcpu.x64->serves_guest();
         }
     }
 
@@ -1988,6 +1859,9 @@ namespace sogen
                 vcpu.switch_thread = needed_switch;
                 return false;
             }
+
+            // Whoever asked for a switch meanwhile, for input that came in or a thread that is due, gets it now.
+            vcpu.switch_thread = false;
         }
 
         // KiUpdateTime rewrites the KUSD's time at every clock interrupt. The vCPUs do it here, before a thread runs,
@@ -2101,7 +1975,7 @@ namespace sogen
 
             // The backend's one processor stands for all the machine shows. What a hypervisor has done to one of
             // them is that one's, and the thread finds the processor it is on.
-            if (auto* x64 = dynamic_cast<x86_64_cpu*>(&vcpu.cpu))
+            if (auto* x64 = vcpu.x64)
             {
                 x64->select_processor(incoming.current_processor);
             }
@@ -2152,7 +2026,7 @@ namespace sogen
 
             if (wait_status.has_value())
             {
-                this->abi().return_value(vcpu.cpu, static_cast<uint64_t>(*wait_status));
+                incoming.take_wait_status(vcpu.cpu, this->abi(), *wait_status);
             }
         }
 
@@ -2292,7 +2166,7 @@ namespace sogen
             if (cookie)
             {
                 const auto first = std::ranges::find_if(target->pending_apcs, [](const pending_apc& apc) {
-                    return !apc.external_preparation_started;
+                    return !apc.external_preparation_started && !apc.is_special();
                 });
 
                 if (!target->teb64.has_value() || target->is_terminated() || first == target->pending_apcs.end()
@@ -2555,7 +2429,7 @@ namespace sogen
             const std::scoped_lock lock(this->kernel_lock_);
             auto& vcpu = this->vcpu(cpu.index());
             const scoped_dispatch dispatch(*this, vcpu);
-            auto* x64 = dynamic_cast<x86_64_cpu*>(&vcpu.cpu);
+            auto* x64 = vcpu.x64;
 
             if (x64 && x64->reg<uint16_t>(x86_register::cs) == 0x33)
             {

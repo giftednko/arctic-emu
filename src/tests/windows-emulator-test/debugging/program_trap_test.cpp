@@ -1,24 +1,7 @@
 #include "../std_include.hpp"
-
-#include <threads/cpu_context.hpp>
+#include "../self_debugging_program.hpp"
 
 #include <map>
-#include <ostream>
-
-namespace sogen::syscalls
-{
-    NTSTATUS handle_NtGetContextThread(
-        const syscall_context& c,
-        handle thread_handle,
-        emulator_object<CONTEXT64> thread_context
-    );
-
-    NTSTATUS handle_NtSetContextThread(
-        const syscall_context& c,
-        handle thread_handle,
-        emulator_object<CONTEXT64> thread_context
-    );
-}
 
 // A program that debugs itself, as protections do: the breakpoints and the trap flag it sets in the contexts of its
 // threads, and what the contexts of its exceptions say. All of it is as Windows 11 does it on a processor of the Zen 5
@@ -28,240 +11,11 @@ namespace sogen::test
 {
     namespace
     {
-        using code_bytes = std::vector<uint8_t>;
-        using exception_record = EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>;
-
-        constexpr uint32_t trap_flag = 0x100;
-        constexpr uint32_t resume_flag = 0x10000;
-
         constexpr uint64_t all_causes = 0xF00F; // in DR6
         constexpr uint64_t first_breakpoint = 1;
         constexpr uint64_t writes_of_four_bytes = 0xD0001; // in DR7, for DR0
 
-        constexpr uint64_t page_size = 0x1000;
-        constexpr uint64_t code_address = 0x3000'0000; // 32-bit code gets there too
-        constexpr uint64_t low_stack = 0x3001'0000;
-        constexpr size_t low_stack_size = 0x10000;
-        constexpr uint64_t low_stack_top = low_stack + 0xFFD8;
         constexpr uint64_t thread_stack_size = 0x10000;
-        constexpr int64_t one_millisecond = -10'000;
-
-        // KiUserExceptionDispatcher's stack holds the context, then the exception record.
-        constexpr uint64_t context_record_size = 0x4F0;
-
-        const code_bytes set_trap_flag{0x9C, 0x81, 0x0C, 0x24, 0x00, 0x01, 0x00, 0x00, 0x9D}; // popfq is the last
-        const code_bytes system_call{0x0F, 0x05};
-        const code_bytes nops{0x90, 0x90, 0x90, 0x90};
-        const code_bytes end_of_program{0xCC};
-
-        // push 23h; push 30000009h; retfq: goes on behind itself, in 32-bit code
-        const code_bytes enter_32bit_code{0x6A, 0x23, 0x68, 0x09, 0x00, 0x00, 0x30, 0x48, 0xCB};
-
-        code_bytes joined(const std::initializer_list<code_bytes> parts)
-        {
-            code_bytes whole{};
-
-            for (const auto& part : parts)
-            {
-                whole.insert(whole.end(), part.begin(), part.end());
-            }
-
-            return whole;
-        }
-
-        // What the handler of an exception is told: which one it is, and how far from its beginning the program is.
-        struct met_exception
-        {
-            NTSTATUS status{};
-            uint64_t place{};
-
-            bool operator==(const met_exception&) const = default;
-
-            friend std::ostream& operator<<(std::ostream& stream, const met_exception& met)
-            {
-                return stream << std::hex << static_cast<uint32_t>(met.status) << " at +" << met.place << std::dec;
-            }
-        };
-
-        using met_exceptions = std::vector<met_exception>;
-
-        // The sample's process, with a program of the test's in place of the sample. The test is its exception handler.
-        class self_debugging_program
-        {
-          public:
-            using handler = std::function<void(CONTEXT64&)>;
-
-            windows_emulator emu;
-
-            self_debugging_program()
-                : emu(create_sample_emulator())
-            {
-                this->emu.setup_process_if_necessary();
-
-                this->emu.memory.allocate_memory(code_address, page_size, memory_permission::all);
-                this->emu.memory.allocate_memory(low_stack, low_stack_size, memory_permission::read_write);
-
-                this->end_of_handler_ = this->emu.memory.allocate_memory(page_size, memory_permission::all);
-                this->data = this->emu.memory.allocate_memory(page_size, memory_permission::read_write);
-                this->stack_ = this->cpu().reg(x86_register::rsp);
-
-                const auto returns = joined({this->load_service("NtContinue"), system_call});
-                this->emu.memory.write_memory(this->end_of_handler_, returns.data(), returns.size());
-
-                this->hook_ = this->emu.emu().hook_memory_execution(
-                    this->emu.process.ki_user_exception_dispatcher, [this](cpu_interface&, uint64_t) {
-                        this->has_exception_ = true;
-                        this->emu.stop();
-                    }
-                );
-            }
-
-            ~self_debugging_program()
-            {
-                this->emu.emu().delete_hook(this->hook_);
-            }
-
-            self_debugging_program(const self_debugging_program&) = delete;
-            self_debugging_program& operator=(const self_debugging_program&) = delete;
-            self_debugging_program(self_debugging_program&&) = delete;
-            self_debugging_program& operator=(self_debugging_program&&) = delete;
-
-            x86_64_cpu& cpu()
-            {
-                return this->emu.vcpu(0).x64_cpu();
-            }
-
-            // mov r10, rcx; mov eax, service
-            code_bytes load_service(const char* name)
-            {
-                const auto stub = this->emu.mod_manager.ntdll->find_export(name);
-                code_bytes instructions(8);
-
-                this->emu.memory.read_memory(stub, instructions.data(), instructions.size());
-
-                return instructions;
-            }
-
-            // Puts these instructions into the process, with an INT3 behind them, and the thread in front of them.
-            void begin(const code_bytes& instructions)
-            {
-                const auto program = joined({instructions, end_of_program});
-                this->emu.memory.write_memory(code_address, program.data(), program.size());
-
-                this->cpu().reg(x86_register::rip, code_address);
-                this->cpu().reg(x86_register::rsp, this->stack_);
-            }
-
-            // Runs to the next exception, and gives the context its handler gets.
-            CONTEXT64 run_to_exception()
-            {
-                constexpr size_t enough_instructions = 100'000;
-
-                this->has_exception_ = false;
-                this->emu.start(enough_instructions);
-
-                if (!this->has_exception_)
-                {
-                    throw std::runtime_error("The program has met no exception");
-                }
-
-                return this->emu.memory.read_memory<CONTEXT64>(this->cpu().reg(x86_register::rsp));
-            }
-
-            exception_record exception()
-            {
-                const auto place = this->cpu().reg(x86_register::rsp) + context_record_size;
-                return this->emu.memory.read_memory<exception_record>(place);
-            }
-
-            NTSTATUS exception_status()
-            {
-                return static_cast<NTSTATUS>(this->exception().ExceptionCode);
-            }
-
-            // The handler is done: the program goes on with this context.
-            void go_on(const CONTEXT64& context)
-            {
-                const auto place = this->cpu().reg(x86_register::rsp);
-                this->emu.memory.write_memory(place, &context, sizeof(context));
-
-                this->cpu().reg(x86_register::rcx, place);
-                this->cpu().reg(x86_register::rdx, uint64_t{0});
-                this->cpu().reg(x86_register::rip, this->end_of_handler_);
-            }
-
-            // The exceptions the program meets on its way to the INT3 behind it.
-            met_exceptions exceptions_until_end(const handler& handle = {})
-            {
-                constexpr size_t too_many = 32;
-                met_exceptions met{};
-
-                while (met.size() < too_many)
-                {
-                    auto context = this->run_to_exception();
-                    const auto status = this->exception_status();
-
-                    if (status == STATUS_BREAKPOINT)
-                    {
-                        break;
-                    }
-
-                    met.push_back({status, context.Rip - code_address});
-
-                    if (handle)
-                    {
-                        handle(context);
-                    }
-
-                    this->go_on(context);
-                }
-
-                return met;
-            }
-
-            CONTEXT64 context_of(const handle thread)
-            {
-                const emulator_object<CONTEXT64> buffer{this->emu.memory, this->data + page_size / 2};
-                CONTEXT64 context{};
-
-                context.ContextFlags = CONTEXT64_ALL;
-                buffer.write(context);
-
-                EXPECT_EQ(STATUS_SUCCESS, this->emu.synchronize([&] {
-                    return syscalls::handle_NtGetContextThread(this->system_call_context(), thread, buffer);
-                }));
-
-                return buffer.read();
-            }
-
-            void set_context_of(const handle thread, const CONTEXT64& context)
-            {
-                const emulator_object<CONTEXT64> buffer{this->emu.memory, this->data + page_size / 2};
-                buffer.write(context);
-
-                EXPECT_EQ(STATUS_SUCCESS, this->emu.synchronize([&] {
-                    return syscalls::handle_NtSetContextThread(this->system_call_context(), thread, buffer);
-                }));
-            }
-
-            uint64_t data{};
-
-          private:
-            uint64_t end_of_handler_{};
-            uint64_t stack_{};
-            emulator_hook* hook_{};
-            bool has_exception_{};
-
-            syscall_context system_call_context()
-            {
-                return {
-                    .win_emu = this->emu,
-                    .emu = this->emu.vcpu(0).cpu,
-                    .vcpu = this->emu.vcpu(0),
-                    .proc = this->emu.process,
-                };
-            }
-        };
 
         // Two writes to [RDI] with a pause of the interval at RSI behind each, an INT3, and pauses for as long as
         // somebody else runs.
@@ -607,7 +361,7 @@ namespace sogen::test
 
         const auto met = program.exceptions_until_end([&](const CONTEXT64& stopped) {
             EXPECT_EQ(code_address + call.size(), stopped.Rcx);
-            EXPECT_EQ(stopped.EFlags | trap_flag, stopped.R11);
+            EXPECT_EQ((stopped.EFlags | trap_flag) & ~always_one_flag, stopped.R11);
         });
 
         EXPECT_EQ((met_exceptions{{STATUS_SINGLE_STEP, call.size()}}), met);

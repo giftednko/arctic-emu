@@ -317,6 +317,23 @@ namespace sogen
             return true;
         }
 
+        // A general register, whose value is the first quadword, or a vector register.
+        struct register_write
+        {
+            register_type name{};
+            size_t size{sizeof(uint64_t)};
+            std::array<uint64_t, 2> value{};
+        };
+
+        // Several registers in one call, for backends that pay for each register access on its own.
+        virtual void write_registers(const std::span<const register_write> writes)
+        {
+            for (const auto& write : writes)
+            {
+                this->write_register(write.name, write.value.data(), write.size);
+            }
+        }
+
         // The x87 and SSE state a context's floating-point part holds, with FXSAVE's abridged tag word and ST0-ST7 in
         // stack order.
         struct floating_point_state

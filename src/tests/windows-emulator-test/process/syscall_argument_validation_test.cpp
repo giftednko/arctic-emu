@@ -254,15 +254,13 @@ namespace sogen::test
 
         EXPECT_EQ(STATUS_INVALID_PARAMETER, this->queue_apc(NULL_HANDLE, 0x2));
 
-        EXPECT_EQ(STATUS_SUCCESS, this->queue_apc(CURRENT_THREAD, 0x0));
+        size_t queued = 0;
 
-        // Special and callback-data APCs are refused instead of being queued as ordinary APCs.
-        for (const uint32_t flags : {0x1u, 0x10000u, 0x10001u})
+        for (const uint32_t flags : {0x0u, 0x1u, 0x10000u, 0x10001u})
         {
-            EXPECT_EQ(STATUS_NOT_SUPPORTED, this->queue_apc(CURRENT_THREAD, flags)) << flags;
+            EXPECT_EQ(STATUS_SUCCESS, this->queue_apc(CURRENT_THREAD, flags)) << flags;
+            EXPECT_EQ(++queued, this->pending_apc_count()) << flags;
         }
-
-        EXPECT_EQ(1u, this->pending_apc_count());
     }
 
     TEST_F(SyscallArgumentValidationTest, QueueApcTellsWrongTypesFromInvalidHandles)

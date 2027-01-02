@@ -43,7 +43,7 @@ namespace sogen::test
         }
     }
 
-    TEST(NativeFloatContextTest, ExceptionFrameIncludesLegacySseWithoutXState)
+    TEST(NativeFloatContextTest, ExceptionFrameIncludesLegacySse)
     {
         auto emu = create_sample_emulator();
         emu.start(1);
@@ -52,8 +52,7 @@ namespace sogen::test
         dispatch_access_violation(emu, emu.vcpu(0), 0, memory_operation::write);
 
         const auto frame = emu.emu().read_memory<CONTEXT64>(emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::rsp));
-        ASSERT_EQ(frame.ContextFlags, CONTEXT64_ALL);
-        ASSERT_EQ(frame.ContextFlags & 0x40, 0u);
+        ASSERT_EQ(frame.ContextFlags, CONTEXT64_ALL | CONTEXT_XSTATE_64);
         EXPECT_EQ(frame.MxCsr, 0x1f80u);
         EXPECT_EQ(frame.FltSave.MxCsr, 0x1f80u);
 

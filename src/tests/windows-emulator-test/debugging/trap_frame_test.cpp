@@ -1,22 +1,8 @@
 #include "../emulation_test_utils.hpp"
+#include "../self_debugging_program.hpp"
 #include <threads/cpu_context.hpp>
 #include <syscalls/syscall_utils.hpp>
 #include <threads/thread_context.hpp>
-
-namespace sogen::syscalls
-{
-    NTSTATUS handle_NtGetContextThread(
-        const syscall_context& c,
-        handle thread_handle,
-        emulator_object<CONTEXT64> thread_context
-    );
-
-    NTSTATUS handle_NtSetContextThread(
-        const syscall_context& c,
-        handle thread_handle,
-        emulator_object<CONTEXT64> thread_context
-    );
-}
 
 namespace sogen::test
 {
@@ -161,15 +147,32 @@ namespace sogen::test
     // processor holds, not a frame.
     TEST(TrapFrameTest, AThreadThatWritesItsOwnContextShowsWhatTheProcessorHolds)
     {
-        auto emu = create_sample_emulator();
-        const sample_threads threads{emu};
+        self_debugging_program program{};
+        const auto write_context = joined({program.load_service("NtSetContextThread"), system_call});
+        const auto read_context = joined({program.load_service("NtGetContextThread"), system_call});
+        const auto behind_write = code_address + write_context.size();
 
-        emu.start(1); // a thread makes system calls once it runs
+        const auto pass_context = [&] {
+            program.cpu().reg(x86_register::rcx, CURRENT_THREAD.bits);
+            program.cpu().reg(x86_register::rdx, program.data);
+        };
 
-        auto context = threads.read(CURRENT_THREAD);
-        context.EFlags = written_eflags;
-        threads.write(CURRENT_THREAD, context);
+        program.begin(joined({write_context, read_context}));
 
-        EXPECT_EQ(eflags_reads_as_one, threads.read(CURRENT_THREAD).EFlags & eflags_reads_as_one);
+        auto context = program.registers();
+        context.ContextFlags = CONTEXT_CONTROL_64;
+        context.Rip = behind_write;
+        context.EFlags = written_eflags & ~eflags_reads_as_one;
+
+        program.emu.memory.write_memory(program.data, &context, sizeof(context));
+
+        pass_context();
+        program.run_to(behind_write);
+
+        pass_context();
+        program.run_to(behind_write + read_context.size());
+
+        const auto shown = program.emu.memory.read_memory<CONTEXT64>(program.data);
+        EXPECT_EQ(written_eflags, shown.EFlags);
     }
 }

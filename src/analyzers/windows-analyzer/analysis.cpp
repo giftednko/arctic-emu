@@ -880,8 +880,12 @@ namespace sogen
                 }
             }
 
+            const auto& modules = win_emu.mod_manager;
             const auto* mod = win_emu.mod_manager.find_by_address(address);
-            const auto is_sus_module = mod != win_emu.mod_manager.ntdll && mod != win_emu.mod_manager.win32u;
+
+            // A program that shows no window has no win32u.dll: code outside every module is not in it either.
+            const auto is_sus_module = !mod || (mod != modules.ntdll && mod != modules.win32u);
+
             const auto previous_ip = win_emu.current_thread().previous_ip;
 
             const auto is_valid_32_bit_module = utils::make_lazy([&] {

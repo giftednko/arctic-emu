@@ -28,6 +28,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1051,6 +1052,35 @@ namespace sogen::kvm
                 }
 
                 return size;
+            }
+
+            // The vector registers have no cache, so they share one read and one write of the whole x87 and SSE state.
+            void write_registers(const std::span<const register_write> writes) override
+            {
+                std::optional<kvm_fpu> fpu{};
+
+                for (const auto& write : writes)
+                {
+                    const auto mapping = map_register(write.name);
+
+                    if (mapping.kind != register_kind::reg128)
+                    {
+                        this->write_register(write.name, write.value.data(), write.size);
+                        continue;
+                    }
+
+                    if (!fpu)
+                    {
+                        fpu = this->get_fpu();
+                    }
+
+                    std::memcpy(get_xmm_register_pointer(*fpu, mapping.name), write.value.data(), write.size);
+                }
+
+                if (fpu)
+                {
+                    this->set_fpu(*fpu);
+                }
             }
 
             std::vector<std::byte> save_registers() const override

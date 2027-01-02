@@ -16,24 +16,24 @@ failed checks. Without arguments all groups run; with arguments only the named o
 | `features` | 32 | every instruction set either runs or raises #UD, in agreement with CPUID and with what Windows publishes |
 | `privileged` | 30 | `hlt`, `cli`, `in`, `rdmsr`, `mov` from `cr0` and the rest raise the exception Windows raises in ring 3 |
 | `descriptors` | 19 | `sidt`, `sgdt`, `str`, `sldt`, the segment selectors, where the tables are and that they cannot be read |
-| `exceptions` | 20 | the code, address and parameters of `ud2`, `int3`, `int 2d`, `icebp`, `int` without a gate, divide errors, the trap flag, access violations, guard pages |
-| `syscall` | 5 | direct `syscall`, the registers it leaves, an unknown service number, kernel pointers |
+| `exceptions` | 21 | the code, address and parameters of `ud2`, `int3`, `int 2d`, `icebp`, `int` without a gate, divide errors, the trap flag, access violations, guard pages, and where the context is |
+| `syscall` | 7 | direct `syscall`, the registers it leaves, an unknown service number |
 | `semantics` | 88 | the results of the vector, string and bit instructions, and the floating point exceptions, against those of a real processor |
 | `state` | 10 | MXCSR, the x87 control word, `fnstenv`, RFLAGS, the debug registers |
 | `breakpoint` | 1 | a hardware breakpoint set with `SetThreadContext` |
 | `memory` | 10 | self-modifying code, write watch (six checks), `KUSER_SHARED_DATA`, `int 2e` |
 | `kernel` | 14 | the kernel half from user mode: reads, writes and calls fault, and system calls refuse kernel pointers and the kernel's selectors |
 | `time` | 13 | `rdtsc` against `cpuid`, `Sleep` against three clocks, the TSC frequency, uptime, when the process and its thread were created, the processor time of 40 ms of work |
-| `threads` | 6 | two busy threads, user APCs, a waitable timer, ids that Windows hands out, what the system's list says each thread does |
+| `threads` | 7 | two busy threads, user APCs, a special one, a waitable timer, ids that Windows hands out, what the system's list says each thread does |
 | `processors` | 3 | processor count, an APIC id per processor, `rdtscp` |
 | `debugger` | 11 | the PEB, the heap flags, the debug port and object, the kernel debugger, the devices emulators are known by |
 | `version` | 1 | the Windows version from three places |
 | `processes` | 7 | the process list, the ids of the threads of all processes, the three threads the idle process has for each processor, the parent process, the creation times in the list, the kernel module list, the checksums the kernel tells for its modules |
 | `hardware` | 38 | memory and disk size, the disk and its volume, SMBIOS and ACPI tables, the registry's hardware keys, network adapters, the screen, that all of them describe one machine, and what the file system says it can do |
 
-That is 321 checks. On a real Windows 11 machine all of them pass, except that the three with `bare metal` in their
+That is 325 checks. On a real Windows 11 machine all of them pass, except that the three with `bare metal` in their
 name fail where Windows itself runs under Hyper-V, which is the case on most Windows 11 machines: the machine the
-sample was written on passed 312 of the 315 it had when all of it was last run there.
+sample was written on passes the other 322.
 
 Run it natively for the reference, then in the emulator:
 
@@ -42,7 +42,7 @@ detection-sample.exe
 arctic.exe -e C:\root --stealth C:\detection-sample.exe
 ```
 
-With `--stealth` all 315 checks pass. Without it 306 do: the analyzer then announces Hyper-V, runs on the host's clock
+With `--stealth` all 325 checks pass. Without it 313 do: the analyzer then announces Hyper-V, runs on the host's clock
 - on which the emulated processor's time falls behind - and shows the one process there is. `DetectionSampleTest` in
 `windows-emulator-test` runs the groups that have to pass on every build.
 
@@ -63,8 +63,16 @@ Always, on the Unicorn backend:
   `int 2c` an assertion failure, `icebp` a single step, a non-canonical address an access violation without an
   address, and an address in the kernel half an access violation at that address. `int 2e` is the legacy system call.
   The flags a handler finds have the resume flag for a fault and not for a trap. An exception in 32-bit code that a
-  64-bit program has gone to arrives as there, and one for which the program's stack has no room ends the program with
-  the status of the exception.
+  64-bit program has gone to arrives as there. One that finds no room on the stack is a stack overflow for the
+  program, and one whose stack is not there ends the program with the status of the exception.
+- **What the kernel puts on a program's stack lies where Windows puts it.** Below the stack of an exception come the
+  state the processor has beyond SSE, the machine frame, the exception record, the `CONTEXT_EX` and the context, and
+  an APC has a frame of the same kind. The fields that the kernel does not fill keep what the program had there. A
+  special user APC interrupts the program at the next return from the kernel, in front of all others.
+- **The kernel leaves nothing of its own in the registers.** Behind a system call the volatile registers have the
+  values Windows gives them, also when the call is refused, has to wait or has callbacks of a driver in it. A callback
+  of the kernel's into the program and a new thread begin with the registers they have on Windows, and an
+  instrumentation callback is entered at the same places.
 - **A program can debug itself.** A hardware breakpoint on data is a single step behind the instruction that has
   touched it, with its bit in `Dr6`, and each thread has the breakpoints of its own context. A step over a system call
   ends right behind it, also when the call has to wait, and `NtContinue` with the trap flag goes on by one instruction.

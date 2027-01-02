@@ -79,6 +79,10 @@ namespace
         uint64_t info0{};
         uint64_t info1{};
         ULONG parameters{};
+
+        // Where the kernel put the program's registers, and the stack pointer they have.
+        uint64_t context{};
+        uint64_t stack_pointer{};
     };
 
     uint8_t* code_page = nullptr;
@@ -92,6 +96,8 @@ namespace
         out->parameters = record.NumberParameters;
         out->info0 = record.NumberParameters > 0 ? record.ExceptionInformation[0] : 0;
         out->info1 = record.NumberParameters > 1 ? record.ExceptionInformation[1] : 0;
+        out->context = reinterpret_cast<uint64_t>(pointers->ContextRecord);
+        out->stack_pointer = pointers->ContextRecord->Rsp;
 
         return EXCEPTION_EXECUTE_HANDLER;
     }
@@ -764,9 +770,49 @@ namespace
         segment("selector gs", 0xE8, 0x2B);
     }
 
+    // From the program's stack downwards the kernel puts what the processor has beyond SSE, as XSAVEC writes it, then
+    // the machine frame, the exception record, the CONTEXT_EX and the context.
+    uint64_t place_of_exception_context(const uint64_t stack_pointer)
+    {
+        constexpr uint64_t state_header_size = 0x40;
+        constexpr uint64_t machine_frame_size = 0x28;
+        constexpr uint64_t record_size = 0xA0;
+        constexpr uint64_t context_ex_size = 0x20;
+        constexpr DWORD first_extended_component = 2;
+
+        // KUSER_SHARED_DATA.XState
+        const auto& state = *reinterpret_cast<const XSTATE_CONFIGURATION*>(0x7FFE03D8);
+        uint64_t state_size = state_header_size;
+
+        for (DWORD i = first_extended_component; i < MAXIMUM_XSTATE_FEATURES; ++i)
+        {
+            if ((state.EnabledFeatures & (uint64_t{1} << i)) != 0)
+            {
+                state_size += state.Features[i].Size;
+            }
+        }
+
+        const auto state_place = (stack_pointer - state_size) & ~uint64_t{0x3F};
+        const auto machine_frame = (state_place - machine_frame_size) & ~uint64_t{0xF};
+
+        return machine_frame - record_size - context_ex_size - sizeof(CONTEXT);
+    }
+
     void check_exceptions()
     {
         expect_fault("ud2", {0x0F, 0x0B}, STATUS_ILLEGAL_INSTRUCTION);
+
+        const auto invalid = run({0x0F, 0x0B});
+        const auto expected_place = place_of_exception_context(invalid.f.stack_pointer);
+
+        report(
+            invalid.f.context == expected_place,
+            "where the context of an exception is",
+            "0x%llx bytes below the program's stack, expected 0x%llx",
+            invalid.f.stack_pointer - invalid.f.context,
+            invalid.f.stack_pointer - expected_place
+        );
+
         expect_fault("int 2d", {0xCD, 0x2D, 0x90}, STATUS_BREAKPOINT);
 
         // mov eax, 2 (BREAKPOINT_PROMPT); int 2d; int3: no debugger answers the prompt, so the breakpoint reaches the
@@ -986,6 +1032,69 @@ namespace
         VirtualFree(guard, 0, MEM_RELEASE);
     }
 
+    // What a program finds in the registers behind a system call.
+    struct returned_registers
+    {
+        uint64_t rcx;
+        uint64_t r11;
+        uint64_t rdx;
+        uint64_t r8;
+        uint64_t r9;
+        uint64_t r10;
+        uint64_t rsp;
+        uint64_t rbp;
+        uint64_t xmm0[2];
+        uint64_t xmm5[2];
+
+        // The stack pointer is in R8 as well, and the frame pointer in R9 where the kernel hides itself from programs
+        // (KVA shadow). Nothing else of the kernel's is left.
+        bool tell_nothing() const
+        {
+            const auto cleared = (this->rdx | this->r10) == 0 && (this->xmm0[0] | this->xmm0[1]) == 0
+                && (this->xmm5[0] | this->xmm5[1]) == 0;
+
+            return cleared && this->r8 == this->rsp && (this->r9 == 0 || this->r9 == this->rbp);
+        }
+    };
+
+    constexpr uint64_t length_up_to_system_call = 22;
+
+    run_result call_service(const uint32_t number, const uint64_t argument, returned_registers& registers)
+    {
+        // push rbx; mov rbx, rdx; pcmpeqd xmm0, xmm0; pcmpeqd xmm5, xmm5; mov r10, rcx; mov eax, number; syscall
+        // The kernel does not preserve rdx, so the pointer is kept in rbx.
+        std::vector<uint8_t> code{0x53, 0x48, 0x89, 0xD3, 0x66, 0x0F, 0x76, 0xC0, 0x66, 0x0F, 0x76,
+                                  0xED, 0x4C, 0x8B, 0xD1, 0xB8, 0,    0,    0,    0,    0x0F, 0x05};
+
+        memcpy(code.data() + 16, &number, sizeof(number));
+
+        // rcx, r11, rdx, r8, r9, r10, rsp, rbp, xmm0 and xmm5 to [rbx]; pop rbx
+        constexpr uint8_t store[] = {
+            0x48, 0x89, 0x0B, 0x4C, 0x89, 0x5B, 0x08, 0x48, 0x89, 0x53, 0x10, 0x4C, 0x89, 0x43,
+            0x18, 0x4C, 0x89, 0x4B, 0x20, 0x4C, 0x89, 0x53, 0x28, 0x48, 0x89, 0x63, 0x30, 0x48,
+            0x89, 0x6B, 0x38, 0xF3, 0x0F, 0x7F, 0x43, 0x40, 0xF3, 0x0F, 0x7F, 0x6B, 0x50, 0x5B,
+        };
+
+        code.insert(code.end(), std::begin(store), std::end(store));
+
+        return run(code, argument, reinterpret_cast<uint64_t>(&registers));
+    }
+
+    void report_returned_registers(const char* name, const returned_registers& registers)
+    {
+        report(
+            registers.tell_nothing(),
+            name,
+            "rdx 0x%llx, r8 rsp%+lld, r9 0x%llx, r10 0x%llx, xmm0 0x%llx, xmm5 0x%llx",
+            registers.rdx,
+            static_cast<int64_t>(registers.r8 - registers.rsp),
+            registers.r9,
+            registers.r10,
+            registers.xmm0[0],
+            registers.xmm5[0]
+        );
+    }
+
     void check_syscall_instruction()
     {
         const auto* stub = reinterpret_cast<const uint8_t*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtClose"));
@@ -1003,15 +1112,8 @@ namespace
         uint32_t number{};
         memcpy(&number, stub + 4, sizeof(number));
 
-        // push rbx; mov rbx, rdx; mov r10, rcx; mov eax, number; syscall; mov [rbx], rcx; mov [rbx+8], r11; pop rbx
-        // The kernel does not preserve rdx, so the pointer is kept in rbx.
-        std::vector<uint8_t> code{0x53, 0x48, 0x89, 0xD3, 0x4C, 0x8B, 0xD1, 0xB8, 0,    0,    0,
-                                  0,    0x0F, 0x05, 0x48, 0x89, 0x0B, 0x4C, 0x89, 0x5B, 0x08, 0x5B};
-
-        memcpy(code.data() + 8, &number, sizeof(number));
-
-        std::array<uint64_t, 2> registers{};
-        const auto result = run(code, 0x123454, reinterpret_cast<uint64_t>(registers.data()));
+        returned_registers registers{};
+        const auto result = call_service(number, 0x123454, registers);
 
         report(
             result.returned && static_cast<uint32_t>(result.value) == 0xC0000008,
@@ -1021,20 +1123,26 @@ namespace
         );
 
         report(
-            registers[0] == reinterpret_cast<uint64_t>(code_page) + 14,
+            registers.rcx == reinterpret_cast<uint64_t>(code_page) + length_up_to_system_call,
             "syscall leaves the return address in rcx",
-            "rcx = code+%lld, expected code+14",
-            registers[0] - reinterpret_cast<uint64_t>(code_page)
+            "rcx = code+%lld, expected code+%lld",
+            registers.rcx - reinterpret_cast<uint64_t>(code_page),
+            length_up_to_system_call
         );
 
         report(
-            (registers[1] & 0x202) == 0x202 && registers[1] < 0x10000,
+            (registers.r11 & 0x202) == 0x202 && registers.r11 < 0x10000,
             "syscall leaves rflags in r11",
             "r11 = 0x%llx",
-            registers[1]
+            registers.r11
         );
 
-        const auto invalid = run({0x4C, 0x8B, 0xD1, 0xB8, 0xFE, 0x0F, 0x00, 0x00, 0x0F, 0x05});
+        report_returned_registers("syscall leaves nothing of the kernel's", registers);
+
+        constexpr uint32_t unknown_number = 0xFFE;
+
+        returned_registers unknown_registers{};
+        const auto invalid = call_service(unknown_number, 0, unknown_registers);
 
         report(
             invalid.returned && static_cast<uint32_t>(invalid.value) == 0xC000001C,
@@ -1043,6 +1151,8 @@ namespace
             invalid.returned ? "returned" : "raised",
             invalid.returned ? static_cast<uint32_t>(invalid.value) : invalid.f.code
         );
+
+        report_returned_registers("and neither does an unknown one", unknown_registers);
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -2521,6 +2631,31 @@ namespace
         InterlockedExchange(&apc_ran, static_cast<LONG>(parameter));
     }
 
+    // A special user APC asks for no alertable wait: the system call that queues it does not come back before it ran.
+    void check_special_user_apc()
+    {
+        using queue_function = BOOL(WINAPI*)(PAPCFUNC, HANDLE, ULONG_PTR, int);
+
+        constexpr int special_user_apc = 1;
+        constexpr LONG parameter = 9;
+
+        const auto queue = reinterpret_cast<queue_function>(
+            GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "QueueUserAPC2")
+        );
+
+        InterlockedExchange(&apc_ran, 0);
+
+        const auto queued = queue && queue(apc_routine, GetCurrentThread(), parameter, special_user_apc);
+
+        report(
+            queued && apc_ran == parameter,
+            "special user APC",
+            "%s, the APC %s before the call came back",
+            queued ? "queued" : "not queued",
+            apc_ran == parameter ? "ran" : "did not run"
+        );
+    }
+
     DWORD WINAPI wait_for_wake(const LPVOID wake)
     {
         WaitForSingleObject(wake, INFINITE);
@@ -2619,6 +2754,8 @@ namespace
             apc_ran ? "ran" : "did not run",
             sleep_result
         );
+
+        check_special_user_apc();
 
         report(
             (GetCurrentProcessId() % 4) == 0 && (GetCurrentThreadId() % 4) == 0 && GetCurrentProcessId() > 4,

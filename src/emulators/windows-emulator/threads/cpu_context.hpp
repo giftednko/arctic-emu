@@ -64,6 +64,10 @@ namespace sogen
             unverified,
         };
 
+        // RtlpSanitizeContextFlags for a context from user mode. Flags that name another processor's context, or none,
+        // become this one's, with the parts every context has; what the system does not support is refused.
+        NTSTATUS sanitize_flags(DWORD& flags);
+
         // The 48-bit virtual address space: bit 47 extends into the upper bits of a canonical address.
         uint64_t canonical_address(uint64_t address);
 
@@ -79,6 +83,19 @@ namespace sogen
             bool wow64_process,
             context_verification verification = context_verification::verified
         );
+
+        // A system call may change RCX, RDX, R8 to R11 and XMM0 to XMM5, and KiSystemServiceExit leaves nothing of the
+        // kernel's in them. SYSRET takes the address from RCX and the flags from R11. The exit fetches the stack
+        // pointer through R8 and, on a processor whose kernel address space Windows shadows, the frame pointer through
+        // R9; the others are zero.
+        void load_system_call_return(x86_64_cpu& emu, uint64_t address, uint32_t flags);
+
+        // KiCallUserMode goes to a callback by SYSRET too. Of the program's registers the callback finds the frame
+        // pointer and MXCSR, and the others are zero.
+        void load_callback_entry(x86_64_cpu& emu, uint64_t address, uint32_t flags);
+
+        // The context of an APC that comes at the end of a system call has zeros in all of them.
+        void clear_volatile_registers(CONTEXT64& context);
 
         void save(arm64_cpu& emu, arm64_context& context);
         void restore(arm64_cpu& emu, const arm64_context& context);

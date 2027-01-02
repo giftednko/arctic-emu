@@ -42,4 +42,12 @@ namespace sogen
 
         return STATUS_SUCCESS;
     }
+
+    // KiSetupForInstrumentationReturn: a thread on its way to user mode goes to the callback, which finds in R10 where
+    // the thread was to go.
+    inline void enter_instrumentation_callback(x86_64_cpu& cpu, const uint64_t callback)
+    {
+        cpu.reg(x86_register::r10, cpu.reg(x86_register::rip));
+        cpu.reg(x86_register::rip, callback);
+    }
 }

@@ -4816,6 +4816,93 @@ namespace
         }
     };
 
+    // The registers that a system call may change, as the program finds them behind it.
+    struct volatile_registers
+    {
+        ULONG_PTR rax;
+        ULONG_PTR rcx;
+        ULONG_PTR rdx;
+        ULONG_PTR r8;
+        ULONG_PTR r10;
+        ULONG_PTR r11;
+        ULONG_PTR stack_pointer;
+        ULONG_PTR reserved;
+        ULONG_PTR xmm0[2];
+        ULONG_PTR xmm5[2];
+    };
+
+    // NtOpenProcess for this process, made by instructions of the program's own, which keep what it leaves in the
+    // registers: the address behind it, the stack pointer, the flags, and nothing of the kernel's.
+    bool opening_a_process_leaves_no_value_in_registers()
+    {
+        constexpr size_t load_service_size = 8; // what ntdll's stub begins with: mov r10, rcx; mov eax, number
+        constexpr ULONG_PTR interrupt_flag = 0x200;
+
+        // push rbx; mov rbx, rdx; the arguments from [rcx]; ones to XMM0 and XMM5
+        constexpr BYTE load_arguments[] = {
+            0x53, 0x48, 0x89, 0xD3, 0x48, 0x89, 0xC8, 0x48, 0x8B, 0x08, 0x48, 0x8B, 0x50, 0x08, 0x4C,
+            0x8B, 0x40, 0x10, 0x4C, 0x8B, 0x48, 0x18, 0x66, 0x0F, 0x76, 0xC0, 0x66, 0x0F, 0x76, 0xED,
+        };
+
+        constexpr BYTE system_call[] = {0x0F, 0x05};
+
+        // the registers to [rbx], as volatile_registers has them; pop rbx; ret
+        constexpr BYTE keep_registers[] = {
+            0x48, 0x89, 0x03, 0x48, 0x89, 0x4B, 0x08, 0x48, 0x89, 0x53, 0x10, 0x4C, 0x89,
+            0x43, 0x18, 0x4C, 0x89, 0x53, 0x20, 0x4C, 0x89, 0x5B, 0x28, 0x48, 0x89, 0x63,
+            0x30, 0x0F, 0x11, 0x43, 0x40, 0x0F, 0x11, 0x6B, 0x50, 0x5B, 0xC3,
+        };
+
+        const auto* stub = reinterpret_cast<const BYTE*>(
+            GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtOpenProcess")
+        );
+
+        auto* code = static_cast<BYTE*>(
+            VirtualAlloc(nullptr, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE)
+        );
+
+        if (!stub || !code)
+        {
+            return false;
+        }
+
+        auto* end = std::ranges::copy(load_arguments, code).out;
+        end = std::copy_n(stub, load_service_size, end);
+        end = std::ranges::copy(system_call, end).out;
+
+        const auto behind_call = reinterpret_cast<ULONG_PTR>(end);
+
+        std::ranges::copy(keep_registers, end);
+
+        HANDLE process = nullptr;
+        ULONG_PTR client[2] = {GetCurrentProcessId(), 0};
+        OBJECT_ATTRIBUTES attributes{};
+
+        attributes.Length = sizeof(attributes);
+
+        const ULONG_PTR arguments[4] = {
+            reinterpret_cast<ULONG_PTR>(&process),
+            PROCESS_QUERY_LIMITED_INFORMATION,
+            reinterpret_cast<ULONG_PTR>(&attributes),
+            reinterpret_cast<ULONG_PTR>(client),
+        };
+
+        volatile_registers found{};
+        reinterpret_cast<void (*)(const ULONG_PTR*, volatile_registers*)>(code)(arguments, &found);
+
+        VirtualFree(code, 0, MEM_RELEASE);
+
+        const auto opened = process && CloseHandle(process);
+
+        const auto by_sysret = found.rcx == behind_call && found.r8 == found.stack_pointer
+            && (found.r11 & interrupt_flag) != 0;
+
+        const auto cleared = (found.rax | found.rdx | found.r10) == 0 && (found.xmm0[0] | found.xmm0[1]) == 0
+            && (found.xmm5[0] | found.xmm5[1]) == 0;
+
+        return opened && by_sysret && cleared;
+    }
+
     // The callbacks with which a driver watches and filters what a program does: the handles to processes and threads
     // (ObRegisterCallbacks) and the registry (CmRegisterCallbackEx). The driver takes rights out of the handles and
     // refuses changes to a key, and the program finds that it cannot do what the driver did not let it.
@@ -4946,13 +5033,21 @@ namespace
             "a copy of a handle is announced as a copy"
         );
 
+        check(
+            opening_a_process_leaves_no_value_in_registers() && callbacks(device, 0, state) && state.process_pre == 2
+                && state.process_post == 2,
+            "a system call that the driver has a part in leaves no value of the kernel's in the registers"
+        );
+
         check(callbacks(device, 2, state), "ObUnRegisterCallbacks");
+
+        check(opening_a_process_leaves_no_value_in_registers(), "and neither does one that it has no part in");
 
         const HANDLE again = OpenProcess(PROCESS_ALL_ACCESS, FALSE, GetCurrentProcessId());
         LONG third = 3;
 
         check(
-            again != nullptr && callbacks(device, 0, state) && state.process_pre == 1
+            again != nullptr && callbacks(device, 0, state) && state.process_pre == 2
                 && WriteProcessMemory(again, const_cast<LONG*>(&target), &third, sizeof(third), &done) && target == 3,
             "after it handles are not announced, and a new handle has the access that was asked for"
         );

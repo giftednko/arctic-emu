@@ -2058,19 +2058,30 @@ namespace sogen
         return ref_counted_object::deleter(t) && t.can_be_deleted();
     }
 
+    void trap_frame_registers::show_in(CONTEXT64& context) const
+    {
+        if ((context.ContextFlags & CONTEXT_CONTROL_64) == CONTEXT_CONTROL_64)
+        {
+            context.EFlags = this->eflags;
+        }
+
+        if ((context.ContextFlags & CONTEXT_DEBUG_REGISTERS_64) == CONTEXT_DEBUG_REGISTERS_64)
+        {
+            const auto active = (this->dr7 & cpu_context::dr7_active) != 0;
+            context.Dr6 = active ? this->dr6 : 0;
+            context.Dr7 = active ? this->dr7 : 0;
+        }
+    }
+
     NTSTATUS emulator_thread::queue_user_apc(const pending_apc& apc)
     {
-        if (apc.flags)
-        {
-            return STATUS_NOT_SUPPORTED;
-        }
-
         if (this->is_terminated())
         {
-            return STATUS_THREAD_IS_TERMINATING;
+            return STATUS_UNSUCCESSFUL;
         }
 
-        this->pending_apcs.push_back(apc);
+        const auto place = apc.is_special() ? this->pending_apcs.begin() : this->pending_apcs.end();
+        this->pending_apcs.insert(place, apc);
 
         if (this->is_in_alertable_wait())
         {
@@ -2745,11 +2756,21 @@ namespace sogen
             }
         }
 
-        if (this->pending_status.has_value())
+        if (const auto status = std::exchange(this->pending_status, std::nullopt))
         {
-            context.abi().return_value(emu, static_cast<uint64_t>(*this->pending_status));
-            this->pending_status.reset();
+            this->take_wait_status(emu, context.abi(), *status);
         }
+    }
+
+    void emulator_thread::take_wait_status(cpu_interface& emu, const windows_arch_abi& abi, const NTSTATUS status)
+    {
+        if (this->system_call_result)
+        {
+            this->system_call_result = status;
+            return;
+        }
+
+        abi.return_value(emu, status);
     }
 
     void emulator_thread::setup_registers(cpu_interface& emu, const process_context& context) const
@@ -2995,6 +3016,14 @@ namespace sogen
 
     callback_frame::~callback_frame() = default;
 
+    namespace
+    {
+        x86_register kept_vector_register(const size_t index)
+        {
+            return static_cast<x86_register>(static_cast<size_t>(x86_register::xmm6) + index);
+        }
+    }
+
     void callback_frame::save_registers(guest_cpu& cpu)
     {
         if (this->rip != 0 || this->arm64_registers)
@@ -3031,12 +3060,21 @@ namespace sogen
         this->rdx = emu.reg(x86_register::rdx);
         this->r8 = emu.reg(x86_register::r8);
         this->r9 = emu.reg(x86_register::r9);
+
         this->cs = emu.reg<uint16_t>(x86_register::cs);
         this->ss = emu.reg<uint16_t>(x86_register::ss);
         this->ds = emu.reg<uint16_t>(x86_register::ds);
         this->es = emu.reg<uint16_t>(x86_register::es);
         this->fs = emu.reg<uint16_t>(x86_register::fs);
         this->gs = emu.reg<uint16_t>(x86_register::gs);
+
+        this->eflags = emu.reg<uint32_t>(x86_register::eflags);
+        this->mxcsr = emu.reg<uint32_t>(x86_register::mxcsr);
+
+        for (size_t i = 0; i < this->vectors.size(); ++i)
+        {
+            emu.read_register(kept_vector_register(i), this->vectors[i].data(), sizeof(this->vectors[i]));
+        }
     }
 
     void callback_frame::restore_registers(guest_cpu& cpu) const
@@ -3066,6 +3104,7 @@ namespace sogen
         emu.reg<uint16_t>(x86_register::es, this->es);
         emu.reg<uint16_t>(x86_register::fs, this->fs);
         emu.reg<uint16_t>(x86_register::gs, this->gs);
+
         emu.reg(x86_register::rip, this->rip);
         emu.reg(x86_register::rbp, this->rbp);
         emu.reg(x86_register::rdi, this->rdi);
@@ -3083,6 +3122,22 @@ namespace sogen
         emu.reg(x86_register::rdx, this->rdx);
         emu.reg(x86_register::r8, this->r8);
         emu.reg(x86_register::r9, this->r9);
+
+        emu.reg<uint32_t>(x86_register::eflags, this->eflags);
+        emu.reg<uint32_t>(x86_register::mxcsr, this->mxcsr);
+
+        std::array<x86_64_cpu::register_write, std::tuple_size_v<decltype(this->vectors)>> writes{};
+
+        for (size_t i = 0; i < writes.size(); ++i)
+        {
+            writes[i] = {
+                .name = kept_vector_register(i),
+                .size = sizeof(this->vectors[i]),
+                .value = this->vectors[i],
+            };
+        }
+
+        emu.write_registers(writes);
     }
 
     void callback_frame::serialize(utils::buffer_serializer& buffer) const
@@ -3111,6 +3166,9 @@ namespace sogen
         buffer.write(this->es);
         buffer.write(this->fs);
         buffer.write(this->gs);
+        buffer.write(this->eflags);
+        buffer.write(this->mxcsr);
+        buffer.write(this->vectors);
         buffer.write_optional(this->arm64_registers);
         buffer.write(this->trap_stack_pointer);
 
@@ -3148,6 +3206,9 @@ namespace sogen
         buffer.read(this->es);
         buffer.read(this->fs);
         buffer.read(this->gs);
+        buffer.read(this->eflags);
+        buffer.read(this->mxcsr);
+        buffer.read(this->vectors);
         buffer.read_optional(this->arm64_registers);
         buffer.read(this->trap_stack_pointer);
 

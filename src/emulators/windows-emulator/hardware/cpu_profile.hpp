@@ -124,8 +124,12 @@ namespace sogen::cpu_profile
     // The speed of the processor in MHz, as the registry and the processor's control block have it.
     constexpr uint32_t processor_megahertz = 3696;
 
-    // XCR0: Windows enables the x87 and SSE state. The processor has MPX state as well, which Windows leaves off.
-    constexpr uint64_t enabled_state_components = 0x3;
+    // XCR0: Windows enables all the state the processor has, that of the x87, SSE and MPX (its bound registers, and
+    // their configuration and status). Nothing uses MPX, so its state stays the initial one.
+    constexpr uint64_t enabled_state_components = 0x1B;
+
+    // The area of that state in the compacted format: the legacy area, the header and 64 bytes for each part of MPX.
+    constexpr uint32_t compacted_state_size = 0x2C0;
 
     // CR0 as Windows sets it: protected mode, paging, write protection, alignment mask and native x87 errors. The
     // backend runs without paging and reports the bit itself.
@@ -135,6 +139,12 @@ namespace sogen::cpu_profile
     // extension, machine checks and global pages; FXSAVE, SSE exceptions and XSAVE; and of what CPUID leaf 7 names,
     // FSGSBASE, SMEP and SMAP. The processor has no UMIP.
     constexpr uint64_t control_register_4 = 0x003506F8;
+
+    // SYSTEM_KERNEL_VA_SHADOW_INFORMATION. Speculation on this processor reads what the page tables forbid, so programs
+    // run on page tables that leave the kernel out. A backend that runs on the machine's own processor is taken to have
+    // one that does not need them.
+    constexpr uint32_t kernel_shadow_flags = 0x2B7D;
+    constexpr uint32_t no_kernel_shadow_flags = 0x2020;
 
     // The registers of the system call instructions, and EFER: system calls, long mode and no-execute.
     constexpr uint32_t msr_feature_control = 0x3A;

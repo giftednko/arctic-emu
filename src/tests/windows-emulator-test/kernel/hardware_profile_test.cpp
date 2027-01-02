@@ -312,6 +312,45 @@ namespace sogen::test
         );
     }
 
+    // As Windows 11 (26100) has them on this processor. It enables the state of MPX too, which nothing uses.
+    TEST(HardwareProfileTest, TheSharedDataDescribesTheStateOfTheProcessor)
+    {
+        KUSER_SHARED_DATA64 shared{};
+        cpu_profile::apply(shared);
+
+        const auto& state = shared.XState;
+        EXPECT_EQ(0x1Bu, state.EnabledFeatures);
+        EXPECT_EQ(0x0Bu, state.EnabledVolatileFeatures);
+        EXPECT_EQ(0x2C0u, state.Size);
+        EXPECT_EQ(3u, state.ControlFlags) << "saved by XSAVEOPT and in the compacted format";
+
+        const std::vector<std::pair<ULONG, ULONG>> expected{
+            {0x000, 0xA0},
+            {0x0A0, 0x100},
+            {0, 0},
+            {0x240, 0x40},
+            {0x280, 0x40},
+            {0, 0},
+        };
+
+        for (size_t i = 0; i < expected.size(); ++i)
+        {
+            EXPECT_EQ(expected[i], std::pair(state.Features[i].Offset, state.Features[i].Size)) << i;
+        }
+    }
+
+    TEST(HardwareProfileTest, TheProcessorReportsTheStateWindowsEnables)
+    {
+        const auto standard = cpu_profile::cpuid({.leaf = 0xD, .subleaf = 0});
+        EXPECT_EQ(0x1Bu, standard.eax);
+        EXPECT_EQ(0x440u, standard.ebx);
+        EXPECT_EQ(0x440u, standard.ecx);
+
+        const auto compacted = cpu_profile::cpuid({.leaf = 0xD, .subleaf = 1});
+        EXPECT_EQ(0xFu, compacted.eax);
+        EXPECT_EQ(0x2C0u, compacted.ebx);
+    }
+
     TEST(HardwareProfileTest, TheDiskIsReadByAdministratorsOnly)
     {
         constexpr ACCESS_MASK generic_read = 0x80000000;

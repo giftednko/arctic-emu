@@ -1,4 +1,5 @@
 #include "../std_include.hpp"
+#include <threads/cpu_context.hpp>
 
 namespace sogen::syscalls
 {
@@ -526,8 +527,11 @@ namespace sogen::test
                 auto* thread = this->emu->process.threads.get(thread_handle);
 
                 thread->setup_if_necessary(vcpu.cpu, this->emu->process);
+
                 vcpu.x64_cpu().reg(x86_register::rip, thread_ip);
                 vcpu.x64_cpu().reg(x86_register::rax, stale_rax);
+                vcpu.x64_cpu().reg(x86_register::cs, cpu_context::user_code_selector);
+
                 thread->save(vcpu.cpu);
 
                 EXPECT_TRUE(this->emu->activate_thread(vcpu, id));

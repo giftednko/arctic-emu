@@ -1993,7 +1993,7 @@ namespace sogen
         // A restored thread runs on without the thread switch that otherwise loads its vCPU's GDT.
         for (uint32_t i = 0; i < win_emu.vcpu_count(); ++i)
         {
-            if (auto* cpu = dynamic_cast<x86_64_cpu*>(&win_emu.vcpu(i).cpu))
+            if (auto* cpu = win_emu.vcpu(i).x64)
             {
                 cpu->load_gdt(this->gdt_base + i * GDT_LIMIT, GDT_TABLE_LIMIT);
             }

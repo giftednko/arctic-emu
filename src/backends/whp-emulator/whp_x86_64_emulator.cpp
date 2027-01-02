@@ -976,6 +976,27 @@ namespace sogen::whp
                 return true;
             }
 
+            void write_registers(const std::span<const register_write> writes) override
+            {
+                std::vector<WHV_REGISTER_NAME> names(writes.size());
+                std::vector<WHV_REGISTER_VALUE> values(writes.size());
+
+                for (size_t i = 0; i < writes.size(); ++i)
+                {
+                    names[i] = map_register(writes[i].name).name;
+                    std::memcpy(&values[i], writes[i].value.data(), writes[i].size);
+                }
+
+                WHP_CHECK_HR(WHvSetVirtualProcessorRegisters(
+                    this->partition_, this->vp_index_, names.data(), static_cast<UINT32>(names.size()), values.data()
+                ));
+
+                for (size_t i = 0; i < names.size(); ++i)
+                {
+                    this->track_register_write(names[i], values[i]);
+                }
+            }
+
             // One hypercall for the whole state: an x87 or SSE register on its own costs one.
             void read_floating_point_state(floating_point_state& state) override
             {
@@ -1470,6 +1491,11 @@ namespace sogen::whp
             bool read_descriptor_table(const int reg, descriptor_table_register& table) override
             {
                 return this->vcpus_[0]->read_descriptor_table(reg, table);
+            }
+
+            void write_registers(const std::span<const register_write> writes) override
+            {
+                this->vcpus_[0]->write_registers(writes);
             }
 
             void read_floating_point_state(floating_point_state& state) override

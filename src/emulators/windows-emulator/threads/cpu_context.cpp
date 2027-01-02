@@ -7,6 +7,21 @@ namespace sogen
 
     namespace cpu_context
     {
+        NTSTATUS sanitize_flags(DWORD& flags)
+        {
+            constexpr DWORD processor_bits = 0x07FFFF20;
+            constexpr DWORD parts_of_every_context = 0xF810001F;
+            constexpr DWORD kernel_shadow_stack = CONTEXT_AMD64_MAIN | 0x80;
+
+            if ((flags & processor_bits) != CONTEXT_AMD64_MAIN)
+            {
+                flags = (flags & parts_of_every_context) | CONTEXT_AMD64_MAIN;
+                return STATUS_SUCCESS;
+            }
+
+            return (flags & kernel_shadow_stack) == kernel_shadow_stack ? STATUS_NOT_SUPPORTED : STATUS_SUCCESS;
+        }
+
         uint64_t canonical_address(const uint64_t address)
         {
             constexpr int virtual_address_bits = 48;
@@ -261,6 +276,78 @@ namespace sogen
                 context.MxCsr = mxcsr;
                 context.FltSave.MxCsr = mxcsr;
             }
+        }
+
+        void load_system_call_return(x86_64_cpu& emu, const uint64_t address, const uint32_t flags)
+        {
+            using write = x86_64_cpu::register_write;
+
+            constexpr size_t vector_size = 16;
+
+            const auto kernel_is_shadowed = emu.has_emulated_processor();
+            const auto frame_pointer = kernel_is_shadowed ? emu.reg(x86_register::rbp) : 0;
+
+            const std::array writes{
+                write{.name = x86_register::rcx, .value = {address}},
+                write{.name = x86_register::rdx},
+                write{.name = x86_register::r8, .value = {emu.reg(x86_register::rsp)}},
+                write{.name = x86_register::r9, .value = {frame_pointer}},
+                write{.name = x86_register::r10},
+                write{.name = x86_register::r11, .value = {flags}},
+                write{.name = x86_register::xmm0, .size = vector_size},
+                write{.name = x86_register::xmm1, .size = vector_size},
+                write{.name = x86_register::xmm2, .size = vector_size},
+                write{.name = x86_register::xmm3, .size = vector_size},
+                write{.name = x86_register::xmm4, .size = vector_size},
+                write{.name = x86_register::xmm5, .size = vector_size},
+            };
+
+            emu.write_registers(writes);
+        }
+
+        void load_callback_entry(x86_64_cpu& emu, const uint64_t address, const uint32_t flags)
+        {
+            using write = x86_64_cpu::register_write;
+
+            constexpr size_t vector_size = 16;
+
+            constexpr std::array cleared{
+                write{.name = x86_register::rax},
+                write{.name = x86_register::rbx},
+                write{.name = x86_register::rsi},
+                write{.name = x86_register::rdi},
+                write{.name = x86_register::r12},
+                write{.name = x86_register::r13},
+                write{.name = x86_register::r14},
+                write{.name = x86_register::r15},
+                write{.name = x86_register::xmm6, .size = vector_size},
+                write{.name = x86_register::xmm7, .size = vector_size},
+                write{.name = x86_register::xmm8, .size = vector_size},
+                write{.name = x86_register::xmm9, .size = vector_size},
+                write{.name = x86_register::xmm10, .size = vector_size},
+                write{.name = x86_register::xmm11, .size = vector_size},
+                write{.name = x86_register::xmm12, .size = vector_size},
+                write{.name = x86_register::xmm13, .size = vector_size},
+                write{.name = x86_register::xmm14, .size = vector_size},
+                write{.name = x86_register::xmm15, .size = vector_size},
+            };
+
+            load_system_call_return(emu, address, flags);
+            emu.write_registers(cleared);
+        }
+
+        void clear_volatile_registers(CONTEXT64& context)
+        {
+            constexpr size_t volatile_vector_registers = 6;
+
+            context.Rcx = 0;
+            context.Rdx = 0;
+            context.R8 = 0;
+            context.R9 = 0;
+            context.R10 = 0;
+            context.R11 = 0;
+
+            std::fill_n(&context.Xmm0, volatile_vector_registers, M128A{});
         }
 
         namespace

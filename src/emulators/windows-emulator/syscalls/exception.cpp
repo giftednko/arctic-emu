@@ -11,6 +11,8 @@ namespace sogen
     {
         namespace
         {
+            using exception_record = EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>;
+
             std::optional<std::u16string> try_read_hard_error_string(const syscall_context& c, const uint64_t address)
             {
                 UNICODE_STRING<EmulatorTraits<Emu64>> string{};
@@ -99,8 +101,107 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
-        // A debugger sees the exception first; when it handles it, the thread continues from the raising context, as
-        // after NtContinue. A first chance it does not handle goes to the guest's handlers.
+        namespace
+        {
+            // KiRaiseException reads no more parameters than the record counts, and takes the bit that is the system's
+            // own out of the code. None: the record counts more of them than it has room for.
+            std::optional<exception_record> read_raised_record(const syscall_context& c, const uint64_t address)
+            {
+                constexpr auto parameters_offset = offsetof(exception_record, ExceptionInformation);
+                constexpr DWORD system_bit = 0x10000000;
+
+                exception_record record{};
+                c.emu.read_memory(address, &record, parameters_offset);
+
+                if (record.NumberParameters > std::size(record.ExceptionInformation))
+                {
+                    return std::nullopt;
+                }
+
+                if (record.NumberParameters != 0)
+                {
+                    const auto size = record.NumberParameters * sizeof(record.ExceptionInformation[0]);
+                    c.emu.read_memory(address + parameters_offset, record.ExceptionInformation, size);
+                }
+
+                record.ExceptionCode &= ~system_bit;
+
+                return record;
+            }
+
+            // KyRaiseException puts the raising context into the thread's trap frame, where KiDispatchException takes
+            // the whole context from: a part that the flags do not name is as the system call found it.
+            NTSTATUS load_raising_context(const syscall_context& c, CONTEXT64& context)
+            {
+                auto& cpu = c.x64_cpu();
+                constexpr auto verification = cpu_context::context_verification::unverified;
+
+                if (const auto status = cpu_context::sanitize_flags(context.ContextFlags); status != STATUS_SUCCESS)
+                {
+                    return status;
+                }
+
+                const auto has_control = (context.ContextFlags & CONTEXT_CONTROL_64) == CONTEXT_CONTROL_64;
+
+                const auto behind_call = cpu.reg(x86_register::rip)
+                    + c.win_emu.abi().syscall_abi().syscall_instruction_size();
+
+                cpu_context::restore(cpu, context, c.proc.is_wow64_process, verification);
+
+                if (!has_control)
+                {
+                    cpu.reg(x86_register::rip, behind_call);
+                }
+
+                cpu_context::sanitize_control(context, c.proc.is_wow64_process, verification);
+
+                const auto raising_flags = context.EFlags;
+
+                context.ContextFlags = CONTEXT64_ALL;
+                cpu_context::save(cpu, context);
+
+                if (has_control)
+                {
+                    context.EFlags = raising_flags;
+                }
+
+                return STATUS_SUCCESS;
+            }
+
+            // A debugger sees the exception first; when it handles it, the thread continues from the raising context,
+            // as after NtContinue. A first chance it does not handle goes to the guest's handlers.
+            template <typename Context>
+            NTSTATUS raise_from_context(
+                const syscall_context& c,
+                const exception_record& record,
+                const Context& context,
+                const bool first_chance
+            )
+            {
+                c.write_status = false;
+                c.returns_to_context = true;
+
+                if (report_exception_to_debugger(c.win_emu, c.vcpu, record, first_chance))
+                {
+                    return STATUS_SUCCESS;
+                }
+
+                if (first_chance)
+                {
+                    dispatch_exception_record(c.win_emu, c.vcpu, record, context);
+                    return STATUS_SUCCESS;
+                }
+
+                c.win_emu.callbacks.on_exception();
+                c.win_emu.terminate_current_process(c.vcpu, static_cast<NTSTATUS>(record.ExceptionCode));
+
+                return STATUS_SUCCESS;
+            }
+        }
+
+        // The raising context becomes the thread's state before the debugger is told, as it already is on the hardware
+        // exception path. Otherwise the debugger's GetThreadContext shows this syscall's stub registers, and a
+        // SetThreadContext it makes before DBG_CONTINUE is overwritten afterwards.
         NTSTATUS handle_NtRaiseException(
             const syscall_context& c,
             const emulator_object<EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>> exception_record,
@@ -108,74 +209,40 @@ namespace sogen
             const BOOLEAN first_chance
         )
         {
-            const auto record = exception_record.read();
+            const auto record = read_raised_record(c, exception_record.value());
+
+            if (!record)
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
 
             // The guest passes the context of its own architecture, so the read has to match it: an ARM64 context is
             // smaller than a CONTEXT64 and reading the larger one can run off the end of its mapping.
-            auto* arm64 = dynamic_cast<arm64_cpu*>(&c.emu);
-
-            const auto arm64_raising_context = arm64 ? c.emu.read_memory<arm64_context>(thread_context.value())
-                                                     : arm64_context{};
-
-            auto context = arm64 ? CONTEXT64{} : thread_context.read();
-
-            // KiRaiseException puts the raising context in the trap frame (KeContextToKframes, unverified) before
-            // KiDispatchException, which gives the debugger and the handlers the trap frame's registers: with a
-            // debugger or without one, they see the control registers as KxContextToKframes keeps them.
-            if (!arm64 && (context.ContextFlags & CONTEXT_CONTROL_64) == CONTEXT_CONTROL_64)
+            if (auto* arm64 = dynamic_cast<arm64_cpu*>(&c.emu))
             {
-                cpu_context::sanitize_control(
-                    context, c.proc.is_wow64_process, cpu_context::context_verification::unverified
-                );
+                const auto context = c.emu.read_memory<arm64_context>(thread_context.value());
+
+                if (c.win_emu.debugger().is_attached())
+                {
+                    cpu_context::restore(*arm64, context);
+                }
+
+                return raise_from_context(c, *record, context, first_chance != FALSE);
             }
 
-            // The raising context becomes the thread's state before the debugger is told, as it already is on the
-            // hardware exception path. Otherwise the debugger's GetThreadContext shows this syscall's stub registers,
-            // and a SetThreadContext it makes before DBG_CONTINUE is overwritten afterwards.
+            auto context = thread_context.read();
+
+            if (const auto status = load_raising_context(c, context); status != STATUS_SUCCESS)
+            {
+                return status;
+            }
+
             if (c.win_emu.debugger().is_attached())
             {
-                if (arm64)
-                {
-                    cpu_context::restore(*arm64, arm64_raising_context);
-                }
-                else
-                {
-                    cpu_context::restore(
-                        c.x64_cpu(), context, c.proc.is_wow64_process, cpu_context::context_verification::unverified
-                    );
-
-                    remember_branch_step(c.win_emu, c.thread(), c.x64_cpu(), c.x64_cpu().read_instruction_pointer());
-                }
+                remember_branch_step(c.win_emu, c.thread(), c.x64_cpu(), c.x64_cpu().read_instruction_pointer());
             }
 
-            if (report_exception_to_debugger(c.win_emu, c.vcpu, record, first_chance != FALSE))
-            {
-                c.write_status = false;
-                return STATUS_SUCCESS;
-            }
-
-            if (first_chance)
-            {
-                c.write_status = false;
-
-                if (arm64)
-                {
-                    dispatch_exception_record(c.win_emu, c.vcpu, record, arm64_raising_context);
-                }
-                else
-                {
-                    dispatch_exception_record(c.win_emu, c.vcpu, record, context);
-                }
-
-                return STATUS_SUCCESS;
-            }
-
-            const auto status = record.ExceptionCode;
-
-            c.win_emu.callbacks.on_exception();
-            c.win_emu.terminate_current_process(c.vcpu, status);
-
-            return STATUS_SUCCESS;
+            return raise_from_context(c, *record, context, first_chance != FALSE);
         }
     }
 

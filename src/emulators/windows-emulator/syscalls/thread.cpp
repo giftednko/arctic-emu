@@ -95,8 +95,7 @@ namespace sogen
             }
 
             // KxContextToKframes writes a context into the thread's trap frame, whose values its context shows until
-            // it returns to user mode. PspSetContextThreadInternal writes the calling thread's own context inline, and
-            // its system call then returns to user mode, so the system calls keep no frame for the calling thread.
+            // it returns to user mode.
             void keep_trap_frame(const syscall_context& c, emulator_thread& thread, const CONTEXT64& context)
             {
                 auto& cpu = c.x64_cpu();
@@ -362,7 +361,7 @@ namespace sogen
                     thread.refresh_execution_context(c.emu, c.proc.gdt_base);
 
                     // What a hypervisor has made of a processor is that processor's (x86_cpu::select_processor).
-                    if (auto* x64 = dynamic_cast<x86_64_cpu*>(&c.vcpu.cpu))
+                    if (auto* x64 = c.vcpu.x64)
                     {
                         x64->select_processor(thread.current_processor);
                     }
@@ -1607,6 +1606,14 @@ namespace sogen
             return STATUS_SUCCESS;
         }
 
+        NTSTATUS handle_NtYieldExecution(const syscall_context& c)
+        {
+            c.thread().offers_processor = true;
+            c.win_emu.yield_thread(c.vcpu);
+
+            return STATUS_SUCCESS;
+        }
+
         NTSTATUS handle_NtDelayExecution(
             const syscall_context& c,
             const BOOLEAN alertable,
@@ -1618,6 +1625,12 @@ namespace sogen
             if (delay_interval.value())
             {
                 const auto interval = delay_interval.read();
+
+                // KeDelayExecutionThread does not wait at all then.
+                if (interval.QuadPart == 0 && !alertable)
+                {
+                    return handle_NtYieldExecution(c);
+                }
 
                 t.await_time = interval.QuadPart == 0
                     ? std::chrono::steady_clock::time_point{}
@@ -1727,12 +1740,6 @@ namespace sogen
 
             c.win_emu.yield_thread(c.vcpu);
 
-            return STATUS_SUCCESS;
-        }
-
-        NTSTATUS handle_NtYieldExecution(const syscall_context& c)
-        {
-            c.win_emu.yield_thread(c.vcpu);
             return STATUS_SUCCESS;
         }
 
@@ -2003,25 +2010,91 @@ namespace sogen
             return STATUS_INVALID_INFO_CLASS;
         }
 
+        // The second argument of NtContinueEx is a KCONTINUE_ARGUMENT or, as a value of one byte, NtContinue's
+        // TestAlert. KiContinueEx tests for an alert only when that is nonzero, so NtContinue(context, FALSE), which
+        // exception dispatch uses, neither takes a pending alert nor delivers queued user APCs.
+        NTSTATUS read_continue_argument(const syscall_context& c, const uint64_t value, KCONTINUE_ARGUMENT& argument)
+        {
+            constexpr uint64_t last_inline_value = 0xFF;
+            constexpr ULONG valid_flags = KCONTINUE_FLAG_TEST_ALERT | KCONTINUE_FLAG_DELIVER_APC;
+
+            if (value <= last_inline_value)
+            {
+                argument.ContinueFlags = value != 0 ? KCONTINUE_FLAG_TEST_ALERT : 0;
+                return STATUS_SUCCESS;
+            }
+
+            if (value % sizeof(uint64_t) != 0)
+            {
+                return STATUS_DATATYPE_MISALIGNMENT;
+            }
+
+            argument = c.emu.read_memory<KCONTINUE_ARGUMENT>(value);
+
+            const auto has_valid_type = static_cast<ULONG>(argument.ContinueType) < KCONTINUE_LAST;
+            const auto has_valid_flags = (argument.ContinueFlags & ~valid_flags) == 0;
+            const auto leaves_rest_empty = argument.Reserved[0] == 0 && argument.Reserved[1] == 0;
+
+            return has_valid_type && has_valid_flags && leaves_rest_empty ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+        }
+
+        NTSTATUS go_on_with_context(const syscall_context& c, const uint64_t context_address, const ULONG flags)
+        {
+            constexpr uint64_t context_alignment = 16;
+
+            if (context_address % context_alignment != 0)
+            {
+                return STATUS_DATATYPE_MISALIGNMENT;
+            }
+
+            auto context = c.emu.read_memory<CONTEXT64>(context_address);
+
+            if (const auto status = cpu_context::sanitize_flags(context.ContextFlags); !NT_SUCCESS(status))
+            {
+                return status;
+            }
+
+            auto& thread = c.thread();
+
+            cpu_context::restore(c.x64_cpu(), context, c.proc.is_wow64_process);
+            remember_branch_step_after_context_write(c, thread, context);
+
+            // The APCs that come before the thread runs find the context as KxContextToKframes has written it.
+            if ((flags & KCONTINUE_FLAG_TEST_ALERT) != 0 || thread.has_special_apc())
+            {
+                keep_trap_frame(c, thread, context);
+            }
+
+            constexpr ULONG uses_context_again = KCONTINUE_FLAG_TEST_ALERT | KCONTINUE_FLAG_DELIVER_APC;
+
+            if ((flags & uses_context_again) == uses_context_again)
+            {
+                thread.continued_context = context_address;
+            }
+
+            return STATUS_SUCCESS;
+        }
+
         NTSTATUS handle_NtContinueEx(
             const syscall_context& c,
             const uint64_t thread_context,
             const uint64_t continue_argument
         )
         {
-            c.write_status = false;
-
             KCONTINUE_ARGUMENT argument{};
 
-            if (continue_argument <= 0xFF)
+            if (const auto status = read_continue_argument(c, continue_argument, argument); !NT_SUCCESS(status))
             {
-                // An inline TestAlert: KiContinueEx tests for an alert only when it is nonzero, so NtContinue(context,
-                // FALSE), which exception dispatch uses, neither takes a pending alert nor delivers queued user APCs.
-                argument.ContinueFlags = continue_argument != 0 ? KCONTINUE_FLAG_TEST_ALERT : 0;
+                return status;
             }
-            else
+
+            // KeTestAlertThread takes a pending user-mode alert; only without one does it have queued user APCs
+            // delivered.
+            const auto tests_alert = (argument.ContinueFlags & KCONTINUE_FLAG_TEST_ALERT) != 0;
+
+            if (tests_alert && std::exchange(c.thread().user_alerted, false))
             {
-                argument = c.emu.read_memory<KCONTINUE_ARGUMENT>(continue_argument);
+                argument.ContinueFlags = 0;
             }
 
             if (auto* arm64 = dynamic_cast<arm64_cpu*>(&c.emu))
@@ -2031,20 +2104,20 @@ namespace sogen
                 // X18 always addresses the thread's TEB; the kernel does not take it from a user context.
                 c.win_emu.abi().install_thread_environment(c.emu, c.thread().teb64->value());
             }
-            else
+            else if (
+                const auto status = go_on_with_context(c, thread_context, argument.ContinueFlags); !NT_SUCCESS(status)
+            )
             {
-                const auto context = c.emu.read_memory<CONTEXT64>(thread_context);
-                cpu_context::restore(c.x64_cpu(), context, c.proc.is_wow64_process);
-                c.returns_to_context = true;
-                remember_branch_step_after_context_write(c, c.thread(), context);
+                return status;
             }
 
-            // KeTestAlertThread takes a pending user-mode alert; only without one does it have queued user APCs
-            // delivered.
-            if ((argument.ContinueFlags & KCONTINUE_FLAG_TEST_ALERT) && !std::exchange(c.thread().user_alerted, false))
+            if ((argument.ContinueFlags & KCONTINUE_FLAG_TEST_ALERT) != 0)
             {
                 c.win_emu.yield_thread(c.vcpu, true);
             }
+
+            c.write_status = false;
+            c.returns_to_context = true;
 
             return STATUS_SUCCESS;
         }
@@ -2120,22 +2193,6 @@ namespace sogen
             cpu_context::restore(dynamic_cast<x86_64_cpu&>(c.emu), context, c.proc.is_wow64_process);
         }
 
-        // A thread that has written its own context goes on with it by SYSRET, which has the address in RCX and the
-        // flags in R11.
-        void load_return_registers(const syscall_context& c, const CONTEXT64& context)
-        {
-            auto& cpu = c.x64_cpu();
-            auto address = cpu.read_instruction_pointer();
-
-            if ((context.ContextFlags & CONTEXT_CONTROL_64) != CONTEXT_CONTROL_64)
-            {
-                address += c.win_emu.abi().syscall_abi().syscall_instruction_size();
-            }
-
-            cpu.reg(x86_register::rcx, address);
-            cpu.reg(x86_register::r11, cpu.reg(x86_register::rflags));
-        }
-
         void load_context(const syscall_context& c, const arm64_context& context)
         {
             cpu_context::restore(dynamic_cast<arm64_cpu&>(c.emu), context);
@@ -2147,21 +2204,9 @@ namespace sogen
         {
             cpu_context::save(c.x64_cpu(), context);
 
-            if (!thread.trap_frame)
+            if (thread.trap_frame)
             {
-                return;
-            }
-
-            if ((context.ContextFlags & CONTEXT_CONTROL_64) == CONTEXT_CONTROL_64)
-            {
-                context.EFlags = thread.trap_frame->eflags;
-            }
-
-            if ((context.ContextFlags & CONTEXT_DEBUG_REGISTERS_64) == CONTEXT_DEBUG_REGISTERS_64)
-            {
-                const auto active = (thread.trap_frame->dr7 & cpu_context::dr7_active) != 0;
-                context.Dr6 = active ? thread.trap_frame->dr6 : 0;
-                context.Dr7 = active ? thread.trap_frame->dr7 : 0;
+                thread.trap_frame->show_in(context);
             }
         }
 
@@ -2183,6 +2228,20 @@ namespace sogen
             }
 
             return false;
+        }
+
+        // A new thread has the debug registers of its context from its first instruction on, which is in ntdll.
+        void take_debug_registers(const syscall_context& c, emulator_thread& thread, CONTEXT64 initial_context)
+        {
+            initial_context.ContextFlags = CONTEXT_DEBUG_REGISTERS_64;
+
+            thread.restore(c.emu, c.proc.gdt_base);
+            cpu_context::restore(c.x64_cpu(), initial_context, c.proc.is_wow64_process);
+            thread.save(c.emu);
+        }
+
+        void take_debug_registers(const syscall_context&, emulator_thread&, const arm64_context&)
+        {
         }
 
         // Runs access with the thread's user-mode registers on the calling vCPU and keeps any change it
@@ -2271,6 +2330,7 @@ namespace sogen
                 auto record = c.emu.read_memory<Context>(*initial_context);
                 store_context(c, thread, record);
                 c.emu.write_memory(*initial_context, record);
+                take_debug_registers(c, thread, record);
             }
             else
             {
@@ -2422,15 +2482,7 @@ namespace sogen
             const auto accessed = access_thread_context<CONTEXT64>(c, *thread, [&] {
                 load_context(c, context);
 
-                if (thread != c.vcpu.active_thread)
-                {
-                    keep_trap_frame(c, *thread, context);
-                }
-                else
-                {
-                    load_return_registers(c, context);
-                }
-
+                keep_trap_frame(c, *thread, context);
                 remember_branch_step_after_context_write(c, *thread, context);
 
                 return true;
@@ -2625,13 +2677,17 @@ namespace sogen
             const uint64_t apc_argument3
         )
         {
-            // QUEUE_USER_APC_CALLBACK_DATA_CONTEXT, which older MinGW headers do not define.
-            constexpr uint32_t apc_callback_data_context = 0x00010000;
-            constexpr uint32_t valid_apc_flags = QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC | apc_callback_data_context;
+            constexpr uint32_t valid_flags = pending_apc::special_flag | pending_apc::callback_data_flag;
+            const auto is_special = (apc_flags & pending_apc::special_flag) != 0;
 
-            if (apc_flags & ~valid_apc_flags)
+            if ((apc_flags & ~valid_flags) != 0 || (is_special && reserve_handle.bits != 0))
             {
                 return STATUS_INVALID_PARAMETER;
+            }
+
+            if (apc_flags != 0 && c.win_emu.abi().architecture() == windows_guest_architecture::arm64)
+            {
+                return STATUS_NOT_SUPPORTED;
             }
 
             auto* thread = thread_handle == CURRENT_THREAD ? c.vcpu.active_thread : c.proc.threads.get(thread_handle);
@@ -2654,12 +2710,21 @@ namespace sogen
                 .apc_argument3 = apc_argument3,
             });
 
-            if (NT_SUCCESS(status))
+            if (!NT_SUCCESS(status))
             {
-                c.win_emu.wake_idle_vcpu();
+                return status;
             }
 
-            return status;
+            // The kernel interrupts the processor that runs the thread. The calling thread takes its own special APC
+            // where this call ends.
+            if (is_special && c.win_emu.vcpu_count() > 1 && thread != c.vcpu.active_thread)
+            {
+                c.win_emu.wake_thread(*thread);
+            }
+
+            c.win_emu.wake_idle_vcpu();
+
+            return STATUS_SUCCESS;
         }
 
         NTSTATUS handle_NtQueueApcThreadEx(
@@ -2749,6 +2814,7 @@ namespace sogen
             t.callback_stack.pop_back();
 
             frame.restore_registers(c.emu);
+            c.service_number = static_cast<uint32_t>(c.win_emu.abi().return_value(c.emu));
 
             auto dispatch_result = c.win_emu.dispatcher.dispatch_completion(
                 c.win_emu, c.vcpu, frame.handler_id, frame.state.get(), callback_result, frame.trap_stack_pointer
@@ -2773,6 +2839,7 @@ namespace sogen
             }
 
             c.write_status = false;
+            c.run_callback = dispatch_result == dispatch_result::new_callback;
 
             return {};
         }

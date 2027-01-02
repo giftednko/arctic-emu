@@ -319,6 +319,7 @@ namespace sogen::test
                  "the kernel does not take callbacks for handles from it",
                  "the handle reads the process's memory and does not write it: the driver took that right",
                  "and the thread is not suspended through a handle that lost the right to",
+                 "a system call that the driver has a part in leaves no value of the kernel's in the registers",
                  "the status of a callback that refuses is the status of the system call, and the value is not set",
                  "a callback that takes the operation over makes the call succeed, and the registry does nothing",
                  "the driver unloads",

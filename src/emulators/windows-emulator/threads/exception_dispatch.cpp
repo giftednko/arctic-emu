@@ -2,10 +2,11 @@
 #include "exception_dispatch.hpp"
 #include "../process/process_context.hpp"
 #include "cpu_context.hpp"
+#include "dispatcher_frame.hpp"
+#include "instrumentation_callback.hpp"
 #include "../windows_emulator.hpp"
 
 #include "segment_utils.hpp"
-#include "wow64_heaven_gate.hpp"
 
 namespace sogen
 {
@@ -13,7 +14,6 @@ namespace sogen
     namespace
     {
         using exception_record = EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>>;
-        using exception_record_map = std::unordered_map<const exception_record*, emulator_object<exception_record>>;
 
         // The processor pushes the flags as they are for a trap, which comes behind its instruction. For a fault it
         // sets the resume flag in them.
@@ -29,53 +29,6 @@ namespace sogen
             default:
                 return false;
             }
-        }
-
-        emulator_object<exception_record> save_exception_record(
-            emulator_allocator& allocator,
-            const exception_record& record,
-            exception_record_map& record_mapping
-        )
-        {
-            const auto record_obj = allocator.reserve<exception_record>();
-            record_obj.write(record);
-
-            if (record.ExceptionRecord)
-            {
-                record_mapping.emplace(&record, record_obj);
-
-                emulator_object<exception_record> nested_record_obj{allocator.get_memory()};
-
-                const auto nested_record = record_mapping.find(
-                    reinterpret_cast<exception_record*>(record.ExceptionRecord)
-                );
-
-                if (nested_record != record_mapping.end())
-                {
-                    nested_record_obj = nested_record->second;
-                }
-                else
-                {
-                    nested_record_obj = save_exception_record(
-                        allocator, *reinterpret_cast<exception_record*>(record.ExceptionRecord), record_mapping
-                    );
-                }
-
-                record_obj.access([&](exception_record& r) {
-                    r.ExceptionRecord = nested_record_obj.value(); //
-                });
-            }
-
-            return record_obj;
-        }
-
-        emulator_object<exception_record> save_exception_record(
-            emulator_allocator& allocator,
-            const exception_record& record
-        )
-        {
-            exception_record_map record_mapping{};
-            return save_exception_record(allocator, record, record_mapping);
         }
 
         uint32_t map_violation_operation_to_parameter(const memory_operation operation)
@@ -94,146 +47,10 @@ namespace sogen
             }
         }
 
-        size_t calculate_exception_record_size(const exception_record& record)
-        {
-            std::unordered_set<const exception_record*> records{};
-            size_t total_size = 0;
-
-            const exception_record* current_record = &record;
-
-            while (current_record)
-            {
-                if (!records.insert(current_record).second)
-                {
-                    break;
-                }
-
-                total_size += sizeof(*current_record);
-                current_record = reinterpret_cast<exception_record*>(record.ExceptionRecord);
-            }
-
-            return total_size;
-        }
-
         bool runs_32bit_code(x86_64_cpu& emu, const uint16_t code_selector)
         {
             const auto bitness = segment_utils::get_segment_bitness(emu, code_selector);
             return bitness && *bitness == segment_utils::segment_bitness::bit32;
-        }
-
-        // KiDispatchException copies the frame to a program's stack as a store of the program itself.
-        bool can_take_frame(memory_manager& memory, const uint64_t address, const uint64_t end)
-        {
-            if (end < address)
-            {
-                return false;
-            }
-
-            for (auto current = address; current < end;)
-            {
-                const auto region = memory.get_region_info(current);
-
-                if (!region.is_committed || !is_writable(region.permissions.common))
-                {
-                    return false;
-                }
-
-                current = region.start + region.length;
-            }
-
-            return true;
-        }
-
-        // Enters KiUserExceptionDispatcher, unless the stack cannot take what it is given.
-        bool enter_exception_dispatcher(
-            windows_emulator& win_emu,
-            vcpu_context& vcpu,
-            const EMU_EXCEPTION_POINTERS<EmulatorTraits<Emu64>> pointers
-        )
-        {
-            auto& emu = vcpu.x64_cpu();
-            const auto& thread = vcpu.thread();
-            const auto dispatcher = win_emu.process.ki_user_exception_dispatcher;
-            const auto in_32bit_code = runs_32bit_code(emu, emu.reg<uint16_t>(x86_register::cs));
-
-            constexpr auto mach_frame_size = 0x40;
-            constexpr auto context_record_size = 0x4F0;
-
-            const auto exception_record_size = calculate_exception_record_size(
-                *reinterpret_cast<exception_record*>(pointers.ExceptionRecord)
-            );
-
-            const auto combined_size = align_up(exception_record_size + context_record_size, 0x10);
-
-            assert(combined_size == 0x590);
-
-            const auto allocation_size = combined_size + mach_frame_size;
-
-            const auto initial_sp = reinterpret_cast<const CONTEXT64*>(pointers.ContextRecord)->Rsp;
-            const auto new_sp = align_down(initial_sp - allocation_size, 0x100);
-
-            const auto total_size = initial_sp - new_sp;
-            assert(total_size >= allocation_size);
-
-            thread.grow_stack_for_frame(new_sp, initial_sp);
-
-            if (!win_emu.drivers.in_kernel(thread.id) && !can_take_frame(win_emu.memory, new_sp, initial_sp))
-            {
-                return false;
-            }
-
-            std::vector<uint8_t> zero_memory{};
-            zero_memory.resize(static_cast<size_t>(total_size), 0);
-
-            emu.write_memory(new_sp, zero_memory.data(), zero_memory.size());
-
-            const emulator_object<CONTEXT64> context_record_obj{emu, new_sp};
-            context_record_obj.write(*reinterpret_cast<CONTEXT64*>(pointers.ContextRecord));
-
-            emulator_allocator allocator{emu, new_sp + context_record_size, exception_record_size};
-
-            const auto exception_record_obj = save_exception_record(
-                allocator, *reinterpret_cast<exception_record*>(pointers.ExceptionRecord)
-            );
-
-            if (exception_record_obj.value() != allocator.get_base())
-            {
-                throw std::runtime_error("Bad exception record position on stack");
-            }
-
-            const emulator_object<MACHINE_FRAME> machine_frame_obj{emu, new_sp + combined_size};
-
-            machine_frame_obj.access([&](MACHINE_FRAME& frame) {
-                const auto& record = *reinterpret_cast<CONTEXT64*>(pointers.ContextRecord);
-                frame.Rip = record.Rip;
-                frame.Rsp = record.Rsp;
-                frame.SegSs = record.SegSs;
-                frame.SegCs = record.SegCs;
-                frame.EFlags = record.EFlags;
-            });
-
-            if (!in_32bit_code || !win_emu.process.is_wow64_process)
-            {
-                // The dispatcher is 64-bit code, also when a 64-bit program has gone to 32-bit code of its own.
-                if (in_32bit_code)
-                {
-                    emu.enter_64bit_code(cpu_context::user_code_selector);
-                }
-
-                emu.reg(x86_register::rsp, new_sp);
-                emu.reg(x86_register::rip, dispatcher);
-
-                return true;
-            }
-
-            emu.reg(x86_register::rax, dispatcher);
-            emu.reg(x86_register::rbx, new_sp);
-            emu.reg(x86_register::rcx, static_cast<uint64_t>(wow64::heaven_gate::kUserCodeSelector));
-            emu.reg(x86_register::rdx, static_cast<uint64_t>(wow64::heaven_gate::kUserStackSelector));
-            emu.reg(x86_register::rsp, wow64::heaven_gate::kStackTop);
-            emu.reg(x86_register::rip, wow64::heaven_gate::kCodeBase);
-
-            return true;
         }
 
         // ARM64 KiUserExceptionDispatcher finds the CONTEXT at SP and the EXCEPTION_RECORD at SP + 0x3B0,
@@ -250,24 +67,17 @@ namespace sogen
         {
             static_assert(sizeof(arm64_context) <= arm64_exception_record_offset);
 
-            const auto exception_record_size = calculate_exception_record_size(record);
-            const auto allocation_size = arm64_exception_record_offset + exception_record_size;
+            const auto allocation_size = arm64_exception_record_offset + sizeof(record);
             const auto initial_sp = cpu.read_stack_pointer();
             const auto new_sp = align_down(initial_sp - allocation_size, 0x10);
 
             std::vector<uint8_t> zero_memory(static_cast<size_t>(initial_sp - new_sp), 0);
 
             thread.grow_stack_for_frame(new_sp, initial_sp);
+
             cpu.write_memory(new_sp, zero_memory.data(), zero_memory.size());
             cpu.write_memory(new_sp, ctx);
-
-            emulator_allocator allocator{cpu, new_sp + arm64_exception_record_offset, exception_record_size};
-            const auto exception_record_obj = save_exception_record(allocator, record);
-
-            if (exception_record_obj.value() != allocator.get_base())
-            {
-                throw std::runtime_error("Bad exception record position on stack");
-            }
+            cpu.write_memory(new_sp + arm64_exception_record_offset, record);
 
             cpu.reg(arm64_register::sp, new_sp);
             cpu.reg(arm64_register::pc, win_emu.process.ki_user_exception_dispatcher);
@@ -309,23 +119,60 @@ namespace sogen
             }
         }
 
+        // A stack that ends under the frame of an exception raises one of its own, which takes the other's place at its
+        // address. The handlers then get the region the stack keeps for them.
+        exception_record record_stack_overflow(dispatcher_frame::stack_fault& fault, const uint64_t address)
+        {
+            exception_record record{};
+            record.ExceptionCode = static_cast<DWORD>(fault.status);
+            record.ExceptionAddress = address;
+            record.NumberParameters = static_cast<DWORD>(fault.parameters.size());
+
+            std::ranges::copy(fault.parameters, record.ExceptionInformation);
+
+            return record;
+        }
+
+        // The dispatcher starts with the flags the program has failed with, but for the trap flag. The context the
+        // handlers get still has it.
+        void load_flags_of_dispatcher(x86_64_cpu& cpu, const CONTEXT64& ctx)
+        {
+            const auto flags = (ctx.EFlags & ~cpu_context::eflags_trap) | cpu_context::eflags_always_one;
+            cpu.reg<uint32_t>(x86_register::eflags, flags);
+        }
+
         // The second chance of an exception ends the program, if no debugger takes it. It comes at once where the
         // program's stack cannot take what its handlers are told.
         bool give_exception_to_program(
             windows_emulator& win_emu,
             vcpu_context& vcpu,
             exception_record& record,
-            CONTEXT64& ctx
+            const CONTEXT64& ctx
         )
         {
-            EMU_EXCEPTION_POINTERS<EmulatorTraits<Emu64>> pointers{};
-            pointers.ContextRecord = reinterpret_cast<EmulatorTraits<Emu64>::PVOID>(&ctx);
-            pointers.ExceptionRecord = reinterpret_cast<EmulatorTraits<Emu64>::PVOID>(&record);
+            auto& cpu = vcpu.x64_cpu();
 
-            sync_wow64_cpu_reserved_context(win_emu, vcpu.x64_cpu(), vcpu.thread(), ctx);
+            sync_wow64_cpu_reserved_context(win_emu, cpu, vcpu.thread(), ctx);
+            load_flags_of_dispatcher(cpu, ctx);
 
-            if (enter_exception_dispatcher(win_emu, vcpu, pointers))
+            auto fault = dispatcher_frame::enter_for_exception(win_emu, vcpu, ctx, record);
+
+            while (fault && fault->status == STATUS_STACK_OVERFLOW)
             {
+                record = record_stack_overflow(*fault, record.ExceptionAddress);
+                fault = dispatcher_frame::enter_for_exception(win_emu, vcpu, ctx, record);
+            }
+
+            if (!fault)
+            {
+                const auto callback = win_emu.process.instrumentation_callback;
+                const auto runs_in_user_mode = (cpu.reg<uint16_t>(x86_register::cs) & 3) == 3;
+
+                if (callback != 0 && runs_in_user_mode)
+                {
+                    enter_instrumentation_callback(cpu, callback);
+                }
+
                 return true;
             }
 
@@ -336,6 +183,14 @@ namespace sogen
 
             return false;
         }
+    }
+
+    std::vector<EmulatorTraits<Emu64>::ULONG_PTR> memory_fault_parameters(
+        const memory_operation operation,
+        const uint64_t address
+    )
+    {
+        return {map_violation_operation_to_parameter(operation), address};
     }
 
     WOW64_CONTEXT make_wow64_context(const CONTEXT64& ctx)
@@ -563,18 +418,7 @@ namespace sogen
             }
         }
 
-        if (!give_exception_to_program(win_emu, vcpu, record, ctx))
-        {
-            return;
-        }
-
-        // Preserve the fault context first, then instrument the native user return.
-        // The callback's R10 resumes KiUserExceptionDispatcher, not the faulting PC.
-        if (!win_emu.process.is_wow64_process && ctx.SegCs == 0x33 && win_emu.process.instrumentation_callback != 0)
-        {
-            cpu.reg(x86_register::r10, win_emu.process.ki_user_exception_dispatcher);
-            cpu.reg(x86_register::rip, win_emu.process.instrumentation_callback);
-        }
+        give_exception_to_program(win_emu, vcpu, record, ctx);
     }
 
     bool report_exception_to_debugger(
@@ -608,31 +452,20 @@ namespace sogen
         windows_emulator& win_emu,
         vcpu_context& vcpu,
         exception_record record,
-        CONTEXT64 ctx
+        const CONTEXT64& ctx
     )
     {
         auto& cpu = vcpu.x64_cpu();
 
-        // A chained record is a guest pointer here, which the dispatcher would read as a host one.
-        record.ExceptionRecord = 0;
-
-        // The kernel builds the dispatcher frame below the raising context's stack, not the syscall's.
-        cpu.reg(x86_register::rsp, ctx.Rsp);
-
-        // KiDispatchException enters the dispatcher with the 64-bit code selector and the trap flag clear in the trap
-        // frame, while the CONTEXT it hands the handlers keeps the raised ones. The system call runs in 64-bit code, so
-        // the dispatcher is entered from there, also when a debugger that declined the exception was shown the raised
-        // selector.
-        // An exception a driver raises stays in ring 0: the processor's privilege level follows the code selector, and
-        // the kernel's is already loaded there.
+        // The system call runs in 64-bit code, so the dispatcher is entered from there, also when the raising context
+        // names another selector. An exception a driver raises stays in ring 0: the processor's privilege level follows
+        // the code selector, and the kernel's is already loaded there.
         const auto stack_selector = cpu.reg<uint16_t>(x86_register::ss);
 
         if (stack_selector == 0 || (stack_selector & 3) != 0)
         {
             cpu.reg<uint16_t>(x86_register::cs, cpu_context::user_code_selector);
         }
-
-        cpu.reg<uint32_t>(x86_register::eflags, cpu.reg<uint32_t>(x86_register::eflags) & ~cpu_context::eflags_trap);
 
         give_exception_to_program(win_emu, vcpu, record, ctx);
     }
@@ -646,9 +479,6 @@ namespace sogen
     {
         auto& cpu = vcpu.arm64_cpu_ref();
 
-        // A chained record is a guest pointer here, which the dispatcher would read as a host one.
-        record.ExceptionRecord = 0;
-
         // The kernel builds the dispatcher frame below the raising context's stack, not the syscall's.
         cpu.reg(arm64_register::sp, ctx.Sp);
         dispatch_arm64_exception(win_emu, cpu, vcpu.thread(), record, ctx);
@@ -661,15 +491,7 @@ namespace sogen
         const memory_operation operation
     )
     {
-        dispatch_exception(
-            win_emu,
-            vcpu,
-            STATUS_ACCESS_VIOLATION,
-            {
-                map_violation_operation_to_parameter(operation),
-                address,
-            }
-        );
+        dispatch_exception(win_emu, vcpu, STATUS_ACCESS_VIOLATION, memory_fault_parameters(operation, address));
     }
 
     void dispatch_guard_page_violation(
@@ -679,15 +501,7 @@ namespace sogen
         const memory_operation operation
     )
     {
-        dispatch_exception(
-            win_emu,
-            vcpu,
-            STATUS_GUARD_PAGE_VIOLATION,
-            {
-                map_violation_operation_to_parameter(operation),
-                address,
-            }
-        );
+        dispatch_exception(win_emu, vcpu, STATUS_GUARD_PAGE_VIOLATION, memory_fault_parameters(operation, address));
     }
 
     void dispatch_stack_overflow(
@@ -697,15 +511,7 @@ namespace sogen
         const memory_operation operation
     )
     {
-        dispatch_exception(
-            win_emu,
-            vcpu,
-            STATUS_STACK_OVERFLOW,
-            {
-                map_violation_operation_to_parameter(operation),
-                address,
-            }
-        );
+        dispatch_exception(win_emu, vcpu, STATUS_STACK_OVERFLOW, memory_fault_parameters(operation, address));
     }
 
     void dispatch_illegal_instruction_violation(windows_emulator& win_emu, vcpu_context& vcpu)
@@ -1293,7 +1099,7 @@ namespace sogen
     // With DR7.GE set, KiRestoreDebugRegisterState sets DEBUGCTL.BTF: the trap flag traps only after a taken branch.
     bool continue_branch_step(windows_emulator& win_emu, vcpu_context& vcpu)
     {
-        auto* cpu = dynamic_cast<x86_64_cpu*>(&vcpu.cpu);
+        auto* cpu = vcpu.x64;
 
         if (!cpu)
         {
@@ -1354,7 +1160,7 @@ namespace sogen
 
     void dispatch_single_step(windows_emulator& win_emu, vcpu_context& vcpu, const bool raised_by_trap_flag)
     {
-        auto* x64 = dynamic_cast<x86_64_cpu*>(&vcpu.cpu);
+        auto* x64 = vcpu.x64;
 
         // KxDebugTrapOrFault reports a trap flag step under DR7.LE and DR7.GE as a branch trace, with the source and
         // the target of the last branch KiSaveDebugRegisterState read.
@@ -1406,7 +1212,7 @@ namespace sogen
 
     void dispatch_breakpoint(windows_emulator& win_emu, vcpu_context& vcpu)
     {
-        if (dynamic_cast<x86_64_cpu*>(&vcpu.cpu))
+        if (vcpu.x64)
         {
             dispatch_exception(win_emu, vcpu, STATUS_BREAKPOINT, {BREAKPOINT_BREAK});
             return;

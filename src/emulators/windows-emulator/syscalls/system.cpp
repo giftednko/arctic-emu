@@ -2086,7 +2086,7 @@ namespace sogen
                             (info_class == SystemProcessorInformation ? PROCESSOR_ARCHITECTURE_AMD64
                                                                       : PROCESSOR_ARCHITECTURE_INTEL);
 
-                        if (const auto* x64 = dynamic_cast<x86_64_cpu*>(&c.emu); x64 && x64->has_emulated_processor())
+                        if (const auto* x64 = c.vcpu.x64; x64 && x64->has_emulated_processor())
                         {
                             info.ProcessorLevel = cpu_profile::processor_level;
                             info.ProcessorRevision = cpu_profile::processor_revision;
@@ -2610,6 +2610,16 @@ namespace sogen
                     c.win_emu.drivers.validate_image_file(information.image_file, information.type)
                 );
             }
+
+            case SystemKernelVaShadowInformation:
+                return handle_query<ULONG>(
+                    c.emu, system_information, system_information_length, return_length, [&](ULONG& flags) {
+                        const auto* cpu = c.vcpu.x64;
+
+                        flags = cpu && cpu->has_emulated_processor() ? cpu_profile::kernel_shadow_flags
+                                                                     : cpu_profile::no_kernel_shadow_flags;
+                    }
+                );
 
             case SystemExtendedHandleInformation:
                 if (c.win_emu.version.is_build_within(19041, 19046))

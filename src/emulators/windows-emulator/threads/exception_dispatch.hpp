@@ -44,6 +44,9 @@ namespace sogen
         dispatch_exception(win_emu, vcpu, static_cast<DWORD>(status), parameters);
     }
 
+    // The two parameters of an exception that an access to memory raises: what the access was, and where.
+    std::vector<EmulatorTraits<Emu64>::ULONG_PTR> memory_fault_parameters(memory_operation operation, uint64_t address);
+
     bool dispatch_debug_exception(
         windows_emulator& win_emu,
         CONTEXT64& ctx,
@@ -67,7 +70,7 @@ namespace sogen
         windows_emulator& win_emu,
         vcpu_context& vcpu,
         EMU_EXCEPTION_RECORD<EmulatorTraits<Emu64>> record,
-        CONTEXT64 ctx
+        const CONTEXT64& ctx
     );
 
     void dispatch_exception_record(

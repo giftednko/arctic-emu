@@ -33,6 +33,8 @@ namespace sogen::test
         constexpr uint64_t canonical_rip = 0xFFFF800000001234;
         constexpr uint16_t junk_code_selector = 0x2B;
         constexpr uint16_t junk_stack_selector = 0;
+        constexpr uint64_t low_stack = 0x30010000;
+        constexpr size_t low_stack_size = 0x10000;
         constexpr uint64_t exception_record_offset = 0x600;
         constexpr uint64_t continue_argument_offset = 0x800;
         constexpr DWORD software_exception_code = 0xE0000001; // a code RaiseException's callers pick
@@ -75,6 +77,13 @@ namespace sogen::test
             x86_64_cpu& cpu() const
             {
                 return this->emu.vcpu(0).x64_cpu();
+            }
+
+            // The kernel takes the low half of the stack pointer where a context names 32-bit code.
+            uint64_t allocate_low_stack() const
+            {
+                this->emu.memory.allocate_memory(low_stack, low_stack_size, memory_permission::read_write);
+                return low_stack + low_stack_size;
             }
 
             emulator_object<CONTEXT64> write_context(const CONTEXT64& value) const
@@ -223,7 +232,7 @@ namespace sogen::test
         const sample_process process{emu};
         auto value = junk_control(junk_code_selector);
 
-        value.Rsp = process.cpu().reg(x86_register::rsp);
+        value.Rsp = process.allocate_low_stack();
 
         const auto buffer = process.write_context(value);
 
@@ -260,7 +269,7 @@ namespace sogen::test
         auto value = junk_control(cpu_context::wow64_code_selector);
 
         value.EFlags |= cpu_context::eflags_trap;
-        value.Rsp = process.cpu().reg(x86_register::rsp);
+        value.Rsp = process.allocate_low_stack();
 
         const auto buffer = process.write_context(value);
 

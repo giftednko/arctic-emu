@@ -458,7 +458,7 @@ namespace sogen::test
         EXPECT_FALSE(thread->apc_alertable);
     }
 
-    TEST(UserApcTest, UnsupportedModesLeaveTheQueueUnchanged)
+    TEST(UserApcTest, RefusedRequestsLeaveTheQueueUnchanged)
     {
         auto emu = create_sample_emulator();
         emu.setup_process_if_necessary();
@@ -468,14 +468,7 @@ namespace sogen::test
 
         ASSERT_EQ(syscalls::handle_NtQueueApcThread(c, CURRENT_THREAD, 0x10000, 1, 2, 3), STATUS_SUCCESS);
 
-        EXPECT_EQ(
-            syscalls::handle_NtQueueApcThreadEx2(
-                c, CURRENT_THREAD, {}, QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC, 0x20000, 4, 5, 6
-            ),
-            STATUS_NOT_SUPPORTED
-        );
-
-        for (const uint32_t flags : {2u, 0xFFFFFFFFu})
+        for (const uint32_t flags : {0x2u, 0x4u, 0x8000u, 0x20000u, 0x10003u, 0xFFFFFFFFu})
         {
             EXPECT_EQ(
                 syscalls::handle_NtQueueApcThreadEx2(c, CURRENT_THREAD, {}, flags, 0x20000, 4, 5, 6),
@@ -484,12 +477,14 @@ namespace sogen::test
         }
 
         EXPECT_EQ(
-            syscalls::handle_NtQueueApcThreadEx2(c, CURRENT_THREAD, make_handle(0x42), 0, 0x20000, 4, 5, 6),
-            STATUS_NOT_SUPPORTED
+            syscalls::handle_NtQueueApcThreadEx2(
+                c, CURRENT_THREAD, make_handle(0x42), pending_apc::special_flag, 0x20000, 4, 5, 6
+            ),
+            STATUS_INVALID_PARAMETER
         );
 
         EXPECT_EQ(
-            syscalls::handle_NtQueueApcThreadEx(c, CURRENT_THREAD, make_handle(1), 0x20000, 4, 5, 6),
+            syscalls::handle_NtQueueApcThreadEx2(c, CURRENT_THREAD, make_handle(0x42), 0, 0x20000, 4, 5, 6),
             STATUS_NOT_SUPPORTED
         );
 
@@ -497,6 +492,38 @@ namespace sogen::test
         EXPECT_EQ(thread->pending_apcs.front().apc_routine, 0x10000u);
         EXPECT_EQ(thread->pending_apcs.front().apc_argument1, 1u);
         EXPECT_FALSE(thread->apc_alertable);
+    }
+
+    TEST(UserApcTest, ASpecialApcGoesInFrontOfAllOthers)
+    {
+        // What NtQueueApcThreadEx takes for a special APC in place of a reserve object.
+        const auto special_reserve = make_handle(1);
+
+        auto emu = create_sample_emulator();
+        emu.setup_process_if_necessary();
+
+        const syscall_context c{.win_emu = emu, .emu = emu.vcpu(0).cpu, .vcpu = emu.vcpu(0), .proc = emu.process};
+
+        ASSERT_EQ(syscalls::handle_NtQueueApcThread(c, CURRENT_THREAD, 0x10000, 1, 2, 3), STATUS_SUCCESS);
+
+        ASSERT_EQ(
+            syscalls::handle_NtQueueApcThreadEx2(c, CURRENT_THREAD, {}, pending_apc::special_flag, 0x20000, 4, 5, 6),
+            STATUS_SUCCESS
+        );
+
+        ASSERT_EQ(
+            syscalls::handle_NtQueueApcThreadEx(c, CURRENT_THREAD, special_reserve, 0x30000, 7, 8, 9), STATUS_SUCCESS
+        );
+
+        std::vector<std::pair<uint64_t, bool>> queue{};
+
+        for (const auto& apc : emu.vcpu(0).thread().pending_apcs)
+        {
+            queue.emplace_back(apc.apc_routine, apc.is_special());
+        }
+
+        const std::vector<std::pair<uint64_t, bool>> expected{{0x30000, true}, {0x20000, true}, {0x10000, false}};
+        EXPECT_EQ(expected, queue);
     }
 
     TEST(UserApcTest, InvalidAndTerminatedTargetsDoNotOwnNewCallbacks)
@@ -518,7 +545,7 @@ namespace sogen::test
             STATUS_INVALID_HANDLE
         );
 
-        EXPECT_EQ(syscalls::handle_NtQueueApcThread(c, h, 0x10000, 1, 2, 3), STATUS_THREAD_IS_TERMINATING);
+        EXPECT_EQ(syscalls::handle_NtQueueApcThread(c, h, 0x10000, 1, 2, 3), STATUS_UNSUCCESSFUL);
         EXPECT_TRUE(thread->pending_apcs.empty());
         EXPECT_TRUE(emu.vcpu(0).active_thread->pending_apcs.empty());
         EXPECT_EQ(thread->exit_status, 42);

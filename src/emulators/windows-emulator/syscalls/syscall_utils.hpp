@@ -73,6 +73,9 @@ namespace sogen
         // call makes: guest structures pushed for a callback sit below it.
         uint64_t trap_stack_pointer{};
 
+        // What the program had in RAX. NtCallbackReturn goes on with the call that has made the callback.
+        mutable uint32_t service_number{};
+
         emulator_thread& thread() const
         {
             return this->vcpu.thread();
@@ -80,14 +83,7 @@ namespace sogen
 
         x86_64_cpu& x64_cpu() const
         {
-            auto* cpu = dynamic_cast<x86_64_cpu*>(&this->emu);
-
-            if (!cpu)
-            {
-                throw std::runtime_error("This operation is only implemented for x86-64 guest CPUs");
-            }
-
-            return *cpu;
+            return this->vcpu.x64_cpu();
         }
 
         template <typename T>
@@ -170,13 +166,20 @@ namespace sogen
                                                                                             : STATUS_SUCCESS;
     }
 
+    // Where a kernel access to a program's memory fails, as the exception it raises there says it.
+    struct access_fault
+    {
+        NTSTATUS status{};
+        memory_operation operation{};
+        uint64_t address{};
+    };
+
     // [address, address + size) as a kernel access to it from the thread (none: outside every stack) finds it, page by
     // page in address order (19041's MiAccessCheck, then MiCheckForUserStackOverflow for a guard page): memory that is
     // not committed or does not allow the access's first touch faults with STATUS_ACCESS_VIOLATION. A guard page then
     // loses its guard and grows the thread's stack, which lets the access go on, overflows it (STATUS_STACK_OVERFLOW)
-    // or, outside its stacks, faults with STATUS_GUARD_PAGE_VIOLATION. The page must then allow the whole access. The
-    // code under try returns that status.
-    inline NTSTATUS access_range(
+    // or, outside its stacks, faults with STATUS_GUARD_PAGE_VIOLATION. The page must then allow the whole access.
+    inline std::optional<access_fault> find_access_fault(
         memory_manager& memory,
         const emulator_thread* thread,
         const uint64_t address,
@@ -186,10 +189,15 @@ namespace sogen
     )
     {
         const auto end = address + size;
+        const auto touching = touch == memory_permission::write ? memory_operation::write : memory_operation::read;
+
+        const auto fault_at = [](const NTSTATUS status, const memory_operation operation, const uint64_t where) {
+            return access_fault{.status = status, .operation = operation, .address = where};
+        };
 
         if (address == 0 || end < address)
         {
-            return STATUS_ACCESS_VIOLATION;
+            return fault_at(STATUS_ACCESS_VIOLATION, touching, address);
         }
 
         for (auto current = address; current < end;)
@@ -198,7 +206,7 @@ namespace sogen
 
             if (!region.is_committed || (region.permissions.common & touch) != touch)
             {
-                return STATUS_ACCESS_VIOLATION;
+                return fault_at(STATUS_ACCESS_VIOLATION, touching, current);
             }
 
             if (region.permissions.is_guarded())
@@ -207,14 +215,17 @@ namespace sogen
 
                 if (!memory.release_guard_page(page))
                 {
-                    return STATUS_ACCESS_VIOLATION;
+                    return fault_at(STATUS_ACCESS_VIOLATION, touching, current);
                 }
 
                 const auto fault = thread ? thread->handle_stack_guard_fault(page) : stack_guard_fault::outside_stack;
 
                 if (fault != stack_guard_fault::grown)
                 {
-                    return fault == stack_guard_fault::overflow ? STATUS_STACK_OVERFLOW : STATUS_GUARD_PAGE_VIOLATION;
+                    const auto status = fault == stack_guard_fault::overflow ? STATUS_STACK_OVERFLOW
+                                                                             : STATUS_GUARD_PAGE_VIOLATION;
+
+                    return fault_at(status, touching, current);
                 }
 
                 continue;
@@ -222,13 +233,27 @@ namespace sogen
 
             if ((region.permissions.common & access) != access)
             {
-                return STATUS_ACCESS_VIOLATION;
+                return fault_at(STATUS_ACCESS_VIOLATION, memory_operation::write, current);
             }
 
             current = region.start + region.length;
         }
 
-        return STATUS_SUCCESS;
+        return std::nullopt;
+    }
+
+    // The status that the code under try returns for the access.
+    inline NTSTATUS access_range(
+        memory_manager& memory,
+        const emulator_thread* thread,
+        const uint64_t address,
+        const uint64_t size,
+        const memory_permission touch,
+        const memory_permission access
+    )
+    {
+        const auto fault = find_access_fault(memory, thread, address, size, touch, access);
+        return fault ? fault->status : STATUS_SUCCESS;
     }
 
     // A probe touches each page by reading it, also when it probes for writing, which writes the page back after that.
@@ -549,8 +574,9 @@ namespace sogen
         }
 
         const auto new_ip = c.emu.read_instruction_pointer();
+        const auto goes_elsewhere = initial_ip != new_ip || c.returns_to_context;
 
-        if ((initial_ip != new_ip || c.retrigger_syscall || c.run_callback) && !c.is_callback_completion)
+        if ((goes_elsewhere || c.retrigger_syscall || c.run_callback) && !c.is_callback_completion)
         {
             c.win_emu.abi().rewind_syscall(c.emu, new_ip);
         }

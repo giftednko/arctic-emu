@@ -32,6 +32,28 @@ namespace sogen
             return bootstrap.stack_base + bootstrap.stack_size;
         }
 
+        // What PspInitializeThunkContext puts on the stack of a new thread: the context that LdrInitializeThunk, where
+        // the thread begins, goes on with. It has no extended state.
+        struct initial_thread_frame
+        {
+            CONTEXT64 context{};
+            CONTEXT_EX context_ex{};
+        };
+
+        CONTEXT_EX describe_initial_context()
+        {
+            constexpr auto to_context = -static_cast<LONG>(sizeof(CONTEXT64));
+            CONTEXT_EX result{};
+
+            result.All.Offset = to_context;
+            result.All.Length = sizeof(initial_thread_frame);
+            result.Legacy.Offset = to_context;
+            result.Legacy.Length = sizeof(CONTEXT64);
+            result.XState.Offset = sizeof(CONTEXT_EX) + 1;
+
+            return result;
+        }
+
         struct x86_64_windows_abi final : windows_arch_abi
         {
             windows_guest_architecture architecture() const override
@@ -108,11 +130,16 @@ namespace sogen
                 const native_thread_bootstrap& bootstrap
             ) const override
             {
+                // A function has the place of its return address at the stack pointer and that of four arguments above.
+                constexpr uint64_t call_frame = 0x28;
+                constexpr uint64_t alignment = 0x10;
+                constexpr uint64_t length_of_frame = sizeof(initial_thread_frame) + alignment - 1;
+
                 auto& native = require_cpu<x86_64_cpu>(cpu);
-                const auto top = initial_stack_top(bootstrap, sizeof(CONTEXT64) + 0x40);
-                const auto initial_sp = align_down(top - 0x10, 0x10) + 8;
-                const auto context_address = align_down(initial_sp - sizeof(CONTEXT64), alignof(CONTEXT64));
-                const auto loader_sp = align_down(context_address - 0x10, 0x10) + 8;
+                const auto top = initial_stack_top(bootstrap, length_of_frame + 4 * call_frame);
+                const auto initial_sp = align_down(top, alignment) - call_frame;
+                const auto context_address = align_down(initial_sp - length_of_frame, alignment);
+                const auto loader_sp = context_address - call_frame;
 
                 install_thread_environment(cpu, bootstrap.teb);
 
@@ -132,8 +159,12 @@ namespace sogen
                     x86_register::eflags, cpu_context::eflags_interrupt | cpu_context::eflags_always_one
                 );
 
-                CONTEXT64 context{};
-                context.ContextFlags = CONTEXT64_ALL;
+                initial_thread_frame frame{};
+                auto& context = frame.context;
+
+                context.ContextFlags = CONTEXT_CONTROL_64 | CONTEXT_INTEGER_64 | CONTEXT_FLOATING_POINT_64
+                    | CONTEXT_DEBUG_REGISTERS_64;
+
                 cpu_context::save(native, context);
 
                 context.EFlags = cpu_context::eflags_interrupt;
@@ -141,7 +172,9 @@ namespace sogen
                 context.Rcx = bootstrap.start_address;
                 context.Rdx = bootstrap.argument;
 
-                native.write_memory(context_address, context);
+                frame.context_ex = describe_initial_context();
+
+                native.write_memory(context_address, frame);
                 native.reg(x86_register::rsp, loader_sp);
                 native.reg(x86_register::rcx, context_address);
                 native.reg(x86_register::rdx, bootstrap.ntdll_image_base);

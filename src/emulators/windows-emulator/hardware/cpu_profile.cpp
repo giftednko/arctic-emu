@@ -70,10 +70,10 @@ namespace sogen::cpu_profile
         {
             switch (subleaf)
             {
-            case 0: // x87, SSE and the two MPX components; 0x240 bytes for what is enabled, 0x440 for all of it
-                return registers(0x1B, 0x240, 0x440, 0);
-            case 1: // XSAVEOPT, XSAVEC, XGETBV with ECX = 1 and XSAVES, which needs 0x240 bytes for what is enabled
-                return registers(0xF, 0x240, 0, 0);
+            case 0: // x87, SSE and the two MPX components, all of them enabled: 0x440 bytes
+                return registers(0x1B, 0x440, 0x440, 0);
+            case 1: // XSAVEOPT, XSAVEC, XGETBV with ECX = 1 and XSAVES, which needs 0x2C0 bytes for what is enabled
+                return registers(0xF, compacted_state_size, 0, 0);
             case 3: // the MPX bound registers
                 return registers(0x40, 0x3C0, 0, 0);
             case 4: // the MPX configuration and status
@@ -639,18 +639,27 @@ namespace sogen::cpu_profile
             features[feature] = 1;
         }
 
-        // The legacy area holds the x87 state in its first 160 bytes and the SSE state in the 256 that follow. With the
-        // header that is all there is: no component beyond the two is enabled.
+        // KeInitializeXStateConfiguration on this processor. The configuration of MPX is no volatile state: a system
+        // call keeps it. The places are those of the compacted format, which the kernel saves in.
+        constexpr uint64_t bound_configuration = 0x10;
+
         auto& state = kusd.XState;
         state = {};
         state.EnabledFeatures = enabled_state_components;
-        state.EnabledVolatileFeatures = enabled_state_components;
-        state.Size = 0x240;
+        state.EnabledVolatileFeatures = enabled_state_components & ~bound_configuration;
+        state.Size = compacted_state_size;
         state.OptimizedSave = 1;
+        state.CompactionEnabled = 1;
         state.Features[0] = {.Offset = 0, .Size = 0xA0};
         state.Features[1] = {.Offset = 0xA0, .Size = 0x100};
-        state.AllFeatureSize = 0x240;
-        state.AllFeatures[0] = 0xA0;
-        state.AllFeatures[1] = 0x100;
+        state.Features[3] = {.Offset = 0x240, .Size = 0x40};
+        state.Features[4] = {.Offset = 0x280, .Size = 0x40};
+        state.AllFeatureSize = compacted_state_size;
+        state.AllNonLargeFeatureSize = compacted_state_size;
+
+        for (size_t i = 0; i < std::size(state.Features); ++i)
+        {
+            state.AllFeatures[i] = state.Features[i].Size;
+        }
     }
 }

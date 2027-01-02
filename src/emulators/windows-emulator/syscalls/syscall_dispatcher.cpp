@@ -2,6 +2,7 @@
 #include "syscall_dispatcher.hpp"
 #include "syscall_utils.hpp"
 #include "../threads/cpu_context.hpp"
+#include "../threads/user_mode_return.hpp"
 
 #include <utils/string.hpp>
 
@@ -21,9 +22,7 @@ namespace sogen
           public:
             user_mode_probe(windows_emulator& win_emu, vcpu_context& vcpu)
             {
-                auto* caller = dynamic_cast<x86_64_cpu*>(&vcpu.cpu);
-
-                if (caller && (caller->reg<uint16_t>(x86_register::cs) & 3) == 3)
+                if (vcpu.x64 && (vcpu.x64->reg<uint16_t>(x86_register::cs) & 3) == 3)
                 {
                     this->access_.emplace(win_emu.memory, false);
                 }
@@ -33,12 +32,46 @@ namespace sogen
             std::optional<scoped_kernel_access> access_{};
         };
 
+        bool is_in_driver(const vcpu_context& vcpu)
+        {
+            return vcpu.x64 && (vcpu.x64->reg<uint16_t>(x86_register::cs) & 3) != 3;
+        }
+
+        // False for a thread that does not go on behind the call: it makes the call again, goes on with a context or
+        // with a callback of the program's, or a driver has to do its part first.
+        bool finish_system_call(const syscall_context& c)
+        {
+            if (c.retrigger_syscall || c.returns_to_context || c.run_callback || is_in_driver(c.vcpu))
+            {
+                return false;
+            }
+
+            const auto length = c.win_emu.abi().syscall_abi().syscall_instruction_size();
+            const auto return_address = c.emu.read_instruction_pointer() + length;
+
+            user_mode_return::finish_system_call(c.vcpu, return_address, c.service_number);
+
+            return true;
+        }
+
+        // The way out of the kernel is the same for a call that it refuses.
+        void refuse_system_call(const syscall_context& c, const NTSTATUS status, const bool instrumented)
+        {
+            c.win_emu.abi().return_value(c.emu, static_cast<uint64_t>(status));
+            user_mode_return::take_special_apcs(c.win_emu, c.vcpu);
+
+            if (finish_system_call(c) && instrumented)
+            {
+                user_mode_return::instrument_return(c.win_emu, c.vcpu);
+            }
+        }
+
         // The trap flag traps right behind a system call that returns as SYSRET does. NtContinue goes on as IRET does,
         // and its trap comes behind the next instruction. A call that is made again is not over, and one that waits is
         // over when the thread goes on.
         void place_step_trap(const syscall_context& c)
         {
-            auto* cpu = dynamic_cast<x86_64_cpu*>(&c.emu);
+            auto* cpu = c.vcpu.x64;
 
             if (!cpu || (cpu->reg<uint32_t>(x86_register::eflags) & cpu_context::eflags_trap) == 0)
             {
@@ -142,6 +175,7 @@ namespace sogen
         const auto address = emu.read_instruction_pointer();
         const bool instrumented_entry = context.instrumentation_callback != 0;
         const auto& abi = win_emu.abi();
+        const auto syscall_length = abi.syscall_abi().syscall_instruction_size();
         const auto raw_syscall_id = abi.raw_syscall_id(emu);
 
         // Stubs of the emulated kernel trap through syscall too; a pending DriverEntry runs before the guest's syscall.
@@ -169,6 +203,7 @@ namespace sogen
             .proc = context,
             .write_status = true,
             .trap_stack_pointer = emu.read_stack_pointer(),
+            .service_number = raw_syscall_id,
         };
 
         try
@@ -179,9 +214,9 @@ namespace sogen
                 win_emu.log.warn("Unknown syscall: 0x%X (raw: 0x%X)\n", syscall_id, raw_syscall_id);
                 win_emu.callbacks.on_suspicious_activity("Unknown system service");
 
-                constexpr NTSTATUS invalid_system_service = 0xC000001C;
+                constexpr auto invalid_system_service = static_cast<NTSTATUS>(0xC000001C);
 
-                abi.return_value(c.emu, invalid_system_service);
+                refuse_system_call(c, invalid_system_service, instrumented_entry);
 
                 return;
             }
@@ -226,7 +261,7 @@ namespace sogen
 
                 if (verdict.status)
                 {
-                    abi.return_value(c.emu, static_cast<uint64_t>(static_cast<NTSTATUS>(*verdict.status)));
+                    refuse_system_call(c, static_cast<NTSTATUS>(*verdict.status), instrumented_entry);
                     return;
                 }
             }
@@ -238,18 +273,25 @@ namespace sogen
                 syscalls::flush_gdi_batch(c);
             }
 
-            if (auto* x64 = dynamic_cast<x86_64_cpu*>(&emu))
+            if (auto* x64 = vcpu.x64)
             {
-                // Unicorn's SYSCALL hook omits the architectural RCX/R11 writes.
-                // Apply them before the handler so NtContinue can restore its context.
-                x64->reg(x86_register::rcx, address + 2);
-                x64->reg(x86_register::r11, uint64_t{x64->reg<uint32_t>(x86_register::eflags)});
+                // SYSCALL has overwritten RCX and R11, and the trap frame of a system call has its first argument in
+                // both. A context that is read during the call shows them.
+                const auto first_argument = x64->reg(x86_register::r10);
+
+                x64->reg(x86_register::rcx, first_argument);
+                x64->reg(x86_register::r11, first_argument);
             }
 
             {
                 const user_mode_probe probe{win_emu, vcpu};
 
                 entry->second.handler(c);
+            }
+
+            if (!c.retrigger_syscall)
+            {
+                user_mode_return::take_special_apcs(win_emu, vcpu);
             }
 
             place_step_trap(c);
@@ -261,32 +303,29 @@ namespace sogen
                 win_emu.drivers.after_syscall(c, entry->second.name, address);
             }
 
+            const auto goes_on_behind_call = finish_system_call(c);
+
             if (c.retrigger_syscall)
             {
                 thread.retriggered_syscall_ip = address;
             }
-            else if (
-                win_emu.drivers.has_notifications() && !instrumented_entry && c.write_status && !c.run_callback
-                && !vcpu.switch_thread && !context.exit_status && emu.read_instruction_pointer() == address
-            )
+
+            if (!goes_on_behind_call || context.exit_status)
+            {
+                return;
+            }
+
+            if (win_emu.drivers.has_notifications() && !vcpu.switch_thread)
             {
                 // What the system call did - a thread it created, an image it mapped - is something drivers asked to
                 // be told of. Their routines run on this thread, in the kernel, before the call returns.
-                win_emu.drivers.run_notifications(vcpu, address + 2);
+                win_emu.drivers.run_notifications(vcpu, emu.read_instruction_pointer() + syscall_length);
+                return;
             }
-            else if (
-                instrumented_entry && c.write_status && !c.run_callback && !context.exit_status
-                && !context.external_termination_status
-            )
+
+            if (instrumented_entry && !context.external_termination_status)
             {
-                if (vcpu.switch_thread)
-                {
-                    vcpu.thread().instrumentation_return_pending = true;
-                }
-                else
-                {
-                    dispatch_callback(win_emu, entry->second.name);
-                }
+                user_mode_return::instrument_return(win_emu, vcpu);
             }
         }
         catch (const guest_memory_fault& fault)
@@ -302,7 +341,7 @@ namespace sogen
             );
 
             win_emu.callbacks.on_suspicious_activity("System call with an invalid pointer");
-            abi.return_value(emu, STATUS_ACCESS_VIOLATION);
+            refuse_system_call(c, STATUS_ACCESS_VIOLATION, instrumented_entry);
         }
         catch (std::exception& e)
         {
@@ -332,29 +371,6 @@ namespace sogen
             win_emu.record_stop(stop_reason::syscall_exception, std::string(syscall_name) + ": <unknown exception>");
             abi.return_value(emu, STATUS_UNSUCCESSFUL);
             win_emu.stop();
-        }
-    }
-
-    void syscall_dispatcher::dispatch_callback(windows_emulator& win_emu, std::string& syscall_name)
-    {
-        // active_cpu(), not emu(): this runs under the syscall's scoped_dispatch, and with more than one
-        // vCPU the instrumentation-callback redirect must rewrite the acting vCPU's RIP/r10, not vCPU 0's.
-        auto& emu = win_emu.active_cpu();
-        auto& context = win_emu.process;
-
-        if (context.instrumentation_callback != 0 && syscall_name != "NtContinue")
-        {
-            if (auto* x64 = dynamic_cast<x86_64_cpu*>(&emu))
-            {
-                win_emu.current_thread().unentered_instrumentation_return = instrumentation_return_context{
-                    .continuation = x64->reg<uint64_t>(x86_register::rip) + 2,
-                    .rcx = x64->reg<uint64_t>(x86_register::rcx),
-                    .r10 = x64->reg<uint64_t>(x86_register::r10),
-                    .callback = context.instrumentation_callback,
-                };
-            }
-
-            win_emu.abi().redirect_instrumentation_callback(emu, context.instrumentation_callback);
         }
     }
 

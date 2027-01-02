@@ -1,4 +1,5 @@
-#include "../emulation_test_utils.hpp"
+#include "../std_include.hpp"
+#include "../self_debugging_program.hpp"
 #include <syscalls/syscall_utils.hpp>
 #include <threads/exception_dispatch.hpp>
 
@@ -31,6 +32,48 @@ namespace sogen::test
 
             throw std::runtime_error("Selected NTDLL has no bounded x64 syscall stub");
         }
+
+        // A program whose instrumentation callback goes on at once where it is told. The places it is told are noted.
+        class instrumented_program : public self_debugging_program
+        {
+          public:
+            static constexpr uint64_t callback = code_address + 0x800;
+            static constexpr uint64_t apc_routine = callback - 1;
+
+            std::vector<uint64_t> places{};
+
+            instrumented_program()
+            {
+                const code_bytes returns_and_jumps{0xC3, 0x41, 0xFF, 0xE2}; // the routine: ret; the callback: jmp r10
+                this->emu.memory.write_memory(apc_routine, returns_and_jumps.data(), returns_and_jumps.size());
+                this->emu.process.instrumentation_callback = callback;
+
+                this->note_ = this->emu.emu().hook_memory_execution(callback, [this](cpu_interface&, uint64_t) {
+                    this->places.push_back(this->cpu().reg(x86_register::r10));
+                });
+            }
+
+            ~instrumented_program()
+            {
+                this->emu.emu().delete_hook(this->note_);
+            }
+
+            instrumented_program(const instrumented_program&) = delete;
+            instrumented_program& operator=(const instrumented_program&) = delete;
+            instrumented_program(instrumented_program&&) = delete;
+            instrumented_program& operator=(instrumented_program&&) = delete;
+
+            uint64_t begin_call(const code_bytes& load_service)
+            {
+                const auto call = joined({load_service, system_call});
+                this->begin(call);
+
+                return code_address + call.size();
+            }
+
+          private:
+            emulator_hook* note_{};
+        };
     }
 
     TEST(InstrumentationCallbackTest, RegistrationValidationMatchesNative)
@@ -190,27 +233,28 @@ namespace sogen::test
 
     TEST(InstrumentationCallbackTest, ApcEntryUsesDispatcherAsInstrumentationContinuation)
     {
-        auto emu = create_sample_emulator();
-        emu.setup_process_if_necessary();
+        constexpr uint64_t program_value = 0x1234;
 
-        auto* thread = emu.vcpu(0).active_thread;
-        thread->executed_instructions = 1;
-        thread->pending_status.reset();
+        instrumented_program program{};
+        program.begin(nops);
+        program.run_to(code_address + 2);
+        program.cpu().reg(x86_register::rcx, program_value);
 
-        const auto original = emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::rip);
+        auto& thread = program.thread();
+        ASSERT_EQ(thread.queue_user_apc({.apc_routine = 0x10000, .apc_argument1 = 0x12345678}), STATUS_SUCCESS);
 
-        emu.process.instrumentation_callback = 0x20000;
-        ASSERT_EQ(thread->queue_user_apc({.apc_routine = 0x10000, .apc_argument1 = 0x12345678}), STATUS_SUCCESS);
+        thread.apc_alertable = true;
+        ASSERT_TRUE(program.emu.activate_thread(program.emu.vcpu(0), thread.id));
 
-        thread->apc_alertable = true;
-        ASSERT_TRUE(emu.activate_thread(emu.vcpu(0), thread->id));
-        EXPECT_EQ(emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::rip), 0x20000u);
-        EXPECT_EQ(emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::rcx), 0x20000u);
-        EXPECT_EQ(emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::r10), emu.process.ki_user_apc_dispatcher);
+        const auto entering = program.registers();
+        EXPECT_EQ(instrumented_program::callback, entering.Rip);
+        EXPECT_EQ(program.emu.process.ki_user_apc_dispatcher, entering.R10);
+        EXPECT_EQ(program_value, entering.Rcx) << "only a system call puts the address in there";
 
-        const auto frame = emu.emu().read_memory<CONTEXT64>(emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::rsp));
-        EXPECT_EQ(frame.Rip, original);
-        EXPECT_EQ(frame.P1Home, 0x12345678u);
+        const auto frame = program.emu.memory.read_memory<CONTEXT64>(entering.Rsp);
+        EXPECT_EQ(code_address + 2, frame.Rip);
+        EXPECT_EQ(program_value, frame.Rcx);
+        EXPECT_EQ(0x12345678u, frame.P1Home);
     }
 
     TEST(InstrumentationCallbackTest, AlertedApcHasOneInstrumentationReturnBeforeItsRoutine)
@@ -294,8 +338,8 @@ namespace sogen::test
 
         const auto frame = emu.emu().read_memory<CONTEXT64>(emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::rsp));
         EXPECT_EQ(frame.Rip, sample + 2);
-        EXPECT_EQ(frame.Rcx, sample + 2);
-        EXPECT_EQ(frame.R10, data + 0x300);
+        EXPECT_EQ(frame.Rcx, 0u);
+        EXPECT_EQ(frame.R10, 0u);
         EXPECT_EQ(frame.Rax, STATUS_SUCCESS);
         EXPECT_EQ(emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::rip), data);
         EXPECT_EQ(emu.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::r10), emu.process.ki_user_apc_dispatcher);
@@ -432,8 +476,8 @@ namespace sogen::test
         );
 
         EXPECT_EQ(frame.Rip, sample + 2);
-        EXPECT_EQ(frame.Rcx, sample + 2);
-        EXPECT_EQ(frame.R10, data + 0x300);
+        EXPECT_EQ(frame.Rcx, 0u);
+        EXPECT_EQ(frame.R10, 0u);
         EXPECT_FALSE(thread.unentered_instrumentation_return.has_value());
     }
 
@@ -488,5 +532,118 @@ namespace sogen::test
         EXPECT_EQ(restored.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::rip), callback);
         EXPECT_EQ(restored.vcpu(0).x64_cpu().reg<uint64_t>(x86_register::r10), continuation);
         EXPECT_FALSE(restored.vcpu(0).thread().instrumentation_return_pending);
+    }
+
+    TEST(InstrumentationCallbackTest, EachApcGoesThroughItAndTheCallTheyComeWithDoesNot)
+    {
+        instrumented_program program{};
+        const auto dispatcher = program.emu.process.ki_user_apc_dispatcher;
+        const auto behind = program.begin_call(program.load_service("NtTestAlert"));
+
+        for (const uint32_t flags : {uint32_t{0}, pending_apc::special_flag})
+        {
+            const pending_apc apc{.flags = flags, .apc_routine = instrumented_program::apc_routine};
+            ASSERT_EQ(STATUS_SUCCESS, program.thread().queue_user_apc(apc));
+        }
+
+        program.run_to(behind);
+        EXPECT_EQ((std::vector{dispatcher, dispatcher}), program.places);
+    }
+
+    TEST(InstrumentationCallbackTest, AWindowsCallbackGoesThroughItAndItsEndDoesNot)
+    {
+        instrumented_program program{};
+        auto* win32u = program.emu.mod_manager.map_module(R"(C:\Windows\System32\win32u.dll)", program.emu.log);
+
+        ASSERT_NE(nullptr, win32u);
+
+        const auto behind = program.begin_call(program.load_service(*win32u, "NtUserEnumDisplayMonitors"));
+
+        program.cpu().reg(x86_register::rcx, uint64_t{0});
+        program.cpu().reg(x86_register::rdx, uint64_t{0});
+        program.cpu().reg(x86_register::r8, uint64_t{0x1234});
+
+        const auto dispatcher = program.emu.process.ki_user_callback_dispatcher;
+        const auto at_callback = program.run_to(dispatcher);
+
+        EXPECT_EQ(instrumented_program::callback, at_callback.Rcx);
+
+        // The callback does no more than to end.
+        const auto place = code_address + page_size / 4;
+        const auto end_of_callback = joined({program.load_service("NtCallbackReturn"), system_call});
+
+        program.emu.memory.write_memory(place, end_of_callback.data(), end_of_callback.size());
+        program.cpu().reg(x86_register::rip, place);
+        program.cpu().reg(x86_register::rcx, uint64_t{0});
+
+        program.run_to(behind);
+        EXPECT_EQ((std::vector{dispatcher, behind}), program.places);
+    }
+
+    TEST(InstrumentationCallbackTest, ANewThreadGoesThroughItFirst)
+    {
+        constexpr uint64_t stack_size = 0x100000;
+
+        for (const bool has_special_apc : {false, true})
+        {
+            instrumented_program program{};
+            auto& process = program.emu.process;
+
+            const auto created = process.create_thread(program.emu.memory, code_address, 0, stack_size, 0);
+            auto* thread = process.threads.get(created);
+
+            ASSERT_NE(nullptr, thread);
+
+            std::vector<uint64_t> expected{process.ldr_initialize_thunk};
+
+            if (has_special_apc)
+            {
+                expected.insert(expected.begin(), process.ki_user_apc_dispatcher);
+
+                ASSERT_EQ(
+                    STATUS_SUCCESS,
+                    thread->queue_user_apc({
+                        .flags = pending_apc::special_flag,
+                        .apc_routine = instrumented_program::apc_routine,
+                    })
+                );
+            }
+
+            ASSERT_TRUE(program.emu.activate_thread(program.emu.vcpu(0), thread->id));
+
+            const auto at_start = program.run_to(process.ldr_initialize_thunk);
+
+            EXPECT_EQ(expected, program.places);
+            EXPECT_EQ(process.ldr_initialize_thunk, at_start.R10);
+
+            const auto context = program.emu.memory.read_memory<CONTEXT64>(at_start.Rcx);
+            EXPECT_EQ(process.rtl_user_thread_start, context.Rip);
+        }
+    }
+
+    TEST(InstrumentationCallbackTest, AContinuationGoesThroughItOnlyWhenItFails)
+    {
+        instrumented_program program{};
+        const auto behind = program.begin_call(program.load_service("NtContinue"));
+        const auto destination = behind + 0x10;
+
+        program.cpu().reg(x86_register::rcx, uint64_t{0});
+        program.cpu().reg(x86_register::rdx, uint64_t{FALSE});
+
+        const auto failed = program.run_to(behind);
+        EXPECT_EQ(STATUS_ACCESS_VIOLATION, static_cast<NTSTATUS>(failed.Rax));
+        EXPECT_EQ(std::vector{behind}, program.places);
+
+        auto context = failed;
+        context.Rip = destination;
+
+        program.emu.memory.write_memory(program.data, &context, sizeof(context));
+
+        program.begin_call(program.load_service("NtContinue"));
+        program.cpu().reg(x86_register::rcx, program.data);
+        program.cpu().reg(x86_register::rdx, uint64_t{FALSE});
+
+        program.run_to(destination);
+        EXPECT_EQ(std::vector{behind}, program.places);
     }
 }

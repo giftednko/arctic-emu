@@ -609,7 +609,6 @@ namespace sogen
         );
 
         void dispatch(windows_emulator& win_emu, vcpu_context& vcpu);
-        static void dispatch_callback(windows_emulator& win_emu, std::string& syscall_name);
 
         dispatch_result dispatch_completion(
             windows_emulator& win_emu,

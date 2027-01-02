@@ -1549,10 +1549,15 @@ namespace sogen
         ULONG Size;
     } XSTATE_FEATURE;
 
-    typedef struct _XSTATE_CONFIGURATION
+#endif
+
+    // XSTATE_CONFIGURATION as Windows 11 has it. The one of the build's own headers may be older, and end sooner.
+    typedef struct _XSTATE_CONFIGURATION64
     {
         std::uint64_t EnabledFeatures;
         std::uint64_t EnabledVolatileFeatures;
+
+        // The area of the features a program saves, in the standard format.
         ULONG Size;
 
         union
@@ -1563,18 +1568,30 @@ namespace sogen
             {
                 ULONG OptimizedSave : 1;
                 ULONG CompactionEnabled : 1;
-                ULONG Reserved1 : 30;
+                ULONG ExtendedFeatureDisable : 1;
+                ULONG Reserved1 : 29;
             };
         };
 
         XSTATE_FEATURE Features[MAXIMUM_XSTATE_FEATURES];
         std::uint64_t EnabledSupervisorFeatures;
-        std::uint64_t AlignedFeatures;
-        std::uint64_t AllFeatureSize;
-        ULONG AllFeatures[MAXIMUM_XSTATE_FEATURES];
-    } XSTATE_CONFIGURATION, *PXSTATE_CONFIGURATION;
 
-#endif
+        // The features that start on 64 bytes in the compacted format.
+        std::uint64_t AlignedFeatures;
+
+        // The area of all features in the compacted format, and the size of each.
+        ULONG AllFeatureSize;
+        ULONG AllFeatures[MAXIMUM_XSTATE_FEATURES];
+
+        std::uint64_t EnabledUserVisibleSupervisorFeatures;
+        std::uint64_t ExtendedFeatureDisableFeatures;
+        ULONG AllNonLargeFeatureSize;
+        ULONG Spare;
+    } XSTATE_CONFIGURATION64, *PXSTATE_CONFIGURATION64;
+
+    static_assert(offsetof(XSTATE_CONFIGURATION64, AllFeatures) == 0x22C);
+    static_assert(offsetof(XSTATE_CONFIGURATION64, EnabledUserVisibleSupervisorFeatures) == 0x330);
+    static_assert(sizeof(XSTATE_CONFIGURATION64) == 0x348);
 
 #define ORIGINALLY_VOLATILE /*volatile*/
 
@@ -1659,12 +1676,15 @@ namespace sogen
         KUSD_QPC_DATA_UNION QpcData;
         LARGE_INTEGER TimeZoneBiasEffectiveStart;
         LARGE_INTEGER TimeZoneBiasEffectiveEnd;
-        XSTATE_CONFIGURATION XState;
+        XSTATE_CONFIGURATION64 XState;
         KSYSTEM_TIME FeatureConfigurationChangeStamp;
         ULONG Spare;
         std::uint64_t UserPointerAuthMask;
         ARRAY_CONTAINER<ULONG, 210> Reserved10;
     } KUSER_SHARED_DATA64, *PKUSER_SHARED_DATA64;
+
+    static_assert(offsetof(KUSER_SHARED_DATA64, XState) == 0x3D8);
+    static_assert(offsetof(KUSER_SHARED_DATA64, FeatureConfigurationChangeStamp) == 0x720);
 
     typedef struct _API_SET_NAMESPACE_ENTRY
     {

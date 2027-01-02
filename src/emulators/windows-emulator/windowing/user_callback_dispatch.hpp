@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../syscalls/syscall_utils.hpp"
+#include "../threads/user_mode_return.hpp"
 
 namespace sogen
 {
@@ -114,21 +115,24 @@ namespace sogen
             current_rsp - (align_up(arg_length, 0x10) + sizeof(user_callout_frame)), 0x10
         );
 
-        user_callout_frame frame{};
-        frame.buffer = new_rsp + sizeof(user_callout_frame);
-        frame.length = arg_length;
-        frame.api_number = callback_index;
-        frame.machine_frame.Rip = trap_rip;
-        frame.machine_frame.Rsp = trap_rsp;
+        const uint64_t buffer = new_rsp + sizeof(user_callout_frame);
+        const uint64_t machine_frame = new_rsp + offsetof(user_callout_frame, machine_frame);
 
         thread.grow_stack_for_frame(new_rsp, current_rsp);
+
         emu.reg(x86_register::rsp, new_rsp);
-        emu.write_memory(new_rsp, &frame, sizeof(frame));
+
+        // The rest of the frame keeps what the program had below its stack pointer.
+        emu.write_memory(new_rsp + offsetof(user_callout_frame, buffer), buffer);
+        emu.write_memory(new_rsp + offsetof(user_callout_frame, length), arg_length);
+        emu.write_memory(new_rsp + offsetof(user_callout_frame, api_number), callback_index);
+        emu.write_memory(machine_frame + offsetof(MACHINE_FRAME, Rip), trap_rip);
+        emu.write_memory(machine_frame + offsetof(MACHINE_FRAME, Rsp), trap_rsp);
 
         if constexpr (sizeof...(Args) > 0)
         {
             size_t offset = 0;
-            (write_user_callback_arg(emu, frame.buffer, offset, args), ...);
+            (write_user_callback_arg(emu, buffer, offset, args), ...);
         }
     }
 
@@ -161,7 +165,7 @@ namespace sogen
                 + c.win_emu.abi().syscall_abi().syscall_instruction_size();
 
             prepare_call_stack(cpu, c.thread(), trap_rip, c.trap_stack_pointer, callback_index, args...);
-            cpu.reg(x86_register::rip, c.proc.ki_user_callback_dispatcher);
+            user_mode_return::enter_callback(c.win_emu, c.vcpu);
         }
 
         c.run_callback = true;
